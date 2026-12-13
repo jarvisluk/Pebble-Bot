@@ -1527,6 +1527,7 @@ func (h *Hub) routeRipplePostWakeups(ctx context.Context, r state.Ripple, post s
 			})
 			if err == nil {
 				h.broadcast(Event{Type: "ripple_post", BotID: r.BotID, Payload: sysPost})
+				h.broadcastRippleUpdated(r.ID)
 				h.wakeRippleCoordinator(r, sysPost)
 			}
 		}

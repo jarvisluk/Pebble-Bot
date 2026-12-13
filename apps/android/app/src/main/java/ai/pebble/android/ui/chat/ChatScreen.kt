@@ -451,14 +451,22 @@ fun ChatScreen(
         focusManager.clearFocus()
         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         val live = if (bot?.compacting == true) null else store.liveTurns[botId]
-        val liveIdx = live?.let {
-            findLiveTurnInsertIndex(
+        val queuedCount = (bot?.queued ?: 0).coerceAtLeast(0)
+        val liveIdx = when {
+            live != null -> findLiveTurnInsertIndex(
                 entries = timelineEntries,
-                sessionId = it.sessionId,
-                turn = it.turn,
-                queuedCount = (bot?.queued ?: 0).coerceAtLeast(0),
-                liveStartedAtMs = it.startedAt,
+                sessionId = live.sessionId,
+                turn = live.turn,
+                queuedCount = queuedCount,
+                liveStartedAtMs = live.startedAt,
             )
+            bot?.compacting != true && bot?.isBusy == true && queuedCount > 0 -> findLiveTurnInsertIndex(
+                entries = timelineEntries,
+                sessionId = bot.session?.sessionId,
+                turn = (bot.session?.turnCount ?: 0) + 1,
+                queuedCount = queuedCount,
+            )
+            else -> null
         }
         val lazyIdx = lazyIndexForEntry(entryIdx, liveIdx, timelineEntries.size)
         jumpToLatestJob?.cancel()

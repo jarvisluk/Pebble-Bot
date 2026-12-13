@@ -16,11 +16,12 @@ struct ChatView: View {
     @State private var pendingDrop: (seq: Int, urls: [URL])?
     @State private var chatDropTargeted = false
     @State private var departingInterim: DepartingInterimSnapshot? = nil
+    @State private var departingFallbackTask: Task<Void, Never>? = nil
     @State private var heldFinalMsgId: String? = nil
     @State private var scrollBottomTask: Task<Void, Never>? = nil
     @State private var isPinnedToBottom = true
     @State private var userSendSeq = 0
-    @State private var cachedLiveInterim: (turnId: String, sessionId: String?, turn: Int?, kind: String, text: String, plan: LiveTurnPlan?, lastTool: String, prevCount: Int)? = nil
+    @State private var cachedLiveInterim: (turnId: String, sessionId: String?, turn: Int?, startedAt: Int64?, kind: String, text: String, plan: LiveTurnPlan?, lastTool: String, prevCount: Int, prevLastAssistantId: String?)? = nil
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var searchQuery = ""
     @State private var searchPresented = false
@@ -78,43 +79,34 @@ struct ChatView: View {
             case let .collab(_, _, _, ts): return ts
             }
         }
-    }
-
-    private static func orderMessagesForDisplay(_ messages: [ChatMessage]) -> [ChatMessage] {
-        var out: [ChatMessage] = []
-        out.reserveCapacity(messages.count)
-        for m in messages {
-            if m.role == "agent_reply" {
-                let mTurn = m.turn ?? 0
-                let mSession = m.sessionId ?? ""
-                var idx = out.count
-                while idx > 0 {
-                    let prev = out[idx - 1]
-                    guard prev.role == "assistant" || prev.role == "stage" || prev.role == "card" else { break }
-                    let prevTurn = prev.turn ?? 0
-                    let prevSession = prev.sessionId ?? ""
-                    if prevTurn == mTurn && prevSession == mSession {
-                        idx -= 1
-                    } else {
-                        break
-                    }
-                }
-                out.insert(m, at: idx)
-            } else {
-                out.append(m)
+        var endCreatedAt: String? {
+            switch self {
+            case let .message(m): return m.createdAt
+            case let .collab(_, _, items, ts): return items.last?.createdAt ?? ts
             }
         }
-        return out
     }
 
     private func liveTurnInsertIndex(in entries: [TimelineEntry]) -> Int {
-        findLiveTurnInsertIndex(
+        let effectiveLive: LiveTurn? = hub.liveTurns[botId] ?? departingInterim.map { dep in
+            LiveTurn(
+                turnId: dep.id,
+                sessionId: dep.sessionId,
+                turn: dep.turn,
+                startedAt: dep.startedAt
+            )
+        }
+        return findLiveTurnInsertIndex(
             count: entries.count,
             messageAt: { idx in
                 if case let .message(m) = entries[idx] { return m }
                 return nil
             },
-            live: hub.liveTurns[botId],
+            collabMessageAt: { idx in
+                if case let .collab(_, _, items, _) = entries[idx] { return items.last }
+                return nil
+            },
+            live: effectiveLive,
             isBusy: (bot?.isBusy ?? false) || departingInterim != nil,
             queuedCount: bot?.queued ?? 0,
             isCompacting: bot?.isCompacting == true
@@ -123,8 +115,10 @@ struct ChatView: View {
 
     private var timelineEntries: [TimelineEntry] {
         var entries: [TimelineEntry] = []
-        for m in Self.orderMessagesForDisplay(list) {
+        var brokeCollabChain = false
+        for m in orderMessagesForDisplay(list) {
             if m.role == "context_rotation" {
+                brokeCollabChain = true
                 if hub.showContextStatsInChat(for: botId) || m.rotation?.reason == "auto_compact" {
                     entries.append(.message(m))
                 }
@@ -133,13 +127,28 @@ struct ChatView: View {
             if m.role == "bot_out" || m.role == "bot_in" {
                 let rawPeer = (m.role == "bot_out" ? (m.to ?? "") : (m.from ?? ""))
                 let peerId = rawPeer.hasPrefix("bot:") ? String(rawPeer.dropFirst(4)) : rawPeer
-                if case let .collab(eid, lastPeer, items, ts) = entries.last, lastPeer == peerId {
-                    entries[entries.count - 1] = .collab(id: eid, peerId: peerId, items: items + [m], createdAt: ts)
+                let canMerge: Bool = {
+                    guard !brokeCollabChain,
+                          case let .collab(_, lastPeer, items, _) = entries.last,
+                          lastPeer == peerId,
+                          let prevItem = items.last else { return false }
+                    let sameSession = (prevItem.sessionId ?? "") == (m.sessionId ?? "")
+                    let sameTurn = (prevItem.turn ?? 0) == (m.turn ?? 0)
+                    guard sameSession && sameTurn else { return false }
+                    if let d1 = parseISO(prevItem.createdAt), let d2 = parseISO(m.createdAt) {
+                        return abs(d2.timeIntervalSince(d1)) <= 300
+                    }
+                    return true
+                }()
+                if canMerge, case let .collab(eid, lastPeer, items, ts) = entries.last {
+                    entries[entries.count - 1] = .collab(id: eid, peerId: lastPeer, items: items + [m], createdAt: ts)
                 } else {
                     entries.append(.collab(id: "collab_\(m.id)", peerId: peerId, items: [m], createdAt: m.createdAt))
                 }
+                brokeCollabChain = false
             } else {
                 entries.append(.message(m))
+                brokeCollabChain = false
             }
         }
         return entries
@@ -749,7 +758,7 @@ struct ChatView: View {
             let liveIdx = liveTurnInsertIndex(in: entries)
             let rows: [TimelineRow] = entries.enumerated().map { i, entry in
                 let prevEntry = i > 0 ? entries[i - 1] : nil
-                let stampVisible = showStamp(entry.createdAt, prevEntry?.createdAt)
+                let stampVisible = showStamp(entry.createdAt, prevEntry?.endCreatedAt)
                 let switchedSide: Bool = {
                     guard !stampVisible, let prevEntry else { return false }
                     let a = entrySide(prevEntry)
@@ -1075,6 +1084,8 @@ struct ChatView: View {
                 inSidebar: inDesktopSidebar,
                 onSwap: { heldFinalMsgId = nil },
                 onDone: {
+                    departingFallbackTask?.cancel()
+                    departingFallbackTask = nil
                     heldFinalMsgId = nil
                     departingInterim = nil
                 }
@@ -1114,6 +1125,8 @@ struct ChatView: View {
     }
 
     private func resetDepartingInterim() {
+        departingFallbackTask?.cancel()
+        departingFallbackTask = nil
         cachedLiveInterim = nil
         departingInterim = nil
         heldFinalMsgId = nil
@@ -1121,19 +1134,27 @@ struct ChatView: View {
 
     private func handleLiveTurnChange(oldLive: LiveTurn?, nextLive: LiveTurn?, proxy: ScrollViewProxy) {
         if let nextLive {
+            departingFallbackTask?.cancel()
+            departingFallbackTask = nil
             departingInterim = nil
             heldFinalMsgId = nil
-            let prevCount = cachedLiveInterim?.turnId == nextLive.turnId ? (cachedLiveInterim?.prevCount ?? list.count) : list.count
+            let sameTurn = cachedLiveInterim?.turnId == nextLive.turnId
+            let prevCount = sameTurn ? (cachedLiveInterim?.prevCount ?? list.count) : list.count
+            let prevLastAssistantId = sameTurn
+                ? cachedLiveInterim?.prevLastAssistantId
+                : list.last(where: { $0.role == "assistant" })?.id
             let trimmed = (nextLive.interimText ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             cachedLiveInterim = (
                 turnId: nextLive.turnId,
                 sessionId: nextLive.sessionId,
                 turn: nextLive.turn,
+                startedAt: nextLive.startedAt,
                 kind: nextLive.interimKind ?? "prose",
                 text: trimmed,
                 plan: nextLive.plan,
                 lastTool: nextLive.lastTool ?? "",
-                prevCount: prevCount
+                prevCount: prevCount,
+                prevLastAssistantId: prevLastAssistantId
             )
             if oldLive?.turnId != nextLive.turnId || oldLive?.segmentSeq != nextLive.segmentSeq || oldLive?.steps?.count != nextLive.steps?.count {
                 requestScrollToBottom(proxy: proxy, animated: true, force: false)
@@ -1144,27 +1165,44 @@ struct ChatView: View {
         }
         guard let prev = cachedLiveInterim else { return }
         if !prev.text.isEmpty && bot?.isCompacting != true {
-            let newest = list.last
-            var newlyArrivedAssistant = false
-            if let newest, newest.role == "assistant" {
-                if let t = prev.turn, t > 0, newest.turn == t,
-                   (prev.sessionId ?? "").isEmpty || newest.sessionId == prev.sessionId {
-                    newlyArrivedAssistant = true
-                } else if list.count > prev.prevCount {
-                    newlyArrivedAssistant = true
+            var matchedFinal: ChatMessage? = nil
+            for i in stride(from: list.count - 1, through: 0, by: -1) {
+                let m = list[i]
+                if m.role == "system" || m.role == "context_rotation" { break }
+                if m.role == "assistant" {
+                    if m.id == prev.prevLastAssistantId { break }
+                    let sameTurn = (prev.turn ?? 0) > 0 && m.turn == prev.turn &&
+                        ((prev.sessionId ?? "").isEmpty || m.sessionId == prev.sessionId)
+                    let newlyAdded = i >= prev.prevCount &&
+                        ((prev.sessionId ?? "").isEmpty || (m.sessionId ?? "").isEmpty || m.sessionId == prev.sessionId)
+                    if sameTurn || newlyAdded {
+                        matchedFinal = m
+                    }
+                    break
                 }
             }
-            heldFinalMsgId = newlyArrivedAssistant ? newest?.id : nil
+            heldFinalMsgId = matchedFinal?.id
             let shimmer = prev.lastTool.isEmpty
                 ? hub.t("thinking")
                 : hub.t("callingTool", ["tool": prev.lastTool])
+            let snapId = "\(prev.turnId)-\(UUID().uuidString)"
             departingInterim = DepartingInterimSnapshot(
-                id: "\(prev.turnId)-\(UUID().uuidString)",
+                id: snapId,
                 kind: prev.kind,
                 text: prev.text,
                 plan: prev.plan,
-                shimmer: shimmer
+                shimmer: shimmer,
+                sessionId: prev.sessionId,
+                turn: prev.turn,
+                startedAt: prev.startedAt
             )
+            departingFallbackTask?.cancel()
+            departingFallbackTask = Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(750))
+                guard !Task.isCancelled, departingInterim?.id == snapId else { return }
+                heldFinalMsgId = nil
+                departingInterim = nil
+            }
         }
         cachedLiveInterim = nil
     }

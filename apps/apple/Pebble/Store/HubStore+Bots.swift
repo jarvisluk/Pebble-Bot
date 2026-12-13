@@ -712,9 +712,24 @@ extension HubStore {
         if afterSeq > 0 { qs += "&afterSeq=\(afterSeq)" }
         let r: RipplePostsResp = try await callAPI("/api/ripples/\(enc(rippleId))/posts\(qs)")
         let incoming = r.posts ?? []
+        if let maxIn = incoming.map(\.seq).max(), maxIn > (rippleFetchedMaxSeq[rippleId] ?? 0) {
+            rippleFetchedMaxSeq[rippleId] = maxIn
+        }
         if afterSeq <= 0 {
-            ripplePosts[rippleId] = incoming
-            return incoming
+            let maxIn = incoming.map(\.seq).max() ?? 0
+            let extraLive = (ripplePosts[rippleId] ?? []).filter { $0.seq > maxIn }
+            if extraLive.isEmpty {
+                ripplePosts[rippleId] = incoming
+            } else {
+                var merged = incoming
+                let seen = Set(incoming.map(\.seq))
+                for p in extraLive where !seen.contains(p.seq) {
+                    merged.append(p)
+                }
+                merged.sort { $0.seq < $1.seq }
+                ripplePosts[rippleId] = merged
+            }
+            return ripplePosts[rippleId] ?? incoming
         }
         if !incoming.isEmpty {
             var existing = ripplePosts[rippleId] ?? []

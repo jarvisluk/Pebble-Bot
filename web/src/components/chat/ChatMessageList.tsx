@@ -174,7 +174,9 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [jumpRequest?.seq]);
-  const [departingInterim, setDepartingInterim] = useState<InterimSnapshot | null>(null);
+  const [departingInterim, setDepartingInterim] = useState<
+    (InterimSnapshot & { sessionId?: string; turn?: number; startedAt?: number }) | null
+  >(null);
   const [heldFinalMsgId, setHeldFinalMsgId] = useState<string | null>(null);
   const pendingCarryoverRef = useRef<{
     botId: string;
@@ -187,19 +189,18 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
     turnId: string;
     sessionId?: string;
     turn?: number;
+    startedAt?: number;
     interimText: string;
     interimKind: '' | 'prose' | 'thought';
     plan?: LiveTurnState['plan'];
     lastTool: string;
     prevCount: number;
+    prevLastAssistantId?: string;
   } | null>(null);
 
   const liveKey = liveTurn ? liveTurn.turnId || `${activeBot?.id || ''}:live` : '';
   const liveExpanded = Boolean(liveKey && expandedTurns[liveKey]);
 
-  // Track whether the active live turn was expanded so its open state carries
-  // straight into the finalized agent_reply card with zero collapse flicker,
-  // and trigger a 600ms whole-bubble dust vaporize on the outgoing interim bubble.
   useEffect(() => {
     const botId = activeBot?.id || '';
     const prev = prevLiveRef.current;
@@ -208,16 +209,26 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
         setDepartingInterim(null);
         setHeldFinalMsgId(null);
       }
+      const sameLive = Boolean(prev && prev.botId === botId && prev.turnId === liveKey);
+      let latestAssistantId: string | undefined;
+      for (let i = messages.length - 1; i >= 0; i -= 1) {
+        if (messages[i].role === 'assistant') {
+          latestAssistantId = messages[i].id;
+          break;
+        }
+      }
       prevLiveRef.current = {
         botId,
         turnId: liveKey,
         sessionId: liveTurn.sessionId,
         turn: liveTurn.turn,
+        startedAt: liveTurn.startedAt,
         interimText: liveTurn.interimText,
         interimKind: liveTurn.interimKind,
         plan: liveTurn.plan,
         lastTool: liveTurn.lastTool,
-        prevCount: prev && prev.botId === botId && prev.turnId === liveKey ? prev.prevCount : messages.length,
+        prevCount: sameLive && prev ? prev.prevCount : messages.length,
+        prevLastAssistantId: sameLive && prev ? prev.prevLastAssistantId : latestAssistantId,
       };
       if (expandedTurns[liveKey]) {
         pendingCarryoverRef.current = {
@@ -236,28 +247,38 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
       setHeldFinalMsgId(null);
     } else if (prev && !liveTurn) {
       if (prev.interimText.trim() && !activeBot?.compacting) {
-        const newest = messages.length > 0 ? messages[messages.length - 1] : undefined;
-        const newlyArrivedAssistant =
-          newest &&
-          newest.role === 'assistant' &&
-          ((prev.sessionId &&
-            typeof prev.turn === 'number' &&
-            prev.turn > 0 &&
-            newest.sessionId === prev.sessionId &&
-            newest.turn === prev.turn) ||
-            messages.length > prev.prevCount);
-        setHeldFinalMsgId(newlyArrivedAssistant ? newest.id : null);
+        let matchedFinal: ChatMessage | undefined;
+        for (let i = messages.length - 1; i >= 0; i -= 1) {
+          const m = messages[i];
+          if (m.role === 'system' || m.role === 'context_rotation') break;
+          if (m.role === 'assistant') {
+            if (m.id === prev.prevLastAssistantId) break;
+            const sameTurn =
+              typeof prev.turn === 'number' &&
+              prev.turn > 0 &&
+              m.turn === prev.turn &&
+              (!prev.sessionId || m.sessionId === prev.sessionId);
+            if (sameTurn || (i >= prev.prevCount && (!prev.sessionId || !m.sessionId || m.sessionId === prev.sessionId))) {
+              matchedFinal = m;
+            }
+            break;
+          }
+        }
+        setHeldFinalMsgId(matchedFinal ? matchedFinal.id : null);
         setDepartingInterim({
           key: `${prev.turnId}:${Date.now()}`,
           kind: prev.interimKind,
           text: prev.interimText,
           plan: prev.plan,
           shimmer: prev.lastTool ? t('callingToolEllipsis', { tool: prev.lastTool }) : t('thinking'),
+          sessionId: prev.sessionId,
+          turn: prev.turn,
+          startedAt: prev.startedAt,
         });
       }
       prevLiveRef.current = null;
     }
-  }, [activeBot?.id, activeBot?.compacting, liveTurn, liveKey, expandedTurns, messages.length]);
+  }, [activeBot?.id, activeBot?.compacting, liveTurn, liveKey, expandedTurns, messages]);
 
   useEffect(() => {
     const carry = pendingCarryoverRef.current;
@@ -296,28 +317,66 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
     (tk) => !tk.rippleId && isSubBotLive(tk.status) && !stageTaskIds.has(tk.id)
   );
   const hasVisibleMessages = messages.some(isMessageVisible) || trailingLiveTasks.length > 0;
-  const liveInsertIdx =
-    liveTurn && !activeBot?.compacting
+  const queuedCount = activeBot?.queued ?? 0;
+  const hasInlineLive = Boolean(liveTurn && !activeBot?.compacting);
+  const hasInlineDeparting = Boolean(!hasInlineLive && departingInterim && !activeBot?.compacting);
+  const hasInlineFallbackBusy = Boolean(!hasInlineLive && !hasInlineDeparting && !activeBot?.compacting && activeBot?.busy);
+  const liveInsertIdx = hasInlineLive
+    ? findLiveTurnInsertIndex(
+        timelineItems,
+        liveTurn!.sessionId,
+        liveTurn!.turn,
+        queuedCount,
+        liveTurn!.startedAt ?? 0
+      )
+    : hasInlineDeparting
       ? findLiveTurnInsertIndex(
           timelineItems,
-          liveTurn.sessionId,
-          liveTurn.turn,
-          activeBot?.queued ?? 0
+          departingInterim!.sessionId,
+          departingInterim!.turn,
+          queuedCount,
+          departingInterim!.startedAt ?? 0
         )
-      : timelineItems.length;
+      : hasInlineFallbackBusy && queuedCount > 0
+        ? findLiveTurnInsertIndex(
+            timelineItems,
+            activeBot?.session?.sessionId,
+            (activeBot?.session?.turnCount ?? 0) + 1,
+            queuedCount
+          )
+        : timelineItems.length;
 
-  const liveTurnEl =
-    liveTurn && !activeBot?.compacting ? (
-      <LiveTurnCard
-        key={liveKey}
-        liveTurn={liveTurn}
-        lang={lang}
-        expanded={liveExpanded}
-        onToggle={() =>
-          setExpandedTurns((prev) => ({ ...prev, [liveKey]: !prev[liveKey] }))
-        }
-      />
-    ) : null;
+  const liveTurnEl = hasInlineLive ? (
+    <LiveTurnCard
+      key={liveKey}
+      liveTurn={liveTurn!}
+      lang={lang}
+      expanded={liveExpanded}
+      onToggle={() =>
+        setExpandedTurns((prev) => ({ ...prev, [liveKey]: !prev[liveKey] }))
+      }
+    />
+  ) : hasInlineDeparting ? (
+    <DepartingInterimVapor
+      key={departingInterim!.key}
+      snapshot={departingInterim!}
+      lang={lang}
+      onSwap={() => {
+        setHeldFinalMsgId(null);
+        onLayoutSettled?.();
+      }}
+      onDone={() => {
+        setHeldFinalMsgId(null);
+        setDepartingInterim(null);
+        onLayoutSettled?.();
+      }}
+    />
+  ) : hasInlineFallbackBusy && activeBot ? (
+    <div className="live">
+      <BotAvatar id={activeBot.id} bots={bots} />
+      <span className="shimmer">{t('processing')}</span>
+    </div>
+  ) : null;
 
   let lastTs = 0;
 
@@ -357,7 +416,7 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
                 !showContextStats &&
                 entry.msg.rotation?.reason !== 'auto_compact'
               ) {
-                return null;
+                return liveBefore;
               }
               const stampSource = entry.kind === 'collab' ? entry.createdAt : entry.msg.createdAt;
               const ts = Date.parse(stampSource) || 0;
@@ -449,6 +508,7 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
                 const modelLabel = rot ? [rot.harness, rot.model].filter(Boolean).join(' · ') : '';
                 return (
                   <React.Fragment key={m.id}>
+                    {liveBefore}
                     {stampEl}
                     <div className={`msg sys ctx-rot-row${fresh}`}>
                       <details className="ctx-rot-divider">
@@ -865,28 +925,10 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
               );
             })}
             {liveTurnEl && liveInsertIdx >= timelineItems.length ? liveTurnEl : null}
-            {!liveTurn && departingInterim && !activeBot.compacting && (
-              <DepartingInterimVapor
-                key={departingInterim.key}
-                snapshot={departingInterim}
-                lang={lang}
-                onSwap={() => {
-                  setHeldFinalMsgId(null);
-                  onLayoutSettled?.();
-                }}
-                onDone={() => {
-                  setHeldFinalMsgId(null);
-                  setDepartingInterim(null);
-                  onLayoutSettled?.();
-                }}
-              />
-            )}
-            {(activeBot.compacting || (activeBot.busy && !liveTurn && !departingInterim)) && (
+            {activeBot.compacting && (
               <div className="live">
                 <BotAvatar id={activeBot.id} bots={bots} />
-                <span className="shimmer">
-                  {activeBot.compacting ? t('compactingContext') : t('processing')}
-                </span>
+                <span className="shimmer">{t('compactingContext')}</span>
               </div>
             )}
             {trailingLiveTasks.map((tk) => (

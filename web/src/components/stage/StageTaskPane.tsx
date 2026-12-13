@@ -30,6 +30,7 @@ import {
   updateTask,
   uploadBotAttachment,
 } from '../../lib/api';
+import { findSubBotLiveInsertIndex } from '../../lib/chatTimeline';
 import {
   clampPermissionMode,
   normalizePermissionMode,
@@ -1467,90 +1468,127 @@ export const StageTaskPane: React.FC<StageTaskPaneProps> = ({
                   {diffErr && <div className="msg-err">{diffErr}</div>}
                   {renderLandConflictBanner()}
 
-                  {chatItems.map((item) => {
-                    let stampEl: React.ReactNode = null;
-                    if (item.createdAt) {
-                      const ts = Date.parse(item.createdAt) || 0;
-                      if (ts > 0 && (!lastStampTs || ts - lastStampTs > 300000)) {
-                        const lbl = formatStamp(item.createdAt, lang);
-                        if (lbl) stampEl = <div className="stamp">{lbl}</div>;
-                        lastStampTs = ts;
-                      }
-                    }
+                  {(() => {
+                    const subBotLiveEl = running ? (
+                      <div key="subchat-live" className="subchat-live">
+                        <div className="subchat-live-hd">
+                          <BotAvatar
+                            id={avatarSeed}
+                            bots={bots}
+                            busy
+                            subBot
+                            parentBotId={parentBotId}
+                            className="subchat-live-av"
+                          />
+                          <span className="subchat-live-status">
+                            {liveTool
+                              ? t('taskRunningTool', { tool: liveTool })
+                              : t('subBotWorking')}
+                          </span>
+                        </div>
+                        {liveTail.trim() && (
+                          <div
+                            className="subchat-prose md"
+                            dangerouslySetInnerHTML={{
+                              __html: renderMarkdownHtml(liveTail, t('copy'), {
+                                details: t('mdDetails'),
+                                image: t('mdImage'),
+                              }),
+                            }}
+                          />
+                        )}
+                      </div>
+                    ) : null;
+                    const subBotLiveIdx = running ? findSubBotLiveInsertIndex(chatItems) : chatItems.length;
+                    return (
+                      <>
+                        {chatItems.map((item, idx) => {
+                          const liveBefore = subBotLiveEl && idx === subBotLiveIdx ? subBotLiveEl : null;
+                          let stampEl: React.ReactNode = null;
+                          if (item.createdAt) {
+                            const ts = Date.parse(item.createdAt) || 0;
+                            if (ts > 0 && (!lastStampTs || ts - lastStampTs > 300000)) {
+                              const lbl = formatStamp(item.createdAt, lang);
+                              if (lbl) stampEl = <div className="stamp">{lbl}</div>;
+                              lastStampTs = ts;
+                            }
+                          }
 
-                    if (item.kind === 'user') {
-                      const userImages = (item.media || []).filter(isImageMedia);
-                      const userFiles = (item.media || []).filter((x) => !isImageMedia(x));
-                      const hasText = Boolean(item.text && item.text.trim());
-                      const showBox = hasText || userFiles.length > 0;
-                      return (
-                        <React.Fragment key={item.id}>
-                          {stampEl}
-                          <div className="subchat-turn me">
-                            {userImages.length > 0 && (
-                              <UserImageThumbs
-                                media={item.media}
-                                lang={lang}
-                                align="start"
-                                onPreviewImage={setPreviewImg}
-                              />
-                            )}
-                            {showBox ? (
-                              <div className="subchat-prompt-box">
-                                <div className="subchat-prompt-hd">
-                                  <span className="subchat-prompt-who">
-                                    {item.delegated ? t('subBotRoleDelegated') : t('subBotYou')}
-                                  </span>
-                                  {item.time && <span className="subchat-prompt-time">{item.time}</span>}
-                                </div>
-                                {hasText && (
-                                  userImages.length > 0 ? (
-                                    <div className="subchat-prompt-text">
-                                      <UserMessageText
-                                        text={item.text}
-                                        media={item.media}
-                                        lang={lang}
-                                        onPreviewImage={setPreviewImg}
-                                      />
+                          if (item.kind === 'user') {
+                            const userImages = (item.media || []).filter(isImageMedia);
+                            const userFiles = (item.media || []).filter((x) => !isImageMedia(x));
+                            const hasText = Boolean(item.text && item.text.trim());
+                            const showBox = hasText || userFiles.length > 0;
+                            return (
+                              <React.Fragment key={item.id}>
+                                {liveBefore}
+                                {stampEl}
+                                <div className="subchat-turn me">
+                                  {userImages.length > 0 && (
+                                    <UserImageThumbs
+                                      media={item.media}
+                                      lang={lang}
+                                      align="start"
+                                      onPreviewImage={setPreviewImg}
+                                    />
+                                  )}
+                                  {showBox ? (
+                                    <div className="subchat-prompt-box">
+                                      <div className="subchat-prompt-hd">
+                                        <span className="subchat-prompt-who">
+                                          {item.delegated ? t('subBotRoleDelegated') : t('subBotYou')}
+                                        </span>
+                                        {item.time && <span className="subchat-prompt-time">{item.time}</span>}
+                                      </div>
+                                      {hasText && (
+                                        userImages.length > 0 ? (
+                                          <div className="subchat-prompt-text">
+                                            <UserMessageText
+                                              text={item.text}
+                                              media={item.media}
+                                              lang={lang}
+                                              onPreviewImage={setPreviewImg}
+                                            />
+                                          </div>
+                                        ) : (
+                                          <div className="subchat-prompt-text">{item.text}</div>
+                                        )
+                                      )}
+                                      {userFiles.length > 0 && (
+                                        <MessageAttachments
+                                          media={userFiles}
+                                          hideImages
+                                          lang={lang}
+                                          onPreviewImage={setPreviewImg}
+                                        />
+                                      )}
                                     </div>
                                   ) : (
-                                    <div className="subchat-prompt-text">{item.text}</div>
-                                  )
-                                )}
-                                {userFiles.length > 0 && (
-                                  <MessageAttachments
-                                    media={userFiles}
-                                    hideImages
-                                    lang={lang}
-                                    onPreviewImage={setPreviewImg}
-                                  />
-                                )}
-                              </div>
-                            ) : (
-                              <div className="subchat-turn-foot">
-                                <span>{item.delegated ? t('subBotRoleDelegated') : t('subBotYou')}</span>
-                                {item.time && <span>{item.time}</span>}
-                              </div>
-                            )}
-                          </div>
-                        </React.Fragment>
-                      );
-                    }
+                                    <div className="subchat-turn-foot">
+                                      <span>{item.delegated ? t('subBotRoleDelegated') : t('subBotYou')}</span>
+                                      {item.time && <span>{item.time}</span>}
+                                    </div>
+                                  )}
+                                </div>
+                              </React.Fragment>
+                            );
+                          }
 
-                    if (item.kind === 'steps') {
-                      const open = Boolean(expandedSteps[item.id]);
-                      const uniqTools = Array.from(new Set(item.tools));
-                      const summary =
-                        uniqTools.length > 0
-                          ? t('subBotToolsSummary', {
-                              n: item.tools.length,
-                              preview: uniqTools.slice(0, 3).join(', '),
-                            })
-                          : t('subBotStepsSummary', { n: item.entries.length });
-                      return (
-                        <React.Fragment key={item.id}>
-                          {stampEl}
-                          <div className="subchat-steps">
+                          if (item.kind === 'steps') {
+                            const open = Boolean(expandedSteps[item.id]);
+                            const uniqTools = Array.from(new Set(item.tools));
+                            const summary =
+                              uniqTools.length > 0
+                                ? t('subBotToolsSummary', {
+                                    n: item.tools.length,
+                                    preview: uniqTools.slice(0, 3).join(', '),
+                                  })
+                                : t('subBotStepsSummary', { n: item.entries.length });
+                            return (
+                              <React.Fragment key={item.id}>
+                                {liveBefore}
+                                {stampEl}
+                                <div className="subchat-steps">
                             <button
                               type="button"
                               className={`subchat-steps-btn${open ? ' open' : ''}`}
@@ -1637,37 +1675,10 @@ export const StageTaskPane: React.FC<StageTaskPaneProps> = ({
                       </React.Fragment>
                     );
                   })}
-
-                  {running && (
-                    <div className="subchat-live">
-                      <div className="subchat-live-hd">
-                        <BotAvatar
-                          id={avatarSeed}
-                          bots={bots}
-                          busy
-                          subBot
-                          parentBotId={parentBotId}
-                          className="subchat-live-av"
-                        />
-                        <span className="subchat-live-status">
-                          {liveTool
-                            ? t('taskRunningTool', { tool: liveTool })
-                            : t('subBotWorking')}
-                        </span>
-                      </div>
-                      {liveTail.trim() && (
-                        <div
-                          className="subchat-prose md"
-                          dangerouslySetInnerHTML={{
-                            __html: renderMarkdownHtml(liveTail, t('copy'), {
-                              details: t('mdDetails'),
-                              image: t('mdImage'),
-                            }),
-                          }}
-                        />
-                      )}
-                    </div>
-                  )}
+                        {subBotLiveEl && subBotLiveIdx >= chatItems.length ? subBotLiveEl : null}
+                      </>
+                    );
+                  })()}
 
                   {loadingEvents && chatItems.length === 0 && !running && (
                     <div className="task-drawer-empty">{t('loadingEllipsis')}</div>

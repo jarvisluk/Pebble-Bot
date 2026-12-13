@@ -14,6 +14,27 @@ export function messageTurnKey(m?: ChatMessage): string | null {
   return `${m.botId}:${m.sessionId}:${m.turn}`;
 }
 
+export function hasSameAttemptAssistant(
+  messages: ChatMessage[] | undefined,
+  target: ChatMessage,
+  beforeIdx?: number
+): boolean {
+  if (!messages || messages.length === 0) return false;
+  const start = beforeIdx === undefined ? messages.length - 1 : Math.min(beforeIdx, messages.length - 1);
+  for (let i = start; i >= 0; i -= 1) {
+    const m = messages[i];
+    if (!m) continue;
+    if (m === target || (m.id && target.id && m.id === target.id)) continue;
+    if (m.role === 'user' || m.role === 'system' || m.role === 'context_rotation') {
+      break;
+    }
+    if (m.role === 'assistant' && isSameTurnAndSession(m, target)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function isAgentReplyShadowedByAssistant(
   incoming: ChatMessage,
   opts: {
@@ -23,16 +44,12 @@ export function isAgentReplyShadowedByAssistant(
   } = {}
 ): boolean {
   if (incoming.role !== 'agent_reply') return false;
+  if (opts.existingMessages && opts.existingMessages.length > 0) {
+    return hasSameAttemptAssistant(opts.existingMessages, incoming);
+  }
   const key = messageTurnKey(incoming);
   if (key && opts.seenAssistantTurnKeys?.has(key)) return true;
   if (opts.currentLast?.role === 'assistant' && isSameTurnAndSession(opts.currentLast, incoming)) {
-    return true;
-  }
-  if (
-    opts.existingMessages?.some(
-      (msg) => msg.role === 'assistant' && isSameTurnAndSession(msg, incoming)
-    )
-  ) {
     return true;
   }
   return false;
@@ -42,10 +59,7 @@ export function pickLastPreviewMessage(messages: ChatMessage[]): ChatMessage | u
   for (let i = messages.length - 1; i >= 0; i -= 1) {
     const m = messages[i];
     if (!m || m.role === 'context_rotation' || m.role === 'system') continue;
-    if (
-      m.role === 'agent_reply' &&
-      messages.some((other) => other.role === 'assistant' && isSameTurnAndSession(other, m))
-    ) {
+    if (m.role === 'agent_reply' && hasSameAttemptAssistant(messages, m, i - 1)) {
       continue;
     }
     return m;

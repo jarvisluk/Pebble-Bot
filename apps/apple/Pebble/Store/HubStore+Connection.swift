@@ -151,7 +151,7 @@ extension HubStore {
             tasks = [:]; taskEvents = [:]; taskTools = [:]; taskStreamText = [:]; taskUnsequencedToolTick = [:]; taskFetchedMaxSeq = [:]
             liveTurns = [:]; expandedLiveTurnIds = []; expandedAgentReplyIds = []
             syncLiveTurns(from: list)
-            ripples = [:]; ripplePosts = [:]; rippleEventSeq = [:]
+            ripples = [:]; ripplePosts = [:]; rippleEventSeq = [:]; rippleFetchedMaxSeq = [:]
             cacheWindowProfiles = []; activeCacheProbes = []; contextStats = nil
             projects = []; projectStatuses = [:]; projectsLoading = false; projectsSyncingIds = []; projectsSyncingAll = false
             resetModelsCache()
@@ -204,8 +204,16 @@ extension HubStore {
                             self.persistBotCacheImmediate(botId: b.id, messages: merged, etag: "")
                         }
                         if let m = pickLastPreviewMessage(from: items), self.last[b.id] != m {
-                            self.last[b.id] = m
-                            self.scheduleBotSnapshotPersist()
+                            let existingIsNewer: Bool = {
+                                guard let cur = self.last[b.id],
+                                      let curD = parseISO(cur.createdAt),
+                                      let inD = parseISO(m.createdAt) else { return false }
+                                return curD > inD
+                            }()
+                            if !existingIsNewer {
+                                self.last[b.id] = m
+                                self.scheduleBotSnapshotPersist()
+                            }
                         }
                     }
                 }
@@ -525,7 +533,7 @@ extension HubStore {
             tasks = [:]; taskEvents = [:]; taskTools = [:]; taskStreamText = [:]; taskUnsequencedToolTick = [:]; taskFetchedMaxSeq = [:]
             liveTurns = [:]; expandedLiveTurnIds = []; expandedAgentReplyIds = []
             syncLiveTurns(from: list)
-            ripples = [:]; ripplePosts = [:]; rippleEventSeq = [:]
+            ripples = [:]; ripplePosts = [:]; rippleEventSeq = [:]; rippleFetchedMaxSeq = [:]
             cacheWindowProfiles = []; activeCacheProbes = []; contextStats = nil
             projects = []; projectStatuses = [:]; projectsLoading = false; projectsSyncingIds = []; projectsSyncingAll = false
             resetModelsCache()
@@ -590,6 +598,7 @@ extension HubStore {
         taskStreamText = [:]
         taskUnsequencedToolTick = [:]
         taskFetchedMaxSeq = [:]
+        rippleFetchedMaxSeq = [:]
         liveTurns = [:]
         expandedLiveTurnIds = []
         expandedAgentReplyIds = []

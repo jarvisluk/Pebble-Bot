@@ -1072,18 +1072,24 @@ func (h *Hub) enqueueTurnJob(ctx context.Context, botID, prompt string, opts Sen
 	if internalWakeup {
 		jobUserMsgID = ""
 	}
+	countsAsUserQueued := !internalWakeup && !isAutoCompactSource(opts) && opts.FromBotID == ""
 	job := turnJob{
-		ctx:             ctx,
-		prompt:          prompt,
-		attachments:     atts,
-		opts:            opts,
-		userMsgID:       jobUserMsgID,
-		queuedSessionID: queuedSessID,
+		ctx:                ctx,
+		prompt:             prompt,
+		attachments:        atts,
+		opts:               opts,
+		userMsgID:          jobUserMsgID,
+		queuedSessionID:    queuedSessID,
+		queuedTurn:         queuedTurn,
+		countsAsUserQueued: countsAsUserQueued,
 	}
 	if withResp {
 		job.respCh = make(chan turnResponse, 1)
 	}
 	lane.queued.Add(1)
+	if countsAsUserQueued {
+		lane.queuedUser.Add(1)
+	}
 	lane.ch <- job
 	lane.enqueueMu.Unlock()
 
