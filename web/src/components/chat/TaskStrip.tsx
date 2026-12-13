@@ -3,11 +3,12 @@ import type { BotStatus, BotTask, NodeInfo, ResolvedLang, Ripple } from '../../t
 import { translate } from '../../lib/i18n';
 import { formatDurationMs } from '../../lib/theme';
 import {
-  activeTasksForStrip,
   formatTaskPlacement,
   isRippleActive,
   isSubBotRunning,
+  isTaskActive,
   resolveRemoteDeviceName,
+  stripTasksWithRecent,
   subBotAvatarSeed,
   subBotLabel,
   taskElapsedMs,
@@ -39,7 +40,17 @@ export const TaskStrip: React.FC<TaskStripProps> = ({
 }) => {
   const t = (k: string, vars?: Record<string, string | number>) => translate(lang, k, vars);
   const [expanded, setExpanded] = useState(false);
+  const [dismissedIds, setDismissedIds] = useState<Set<string>>(() => new Set());
   const [nowMs, setNowMs] = useState(() => Date.now());
+
+  const dismissTask = (taskId: string) => {
+    setDismissedIds((prev) => {
+      if (prev.has(taskId)) return prev;
+      const next = new Set(prev);
+      next.add(taskId);
+      return next;
+    });
+  };
 
   const activeRipples = useMemo(
     () => ripples.filter((r) => isRippleActive(r.status)).slice(0, 3),
@@ -50,8 +61,14 @@ export const TaskStrip: React.FC<TaskStripProps> = ({
     [activeRipples]
   );
   const standaloneActiveTasks = useMemo(
-    () => activeTasksForStrip(tasks.filter((tk) => !tk.rippleId || !activeRippleIds.has(tk.rippleId)), 6),
-    [tasks, activeRippleIds]
+    () =>
+      stripTasksWithRecent(
+        tasks.filter((tk) => !tk.rippleId || !activeRippleIds.has(tk.rippleId)),
+        dismissedIds,
+        6,
+        nowMs
+      ),
+    [tasks, activeRippleIds, dismissedIds, nowMs]
   );
 
   useEffect(() => {
@@ -157,12 +174,16 @@ export const TaskStrip: React.FC<TaskStripProps> = ({
               const statusKey = `taskStatus_${task.status}`;
               const statusLabel = translate(lang, statusKey) === statusKey ? task.status : t(statusKey);
 
+              const isActive = isTaskActive(task.status);
               return (
                 <div key={task.id} className="task-card-wrap">
                   <button
                     type="button"
                     className="task-card"
-                    onClick={() => onInspectTask(task.id)}
+                    onClick={() => {
+                      if (!isActive) dismissTask(task.id);
+                      onInspectTask(task.id);
+                    }}
                   >
                     <BotAvatar
                       id={subBotAvatarSeed(task)}
@@ -209,11 +230,24 @@ export const TaskStrip: React.FC<TaskStripProps> = ({
                     </div>
                     <div className="task-card-acts">
                       <span className={`task-pill ${tone}`}>
-                        <span className="task-dot pulse" />
+                        {isActive && <span className="task-dot pulse" />}
                         <span>{statusLabel}</span>
                       </span>
                     </div>
                   </button>
+                  {!isActive && (
+                    <button
+                      type="button"
+                      className="task-dismiss"
+                      aria-label={t('close')}
+                      title={t('close')}
+                      onClick={() => dismissTask(task.id)}
+                    >
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                        <path d="M18 6 6 18M6 6l12 12" />
+                      </svg>
+                    </button>
+                  )}
                 </div>
               );
             })}

@@ -244,6 +244,10 @@ func (h *Hub) RunIsolated(ctx context.Context, botID, prompt string, opts Isolat
 }
 
 func (h *Hub) AppendRoutineReceipt(botID, routineName, text string, durMs int64, costUSD float64, inTok, outTok int) state.ChatMessage {
+	return h.AppendRoutineReceiptWithStage(botID, routineName, text, durMs, costUSD, inTok, outTok, nil)
+}
+
+func (h *Hub) AppendRoutineReceiptWithStage(botID, routineName, text string, durMs int64, costUSD float64, inTok, outTok int, stage *state.StageRef) state.ChatMessage {
 	var sessID string
 	var turn int
 	if h.store != nil {
@@ -259,6 +263,7 @@ func (h *Hub) AppendRoutineReceipt(botID, routineName, text string, durMs int64,
 		Role:         "assistant",
 		From:         "routine:" + routineName,
 		Text:         text,
+		Stage:        stage,
 		DurationMs:   durMs,
 		CostUSD:      costUSD,
 		InputTokens:  inTok,

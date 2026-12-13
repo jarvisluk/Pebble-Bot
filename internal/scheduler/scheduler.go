@@ -926,10 +926,14 @@ func (s *Scheduler) executeReserved(ctx context.Context, botID string, sched con
 	run.Status = "ok"
 	run.Output = strings.TrimSpace(finishedTask.Output)
 
+	var taskStage *state.StageRef
+	if finishedTask != nil {
+		taskStage = hub.TaskStageRef(*finishedTask)
+	}
 	effectiveDelivery := delivery
 	if delivery == config.RoutineDeliveryNotify {
 		msg := fmt.Sprintf("[Routine notification: %s]\n%s", sched.Name, run.Output)
-		if _, sendErr := s.hub.Send(ctx, botID, msg, hub.SendOptions{Source: "routine:" + sched.Name}); sendErr != nil {
+		if _, sendErr := s.hub.Send(ctx, botID, msg, hub.SendOptions{Source: "routine:" + sched.Name, Stage: taskStage}); sendErr != nil {
 			log.Printf("[scheduler] main notify failed %s/%s, falling back to receipt: %v", botID, rid, sendErr)
 			effectiveDelivery = config.RoutineDeliveryReceipt
 			run.Delivery = config.RoutineDeliveryReceipt
@@ -945,7 +949,7 @@ func (s *Scheduler) executeReserved(ctx context.Context, botID string, sched con
 	}
 
 	if effectiveDelivery == config.RoutineDeliveryReceipt {
-		s.hub.AppendRoutineReceipt(botID, sched.Name, run.Output, run.DurationMs, run.CostUSD, run.InputTokens, run.OutputTokens)
+		s.hub.AppendRoutineReceiptWithStage(botID, sched.Name, run.Output, run.DurationMs, run.CostUSD, run.InputTokens, run.OutputTokens, taskStage)
 	}
 
 	s.commitWatchState(watchOut.pendingState)

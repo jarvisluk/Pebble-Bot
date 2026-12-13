@@ -17,6 +17,7 @@ type SendOptions struct {
 	FromBotID string
 	Hop       int
 	MediaIDs  []string
+	Stage     *state.StageRef
 	OnText    func(chunk string)
 	OnToolUse func(toolName string)
 

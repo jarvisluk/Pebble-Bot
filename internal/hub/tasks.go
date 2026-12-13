@@ -3794,6 +3794,28 @@ func (h *Hub) deliverTaskBotReply(task state.BotTask, hop int) {
 	})
 }
 
+func TaskStageRef(task state.BotTask) *state.StageRef {
+	id := strings.TrimSpace(task.ID)
+	if id == "" {
+		return nil
+	}
+	title := strings.TrimSpace(task.Title)
+	if title == "" {
+		if alias := strings.TrimSpace(task.Alias); alias != "" {
+			title = "@" + alias
+		} else {
+			title = id
+		}
+	}
+	return &state.StageRef{
+		ID:       "task:" + id,
+		Kind:     "task",
+		TaskID:   id,
+		Title:    title,
+		Subtitle: string(task.Status),
+	}
+}
+
 func (h *Hub) deliverTaskResult(task state.BotTask, hop int) {
 	label := strings.TrimSpace(task.Title)
 	if label == "" {
@@ -3829,6 +3851,7 @@ func (h *Hub) deliverTaskResult(task state.BotTask, hop int) {
 			Role:         "assistant",
 			From:         "task:" + label,
 			Text:         text,
+			Stage:        TaskStageRef(task),
 			Tools:        task.Tools,
 			DurationMs:   task.DurationMs,
 			CostUSD:      task.CostUSD,
@@ -3892,6 +3915,7 @@ func (h *Hub) deliverTaskResult(task state.BotTask, hop int) {
 			if _, err := h.Send(ctx, t.BotID, msg, SendOptions{
 				Source: "task:" + t.ID,
 				Hop:    nextHop,
+				Stage:  TaskStageRef(t),
 			}); err != nil {
 				if !errors.Is(err, context.Canceled) {
 					log.Printf("[tasks] wake bot=%s for task=%s failed: %v", t.BotID, t.ID, err)

@@ -193,8 +193,45 @@ func visibleSubBotsForSidebar(tasks: [BotTask], ripples: [Ripple]) -> SidebarSub
     )
 }
 
-private func stripTasks(from allTasks: [BotTask], activeRippleIds: Set<String>) -> [BotTask] {
-    Array(allTasks.filter { $0.isActive && !activeRippleIds.contains($0.rippleId ?? "") }.prefix(6))
+private let recentTerminalStripWindowSeconds: TimeInterval = 15 * 60
+
+private func parseTaskTimestamp(_ raw: String?) -> Date? {
+    guard let s = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty else { return nil }
+    let f1 = ISO8601DateFormatter()
+    f1.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+    if let d = f1.date(from: s) { return d }
+    let f2 = ISO8601DateFormatter()
+    f2.formatOptions = [.withInternetDateTime]
+    return f2.date(from: s)
+}
+
+private func isRecentTerminalForStrip(_ task: BotTask, now: Date) -> Bool {
+    guard !task.isActive else { return false }
+    if task.status == "failed" { return true }
+    guard task.status == "completed" || task.status == "cancelled" else { return false }
+    guard let ts = parseTaskTimestamp(task.finishedAt ?? task.startedAt ?? task.createdAt) else {
+        return false
+    }
+    return now.timeIntervalSince(ts) <= recentTerminalStripWindowSeconds
+}
+
+private func stripTasks(
+    from allTasks: [BotTask],
+    activeRippleIds: Set<String>,
+    dismissed: Set<String>,
+    now: Date = Date()
+) -> [BotTask] {
+    let candidates = allTasks.filter { tk in
+        guard !activeRippleIds.contains(tk.rippleId ?? "") else { return false }
+        if tk.isActive { return true }
+        if dismissed.contains(tk.id) { return false }
+        return isRecentTerminalForStrip(tk, now: now)
+    }
+    let sorted = candidates.sorted { a, b in
+        if a.isActive != b.isActive { return a.isActive && !b.isActive }
+        return (a.finishedAt ?? a.createdAt ?? "") > (b.finishedAt ?? b.createdAt ?? "")
+    }
+    return Array(sorted.prefix(6))
 }
 
 struct BotChatTaskStrip: View {
@@ -217,7 +254,11 @@ struct BotChatTaskStrip: View {
     }
 
     private var items: [BotTask] {
-        stripTasks(from: hub.tasks[botId] ?? [], activeRippleIds: activeRippleIds)
+        stripTasks(
+            from: hub.tasks[botId] ?? [],
+            activeRippleIds: activeRippleIds,
+            dismissed: hub.dismissedStripTaskIds
+        )
     }
 
     private var maxCapsuleWidth: CGFloat {
@@ -307,43 +348,62 @@ struct BotChatTaskStrip: View {
         let routing = taskRoutingDisplay(for: task.placement, nodes: hub.nodes, hub: hub)
         let activeTool = task.status == "running" ? (hub.taskTools[task.id] ?? "") : ""
         let harness = (task.harness ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let isTerminal = !task.isActive
+        let strokeColor: Color = (task.isWaiting || task.status == "failed" || task.status == "completed")
+            ? vis.fg.opacity(0.42)
+            : p.s2
 
-        return Button {
-            onSelectTask(task)
-        } label: {
-            HStack(spacing: 6) {
-                BotAvatar(
-                    id: subBotAvatarSeed(task),
-                    size: 16,
-                    color: parentBotColorHex(task.botId.isEmpty ? botId : task.botId, bots: hub.bots),
-                    busy: isSubBotRunning(task.status),
-                    subBot: true
-                )
+        return HStack(spacing: 4) {
+            Button {
+                if isTerminal {
+                    hub.dismissedStripTaskIds.insert(task.id)
+                }
+                onSelectTask(task)
+            } label: {
+                HStack(spacing: 6) {
+                    BotAvatar(
+                        id: subBotAvatarSeed(task),
+                        size: 16,
+                        color: parentBotColorHex(task.botId.isEmpty ? botId : task.botId, bots: hub.bots),
+                        busy: isSubBotRunning(task.status),
+                        subBot: true
+                    )
 
-                Text(subBotLabel(task))
-                    .font(AppFont.font(.caption, weight: .semibold))
-                    .foregroundStyle(p.text)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .layoutPriority(1)
-
-                if let routing {
-                    Text(routing.modeLabel)
-                        .font(AppFont.font(.caption, weight: .medium))
-                        .foregroundStyle(routing.isRemote ? p.lilacInk : p.text2)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(routing.isRemote ? p.lilac : p.s1, in: Capsule())
+                    Text(subBotLabel(task))
+                        .font(AppFont.font(.caption, weight: .semibold))
+                        .foregroundStyle(p.text)
                         .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
-                        .layoutPriority(2)
-                    if let summary = routing.summary {
-                        Text(summary)
-                            .font(AppFont.font(.caption))
-                            .foregroundStyle(p.text2)
+                        .truncationMode(.tail)
+                        .layoutPriority(1)
+
+                    if let routing {
+                        Text(routing.modeLabel)
+                            .font(AppFont.font(.caption, weight: .medium))
+                            .foregroundStyle(routing.isRemote ? p.lilacInk : p.text2)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(routing.isRemote ? p.lilac : p.s1, in: Capsule())
                             .lineLimit(1)
-                            .truncationMode(.tail)
-                            .layoutPriority(0)
+                            .fixedSize(horizontal: true, vertical: false)
+                            .layoutPriority(2)
+                        if let summary = routing.summary {
+                            Text(summary)
+                                .font(AppFont.font(.caption))
+                                .foregroundStyle(p.text2)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                                .layoutPriority(0)
+                        } else if let deviceLabel {
+                            Text(deviceLabel)
+                                .font(AppFont.font(.caption, weight: .medium))
+                                .foregroundStyle(p.lilacInk)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(p.lilac, in: Capsule())
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                                .layoutPriority(1)
+                        }
                     } else if let deviceLabel {
                         Text(deviceLabel)
                             .font(AppFont.font(.caption, weight: .medium))
@@ -355,55 +415,62 @@ struct BotChatTaskStrip: View {
                             .truncationMode(.tail)
                             .layoutPriority(1)
                     }
-                } else if let deviceLabel {
-                    Text(deviceLabel)
-                        .font(AppFont.font(.caption, weight: .medium))
-                        .foregroundStyle(p.lilacInk)
+
+                    if !harness.isEmpty {
+                        Text(harness)
+                            .font(AppFont.font(.caption, design: .monospaced))
+                            .foregroundStyle(p.text2)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                            .layoutPriority(2)
+                    }
+
+                    if !activeTool.isEmpty {
+                        Text(activeTool)
+                            .font(AppFont.font(.caption, design: .monospaced))
+                            .foregroundStyle(pal.accent)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .layoutPriority(0)
+                    }
+
+                    Text(taskStatusText(task.status, hub: hub))
+                        .font(AppFont.font(.caption, weight: .semibold))
+                        .foregroundStyle(vis.fg)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)
-                        .background(p.lilac, in: Capsule())
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                        .layoutPriority(1)
-                }
-
-                if !harness.isEmpty {
-                    Text(harness)
-                        .font(AppFont.font(.caption, design: .monospaced))
-                        .foregroundStyle(p.text2)
+                        .background(vis.bg, in: Capsule())
                         .lineLimit(1)
                         .fixedSize(horizontal: true, vertical: false)
-                        .layoutPriority(2)
+                        .layoutPriority(3)
                 }
-
-                if !activeTool.isEmpty {
-                    Text(activeTool)
-                        .font(AppFont.font(.caption, design: .monospaced))
-                        .foregroundStyle(pal.accent)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                        .layoutPriority(0)
-                }
-
-                Text(taskStatusText(task.status, hub: hub))
-                    .font(AppFont.font(.caption, weight: .semibold))
-                    .foregroundStyle(vis.fg)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(vis.bg, in: Capsule())
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
-                    .layoutPriority(3)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .frame(maxWidth: isTerminal ? max(160, maxCapsuleWidth - 48) : maxCapsuleWidth, alignment: .leading)
+                .background(p.card, in: Capsule())
+                .overlay(Capsule().stroke(strokeColor, lineWidth: 0.75))
+                .hubCompactPillHitTarget()
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .frame(maxWidth: maxCapsuleWidth, alignment: .leading)
-            .background(p.card, in: Capsule())
-            .overlay(Capsule().stroke(task.isWaiting ? vis.fg.opacity(0.45) : p.s2, lineWidth: 0.75))
-            .hubCompactPillHitTarget()
+            .buttonStyle(PressStyle())
+            .accessibilityLabel("\(subBotLabel(task)), \(taskStatusText(task.status, hub: hub))")
+
+            if isTerminal {
+                Button {
+                    hub.dismissedStripTaskIds.insert(task.id)
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(AppFont.font(.caption, weight: .semibold))
+                        .foregroundStyle(p.text2)
+                        .padding(6)
+                        .background(p.card, in: Circle())
+                        .overlay(Circle().stroke(p.s2, lineWidth: 0.75))
+                        .hubTouchTarget()
+                }
+                .buttonStyle(PressStyle())
+                .accessibilityLabel(hub.t("close"))
+                .help(hub.t("close"))
+            }
         }
-        .buttonStyle(PressStyle())
-        .accessibilityLabel("\(subBotLabel(task)), \(taskStatusText(task.status, hub: hub))")
     }
 }
 

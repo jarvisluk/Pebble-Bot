@@ -107,6 +107,7 @@ final class HubStore {
     var dismissedUpdateVersion = ""
     var routines: [String: [RoutineItem]] = [:]
     var tasks: [String: [BotTask]] = [:]
+    var dismissedStripTaskIds: Set<String> = []
     var taskEvents: [String: [BotTaskEvent]] = [:]
     var taskTools: [String: String] = [:]
     var taskStreamText: [String: String] = [:]
