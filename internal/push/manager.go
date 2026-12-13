@@ -134,6 +134,7 @@ type Manager struct {
 	activeTakeover        map[string]string
 	knownQuestions        map[string]bool
 	knownApprovals        map[string]bool
+	knownSecrets          map[string]bool
 	activeApprovalBots    map[string]bool
 	approvalSummary       map[string]string
 	botNames              map[string]string
@@ -222,6 +223,7 @@ func NewManagerWithSender(store *state.Store, sender Sender) *Manager {
 		activeTakeover:     make(map[string]string),
 		knownQuestions:     make(map[string]bool),
 		knownApprovals:     make(map[string]bool),
+		knownSecrets:       make(map[string]bool),
 		activeApprovalBots: make(map[string]bool),
 		approvalSummary:    make(map[string]string),
 		botNames:           make(map[string]string),
@@ -400,6 +402,8 @@ func (m *Manager) processEvent(evt rawEvent) {
 		m.handleQuestions(evt.Payload)
 	case "approvals":
 		m.handleApprovals(evt.Payload)
+	case "secret_requests":
+		m.handleSecrets(evt.Payload)
 	case "routine_run":
 		m.handleRoutineRun(evt.BotID, evt.Payload)
 	}
@@ -411,6 +415,7 @@ func isActiveCloneStatus(status string) bool {
 		state.TaskStatusRunning,
 		state.TaskStatusWaitingApproval,
 		state.TaskStatusWaitingQuestion,
+		state.TaskStatusWaitingSecret,
 		state.TaskStatusWaitingTakeover:
 		return true
 	default:

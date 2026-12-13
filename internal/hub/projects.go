@@ -3290,6 +3290,7 @@ func isActiveOrWaitingTaskStatus(status string) bool {
 		state.TaskStatusPausedQuota,
 		state.TaskStatusWaitingApproval,
 		state.TaskStatusWaitingQuestion,
+		state.TaskStatusWaitingSecret,
 		state.TaskStatusWaitingTakeover:
 		return true
 	default:

@@ -33,6 +33,7 @@ func APICommandGroups() []string {
 		"stage",
 		"terminal",
 		"card",
+		"secret",
 		"settings",
 		"session",
 		"cache",
@@ -65,6 +66,8 @@ func runCommand(ctx context.Context, args []string, cwd string, stdout, stderr i
 		err = runTerminalCmd(ctx, rest, cwd, stdout, stderr)
 	case "card":
 		err = runCardCmd(ctx, rest, cwd, stdout, stderr)
+	case "secret":
+		err = runSecretCmd(ctx, rest, cwd, stdout, stderr)
 	case "settings":
 		err = runSettingsCmd(ctx, rest, cwd, stdout, stderr)
 	case "session":

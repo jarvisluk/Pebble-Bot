@@ -110,11 +110,15 @@ func (h *Hub) DrainActivity() DrainActivity {
 	questionsCount := len(h.questions)
 	h.questionsMu.Unlock()
 
+	h.secretsMu.Lock()
+	secretsCount := len(h.secrets)
+	h.secretsMu.Unlock()
+
 	takeoversCount := 0
 	if h.desktop != nil {
 		takeoversCount = len(h.desktop.ListTakeovers())
 	}
-	act.PendingInputs = approvalsCount + questionsCount + takeoversCount
+	act.PendingInputs = approvalsCount + questionsCount + secretsCount + takeoversCount
 
 	return act
 }

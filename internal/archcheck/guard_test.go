@@ -713,6 +713,8 @@ func TestMediaDirSingleSource(t *testing.T) {
 		"state/mirrors/repo.git/HEAD",
 		"state/self-app.zip",
 		"state/update.json",
+		"state/secrets",
+		"state/secrets/s_deadbeef",
 		"state/media/.env",
 		"state/media/../hub.db",
 	} {

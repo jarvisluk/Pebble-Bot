@@ -1065,6 +1065,7 @@ func (h *Hub) DeleteBot(botID string) error {
 	}
 	h.CancelApprovalsByBot(botID)
 	h.CancelQuestionsByBot(botID)
+	h.CancelSecretsByBot(botID)
 	h.clearSessionAllow(botID)
 	h.RevokeBotToken(botID)
 	if h.localDeskPool != nil {

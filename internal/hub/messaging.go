@@ -1047,6 +1047,7 @@ func (h *Hub) Interrupt(botID string) (bool, error) {
 		}
 		h.cancelMainSessionApprovalsByBot(botID)
 		h.cancelMainSessionQuestionsByBot(botID)
+		h.cancelMainSessionSecretsByBot(botID)
 	}
 	h.emitStatus(lane)
 	return interrupted, nil

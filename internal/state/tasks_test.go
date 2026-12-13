@@ -16,7 +16,7 @@ func TestIsTaskTerminalStatus(t *testing.T) {
 			t.Fatalf("expected %q to be terminal", st)
 		}
 	}
-	nonTerminal := []string{"", TaskStatusQueued, TaskStatusRunning, TaskStatusWaitingApproval, TaskStatusWaitingQuestion, TaskStatusWaitingTakeover}
+	nonTerminal := []string{"", TaskStatusQueued, TaskStatusRunning, TaskStatusWaitingApproval, TaskStatusWaitingQuestion, TaskStatusWaitingSecret, TaskStatusWaitingTakeover}
 	for _, st := range nonTerminal {
 		if IsTaskTerminalStatus(st) {
 			t.Fatalf("expected %q to be non-terminal", st)

@@ -612,6 +612,7 @@ func (h *Hub) ApplyPortableBundleWithOptions(bundle config.PortableBundle, opts 
 		}
 		h.CancelApprovalsByBot(rem.botID)
 		h.CancelQuestionsByBot(rem.botID)
+		h.CancelSecretsByBot(rem.botID)
 		h.clearSessionAllow(rem.botID)
 		h.RevokeBotToken(rem.botID)
 		if h.localDeskPool != nil {

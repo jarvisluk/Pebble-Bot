@@ -96,6 +96,7 @@ func CoreToolNames() []string {
 		"send_card",
 		"desktop_task",
 		"request_takeover",
+		"request_secret",
 	}
 }
 
@@ -113,6 +114,7 @@ func FullToolNames() []string {
 		"send_card",
 		"desktop_task",
 		"request_takeover",
+		"request_secret",
 		"node_exec",
 		"node_file",
 		"task_spawn",
@@ -141,6 +143,7 @@ func ComputerUseToolNames() []string {
 		"node_exec",
 		"node_file",
 		"request_takeover",
+		"request_secret",
 	}
 }
 
@@ -722,6 +725,85 @@ func toolDefinitions() []map[string]any {
 					},
 				},
 				"required": []string{"reason"},
+			},
+		},
+		{
+			"name":        "request_secret",
+			"description": "Ask the user for sensitive credentials (website login, 2FA/OTP code, sudo password, SSH key, API token, pairing code) via a private secret card that never enters chat history or LLM context. Writes to a 0600 file on the local Hub or target remote node (delivery='file', default) or returns a one-time secretRef for Pebble settings. For sudo: use delivery='file' and run `sudo -S -p '' <cmd> < \"$file\"`. For website login: pass preset='website_login', url, and fields=[email/username, password]; if the user prefers logging in via browser/desktop, status='takeover_requested' is returned so you can call request_takeover. Always run `pebble secret revoke <secretId>` when finished.",
+			"inputSchema": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"label": map[string]any{
+						"type":        "string",
+						"description": "Short title shown on the secret card (required unless passing value/values directly).",
+					},
+					"reason": map[string]any{
+						"type":        "string",
+						"description": "One-sentence explanation of why this credential is needed.",
+					},
+					"preset": map[string]any{
+						"type":        "string",
+						"enum":        []string{"website_login", "terminal_secret", "otp", "api_token"},
+						"description": "Optional card preset controlling autofill and UI hints.",
+					},
+					"delivery": map[string]any{
+						"type":        "string",
+						"enum":        []string{"file", "secretRef"},
+						"description": "Delivery mode: 'file' (default; writes 0600 temp file on target node) or 'secretRef' (one-time reference for Pebble settings). Always 'file' when fields or value are used or inside computer_use workers.",
+					},
+					"nodeId": map[string]any{
+						"type":        "string",
+						"description": "Optional target node ID where the 0600 file should be written (omit or 'local' for Hub host).",
+					},
+					"url": map[string]any{
+						"type":        "string",
+						"description": "Optional http/https login URL for website_login cards (displayed with host chip and optional 1Password matching).",
+					},
+					"placeholder": map[string]any{
+						"type":        "string",
+						"description": "Optional input placeholder for single-field prompts.",
+					},
+					"multiline": map[string]any{
+						"type":        "boolean",
+						"description": "Optional (single-field only): render multiline monospace input with local file import (for SSH keys/certificates).",
+					},
+					"fields": map[string]any{
+						"type":        "array",
+						"description": "Optional list of 1-8 fields for multi-field prompts (e.g. username + password).",
+						"items": map[string]any{
+							"type": "object",
+							"properties": map[string]any{
+								"name":        map[string]any{"type": "string"},
+								"label":       map[string]any{"type": "string"},
+								"kind":        map[string]any{"type": "string", "enum": []string{"username", "email", "password", "otp", "token", "text"}},
+								"secret":      map[string]any{"type": "boolean"},
+								"placeholder": map[string]any{"type": "string"},
+								"required":    map[string]any{"type": "boolean"},
+							},
+							"required": []string{"name"},
+						},
+					},
+					"ttlSec": map[string]any{
+						"type":        "integer",
+						"description": "Optional temp file/ref lifetime in seconds (default 1800 = 30 min, max 86400 = 24h).",
+					},
+					"timeoutSec": map[string]any{
+						"type":        "integer",
+						"description": "Optional timeout waiting for user submission in seconds (default 600, max 3600).",
+					},
+					"value": map[string]any{
+						"type":        "string",
+						"description": "Optional escape hatch: if the user already pasted a secret in chat, store it directly into a 0600 file without prompting.",
+					},
+					"clientRequestId": map[string]any{
+						"type":        "string",
+						"description": "Optional idempotency key to avoid duplicate cards on retry.",
+					},
+					"allowTakeover": map[string]any{
+						"type":        "boolean",
+						"description": "Optional override for showing the 'Switch to remote desktop' button.",
+					},
+				},
 			},
 		},
 		{
@@ -1661,6 +1743,20 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 			return resp.Note, false
 		}
 		return "Manual takeover completed; you may continue.", false
+
+	case "request_secret":
+		var args pebbleapi.SecretRequest
+		if err := json.Unmarshal(rawArgs, &args); err != nil {
+			return "invalid request_secret arguments: " + err.Error(), true
+		}
+		if args.TaskID == "" {
+			args.TaskID = strings.TrimSpace(config.LookupEnv("PEBBLE_TASK_ID", ""))
+		}
+		body, err := s.client.RequestSecret(ctx, args)
+		if err != nil {
+			return err.Error(), true
+		}
+		return pebbleapi.PrettyJSON(body), false
 
 	case "recall_session":
 		var args struct {

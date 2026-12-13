@@ -4,6 +4,7 @@ import (
 	"bot-hub/internal/desktop"
 	"bot-hub/internal/harness"
 	"bot-hub/internal/protocol"
+	"bot-hub/internal/secretstore"
 	"bot-hub/internal/update"
 	"bot-hub/internal/worktree"
 	"bytes"
@@ -185,6 +186,9 @@ type Agent struct {
 
 	deskMu sync.Mutex
 	desk   *desktop.EnginePool
+
+	secretsMu sync.Mutex
+	secrets   *secretstore.Store
 
 	projSyncMu   sync.Mutex
 	projRelays   map[string]nodeProjectRelayMeta
@@ -480,6 +484,13 @@ func (a *Agent) Close() {
 	}
 	if ownsReg && reg != nil {
 		reg.Close()
+	}
+	a.secretsMu.Lock()
+	sec := a.secrets
+	a.secrets = nil
+	a.secretsMu.Unlock()
+	if sec != nil {
+		sec.Close()
 	}
 	a.deskMu.Lock()
 	d := a.desk
@@ -1008,6 +1019,10 @@ func (a *Agent) execute(ctx context.Context, cmd Command) Result {
 	switch cmd.Action {
 	case "exec":
 		return a.execShell(ctx, cmd.Args)
+	case "secret_write":
+		return a.secretWrite(cmd.Args)
+	case "secret_revoke":
+		return a.secretRevoke(cmd.Args)
 	case "file_read":
 		return a.fileRead(cmd.Args)
 	case "file_write":

@@ -71,7 +71,7 @@ func RequiredPerm(action string) (string, error) {
 	case "file_read", "file_write", "file_list",
 		"project_probe", "project_context", "project_attach", "project_sync", "project_checkout":
 		return PermFiles, nil
-	case "exec", "osascript":
+	case "exec", "osascript", "secret_write", "secret_revoke":
 		return PermExec, nil
 	case "screenshot", "open",
 		"desktop_status", "desktop_permissions", "desktop_permission_request",

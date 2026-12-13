@@ -46,6 +46,7 @@ const (
 	CapDesktopAdmin    Capability = "desktop.admin"
 	CapStageOpen       Capability = "stage.open"
 	CapCardSend        Capability = "card.send"
+	CapSecretRequest   Capability = "secret.request"
 	CapUpdate          Capability = "update"
 )
 
@@ -54,6 +55,7 @@ func ComputerUseCapabilities() []Capability {
 		CapNodeExec,
 		CapNodeFile,
 		CapDesktopTakeover,
+		CapSecretRequest,
 	}
 }
 
@@ -105,7 +107,7 @@ func (p Policy) Check(cap Capability, actionLabel string) error {
 	}
 	if p.IsComputerUse() {
 		switch cap {
-		case CapNodeExec, CapNodeFile, CapDesktopTakeover:
+		case CapNodeExec, CapNodeFile, CapDesktopTakeover, CapSecretRequest:
 			return nil
 		default:
 			return fmt.Errorf("%s cannot be called from inside a computer-use worker", label)

@@ -443,6 +443,7 @@ func (h *Hub) executeRemoteBotTaskTurn(
 						cur.Status != st &&
 						cur.Status != state.TaskStatusWaitingApproval &&
 						cur.Status != state.TaskStatusWaitingQuestion &&
+						cur.Status != state.TaskStatusWaitingSecret &&
 						cur.Status != state.TaskStatusWaitingTakeover {
 						cur.Status = st
 						if dispatchSeq > 0 {
@@ -539,6 +540,7 @@ func (h *Hub) handleRemoteNodeOffline(nodeID string, activeTaskIDs []string) {
 	for tid := range seen {
 		h.CancelApprovalsByTask(tid)
 		h.CancelQuestionsByTask(tid)
+		h.CancelSecretsByTask(tid)
 		if h.desktop != nil {
 			h.desktop.CancelTakeoversByTask(tid)
 		}
@@ -556,6 +558,7 @@ func (h *Hub) handleRemoteNodeOffline(nodeID string, activeTaskIDs []string) {
 			state.TaskStatusRunning,
 			state.TaskStatusWaitingApproval,
 			state.TaskStatusWaitingQuestion,
+			state.TaskStatusWaitingSecret,
 			state.TaskStatusWaitingTakeover,
 		} {
 			tasks, err := h.store.ListBotTasks("", state.TaskListFilter{Status: status, Limit: 200})
@@ -574,6 +577,7 @@ func (h *Hub) handleRemoteNodeOffline(nodeID string, activeTaskIDs []string) {
 				}
 				h.CancelApprovalsByTask(t.ID)
 				h.CancelQuestionsByTask(t.ID)
+				h.CancelSecretsByTask(t.ID)
 				if h.desktop != nil {
 					h.desktop.CancelTakeoversByTask(t.ID)
 				}
@@ -616,6 +620,7 @@ func (h *Hub) handleRemoteNodeReconnected(nodeID string, info node.NodeInfo, act
 		state.TaskStatusRunning,
 		state.TaskStatusWaitingApproval,
 		state.TaskStatusWaitingQuestion,
+		state.TaskStatusWaitingSecret,
 		state.TaskStatusWaitingTakeover,
 	} {
 		tasks, err := h.store.ListBotTasks("", state.TaskListFilter{Status: status, Limit: 200})
