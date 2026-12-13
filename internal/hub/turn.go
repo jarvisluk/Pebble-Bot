@@ -1598,6 +1598,15 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			effectivePrompt = h.buildTurnPromptForSession(bot, prompt, isFreshSession, userMsgID, platPath, pendingReceipts, pendingTasks, memSnapshot)
 		}
 
+		var terminalCursors map[string]int64
+		if !isSlashCmd && !isAutoCompact && !strings.HasPrefix(strings.TrimSpace(opts.Source), "terminal:") {
+			var termBlock string
+			termBlock, terminalCursors = h.peekTerminalContext(bot.ID, "")
+			if termBlock != "" {
+				effectivePrompt = termBlock + "\n\n" + effectivePrompt
+			}
+		}
+
 		// Append-only mid-session projects delta (preserves Turn-1 prefix cache).
 		if !isFreshSession && handoffKind != handoffSeed && !isSlashCmd && !isAutoCompact && effectiveRuntimeSessionID != "" {
 			if lane.projectsContextDeltaNeeded(sess.ID, bot.Harness, effectiveRuntimeSessionID, currentProjCtx) {
@@ -2220,6 +2229,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			}
 			_ = h.store.MarkReceiptsInjected(receiptIDs)
 		}
+		h.commitTerminalContext(terminalCursors)
 
 		res.Tools = tools
 		if opts.FromBotID != "" {

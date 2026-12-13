@@ -18,6 +18,7 @@ import type {
   StageRef,
   StageTab,
   TakeoverRequest,
+  TerminalSession,
 } from '../types';
 import { DEFAULT_CONTEXT_WINDOW_TOKENS } from '../lib/contextStats';
 import type { DesktopFullscreenMode } from '../lib/desktopFullscreen';
@@ -48,6 +49,7 @@ import { StageNewTabPane } from './stage/StageNewTabPane';
 import { StageRipplePane } from './stage/StageRipplePane';
 import { StageTabBar } from './stage/StageTabBar';
 import { StageTaskPane } from './stage/StageTaskPane';
+import { StageTerminalPane } from './stage/StageTerminalPane';
 
 interface StageShellProps {
   authenticated?: boolean;
@@ -55,6 +57,8 @@ interface StageShellProps {
   deskChatOpen: boolean;
   botStageState?: BotStageState;
   canUseFiles: boolean;
+  canUseTerminal?: boolean;
+  terminalsMap?: Record<string, TerminalSession>;
   bots: BotStatus[];
   activeBot?: BotStatus;
   activeBotId: string | null;
@@ -103,6 +107,7 @@ interface StageShellProps {
   onCloseStageTab: (tabId: string) => void;
   onOpenStageTab: (tab: StageTab, replaceNew?: boolean) => void;
   onOpenStageRef: (ref: StageRef) => void;
+  onOpenTerminal?: (replaceNew?: boolean) => void;
   setCollabPeerId: React.Dispatch<React.SetStateAction<string | null>>;
   setCreateOpen: React.Dispatch<React.SetStateAction<boolean>>;
   setStageInsert: React.Dispatch<React.SetStateAction<{ seq: number; botId: string; text: string } | null>>;
@@ -145,6 +150,8 @@ export const StageShell: React.FC<StageShellProps> = ({
   deskChatOpen,
   botStageState,
   canUseFiles,
+  canUseTerminal = false,
+  terminalsMap = {},
   bots,
   activeBot,
   activeBotId,
@@ -193,6 +200,7 @@ export const StageShell: React.FC<StageShellProps> = ({
   onCloseStageTab,
   onOpenStageTab,
   onOpenStageRef,
+  onOpenTerminal,
   setCollabPeerId,
   setCreateOpen,
   setStageInsert,
@@ -421,6 +429,7 @@ export const StageShell: React.FC<StageShellProps> = ({
             fallbackCacheTtlSec={fallbackCacheTtlSec}
             contextWindowTokens={contextWindowTokens}
             deskOpen={deskOpen}
+            canUseTerminal={canUseTerminal}
             inDesktopSidebar
             lang={lang}
             inputRef={deskInputRef}
@@ -545,10 +554,12 @@ export const StageShell: React.FC<StageShellProps> = ({
               <div className="stage-pane-slot">
                 <StageNewTabPane
                   canUseFiles={canUseFiles}
+                  canUseTerminal={canUseTerminal}
                   tasks={activeBotTasks}
                   ripples={activeBotRipples}
                   nodes={nodes}
                   lang={lang}
+                  onOpenTerminal={() => onOpenTerminal?.(true)}
                   onOpenFiles={() => onOpenStageTab(createFilesTab(t), true)}
                   onOpenAllScreens={() => onOpenStageTab(createDesktopGridTab(t), true)}
                   onOpenDesktop={(explicitTarget, label) => {
@@ -607,6 +618,7 @@ export const StageShell: React.FC<StageShellProps> = ({
                   approvals={approvals}
                   questions={questions}
                   takeovers={takeovers}
+                  canUseTerminal={canUseTerminal}
                   lang={lang}
                   onToast={showToast}
                   onConfirm={onConfirm}
@@ -648,13 +660,32 @@ export const StageShell: React.FC<StageShellProps> = ({
               </div>
             )}
 
+            {stageState.tabs
+              .filter((tab) => tab.kind === 'terminal' && tab.terminalId)
+              .map((tab) => (
+                <div
+                  key={tab.id}
+                  className="stage-pane-slot"
+                  hidden={activeTab.id !== tab.id}
+                >
+                  <StageTerminalPane
+                    terminalId={tab.terminalId!}
+                    session={terminalsMap[tab.terminalId!]}
+                    active={deskOpen && activeTab.id === tab.id}
+                    lang={lang}
+                    onToast={showToast}
+                  />
+                </div>
+              ))}
+
             {activeTab.kind !== 'new' &&
               activeTab.kind !== 'files' &&
               activeTab.kind !== 'file' &&
               activeTab.kind !== 'desktop' &&
               activeTab.kind !== 'desktop_grid' &&
               activeTab.kind !== 'task' &&
-              activeTab.kind !== 'ripple' && (
+              activeTab.kind !== 'ripple' &&
+              activeTab.kind !== 'terminal' && (
                 <div className="stage-pane-slot">
                   <StageExtensionPane tab={activeTab} lang={lang} />
                 </div>

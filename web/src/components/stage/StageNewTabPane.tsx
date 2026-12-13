@@ -14,10 +14,12 @@ import { StageIcon } from './StageIcon';
 
 interface StageNewTabPaneProps {
   canUseFiles: boolean;
+  canUseTerminal?: boolean;
   tasks: BotTask[];
   ripples?: Ripple[];
   nodes: NodeInfo[];
   lang: ResolvedLang;
+  onOpenTerminal?: () => void;
   onOpenFiles: () => void;
   onOpenAllScreens: () => void;
   onOpenDesktop: (target?: string, label?: string) => void;
@@ -35,10 +37,12 @@ interface LauncherItem {
 
 export const StageNewTabPane: React.FC<StageNewTabPaneProps> = ({
   canUseFiles,
+  canUseTerminal = false,
   tasks,
   ripples = [],
   nodes,
   lang,
+  onOpenTerminal,
   onOpenFiles,
   onOpenAllScreens,
   onOpenDesktop,
@@ -48,6 +52,15 @@ export const StageNewTabPane: React.FC<StageNewTabPaneProps> = ({
   const t = (k: string, vars?: Record<string, string | number>) => translate(lang, k, vars);
 
   const items: LauncherItem[] = [];
+  if (canUseTerminal && onOpenTerminal) {
+    items.push({
+      id: 'terminal',
+      kind: 'terminal',
+      title: t('stageTerminalTab'),
+      desc: t('stageTerminalTabDesc'),
+      onClick: onOpenTerminal,
+    });
+  }
   items.push({
     id: 'desktop_grid',
     kind: 'desktop_grid',

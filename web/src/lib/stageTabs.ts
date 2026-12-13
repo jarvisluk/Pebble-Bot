@@ -118,6 +118,24 @@ export function createRippleTab(
   };
 }
 
+export function createTerminalTab(
+  term: { id: string; title?: string; botId?: string; target?: string; taskId?: string },
+  t: TranslateFn
+): StageTab {
+  const title = (term.title || '').trim() || t('stageTerminalTab');
+  return {
+    id: `terminal:${term.id}`,
+    kind: 'terminal',
+    title,
+    subtitle: term.target && term.target !== 'local' ? term.target : undefined,
+    botId: term.botId,
+    target: term.target || 'local',
+    taskId: term.taskId,
+    terminalId: term.id,
+    closable: true,
+  };
+}
+
 export function stageTabFromRef(ref: StageRef, t: TranslateFn, botId?: string): StageTab {
   const kind = normalizeStageKind(ref.kind, ref.path);
   if (kind === 'file') {
@@ -192,6 +210,23 @@ export function stageTabFromRef(ref: StageRef, t: TranslateFn, botId?: string): 
       subtitle: (ref.subtitle || '').trim() || undefined,
       botId,
       rippleId: rippleId || undefined,
+      closable: ref.closable !== false,
+    };
+  }
+  if (kind === 'terminal') {
+    const rawId = (ref.id || '').trim();
+    const terminalId =
+      (ref.terminalId || '').trim() ||
+      (rawId.startsWith('terminal:') ? rawId.slice('terminal:'.length) : rawId);
+    return {
+      id: rawId || (terminalId ? `terminal:${terminalId}` : `terminal:${Date.now()}`),
+      kind: 'terminal',
+      title: (ref.title || '').trim() || t('stageTerminalTab'),
+      subtitle: (ref.subtitle || '').trim() || undefined,
+      botId,
+      target: ref.target || 'local',
+      taskId: ref.taskId,
+      terminalId: terminalId || undefined,
       closable: ref.closable !== false,
     };
   }

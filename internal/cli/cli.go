@@ -82,7 +82,7 @@ func runMain(args []string, cwd string, stdin io.Reader, stdout, stderr io.Write
 		return runSSHMain(ctx, args[1:], cwd, stdin, stdout, stderr)
 	}
 	switch sub {
-	case "bot", "stage", "card", "settings", "session", "cache", "routine", "task", "ripple", "memory", "node", "project", "desktop", "health", "update":
+	case "bot", "stage", "terminal", "card", "settings", "session", "cache", "routine", "task", "ripple", "memory", "node", "project", "desktop", "health", "update":
 		return runCommand(context.Background(), args, cwd, stdout, stderr)
 	case "serve", "chat", "status":
 	default:
@@ -162,6 +162,7 @@ func usageText() string {
   pebble ssh      [flags] <peer-addr-or-id> [-- <cmd>]           Run commands or open a persistent shell over encrypted QUIC StreamSSH
   pebble bot      <list|get|create|update|delete|message|send> [flags] Manage bots or send messages via running Hub API
   pebble stage    <open> [flags]                                 Submit a Stage side tab and chat jump card
+  pebble terminal <list|read> [flags]                            Inspect read-only Stage terminal sessions and output
   pebble card     <send> [flags]                                 Post a persistent interactive confirmation card in chat
   pebble settings <get|models|set> [flags]                       Read or update global Pebble settings and list available models
   pebble session  <list|recall|rotate|search> [flags]            Inspect, recall, rotate, or search bot sessions

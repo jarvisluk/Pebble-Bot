@@ -98,6 +98,7 @@ interface StageTaskPaneProps {
   approvals: PendingApproval[];
   questions: PendingQuestion[];
   takeovers: TakeoverRequest[];
+  canUseTerminal?: boolean;
   lang: ResolvedLang;
   onToast: (msg: string) => void;
   onConfirm: (opts: ConfirmOptions) => void;
@@ -205,6 +206,7 @@ export const StageTaskPane: React.FC<StageTaskPaneProps> = ({
   approvals,
   questions,
   takeovers,
+  canUseTerminal = false,
   lang,
   onToast,
   onConfirm,
@@ -1600,10 +1602,12 @@ export const StageTaskPane: React.FC<StageTaskPaneProps> = ({
                           {item.text && (
                             <div
                               className="subchat-prose md"
+                              data-task-id={taskId}
                               dangerouslySetInnerHTML={{
                                 __html: renderMarkdownHtml(item.text, t('copy'), {
                                   details: t('mdDetails'),
                                   image: t('mdImage'),
+                                  run: canUseTerminal ? t('terminalRun') : undefined,
                                 }),
                               }}
                             />

@@ -309,9 +309,27 @@ function splitTrailingPunct(url: string): { url: string; trailing: string } {
 
 const SAFE_INLINE_TAG_RE = /^<(sup|sub|u|s|del|b|strong|i|em|code|kbd|mark)>([\s\S]*?)<\/\1>/i;
 
+const RUNNABLE_SHELL_LANGS = new Set([
+  'bash',
+  'sh',
+  'zsh',
+  'shell',
+  'console',
+  'fish',
+  'powershell',
+  'pwsh',
+  'cmd',
+]);
+
+export function isRunnableShellLang(lang: string): boolean {
+  const token = String(lang || '').trim().split(/\s+/)[0]?.toLowerCase() || '';
+  return RUNNABLE_SHELL_LANGS.has(token);
+}
+
 export interface MarkdownLabels {
   details?: string;
   image?: string;
+  run?: string;
 }
 
 function inlineMd(src: string, depth = 0, imageLabel = 'Image'): string {
@@ -589,7 +607,7 @@ function parseListLine(line: string): ListItem | null {
 }
 
 function renderBlocks(lines: string[], copyLabel: string, labels: Required<MarkdownLabels>): string[] {
-  const { details: detailsLabel, image: imageLabel } = labels;
+  const { details: detailsLabel, image: imageLabel, run: runLabel } = labels;
   const out: string[] = [];
   let para: string[] = [];
   let list: ListItem[] = [];
@@ -647,8 +665,12 @@ function renderBlocks(lines: string[], copyLabel: string, labels: Required<Markd
         codeLines.push(lines[i]);
         i++;
       }
+      const showRun = Boolean(runLabel) && isRunnableShellLang(lang);
+      const actionsHtml = showRun
+        ? `<div class="code-actions"><button type="button" class="code-run" data-run>${escHtml(runLabel)}</button><button type="button" data-copy>${escHtml(copyLabel)}</button></div>`
+        : `<button type="button" data-copy>${escHtml(copyLabel)}</button>`;
       out.push(
-        `<div class="code"><div class="code-h"><span>${escHtml(lang || 'code')}</span><button type="button" data-copy>${escHtml(copyLabel)}</button></div><pre><code>${escHtml(codeLines.join('\n'))}</code></pre></div>`
+        `<div class="code"><div class="code-h"><span>${escHtml(lang || 'code')}</span>${actionsHtml}</div><pre><code>${escHtml(codeLines.join('\n'))}</code></pre></div>`
       );
       continue;
     }
@@ -821,7 +843,8 @@ export function renderMarkdownHtml(text: string, copyLabel: string, labels?: Mar
   const normalized = String(text || '').replace(/\r\n/g, '\n');
   const detailsLabel = labels?.details || 'Details';
   const imageLabel = labels?.image || 'Image';
-  const cacheKey = `${copyLabel}\u0000${detailsLabel}\u0000${imageLabel}\u0000${normalized}`;
+  const runLabel = labels?.run || '';
+  const cacheKey = `${copyLabel}\u0000${detailsLabel}\u0000${imageLabel}\u0000${runLabel}\u0000${normalized}`;
   const hit = mdCache.get(cacheKey);
   if (hit !== undefined) {
     mdCache.delete(cacheKey);
@@ -831,6 +854,7 @@ export function renderMarkdownHtml(text: string, copyLabel: string, labels?: Mar
   const resolved: Required<MarkdownLabels> = {
     details: detailsLabel,
     image: imageLabel,
+    run: runLabel,
   };
   const html = `<div class="md">${renderBlocks(normalized.split('\n'), copyLabel, resolved).join('')}</div>`;
   if (mdCache.size >= MD_CACHE_MAX) {

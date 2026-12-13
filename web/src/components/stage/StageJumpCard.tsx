@@ -24,7 +24,9 @@ export const StageJumpCard: React.FC<StageJumpCardProps> = ({ stageRef, lang, on
           ? t('stageTaskTab')
           : kind === 'ripple'
             ? t('stageRippleTab')
-            : stageRef.path?.split('/').pop() || stageRef.kind);
+            : kind === 'terminal'
+              ? t('stageTerminalTab')
+              : stageRef.path?.split('/').pop() || stageRef.kind);
 
   const subtitle =
     (stageRef.subtitle || '').trim() ||
@@ -33,6 +35,7 @@ export const StageJumpCard: React.FC<StageJumpCardProps> = ({ stageRef, lang, on
     stageRef.resourceUri ||
     (stageRef.kind === 'task' ? stageRef.taskId : undefined) ||
     (stageRef.kind === 'ripple' ? stageRef.rippleId : undefined) ||
+    (stageRef.kind === 'terminal' ? stageRef.terminalId : undefined) ||
     (stageRef.target && stageRef.target !== 'local' ? stageRef.target : t('stageCardSubmitted'));
 
   return (

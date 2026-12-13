@@ -705,8 +705,10 @@
 .md-fn-id { flex: none; font-weight: 600; color: var(--mute); }
 .md-fn-body { flex: 1; min-width: 0; }
 .code { background: var(--s1); border-radius: var(--r-row); overflow: hidden; }
-.code-h { display: flex; justify-content: space-between; align-items: center; font-size: var(--fs-xs); color: var(--mute); padding: 6px 6px 2px 12px; }
+.code-h { display: flex; justify-content: space-between; align-items: center; gap: 6px; font-size: var(--fs-xs); color: var(--mute); padding: 6px 6px 2px 12px; }
+.code-actions { display: inline-flex; align-items: center; gap: 2px; }
 .code-h button { font-size: var(--fs-xs); min-height: 24px; padding: 2px 10px; border-radius: 999px; color: var(--mute); }
+.code-h button.code-run { color: var(--text-2); font-weight: 600; }
 .code-h button:hover { background: var(--s2); color: var(--text); }
 .code pre { padding: 4px 12px 12px; overflow-x: auto; font-family: var(--mono); font-size: var(--fs-sm); line-height: 1.55; }
 .code pre code { background: none; padding: 0; }

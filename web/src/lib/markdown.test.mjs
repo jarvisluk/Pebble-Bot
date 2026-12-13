@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { renderMarkdownHtml } from './markdown.ts';
+import { isRunnableShellLang, renderMarkdownHtml } from './markdown.ts';
 
 test('renderMarkdownHtml covers full Markdown/GFM and edge cases', () => {
   const input = [
@@ -123,4 +123,29 @@ test('renderMarkdownHtml guards LaTeX command lookups against Object.prototype p
   assert.ok(html.includes('<span class="md-math-rm">hasOwnProperty</span>'));
   assert.ok(html.includes('α'));
   assert.ok(html.includes('y\u0302'));
+});
+
+test('renderMarkdownHtml renders Run button only on runnable shell code blocks when enabled', () => {
+  assert.equal(isRunnableShellLang('bash'), true);
+  assert.equal(isRunnableShellLang('ZSH'), true);
+  assert.equal(isRunnableShellLang('sh'), true);
+  assert.equal(isRunnableShellLang('json'), false);
+  assert.equal(isRunnableShellLang(''), false);
+
+  const md = [
+    '```bash',
+    'echo hi',
+    '```',
+    '',
+    '```json',
+    '{"ok":true}',
+    '```',
+  ].join('\n');
+
+  const withRun = renderMarkdownHtml(md, 'Copy', { run: 'Run' });
+  assert.ok(withRun.includes('data-run>Run</button>'));
+  assert.equal((withRun.match(/data-run/g) || []).length, 1);
+
+  const withoutRun = renderMarkdownHtml(md, 'Copy');
+  assert.ok(!withoutRun.includes('data-run'));
 });

@@ -74,6 +74,7 @@ interface ChatViewProps {
   fallbackCacheTtlSec?: number;
   contextWindowTokens?: number;
   deskOpen: boolean;
+  canUseTerminal?: boolean;
   hasUnreadLatestStage?: boolean;
   inDesktopSidebar?: boolean;
   lang: ResolvedLang;
@@ -143,6 +144,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   fallbackCacheTtlSec = 300,
   contextWindowTokens = DEFAULT_CONTEXT_WINDOW_TOKENS,
   deskOpen,
+  canUseTerminal = false,
   hasUnreadLatestStage = false,
   inDesktopSidebar = false,
   lang,
@@ -895,6 +897,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             questions={questions}
             showContextStats={effectiveShowContextStats}
             liveTurn={liveTurn}
+            canUseTerminal={canUseTerminal}
             lang={lang}
             onOpenCreate={onOpenCreate}
             onOpenCollab={onOpenCollab}
