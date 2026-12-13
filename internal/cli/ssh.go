@@ -33,7 +33,8 @@ func runSSHCmd(ctx context.Context, args []string, cwd string, stdin io.Reader, 
 	fs.SetOutput(stderr)
 	stateDir := fs.String("state-dir", "", "optional directory storing mesh-identity.json")
 	peerOverride := fs.String("peer", "", "optional expected remote peer ID")
-	relayAddr := fs.String("relay", "", "optional stateless UDP relay address (host:port)")
+	relayAddr := fs.String("relay", "", "optional stateless UDP/WSS relay address or URL")
+	relayToken := fs.String("relay-token", "", "optional relay auth token (defaults to PEBBLE_RELAY_TOKEN)")
 	sessionID := fs.String("session", "", "persistent reconnectable remote shell session ID")
 	sessionShort := fs.String("s", "", "shorthand for --session")
 	user := fs.String("user", "pebble", "SSH session user metadata")
@@ -58,10 +59,12 @@ func runSSHCmd(ctx context.Context, args []string, cwd string, stdin io.Reader, 
 		cmdArgs = cmdArgs[1:]
 	}
 
-	expectedPeer, addr, err := mesh.ParsePeerTarget(target)
+	parsedTarget, err := mesh.ParsePeerTargetFull(target)
 	if err != nil {
 		return 1, err
 	}
+	expectedPeer := parsedTarget.Peer
+	addr := parsedTarget.Addr
 	if po := strings.TrimSpace(*peerOverride); po != "" {
 		parsed, perr := mesh.ParsePeerID(po)
 		if perr != nil {
@@ -84,13 +87,11 @@ func runSSHCmd(ctx context.Context, args []string, cwd string, stdin io.Reader, 
 		return 1, err
 	}
 
-	var relay mesh.RelayTransport
-	if raddr := strings.TrimSpace(*relayAddr); raddr != "" {
-		rc, rerr := mesh.NewUDPRelayClient(id.PeerID, raddr)
-		if rerr != nil {
-			return 1, fmt.Errorf("connect udp relay: %w", rerr)
-		}
-		relay = rc
+	rctx, rcancel := context.WithTimeout(ctx, *timeout)
+	relay, err := dialMeshRelayForCLI(rctx, id.PeerID, *relayAddr, parsedTarget.Relay, *relayToken, addr != "")
+	rcancel()
+	if err != nil {
+		return 1, err
 	}
 
 	node, err := mesh.NewNode(mesh.NodeConfig{
@@ -108,11 +109,14 @@ func runSSHCmd(ctx context.Context, args []string, cwd string, stdin io.Reader, 
 
 	dialCtx, dialCancel := context.WithTimeout(ctx, *timeout)
 	var peerID mesh.PeerID
-	if addr != "" {
-		peerID, err = node.DialAddr(dialCtx, addr, expectedPeer)
-	} else if expectedPeer != nil {
+	if expectedPeer != nil {
+		if addr != "" {
+			node.AddPeer(*expectedPeer, addr)
+		}
 		_, err = node.DialPeer(dialCtx, *expectedPeer)
 		peerID = *expectedPeer
+	} else if addr != "" {
+		peerID, err = node.DialAddr(dialCtx, addr, nil)
 	} else {
 		err = errors.New("missing peer address or peer id")
 	}

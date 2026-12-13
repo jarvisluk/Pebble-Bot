@@ -30,7 +30,7 @@ GO_VERSION="$(go version)"
 compute_hash() {
   {
     printf '%s\n%s\n%s\n%s\nIOS_UNIVERSAL_SIM=%s\n' "$GO_VERSION" "$IOS_SDK" "$SIM_SDK" "$GO_TAGS" "$IOS_UNIVERSAL_SIM"
-    find "$ROOT/cmd/libbothub" "$ROOT/internal/tunnel" -type f -name '*.go' -print0 \
+    find "$ROOT/cmd/libbothub" "$ROOT/internal/tunnel" "$ROOT/internal/mesh" -type f -name '*.go' -print0 \
       | LC_ALL=C sort -z \
       | xargs -0 "${SHA256_CMD[@]}"
     "${SHA256_CMD[@]}" "$ROOT/go.mod" "$ROOT/go.sum" "$ROOT/scripts/build-tunnel-ios.sh"

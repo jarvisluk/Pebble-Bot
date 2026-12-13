@@ -158,7 +158,7 @@ func usageText() string {
   pebble status [-config path]                                   Show configured bots and persisted sessions
   pebble mcp     [--hub-url url] [--bot-id id] [--config path] [--toolset core|full] Run stdio MCP server exposing core runtime primitives
   pebble connect [-listen addr] [-node] <tailcat-link>           Reach a remote Pebble hub over Tailcat (optionally register as a node)
-  pebble mesh     <id|listen|ping> [flags]                       Inspect mesh peer identity, run a QUIC mesh listener, or ping a peer
+  pebble mesh     <id|listen|ping|relay> [flags]                 Inspect mesh peer identity, run a listener/relay, or ping a peer
   pebble ssh      [flags] <peer-addr-or-id> [-- <cmd>]           Run commands or open a persistent shell over encrypted QUIC StreamSSH
   pebble bot      <list|get|create|update|delete|message|send> [flags] Manage bots or send messages via running Hub API
   pebble stage    <open> [flags]                                 Submit a Stage side tab and chat jump card
