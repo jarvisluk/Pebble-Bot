@@ -99,4 +99,13 @@ func TestDocsAndToolSurfaceConsistency(t *testing.T) {
 			t.Errorf("%s still contains stale reference to node_desktop", docName)
 		}
 	}
+
+	const maxPebbleMDChars = 4500
+	if got := len(docs["PEBBLE.md"]); got > maxPebbleMDChars {
+		t.Errorf("PEBBLE.md grew to %d chars (budget <= %d); keep detailed flags in `pebble --help`", got, maxPebbleMDChars)
+	}
+	const maxSetupSkillChars = 10000
+	if got := len(docs["SKILL.md"]); got > maxSetupSkillChars {
+		t.Errorf("pebble-setup SKILL.md grew to %d chars (budget <= %d); keep detailed flags in `pebble --help`", got, maxSetupSkillChars)
+	}
 }

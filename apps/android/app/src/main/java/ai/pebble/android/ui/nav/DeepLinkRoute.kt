@@ -33,6 +33,7 @@ sealed interface DeepLinkAction {
 
     data class Settings(
         val tab: SettingsTab? = null,
+        val sub: String? = null,
     ) : DeepLinkAction
 
     data object CloseSettings : DeepLinkAction
@@ -131,11 +132,12 @@ data class DeepLinkRoute(
                     )
                 }
                 "settings" -> {
+                    val sub = query["sub"]?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
                     when (pathSegments.size) {
-                        0 -> DeepLinkAction.Settings(tab = null)
+                        0 -> DeepLinkAction.Settings(tab = null, sub = sub)
                         1 -> {
                             val tab = parseSettingsTab(pathSegments[0]) ?: return null
-                            DeepLinkAction.Settings(tab = tab)
+                            DeepLinkAction.Settings(tab = tab, sub = sub)
                         }
                         else -> return null
                     }

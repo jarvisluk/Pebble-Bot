@@ -3,6 +3,7 @@ package hub
 import (
 	"bot-hub/internal/config"
 	"bot-hub/internal/harness"
+	"bot-hub/internal/protocol"
 	"bot-hub/internal/state"
 	"bot-hub/internal/update"
 	"context"
@@ -307,5 +308,38 @@ func TestChatCardSettingsAllDomainsAndRetryOnValidationError(t *testing.T) {
 		capturedUpdate.Channel == nil || *capturedUpdate.Channel != "prerelease" ||
 		capturedUpdate.Proxy == nil || *capturedUpdate.Proxy != "http://127.0.0.1:7890" {
 		t.Fatalf("unexpected update patch forwarded to hook: %+v", capturedUpdate)
+	}
+}
+
+func TestCardSettingCatalogSyncAndRunningSendMode(t *testing.T) {
+	h, _ := newCardTestHub(t, []string{"gemini-flash"})
+
+	for _, rawKey := range protocol.CardSettingKeys() {
+		key := strings.ReplaceAll(rawKey, "<harness>", "agy")
+		if _, err := h.resolveCardSettingSpec(key); err != nil {
+			t.Fatalf("protocol.CardSettingKeys() contains unsupported key %q: %v", rawKey, err)
+		}
+	}
+
+	msg, err := h.CreateChatCard("slate", ChatCardCreateRequest{
+		Title: "Running send mode",
+		Settings: []state.ChatCardSetting{
+			{Key: "defaults.runningSendMode", Value: config.RunningSendModeQueue},
+		},
+	})
+	if err != nil {
+		t.Fatalf("CreateChatCard(defaults.runningSendMode): %v", err)
+	}
+	res, err := h.RespondChatCard(context.Background(), msg.Card.ID, ChatCardRespondRequest{
+		ActionID: "apply",
+	})
+	if err != nil {
+		t.Fatalf("RespondChatCard(defaults.runningSendMode): %v", err)
+	}
+	if res.Message.Card == nil || res.Message.Card.Status != state.ChatCardStatusConfirmed {
+		t.Fatalf("expected confirmed card, got %+v", res.Message.Card)
+	}
+	if got := h.DefaultRunningSendMode(); got != config.RunningSendModeQueue {
+		t.Fatalf("DefaultRunningSendMode = %q, want %q", got, config.RunningSendModeQueue)
 	}
 }

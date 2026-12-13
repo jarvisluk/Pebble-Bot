@@ -8,6 +8,7 @@ struct SettingsMemoryTab: View {
     @Binding var error: String
     @Binding var saved: String
     @Binding var confirm: ConfirmItem?
+    @Binding var candidateCountOut: Int
 
     @State private var userMd = ""
     @State private var userMdTouched = false
@@ -99,10 +100,15 @@ struct SettingsMemoryTab: View {
     }
 
     var body: some View {
-        sharedUserSection
-        globalIndexSection
-        settingsMaintenanceSection
-        memoryItemsSection
+        Group {
+            if router.memorySubTab == .content {
+                sharedUserSection
+                globalIndexSection
+                memoryItemsSection
+            } else {
+                settingsMaintenanceSection
+            }
+        }
             .task(id: hub.isConnected) {
                 guard hub.isConnected else { return }
                 _ = try? await hub.loadSettings()
@@ -118,9 +124,13 @@ struct SettingsMemoryTab: View {
                 await loadMem(memQuery)
             }
             .onAppear {
+                candidateCountOut = candidateCount
                 syncUserMd()
                 syncMemoryConfig()
                 registerHandlers()
+            }
+            .onChange(of: candidateCount) { _, next in
+                candidateCountOut = next
             }
             .onDisappear {
                 router.clearSettingsHandlers(for: .memory)

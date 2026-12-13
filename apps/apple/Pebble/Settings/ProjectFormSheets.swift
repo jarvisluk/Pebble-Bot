@@ -98,6 +98,7 @@ struct ProjectAddSheet: View {
                             (.empty, hub.t("projectModeEmpty")),
                         ]
                     )
+                    .hubChromelessFormRow()
                 } footer: {
                     Text(hub.t(modeHintKey))
                 }

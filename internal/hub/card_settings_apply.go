@@ -134,9 +134,11 @@ func (h *Hub) applyCardSettings(
 		defHarnessVal string
 		hasDefModel   bool
 		defModelVal   string
-		hasDefPerm    bool
-		defPermVal    string
-		defPerHarness map[string]string
+		hasDefPerm        bool
+		defPermVal        string
+		hasDefRunningMode bool
+		defRunningModeVal string
+		defPerHarness     map[string]string
 
 		botPatches = make(map[string]*BotUpdate)
 		botSC      = make(map[string]*config.SessionContextConfig)
@@ -254,6 +256,9 @@ func (h *Hub) applyCardSettings(
 		case item.Key == "defaults.permissionMode":
 			hasDefPerm = true
 			defPermVal = val.(string)
+		case item.Key == "defaults.runningSendMode":
+			hasDefRunningMode = true
+			defRunningModeVal = val.(string)
 		case strings.HasPrefix(item.Key, "defaults.models."):
 			if defPerHarness == nil {
 				defPerHarness = make(map[string]string)
@@ -489,6 +494,11 @@ func (h *Hub) applyCardSettings(
 	}
 	if hasDefPerm {
 		if err := h.SetDefaultPermissionMode(defPermVal); err != nil {
+			return nil, "", err
+		}
+	}
+	if hasDefRunningMode {
+		if err := h.SetDefaultRunningSendMode(defRunningModeVal); err != nil {
 			return nil, "", err
 		}
 	}

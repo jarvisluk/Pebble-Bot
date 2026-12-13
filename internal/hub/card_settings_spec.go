@@ -34,6 +34,10 @@ var (
 		{Value: config.PermissionModeAsk, LabelKey: "permMode_ask"},
 		{Value: config.PermissionModePlan, LabelKey: "permMode_plan"},
 	}
+	runningSendModeChoices = []state.ChatCardChoice{
+		{Value: config.RunningSendModeSteer, LabelKey: "runningSendModeSteer"},
+		{Value: config.RunningSendModeQueue, LabelKey: "runningSendModeQueue"},
+	}
 	browserModeChoices = []state.ChatCardChoice{
 		{Value: "auto", LabelKey: "browserModeAuto"},
 		{Value: "isolated", LabelKey: "browserModeIsolated"},
@@ -157,6 +161,8 @@ func (h *Hub) resolveCardSettingSpec(key string) (cardSettingSpec, error) {
 		return cardSettingSpec{control: "model", labelKey: "defaultModel", harnessKey: "defaults.harness", allowEmpty: true}, nil
 	case "defaults.permissionMode":
 		return cardSettingSpec{control: "enum", labelKey: "permDefaultMode", choices: permModeChoices}, nil
+	case "defaults.runningSendMode":
+		return cardSettingSpec{control: "enum", labelKey: "runningSendModeLabel", choices: runningSendModeChoices}, nil
 	case "bot.harness":
 		return cardSettingSpec{control: "harness", labelKey: "cardSettingBotHarness", allowEmpty: false, isBotScoped: true}, nil
 	case "bot.model":

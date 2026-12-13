@@ -26,6 +26,7 @@ struct SettingsContextTab: View {
     @State var probeHarness = ""
     @State var probeProvider = ""
     @State var probeModel = ""
+    @State var evalDays = 30
     @State var busy = ""
     @State private var harnessFeedbackSeq = 0
     @State private var saveFeedbackSeq = 0
@@ -145,16 +146,24 @@ struct SettingsContextTab: View {
     }
 
     var body: some View {
-        contextStatsSection
-        autoCompactSection
-        sessionContextSection
-        cacheWindowsSection
-            .task(id: hub.isConnected) {
+        Group {
+            if router.contextSubTab == .policy {
+                autoCompactSection
+                sessionContextSection
+            } else {
+                harnessEvalSection
+                contextStatsSection
+                cacheWindowsSection
+            }
+        }
+            .task(id: "\(hub.isConnected)|\(router.contextSubTab.rawValue)") {
                 guard hub.isConnected else { return }
                 _ = try? await hub.loadSettings()
-                _ = try? await hub.loadContextStats()
-                _ = try? await hub.loadCacheWindows()
                 sync()
+                if router.contextSubTab == .diagnostics {
+                    _ = try? await hub.loadContextStats(days: evalDays)
+                    _ = try? await hub.loadCacheWindows()
+                }
             }
             .task(id: "\(hub.isConnected)|\(hub.modelsGeneration)|\(installedHarnesses.map(\.id).joined(separator: ","))") {
                 guard hub.isConnected else { return }

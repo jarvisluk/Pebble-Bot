@@ -65,7 +65,26 @@ import kotlinx.coroutines.launch
 
 enum class SettingsGroup(val titleKey: String, val tabs: List<SettingsTab>) {
     APP("settingsGroupApp", listOf(SettingsTab.GENERAL)),
-    HOST("settingsGroupHost", listOf(SettingsTab.MODELS, SettingsTab.CONTEXT, SettingsTab.MEMORY, SettingsTab.ROUTINES, SettingsTab.DESKTOP, SettingsTab.PROJECTS, SettingsTab.REMOTE)),
+    AGENT("settingsGroupAgent", listOf(SettingsTab.MODELS, SettingsTab.CONTEXT, SettingsTab.MEMORY)),
+    WORKSPACE("settingsGroupWorkspace", listOf(SettingsTab.PROJECTS, SettingsTab.ROUTINES, SettingsTab.DESKTOP, SettingsTab.REMOTE)),
+}
+
+enum class ContextSubTab(val key: String) {
+    POLICY("policy"),
+    DIAGNOSTICS("diagnostics");
+
+    companion object {
+        fun fromKey(raw: String): ContextSubTab? = entries.firstOrNull { it.key == raw }
+    }
+}
+
+enum class MemorySubTab(val key: String) {
+    CONTENT("content"),
+    ENGINE("engine");
+
+    companion object {
+        fun fromKey(raw: String): MemorySubTab? = entries.firstOrNull { it.key == raw }
+    }
 }
 
 enum class SettingsTab(val titleKey: String, @DrawableRes val icon: Int) {
@@ -383,7 +402,7 @@ fun SettingsDetailScreen(
                     Text(store.t(tab.titleKey), fontSize = PebbleFont.title, fontWeight = FontWeight.Bold)
                 },
                 actions = {
-                    if ((tab == SettingsTab.MODELS || tab == SettingsTab.CONTEXT) && store.isConnected) {
+                    if ((tab == SettingsTab.MODELS || (tab == SettingsTab.CONTEXT && (router.contextSubTab == ContextSubTab.POLICY || router.settingsDirty))) && store.isConnected) {
                         TextButton(
                             onClick = {
                                 if (saving) return@TextButton

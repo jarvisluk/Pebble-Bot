@@ -15,6 +15,8 @@ import { translate } from '../../lib/i18n';
 import {
   DEFAULT_LOCAL_EMBED_IDLE_SEC,
   DEFAULT_LOCAL_EMBED_MODEL,
+  formatSemanticBadgeLabel,
+  isSemanticReady,
   MAX_LOCAL_EMBED_IDLE_SEC,
   resolveMemoryEmbedMode,
   type MemoryEmbedMode,
@@ -649,6 +651,14 @@ export const MemorySettingsCard: React.FC<MemorySettingsCardProps> = ({
           <span className="set-card-desc">{t('memSettingsDesc')}</span>
         </div>
         <div className="mem-card-hd-acts">
+          {memStatus?.semantic && (
+            <span
+              id="sMemCfgSemanticBadge"
+              className={`mp${isSemanticReady(memStatus.semantic) ? ' ok' : ''}`}
+            >
+              {formatSemanticBadgeLabel(memStatus.semantic, t)}
+            </span>
+          )}
           {typeof memStatus?.docCount === 'number' && (
             <span className="mp">
               {t('memIndexStats', {
