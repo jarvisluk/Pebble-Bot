@@ -47,6 +47,15 @@ private func insertMessageOrdered(_ list: inout [ChatMessage], _ msg: ChatMessag
         list.insert(msg, at: insertAt)
         return
     }
+    if isSyntheticLocalMessage(msg), let msgDate = parseISO(msg.createdAt) {
+        if let insertAt = list.firstIndex(where: { other in
+            guard let otherDate = parseISO(other.createdAt) else { return false }
+            return otherDate > msgDate
+        }) {
+            list.insert(msg, at: insertAt)
+            return
+        }
+    }
     list.append(msg)
 }
 

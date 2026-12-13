@@ -404,6 +404,59 @@ enum P15ContractTests {
             2,
             "routine wakeup + queued user message after start anchors live card above queued bubble"
         )
+
+        let retryHistory = [
+            msg("u_fail", role: "user", turn: 3, ts: "2025-12-06T04:01:00.000Z"),
+            msg("a_partial", role: "assistant", turn: 3, ts: "2025-12-06T04:01:30.000Z"),
+            msg("err1", role: "system", turn: 3, ts: "2025-12-06T04:02:00.000Z"),
+            msg("u_retry", role: "user", turn: 3, ts: tsBefore),
+            msg("r_retry", role: "agent_reply", turn: 3, ts: tsAfter1),
+        ]
+        expectEqual(
+            isRedundantAgentReply(retryHistory[4], in: retryHistory),
+            false,
+            "agent_reply after interrupted turn must not be shadowed by previous attempt assistant"
+        )
+        expectEqual(
+            pickLastPreviewMessage(from: retryHistory)?.id,
+            "r_retry",
+            "pickLastPreviewMessage keeps retry agent_reply instead of falling back to user prompt"
+        )
+
+        let interleavedOrder = orderMessagesForDisplay([
+            msg("u1", role: "user", turn: 3),
+            msg("a1", role: "assistant", turn: 3),
+            msg("uq1", role: "user", turn: 3),
+            msg("a2", role: "assistant", turn: 3),
+            msg("r1", role: "agent_reply", turn: 3),
+        ]).map(\.id)
+        expectEqual(
+            interleavedOrder,
+            ["u1", "r1", "a1", "uq1", "a2"],
+            "orderMessagesForDisplay floats agent_reply above queued user bubble and same-turn assistants"
+        )
+
+        let turnZeroOrder = orderMessagesForDisplay([
+            msg("a0", role: "assistant", session: "", turn: 0),
+            msg("r0", role: "agent_reply", session: "", turn: 0),
+        ]).map(\.id)
+        expectEqual(
+            turnZeroOrder,
+            ["a0", "r0"],
+            "orderMessagesForDisplay does not float turn=0 agent_reply"
+        )
+
+        let subKinds = ["user", "steps", "user"]
+        expectEqual(
+            findSubBotLiveInsertIndex(
+                count: subKinds.count,
+                isUserAt: { subKinds[$0] == "user" },
+                isRunContentAt: { subKinds[$0] == "steps" },
+                isBarrierAt: { subKinds[$0] == "assistant" || subKinds[$0] == "error" }
+            ),
+            2,
+            "sub-bot live status anchors above queued follow-up user prompt"
+        )
     }
 
     private static func makeTask(_ id: String, status: String) -> BotTask {

@@ -120,6 +120,7 @@ final class HubStore {
     var ripples: [String: [Ripple]] = [:]
     var ripplePosts: [String: [RipplePost]] = [:]
     var rippleEventSeq: [String: Int] = [:]
+    var rippleFetchedMaxSeq: [String: Int64] = [:]
     var pendingStageOpen: StageOpenEvent?
     var pendingChatInsert: PendingChatInsert?
     var toastMessage: String = ""

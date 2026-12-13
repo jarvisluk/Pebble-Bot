@@ -730,23 +730,131 @@ func isSameTurnAssistant(_ candidate: ChatMessage, for agentReply: ChatMessage) 
     return true
 }
 
+func hasSameAttemptAssistant(_ msg: ChatMessage, in list: [ChatMessage], beforeIndex: Int? = nil) -> Bool {
+    guard !list.isEmpty else { return false }
+    let start = min(beforeIndex ?? (list.count - 1), list.count - 1)
+    guard start >= 0 else { return false }
+    for i in stride(from: start, through: 0, by: -1) {
+        let other = list[i]
+        if !other.id.isEmpty && other.id == msg.id { continue }
+        if other.role == "user" || other.role == "system" || other.role == "context_rotation" {
+            break
+        }
+        if isSameTurnAssistant(other, for: msg) {
+            return true
+        }
+    }
+    return false
+}
+
 func isRedundantAgentReply(_ msg: ChatMessage, in list: [ChatMessage], currentLast: ChatMessage? = nil) -> Bool {
     guard msg.role == "agent_reply" else { return false }
+    if !list.isEmpty {
+        return hasSameAttemptAssistant(msg, in: list)
+    }
     if let currentLast, isSameTurnAssistant(currentLast, for: msg) {
         return true
     }
-    return list.contains(where: { isSameTurnAssistant($0, for: msg) })
+    return false
 }
 
 func pickLastPreviewMessage(from list: [ChatMessage]) -> ChatMessage? {
-    if let m = list.last(where: { msg in
-        if msg.role == "context_rotation" || msg.role == "system" { return false }
-        if isRedundantAgentReply(msg, in: list) { return false }
-        return true
-    }) {
-        return m
+    for i in stride(from: list.count - 1, through: 0, by: -1) {
+        let msg = list[i]
+        if msg.role == "context_rotation" || msg.role == "system" { continue }
+        if msg.role == "agent_reply", hasSameAttemptAssistant(msg, in: list, beforeIndex: i - 1) {
+            continue
+        }
+        return msg
     }
-    return list.last(where: { $0.role != "context_rotation" }) ?? list.last
+    return nil
+}
+
+func orderMessagesForDisplay(_ messages: [ChatMessage]) -> [ChatMessage] {
+    var out: [ChatMessage] = []
+    out.reserveCapacity(messages.count)
+    func hasEarlierSameTurn(before beforeIdx: Int, turn: Int, session: String) -> Bool {
+        var i = beforeIdx - 1
+        while i >= 0 {
+            let m = out[i]
+            guard m.role == "user" || m.role == "assistant" || m.role == "stage" || m.role == "card" || m.role == "bot_out" || m.role == "bot_in" else {
+                return false
+            }
+            let ms = m.sessionId ?? ""
+            if !session.isEmpty && !ms.isEmpty && ms != session { return false }
+            let mt = m.turn ?? 0
+            if mt == turn && (session.isEmpty || ms == session || m.role == "user") {
+                return true
+            }
+            if m.role == "user" && (mt > turn || mt == 0) {
+                i -= 1
+                continue
+            }
+            return false
+        }
+        return false
+    }
+    for m in messages {
+        if m.role == "agent_reply" {
+            let mTurn = m.turn ?? 0
+            let mSession = m.sessionId ?? ""
+            guard mTurn > 0 else {
+                out.append(m)
+                continue
+            }
+            var idx = out.count
+            while idx > 0 {
+                let prev = out[idx - 1]
+                let prevTurn = prev.turn ?? 0
+                let prevSession = prev.sessionId ?? ""
+                if (prev.role == "assistant" || prev.role == "stage" || prev.role == "card" || prev.role == "bot_out" || prev.role == "bot_in"),
+                   prevTurn == mTurn,
+                   prevSession == mSession {
+                    idx -= 1
+                    continue
+                }
+                if prev.role == "user", (mSession.isEmpty || prevSession.isEmpty || prevSession == mSession) {
+                    if prevTurn > mTurn && (mSession.isEmpty || prevSession == mSession) {
+                        idx -= 1
+                        continue
+                    }
+                    if (prevTurn == mTurn || prevTurn == 0) && hasEarlierSameTurn(before: idx - 1, turn: mTurn, session: mSession) {
+                        idx -= 1
+                        continue
+                    }
+                }
+                break
+            }
+            out.insert(m, at: idx)
+        } else {
+            out.append(m)
+        }
+    }
+    return out
+}
+
+func findSubBotLiveInsertIndex(count: Int, isUserAt: (Int) -> Bool, isRunContentAt: (Int) -> Bool, isBarrierAt: (Int) -> Bool) -> Int {
+    var idx = count
+    while idx > 0 && isUserAt(idx - 1) {
+        var hasEarlierInRun = false
+        var i = idx - 2
+        while i >= 0 {
+            if isUserAt(i) || isRunContentAt(i) {
+                hasEarlierInRun = true
+                break
+            }
+            if isBarrierAt(i) {
+                break
+            }
+            i -= 1
+        }
+        if hasEarlierInRun {
+            idx -= 1
+        } else {
+            break
+        }
+    }
+    return idx
 }
 
 func findLiveTurnInsertIndex(
@@ -795,6 +903,13 @@ func findLiveTurnInsertIndex(
         var remainingQueued = queued
         var idx = count
         while idx > 0 {
+            if let collabFirst = collabMessageAt?(idx - 1) {
+                if matchesSession(collabFirst) && (collabFirst.turn ?? 0) == liveTurnNum {
+                    idx -= 1
+                    continue
+                }
+                break
+            }
             guard let m = messageAt(idx - 1) else { break }
             let mTurn = m.turn ?? 0
             if (m.role == "assistant" || m.role == "stage" || m.role == "card"),
