@@ -16,6 +16,8 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -196,23 +198,25 @@ fun MemoryStatusFilterRow(
         statuses.forEach { st ->
             val active = selected == st
             val label = localizedMemoryStatus(st, store, if (st == "candidate") candidateCount else 0)
-            Surface(
-                color = if (active) accent else p.s1,
-                shape = CircleShape,
-                modifier = Modifier
-                    .clip(CircleShape)
-                    .clickable { onSelect(st) },
-            ) {
-                Text(
-                    text = label,
-                    color = if (active) onAccent else p.text2,
-                    fontSize = PebbleFont.secondary,
-                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                )
-            }
+            FilterChip(
+                selected = active,
+                onClick = { onSelect(st) },
+                label = {
+                    Text(
+                        text = label,
+                        fontSize = PebbleFont.secondary,
+                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                },
+                colors = FilterChipDefaults.filterChipColors(
+                    selectedContainerColor = accent,
+                    selectedLabelColor = onAccent,
+                    containerColor = p.s1,
+                    labelColor = p.text2,
+                ),
+            )
         }
     }
 }

@@ -4,6 +4,7 @@ struct StageRippleView: View {
     @Environment(HubStore.self) private var hub
     @Environment(Router.self) private var router
     @Environment(\.palette) private var p
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var botId: String
     var rippleId: String
@@ -52,6 +53,7 @@ struct StageRippleView: View {
 
     @State private var graphStep: Int = 0
     @State private var graphPlaying = false
+    @State private var feedbackCount = 0
 
     private var botIndex: Int { hub.bots.firstIndex { $0.id == botId } ?? -1 }
     private var bot: BotStatus? { botIndex >= 0 ? hub.bots[botIndex] : nil }
@@ -107,7 +109,7 @@ struct StageRippleView: View {
         Group {
             switch tab {
             case .board:
-                boardSection(fill: sectionFill)
+                boardSection(fill: sectionFill, pageBg: pageBg)
             case .members:
                 membersSection(fill: sectionFill)
             case .graph:
@@ -115,74 +117,21 @@ struct StageRippleView: View {
             }
         }
         .hubSafeAreaBar(edge: .top, fadeColor: pageBg) {
-            VStack(spacing: 0) {
-                headerSection(fill: sectionFill)
-
-                HubSegmentedPicker(
-                    selection: $tab,
-                    options: [
-                        (.board, hub.t("rippleTabBoard")),
-                        (.members, hub.t("rippleTabMembers")),
-                        (.graph, hub.t("rippleTabGraph")),
-                    ]
-                )
-                .padding(.horizontal, 16)
-                .padding(.bottom, 10)
-
-                if !conflictFiles.isEmpty {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Label(
-                            hub.t("taskLandConflictTitle", ["n": conflictFiles.count]),
-                            systemImage: "exclamationmark.triangle.fill"
-                        )
-                        .font(AppFont.font(.secondary, weight: .semibold))
-                        .foregroundStyle(p.pinkInk)
-
-                        if let br = conflictBranch, !br.isEmpty {
-                            Text("\(hub.t("taskWorktreeBranch")): \(br)")
-                                .font(AppFont.font(.caption, design: .monospaced))
-                                .foregroundStyle(p.text2)
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                        }
-
-                        if !err.isEmpty {
-                            Text(err)
-                                .font(AppFont.font(.caption))
-                                .foregroundStyle(p.text2)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-
-                        VStack(alignment: .leading, spacing: 3) {
-                            ForEach(conflictFiles, id: \.self) { file in
-                                Text(file)
-                                    .font(AppFont.font(.caption, design: .monospaced))
-                                    .foregroundStyle(p.text)
-                                    .textSelection(.enabled)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                            }
-                        }
-                    }
-                    .padding(12)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(p.pink, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .padding(.horizontal, 16)
-                    .padding(.bottom, 8)
-                } else if !err.isEmpty {
-                    StatusText(text: err)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 16)
-                        .padding(.bottom, 8)
-                } else if !notice.isEmpty {
-                    StatusText(text: notice, error: false)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 16)
-                        .padding(.bottom, 8)
-                }
-            }
+            HubSegmentedPicker(
+                selection: $tab,
+                options: [
+                    (.board, hub.t("rippleTabBoard")),
+                    (.members, hub.t("rippleTabMembers")),
+                    (.graph, hub.t("rippleTabGraph")),
+                ]
+            )
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(pageBg)
+        .sensoryFeedback(.selection, trigger: tab)
+        .sensoryFeedback(.selection, trigger: feedbackCount)
         .confirmAlert($confirm)
         .sheet(isPresented: $showCloseConfirm) {
             closeRippleSheet
@@ -192,9 +141,11 @@ struct StageRippleView: View {
         }
         .sheet(isPresented: $showAddMember) {
             addMemberSheet
+                .hubSheetFrame(width: 480, height: 520)
         }
         .sheet(item: $switchingMember) { member in
             switchModelSheet(member)
+                .hubSheetFrame(width: 480, height: 480)
         }
         .task(id: "\(botId)|\(rippleId)") {
             await loadAll()
@@ -222,6 +173,61 @@ struct StageRippleView: View {
                 } else {
                     graphStep += 1
                 }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func topBannersAndHeader(fill: Color) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            headerSection(fill: fill)
+
+            if !conflictFiles.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    Label(
+                        hub.t("taskLandConflictTitle", ["n": conflictFiles.count]),
+                        systemImage: "exclamationmark.triangle.fill"
+                    )
+                    .font(AppFont.font(.secondary, weight: .semibold))
+                    .foregroundStyle(p.pinkInk)
+
+                    if let br = conflictBranch, !br.isEmpty {
+                        Text("\(hub.t("taskWorktreeBranch")): \(br)")
+                            .font(AppFont.font(.caption, design: .monospaced))
+                            .foregroundStyle(p.text2)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+
+                    if !err.isEmpty {
+                        Text(err)
+                            .font(AppFont.font(.caption))
+                            .foregroundStyle(p.text2)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+
+                    VStack(alignment: .leading, spacing: 3) {
+                        ForEach(conflictFiles, id: \.self) { file in
+                            Text(file)
+                                .font(AppFont.font(.caption, design: .monospaced))
+                                .foregroundStyle(p.text)
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }
+                }
+                .padding(12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(p.pink, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .padding(.bottom, 10)
+            } else if !err.isEmpty {
+                StatusText(text: err)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.bottom, 10)
+            } else if !notice.isEmpty {
+                StatusText(text: notice, error: false)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.bottom, 10)
             }
         }
     }
@@ -306,75 +312,104 @@ struct StageRippleView: View {
                 }
             }
 
-            HStack(spacing: 8) {
-                Text(meta)
-                    .font(AppFont.font(.caption, design: .monospaced))
-                    .foregroundStyle(p.mute)
-                    .lineLimit(1)
+            let metaText = Text(meta)
+                .font(AppFont.font(.caption, design: .monospaced))
+                .foregroundStyle(p.mute)
+                .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
 
-                Spacer(minLength: 4)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    metaText
+                    Spacer(minLength: 4)
+                    if live {
+                        Button(status == "paused" ? hub.t("rippleResumeBtn") : hub.t("ripplePauseBtn")) {
+                            feedbackCount += 1
+                            Task { await togglePause() }
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(platformControlSize)
+                        .disabled(busyAction)
 
-                if live {
-                    Button(status == "paused" ? hub.t("rippleResumeBtn") : hub.t("ripplePauseBtn")) {
-                        Task { await togglePause() }
+                        Button(hub.t("rippleCloseBtn"), role: .destructive) {
+                            feedbackCount += 1
+                            closeCleanupWorktrees = true
+                            showCloseConfirm = true
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(platformControlSize)
+                        .disabled(busyAction)
                     }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .disabled(busyAction)
+                }
 
-                    Button(hub.t("rippleCloseBtn"), role: .destructive) {
-                        closeCleanupWorktrees = true
-                        showCloseConfirm = true
+                VStack(alignment: .leading, spacing: 8) {
+                    metaText
+                    if live {
+                        FlowLayout(spacing: 8) {
+                            Button(status == "paused" ? hub.t("rippleResumeBtn") : hub.t("ripplePauseBtn")) {
+                                feedbackCount += 1
+                                Task { await togglePause() }
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(platformControlSize)
+                            .disabled(busyAction)
+
+                            Button(hub.t("rippleCloseBtn"), role: .destructive) {
+                                feedbackCount += 1
+                                closeCleanupWorktrees = true
+                                showCloseConfirm = true
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(platformControlSize)
+                            .disabled(busyAction)
+                        }
                     }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .disabled(busyAction)
                 }
             }
         }
-        .padding(.horizontal, 16)
-        .padding(.top, 12)
+        .padding(.top, 8)
         .padding(.bottom, 10)
     }
 
-    private func boardSection(fill: Color) -> some View {
+    private func boardSection(fill: Color, pageBg: Color) -> some View {
         let filterAliases: [String] = ["coordinator"] + members.compactMap { m in
             let a = (m.alias ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             return a.isEmpty ? nil : a
         }
 
-        return VStack(spacing: 0) {
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 10) {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 6) {
-                            filterButton(label: hub.t("rippleFilterAll"), value: "")
-                            ForEach(filterAliases, id: \.self) { alias in
-                                filterButton(label: "@\(alias)", value: alias)
-                            }
-                        }
-                    }
-                    .padding(.bottom, 2)
+        return ScrollView {
+            LazyVStack(alignment: .leading, spacing: 10) {
+                topBannersAndHeader(fill: fill)
 
-                    if filteredPosts.isEmpty {
-                        Text(hub.t("rippleBoardEmpty"))
-                            .font(AppFont.font(.secondary))
-                            .foregroundStyle(.secondary)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(14)
-                            .background(fill, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                    } else {
-                        ForEach(filteredPosts) { post in
-                            postCard(post, fill: fill)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        filterButton(label: hub.t("rippleFilterAll"), value: "")
+                        ForEach(filterAliases, id: \.self) { alias in
+                            filterButton(label: "@\(alias)", value: alias)
                         }
                     }
                 }
-                .padding(.horizontal, 16)
-                .padding(.bottom, 14)
-                .frame(maxWidth: 840, alignment: .leading)
-                .frame(maxWidth: .infinity)
-            }
+                .padding(.bottom, 2)
 
+                if filteredPosts.isEmpty {
+                    Text(hub.t("rippleBoardEmpty"))
+                        .font(AppFont.font(.secondary))
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(14)
+                        .background(fill, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                } else {
+                    ForEach(filteredPosts) { post in
+                        postCard(post, fill: fill)
+                    }
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.bottom, 14)
+            .frame(maxWidth: 840, alignment: .leading)
+            .frame(maxWidth: .infinity)
+        }
+        .scrollDismissesKeyboard(.interactively)
+        .hubFloatingComposerBar(fadeColor: pageBg) {
             if live {
                 HStack(alignment: .bottom, spacing: 8) {
                     TextField(hub.t("ripplePostPlaceholder"), text: $postDraft, axis: .vertical)
@@ -382,7 +417,7 @@ struct StageRippleView: View {
                         .textFieldStyle(.plain)
                         .font(AppFont.font(.body))
                         .focused($postFocused)
-                        .frame(maxWidth: .infinity, minHeight: 40, alignment: .topLeading)
+                        .frame(maxWidth: .infinity, minHeight: platformIsTouch ? platformMinHitTarget : 28, alignment: .center)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 8)
                         .background(fill, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
@@ -391,20 +426,21 @@ struct StageRippleView: View {
                         .onSubmit { sendBoardPost() }
 
                     Button {
+                        feedbackCount += 1
                         sendBoardPost()
                     } label: {
                         HubLoadingLabel(loading: posting) {
                             Text(hub.t("ripplePostSend"))
                         }
                     }
-                    .buttonStyle(HubPrimaryButtonStyle())
+                    .buttonStyle(.borderedProminent)
+                    .tint(pal.accent)
+                    .foregroundStyle(pal.text)
+                    .controlSize(platformControlSize)
                     .disabled(posting || postDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 10)
-                .overlay(alignment: .top) {
-                    Rectangle().fill(p.s2).frame(height: 0.5)
-                }
             }
         }
     }
@@ -413,14 +449,22 @@ struct StageRippleView: View {
         let active = memberFilter == value
         return Group {
             if active {
-                Button(label) { memberFilter = value }
-                    .buttonStyle(.borderedProminent)
-                    .tint(pal.accent)
-                    .controlSize(.small)
+                Button(label) {
+                    feedbackCount += 1
+                    memberFilter = value
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(pal.accent)
+                .foregroundStyle(pal.text)
+                .controlSize(platformControlSize)
+                .accessibilityAddTraits(.isSelected)
             } else {
-                Button(label) { memberFilter = value }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
+                Button(label) {
+                    feedbackCount += 1
+                    memberFilter = value
+                }
+                .buttonStyle(.bordered)
+                .controlSize(platformControlSize)
             }
         }
     }
@@ -494,10 +538,13 @@ struct StageRippleView: View {
     private func membersSection(fill: Color) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
+                topBannersAndHeader(fill: fill)
+
                 if live {
                     HStack {
                         Spacer()
                         Button {
+                            feedbackCount += 1
                             addErr = ""
                             showAddMember = true
                         } label: {
@@ -505,7 +552,8 @@ struct StageRippleView: View {
                         }
                         .buttonStyle(.borderedProminent)
                         .tint(pal.accent)
-                        .controlSize(.small)
+                        .foregroundStyle(pal.text)
+                        .controlSize(platformControlSize)
                     }
                 }
 
@@ -533,6 +581,7 @@ struct StageRippleView: View {
             .frame(maxWidth: 840, alignment: .leading)
             .frame(maxWidth: .infinity)
         }
+        .scrollDismissesKeyboard(.interactively)
     }
 
     private func memberGroup(title: String, list: [BotTask], fill: Color) -> some View {
@@ -615,28 +664,32 @@ struct StageRippleView: View {
                     .lineLimit(2)
             }
 
-            FlowLayout(spacing: 6) {
+            FlowLayout(spacing: 8) {
                 Button(hub.t("rippleInspectBtn")) {
+                    feedbackCount += 1
                     router.openTask(botId: botId, task: member)
                 }
                 .buttonStyle(.bordered)
-                .controlSize(.small)
+                .controlSize(platformControlSize)
 
                 if let memberAlias = member.alias, !memberAlias.isEmpty {
                     if canLand {
                         Button(hub.t("taskLandBtn")) {
+                            feedbackCount += 1
                             landRemoveWorktree = true
                             landingMember = member
                         }
                         .buttonStyle(.borderedProminent)
                         .tint(pal.accent)
-                        .controlSize(.small)
+                        .foregroundStyle(pal.text)
+                        .controlSize(platformControlSize)
                         .disabled(busyAction)
                     }
 
                     if live {
                         if member.status == "waiting" || member.status == "paused_quota" {
                             Button(hub.t("rippleSwitchModelBtn")) {
+                                feedbackCount += 1
                                 switchHarness = member.harness ?? ""
                                 switchModel = member.model ?? ""
                                 switchReason = ""
@@ -644,12 +697,13 @@ struct StageRippleView: View {
                                 switchingMember = member
                             }
                             .buttonStyle(.bordered)
-                            .controlSize(.small)
+                            .controlSize(platformControlSize)
                             .disabled(busyAction)
                         }
 
                         if !member.isTerminal {
                             Button(hub.t("rippleRetireBtn"), role: .destructive) {
+                                feedbackCount += 1
                                 confirm = ConfirmItem(
                                     title: hub.t("rippleRetireConfirmTitle", ["alias": alias]),
                                     message: hub.t("rippleRetireConfirmDesc")
@@ -658,7 +712,7 @@ struct StageRippleView: View {
                                 }
                             }
                             .buttonStyle(.bordered)
-                            .controlSize(.small)
+                            .controlSize(platformControlSize)
                             .disabled(busyAction)
                         }
                     }
@@ -706,6 +760,8 @@ struct StageRippleView: View {
 
         return ScrollView {
             VStack(alignment: .leading, spacing: 12) {
+                topBannersAndHeader(fill: fill)
+
                 if allPosts.isEmpty && members.isEmpty {
                     Text(hub.t("rippleGraphEmpty"))
                         .font(AppFont.font(.secondary))
@@ -718,16 +774,19 @@ struct StageRippleView: View {
                         VStack(alignment: .leading, spacing: 8) {
                             HStack(spacing: 8) {
                                 Button {
+                                    feedbackCount += 1
                                     graphPlaying = false
                                     graphStep = max(1, (clampedStep > 0 ? clampedStep : allPosts.count) - 1)
                                 } label: {
                                     Image(systemName: "backward.frame.fill")
                                 }
                                 .buttonStyle(.bordered)
-                                .controlSize(.small)
+                                .controlSize(platformControlSize)
                                 .accessibilityLabel(hub.t("rippleGraphBack"))
+                                .help(hub.t("rippleGraphBack"))
 
                                 Button {
+                                    feedbackCount += 1
                                     if !graphPlaying && graphStep >= allPosts.count {
                                         graphStep = 1
                                     }
@@ -737,18 +796,22 @@ struct StageRippleView: View {
                                 }
                                 .buttonStyle(.borderedProminent)
                                 .tint(pal.accent)
-                                .controlSize(.small)
+                                .foregroundStyle(pal.text)
+                                .controlSize(platformControlSize)
                                 .accessibilityLabel(hub.t(graphPlaying ? "rippleGraphPause" : "rippleGraphPlay"))
+                                .help(hub.t(graphPlaying ? "rippleGraphPause" : "rippleGraphPlay"))
 
                                 Button {
+                                    feedbackCount += 1
                                     graphPlaying = false
                                     graphStep = min(allPosts.count, clampedStep + 1)
                                 } label: {
                                     Image(systemName: "forward.frame.fill")
                                 }
                                 .buttonStyle(.bordered)
-                                .controlSize(.small)
+                                .controlSize(platformControlSize)
                                 .accessibilityLabel(hub.t("rippleGraphForward"))
+                                .help(hub.t("rippleGraphForward"))
 
                                 Spacer()
 
@@ -770,6 +833,8 @@ struct StageRippleView: View {
                                     step: 1
                                 )
                                 .tint(pal.accent)
+                                .accessibilityLabel(hub.t("rippleTabGraph"))
+                                .accessibilityValue(hub.t("rippleGraphStep", ["step": clampedStep, "total": allPosts.count]))
                             }
                         }
                         .padding(12)
@@ -781,8 +846,8 @@ struct StageRippleView: View {
                         let h = max(geo.size.height, 260)
                         let cx = w / 2
                         let cy = h / 2
-                        let rx = max(60, w * 0.34)
-                        let ry = max(60, h * 0.34)
+                        let rx = max(44, min(w * 0.34, w / 2 - 58))
+                        let ry = max(44, h * 0.34)
                         let posById: [String: CGPoint] = Dictionary(uniqueKeysWithValues: nodes.map { n in
                             (n.id, CGPoint(x: cx + rx * cos(n.angle), y: cy + ry * sin(n.angle)))
                         })
@@ -825,6 +890,7 @@ struct StageRippleView: View {
                                         return lm == node.id || (lm == "all" && !isSender)
                                     }
                                     Button {
+                                        feedbackCount += 1
                                         if let task = node.task {
                                             router.openTask(botId: botId, task: task)
                                         } else {
@@ -836,6 +902,7 @@ struct StageRippleView: View {
                                             .font(AppFont.font(.caption, weight: .semibold))
                                             .foregroundStyle(isSender ? pal.text : p.text)
                                             .lineLimit(1)
+                                            .frame(maxWidth: 100)
                                             .padding(.horizontal, 10)
                                             .padding(.vertical, 6)
                                             .background(
@@ -848,6 +915,7 @@ struct StageRippleView: View {
                                                     lineWidth: isSender || isTarget ? 1.5 : 0.75
                                                 )
                                             )
+                                            .hubCompactPillHitTarget()
                                     }
                                     .buttonStyle(PressStyle())
                                     .position(pt)
@@ -868,6 +936,7 @@ struct StageRippleView: View {
             .frame(maxWidth: 840, alignment: .leading)
             .frame(maxWidth: .infinity)
         }
+        .scrollDismissesKeyboard(.interactively)
     }
 
     private var addMemberSheet: some View {
@@ -1052,9 +1121,11 @@ struct StageRippleView: View {
                 if !busyAction { showCloseConfirm = false }
             },
             actionTitle: hub.t("rippleCloseBtn"),
+            actionRole: .destructive,
             actionDisabled: busyAction,
             loading: busyAction,
             onAction: {
+                feedbackCount += 1
                 Task {
                     await closeRipple(cleanupWorktrees: closeCleanupWorktrees)
                     showCloseConfirm = false
@@ -1068,6 +1139,7 @@ struct StageRippleView: View {
                         .foregroundStyle(p.text2)
                         .fixedSize(horizontal: false, vertical: true)
                     Toggle(hub.t("rippleCloseCleanupWorktrees"), isOn: $closeCleanupWorktrees)
+                        .tint(p.sageInk)
                 }
             }
             .hubForm()
@@ -1101,6 +1173,7 @@ struct StageRippleView: View {
                         .foregroundStyle(p.text2)
                         .fixedSize(horizontal: false, vertical: true)
                     Toggle(hub.t("taskLandRemoveWorktree"), isOn: $landRemoveWorktree)
+                        .tint(p.sageInk)
                 }
             }
             .hubForm()

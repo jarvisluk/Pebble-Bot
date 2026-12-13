@@ -104,7 +104,6 @@ internal fun ProjectDetailView(
         IconButton(
             onClick = onRefresh,
             enabled = !syncing,
-            modifier = Modifier.size(32.dp),
         ) {
             Icon(
                 painter = painterResource(PebbleIcons.Refresh),
@@ -446,7 +445,7 @@ internal fun ProjectDetailView(
                                 modifier = Modifier.weight(1f),
                             )
                             if (mount.dirty) {
-                                TagPill(store.t("projectBadgeDirty"), p.s1, p.busy)
+                                TagPill(store.t("projectBadgeDirty"), p.s1, p.busyInk)
                             }
                             if (!mount.syncEnabled) {
                                 TagPill(store.t("projectMountSyncPaused"), p.s2, p.text2)
@@ -810,7 +809,6 @@ private fun BranchNodeRow(
                 }
                 IconButton(
                     onClick = { onCopySha(node.sha.ifBlank { node.displayShortSha }) },
-                    modifier = Modifier.size(24.dp),
                 ) {
                     Icon(
                         painter = painterResource(PebbleIcons.ContentPaste),
@@ -937,7 +935,6 @@ private fun ProjectMetaRow(
         if (onCopy != null) {
             IconButton(
                 onClick = onCopy,
-                modifier = Modifier.size(28.dp),
             ) {
                 Icon(
                     painter = painterResource(PebbleIcons.ContentPaste),

@@ -1291,11 +1291,36 @@ export default function App() {
         <div
           className={`side-resizer${sideResizing ? ' active' : ''}`}
           role="separator"
+          tabIndex={0}
           aria-orientation="vertical"
+          aria-valuemin={220}
+          aria-valuemax={480}
+          aria-valuenow={sideWidth ?? 300}
           aria-label={t('resizeSidebarAria')}
           title={t('resizeSidebarTitle')}
           onMouseDown={handleSideResizeStart}
           onDoubleClick={handleSideResizeReset}
+          onKeyDown={(e) => {
+            const maxW = Math.min(480, Math.floor(window.innerWidth * 0.45));
+            const cur = sideWidth ?? 300;
+            let next: number | null = null;
+            if (e.key === 'ArrowLeft') next = Math.max(220, cur - 16);
+            else if (e.key === 'ArrowRight') next = Math.min(maxW, cur + 16);
+            else if (e.key === 'Home') next = 220;
+            else if (e.key === 'End') next = maxW;
+            else if (e.key === 'Enter' || e.key === '0') {
+              e.preventDefault();
+              handleSideResizeReset();
+              return;
+            }
+            if (next !== null) {
+              e.preventDefault();
+              setSideWidth(next);
+              try {
+                localStorage.setItem('bothub.sideWidth', String(next));
+              } catch {}
+            }
+          }}
         />
 
         <main className="main">

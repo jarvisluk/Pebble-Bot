@@ -41,6 +41,9 @@ struct HarnessIconView: View {
         } else if !key.isEmpty {
             Text(String(key.prefix(1)).uppercased())
                 .font(AppFont.font(.caption, weight: .semibold))
+                .dynamicTypeSize(...DynamicTypeSize.xLarge)
+                .lineLimit(1)
+                .minimumScaleFactor(0.5)
                 .foregroundStyle(p.text2)
                 .frame(width: scaled, height: scaled)
                 .background(p.s1, in: RoundedRectangle(cornerRadius: scaled * 0.22, style: .continuous))

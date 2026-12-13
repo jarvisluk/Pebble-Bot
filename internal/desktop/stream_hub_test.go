@@ -775,3 +775,118 @@ func TestStreamHubV2ConfigChangeBumpsEpochAndWatchdogEviction(t *testing.T) {
 		t.Fatalf("expected 2 encoder starts after eviction, got %d", starts.Load())
 	}
 }
+
+func TestStreamHubOnReadyDeliveredWhenMetaPrecedesCtrl(t *testing.T) {
+	sps := []byte{0x67, 0x64, 0x00, 0x1F}
+	pps := []byte{0x68, 0xEE, 0x3C, 0x80}
+	idr := []byte{0x65, 0x88, 0x84, 0x21}
+
+	runCase := func(t *testing.T, v2 bool) {
+		t.Helper()
+		metaDelivered := make(chan struct{})
+		releaseCtrl := make(chan struct{})
+		ctrl := &fakeStreamControl{}
+
+		hub := NewStreamHub(func(
+			ctx context.Context,
+			preset, codec string,
+			onMeta func(H264Meta) error,
+			onReady func(StreamControl),
+			onChunk func(H264Chunk) error,
+		) error {
+			if err := onMeta(H264Meta{Width: 1280, Height: 720, FPS: 30, Codec: codec}); err != nil {
+				return err
+			}
+			select {
+			case <-metaDelivered:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+			onReady(ctrl)
+			select {
+			case <-releaseCtrl:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+			if err := onChunk(H264Chunk{Data: makeTestAnnexBIDR(sps, pps, idr), Key: true}); err != nil {
+				return err
+			}
+			<-ctx.Done()
+			return ctx.Err()
+		})
+		defer hub.Close()
+
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+
+		var metaOnce sync.Once
+		var readyCount atomic.Int32
+		gotCtrlCh := make(chan StreamControl, 2)
+		gotFrameCh := make(chan struct{}, 2)
+		doneCh := make(chan error, 1)
+
+		onMeta := func(H264Meta) error {
+			metaOnce.Do(func() { close(metaDelivered) })
+			return nil
+		}
+		onReady := func(c StreamControl) {
+			readyCount.Add(1)
+			select {
+			case gotCtrlCh <- c:
+			default:
+			}
+		}
+
+		go func() {
+			if v2 {
+				doneCh <- hub.SubscribeV2(ctx, "medium", "h264", onMeta, onReady, func(p VideoPacketV2) error {
+					if p.Kind == PacketVideoFrame {
+						select {
+						case gotFrameCh <- struct{}{}:
+						default:
+						}
+					}
+					return nil
+				})
+				return
+			}
+			doneCh <- hub.Subscribe(ctx, "medium", "h264", onMeta, onReady, func(H264Chunk) error {
+				select {
+				case gotFrameCh <- struct{}{}:
+				default:
+				}
+				return nil
+			})
+		}()
+
+		var subCtrl StreamControl
+		select {
+		case subCtrl = <-gotCtrlCh:
+		case <-time.After(2 * time.Second):
+			t.Fatalf("timed out waiting for onReady after onMeta (v2=%v)", v2)
+		}
+		close(releaseCtrl)
+		select {
+		case <-gotFrameCh:
+		case <-time.After(2 * time.Second):
+			t.Fatalf("timed out waiting for video frame (v2=%v)", v2)
+		}
+
+		subCtrl.ForceKeyframe()
+		if ctrl.keyframes.Load() != 1 {
+			t.Fatalf("expected ForceKeyframe propagation=1, got %d (v2=%v)", ctrl.keyframes.Load(), v2)
+		}
+		if readyCount.Load() != 1 {
+			t.Fatalf("expected onReady invoked exactly once, got %d (v2=%v)", readyCount.Load(), v2)
+		}
+		cancel()
+		<-doneCh
+	}
+
+	t.Run("v1", func(t *testing.T) {
+		runCase(t, false)
+	})
+	t.Run("v2", func(t *testing.T) {
+		runCase(t, true)
+	})
+}

@@ -307,6 +307,7 @@ export default function DesktopSetup() {
               <p className="dsetup-desc">{t('desktopSetupRemoteDesc')}</p>
               <textarea
                 className="dsetup-textarea"
+                aria-label={t('desktopSetupRemoteTitle')}
                 value={link}
                 onChange={(e) => {
                   const val = e.target.value;
@@ -392,6 +393,7 @@ export default function DesktopSetup() {
                   <input
                     type="password"
                     className="dsetup-input mono"
+                    aria-label={t('tsOptionalTokenPh')}
                     value={tsToken}
                     onChange={(e) => setTsToken(e.target.value)}
                     placeholder={t('tsOptionalTokenPh')}
@@ -437,6 +439,7 @@ export default function DesktopSetup() {
                       <input
                         type="password"
                         className="dsetup-input mono"
+                        aria-label={t('tsAuthKey')}
                         value={tsAuthKey}
                         onChange={(e) => setTsAuthKey(e.target.value)}
                         placeholder={t('tsAuthKeyPh')}
@@ -445,6 +448,7 @@ export default function DesktopSetup() {
                       <input
                         type="text"
                         className="dsetup-input mono"
+                        aria-label={t('tsControlUrl')}
                         value={tsControlUrl}
                         onChange={(e) => setTsControlUrl(e.target.value)}
                         placeholder={t('tsControlUrlPh')}
@@ -466,6 +470,7 @@ export default function DesktopSetup() {
                 <div className="dsetup-ts-adv">
                   <textarea
                     className="dsetup-textarea"
+                    aria-label={t('tsManualLinkToggle')}
                     value={link}
                     onChange={(e) => {
                       linkTouchedRef.current = true;

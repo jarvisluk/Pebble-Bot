@@ -289,7 +289,6 @@ internal fun PeerMeshStatusSection(
             IconButton(
                 onClick = onRefresh,
                 enabled = !refreshing,
-                modifier = Modifier.size(28.dp),
             ) {
                 Icon(
                     painter = painterResource(PebbleIcons.Refresh),

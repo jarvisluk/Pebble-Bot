@@ -65,6 +65,7 @@ struct SettingsMemoryTab: View {
     @State private var editPin = false
 
     @State var busy = ""
+    @State var saveFeedbackSeq = 0
 
     private static let statusFilters = ["active", "candidate", "superseded", "archived", "all"]
 
@@ -158,6 +159,7 @@ struct SettingsMemoryTab: View {
                     router.updateSettingsDirty(for: .memory, dirty: false)
                 }
             }
+            .sensoryFeedback(.success, trigger: saveFeedbackSeq)
     }
 
     private var sharedUserSection: some View {
@@ -189,7 +191,10 @@ struct SettingsMemoryTab: View {
                 } label: {
                     HubLoadingLabel(loading: userMdSaving) { Text(hub.t("save")) }
                 }
-                .buttonStyle(HubPrimaryButtonStyle())
+                .buttonStyle(.borderedProminent)
+                .tint(p.accent)
+                .hubProminentForeground(disabled: !userMdDirty || !busy.isEmpty || userMdSaving)
+                .controlSize(platformControlSize)
                 .disabled(!userMdDirty || !busy.isEmpty || userMdSaving)
             }
         } header: {
@@ -265,7 +270,7 @@ struct SettingsMemoryTab: View {
             }
 
             if memLoading && mem == nil {
-                ProgressView().controlSize(.small)
+                ProgressView().controlSize(platformInlineProgressControlSize)
             } else if mem?.available == false {
                 let detail = (mem?.error ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                 Text(detail.isEmpty ? hub.t("memUnavailable") : "\(hub.t("memUnavailable")): \(detail)")
@@ -347,9 +352,16 @@ struct SettingsMemoryTab: View {
                     )
                     HStack {
                         Spacer()
-                        Button(hub.t("saveMemory")) { saveNewMemory() }
-                            .buttonStyle(HubPrimaryButtonStyle())
-                            .disabled(busy == "mem:save")
+                        Button {
+                            saveNewMemory()
+                        } label: {
+                            HubLoadingLabel(loading: busy == "mem:save") { Text(hub.t("saveMemory")) }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(p.accent)
+                        .hubProminentForeground(disabled: busy == "mem:save")
+                        .controlSize(platformControlSize)
+                        .disabled(busy == "mem:save")
                     }
                 }
                 .padding(.top, 8)
@@ -378,9 +390,16 @@ struct SettingsMemoryTab: View {
                 MemoryChipButton(title: hub.t("cancel"), disabled: busy == "mem:edit") {
                     editingId = nil
                 }
-                Button(hub.t("save")) { saveEditedMemory(item.id) }
-                    .buttonStyle(HubPrimaryButtonStyle())
-                    .disabled(busy == "mem:edit")
+                Button {
+                    saveEditedMemory(item.id)
+                } label: {
+                    HubLoadingLabel(loading: busy == "mem:edit") { Text(hub.t("save")) }
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(p.accent)
+                .hubProminentForeground(disabled: busy == "mem:edit")
+                .controlSize(platformControlSize)
+                .disabled(busy == "mem:edit")
             }
         }
     }
@@ -455,6 +474,7 @@ struct SettingsMemoryTab: View {
     }
 
     private func saveSharedUserMd() async -> Bool {
+        hubDismissKeyboard()
         error = ""
         saved = ""
         userMdSaving = true
@@ -464,6 +484,7 @@ struct SettingsMemoryTab: View {
             userMdTouched = false
             userMd = hub.settings?.sharedUserMd ?? ""
             saved = hub.t("settingsSaved")
+            saveFeedbackSeq += 1
             return true
         } catch {
             self.error = errText(error, hub.t("saveFailed"))
@@ -472,6 +493,7 @@ struct SettingsMemoryTab: View {
     }
 
     private func saveGlobalIndex() async -> Bool {
+        hubDismissKeyboard()
         error = ""
         saved = ""
         indexSaving = true
@@ -485,6 +507,7 @@ struct SettingsMemoryTab: View {
             indexDraft = savedDoc.content ?? indexDraft
             indexTouched = false
             saved = hub.t("memIndexSaved")
+            saveFeedbackSeq += 1
             return true
         } catch {
             self.error = errText(error, hub.t("saveFailed"))
@@ -493,6 +516,7 @@ struct SettingsMemoryTab: View {
     }
 
     private func saveNewMemory() {
+        hubDismissKeyboard()
         let txt = addText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !txt.isEmpty else {
             error = hub.t("memContentReq")
@@ -520,6 +544,7 @@ struct SettingsMemoryTab: View {
             memAdd = false
             await loadMem(memQuery)
             await loadStatus()
+            saveFeedbackSeq += 1
             return hub.t("globalMemSaved")
         }
     }
@@ -535,6 +560,7 @@ struct SettingsMemoryTab: View {
     }
 
     private func saveEditedMemory(_ id: String) {
+        hubDismissKeyboard()
         let txt = editText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !txt.isEmpty else {
             error = hub.t("memContentReq")
@@ -552,6 +578,7 @@ struct SettingsMemoryTab: View {
             try await hub.patchMemory(id, body)
             editingId = nil
             await loadMem(memQuery)
+            saveFeedbackSeq += 1
             return hub.t("memUpdated")
         }
     }

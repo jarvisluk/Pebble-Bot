@@ -933,7 +933,7 @@ private fun BotListRow(
     val hasQuestion = store.questions.any { it.botId == bot.id }
     val previewColor = when {
         hasTakeover -> p.danger
-        hasApproval || hasQuestion || bot.isBusy -> p.busy
+        hasApproval || hasQuestion || bot.isBusy -> p.busyInk
         bot.routineErrorCount > 0 -> p.danger
         lastMsg != null -> p.text2
         else -> p.mute
@@ -1076,7 +1076,6 @@ private fun BotListRow(
                     IconButton(
                         onClick = onMoveUp,
                         enabled = canMoveUp,
-                        modifier = Modifier.size(30.dp),
                     ) {
                         Icon(painterResource( PebbleIcons.ArrowUpward),
                             contentDescription = store.t("moveUp"),
@@ -1087,7 +1086,6 @@ private fun BotListRow(
                     IconButton(
                         onClick = onMoveDown,
                         enabled = canMoveDown,
-                        modifier = Modifier.size(30.dp),
                     ) {
                         Icon(painterResource( PebbleIcons.ArrowDownward),
                             contentDescription = store.t("moveDown"),

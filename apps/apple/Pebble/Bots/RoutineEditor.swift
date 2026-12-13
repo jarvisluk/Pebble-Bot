@@ -12,6 +12,7 @@ struct RoutineEditor: View {
     @State private var draft: RoutineFormDraft
     @State private var saving = false
     @State private var err = ""
+    @State private var saveFeedback = 0
 
     init(botId: String, routine: RoutineItem?, allowBotSelection: Bool = false) {
         self.botId = botId
@@ -117,7 +118,9 @@ struct RoutineEditor: View {
                             options: hub.bots.map { ($0.id, $0.displayName) }
                         )
                     }
-                    TextField(hub.t("rtNamePh"), text: $draft.name)
+                    HubFormField(label: hub.t("rtNamePh")) {
+                        TextField(hub.t("rtNamePh"), text: $draft.name)
+                    }
                     HubMenuPicker(
                         title: hub.t("memType"),
                         selection: Binding(
@@ -131,15 +134,21 @@ struct RoutineEditor: View {
                     )
                     switch draft.mode {
                     case .interval:
-                        TextField(hub.t("rtEveryPh"), text: $draft.every)
-                            .monoInput()
-                            .numberPadKeyboard()
+                        HubFormField(label: hub.t("rtEveryPh")) {
+                            TextField(hub.t("rtEveryPh"), text: $draft.every)
+                                .monoInput()
+                                .numberPadKeyboard()
+                        }
                     case .daily:
-                        TextField(hub.t("rtDailyPh"), text: $draft.daily)
-                            .monoInput()
+                        HubFormField(label: hub.t("rtDailyPh")) {
+                            TextField(hub.t("rtDailyPh"), text: $draft.daily)
+                                .monoInput()
+                        }
                     case .cron:
-                        TextField(hub.t("rtCronPh"), text: $draft.cron)
-                            .monoInput()
+                        HubFormField(label: hub.t("rtCronPh")) {
+                            TextField(hub.t("rtCronPh"), text: $draft.cron)
+                                .monoInput()
+                        }
                     case .once:
                         HubFormField(label: hub.t("rtRunAt")) {
                             TextField(hub.t("rtRunAt"), text: $draft.runAt, prompt: Text(hub.t("rtRunAtPh")))
@@ -156,6 +165,7 @@ struct RoutineEditor: View {
                     }
                     if draft.mode != .webhook {
                         Toggle(hub.t("rtAllowWebhook"), isOn: $draft.webhookTrigger)
+                            .tint(p.sageInk)
                     }
                 }
                 if draft.mode.supportsWatch {
@@ -174,16 +184,23 @@ struct RoutineEditor: View {
                     }
                 }
                 if draft.mode == .webhook || draft.webhookTrigger {
-                    Section("Webhook") {
-                        SecureField(draft.secretSet && !draft.clearSecret ? hub.t("rtWebhookSecretSetPh") : hub.t("rtWebhookSecretPh"), text: $draft.secret)
-                            .disabled(draft.clearSecret)
+                    Section(hub.t("rtWebhookTag")) {
+                        HubFormField(label: hub.t("rtWebhookSecretPh")) {
+                            SecureField(draft.secretSet && !draft.clearSecret ? hub.t("rtWebhookSecretSetPh") : hub.t("rtWebhookSecretPh"), text: $draft.secret)
+                                .disabled(draft.clearSecret)
+                        }
                         if draft.secretSet {
                             Toggle(hub.t("rtWebhookClearSecret"), isOn: Binding(get: { draft.clearSecret }, set: { draft.clearSecret = $0; if $0 { draft.secret = "" } }))
+                                .tint(p.sageInk)
                         }
                     }
                 }
                 Section {
-                    TextField(hub.t("rtWebhookUrlPh"), text: $draft.webhookUrl).monoInput()
+                    HubFormField(label: hub.t("rtWebhookUrlPh")) {
+                        TextField(hub.t("rtWebhookUrlPh"), text: $draft.webhookUrl)
+                            .monoInput()
+                            .urlKeyboard()
+                    }
                     HubSegmentedPicker(
                         selection: $draft.delivery,
                         options: [
@@ -236,12 +253,18 @@ struct RoutineEditor: View {
                             onError: { err = $0 }
                         )
                     }
-                    TextField(hub.t("rtPromptPh"), text: $draft.prompt, axis: .vertical).lineLimit(3...12)
+                    HubFormField(label: hub.t("rtPromptPh")) {
+                        TextField(hub.t("rtPromptPh"), text: $draft.prompt, axis: .vertical).lineLimit(3...12)
+                    }
                     Toggle(hub.t("rtEnabled"), isOn: $draft.enabled)
+                        .tint(p.sageInk)
                 }
             }
             .hubForm()
         }
+        .interactiveDismissDisabled(saving)
+        .hubClearInitialFocus()
+        .sensoryFeedback(.success, trigger: saveFeedback)
         .onAppear {
             if selectedBotId.isEmpty, let first = hub.bots.first?.id {
                 selectedBotId = first
@@ -284,6 +307,7 @@ struct RoutineEditor: View {
                 } else {
                     try await hub.createRoutine(targetBotId, body)
                 }
+                saveFeedback += 1
                 dismiss()
             } catch {
                 err = errText(error, hub.t("rtSaveFailed"))

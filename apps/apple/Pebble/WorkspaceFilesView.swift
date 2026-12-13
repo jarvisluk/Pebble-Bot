@@ -3,6 +3,8 @@ import SwiftUI
 struct WorkspaceFilesView: View {
     @Environment(HubStore.self) private var hub
     @Environment(\.palette) private var p
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @ScaledMetric(relativeTo: .body) private var iconBoxWidth: CGFloat = 24
 
     var botId: String
     var initialDir: String = ""
@@ -57,35 +59,23 @@ struct WorkspaceFilesView: View {
                 ProgressView()
                 Spacer()
             } else if !listErr.isEmpty && listResult == nil {
-                VStack(spacing: 10) {
-                    Image(systemName: "exclamationmark.triangle")
-                        .font(AppFont.font(.hero))
-                        .foregroundStyle(p.mute)
-                    Text(hub.t("workspaceFiles"))
-                        .font(AppFont.font(.title, weight: .semibold))
-                        .foregroundStyle(p.text)
+                ContentUnavailableView {
+                    Label(hub.t("workspaceFiles"), systemImage: "exclamationmark.triangle")
+                } description: {
                     Text(listErr)
-                        .font(AppFont.font(.secondary))
-                        .foregroundStyle(p.text2)
-                        .multilineTextAlignment(.center)
+                } actions: {
                     Button(hub.t("retry")) {
                         Task { await loadDir(dirPath) }
                     }
                     .buttonStyle(.borderedProminent)
+                    .tint(p.accent)
+                    .hubProminentForeground()
+                    .controlSize(platformControlSize)
                 }
-                .padding(24)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if let entries = listResult?.entries, entries.isEmpty, dirPath.isEmpty {
-                VStack(spacing: 8) {
-                    Image(systemName: "folder")
-                        .font(AppFont.font(.hero))
-                        .foregroundStyle(p.mute)
-                    Text(hub.t("emptyFolder"))
-                        .font(AppFont.font(.secondary))
-                        .foregroundStyle(p.text2)
-                }
-                .padding(24)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                ContentUnavailableView(hub.t("emptyFolder"), systemImage: "folder")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 let entries = listResult?.entries ?? []
                 ScrollView {
@@ -121,7 +111,8 @@ struct WorkspaceFilesView: View {
                                 } label: {
                                     fileRow(ent, inCard: inCard)
                                 }
-                                .buttonStyle(.plain)
+                                .buttonStyle(HubListRowButtonStyle(cornerRadius: 10))
+                                .padding(.horizontal, inCard ? 6 : 0)
                             }
                         }
                         .padding(.vertical, inCard ? 8 : 2)
@@ -129,6 +120,7 @@ struct WorkspaceFilesView: View {
                         .padding(inCard ? 0 : 12)
                     }
                 }
+                .scrollDismissesKeyboard(.interactively)
                 .refreshable {
                     await loadDir(dirPath)
                 }
@@ -145,17 +137,20 @@ struct WorkspaceFilesView: View {
                 Image(systemName: "arrow.uturn.backward")
                     .font(AppFont.font(.body, weight: .medium))
                     .foregroundStyle(p.text2)
-                    .frame(width: 24)
+                    .frame(width: min(iconBoxWidth, 34))
+                    .accessibilityHidden(true)
                 Text("..")
                     .font(AppFont.font(.body, weight: .medium))
                     .foregroundStyle(p.text)
                 Spacer()
             }
             .padding(.horizontal, 14)
-            .padding(.vertical, 11)
+            .padding(.vertical, 8)
+            .frame(minHeight: platformMinHitTarget)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(HubListRowButtonStyle(cornerRadius: 10))
+        .accessibilityLabel(hub.t("parentDir"))
         .padding(.horizontal, inCard ? 6 : 0)
     }
 
@@ -167,32 +162,50 @@ struct WorkspaceFilesView: View {
     }
 
     private var inlineBreadcrumbs: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 4) {
-                Button {
-                    Task { await loadDir("") }
-                } label: {
-                    Label(hub.t("rootWorkspace"), systemImage: "folder")
-                        .font(AppFont.font(.secondary, weight: .medium))
-                        .foregroundStyle(.secondary)
-                }
-                .buttonStyle(.plain)
-
-                ForEach(Array(segments.enumerated()), id: \.offset) { idx, seg in
-                    Image(systemName: "chevron.right")
-                        .font(AppFont.font(.caption, weight: .semibold))
-                        .foregroundStyle(.tertiary)
-                    let target = segments.prefix(idx + 1).joined(separator: "/")
-                    Button(seg) {
-                        Task { await loadDir(target) }
+        ScrollViewReader { proxy in
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 2) {
+                    Button {
+                        Task { await loadDir("") }
+                    } label: {
+                        Label(hub.t("rootWorkspace"), systemImage: "folder")
+                            .font(AppFont.font(.secondary, weight: .medium))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 6)
+                            .frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget)
+                            .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
-                    .font(AppFont.font(.secondary, weight: idx == segments.count - 1 ? .semibold : .medium))
-                    .foregroundStyle(idx == segments.count - 1 ? p.text : .secondary)
+                    .buttonStyle(HubListRowButtonStyle(cornerRadius: 8))
+
+                    ForEach(Array(segments.enumerated()), id: \.offset) { idx, seg in
+                        Image(systemName: "chevron.right")
+                            .font(AppFont.font(.caption, weight: .semibold))
+                            .foregroundStyle(.tertiary)
+                            .accessibilityHidden(true)
+                        let target = segments.prefix(idx + 1).joined(separator: "/")
+                        Button {
+                            Task { await loadDir(target) }
+                        } label: {
+                            Text(seg)
+                                .font(AppFont.font(.secondary, weight: idx == segments.count - 1 ? .semibold : .medium))
+                                .foregroundStyle(idx == segments.count - 1 ? p.text : .secondary)
+                                .padding(.horizontal, 6)
+                                .frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(HubListRowButtonStyle(cornerRadius: 8))
+                        .id(idx == segments.count - 1 ? "crumb-tail" : "crumb-\(idx)")
+                    }
+                }
+                .padding(.horizontal, 10)
+            }
+            .onChange(of: segments) { _, _ in
+                if !segments.isEmpty {
+                    withAnimation(.easeOut(duration: 0.16)) {
+                        proxy.scrollTo("crumb-tail", anchor: .trailing)
+                    }
                 }
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 10)
         }
         .overlay(alignment: .bottom) {
             Rectangle().fill(p.s2).frame(height: 0.5)
@@ -205,22 +218,18 @@ struct WorkspaceFilesView: View {
             Image(systemName: meta.symbol)
                 .font(AppFont.font(.cardTitle, weight: .medium))
                 .foregroundStyle(meta.color)
-                .frame(width: 24)
+                .frame(width: min(iconBoxWidth, 34))
+                .accessibilityHidden(true)
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(ent.name)
                     .font(AppFont.font(.body, weight: .medium))
                     .foregroundStyle(p.text)
-                    .lineLimit(1)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
                 if ent.isShared == true || !ent.isDir {
                     HStack(spacing: 6) {
                         if ent.isShared == true {
-                            Text(hub.t("sharedBadge"))
-                                .font(AppFont.font(.caption, weight: .semibold))
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 1)
-                                .background(botCollab.bg, in: Capsule())
-                                .foregroundStyle(botCollab.ink)
+                            Tag(text: hub.t("sharedBadge"), bg: botCollab.bg, fg: botCollab.ink)
                         }
                         if !ent.isDir {
                             Text(formatByteSize(ent.size))
@@ -234,10 +243,11 @@ struct WorkspaceFilesView: View {
             Image(systemName: "chevron.right")
                 .font(AppFont.font(.caption, weight: .semibold))
                 .foregroundStyle(.tertiary)
+                .accessibilityHidden(true)
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
-        .padding(.horizontal, inCard ? 8 : 2)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .frame(minHeight: platformMinHitTarget)
         .contentShape(Rectangle())
     }
 
@@ -286,9 +296,6 @@ struct WorkspaceFilesView: View {
     }
 
     private func formatByteSize(_ bytes: Int64) -> String {
-        if bytes < 1024 { return "\(bytes) B" }
-        let kb = Double(bytes) / 1024
-        if kb < 1024 { return String(format: "%.1f KB", kb) }
-        return String(format: "%.1f MB", kb / 1024)
+        ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
     }
 }

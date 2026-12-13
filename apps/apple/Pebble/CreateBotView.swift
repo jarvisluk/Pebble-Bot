@@ -22,6 +22,8 @@ struct CreateBotView: View {
     @State private var allowedProjectIds: Set<String> = []
     @State private var submitting = false
     @State private var err = ""
+    @State private var successFeedback = 0
+    @State private var errorFeedback = 0
 
     private var harnesses: [HarnessInfo] { installedHarnessList(from: hub) }
 
@@ -35,24 +37,25 @@ struct CreateBotView: View {
         let per = (hub.settings?.defaultModels?[harness] ?? "").trimmingCharacters(in: .whitespaces)
         let ph = per.isEmpty ? resolveDefaultModel(hub.settings?.defaultModel ?? "", harness) : per
         let form = Form {
+            if !err.isEmpty { Section { StatusText(text: err) } }
             Section {
                 HubFormField(label: hub.t("botName")) {
-                    TextField("", text: Binding(get: { name }, set: {
+                    TextField(hub.t("botName"), text: Binding(get: { name }, set: {
                         name = $0
                         if !idTouched { botId = slug($0) }
                     }), prompt: Text(hub.t("botNameExamplePh")))
                 }
-                HubFormField(label: "ID") {
-                    TextField("", text: Binding(get: { botId }, set: { idTouched = true; botId = $0 }), prompt: Text(hub.t("botIdPh")))
+                HubFormField(label: hub.t("botIdLabel")) {
+                    TextField(hub.t("botIdLabel"), text: Binding(get: { botId }, set: { idTouched = true; botId = $0 }), prompt: Text(hub.t("botIdPh")))
                         .monoInput()
                 }
                 HubFormField(label: hub.t("descOptional")) {
-                    TextField("", text: $desc, prompt: Text(hub.t("botDescCreatePh")))
+                    TextField(hub.t("descOptional"), text: $desc, prompt: Text(hub.t("botDescCreatePh")))
                 }
             } header: {
                 HStack {
                     Spacer()
-                    BotAvatar(id: botId.isEmpty ? (name.isEmpty ? "new" : name) : botId, size: 68, avatar: avatar, color: color, interactive: true)
+                    BotAvatar(id: botId.isEmpty ? (name.isEmpty ? "new" : name) : botId, size: 64, avatar: avatar, color: color, interactive: true)
                     Spacer()
                 }
                 .padding(.top, 2)
@@ -154,7 +157,6 @@ struct CreateBotView: View {
                     accent: p.accent
                 )
             }
-            if !err.isEmpty { Section { StatusText(text: err) } }
         }
         .hubForm()
 
@@ -162,11 +164,14 @@ struct CreateBotView: View {
             title: hub.t("newBot"),
             onClose: { router.sheet = nil },
             actionTitle: hub.t("create"),
+            actionDisabled: name.trimmingCharacters(in: .whitespaces).isEmpty || botId.trimmingCharacters(in: .whitespaces).isEmpty,
             loading: submitting,
             onAction: { create() }
         ) {
             form
         }
+        .sensoryFeedback(.success, trigger: successFeedback)
+        .sensoryFeedback(.error, trigger: errorFeedback)
         .task {
                 if hub.settings == nil { _ = try? await hub.loadSettings() }
                 if !harnessTouched {
@@ -190,13 +195,15 @@ struct CreateBotView: View {
     }
 
     private func create() {
+        hubDismissKeyboard()
         err = ""
         let n = name.trimmingCharacters(in: .whitespaces)
         let id = botId.trimmingCharacters(in: .whitespaces)
-        if n.isEmpty { err = hub.t("fillBotName"); return }
-        if id.range(of: "^[a-zA-Z0-9][a-zA-Z0-9_-]*$", options: .regularExpression) == nil { err = hub.t("idInvalid"); return }
+        if n.isEmpty { err = hub.t("fillBotName"); errorFeedback += 1; return }
+        if id.range(of: "^[a-zA-Z0-9][a-zA-Z0-9_-]*$", options: .regularExpression) == nil { err = hub.t("idInvalid"); errorFeedback += 1; return }
         guard !harness.isEmpty && harnesses.contains(where: { $0.id == harness }) else {
             err = hub.t("engineNoInstalled")
+            errorFeedback += 1
             return
         }
         var body: [String: Any] = ["id": id, "name": n, "harness": harness]
@@ -216,10 +223,12 @@ struct CreateBotView: View {
         Task {
             do {
                 let st = try await hub.createBot(body)
+                successFeedback += 1
                 router.sheet = nil
                 router.openBot(st.id)
             } catch {
                 err = errText(error, hub.t("createFailed"))
+                errorFeedback += 1
                 submitting = false
             }
         }

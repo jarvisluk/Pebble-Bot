@@ -76,6 +76,9 @@ struct MacSetupView: View {
                                     host.startDaemonIfNeeded()
                                 }
                                 .buttonStyle(.borderedProminent)
+                                .tint(p.accent)
+                                .hubProminentForeground()
+                                .controlSize(platformControlSize)
                             }
                         }
                         .padding(14)
@@ -93,7 +96,6 @@ struct MacSetupView: View {
         }
         .background(p.page)
         .navigationTitle("")
-        .modifier(MacSetupToolbarHiddenModifier())
         .onAppear {
             if remoteLink.isEmpty && !snap.link.isEmpty {
                 remoteLink = snap.link
@@ -124,12 +126,13 @@ struct MacSetupView: View {
                 Text(hub.t("macModeLocalTitle"))
                     .font(AppFont.font(.body, weight: .semibold))
                     .frame(maxWidth: .infinity)
-                    .frame(height: 36)
-                    .background(p.accent, in: Capsule())
-                    .foregroundStyle(p.card)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.borderedProminent)
+            .tint(p.accent)
+            .hubProminentForeground(disabled: !host.ready)
+            .controlSize(platformIsTouch ? .large : .regular)
             .disabled(!host.ready)
+            .keyboardShortcut(.defaultAction)
         }
         .padding(16)
         .background(p.card, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
@@ -162,6 +165,8 @@ struct MacSetupView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityValue(remoteExpanded ? hub.t("collapse") : hub.t("expand"))
+            .accessibilityHint(hub.t("macModeRemoteDesc"))
 
             if remoteExpanded {
                 Rectangle().fill(p.s2).frame(height: 1)
@@ -196,12 +201,12 @@ struct MacSetupView: View {
                         Text(hub.t("connect"))
                             .font(AppFont.font(.body, weight: .semibold))
                             .frame(maxWidth: .infinity)
-                            .frame(height: 36)
-                            .background(canConnect ? p.accent : p.s2, in: Capsule())
-                            .foregroundStyle(canConnect ? p.card : p.text2)
                     }
-                    .buttonStyle(.plain)
-                    .disabled(!host.ready)
+                    .buttonStyle(.borderedProminent)
+                    .tint(p.accent)
+                    .hubProminentForeground(disabled: !canConnect)
+                    .controlSize(platformIsTouch ? .large : .regular)
+                    .disabled(!canConnect)
 
                     tailscaleArea
                 }
@@ -225,11 +230,13 @@ struct MacSetupView: View {
                 Button(hub.t("tsRefreshPeers")) {
                     Task { await host.refreshTailscale(includePeers: true) }
                 }
-                .buttonStyle(.bordered).controlSize(.small)
+                .buttonStyle(.bordered)
+                .controlSize(platformControlSize)
                 Button(hub.t("tsUnlink"), role: .destructive) {
                     Task { await host.logoutTailscale() }
                 }
-                .buttonStyle(.bordered).controlSize(.small)
+                .buttonStyle(.bordered)
+                .controlSize(platformControlSize)
             }
             let peers = (ts?.peers ?? []).filter { $0.online }
             ForEach(peers) { peer in
@@ -257,11 +264,14 @@ struct MacSetupView: View {
                 Text(hub.t("tsNeedsLogin")).font(AppFont.font(.secondary))
                 Spacer()
                 Button(hub.t("tsOpenLogin")) { openExternalURL(url) }
-                    .buttonStyle(.borderedProminent).controlSize(.small)
+                    .buttonStyle(.borderedProminent)
+                    .tint(p.accent)
+                    .hubProminentForeground()
+                    .controlSize(platformControlSize)
             }
         } else if state == "starting" || host.tsBinding {
             HStack(spacing: 8) {
-                ProgressView().controlSize(.small)
+                ProgressView().controlSize(platformInlineProgressControlSize)
                 Text(hub.t("tsBinding")).font(AppFont.font(.secondary)).foregroundStyle(p.text2)
             }
         } else {
@@ -284,13 +294,4 @@ struct MacSetupView: View {
     }
 }
 
-private struct MacSetupToolbarHiddenModifier: ViewModifier {
-    func body(content: Content) -> some View {
-        if #available(macOS 15.0, *) {
-            content.toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
-        } else {
-            content
-        }
-    }
-}
 #endif

@@ -13,7 +13,9 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -118,6 +120,7 @@ import ai.pebble.android.ui.theme.PebbleIcons
 fun BotInfoSheet(
     store: PebbleStore,
     botId: String,
+    inSheet: Boolean = false,
     onClose: () -> Unit,
     onDeletedBot: () -> Unit,
     onOpenFiles: (String) -> Unit = {},
@@ -367,6 +370,7 @@ fun BotInfoSheet(
         topBar = {
             TopAppBar(
                 scrollBehavior = scrollBehavior,
+                windowInsets = if (inSheet) WindowInsets(0) else TopAppBarDefaults.windowInsets,
                 colors = pebbleTopAppBarColors(containerColor = p.page, scrolledContainerColor = p.card),
                 navigationIcon = {
                     IconButton(onClick = onClose) {
@@ -398,9 +402,9 @@ fun BotInfoSheet(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
+                .consumeWindowInsets(innerPadding)
                 .imePadding()
                 .verticalScroll(rememberScrollState())
-                .navigationBarsPadding()
                 .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {

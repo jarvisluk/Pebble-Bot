@@ -323,7 +323,7 @@ struct BotAvatar: View {
         let blob = Color(hex: botColorHex(id, index, custom: color))
         let seed = resolvePebbleSeed(id: id, avatar: avatar)
         let params = pebbleParams(for: seed)
-        let animating = windowVisible && (pressActive || (busy && !reduceMotion))
+        let animating = windowVisible && ((pressActive && !reduceMotion) || (busy && !reduceMotion))
         let shouldPulse = busy && windowVisible && !reduceMotion
 
         Group {
@@ -349,30 +349,11 @@ struct BotAvatar: View {
             }
         }
         .frame(width: size, height: size)
-        .modifier(PebbleInteractivePressModifier(
-            enabled: interactive,
-            onPressDown: {
-                if !pressDown {
-                    clearTask?.cancel()
-                    pressDown = true
-                    pressT0 = Date().timeIntervalSinceReferenceDate
-                    pressActive = true
-                }
-            },
-            onPressUp: {
-                if pressDown {
-                    pressDown = false
-                    pressT1 = Date().timeIntervalSinceReferenceDate
-                    scheduleStopPress()
-                }
-            }
-        ))
+        .modifier(PebbleInteractivePressModifier(enabled: interactive) {
+            triggerBounce()
+        })
         .onChange(of: bounceTrigger) { _, _ in
-            clearTask?.cancel()
-            pressDown = false
-            pressT1 = Date().timeIntervalSinceReferenceDate
-            pressActive = true
-            scheduleStopPress()
+            triggerBounce()
         }
         .onChange(of: windowVisible) { _, vis in
             if !vis {
@@ -383,12 +364,20 @@ struct BotAvatar: View {
         }
         .accessibilityHidden(true)
     }
+
+    private func triggerBounce() {
+        guard !reduceMotion else { return }
+        clearTask?.cancel()
+        pressDown = false
+        pressT1 = Date().timeIntervalSinceReferenceDate
+        pressActive = true
+        scheduleStopPress()
+    }
 }
 
 private struct PebbleInteractivePressModifier: ViewModifier {
     var enabled: Bool
-    var onPressDown: () -> Void
-    var onPressUp: () -> Void
+    var onTap: () -> Void
 
     @ViewBuilder
     func body(content: Content) -> some View {
@@ -396,9 +385,7 @@ private struct PebbleInteractivePressModifier: ViewModifier {
             content
                 .contentShape(Rectangle())
                 .simultaneousGesture(
-                    DragGesture(minimumDistance: 0)
-                        .onChanged { _ in onPressDown() }
-                        .onEnded { _ in onPressUp() }
+                    TapGesture().onEnded { onTap() }
                 )
         } else {
             content
@@ -462,6 +449,14 @@ struct BotAppearancePicker: View {
         effectiveAvatar != "blob" || normalizeBotHex(color) != nil
     }
 
+    @State private var selectionFeedback = 0
+
+    private func avatarLabel(_ kind: String) -> String {
+        kind == "blob"
+            ? hub.t("avBlob")
+            : hub.t("av" + kind.replacingOccurrences(of: "pebble-", with: "Pebble"))
+    }
+
     var body: some View {
         let ring = accent ?? p.accent
         VStack(alignment: .leading, spacing: 12) {
@@ -469,9 +464,13 @@ struct BotAppearancePicker: View {
                 Text(hub.t("avatarShape")).font(AppFont.font(.secondary)).foregroundStyle(.secondary)
                 Spacer()
                 if hasCustom {
-                    Button(hub.t("resetDefault")) {
+                    Button {
+                        selectionFeedback += 1
                         avatar = ""
                         color = ""
+                    } label: {
+                        Text(hub.t("resetDefault"))
+                            .hubCompactPillHitTarget()
                     }
                     .font(AppFont.font(.secondary))
                     .buttonStyle(.borderless)
@@ -481,43 +480,67 @@ struct BotAppearancePicker: View {
                 ForEach(botAvatars, id: \.self) { kind in
                     let active = effectiveAvatar == kind
                     Button {
+                        selectionFeedback += 1
                         avatar = kind == "blob" ? "" : kind
                     } label: {
                         BotAvatar(id: botId, size: 36, index: index, avatar: kind, color: effectiveHex)
-                            .frame(maxWidth: .infinity)
+                            .frame(maxWidth: .infinity, minHeight: platformMinHitTarget)
                             .padding(.vertical, 6)
                             .background(p.s1, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                             .overlay(
                                 RoundedRectangle(cornerRadius: 10, style: .continuous)
                                     .stroke(active ? ring : .clear, lineWidth: 1.5)
                             )
+                            .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel(avatarLabel(kind))
+                    .accessibilityAddTraits(active ? .isSelected : [])
                 }
             }
             Text(hub.t("botColorLabel")).font(AppFont.font(.secondary)).foregroundStyle(.secondary)
-            FlowLayout(spacing: 8) {
+            FlowLayout(spacing: 4) {
                 ForEach(botColors, id: \.self) { hex in
                     let active = normalizeBotHex(color) == hex
-                    Button { color = hex } label: {
-                        Circle().fill(Color(hex: hex)).frame(width: 25, height: 25)
+                    Button {
+                        selectionFeedback += 1
+                        color = hex
+                    } label: {
+                        Circle()
+                            .fill(Color(hex: hex))
+                            .frame(width: 28, height: 28)
                             .overlay {
                                 if active {
-                                    Image(systemName: "checkmark").font(AppFont.font(.caption, weight: .bold)).foregroundStyle(.white)
+                                    Image(systemName: "checkmark")
+                                        .font(AppFont.font(.caption, weight: .bold))
+                                        .dynamicTypeSize(...DynamicTypeSize.large)
+                                        .foregroundStyle(contrastText(hex))
                                 }
                             }
+                            .frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget)
+                            .contentShape(Circle())
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel(hex)
+                    .help(hex)
+                    .accessibilityAddTraits(active ? .isSelected : [])
                 }
-                ColorPicker("", selection: Binding(
+                ColorPicker(hub.t("botColorLabel"), selection: Binding(
                     get: { Color(hex: effectiveHex) },
-                    set: { if let h = colorToHex($0) { color = h } }
+                    set: {
+                        if let h = colorToHex($0) {
+                            selectionFeedback += 1
+                            color = h
+                        }
+                    }
                 ), supportsOpacity: false)
                 .labelsHidden()
+                .frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget)
             }
             .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
         }
         .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
         .padding(.vertical, 4)
+        .sensoryFeedback(.selection, trigger: selectionFeedback)
     }
 }

@@ -5,11 +5,19 @@ interface WailsWebKitBridge {
     external?: {
       postMessage: (msg: string) => void;
     };
+    bothubDrag?: {
+      postMessage: (msg: string) => void;
+    };
   };
 }
 
 function postWailsDrag(msg: string) {
-  (window as unknown as { webkit?: WailsWebKitBridge }).webkit?.messageHandlers?.external?.postMessage(msg);
+  const handlers = (window as unknown as { webkit?: WailsWebKitBridge }).webkit?.messageHandlers;
+  if (handlers?.external) {
+    handlers.external.postMessage(msg);
+  } else {
+    handlers?.bothubDrag?.postMessage(msg === 'wails:drag:doubleclick' ? 'doubleclick' : 'drag');
+  }
 }
 
 export const DragBar: React.FC = () => {
@@ -40,12 +48,13 @@ export const DragBar: React.FC = () => {
   return (
     <div
       className="dsetup-drag"
+      aria-hidden="true"
       onMouseDown={(e) => {
         dragArmedRef.current = e.button === 0 && e.detail === 1;
       }}
       onDoubleClick={(e) => {
-        const bridge = (window as unknown as { webkit?: WailsWebKitBridge }).webkit;
-        if (bridge?.messageHandlers?.external) {
+        const handlers = (window as unknown as { webkit?: WailsWebKitBridge }).webkit?.messageHandlers;
+        if (handlers?.external || handlers?.bothubDrag) {
           e.preventDefault();
           postWailsDrag('wails:drag:doubleclick');
         }

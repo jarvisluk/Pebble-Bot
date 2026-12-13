@@ -30,6 +30,7 @@ struct BotInfoSheet: View {
     @State private var err = ""
     @State private var confirm: ConfirmItem?
     @State private var showUnsavedAlert = false
+    @State private var saveFeedback = 0
 
     private var index: Int { hub.bots.firstIndex { $0.id == botId } ?? -1 }
     private var bot: BotStatus? { index >= 0 ? hub.bots[index] : nil }
@@ -160,16 +161,17 @@ struct BotInfoSheet: View {
                 if !err.isEmpty { Section { StatusText(text: err) } }
                 Section {
                     HStack(spacing: 14) {
-                        BotAvatar(id: botId, size: 56, index: index, avatar: editAvatar, color: editColor, interactive: true)
+                        BotAvatar(id: botId, size: 64, index: index, avatar: editAvatar, color: editColor, interactive: true)
                         VStack(alignment: .leading, spacing: 4) {
-                            TextField("", text: $editName, prompt: Text(hub.t("botNamePh")))
-                                .labelsHidden()
+                            TextField(hub.t("botName"), text: $editName, prompt: Text(hub.t("botNamePh")))
+                                .frame(minHeight: platformIsTouch ? platformMinHitTarget : 0)
                                 .font(AppFont.font(.body, weight: .semibold))
                             Text("@\(botId)").font(AppFont.font(.caption, design: .monospaced)).foregroundStyle(.secondary)
                         }
                     }
-                    TextField("", text: $editDesc, prompt: Text(hub.t("descPh")), axis: .vertical)
-                        .labelsHidden()
+                    TextField(hub.t("descOptional"), text: $editDesc, prompt: Text(hub.t("descPh")), axis: .vertical)
+                        .lineLimit(1...6)
+                        .frame(minHeight: platformIsTouch ? platformMinHitTarget : 0)
                     DisclosureGroup(hub.t("appearance"), isExpanded: $appearOpen) {
                         BotAppearancePicker(botId: botId, index: index, avatar: $editAvatar, color: $editColor, accent: pal.accent)
                     }
@@ -206,135 +208,155 @@ struct BotInfoSheet: View {
 
                 Section {
                     DisclosureGroup(hub.t("techDetails"), isExpanded: $techOpen) {
-                        HubMenuPicker(
-                            title: hub.t("statHarness"),
-                            selection: Binding(
-                                get: { editHarness },
-                                set: { next in
-                                    guard next != editHarness else { return }
-                                    editHarness = next
-                                    editModel = ""
-                                    editPermMode = hub.clampPermissionMode(editPermMode, harnessId: next)
-                                    if hub.harnessInfo(next) != nil && !hub.supportsNativeSandbox(for: next) {
-                                        editWorkspaceSandbox = false
+                        VStack(alignment: .leading, spacing: 10) {
+                            HubMenuPicker(
+                                title: hub.t("statHarness"),
+                                selection: Binding(
+                                    get: { editHarness },
+                                    set: { next in
+                                        guard next != editHarness else { return }
+                                        editHarness = next
+                                        editModel = ""
+                                        editPermMode = hub.clampPermissionMode(editPermMode, harnessId: next)
+                                        if hub.harnessInfo(next) != nil && !hub.supportsNativeSandbox(for: next) {
+                                            editWorkspaceSandbox = false
+                                        }
+                                        Task { _ = try? await hub.loadModels(next) }
                                     }
-                                    Task { _ = try? await hub.loadModels(next) }
-                                }
-                            ),
-                            options: harnessOptions,
-                            fallbackLabel: harnessLabelForSelection(editHarness, from: hub),
-                            disabled: harnessOptions.isEmpty
-                        )
-                        HubFormField(label: hub.t("statModel")) {
-                            ModelFieldRow(
-                                title: hub.t("statModel"),
-                                harness: editHarness,
-                                text: $editModel,
-                                placeholder: hub.t("inheritDefaultPh"),
-                                resolvedDefaultModel: effectiveDefaultRawModel,
-                                accentColor: pal.accent,
-                                onError: { err = $0 }
+                                ),
+                                options: harnessOptions,
+                                fallbackLabel: harnessLabelForSelection(editHarness, from: hub),
+                                disabled: harnessOptions.isEmpty
                             )
-                        }
-                        LabeledContent(hub.t("statArchived"), value: hub.t("archivedCount", ["n": active?.archivedSessions ?? 0])
-                            + ((active?.privateSessions ?? false) ? hub.t("privateTag") : ""))
-                        LabeledContent(hub.t("workspaceDir")) {
-                            Button {
-                                router.sheet = nil
-                                router.openFiles(botId: botId)
-                            } label: {
-                                HStack(spacing: 4) {
-                                    Text(active?.workspace ?? "-")
-                                        .font(AppFont.font(.secondary, design: .monospaced))
-                                        .foregroundStyle(p.text2)
-                                        .lineLimit(1)
-                                        .truncationMode(.middle)
-                                    Image(systemName: "folder")
+                            Rectangle().fill(p.s2).frame(height: 0.5)
+                            HubFormField(label: hub.t("statModel")) {
+                                ModelFieldRow(
+                                    title: hub.t("statModel"),
+                                    harness: editHarness,
+                                    text: $editModel,
+                                    placeholder: hub.t("inheritDefaultPh"),
+                                    resolvedDefaultModel: effectiveDefaultRawModel,
+                                    accentColor: pal.accent,
+                                    onError: { err = $0 }
+                                )
+                            }
+                            Rectangle().fill(p.s2).frame(height: 0.5)
+                            LabeledContent(hub.t("statArchived"), value: hub.t("archivedCount", ["n": active?.archivedSessions ?? 0])
+                                + ((active?.privateSessions ?? false) ? hub.t("privateTag") : ""))
+                            Rectangle().fill(p.s2).frame(height: 0.5)
+                            LabeledContent(hub.t("workspaceDir")) {
+                                Button {
+                                    router.sheet = nil
+                                    router.openFiles(botId: botId)
+                                } label: {
+                                    HStack(spacing: 4) {
+                                        Text(active?.workspace ?? "-")
+                                            .font(AppFont.font(.secondary, design: .monospaced))
+                                            .foregroundStyle(p.text2)
+                                            .lineLimit(1)
+                                            .truncationMode(.middle)
+                                        Image(systemName: "folder")
+                                            .font(AppFont.font(.caption))
+                                            .foregroundStyle(p.text2)
+                                    }
+                                    .frame(minHeight: platformIsTouch ? platformMinHitTarget : 0, alignment: .trailing)
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityHint(hub.t("workspaceFiles"))
+                            }
+                            Rectangle().fill(p.s2).frame(height: 0.5)
+                            VStack(alignment: .leading, spacing: 3) {
+                                HubMenuPicker(title: hub.t("botProjectTarget"), selection: $editProjectTarget, options: projectTargetOptions)
+                                Text(hub.t("botProjectTargetHint"))
+                                    .font(AppFont.font(.caption))
+                                    .foregroundStyle(p.mute)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            if canBindDesktop {
+                                Rectangle().fill(p.s2).frame(height: 0.5)
+                                HubMenuPicker(title: hub.t("botDesktopTarget"), selection: $editDesktopTarget, options: desktopTargetOptions)
+                            }
+                            if canIsolateBrowser {
+                                Rectangle().fill(p.s2).frame(height: 0.5)
+                                HubMenuPicker(title: hub.t("botBrowserMode"), selection: $editBrowserMode, options: browserModeOptions)
+                            }
+                            Rectangle().fill(p.s2).frame(height: 0.5)
+                            let permModes = hub.supportedPermissionModes(for: editHarness)
+                            if permModes.count <= 1 {
+                                let onlyMode = permModes.first ?? "auto"
+                                VStack(alignment: .leading, spacing: 3) {
+                                    LabeledContent(hub.t("permMode")) {
+                                        Text(hub.t("permMode_\(onlyMode)")).foregroundStyle(p.text2)
+                                    }
+                                    Text(hub.t("permModeUnsupported", ["mode": hub.t("permMode_\(onlyMode)")]))
                                         .font(AppFont.font(.caption))
-                                        .foregroundStyle(p.text2)
+                                        .foregroundStyle(p.mute)
+                                        .fixedSize(horizontal: false, vertical: true)
                                 }
-                            }
-                            .buttonStyle(.plain)
-                        }
-                        VStack(alignment: .leading, spacing: 3) {
-                            HubMenuPicker(title: hub.t("botProjectTarget"), selection: $editProjectTarget, options: projectTargetOptions)
-                            Text(hub.t("botProjectTargetHint"))
-                                .font(AppFont.font(.caption))
-                                .foregroundStyle(p.mute)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        if canBindDesktop {
-                            HubMenuPicker(title: hub.t("botDesktopTarget"), selection: $editDesktopTarget, options: desktopTargetOptions)
-                        }
-                        if canIsolateBrowser {
-                            HubMenuPicker(title: hub.t("botBrowserMode"), selection: $editBrowserMode, options: browserModeOptions)
-                        }
-                        let permModes = hub.supportedPermissionModes(for: editHarness)
-                        if permModes.count <= 1 {
-                            let onlyMode = permModes.first ?? "auto"
-                            VStack(alignment: .leading, spacing: 3) {
-                                LabeledContent(hub.t("permMode")) {
-                                    Text(hub.t("permMode_\(onlyMode)")).foregroundStyle(p.text2)
-                                }
-                                Text(hub.t("permModeUnsupported", ["mode": hub.t("permMode_\(onlyMode)")]))
-                                    .font(AppFont.font(.caption))
-                                    .foregroundStyle(p.mute)
-                            }
-                        } else {
-                            let activeEditPerm = hub.clampPermissionMode(editPermMode, harnessId: editHarness)
-                            VStack(alignment: .leading, spacing: 3) {
-                                HubMenuPicker(
-                                    title: hub.t("permMode"),
-                                    selection: Binding(
-                                        get: { activeEditPerm },
-                                        set: { editPermMode = $0 }
-                                    ),
-                                    options: permModes.map { ($0, hub.t("permMode_\($0)")) }
-                                )
-                                Text(hub.t("permDesc_\(activeEditPerm)"))
-                                    .font(AppFont.font(.caption))
-                                    .foregroundStyle(p.mute)
-                            }
-                        }
-                        let supportsSandbox = editHarnessSupportsSandbox
-                        VStack(alignment: .leading, spacing: 3) {
-                            Toggle(hub.t("botWorkspaceSandbox"), isOn: Binding(
-                                get: { supportsSandbox && editWorkspaceSandbox },
-                                set: { editWorkspaceSandbox = $0 }
-                            ))
-                            .tint(pal.accent)
-                            .disabled(!supportsSandbox)
-                            Text(hub.t(supportsSandbox ? "botWorkspaceSandboxHint" : "botWorkspaceSandboxUnsupported"))
-                                .font(AppFont.font(.caption))
-                                .foregroundStyle(p.mute)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        Toggle(hub.t("privateSessions"), isOn: $editPrivate).tint(pal.accent)
-                        VStack(alignment: .leading, spacing: 3) {
-                            HubFormField(label: hub.t("botRecentMessages")) {
-                                TextField(
-                                    hub.t("botRecentMessages"),
-                                    text: $editRecentMessages,
-                                    prompt: Text(hub.t("botRecentMessagesPh", ["n": hub.settings?.sessionContext?.recentMessages ?? 16]))
-                                )
-                                .monoInput()
-                                .numberPadKeyboard()
-                            }
-                            Text(hub.t("botRecentMessagesHint"))
-                                .font(AppFont.font(.caption))
-                                .foregroundStyle(p.mute)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text("AGENTS.md").font(AppFont.font(.secondary)).foregroundStyle(.secondary)
-                            if loading && detail == nil {
-                                ProgressView()
                             } else {
-                                TextField(hub.t("agentsPh"), text: $editInst, axis: .vertical)
-                                    .lineLimit(6...24)
-                                    .font(AppFont.font(.secondary, design: .monospaced))
+                                let activeEditPerm = hub.clampPermissionMode(editPermMode, harnessId: editHarness)
+                                VStack(alignment: .leading, spacing: 3) {
+                                    HubMenuPicker(
+                                        title: hub.t("permMode"),
+                                        selection: Binding(
+                                            get: { activeEditPerm },
+                                            set: { editPermMode = $0 }
+                                        ),
+                                        options: permModes.map { ($0, hub.t("permMode_\($0)")) }
+                                    )
+                                    Text(hub.t("permDesc_\(activeEditPerm)"))
+                                        .font(AppFont.font(.caption))
+                                        .foregroundStyle(p.mute)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                            }
+                            Rectangle().fill(p.s2).frame(height: 0.5)
+                            let supportsSandbox = editHarnessSupportsSandbox
+                            VStack(alignment: .leading, spacing: 3) {
+                                Toggle(hub.t("botWorkspaceSandbox"), isOn: Binding(
+                                    get: { supportsSandbox && editWorkspaceSandbox },
+                                    set: { editWorkspaceSandbox = $0 }
+                                ))
+                                .tint(p.sageInk)
+                                .disabled(!supportsSandbox)
+                                Text(hub.t(supportsSandbox ? "botWorkspaceSandboxHint" : "botWorkspaceSandboxUnsupported"))
+                                    .font(AppFont.font(.caption))
+                                    .foregroundStyle(p.mute)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            Rectangle().fill(p.s2).frame(height: 0.5)
+                            Toggle(hub.t("privateSessions"), isOn: $editPrivate).tint(p.sageInk)
+                            Rectangle().fill(p.s2).frame(height: 0.5)
+                            VStack(alignment: .leading, spacing: 3) {
+                                HubFormField(label: hub.t("botRecentMessages")) {
+                                    TextField(
+                                        hub.t("botRecentMessages"),
+                                        text: $editRecentMessages,
+                                        prompt: Text(hub.t("botRecentMessagesPh", ["n": hub.settings?.sessionContext?.recentMessages ?? 16]))
+                                    )
+                                    .monoInput()
+                                    .numberPadKeyboard()
+                                }
+                                Text(hub.t("botRecentMessagesHint"))
+                                    .font(AppFont.font(.caption))
+                                    .foregroundStyle(p.mute)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            Rectangle().fill(p.s2).frame(height: 0.5)
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text("AGENTS.md").font(AppFont.font(.secondary)).foregroundStyle(.secondary)
+                                if loading && detail == nil {
+                                    ProgressView().controlSize(platformProgressControlSize)
+                                } else {
+                                    TextField(hub.t("agentsPh"), text: $editInst, axis: .vertical)
+                                        .lineLimit(6...24)
+                                        .frame(minHeight: platformIsTouch ? platformMinHitTarget : 0)
+                                        .font(AppFont.font(.secondary, design: .monospaced))
+                                }
                             }
                         }
+                        .padding(.top, 6)
                     }
                 }
 
@@ -382,6 +404,7 @@ struct BotInfoSheet: View {
         }
         .interactiveDismissDisabled(dirty || saving)
         .hubClearInitialFocus()
+        .sensoryFeedback(.success, trigger: saveFeedback)
         .confirmAlert($confirm)
         .alert(hub.t("unsavedTitle"), isPresented: $showUnsavedAlert) {
             Button(hub.t("saveAndLeave")) {
@@ -513,6 +536,7 @@ struct BotInfoSheet: View {
                     allowedProjects: allowedPatch
                 )
                 apply(try await hub.botDetail(botId))
+                saveFeedback += 1
                 if closeAfter {
                     router.sheet = nil
                 }

@@ -394,6 +394,7 @@ type streamSubscriber struct {
 	id         uint64
 	queue      *v1SubQueue
 	metaCh     chan H264Meta
+	readyCh    chan struct{}
 	lastMetaOK bool
 }
 
@@ -401,6 +402,7 @@ type streamSubscriberV2 struct {
 	id         uint64
 	queue      *subQueue
 	metaCh     chan H264Meta
+	readyCh    chan struct{}
 	ctrl       StreamControl
 	lastMetaOK bool
 }
@@ -552,8 +554,9 @@ func (h *StreamHub) Subscribe(
 	key := streamHubKey{codec: codecName, preset: presetName}
 
 	sub := &streamSubscriber{
-		queue:  newV1SubQueue(),
-		metaCh: make(chan H264Meta, 1),
+		queue:   newV1SubQueue(),
+		metaCh:  make(chan H264Meta, 1),
+		readyCh: make(chan struct{}, 1),
 	}
 
 	h.mu.Lock()
@@ -591,6 +594,7 @@ func (h *StreamHub) Subscribe(
 		h.unsubscribe(key, st, sub.id)
 	}()
 
+	readySent := false
 	if cachedMeta != nil && onMeta != nil {
 		if err := onMeta(*cachedMeta); err != nil {
 			return err
@@ -598,6 +602,7 @@ func (h *StreamHub) Subscribe(
 		sub.lastMetaOK = true
 	}
 	if cachedCtrl != nil && onReady != nil {
+		readySent = true
 		onReady(cachedCtrl)
 	}
 	if needLiveIDR {
@@ -610,18 +615,19 @@ func (h *StreamHub) Subscribe(
 			if !ok {
 				return nil
 			}
-			if !sub.lastMetaOK {
+			if !sub.lastMetaOK || (!readySent && onReady != nil) {
 				st.mu.Lock()
 				m := st.meta
 				ctrl := st.ctrl
 				st.mu.Unlock()
-				if m != nil && onMeta != nil {
+				if !sub.lastMetaOK && m != nil && onMeta != nil {
 					if err := onMeta(*m); err != nil {
 						return err
 					}
 					sub.lastMetaOK = true
 				}
-				if ctrl != nil && onReady != nil {
+				if !readySent && ctrl != nil && onReady != nil {
+					readySent = true
 					onReady(ctrl)
 				}
 			}
@@ -656,8 +662,19 @@ func (h *StreamHub) Subscribe(
 			st.mu.Lock()
 			ctrl := st.ctrl
 			st.mu.Unlock()
-			if ctrl != nil && onReady != nil {
+			if !readySent && ctrl != nil && onReady != nil {
+				readySent = true
 				onReady(ctrl)
+			}
+		case <-sub.readyCh:
+			if !readySent && onReady != nil {
+				st.mu.Lock()
+				ctrl := st.ctrl
+				st.mu.Unlock()
+				if ctrl != nil {
+					readySent = true
+					onReady(ctrl)
+				}
 			}
 		case <-sub.queue.notifyCh:
 			if err := deliverPending(); err != nil {
@@ -683,8 +700,9 @@ func (h *StreamHub) SubscribeV2(
 	key := streamHubKey{codec: codecName, preset: presetName}
 
 	sub := &streamSubscriberV2{
-		queue:  newSubQueue(),
-		metaCh: make(chan H264Meta, 1),
+		queue:   newSubQueue(),
+		metaCh:  make(chan H264Meta, 1),
+		readyCh: make(chan struct{}, 1),
 	}
 
 	h.mu.Lock()
@@ -743,12 +761,12 @@ func (h *StreamHub) SubscribeV2(
 			if !ok {
 				return nil
 			}
-			if !sub.lastMetaOK {
+			if !sub.lastMetaOK || (!readySent && onReady != nil) {
 				st.mu.Lock()
 				m := st.meta
 				hasCtrl := st.ctrl != nil
 				st.mu.Unlock()
-				if m != nil && onMeta != nil {
+				if !sub.lastMetaOK && m != nil && onMeta != nil {
 					if err := onMeta(*m); err != nil {
 						return err
 					}
@@ -793,6 +811,16 @@ func (h *StreamHub) SubscribeV2(
 			if hasCtrl && !readySent && onReady != nil {
 				readySent = true
 				onReady(sub.ctrl)
+			}
+		case <-sub.readyCh:
+			if !readySent && onReady != nil {
+				st.mu.Lock()
+				hasCtrl := st.ctrl != nil
+				st.mu.Unlock()
+				if hasCtrl {
+					readySent = true
+					onReady(sub.ctrl)
+				}
 			}
 		case <-sub.queue.notifyCh:
 			if err := deliverPending(); err != nil {
@@ -1084,6 +1112,18 @@ func (h *StreamHub) runShared(ctx context.Context, st *sharedVideoStream) {
 		func(ctrl StreamControl) {
 			st.mu.Lock()
 			st.ctrl = ctrl
+			for _, sub := range st.subs {
+				select {
+				case sub.readyCh <- struct{}{}:
+				default:
+				}
+			}
+			for _, sub := range st.subsV2 {
+				select {
+				case sub.readyCh <- struct{}{}:
+				default:
+				}
+			}
 			_, target, apply := st.computeTargetBitrateLocked()
 			st.mu.Unlock()
 			if apply && ctrl != nil {

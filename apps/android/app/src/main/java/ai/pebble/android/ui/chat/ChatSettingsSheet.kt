@@ -691,7 +691,6 @@ internal fun ChatSettingsSheet(
                                     IconButton(
                                         onClick = { loadHarnessModels(harnessInfo.id, force = true) },
                                         enabled = !isLoading,
-                                        modifier = Modifier.size(32.dp),
                                     ) {
                                         LoadingContent(loading = isLoading, color = p.mute) {
                                             Icon(

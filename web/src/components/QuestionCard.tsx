@@ -199,6 +199,7 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({ question, lang, onRe
                     <input
                       type="text"
                       className={`q-input${!isMulti && customActive[f.key] ? ' on' : ''}`}
+                      aria-label={f.title || t('questionCustomPlaceholder')}
                       disabled={submitting}
                       placeholder={t('questionCustomPlaceholder')}
                       value={customText[f.key] || ''}
@@ -218,6 +219,7 @@ export const QuestionCard: React.FC<QuestionCardProps> = ({ question, lang, onRe
                   type={f.type === 'number' || f.type === 'integer' ? 'number' : 'text'}
                   step={f.type === 'integer' ? '1' : f.type === 'number' ? 'any' : undefined}
                   className="q-input"
+                  aria-label={f.title || f.placeholder || t('questionInputPlaceholder')}
                   disabled={submitting}
                   placeholder={f.placeholder || t('questionInputPlaceholder')}
                   value={String(values[f.key] ?? '')}

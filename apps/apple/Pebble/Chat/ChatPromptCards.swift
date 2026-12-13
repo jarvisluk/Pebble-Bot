@@ -53,6 +53,7 @@ struct QuestionCardView: View {
     @State private var customText: [String: String] = [:]
     @State private var customActive: [String: Bool] = [:]
     @State private var submitting = false
+    @State private var replyErr = ""
     @State private var submitFeedbackSeq = 0
 
     var body: some View {
@@ -65,7 +66,8 @@ struct QuestionCardView: View {
                     Tag(text: devLabel, bg: p.lilac, fg: p.lilacInk)
                 }
                 Text(hub.t("questionWaitingBadge"))
-                    .font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(p.busy)
+                    .font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(p.busyInk)
+                    .fixedSize()
                     .padding(.horizontal, 8).padding(.vertical, 3)
                     .background(p.s1, in: Capsule())
             }
@@ -83,13 +85,18 @@ struct QuestionCardView: View {
                 fieldView(f)
             }
 
-            HStack {
-                Spacer()
-                Button(hub.t("questionCancel")) { submit(cancelled: true) }
-                    .buttonStyle(.bordered).disabled(submitting)
-                Button(hub.t("questionSubmit")) { submit(cancelled: false) }
-                    .buttonStyle(.borderedProminent).tint(pal.accent)
-                    .disabled(submitting || !canSubmit)
+            if !replyErr.isEmpty {
+                StatusText(text: replyErr)
+            }
+
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    Spacer(minLength: 0)
+                    questionActionButtons
+                }
+                FlowLayout(spacing: 8) {
+                    questionActionButtons
+                }
             }
         }
         .padding(16)
@@ -141,20 +148,28 @@ struct QuestionCardView: View {
                                 singles[f.key] = opt.value
                             }
                         } label: {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text((opt.label ?? "").isEmpty ? opt.value : opt.label!)
-                                    .font(AppFont.font(.body, weight: .semibold)).foregroundStyle(p.text)
-                                if let d = opt.description, !d.isEmpty {
-                                    Text(d).font(AppFont.font(.caption)).foregroundStyle(p.text2)
+                            HStack(spacing: 10) {
+                                Image(systemName: active ? (isMulti ? "checkmark.square.fill" : "checkmark.circle.fill") : (isMulti ? "square" : "circle"))
+                                    .font(AppFont.font(.body, weight: .semibold))
+                                    .foregroundStyle(active ? pal.accent : p.mute)
+                                    .accessibilityHidden(true)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text((opt.label ?? "").isEmpty ? opt.value : opt.label!)
+                                        .font(AppFont.font(.body, weight: .semibold)).foregroundStyle(p.text)
+                                    if let d = opt.description, !d.isEmpty {
+                                        Text(d).font(AppFont.font(.caption)).foregroundStyle(p.text2)
+                                    }
                                 }
                             }
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .frame(maxWidth: .infinity, minHeight: platformIsTouch ? platformMinHitTarget : 0, alignment: .leading)
                             .padding(.horizontal, 12).padding(.vertical, 10)
                             .background(active ? pal.soft : p.s1, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                             .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
                                 .stroke(active ? pal.accent : Color.clear, lineWidth: 1))
+                            .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(PressStyle())
+                        .accessibilityAddTraits(active ? .isSelected : [])
                         .disabled(submitting)
                     }
                     if f.custom == true {
@@ -166,24 +181,43 @@ struct QuestionCardView: View {
                             }
                         ))
                         .textFieldStyle(.plain)
-                        .font(AppFont.font(.secondary))
-                        .padding(.horizontal, 12).padding(.vertical, 9)
+                        .font(AppFont.font(.body))
+                        .submitLabel(.done)
+                        .frame(minHeight: platformIsTouch ? platformMinHitTarget : 0)
+                        .padding(.horizontal, 12).padding(.vertical, 6)
                         .background(p.s1, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                         .disabled(submitting)
                     }
                 }
             } else {
-                TextField(f.placeholder ?? hub.t("questionInputPlaceholder"), text: Binding(
+                let rawField = TextField(f.placeholder ?? hub.t("questionInputPlaceholder"), text: Binding(
                     get: { singles[f.key] ?? "" },
                     set: { singles[f.key] = $0 }
                 ))
                 .textFieldStyle(.plain)
-                .font(AppFont.font(.secondary))
-                .padding(.horizontal, 12).padding(.vertical, 9)
+                .font(AppFont.font(.body))
+                .submitLabel(.done)
+                .accessibilityLabel(f.title ?? f.placeholder ?? hub.t("questionInputPlaceholder"))
+                .frame(minHeight: platformIsTouch ? platformMinHitTarget : 0)
+                .padding(.horizontal, 12).padding(.vertical, 6)
                 .background(p.s1, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                 .disabled(submitting)
+                if f.type == "integer" {
+                    rawField.numberPadKeyboard()
+                } else {
+                    rawField
+                }
             }
         }
+    }
+
+    @ViewBuilder
+    private var questionActionButtons: some View {
+        Button(hub.t("questionCancel")) { submit(cancelled: true) }
+            .buttonStyle(.bordered).disabled(submitting)
+        Button(hub.t("questionSubmit")) { submit(cancelled: false) }
+            .buttonStyle(.borderedProminent).tint(pal.accent).foregroundStyle(pal.text)
+            .disabled(submitting || !canSubmit)
     }
 
     private func boolButton(_ key: String, value: Bool, label: String) -> some View {
@@ -191,15 +225,23 @@ struct QuestionCardView: View {
         return Button {
             bools[key] = value
         } label: {
-            Text(label)
-                .font(AppFont.font(.body, weight: .semibold)).foregroundStyle(p.text)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 10)
-                .background(active ? pal.soft : p.s1, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .stroke(active ? pal.accent : Color.clear, lineWidth: 1))
+            HStack(spacing: 6) {
+                Image(systemName: active ? "checkmark.circle.fill" : "circle")
+                    .font(AppFont.font(.body, weight: .semibold))
+                    .foregroundStyle(active ? pal.accent : p.mute)
+                    .accessibilityHidden(true)
+                Text(label)
+                    .font(AppFont.font(.body, weight: .semibold)).foregroundStyle(p.text)
+            }
+            .frame(maxWidth: .infinity, minHeight: platformIsTouch ? platformMinHitTarget : 0)
+            .padding(.vertical, 8)
+            .background(active ? pal.soft : p.s1, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .stroke(active ? pal.accent : Color.clear, lineWidth: 1))
+            .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PressStyle())
+        .accessibilityAddTraits(active ? .isSelected : [])
         .disabled(submitting)
     }
 
@@ -242,6 +284,7 @@ struct QuestionCardView: View {
     private func submit(cancelled: Bool) {
         guard !submitting else { return }
         submitFeedbackSeq += 1
+        replyErr = ""
         submitting = true
         var answers: [String: Any] = [:]
         if !cancelled {
@@ -267,7 +310,11 @@ struct QuestionCardView: View {
             }
         }
         Task {
-            try? await hub.replyQuestion(id: question.id, answers: answers, cancelled: cancelled)
+            do {
+                try await hub.replyQuestion(id: question.id, answers: answers, cancelled: cancelled)
+            } catch {
+                replyErr = errText(error, hub.t("updateFailed"))
+            }
             submitting = false
         }
     }
@@ -313,6 +360,7 @@ struct ApprovalCardView: View {
                 Text(kindLabel)
                     .font(AppFont.font(.caption, weight: .semibold))
                     .foregroundStyle(kc.fg)
+                    .fixedSize()
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)
                     .background(kc.bg, in: Capsule())
@@ -330,7 +378,8 @@ struct ApprovalCardView: View {
 
                 Text(hub.t("approvalWaitingBadge"))
                     .font(AppFont.font(.caption, weight: .semibold))
-                    .foregroundStyle(p.busy)
+                    .foregroundStyle(p.busyInk)
+                    .fixedSize()
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)
                     .background(p.busy.opacity(0.16), in: Capsule())
@@ -368,13 +417,14 @@ struct ApprovalCardView: View {
 
             if let rawPretty = approval.rawInputPretty, !rawPretty.isEmpty {
                 DisclosureGroup(isExpanded: $showRaw) {
-                    ScrollView(.horizontal, showsIndicators: false) {
+                    ScrollView([.horizontal, .vertical], showsIndicators: false) {
                         Text(rawPretty)
                             .font(AppFont.font(.caption, design: .monospaced))
                             .foregroundStyle(p.text2)
                             .textSelection(.enabled)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
+                    .frame(maxHeight: 240)
                     .padding(10)
                     .background(p.s1, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(p.s2, lineWidth: 0.5))
@@ -383,14 +433,19 @@ struct ApprovalCardView: View {
                     Text(hub.t("approvalParams"))
                         .font(AppFont.font(.secondary))
                         .foregroundStyle(p.text2)
+                        .frame(minHeight: platformIsTouch ? platformMinHitTarget : 0, alignment: .leading)
+                        .contentShape(Rectangle())
                 }
             }
 
-            TextField("", text: $reason, prompt: Text(hub.t("approvalReasonPh")))
+            TextField(hub.t("approvalReasonPh"), text: $reason, prompt: Text(hub.t("approvalReasonPh")))
                 .font(AppFont.font(.body))
+                .submitLabel(.done)
+                .accessibilityLabel(hub.t("approvalReasonPh"))
                 .disabled(submitting)
+                .frame(minHeight: platformIsTouch ? platformMinHitTarget : 0)
                 .padding(.horizontal, 10)
-                .padding(.vertical, 8)
+                .padding(.vertical, 6)
                 .background(p.s1, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(p.s2, lineWidth: 0.5))
 
@@ -441,6 +496,7 @@ struct ApprovalCardView: View {
         }
         .buttonStyle(.borderedProminent)
         .tint(pal.accent)
+        .foregroundStyle(pal.text)
         .disabled(submitting)
     }
 

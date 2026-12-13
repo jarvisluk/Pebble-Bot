@@ -9,15 +9,26 @@ struct SettingsSidebarView: View {
 
     var body: some View {
         if compact {
-            let rowFill = p.dark ? Color(hex: "#1c1c1e") : p.card
             List {
                 ForEach(SettingsGroup.allCases) { group in
                     Section {
                         ForEach(group.tabs) { tab in
-                            NavigationLink(value: tab) {
-                                tabLabel(tab)
+                            Button {
+                                router.selectSettingsTab(tab)
+                            } label: {
+                                HStack(spacing: 8) {
+                                    tabLabel(tab)
+                                        .foregroundStyle(p.text)
+                                    Spacer(minLength: 4)
+                                    Image(systemName: "chevron.right")
+                                        .font(AppFont.font(.caption, weight: .semibold))
+                                        .foregroundStyle(p.mute)
+                                        .accessibilityHidden(true)
+                                }
+                                .frame(maxWidth: .infinity, minHeight: platformMinHitTarget, alignment: .leading)
+                                .contentShape(Rectangle())
                             }
-                            .listRowBackground(rowFill)
+                            .listRowBackground(p.formCard)
                         }
                     } header: {
                         Text(hub.t(group.titleKey))
@@ -25,9 +36,6 @@ struct SettingsSidebarView: View {
                             .foregroundStyle(p.mute)
                     }
                 }
-            }
-            .navigationDestination(for: SettingsTab.self) { tab in
-                SettingsView(tab: tab)
             }
             .navigationDestination(item: Binding(
                 get: { compact && router.inSettings ? router.settingsTab : nil },
@@ -60,14 +68,11 @@ struct SettingsSidebarView: View {
                                         .foregroundStyle(active ? p.text : p.text2)
                                         .padding(.vertical, 9)
                                         .padding(.horizontal, 12)
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                        .background(
-                                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                                .fill(active ? Color.primary.opacity(p.dark ? 0.14 : 0.08) : Color.clear)
-                                        )
+                                        .frame(maxWidth: .infinity, minHeight: platformMinHitTarget, alignment: .leading)
                                         .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                                 }
-                                .buttonStyle(.plain)
+                                .buttonStyle(HubListRowButtonStyle(selected: active, cornerRadius: 12))
+                                .accessibilityAddTraits(active ? .isSelected : [])
                             }
                         }
                     }
@@ -76,33 +81,20 @@ struct SettingsSidebarView: View {
                 .padding(.top, 4)
                 .padding(.bottom, 12)
             }
-            .hubSafeAreaBar(edge: .top) {
-                HStack {
+            .navigationTitle(hub.t("settings"))
+            .inlineNavTitle()
+            .toolbar {
+                ToolbarItem(placement: .hubLeading) {
                     Button {
                         router.requestExitSettings()
                     } label: {
-                        Image(systemName: "chevron.left")
-                            .font(AppFont.font(.cardTitle, weight: .medium))
-                            .foregroundStyle(p.text)
-                            .frame(width: 28, height: 28)
-                            .contentShape(Rectangle())
+                        Label(hub.t("backToChat"), systemImage: "chevron.left")
                     }
-                    .buttonStyle(.plain)
                     .disabled(router.settingsSaving)
                     .help(hub.t("backToChat"))
-                    Spacer()
-                    Text(hub.t("settings"))
-                        .font(AppFont.font(.cardTitle, weight: .semibold))
-                        .foregroundStyle(p.text)
-                    Spacer()
-                    Color.clear.frame(width: 28, height: 28)
                 }
-                .padding(.horizontal, 12)
-                .padding(.top, 2)
-                .padding(.bottom, 8)
             }
-            .navigationTitle("")
-            .inlineNavTitle()
+            .sensoryFeedback(.selection, trigger: router.settingsTab)
         }
     }
 

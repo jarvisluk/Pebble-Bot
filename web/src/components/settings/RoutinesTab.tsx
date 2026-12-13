@@ -386,13 +386,14 @@ export const RoutinesTab: React.FC<RoutinesTabProps> = ({
         className="dlg-wrap open"
         role="dialog"
         aria-modal="true"
+        aria-labelledby="rtFormDlgTitle"
         onMouseDown={(e) => {
           if (e.target === e.currentTarget && !rtSaving) setFormOpen(false);
         }}
       >
         <div className="dlg">
           <div className="dlg-h row-between">
-            <h3>{isEditing ? rtName || t('rtEditBtn') : t('rtAddForBot')}</h3>
+            <h3 id="rtFormDlgTitle">{isEditing ? rtName || t('rtEditBtn') : t('rtAddForBot')}</h3>
             <button
               type="button"
               className="ghost"
@@ -756,6 +757,7 @@ export const RoutinesTab: React.FC<RoutinesTabProps> = ({
             <input
               type="search"
               className="rt-set-search"
+              aria-label={t('rtSearchPh')}
               placeholder={t('rtSearchPh')}
               value={query}
               onChange={(e) => setQuery(e.target.value)}

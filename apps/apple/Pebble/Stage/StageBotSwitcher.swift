@@ -76,6 +76,7 @@ struct StageBotSwitcher: View {
             ) {
                 StageBotSwitcherMenuContent(selectedBotId: bot.id, onSelect: onSelect)
             }
+            .sensoryFeedback(.selection, trigger: selectedBotId)
         }
     }
 }

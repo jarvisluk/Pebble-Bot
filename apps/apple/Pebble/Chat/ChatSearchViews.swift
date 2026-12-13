@@ -29,7 +29,7 @@ struct ChatSearchResultsList: View {
                     ContentUnavailableView(hub.t("chatSearchNoResults"), systemImage: "magnifyingglass")
                 case .idle, .loading:
                     ProgressView()
-                        .controlSize(.small)
+                        .controlSize(platformProgressControlSize)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             } else {
@@ -87,10 +87,11 @@ struct ChatSearchResultsList: View {
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 8)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(maxWidth: .infinity, minHeight: platformIsTouch ? platformMinHitTarget : 0, alignment: .leading)
             .contentShape(Rectangle())
         }
         .buttonStyle(HubListRowButtonStyle(selected: i == current, cornerRadius: 12))
+        .accessibilityAddTraits(i == current ? .isSelected : [])
         .disabled(!isLoaded)
         .listRowInsets(EdgeInsets(top: 2, leading: 12, bottom: 2, trailing: 12))
         .listRowSeparator(.hidden)
@@ -140,12 +141,15 @@ struct ChatSearchBarView: View {
                 VStack(spacing: 4) {
                     HStack(spacing: 8) {
                         searchField
-                        Button(hub.t("close"), action: onClose)
-                            .font(AppFont.font(.secondary, weight: .medium))
-                            .foregroundStyle(p.text2)
-                            .buttonStyle(.plain)
-                            .padding(.horizontal, 4)
-                            .frame(minHeight: 36)
+                        Button(action: onClose) {
+                            Text(hub.t("close"))
+                                .font(AppFont.font(.secondary, weight: .medium))
+                                .foregroundStyle(p.text2)
+                                .padding(.horizontal, 8)
+                                .frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
                     }
                     if hasQuery {
                         HStack(spacing: 4) {
@@ -158,26 +162,31 @@ struct ChatSearchBarView: View {
                 .padding(.horizontal, 12)
                 .padding(.vertical, 6)
             } else {
-                HStack(spacing: 6) {
-                    searchField
-                        .frame(minWidth: 160, maxWidth: .infinity)
-                    if hasQuery {
-                        statusView
-                            .padding(.leading, 4)
-                        navButtons
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: platformIsTouch ? 4 : 6) {
+                        searchField
+                            .frame(minWidth: 200, maxWidth: .infinity)
+                        if hasQuery {
+                            statusView
+                                .padding(.leading, 4)
+                            navButtons
+                        }
+                        closeButton
                     }
-                    Button(action: onClose) {
-                        Label(hub.t("close"), systemImage: "xmark")
-                            .labelStyle(.iconOnly)
-                            .font(AppFont.font(.secondary, weight: .semibold))
-                            .foregroundStyle(p.text2)
-                            .frame(width: 28, height: 28)
-                            .contentShape(Circle())
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(spacing: platformIsTouch ? 4 : 6) {
+                            searchField
+                                .frame(minWidth: 120, maxWidth: .infinity)
+                            closeButton
+                        }
+                        if hasQuery {
+                            HStack(spacing: 6) {
+                                statusView
+                                Spacer(minLength: 4)
+                                navButtons
+                            }
+                        }
                     }
-                    .buttonStyle(.plain)
-                    .help(hub.t("close"))
-                    .accessibilityLabel(hub.t("close"))
-                    .accessibilityIdentifier("chat.search.close")
                 }
                 .frame(maxWidth: ChatThreadMetrics.maxContentWidth)
                 .padding(.horizontal, ChatThreadMetrics.horizontalPadding(compact: false, inSidebar: false))
@@ -192,13 +201,27 @@ struct ChatSearchBarView: View {
         .accessibilityIdentifier("chat.search.bar")
     }
 
+    private var closeButton: some View {
+        Button(action: onClose) {
+            Label(hub.t("close"), systemImage: "xmark")
+                .labelStyle(.iconOnly)
+                .font(AppFont.font(.secondary, weight: .semibold))
+                .foregroundStyle(p.text2)
+                .frame(width: platformMinHitTarget, height: platformMinHitTarget)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .help(hub.t("close"))
+        .accessibilityLabel(hub.t("close"))
+        .accessibilityIdentifier("chat.search.close")
+    }
+
     private var searchField: some View {
         HubSearchBar(
             text: $query,
             placeholder: hub.t("chatSearchPh"),
             identifier: "chat.search.input",
             floatingGlass: false,
-            height: compact ? 36 : 32,
             focusOnGlobalShortcut: false,
             focusTrigger: focusTrigger,
             onSubmit: { onStep(.older) },
@@ -215,17 +238,18 @@ struct ChatSearchBarView: View {
     }
 
     private var navButtons: some View {
-        let hitW: CGFloat = compact ? 40 : 28
-        let hitH: CGFloat = compact ? 36 : 28
-        return HStack(spacing: 2) {
+        let hitSize = platformMinHitTarget
+        return HStack(spacing: platformIsTouch ? 4 : 2) {
             Button(action: onToggleResults) {
                 Label(hub.t("chatSearch"), systemImage: "list.bullet")
                     .labelStyle(.iconOnly)
                     .foregroundStyle(!hasHits ? p.mute : (resultsVisible ? p.text : p.text2))
-                    .frame(width: hitW, height: hitH)
+                    .frame(width: hitSize, height: hitSize)
                     .contentShape(Circle())
             }
             .help(hub.t("chatSearch"))
+            .accessibilityLabel(hub.t("chatSearch"))
+            .accessibilityAddTraits(resultsVisible ? .isSelected : [])
             .disabled(!hasHits)
 
             Button {
@@ -234,10 +258,11 @@ struct ChatSearchBarView: View {
                 Label(hub.t("chatSearchOlder"), systemImage: "chevron.up")
                     .labelStyle(.iconOnly)
                     .foregroundStyle(position.total == 0 ? p.mute : p.text2)
-                    .frame(width: hitW, height: hitH)
+                    .frame(width: hitSize, height: hitSize)
                     .contentShape(Circle())
             }
             .help(hub.t("chatSearchOlder"))
+            .accessibilityLabel(hub.t("chatSearchOlder"))
             .disabled(position.total == 0)
 
             Button {
@@ -246,10 +271,11 @@ struct ChatSearchBarView: View {
                 Label(hub.t("chatSearchNewer"), systemImage: "chevron.down")
                     .labelStyle(.iconOnly)
                     .foregroundStyle(position.total == 0 ? p.mute : p.text2)
-                    .frame(width: hitW, height: hitH)
+                    .frame(width: hitSize, height: hitSize)
                     .contentShape(Circle())
             }
             .help(hub.t("chatSearchNewer"))
+            .accessibilityLabel(hub.t("chatSearchNewer"))
             .disabled(position.total == 0)
         }
         .font(AppFont.font(.secondary, weight: .medium))
@@ -264,7 +290,7 @@ struct ChatSearchBarView: View {
         } else if !hasHits && phase == .done {
             Text(hub.t("chatSearchNoResults"))
         } else if !hasHits {
-            ProgressView().controlSize(.mini)
+            ProgressView().controlSize(platformInlineProgressControlSize)
         } else {
             Text("\(position.index)/\(position.total)").monospacedDigit()
         }
@@ -286,7 +312,9 @@ struct ChatJumpToLatestButton: View {
                 .font(AppFont.font(.body, weight: .semibold))
         }
         .composerGlassButton()
-        .shadow(color: .black.opacity(p.dark ? 0.45 : 0.14), radius: 10, y: 3)
+        .composerCircleFloatShadow(dark: p.dark)
+        .accessibilityLabel(label)
+        .help(label)
         .overlay(alignment: .topTrailing) {
             if newCount > 0 {
                 Text(newCount > 99 ? "99+" : "\(newCount)")

@@ -188,7 +188,7 @@ fun ApprovalCardView(
                 TagPill(
                     text = store.t("approvalWaitingBadge"),
                     bg = p.busy.copy(alpha = 0.16f),
-                    fg = p.busy,
+                    fg = p.busyInk,
                 )
             }
 

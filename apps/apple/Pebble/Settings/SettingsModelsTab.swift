@@ -31,6 +31,10 @@ struct SettingsModelsTab: View {
     @State var pollTasks: [String: Task<Void, Never>] = [:]
     @State var copiedKey = ""
     @State var busy = ""
+    @State var copyFeedbackSeq = 0
+    @State private var saveFeedbackSeq = 0
+    @State private var selectionFeedbackSeq = 0
+    @ScaledMetric(relativeTo: .caption) var engineDotSize: CGFloat = 7
 
     var harnesses: [HarnessInfo] { settingsHarnessList(from: hub) }
     var installedHarnesses: [HarnessInfo] { installedHarnessList(from: hub) }
@@ -113,6 +117,9 @@ struct SettingsModelsTab: View {
             .onChange(of: hub.settings?.defaultModels) { _, _ in sync() }
             .onChange(of: hub.settings?.harnesses) { _, _ in sync() }
             .onChange(of: botSnapshotKeys) { _, _ in syncDrafts() }
+            .sensoryFeedback(.success, trigger: copyFeedbackSeq)
+            .sensoryFeedback(.success, trigger: saveFeedbackSeq)
+            .sensoryFeedback(.selection, trigger: selectionFeedbackSeq)
     }
 
     private var defaultsSection: some View {
@@ -194,22 +201,29 @@ struct SettingsModelsTab: View {
                     let per = (hub.settings?.defaultModels?[d.harness] ?? "").trimmingCharacters(in: .whitespaces)
                     let ph = per.isEmpty ? resolveDefaultModel(defaultModel.trimmingCharacters(in: .whitespaces), d.harness) : per
                     VStack(alignment: .leading, spacing: 8) {
-                        HStack(spacing: 10) {
+                        let identity = HStack(spacing: 10) {
                             BotAvatar(id: b.id, size: 28, index: i, avatar: b.avatar, color: b.color)
                             VStack(alignment: .leading, spacing: 0) {
-                                Text(b.displayName).font(AppFont.font(.body, weight: .semibold))
-                                Text("@\(b.id)").font(AppFont.font(.caption, design: .monospaced)).foregroundStyle(.secondary)
+                                Text(b.displayName)
+                                    .font(AppFont.font(.body, weight: .semibold))
+                                    .lineLimit(1)
+                                Text("@\(b.id)")
+                                    .font(AppFont.font(.caption, design: .monospaced))
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
                             }
-                            Spacer()
-                            let botHarnessLbl = harnessLabelForSelection(d.harness, from: hub)
+                        }
+                        let botHarnessLbl = harnessLabelForSelection(d.harness, from: hub)
+                        let harnessControl: AnyView = {
                             if installedHarnesses.isEmpty {
-                                Text(botHarnessLbl)
-                                    .foregroundStyle(p.mute)
-                            } else {
+                                return AnyView(Text(botHarnessLbl).foregroundStyle(p.mute))
+                            }
+                            return AnyView(
                                 Menu {
                                     ForEach(installedHarnesses) { h in
                                         Button {
                                             guard h.id != d.harness else { return }
+                                            selectionFeedbackSeq += 1
                                             drafts[b.id] = BotDraft(harness: h.id, model: "")
                                             touchedBots.insert(b.id)
                                             saved = ""
@@ -228,12 +242,30 @@ struct SettingsModelsTab: View {
                                         + Text(Image(systemName: "chevron.up.chevron.down"))
                                             .font(AppFont.font(.caption, weight: .medium))
                                             .foregroundStyle(p.mute))
+                                    .frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget)
+                                    .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
                                 .hubBorderlessMenu()
                                 .menuIndicator(.hidden)
+                                .accessibilityLabel(hub.t("statHarness"))
+                                .help(hub.t("statHarness"))
+                                .accessibilityValue(botHarnessLbl)
                                 .fixedSize()
+                            )
+                        }()
+
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 10) {
+                                identity
+                                Spacer(minLength: 8)
+                                harnessControl
                             }
+                            VStack(alignment: .leading, spacing: 6) {
+                                identity
+                                harnessControl
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
                         }
                         ModelFieldRow(
                             title: hub.t("statModel"),
@@ -299,6 +331,7 @@ struct SettingsModelsTab: View {
     }
 
     private func saveAll() async -> Bool {
+        hubDismissKeyboard()
         error = ""
         saved = ""
         do {
@@ -326,6 +359,7 @@ struct SettingsModelsTab: View {
             sync()
             router.updateSettingsDirty(for: .models, dirty: false)
             saved = hub.t("settingsSaved")
+            saveFeedbackSeq += 1
             return true
         } catch {
             self.error = errText(error, hub.t("saveFailed"))

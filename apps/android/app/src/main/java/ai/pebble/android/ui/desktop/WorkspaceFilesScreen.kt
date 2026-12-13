@@ -446,7 +446,7 @@ internal fun WorkspacePreviewPanel(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             if (!isSplit) {
-                IconButton(onClick = onBack, modifier = Modifier.size(34.dp)) {
+                IconButton(onClick = onBack) {
                     Icon(painterResource(PebbleIcons.ArrowBack), contentDescription = store.t("back"), tint = p.accent)
                 }
             }
@@ -480,7 +480,7 @@ internal fun WorkspacePreviewPanel(
                     Text(store.t("insertToChat"), color = p.text, fontSize = PebbleFont.secondary, maxLines = 1)
                 }
             }
-            IconButton(onClick = onShare, enabled = !downloading, modifier = Modifier.size(34.dp)) {
+            IconButton(onClick = onShare, enabled = !downloading) {
                 LoadingContent(loading = downloading, color = p.accent) {
                     Icon(painterResource(PebbleIcons.IosShare), contentDescription = store.t("openQuickLook"), tint = p.accent, modifier = Modifier.size(18.dp))
                 }

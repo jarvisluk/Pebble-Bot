@@ -206,6 +206,7 @@ func TestPeerDesktopV2VideoOverQUICDatagramE2E(t *testing.T) {
 		t.Fatalf("expected backend mesh/quic-datagram, got %q", readyBackend)
 	}
 
+	time.Sleep(180 * time.Millisecond)
 	beforeKF := ctrl.keyframes.Load()
 	beforePLI := srvB.DesktopMeshBridge().Stats().PLIReceived
 	if err := conn.Write(ctx, websocket.MessageText, []byte(`{"type":"keyframe"}`)); err != nil {

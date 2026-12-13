@@ -20,28 +20,33 @@ struct MemoryChipButton: View {
     var systemImage: String? = nil
     var bg: Color? = nil
     var fg: Color? = nil
+    var prominent: Bool = false
     var disabled = false
     var action: () -> Void
 
     var body: some View {
-        Button(action: action) {
+        let button = Button(action: action) {
             HStack(spacing: 4) {
                 if let systemImage {
                     Image(systemName: systemImage)
-                        .font(AppFont.font(.caption, weight: .medium))
                 }
                 Text(title)
-                    .font(AppFont.font(.caption, weight: .medium))
                     .lineLimit(1)
             }
-            .foregroundStyle(disabled ? p.mute : (fg ?? p.text2))
-            .padding(.horizontal, 9)
-            .padding(.vertical, 5)
-            .background(bg ?? p.s1, in: Capsule())
-            .contentShape(Capsule())
+            .foregroundStyle(disabled ? p.mute : (fg ?? (prominent ? p.onAccent : p.text)))
         }
-        .buttonStyle(.plain)
+        .controlSize(platformControlSize)
         .disabled(disabled)
+
+        if prominent {
+            button
+                .buttonStyle(.borderedProminent)
+                .tint(bg ?? p.accent)
+        } else {
+            button
+                .buttonStyle(.bordered)
+                .tint(bg ?? p.s1)
+        }
     }
 }
 
@@ -60,21 +65,27 @@ struct MemoryStatusFilterBar: View {
                 let active = selection == st
                 let isCandidate = st == "candidate"
                 let label = statusLabel(st)
-                let bg: Color = active ? p.accent : (isCandidate && candidateCount > 0 ? p.lilac : p.s1)
-                let fg: Color = active ? p.card : (isCandidate && candidateCount > 0 ? p.lilacInk : p.text2)
-                Button {
-                    onSelect(st)
-                } label: {
-                    Text(label)
-                        .font(AppFont.font(.caption, weight: active ? .semibold : .medium))
-                        .foregroundStyle(fg)
-                        .lineLimit(1)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(bg, in: Capsule())
-                        .contentShape(Capsule())
+                if active {
+                    Button {
+                        onSelect(st)
+                    } label: {
+                        Text(label).lineLimit(1)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(p.accent)
+                    .hubProminentForeground()
+                    .controlSize(platformControlSize)
+                    .accessibilityAddTraits(.isSelected)
+                } else {
+                    Button {
+                        onSelect(st)
+                    } label: {
+                        Text(label).lineLimit(1)
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(isCandidate && candidateCount > 0 ? p.lilacInk : nil)
+                    .controlSize(platformControlSize)
                 }
-                .buttonStyle(.plain)
             }
         }
     }
@@ -136,7 +147,7 @@ struct MemoryIndexEditorBlock: View {
         DisclosureGroup(isExpanded: $expanded) {
             VStack(alignment: .leading, spacing: 10) {
                 if loading && doc == nil {
-                    ProgressView().controlSize(.small)
+                    ProgressView().controlSize(platformProgressControlSize)
                 } else {
                     TextField(
                         title,
@@ -161,7 +172,7 @@ struct MemoryIndexEditorBlock: View {
                     if nearOrOverCap {
                         Text(hub.t("memIndexLimitHint"))
                             .font(AppFont.font(.caption))
-                            .foregroundStyle(p.busy)
+                            .foregroundStyle(p.busyInk)
                             .fixedSize(horizontal: false, vertical: true)
                     }
 
@@ -183,7 +194,10 @@ struct MemoryIndexEditorBlock: View {
                         Button(action: onSave) {
                             HubLoadingLabel(loading: saving) { Text(hub.t("save")) }
                         }
-                        .buttonStyle(HubPrimaryButtonStyle())
+                        .buttonStyle(.borderedProminent)
+                        .tint(p.accent)
+                        .hubProminentForeground(disabled: !isDirty || saving)
+                        .controlSize(platformControlSize)
                         .disabled(!isDirty || saving)
                     }
                 }
@@ -203,6 +217,7 @@ struct MemoryIndexEditorBlock: View {
                 )
                 .fixedSize()
             }
+            .frame(minHeight: platformIsTouch ? platformMinHitTarget : 0)
         }
     }
 }
@@ -228,7 +243,7 @@ struct MemoryEditorFormFields: View {
         VStack(alignment: .leading, spacing: 10) {
             if let daily {
                 Toggle(hub.t("memDailyLabel"), isOn: daily)
-                    .tint(toggleTint ?? p.accent)
+                    .tint(toggleTint ?? p.sageInk)
             }
 
             if !isDaily {
@@ -238,6 +253,7 @@ struct MemoryEditorFormFields: View {
                     TextField(hub.t("memTitleLabel"), text: $title, prompt: Text(hub.t("memTitlePh")))
                         .padding(.horizontal, 10)
                         .padding(.vertical, 7)
+                        .frame(minHeight: platformIsTouch ? platformMinHitTarget : 0)
                         .background(p.s1, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                 }
             }
@@ -247,6 +263,7 @@ struct MemoryEditorFormFields: View {
                     .lineLimit(2...8)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 7)
+                    .frame(minHeight: platformIsTouch ? platformMinHitTarget : 0)
                     .background(p.s1, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
             }
 
@@ -257,6 +274,7 @@ struct MemoryEditorFormFields: View {
                             .lineLimit(1...4)
                             .padding(.horizontal, 10)
                             .padding(.vertical, 7)
+                            .frame(minHeight: platformIsTouch ? platformMinHitTarget : 0)
                             .background(p.s1, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                     }
                 }
@@ -266,12 +284,13 @@ struct MemoryEditorFormFields: View {
                         TextField(hub.t("tagsPh"), text: tags, prompt: Text(hub.t("tagsPh")))
                             .padding(.horizontal, 10)
                             .padding(.vertical, 7)
+                            .frame(minHeight: platformIsTouch ? platformMinHitTarget : 0)
                             .background(p.s1, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                     }
                 }
 
                 Toggle(hub.t("memPinLabel"), isOn: $pin)
-                    .tint(toggleTint ?? p.accent)
+                    .tint(toggleTint ?? p.sageInk)
             }
         }
     }

@@ -6,6 +6,7 @@ struct BotDetailView: View {
     @Environment(\.palette) private var p
     @Environment(\.hubCompact) private var compact
     @Environment(\.hubWindowVisible) private var windowVisible
+    @ScaledMetric(relativeTo: .caption) private var expandIconSize: CGFloat = 28
     var botId: String
     @Binding var isPresented: Bool
 
@@ -58,17 +59,30 @@ struct BotDetailView: View {
                fallbackWindowTokens: hub.effectiveContextWindowTokens(for: botId)
            ) {
             VStack(alignment: .leading, spacing: 8) {
-                HStack(alignment: .center, spacing: 8) {
-                    Text(hub.t("ctxCurrentContext"))
-                        .font(AppFont.font(.secondary, weight: .semibold))
-                        .foregroundStyle(p.text)
-                    Spacer(minLength: 8)
-                    ContextFillBadgeView(
-                        session: session,
-                        botId: botId,
-                        compactMode: false,
-                        showThermalDot: false
-                    )
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .center, spacing: 8) {
+                        Text(hub.t("ctxCurrentContext"))
+                            .font(AppFont.font(.secondary, weight: .semibold))
+                            .foregroundStyle(p.text)
+                        Spacer(minLength: 8)
+                        ContextFillBadgeView(
+                            session: session,
+                            botId: botId,
+                            compactMode: false,
+                            showThermalDot: false
+                        )
+                    }
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(hub.t("ctxCurrentContext"))
+                            .font(AppFont.font(.secondary, weight: .semibold))
+                            .foregroundStyle(p.text)
+                        ContextFillBadgeView(
+                            session: session,
+                            botId: botId,
+                            compactMode: false,
+                            showThermalDot: false
+                        )
+                    }
                 }
                 ContextFillBarView(state: fillState)
                 if hub.showContextStatsInChat(for: botId) {
@@ -118,7 +132,7 @@ struct BotDetailView: View {
             } else {
                 HubSheetScaffold(
                     title: hub.t("rightPanelTitle"),
-                    onClose: compact ? { isPresented = false } : nil,
+                    onClose: { isPresented = false },
                     enableCancelShortcut: false
                 ) {
                     panelScrollBody
@@ -183,8 +197,9 @@ struct BotDetailView: View {
         default:
             nil
         }
-        let cardSurface = p.dark ? Color(hex: "#1c1c1e") : p.s1
+        let cardSurface = p.dark ? p.formCard : p.s1
         let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+        let badgeSize = min(expandIconSize, 36)
 
         return Button {
             router.openDesktop(effectiveTarget)
@@ -218,69 +233,77 @@ struct BotDetailView: View {
             .frame(minWidth: 0, maxWidth: .infinity)
             .aspectRatio(previewAspectRatio, contentMode: .fit)
             .clipShape(shape)
-            .overlay(alignment: .bottomLeading) {
-                if hub.desktopTargets.count > 1 {
-                    Menu {
-                        ForEach(hub.desktopTargets, id: \.id) { tr in
-                            let lbl = (tr.name?.isEmpty == false ? tr.name! : tr.id)
-                            Button {
-                                selectedPreviewTarget = tr.id
-                            } label: {
-                                if effectiveTarget == tr.id {
-                                    Label(lbl, systemImage: "checkmark")
-                                } else {
-                                    Text(lbl)
-                                }
-                            }
-                        }
-                        Divider()
-                        Button {
-                            let tab = StageStateOps.desktopGridTab(title: hub.t("stageAllScreens"))
-                            router.openStage(botId: botId, tab: tab, replaceNew: false)
-                        } label: {
-                            Label(hub.t("stageAllScreens"), systemImage: "square.grid.2x2")
-                        }
-                    } label: {
-                        HStack(spacing: 4) {
-                            Text(targetBadgeLabel)
-                                .lineLimit(1)
-                            Image(systemName: "chevron.up.chevron.down")
-                                .font(AppFont.font(.caption, weight: .semibold))
-                                .imageScale(.small)
-                        }
-                        .font(AppFont.font(.caption, weight: .medium))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 4)
-                        .background(.black.opacity(0.60), in: Capsule())
-                    }
-                    .buttonStyle(.plain)
-                    .padding(8)
-                } else if effectiveTarget != "local" {
-                    Text(targetBadgeLabel)
-                        .font(AppFont.font(.caption, weight: .medium))
-                        .foregroundStyle(.white)
-                        .lineLimit(1)
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 4)
-                        .background(.black.opacity(0.60), in: Capsule())
-                        .padding(8)
-                }
-            }
             .overlay(alignment: .topTrailing) {
                 Image(systemName: "arrow.up.left.and.arrow.down.right")
                     .font(AppFont.font(.caption, weight: .semibold))
+                    .dynamicTypeSize(...DynamicTypeSize.xLarge)
                     .foregroundStyle(.white)
-                    .frame(width: 28, height: 28)
+                    .frame(width: badgeSize, height: badgeSize)
                     .background(.black.opacity(0.55), in: Circle())
                     .overlay(Circle().stroke(.white.opacity(0.22), lineWidth: 0.75))
                     .padding(8)
+                    .accessibilityHidden(true)
             }
             .overlay(
                 shape.stroke(Color.primary.opacity(p.dark ? 0.12 : 0.08), lineWidth: 0.5)
             )
             .contentShape(shape)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PressStyle())
+        .accessibilityLabel(hub.t("remoteDesktop"))
+        .overlay(alignment: .bottomLeading) {
+            if hub.desktopTargets.count > 1 {
+                Menu {
+                    ForEach(hub.desktopTargets, id: \.id) { tr in
+                        let lbl = (tr.name?.isEmpty == false ? tr.name! : tr.id)
+                        Button {
+                            selectedPreviewTarget = tr.id
+                        } label: {
+                            if effectiveTarget == tr.id {
+                                Label(lbl, systemImage: "checkmark")
+                            } else {
+                                Text(lbl)
+                            }
+                        }
+                    }
+                    Divider()
+                    Button {
+                        let tab = StageStateOps.desktopGridTab(title: hub.t("stageAllScreens"))
+                        router.openStage(botId: botId, tab: tab, replaceNew: false)
+                    } label: {
+                        Label(hub.t("stageAllScreens"), systemImage: "square.grid.2x2")
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(targetBadgeLabel)
+                            .lineLimit(1)
+                        Image(systemName: "chevron.up.chevron.down")
+                            .font(AppFont.font(.caption, weight: .semibold))
+                            .imageScale(.small)
+                    }
+                    .font(AppFont.font(.caption, weight: .medium))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 4)
+                    .background(.black.opacity(0.60), in: Capsule())
+                    .padding(8)
+                    .frame(minWidth: platformMinHitTarget, alignment: .bottomLeading)
+                    .hubCompactPillHitTarget()
+                }
+                .buttonStyle(.plain) // nativecheck:allow
+                .hubHoverEffect()
+                .accessibilityLabel(hub.t("botDesktopTarget"))
+                .accessibilityValue(targetBadgeLabel)
+            } else if effectiveTarget != "local" {
+                Text(targetBadgeLabel)
+                    .font(AppFont.font(.caption, weight: .medium))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 4)
+                    .background(.black.opacity(0.60), in: Capsule())
+                    .padding(8)
+            }
+        }
     }
 }

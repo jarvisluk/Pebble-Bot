@@ -53,6 +53,11 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
@@ -785,6 +790,7 @@ internal fun MediaGrid(
             images.chunked(2).forEach { row ->
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     row.forEach { img ->
+                        val imgDesc = img.name?.takeIf { it.isNotBlank() } ?: store.t("imageAltFallback")
                         AuthMediaImage(
                             store = store,
                             path = img.url,
@@ -795,6 +801,10 @@ internal fun MediaGrid(
                                 )
                                 .height(180.dp)
                                 .clip(RoundedCornerShape(12.dp))
+                                .semantics {
+                                    contentDescription = imgDesc
+                                    role = Role.Button
+                                }
                                 .clickable { onPreviewMedia(img) },
                         )
                     }

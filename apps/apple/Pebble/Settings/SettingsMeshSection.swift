@@ -87,9 +87,11 @@ struct SettingsPeerMeshSection: View {
                                 Image(systemName: "doc.on.doc")
                                     .font(AppFont.font(.caption))
                                     .foregroundStyle(p.mute)
+                                    .hubTouchTarget()
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(.borderless)
                             .accessibilityLabel(hub.t("copy"))
+                            .help(hub.t("copy"))
                         } else {
                             Text("—")
                                 .foregroundStyle(p.mute)
@@ -127,10 +129,12 @@ struct SettingsPeerMeshSection: View {
                         Task { await refreshMesh() }
                     } label: {
                         Image(systemName: "arrow.clockwise")
+                            .hubTouchTarget()
                     }
                     .buttonStyle(.borderless)
                     .disabled(refreshing)
                     .accessibilityLabel(hub.t("refresh"))
+                    .help(hub.t("refresh"))
                 }
             }
         }

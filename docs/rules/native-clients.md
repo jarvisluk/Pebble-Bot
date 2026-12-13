@@ -44,17 +44,48 @@
   - `HubSearchBar`
   - 基于 `ScrollView` + `LazyVStack` 的 `12pt` 统一宽屏侧栏
 
-## 4. 提交前静态门禁
+## 4. 触控尺寸、对比度与禁用原语
 
-涉及原生客户端视图改动时，提交前直接运行自动化静态门禁（无需手写 grep）：
+- **Touch vs Pointer 分级 sizing（Apple 三端 + Android 对等）**：
+  - 触控端（iOS / iPadOS）所有可点击图标按钮、胶囊过滤器和圆形图标最小热区 `>= 44×44 pt`（通过 `platformMinHitTarget`、`.hubTouchTarget()`、`.hubCompactPillHitTarget()` 保障），禁止把 `.frame(width: N, height: M)`（`<44pt`）直接加在 `Button`/`Menu` 上；视觉圆点或色块 `<44pt` 时需用 `.frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget)` 扩展热区；仅对 `.plain` / `.borderless` 裸图标按钮加 `.hubTouchTarget()`，禁止将其放在 `.buttonStyle(.bordered)` / `.borderedProminent` 的 `label:` 内部（避免 iOS 26 液态玻璃内边距被撑大成巨大圆钮）。
+  - Android 对等遵守 Material 3 `48×48 dp` 最小触控热区，禁止给 `IconButton` / `FilledIconButton` / `FilledTonalIconButton` 外层叠加 `<48.dp` 的 `.size()` / `.width()` / `.height()`（视觉高光放在内层 `Box`）。
+  - Apple 共享视图禁止裸写 `.controlSize(.small)` 或 `.controlSize(.mini)`（`ProgressView` 与纯 macOS 引导文件除外），必须使用 `platformControlSize` / `platformSwitchControlSize` / `platformInlineProgressControlSize`。
+- **禁止手绘主按钮与硬编码色板**：已移除 `HubPrimaryButtonStyle`，统一使用原生 `.buttonStyle(.borderedProminent).tint(p.accent).hubProminentForeground()`（不可缺失前景色修饰以防浅深色 contrast 失效）；`#1c1c1e`、`#1f1d1b`、`#111110`、`#050505`、`#a6a09a` 须统一引用 `Theme.swift` 语义色板（`p.formCard` / `p.stage` / `p.stagePill` / `p.stageText` / `p.stageMute` / `p.onAccent` / `p.busyInk` / `p.swipePinTint`），中性/状态语义配对满足 WCAG AA `>= 4.5:1`。
+- **自适应弹层与窄屏约束**：禁止无条件 `.presentationDetents([.medium, ...])`（需走 `platformSheetDetents` 或由 `compact` 判定分支包裹），并确保 `375pt` 窄屏与深/浅双色下的对比度和交互完整度。
+
+## 5. 提交前静态门禁
 
 ```bash
-make check-native && make check-i18n
+make check-ui
 ```
 
-`make check-native`（由 `internal/nativecheck` 驱动）自动强制核查以下 4 项规范：
+`make check-ui` 串联执行三道静态门禁（可按端单独运行 `make check-native` / `make check-web` / `make check-i18n`）：
+
+### 5.1 原生端门禁（`make check-native`，30 项核查）
 
 1. Apple 业务视图（`BotListView.swift`、`BotDetailView.swift`、`CreateBotView.swift`、`DevicesView.swift`、`SettingsView.swift`、`ConnectView.swift` 等）中 UI 级 `#if os(...)` = `0`；
 2. `!compact` 宽屏侧栏无 `.listStyle(.sidebar)`；
 3. 业务视图的 `.sheet` / `.inspector` / `.popover` 外壳无裸写 `SheetToolbar` 或 `.buttonStyle(.plain)` 假胶囊顶栏按钮（统一复用 `HubSheetScaffold`）；
-4. 业务视图内无散落硬编码字号或破坏 Dynamic Type 的固定点值调用（Apple 统一走 `AppFont.font(...)`，禁止 `.font(.system(size: ...))`；Android 统一走 `PebbleFont`；确需例外的纯图标尺寸需标注 `nativecheck:allow`）。
+4. 业务视图内无散落硬编码字号或破坏 Dynamic Type 的固定点值调用（Apple 统一走 `AppFont.font(...)`，禁止 `.font(.system(size: ...))`；Android 统一走 `PebbleFont`；确需例外的纯图标尺寸需标注 `nativecheck:allow`）；
+5. 共享 Apple 视图无裸写 `.controlSize(.small)` / `.controlSize(.mini)`（`ProgressView` 与 macOS 专属文件除外）；
+6. `apps/apple/Pebble/` 无已废弃的 `HubPrimaryButtonStyle`；
+7. 共享 Apple 视图无未按 `compact` 条件守卫的 `.presentationDetents([.medium, ...])`；
+8. `.buttonStyle(.borderedProminent)` 主按钮必须显式声明前景色对比度保护（`.hubProminentForeground` / `.foregroundStyle` / `role: .destructive` / `p.danger`）；
+9. 共享 Apple 视图中 `Button` / `Menu` 无 `<44pt` 无热区保护的固定尺寸 `.frame(...)`；
+10. `Theme.swift` 与 `BotAvatar.swift` 之外禁止硬编码 `Color(hex:)` 调色板字面量（`#1c1c1e` / `#1f1d1b` / `#111110` / `#050505` / `#a6a09a`）；
+11. Android UI 中的 `IconButton` / `FilledIconButton` / `FilledTonalIconButton` 与通用交互控件禁止加 `<48.dp` 外层尺寸覆盖或 `<48.dp` 可点击 `Box`；
+12. Apple `Palette` 与 Android `Palette` 暗/亮双色对比度分级门禁：中性/状态语义配对（`onAccent/accent`、`text/page|card|formCard`、`text2/page|card`、`busyInk/s1|card`、`stageText/stagePill|stage`、`danger/page`、`#ffffff/swipePinTint` 等）`>= 4.5:1`，`#ffffff/danger >= 3.0:1`，以及 `DESIGN.md` 7 色 `botColors` 品牌底色配 `contrastText` 守住 `>= 2.9:1` 下限；
+13. Apple `.buttonStyle(.bordered)` / `.borderedProminent` 按钮/菜单的 `label:` 内禁止包含 `.hubTouchTarget()`，防止 iOS 26 原生胶囊外圈被二次扩撑；
+14. macOS 与 iPadOS HIG 守卫（`apple_desktop_ipad_guard_test.go`）：macOS `.sheet` 具备 `.frame(minWidth:minHeight:)` 尺寸约束、共享视图禁止裸写 `44pt`、所有 `.controlSize(...)` 经 `platformControlSize` 分派、全端禁止 `.buttonStyle(.plain)` 假胶囊按钮、`.popover` 按 `compact` 适配、macOS `.commands` 与 iPadOS 快捷键同步、纯图标按钮补齐 `.accessibilityLabel` 与 `.help`；
+15. Android Material 3 守卫（`android_m3_guard_test.go`）：业务视图禁止 `Theme.kt`/`BotAvatar` 之外硬编码 `Color(0x...)`、`IconButton`/可点击图片强制具备 TalkBack 描述、Edge-to-Edge 页面接入 `consumeWindowInsets`/底部 sheet 内弹窗关闭冗余 insets、禁止已弃用的 `LocalClipboardManager` 与 `Divider(`。
+
+### 5.2 Web 与 Wails 门禁（`make check-web`，9 项核查）
+
+1. `tokens.css` 浅/深色语义配对（含 `--busy-ink`、`--danger`、`--on-accent-bad`、`--pink-ink`、`--sage-ink`、`--lilac-ink`、`--stage-text`/`--stage-danger-ink`）对比度 `>= 4.5:1`；
+2. 所有 CSS `var(--*)` 无未定义引用（阻断 `--text2`/`--line` 等拼写漂移）；
+3. `tokens.css` 之外禁止硬编码 hex 色值、禁止 `px` 字号、禁止文本前景色直接使用 `--busy`（须走 `--busy-ink`）；
+4. TSX `style={{ ... }}` 禁止静态 hex 与静态 `fontSize`/`padding`/`margin` 字面量；
+5. 全局具备 `:focus-visible` 与 `prefers-reduced-motion: reduce`（含无限闪烁/呼吸动效），禁止无 `:focus-visible` 配对的裸 `outline: none`；
+6. 桌面可点击控件不低于 `24px`，`@media (max-width: 820px), (pointer: coarse)` 下触控目标 `>= 44px`；
+7. TSX 无嵌套 `<button>` 或 `<div role="button">` 嵌套交互控件，所有弹窗/灯箱具备 `role="dialog"` + `aria-modal="true"` + 标题关联，表单控件与 `<img>` 具备完整无障碍标签/替代文本；
+8. Wails macOS 壳层一致性：`macShell.ts` 覆盖 `.stage-topbar`、`DragBar.tsx` 支持 `bothubDrag` 与 `aria-hidden`、`.dsetup-drag` `84px` 左边距且仅在 `html.mac-app` 显示、`.dlg-wrap`/`.dsetup-page`/`.img-lightbox` 具备 `52px` 顶部安全区、`theme-init.js` 无遗留 `bothub.accent` 覆写。

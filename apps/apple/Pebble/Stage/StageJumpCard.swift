@@ -3,6 +3,7 @@ import SwiftUI
 struct StageJumpCard: View {
     @Environment(HubStore.self) private var hub
     @Environment(\.palette) private var p
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @ScaledMetric(relativeTo: .body) private var iconBoxSize: CGFloat = 32
 
     var ref: StageRef
@@ -46,15 +47,17 @@ struct StageJumpCard: View {
                 let box = min(iconBoxSize, 44)
                 Image(systemName: StageStateOps.symbolName(for: kind, rawKind: ref.kind))
                     .font(AppFont.font(.body, weight: .medium))
+                    .dynamicTypeSize(...DynamicTypeSize.xLarge)
                     .foregroundStyle(p.text)
                     .frame(width: box, height: box)
                     .background(inSidebar ? p.card : p.s1, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .accessibilityHidden(true)
 
                 VStack(alignment: .leading, spacing: 1) {
                     Text(titleText)
                         .font(AppFont.font(.body, weight: .semibold))
                         .foregroundStyle(p.text)
-                        .lineLimit(1)
+                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
                     Text(subtitleText)
                         .font(AppFont.font(.caption))
                         .foregroundStyle(p.mute)
@@ -67,10 +70,13 @@ struct StageJumpCard: View {
                 HStack(spacing: 3) {
                     Text(hub.t("stageOpenAction"))
                         .font(AppFont.font(.caption, weight: .semibold))
+                        .lineLimit(1)
                     Image(systemName: "chevron.right")
                         .font(AppFont.font(.caption, weight: .semibold))
                         .imageScale(.small)
+                        .accessibilityHidden(true)
                 }
+                .fixedSize(horizontal: true, vertical: false)
                 .foregroundStyle(p.text2)
             }
             .padding(.horizontal, 12)

@@ -22,6 +22,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -126,23 +129,43 @@ internal fun StageDesktopGridView(
                     horizontalArrangement = Arrangement.End,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(p.s1)
-                            .padding(2.dp),
-                        horizontalArrangement = Arrangement.spacedBy(2.dp),
-                    ) {
-                        LayoutSegment(
-                            label = store.t("stageGridLayout2x2"),
+                    SingleChoiceSegmentedButtonRow {
+                        SegmentedButton(
                             selected = !splitLayout,
                             onClick = { splitLayout = false },
-                        )
-                        LayoutSegment(
-                            label = store.t("stageGridLayoutSplit"),
+                            shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
+                            colors = SegmentedButtonDefaults.colors(
+                                activeContainerColor = p.card,
+                                activeContentColor = p.text,
+                                inactiveContainerColor = p.s1,
+                                inactiveContentColor = p.text2,
+                            ),
+                        ) {
+                            Text(
+                                text = store.t("stageGridLayout2x2"),
+                                fontSize = PebbleFont.caption,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        SegmentedButton(
                             selected = splitLayout,
                             onClick = { splitLayout = true },
-                        )
+                            shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
+                            colors = SegmentedButtonDefaults.colors(
+                                activeContainerColor = p.card,
+                                activeContentColor = p.text,
+                                inactiveContainerColor = p.s1,
+                                inactiveContentColor = p.text2,
+                            ),
+                        ) {
+                            Text(
+                                text = store.t("stageGridLayoutSplit"),
+                                fontSize = PebbleFont.caption,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                 }
             }
@@ -198,30 +221,6 @@ internal fun StageDesktopGridView(
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun LayoutSegment(
-    label: String,
-    selected: Boolean,
-    onClick: () -> Unit,
-) {
-    val p = LocalPalette.current
-    Box(
-        modifier = Modifier
-            .clip(RoundedCornerShape(8.dp))
-            .background(if (selected) p.card else Color.Transparent)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 4.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text = label,
-            color = if (selected) p.text else p.text2,
-            fontSize = PebbleFont.caption,
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-        )
     }
 }
 
@@ -374,20 +373,22 @@ private fun DesktopGridTile(
         }
 
         if (takeover != null) {
-            Surface(
-                color = Color.White,
+            Button(
+                onClick = onFocus,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = Color.White,
+                    contentColor = Color.Black,
+                ),
                 shape = CircleShape,
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
-                    .padding(10.dp)
-                    .clickable(onClick = onFocus),
+                    .padding(10.dp),
             ) {
                 Text(
                     text = store.t("screenTakeoverShort"),
-                    color = Color.Black,
                     fontSize = PebbleFont.caption,
                     fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
                 )
             }
         }

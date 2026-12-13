@@ -61,6 +61,8 @@ struct SettingsRoutinesTab: View {
     @State private var query = ""
     @State private var editTarget: RoutineEditTarget? = nil
     @State private var historyTarget: RoutineHistoryTarget? = nil
+    @State private var copyFeedbackSeq = 0
+    @State private var selectionFeedbackSeq = 0
 
     private var allEntries: [BotRoutineEntry] {
         var out: [BotRoutineEntry] = []
@@ -206,6 +208,8 @@ struct SettingsRoutinesTab: View {
             )
             .hubSheetFrame(width: 560, height: 620)
         }
+        .sensoryFeedback(.success, trigger: copyFeedbackSeq)
+        .sensoryFeedback(.selection, trigger: selectionFeedbackSeq)
     }
 
     private var overviewSection: some View {
@@ -250,7 +254,7 @@ struct SettingsRoutinesTab: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(p.accent)
-                    .controlSize(.small)
+                    .controlSize(platformControlSize)
                     .disabled(hub.bots.isEmpty)
 
                     Button {
@@ -261,7 +265,7 @@ struct SettingsRoutinesTab: View {
                         }
                     }
                     .buttonStyle(.bordered)
-                    .controlSize(.small)
+                    .controlSize(platformControlSize)
                     .disabled(loading)
                 }
 
@@ -294,7 +298,7 @@ struct SettingsRoutinesTab: View {
         if loading && totalCount == 0 {
             Section {
                 HStack(spacing: 8) {
-                    ProgressView().controlSize(.small)
+                    ProgressView().controlSize(platformInlineProgressControlSize)
                     Text(hub.t("loading"))
                         .font(AppFont.font(.secondary))
                         .foregroundStyle(p.mute)
@@ -338,10 +342,12 @@ struct SettingsRoutinesTab: View {
                         Button {
                             editTarget = RoutineEditTarget(botId: group.botId, routine: nil, allowBotSelection: false)
                         } label: {
-                            Label(hub.t("addShort"), systemImage: "plus")
+                            Image(systemName: "plus")
+                                .hubTouchTarget()
                         }
-                        .labelStyle(.iconOnly)
                         .buttonStyle(.borderless)
+                        .accessibilityLabel("\(hub.t("addShort")) · \(group.botName)")
+        .help("\(hub.t("addShort")) · \(group.botName)")
                     }
                     .textCase(nil)
                 }
@@ -404,46 +410,72 @@ struct SettingsRoutinesTab: View {
         let lastErr = (rt.lastRun?.error ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let lastOut = plainPreview((rt.lastRun?.output ?? "").trimmingCharacters(in: .whitespacesAndNewlines))
 
+        let statusTags = Group {
+            if !status.isEmpty {
+                let isErr = rt.lastRun?.status == "error" && !running
+                Tag(
+                    text: status,
+                    bg: isErr ? p.pink : (running || rt.lastRun?.status == "ok" ? p.sage : p.s1),
+                    fg: isErr ? p.pinkInk : (running || rt.lastRun?.status == "ok" ? p.sageInk : p.text2)
+                )
+            }
+            if rt.enabled != true {
+                Tag(text: hub.t("rtDisabled"), bg: p.s1, fg: p.mute)
+            }
+        }
+        let toggle = Toggle("", isOn: Binding(
+            get: { rt.enabled ?? false },
+            set: { v in
+                selectionFeedbackSeq += 1
+                Task {
+                    do {
+                        try await hub.updateRoutine(botId, rt.id, ["enabled": v])
+                        error = ""
+                    } catch {
+                        self.error = errText(error, hub.t("rtStatusUpdateFailed"))
+                    }
+                }
+            }
+        ))
+        .labelsHidden()
+        .toggleStyle(.switch)
+        .tint(p.sageInk)
+        .controlSize(platformSwitchControlSize)
+        .accessibilityLabel(rt.name ?? rt.id)
+
         return VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
-                Text(rt.name ?? rt.id)
-                    .font(AppFont.font(.body, weight: .semibold))
-                    .foregroundStyle(p.text)
-                    .lineLimit(1)
-                if !status.isEmpty {
-                    let isErr = rt.lastRun?.status == "error" && !running
-                    Tag(
-                        text: status,
-                        bg: isErr ? p.pink : (running || rt.lastRun?.status == "ok" ? p.sage : p.s1),
-                        fg: isErr ? p.pinkInk : (running || rt.lastRun?.status == "ok" ? p.sageInk : p.text2)
-                    )
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 6) {
+                    Text(rt.name ?? rt.id)
+                        .font(AppFont.font(.body, weight: .semibold))
+                        .foregroundStyle(p.text)
+                        .lineLimit(1)
+                    statusTags
+                    Spacer(minLength: 4)
+                    toggle
                 }
-                if rt.enabled != true {
-                    Tag(text: hub.t("rtDisabled"), bg: p.s1, fg: p.mute)
-                }
-                Spacer(minLength: 4)
-                Toggle("", isOn: Binding(
-                    get: { rt.enabled ?? false },
-                    set: { v in
-                        Task {
-                            do {
-                                try await hub.updateRoutine(botId, rt.id, ["enabled": v])
-                                error = ""
-                            } catch {
-                                self.error = errText(error, hub.t("rtStatusUpdateFailed"))
-                            }
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 8) {
+                        Text(rt.name ?? rt.id)
+                            .font(AppFont.font(.body, weight: .semibold))
+                            .foregroundStyle(p.text)
+                            .lineLimit(2)
+                        Spacer(minLength: 4)
+                        toggle
+                    }
+                    if !status.isEmpty || rt.enabled != true {
+                        FlowLayout(spacing: 6) {
+                            statusTags
                         }
                     }
-                ))
-                .labelsHidden()
-                .toggleStyle(.switch)
-                .controlSize(.small)
+                }
             }
 
             if !meta.isEmpty {
                 Text(meta)
                     .font(AppFont.font(.caption))
                     .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             if !activityLine.isEmpty {
                 Text(activityLine)
@@ -470,8 +502,9 @@ struct SettingsRoutinesTab: View {
                     .lineLimit(2)
             }
 
-            HStack(spacing: 8) {
+            FlowLayout(spacing: 8) {
                 Button(running ? hub.t("rtRunningBtn") : hub.t("rtRunNow")) {
+                    selectionFeedbackSeq += 1
                     error = ""
                     saved = ""
                     Task {
@@ -497,6 +530,7 @@ struct SettingsRoutinesTab: View {
                             var base = hub.baseURL
                             if base.hasSuffix("/") { base.removeLast() }
                             copyToClipboard(base + path)
+                            copyFeedbackSeq += 1
                             error = ""
                             saved = hub.t("rtWebhookCopied")
                         }
@@ -515,13 +549,16 @@ struct SettingsRoutinesTab: View {
                         }
                     }
                 } label: {
-                    Label(hub.t("edit"), systemImage: "ellipsis.circle").labelStyle(.iconOnly)
+                    Label(hub.t("moreActions"), systemImage: "ellipsis.circle")
+                        .labelStyle(.iconOnly)
                 }
                 .menuIndicator(.hidden)
+                .accessibilityLabel(hub.t("moreActions"))
+                .help(hub.t("moreActions"))
                 .fixedSize()
             }
             .buttonStyle(.bordered)
-            .controlSize(.small)
+            .controlSize(platformControlSize)
         }
         .padding(.vertical, 4)
     }

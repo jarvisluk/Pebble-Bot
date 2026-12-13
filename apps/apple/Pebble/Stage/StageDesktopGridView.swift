@@ -15,11 +15,8 @@ struct StageDesktopGridView: View {
     @AppStorage("pebble.grid.hideSelf") private var hideSelfScreens = true
     @State private var waking: Set<String> = []
     @State private var client = DesktopGridClient()
-
-    private let stageBg = Color(hex: "#111110")
-    private let pillBg = Color(hex: "#1f1d1b").opacity(0.84)
-    private let pillText = Color(hex: "#f3f1ee")
-    private let pillMute = Color(hex: "#a6a09a")
+    @ScaledMetric(relativeTo: .caption) private var dotSize: CGFloat = 6
+    @State private var selectionFeedback = 0
 
     private struct GridScreenItem: Identifiable, Hashable {
         var id: String
@@ -63,16 +60,12 @@ struct StageDesktopGridView: View {
 
     var body: some View {
         let pageBg = inWideStage ? p.card : p.page
-        Group {
+        let showSelfToggle = hasSelfScreens && hasNonSelfScreens
+        let showLayoutPicker = !compact && (filteringSelf ? screens.filter { !$0.selfControl }.count : screens.count) > 2
+        let baseGrid = Group {
             if visibleScreens.isEmpty {
-                VStack {
-                    Spacer()
-                    Text(hub.t("stageScreenEmpty"))
-                        .font(AppFont.font(.secondary))
-                        .foregroundStyle(p.mute)
-                    Spacer()
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                ContentUnavailableView(hub.t("stageScreenEmpty"), systemImage: "rectangle.on.rectangle.slash")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollView {
                     LazyVGrid(columns: columns, spacing: 10) {
@@ -82,42 +75,33 @@ struct StageDesktopGridView: View {
                     }
                     .padding(12)
                 }
+                .refreshable {
+                    await refreshDirectory()
+                    reconnectStream()
+                }
             }
         }
-        .hubSafeAreaBar(edge: .top, fadeColor: pageBg) {
-            let showSelfToggle = hasSelfScreens && hasNonSelfScreens
-            let showLayoutPicker = !compact && (filteringSelf ? screens.filter { !$0.selfControl }.count : screens.count) > 2
+        Group {
             if showSelfToggle || showLayoutPicker {
-                HStack(spacing: 8) {
-                    Spacer()
-                    if showSelfToggle {
-                        if filteringSelf {
-                            Text(hub.t("stageGridSelfHiddenPill"))
-                                .font(AppFont.font(.caption))
-                                .foregroundStyle(p.mute)
+                baseGrid.hubSafeAreaBar(edge: .top, fadeColor: pageBg) {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 8) {
+                            Spacer()
+                            gridTopBarControls(showSelfToggle: showSelfToggle, showLayoutPicker: showLayoutPicker)
                         }
-                        Button(filteringSelf ? hub.t("stageGridShowSelf") : hub.t("stageGridHideSelf")) {
-                            hideSelfScreens.toggle()
+                        VStack(alignment: .trailing, spacing: 8) {
+                            gridTopBarControls(showSelfToggle: showSelfToggle, showLayoutPicker: showLayoutPicker)
                         }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
                     }
-                    if showLayoutPicker {
-                        HubSegmentedPicker(
-                            selection: $splitMode,
-                            options: [
-                                (value: false, label: hub.t("stageGridLayout")),
-                                (value: true, label: hub.t("stageSplitLayout")),
-                            ]
-                        )
-                        .frame(width: 190)
-                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
+            } else {
+                baseGrid
             }
         }
         .background(pageBg)
+        .sensoryFeedback(.selection, trigger: selectionFeedback)
         .task(id: "\(isActive)-\(windowVisible)") {
             guard isActive, windowVisible else {
                 client.disconnect()
@@ -140,6 +124,33 @@ struct StageDesktopGridView: View {
     }
 
     @ViewBuilder
+    private func gridTopBarControls(showSelfToggle: Bool, showLayoutPicker: Bool) -> some View {
+        if showSelfToggle {
+            if filteringSelf {
+                Text(hub.t("stageGridSelfHiddenPill"))
+                    .font(AppFont.font(.caption))
+                    .foregroundStyle(p.mute)
+            }
+            Button(filteringSelf ? hub.t("stageGridShowSelf") : hub.t("stageGridHideSelf")) {
+                selectionFeedback += 1
+                hideSelfScreens.toggle()
+            }
+            .buttonStyle(.bordered)
+            .controlSize(platformControlSize)
+        }
+        if showLayoutPicker {
+            HubSegmentedPicker(
+                selection: $splitMode,
+                options: [
+                    (value: false, label: hub.t("stageGridLayout")),
+                    (value: true, label: hub.t("stageSplitLayout")),
+                ]
+            )
+            .frame(minWidth: 140, idealWidth: 190, maxWidth: 240)
+        }
+    }
+
+    @ViewBuilder
     private func screenTile(_ sc: GridScreenItem) -> some View {
         let takeover = hub.takeovers.first { $0.target == sc.id || $0.target == sc.canonicalId }
         let liveSt = client.states[sc.id] ?? (sc.online ? "connecting" : "offline")
@@ -147,106 +158,124 @@ struct StageDesktopGridView: View {
         let isOffline = !sc.online || liveSt == "offline"
         let isPermDenied = liveSt == "permission_denied"
         let isAi = sc.owner == "ai"
+        let statusTag: String = {
+            if takeover != nil { return hub.t("stageTakeoverAction") }
+            if isPermDenied { return hub.t("stageScreenPermDenied") }
+            if isAsleep { return hub.t("stageScreenFrozen") }
+            if isOffline { return hub.t("stageScreenOffline") }
+            return ""
+        }()
 
-        Button {
-            onOpenScreen(sc.id, sc.name)
-        } label: {
-            ZStack(alignment: .bottom) {
-                stageBg
+        ZStack {
+            Button {
+                onOpenScreen(sc.id, sc.name)
+            } label: {
+                ZStack(alignment: .bottom) {
+                    p.stage
 
-                if let img = client.images[sc.id] {
-                    Image(platform: img)
-                        .resizable()
-                        .aspectRatio(contentMode: .fit)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                }
-
-                if isAsleep || isOffline || isPermDenied {
-                    VStack(spacing: 8) {
-                        Text(
-                            isPermDenied
-                                ? hub.t("stageScreenPermDenied")
-                                : (isAsleep ? hub.t("stageScreenFrozen") : hub.t("stageScreenOffline"))
-                        )
-                        .font(AppFont.font(.secondary))
-                        .foregroundStyle(pillMute)
-                        .multilineTextAlignment(.center)
-
-                        if isAsleep {
-                            Button(hub.t("stageScreenWake")) {
-                                Task { await wakeScreen(sc.id) }
-                            }
-                            .font(AppFont.font(.caption, weight: .semibold))
-                            .foregroundStyle(pillText)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 5)
-                            .background(pillBg, in: Capsule())
-                            .buttonStyle(.plain)
-                            .disabled(waking.contains(sc.id))
-                        }
+                    if let img = client.images[sc.id] {
+                        Image(platform: img)
+                            .resizable()
+                            .aspectRatio(contentMode: .fit)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
-                    .padding(12)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else if client.images[sc.id] == nil {
-                    VStack(spacing: 6) {
-                        ProgressView()
-                            .controlSize(.small)
-                            .tint(pillText)
-                        Text(hub.t("deskStateConnecting"))
-                            .font(AppFont.font(.caption))
-                            .foregroundStyle(pillMute)
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                }
 
-                LinearGradient(
-                    colors: [Color.clear, Color.black.opacity(0.5)],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-                .frame(height: 48)
-                .allowsHitTesting(false)
-
-                HStack(spacing: 8) {
-                    HStack(spacing: 6) {
-                        if takeover != nil {
-                            Circle().fill(p.danger).frame(width: 6, height: 6)
-                        } else if isAi {
-                            Circle().fill(p.busy).frame(width: 6, height: 6)
-                        }
-                        Text(sc.name)
-                            .font(AppFont.font(.caption, weight: .semibold))
-                            .foregroundStyle(pillText)
-                            .lineLimit(1)
-                        if sc.selfControl {
-                            Text(hub.t("deskSelfControlTag"))
+                    if !isAsleep && (isOffline || isPermDenied) {
+                        Text(isPermDenied ? hub.t("stageScreenPermDenied") : hub.t("stageScreenOffline"))
+                            .font(AppFont.font(.secondary))
+                            .foregroundStyle(p.stageMute)
+                            .multilineTextAlignment(.center)
+                            .padding(12)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else if !isAsleep && client.images[sc.id] == nil {
+                        VStack(spacing: 6) {
+                            ProgressView()
+                                .controlSize(platformProgressControlSize)
+                                .tint(p.stageText)
+                            Text(hub.t("deskStateConnecting"))
                                 .font(AppFont.font(.caption))
-                                .foregroundStyle(pillMute)
+                                .foregroundStyle(p.stageMute)
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
+
+                    LinearGradient(
+                        colors: [Color.clear, Color.black.opacity(0.5)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                    .frame(minHeight: 56)
+                    .allowsHitTesting(false)
+
+                    HStack(spacing: 8) {
+                        HStack(spacing: 6) {
+                            let dot = min(dotSize, 10)
+                            if takeover != nil {
+                                Circle().fill(p.danger).frame(width: dot, height: dot).accessibilityHidden(true)
+                            } else if isAi {
+                                Circle().fill(p.busy).frame(width: dot, height: dot).accessibilityHidden(true)
+                            }
+                            Text(sc.name)
+                                .font(AppFont.font(.caption, weight: .semibold))
+                                .foregroundStyle(p.stageText)
+                                .lineLimit(1)
+                            if sc.selfControl {
+                                Text(hub.t("deskSelfControlTag"))
+                                    .font(AppFont.font(.caption))
+                                    .foregroundStyle(p.stageMute)
+                                    .lineLimit(1)
+                            }
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(p.stagePill.opacity(0.84), in: Capsule())
+
+                        Spacer(minLength: 4)
+
+                        if takeover != nil {
+                            Text(hub.t("stageTakeoverAction"))
+                                .font(AppFont.font(.caption, weight: .semibold))
+                                .foregroundStyle(p.stage)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .background(p.stageText, in: Capsule())
+                        }
+                    }
+                    .padding(10)
+                }
+                .aspectRatio(16 / 9, contentMode: .fit)
+                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            }
+            .buttonStyle(PressStyle())
+            .accessibilityLabel(statusTag.isEmpty ? sc.name : "\(sc.name), \(statusTag)")
+
+            if isAsleep {
+                VStack(spacing: 8) {
+                    Text(hub.t("stageScreenFrozen"))
+                        .font(AppFont.font(.secondary))
+                        .foregroundStyle(p.stageMute)
+                        .multilineTextAlignment(.center)
+                    Button {
+                        selectionFeedback += 1
+                        Task { await wakeScreen(sc.id) }
+                    } label: {
+                        HubLoadingLabel(loading: waking.contains(sc.id)) {
+                            Text(hub.t("stageScreenWake"))
                                 .lineLimit(1)
                         }
                     }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
-                    .background(pillBg, in: Capsule())
-
-                    Spacer(minLength: 4)
-
-                    if takeover != nil {
-                        Text(hub.t("stageTakeoverAction"))
-                            .font(AppFont.font(.caption, weight: .semibold))
-                            .foregroundStyle(stageBg)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 5)
-                            .background(pillText, in: Capsule())
-                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(p.stageText)
+                    .foregroundStyle(p.stage)
+                    .controlSize(platformControlSize)
+                    .disabled(waking.contains(sc.id))
                 }
-                .padding(10)
+                .padding(12)
             }
-            .aspectRatio(16 / 9, contentMode: .fit)
-            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-            .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         }
-        .buttonStyle(PressStyle())
     }
 
     private func refreshDirectory() async {

@@ -218,9 +218,9 @@
   white-space: nowrap;
 }
 .stage-tab-close {
-  width: 20px;
-  height: 20px;
-  margin-right: 4px;
+  width: 24px;
+  height: 24px;
+  margin-right: 2px;
   border-radius: 6px;
   display: grid;
   place-items: center;
@@ -626,7 +626,7 @@
   gap: 2px;
 }
 .stage-layout-seg button {
-  width: 26px;
+  min-width: 28px;
   height: 24px;
   border-radius: 6px;
   display: grid;
@@ -671,10 +671,10 @@
   padding: 0 11px;
   border-radius: 999px;
   background: var(--s1);
-  color: var(--text2);
+  color: var(--text-2);
   font-size: var(--fs-xs);
   font-weight: 600;
-  border: 1px solid var(--line);
+  border: 1px solid var(--s2);
   transition: background var(--dur-fast), color var(--dur-fast);
 }
 .stage-grid-self-toggle:hover {
@@ -706,12 +706,22 @@
   border-radius: 16px;
   background: var(--stage);
   overflow: hidden;
-  cursor: pointer;
   transition: transform var(--dur-fast) var(--ease-out), box-shadow var(--dur-fast);
 }
 .stage-screen-tile:hover,
-.stage-screen-tile:focus-visible {
+.stage-screen-tile:has(.stage-screen-open:focus-visible) {
   box-shadow: 0 0 0 2px var(--accent);
+}
+.stage-screen-open {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  background: transparent;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+}
+.stage-screen-open:focus-visible {
   outline: none;
 }
 .stage-screen-tile::after {
@@ -735,7 +745,7 @@
 .stage-screen-placeholder {
   position: absolute;
   inset: 0;
-  z-index: 1;
+  z-index: 3;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -745,8 +755,12 @@
   font-size: var(--fs-sm);
   padding: 12px;
   text-align: center;
+  pointer-events: none;
 }
 .stage-screen-wake {
+  position: relative;
+  z-index: 4;
+  pointer-events: auto;
   height: 28px;
   padding: 0 12px;
   border-radius: 999px;
@@ -760,7 +774,7 @@
   left: 10px;
   right: 10px;
   bottom: 10px;
-  z-index: 2;
+  z-index: 4;
   display: flex;
   align-items: center;
   justify-content: space-between;

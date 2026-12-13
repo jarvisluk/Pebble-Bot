@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -105,6 +106,7 @@ fun ConnectScreen(
     store: PebbleStore,
     isGate: Boolean,
     startScan: Boolean = false,
+    inSheet: Boolean = false,
     onClose: (() -> Unit)? = null,
 ) {
     val p = LocalPalette.current
@@ -551,6 +553,7 @@ fun ConnectScreen(
         topBar = {
             TopAppBar(
                 scrollBehavior = scrollBehavior,
+                windowInsets = if (inSheet) WindowInsets(0) else TopAppBarDefaults.windowInsets,
                 colors = pebbleTopAppBarColors(containerColor = p.page, scrolledContainerColor = p.card),
                 title = {
                     Text(
@@ -589,6 +592,7 @@ fun ConnectScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
+                .consumeWindowInsets(innerPadding)
                 .imePadding(),
             contentAlignment = Alignment.TopCenter,
         ) {
@@ -980,6 +984,7 @@ fun ConnectScreen(
                             SavedHostRow(
                                 server = s,
                                 isActive = s.id == store.activeServerId,
+                                deleteLabel = store.t("removeBtn"),
                                 onSelect = {
                                     err = ""
                                     submitting = true
@@ -1004,6 +1009,7 @@ fun ConnectScreen(
 private fun SavedHostRow(
     server: ServerProfile,
     isActive: Boolean,
+    deleteLabel: String,
     onSelect: () -> Unit,
     onDelete: () -> Unit,
 ) {
@@ -1030,7 +1036,7 @@ private fun SavedHostRow(
             Icon(painterResource(PebbleIcons.Check), contentDescription = null, tint = p.accent, modifier = Modifier.size(18.dp))
         }
         IconButton(onClick = onDelete) {
-            Icon(painterResource(PebbleIcons.DeleteOutline), contentDescription = null, tint = p.mute, modifier = Modifier.size(19.dp))
+            Icon(painterResource(PebbleIcons.DeleteOutline), contentDescription = deleteLabel, tint = p.mute, modifier = Modifier.size(19.dp))
         }
     }
 }
