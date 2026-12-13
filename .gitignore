@@ -26,4 +26,5 @@ build/release/
 build/apple-macos/
 build/apple-ios-device/
 build/.metadata_never_index
+build/.stamps/
 xcuserdata/

@@ -20,6 +20,7 @@ export default defineConfig({
     outDir: '../internal/web/dist',
     emptyOutDir: true,
     assetsDir: 'assets',
+    reportCompressedSize: false,
   },
   server: {
     proxy: {

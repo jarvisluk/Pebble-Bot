@@ -13,7 +13,6 @@ fi
 
 IOS_UNIVERSAL_SIM="${IOS_UNIVERSAL_SIM:-1}"
 
-CLANG="$(xcrun --find clang)"
 IOS_SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
 SIM_SDK="$(xcrun --sdk iphonesimulator --show-sdk-path)"
 
@@ -28,20 +27,31 @@ fi
 GO_VERSION="$(go version)"
 
 compute_hash() {
-  {
+  (
+    cd "$ROOT"
     printf '%s\n%s\n%s\n%s\nIOS_UNIVERSAL_SIM=%s\n' "$GO_VERSION" "$IOS_SDK" "$SIM_SDK" "$GO_TAGS" "$IOS_UNIVERSAL_SIM"
-    find "$ROOT/cmd/libbothub" "$ROOT/internal/tunnel" "$ROOT/internal/mesh" -type f -name '*.go' -print0 \
-      | LC_ALL=C sort -z \
-      | xargs -0 "${SHA256_CMD[@]}"
-    "${SHA256_CMD[@]}" "$ROOT/go.mod" "$ROOT/go.sum" "$ROOT/scripts/build-tunnel-ios.sh"
-    if [ -f "$TAGS_FILE" ]; then
-      "${SHA256_CMD[@]}" "$TAGS_FILE"
+    local -a src_dirs=()
+    local d
+    for d in cmd/libbothub internal/tunnel internal/mesh; do
+      [ -d "$d" ] && src_dirs+=("$d")
+    done
+    if [ "${#src_dirs[@]}" -gt 0 ]; then
+      find "${src_dirs[@]}" -type f -name '*.go' -print0 \
+        | LC_ALL=C sort -z \
+        | xargs -0 "${SHA256_CMD[@]}"
     fi
-  } | "${SHA256_CMD[@]}" | awk '{print $1}'
+    "${SHA256_CMD[@]}" go.mod go.sum scripts/build-tunnel-ios.sh
+    if [ -f "$TAGS_FILE" ]; then
+      "${SHA256_CMD[@]}" scripts/go-build-tags.txt
+    fi
+  ) | "${SHA256_CMD[@]}" | awk '{print $1}'
 }
 
 copy_tree() {
   local src="$1" dst="$2"
+  if [ -x "$ROOT/scripts/build-cache.py" ] && python3 "$ROOT/scripts/build-cache.py" clone "$src" "$dst" 2>/dev/null; then
+    return 0
+  fi
   cp -cR "$src" "$dst" 2>/dev/null || cp -R "$src" "$dst"
 }
 
@@ -81,6 +91,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
+CLANG="$(xcrun --find clang)"
 WORK="$(mktemp -d)"
 
 mkdir -p "$WORK/device/headers" "$WORK/sim-arm64" "$WORK/sim-amd64" "$WORK/sim/headers" "$OUT_BASE"

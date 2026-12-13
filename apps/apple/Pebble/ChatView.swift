@@ -647,10 +647,17 @@ struct ChatView: View {
     }
 
     private func openBotDesktop() {
-        let toTarget = hub.takeovers.first(where: { $0.botId == botId })?.target
-            ?? bot?.desktopTarget.flatMap { $0.isEmpty ? nil : $0 }
-            ?? hub.takeovers.first?.target
-            ?? (hub.activeDesktopTarget.target.isEmpty ? "local" : hub.activeDesktopTarget.target)
+        let toTarget: String
+        if let target = hub.takeovers.first(where: { $0.botId == botId })?.target {
+            toTarget = target
+        } else if let dt = bot?.desktopTarget, !dt.isEmpty {
+            toTarget = dt
+        } else if let target = hub.takeovers.first?.target {
+            toTarget = target
+        } else {
+            let active = hub.activeDesktopTarget.target
+            toTarget = active.isEmpty ? "local" : active
+        }
         router.openDesktop(toTarget, botId: botId)
     }
 
@@ -753,179 +760,207 @@ struct ChatView: View {
             let afterRows = Array(rows[splitAt...])
 
             ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 6) {
-                        Color.clear.frame(height: 1).id("top")
-                        ForEach(beforeRows) { row in
-                            timelineRowView(row, pal: pal)
-                        }
-                        if hasLiveTurnSection {
-                            liveTurnSection
-                                .id("live-turn-section")
-                        }
-                        ForEach(afterRows) { row in
-                            timelineRowView(row, pal: pal)
-                        }
-                        ForEach(trailingLiveStandaloneTasks) { tk in
-                            HStack {
-                                SubBotTimelineCard(
-                                    botId: botId,
-                                    task: tk,
-                                    inSidebar: inDesktopSidebar
-                                )
-                                Spacer(minLength: 0)
-                            }
-                        }
-                        ForEach(botApprovals) { apr in
-                            ApprovalCardView(approval: apr, pal: pal)
-                        }
-                        ForEach(botQuestions) { q in
-                            QuestionCardView(question: q, pal: pal)
-                        }
-                        if !sendErr.isEmpty { StatusText(text: sendErr) }
-                        Color.clear
-                            .frame(height: 1)
-                            .id("bottom")
-                            .onAppear {
-                                if #unavailable(iOS 18.0, macOS 15.0) {
-                                    isPinnedToBottom = true
-                                }
-                            }
-                            .onDisappear {
-                                if #unavailable(iOS 18.0, macOS 15.0) {
-                                    isPinnedToBottom = false
-                                }
-                            }
-                    }
-                    .frame(maxWidth: ChatThreadMetrics.maxContentWidth)
-                    .padding(.horizontal, ChatThreadMetrics.horizontalPadding(compact: compact, inSidebar: inDesktopSidebar))
-                    .padding(.vertical, 12)
-                    .frame(maxWidth: .infinity)
-                }
-                .hubChatScrollAnchor()
-                .hubChatTopScrollEdge(fadeColor: composerFade)
-                .scrollDismissesKeyboard(.interactively)
-                .hubDismissKeyboardOnTap()
-                .hubSmoothScrollToBottom(
-                    trigger: jumpToBottomSeq,
-                    edgeCommand: scrollEdgeCmd,
-                    reduceMotion: reduceMotion,
-                    bottomId: "bottom",
-                    fallbackProxy: proxy
+                let baseScroll = threadScrollBody(
+                    beforeRows: beforeRows,
+                    afterRows: afterRows,
+                    pal: pal,
+                    composerFade: composerFade,
+                    proxy: proxy
                 )
-                .hubChatScrollObserver(
-                    onPinChanged: { pinned in
-                        if !isJumpingToLatest {
-                            isPinnedToBottom = pinned
-                            if pinned { setAwayFromBottom(false) }
-                        }
-                    },
-                    onContentHeightChanged: {
-                        if isPinnedToBottom && !isJumpingToLatest {
-                            requestScrollToBottom(proxy: proxy, animated: false, force: false)
-                        }
-                    },
-                    onScrollZoneChanged: { zone in
-                        guard !isJumpingToLatest else { return }
-                        setAwayFromBottom(ChatSearchLogic.nextAwayFromBottom(current: awayFromBottom, zone: zone))
-                    },
-                    onUserScrollStart: {
-                        if isJumpingToLatest {
-                            cancelJumpToLatest()
-                        }
-                    }
+                applyLiveScrollObservers(
+                    to: applyCoreScrollObservers(to: baseScroll, proxy: proxy),
+                    proxy: proxy
                 )
-                .overlay(alignment: .bottom) {
-                    HStack(spacing: 0) {
-                        Spacer(minLength: 0)
-                        if awayFromBottom {
-                            ChatJumpToLatestButton(newCount: newMessageCount) {
-                                jumpToLatest(proxy: proxy)
-                            }
-                            .transition(
-                                reduceMotion
-                                    ? .opacity
-                                    : .opacity.combined(with: .scale(scale: 0.85)).combined(with: .move(edge: .bottom))
-                            )
-                        }
-                    }
-                    .frame(maxWidth: ChatThreadMetrics.maxContentWidth)
-                    .padding(.horizontal, ChatThreadMetrics.horizontalPadding(compact: compact, inSidebar: inDesktopSidebar))
-                    .padding(.bottom, 10)
-                    .frame(maxWidth: .infinity)
-                    .allowsHitTesting(awayFromBottom)
-                }
-                .hubFloatingComposerBar(fadeColor: composerFade) {
-                    bottomComposerDock(pal)
-                }
-                .onChange(of: searchJump) { _, jump in
-                    guard let jump else { return }
-                    scrollToSearchTarget(jump.entryId, proxy: proxy)
-                }
-                .onAppear {
-                    applyPendingChatScroll(proxy: proxy)
-                }
-                .onDisappear {
-                    scrollBottomTask?.cancel()
-                    scrollBottomTask = nil
-                    searchScrollTask?.cancel()
-                    searchScrollTask = nil
-                    cancelJumpToLatest()
-                }
-                .onChange(of: router.pendingChatScroll) { _, _ in
-                    applyPendingChatScroll(proxy: proxy)
-                }
-                .onChange(of: userSendSeq) { _, _ in
-                    requestScrollToBottom(proxy: proxy, animated: true, force: true, settleAfterAnimation: true)
-                }
-                .onChange(of: list.count) { oldCount, newCount in
-                    if let req = router.pendingChatScroll, req.botId == botId {
-                        applyPendingChatScroll(proxy: proxy)
-                    } else {
-                        let userMsg = newCount > oldCount && list.last?.role == "user"
-                        if userMsg { isPinnedToBottom = true }
-                        requestScrollToBottom(proxy: proxy, animated: true, force: userMsg, settleAfterAnimation: true)
-                    }
-                }
-                .onChange(of: list.last?.body) { _, _ in
-                    requestScrollToBottom(proxy: proxy, animated: false, force: false)
-                }
-                .onChange(of: botApprovals.count) { _, _ in
-                    requestScrollToBottom(proxy: proxy, animated: true, force: false)
-                }
-                .onChange(of: botQuestions.count) { _, _ in
-                    requestScrollToBottom(proxy: proxy, animated: true, force: false)
-                }
-                .onChange(of: bot?.isBusy) { _, _ in
-                    requestScrollToBottom(proxy: proxy, animated: false, force: false)
-                }
-                .onChange(of: bot?.isCompacting) { _, _ in
-                    requestScrollToBottom(proxy: proxy, animated: true, force: false)
-                }
-                .onChange(of: heldFinalMsgId) { oldVal, newVal in
-                    if oldVal != nil && newVal == nil {
-                        requestScrollToBottom(proxy: proxy, animated: false, force: false)
-                    }
-                }
-                .onChange(of: departingInterim?.id) { oldVal, newVal in
-                    if oldVal != nil && newVal == nil {
-                        requestScrollToBottom(proxy: proxy, animated: false, force: false)
-                    }
-                }
-                .onChange(of: hub.liveTurns[botId]) { oldLive, nextLive in
-                    handleLiveTurnChange(oldLive: oldLive, nextLive: nextLive, proxy: proxy)
-                }
-                .onChange(of: botId) { _, _ in
-                    scrollBottomTask?.cancel()
-                    scrollBottomTask = nil
-                    searchScrollTask?.cancel()
-                    searchScrollTask = nil
-                    cancelJumpToLatest()
-                    isPinnedToBottom = true
-                    resetDepartingInterim()
-                }
             }
         }
+    }
+
+    private func threadScrollBody(
+        beforeRows: [TimelineRow],
+        afterRows: [TimelineRow],
+        pal: (accent: Color, text: Color, soft: Color),
+        composerFade: Color,
+        proxy: ScrollViewProxy
+    ) -> some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 6) {
+                Color.clear.frame(height: 1).id("top")
+                ForEach(beforeRows) { row in
+                    timelineRowView(row, pal: pal)
+                }
+                if hasLiveTurnSection {
+                    liveTurnSection
+                        .id("live-turn-section")
+                }
+                ForEach(afterRows) { row in
+                    timelineRowView(row, pal: pal)
+                }
+                ForEach(trailingLiveStandaloneTasks) { tk in
+                    HStack {
+                        SubBotTimelineCard(
+                            botId: botId,
+                            task: tk,
+                            inSidebar: inDesktopSidebar
+                        )
+                        Spacer(minLength: 0)
+                    }
+                }
+                ForEach(botApprovals) { apr in
+                    ApprovalCardView(approval: apr, pal: pal)
+                }
+                ForEach(botQuestions) { q in
+                    QuestionCardView(question: q, pal: pal)
+                }
+                if !sendErr.isEmpty { StatusText(text: sendErr) }
+                Color.clear
+                    .frame(height: 1)
+                    .id("bottom")
+                    .onAppear {
+                        if #unavailable(iOS 18.0, macOS 15.0) {
+                            isPinnedToBottom = true
+                        }
+                    }
+                    .onDisappear {
+                        if #unavailable(iOS 18.0, macOS 15.0) {
+                            isPinnedToBottom = false
+                        }
+                    }
+            }
+            .frame(maxWidth: ChatThreadMetrics.maxContentWidth)
+            .padding(.horizontal, ChatThreadMetrics.horizontalPadding(compact: compact, inSidebar: inDesktopSidebar))
+            .padding(.vertical, 12)
+            .frame(maxWidth: .infinity)
+        }
+        .hubChatScrollAnchor()
+        .hubChatTopScrollEdge(fadeColor: composerFade)
+        .scrollDismissesKeyboard(.interactively)
+        .hubDismissKeyboardOnTap()
+        .hubSmoothScrollToBottom(
+            trigger: jumpToBottomSeq,
+            edgeCommand: scrollEdgeCmd,
+            reduceMotion: reduceMotion,
+            bottomId: "bottom",
+            fallbackProxy: proxy
+        )
+        .hubChatScrollObserver(
+            onPinChanged: { pinned in
+                if !isJumpingToLatest {
+                    isPinnedToBottom = pinned
+                    if pinned { setAwayFromBottom(false) }
+                }
+            },
+            onContentHeightChanged: {
+                if isPinnedToBottom && !isJumpingToLatest {
+                    requestScrollToBottom(proxy: proxy, animated: false, force: false)
+                }
+            },
+            onScrollZoneChanged: { zone in
+                guard !isJumpingToLatest else { return }
+                setAwayFromBottom(ChatSearchLogic.nextAwayFromBottom(current: awayFromBottom, zone: zone))
+            },
+            onUserScrollStart: {
+                if isJumpingToLatest {
+                    cancelJumpToLatest()
+                }
+            }
+        )
+        .overlay(alignment: .bottom) {
+            HStack(spacing: 0) {
+                Spacer(minLength: 0)
+                if awayFromBottom {
+                    ChatJumpToLatestButton(newCount: newMessageCount) {
+                        jumpToLatest(proxy: proxy)
+                    }
+                    .transition(
+                        reduceMotion
+                            ? .opacity
+                            : .opacity.combined(with: .scale(scale: 0.85)).combined(with: .move(edge: .bottom))
+                    )
+                }
+            }
+            .frame(maxWidth: ChatThreadMetrics.maxContentWidth)
+            .padding(.horizontal, ChatThreadMetrics.horizontalPadding(compact: compact, inSidebar: inDesktopSidebar))
+            .padding(.bottom, 10)
+            .frame(maxWidth: .infinity)
+            .allowsHitTesting(awayFromBottom)
+        }
+        .hubFloatingComposerBar(fadeColor: composerFade) {
+            bottomComposerDock(pal)
+        }
+    }
+
+    private func applyCoreScrollObservers<V: View>(to view: V, proxy: ScrollViewProxy) -> some View {
+        view
+            .onChange(of: searchJump) { _, jump in
+                guard let jump else { return }
+                scrollToSearchTarget(jump.entryId, proxy: proxy)
+            }
+            .onAppear {
+                applyPendingChatScroll(proxy: proxy)
+            }
+            .onDisappear {
+                scrollBottomTask?.cancel()
+                scrollBottomTask = nil
+                searchScrollTask?.cancel()
+                searchScrollTask = nil
+                cancelJumpToLatest()
+            }
+            .onChange(of: router.pendingChatScroll) { _, _ in
+                applyPendingChatScroll(proxy: proxy)
+            }
+            .onChange(of: userSendSeq) { _, _ in
+                requestScrollToBottom(proxy: proxy, animated: true, force: true, settleAfterAnimation: true)
+            }
+            .onChange(of: list.count) { oldCount, newCount in
+                if let req = router.pendingChatScroll, req.botId == botId {
+                    applyPendingChatScroll(proxy: proxy)
+                } else {
+                    let userMsg = newCount > oldCount && list.last?.role == "user"
+                    if userMsg { isPinnedToBottom = true }
+                    requestScrollToBottom(proxy: proxy, animated: true, force: userMsg, settleAfterAnimation: true)
+                }
+            }
+            .onChange(of: list.last?.body) { _, _ in
+                requestScrollToBottom(proxy: proxy, animated: false, force: false)
+            }
+    }
+
+    private func applyLiveScrollObservers<V: View>(to view: V, proxy: ScrollViewProxy) -> some View {
+        view
+            .onChange(of: botApprovals.count) { _, _ in
+                requestScrollToBottom(proxy: proxy, animated: true, force: false)
+            }
+            .onChange(of: botQuestions.count) { _, _ in
+                requestScrollToBottom(proxy: proxy, animated: true, force: false)
+            }
+            .onChange(of: bot?.isBusy) { _, _ in
+                requestScrollToBottom(proxy: proxy, animated: false, force: false)
+            }
+            .onChange(of: bot?.isCompacting) { _, _ in
+                requestScrollToBottom(proxy: proxy, animated: true, force: false)
+            }
+            .onChange(of: heldFinalMsgId) { oldVal, newVal in
+                if oldVal != nil && newVal == nil {
+                    requestScrollToBottom(proxy: proxy, animated: false, force: false)
+                }
+            }
+            .onChange(of: departingInterim?.id) { oldVal, newVal in
+                if oldVal != nil && newVal == nil {
+                    requestScrollToBottom(proxy: proxy, animated: false, force: false)
+                }
+            }
+            .onChange(of: hub.liveTurns[botId]) { oldLive, nextLive in
+                handleLiveTurnChange(oldLive: oldLive, nextLive: nextLive, proxy: proxy)
+            }
+            .onChange(of: botId) { _, _ in
+                scrollBottomTask?.cancel()
+                scrollBottomTask = nil
+                searchScrollTask?.cancel()
+                searchScrollTask = nil
+                cancelJumpToLatest()
+                isPinnedToBottom = true
+                resetDepartingInterim()
+            }
     }
 
     @ViewBuilder

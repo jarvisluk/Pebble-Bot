@@ -65,30 +65,53 @@ fi
 GO_VERSION="$(go version)"
 
 compute_hash() {
-  {
-    printf '%s\n%s\n%s\n%s\n' "$GO_VERSION" "$PREBUILT" "$GO_TAGS" "$ABIS_NORM"
-    find "$ROOT/cmd/libbothub" "$ROOT/internal/tunnel" "$ROOT/internal/mesh" -type f -name '*.go' -print0 \
-      | LC_ALL=C sort -z \
-      | xargs -0 "${SHA256_CMD[@]}"
-    "${SHA256_CMD[@]}" "$ROOT/go.mod" "$ROOT/go.sum" "$ROOT/scripts/build-tunnel-android.sh"
-    if [ -f "$TAGS_FILE" ]; then
-      "${SHA256_CMD[@]}" "$TAGS_FILE"
+  local abis_key="${1:-$ABIS_NORM}"
+  (
+    cd "$ROOT"
+    printf '%s\n%s\n%s\n%s\n' "$GO_VERSION" "$PREBUILT" "$GO_TAGS" "$abis_key"
+    local -a src_dirs=()
+    local d
+    for d in cmd/libbothub internal/tunnel internal/mesh; do
+      [ -d "$d" ] && src_dirs+=("$d")
+    done
+    if [ "${#src_dirs[@]}" -gt 0 ]; then
+      find "${src_dirs[@]}" -type f -name '*.go' -print0 \
+        | LC_ALL=C sort -z \
+        | xargs -0 "${SHA256_CMD[@]}"
     fi
-  } | "${SHA256_CMD[@]}" | awk '{print $1}'
+    "${SHA256_CMD[@]}" go.mod go.sum scripts/build-tunnel-android.sh
+    if [ -f "$TAGS_FILE" ]; then
+      "${SHA256_CMD[@]}" scripts/go-build-tags.txt
+    fi
+  ) | "${SHA256_CMD[@]}" | awk '{print $1}'
 }
 
 copy_tree() {
   local src="$1" dst="$2"
+  if [ -x "$ROOT/scripts/build-cache.py" ] && python3 "$ROOT/scripts/build-cache.py" clone "$src" "$dst" 2>/dev/null; then
+    return 0
+  fi
   cp -cR "$src" "$dst" 2>/dev/null || cp -R "$src" "$dst"
 }
 
 sync_abi_dir() {
-  local src_dir="$1" dst_dir="$2"
+  local src_dir="$1" dst_dir="$2" abi_hash="${3:-}"
   mkdir -p "$dst_dir"
+  local stamp="$dst_dir/.sync-hash"
+  if [ -n "$abi_hash" ] && [ -f "$stamp" ] && [ "$(cat "$stamp" 2>/dev/null)" = "$abi_hash" ] \
+    && [ -f "$dst_dir/libbothub.so" ] && [ -f "$src_dir/libbothub.so" ]; then
+    local s_sz d_sz
+    s_sz="$(wc -c < "$src_dir/libbothub.so")"
+    d_sz="$(wc -c < "$dst_dir/libbothub.so")"
+    if [ "$s_sz" = "$d_sz" ]; then
+      return 0
+    fi
+  fi
   local f base
   for f in "$src_dir"/*; do
     [ -e "$f" ] || continue
     base="$(basename "$f")"
+    case "$base" in .*) continue ;; esac
     if [ ! -e "$dst_dir/$base" ] || ! cmp -s "$f" "$dst_dir/$base"; then
       cp -c "$f" "$dst_dir/$base" 2>/dev/null || cp "$f" "$dst_dir/$base"
     fi
@@ -96,17 +119,32 @@ sync_abi_dir() {
   for f in "$dst_dir"/*; do
     [ -e "$f" ] || continue
     base="$(basename "$f")"
+    case "$base" in .*) continue ;; esac
     if [ ! -e "$src_dir/$base" ]; then
       rm -f "$f"
     fi
   done
+  if [ -n "$abi_hash" ]; then
+    printf '%s\n' "$abi_hash" > "$stamp"
+  fi
 }
 
 sync_all() {
-  local abi
+  local abi abi_hash
   for abi in "${ABIS[@]}"; do
-    sync_abi_dir "$OUT_BASE/$abi" "$NATIVE_LIBS/$abi"
+    abi_hash="$(abi_hash_for "$abi")"
+    sync_abi_dir "$OUT_BASE/$abi" "$NATIVE_LIBS/$abi" "$abi_hash"
   done
+}
+
+abi_hash_for() {
+  local abi="$1"
+  local hfile="$OUT_BASE/$abi/.build-hash"
+  if [ -f "$hfile" ]; then
+    cat "$hfile"
+  else
+    printf '%s\n' "$BUILD_HASH:$abi"
+  fi
 }
 
 have_all_outputs() {
@@ -117,28 +155,72 @@ have_all_outputs() {
   return 0
 }
 
-BUILD_HASH="$(compute_hash)"
+BASE_HASH="$(compute_hash "__base__")"
+BUILD_HASH="$(compute_hash "$ABIS_NORM")"
 HASH_FILE="$OUT_BASE/.build-hash"
 CACHE_ROOT="${PEBBLE_TUNNEL_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/pebble-tunnel}/android"
 CACHE_DIR="$CACHE_ROOT/$BUILD_HASH"
 
-if [ "${FORCE_TUNNEL_REBUILD:-0}" != "1" ] && [ -f "$HASH_FILE" ] && [ "$(cat "$HASH_FILE")" = "$BUILD_HASH" ] \
-  && have_all_outputs "$OUT_BASE"; then
+all_local_fresh=1
+if [ "${FORCE_TUNNEL_REBUILD:-0}" != "1" ]; then
+  for abi in "${ABIS[@]}"; do
+    abi_key="${BASE_HASH}_${abi}"
+    if [ ! -f "$OUT_BASE/$abi/libbothub.so" ] || [ ! -f "$OUT_BASE/$abi/.build-hash" ] \
+      || [ "$(cat "$OUT_BASE/$abi/.build-hash" 2>/dev/null)" != "$abi_key" ]; then
+      all_local_fresh=0
+      break
+    fi
+  done
+else
+  all_local_fresh=0
+fi
+
+if [ "$all_local_fresh" = "1" ]; then
   sync_all
   echo "Android tunnel up-to-date (hash ${BUILD_HASH:0:12}, abis ${ABIS_NORM}), skipped rebuild."
   exit 0
 fi
 
-if [ "${FORCE_TUNNEL_REBUILD:-0}" != "1" ] && have_all_outputs "$CACHE_DIR"; then
+if [ "${FORCE_TUNNEL_REBUILD:-0}" != "1" ] && [ -f "$HASH_FILE" ] && [ "$(cat "$HASH_FILE")" = "$BUILD_HASH" ] \
+  && have_all_outputs "$OUT_BASE"; then
+  for abi in "${ABIS[@]}"; do
+    printf '%s\n' "${BASE_HASH}_${abi}" > "$OUT_BASE/$abi/.build-hash"
+  done
+  sync_all
+  echo "Android tunnel up-to-date (hash ${BUILD_HASH:0:12}, abis ${ABIS_NORM}), skipped rebuild."
+  exit 0
+fi
+
+MISSING_ABIS=()
+if [ "${FORCE_TUNNEL_REBUILD:-0}" != "1" ]; then
   mkdir -p "$OUT_BASE"
   for abi in "${ABIS[@]}"; do
-    rm -rf "$OUT_BASE/$abi"
-    copy_tree "$CACHE_DIR/$abi" "$OUT_BASE/$abi"
+    abi_key="${BASE_HASH}_${abi}"
+    if [ -f "$OUT_BASE/$abi/libbothub.so" ] && [ -f "$OUT_BASE/$abi/.build-hash" ] \
+      && [ "$(cat "$OUT_BASE/$abi/.build-hash" 2>/dev/null)" = "$abi_key" ]; then
+      continue
+    fi
+    abi_cache="$CACHE_ROOT/abi-${abi}-${BASE_HASH}"
+    if [ -f "$abi_cache/$abi/libbothub.so" ]; then
+      rm -rf "$OUT_BASE/$abi"
+      copy_tree "$abi_cache/$abi" "$OUT_BASE/$abi"
+      printf '%s\n' "$abi_key" > "$OUT_BASE/$abi/.build-hash"
+    elif [ -f "$CACHE_DIR/$abi/libbothub.so" ]; then
+      rm -rf "$OUT_BASE/$abi"
+      copy_tree "$CACHE_DIR/$abi" "$OUT_BASE/$abi"
+      printf '%s\n' "$abi_key" > "$OUT_BASE/$abi/.build-hash"
+    else
+      MISSING_ABIS+=("$abi")
+    fi
   done
-  printf '%s\n' "$BUILD_HASH" > "$HASH_FILE"
-  sync_all
-  echo "Android tunnel restored from shared cache (hash ${BUILD_HASH:0:12}, abis ${ABIS_NORM})."
-  exit 0
+  if [ "${#MISSING_ABIS[@]}" -eq 0 ]; then
+    printf '%s\n' "$BUILD_HASH" > "$HASH_FILE"
+    sync_all
+    echo "Android tunnel restored from shared cache (hash ${BUILD_HASH:0:12}, abis ${ABIS_NORM})."
+    exit 0
+  fi
+else
+  MISSING_ABIS=("${ABIS[@]}")
 fi
 
 build_abi() {
@@ -153,10 +235,11 @@ build_abi() {
     CGO_LDFLAGS="-Wl,-z,max-page-size=16384" \
     go build -trimpath ${tag_args[@]+"${tag_args[@]}"} -ldflags="-s -w" -buildmode=c-shared \
     -o "$OUT_BASE/$abi/libbothub.so" "$ROOT/cmd/libbothub"
+  printf '%s\n' "${BASE_HASH}_${abi}" > "$OUT_BASE/$abi/.build-hash"
 }
 
 pids=()
-for abi in "${ABIS[@]}"; do
+for abi in "${MISSING_ABIS[@]}"; do
   case "$abi" in
     arm64-v8a)
       build_abi arm64 aarch64-linux-android arm64-v8a &
@@ -222,12 +305,13 @@ publish_cache() {
 }
 
 mkdir -p "$CACHE_ROOT"
-if [ ! -d "$CACHE_DIR" ] || [ "${FORCE_TUNNEL_REBUILD:-0}" = "1" ]; then
-  TMP_CACHE="$(mktemp -d "$CACHE_ROOT/.tmp.XXXXXX")"
-  for abi in "${ABIS[@]}"; do
+for abi in "${ABIS[@]}"; do
+  abi_cache="$CACHE_ROOT/abi-${abi}-${BASE_HASH}"
+  if [ ! -d "$abi_cache" ] || [ "${FORCE_TUNNEL_REBUILD:-0}" = "1" ]; then
+    TMP_CACHE="$(mktemp -d "$CACHE_ROOT/.tmp.XXXXXX")"
     copy_tree "$OUT_BASE/$abi" "$TMP_CACHE/$abi"
-  done
-  publish_cache "$TMP_CACHE" "$CACHE_DIR" "${FORCE_TUNNEL_REBUILD:-0}"
-fi
+    publish_cache "$TMP_CACHE" "$abi_cache" "${FORCE_TUNNEL_REBUILD:-0}"
+  fi
+done
 
 echo "Built Android jniLibs under $OUT_BASE (abis ${ABIS_NORM}, synced to $NATIVE_LIBS)"
