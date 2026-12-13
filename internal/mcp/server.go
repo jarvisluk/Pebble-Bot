@@ -92,6 +92,8 @@ func CoreToolNames() []string {
 		"save_memory",
 		"search_history",
 		"recall_session",
+		"list_attachments",
+		"materialize_attachment",
 		"open_stage",
 		"send_card",
 		"desktop_task",
@@ -109,6 +111,8 @@ func FullToolNames() []string {
 		"forget_memory",
 		"search_history",
 		"recall_session",
+		"list_attachments",
+		"materialize_attachment",
 		"open_stage",
 		"send_card",
 		"desktop_task",
@@ -1396,7 +1400,8 @@ func toolDefinitions() []map[string]any {
 			},
 		},
 	}
-	return append(defs, memoryToolDefinitions()...)
+	defs = append(defs, memoryToolDefinitions()...)
+	return append(defs, attachmentToolDefinitions()...)
 }
 
 func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMessage) (string, bool) {
@@ -1410,6 +1415,9 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 		return name + " requires coordinator scope and cannot be called from inside a sub-bot task", true
 	}
 	if text, isErr, handled := s.callMemoryTool(ctx, name, rawArgs); handled {
+		return text, isErr
+	}
+	if text, isErr, handled := s.callAttachmentTool(ctx, name, rawArgs); handled {
 		return text, isErr
 	}
 	switch name {

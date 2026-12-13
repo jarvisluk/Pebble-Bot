@@ -376,7 +376,7 @@ func isMCPRoute(method, reqPath string) bool {
 			return method == http.MethodGet
 		case 1:
 			switch rest[0] {
-			case "messages", "commands", "mentions", "files", "sessions", "history", "routines", "routine-runs":
+			case "messages", "commands", "mentions", "files", "attachments", "sessions", "history", "routines", "routine-runs":
 				return method == http.MethodGet
 			case "tasks", "ripples":
 				return method == http.MethodGet || method == http.MethodPost
@@ -403,6 +403,11 @@ func isMCPRoute(method, reqPath string) bool {
 			default:
 				return false
 			}
+		case 3:
+			if rest[0] == "attachments" && isSingleSegment(rest[1]) && rest[2] == "materialize" {
+				return method == http.MethodPost
+			}
+			return false
 		default:
 			return false
 		}

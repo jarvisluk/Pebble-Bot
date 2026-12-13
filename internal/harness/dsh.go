@@ -127,6 +127,15 @@ func (h *DshHarness) PermissionCapabilities() PermissionCapabilities {
 	return acpPermissionCapabilities()
 }
 
+func (h *DshHarness) MediaCapabilities() MediaCapabilities {
+	return MediaCapabilities{
+		ImageDelivery:       ImageDeliveryInlineBase64,
+		MaxInlineImageBytes: 4 << 20,
+		MaxImageDimension:   2048,
+		MaxImagesPerTurn:    20,
+	}
+}
+
 func (h *DshHarness) ListCommands(_ context.Context, bot config.BotConfig) ([]SlashCommand, error) {
 	builtins := []SlashCommand{
 		{Name: "clear", Description: "Clear session history", Source: "harness"},
@@ -616,7 +625,7 @@ func (h *DshHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult,
 
 	promptParams := map[string]any{
 		"sessionId": sid,
-		"prompt":    acpPromptBlocks(opts, false),
+		"prompt":    acpPromptBlocksWithCaps(opts, h.MediaCapabilities()),
 	}
 	sendErrCh := make(chan error, 1)
 	go func() {

@@ -219,9 +219,22 @@ func acpMCPServers(opts RunOptions) []any {
 }
 
 func acpPromptBlocks(opts RunOptions, includeImages bool) []map[string]any {
-	var blocks []map[string]any
+	caps := MediaCapabilities{ImageDelivery: ImageDeliveryNone}
 	if includeImages {
-		for _, img := range readImageAttachments(opts.Attachments) {
+		caps = MediaCapabilities{
+			ImageDelivery:       ImageDeliveryInlineBase64,
+			MaxInlineImageBytes: defaultMaxInlineImageBytes,
+			MaxImageDimension:   defaultMaxImageDimension,
+			MaxImagesPerTurn:    defaultMaxImagesPerTurn,
+		}
+	}
+	return acpPromptBlocksWithCaps(opts, caps)
+}
+
+func acpPromptBlocksWithCaps(opts RunOptions, caps MediaCapabilities) []map[string]any {
+	var blocks []map[string]any
+	if caps.ImageDelivery == ImageDeliveryInlineBase64 {
+		for _, img := range readImageAttachmentsWithCaps(opts.Attachments, caps) {
 			blocks = append(blocks, map[string]any{
 				"type":     "image",
 				"data":     img.DataB64,
@@ -231,7 +244,7 @@ func acpPromptBlocks(opts RunOptions, includeImages bool) []map[string]any {
 	}
 	blocks = append(blocks, map[string]any{
 		"type": "text",
-		"text": AppendAttachmentContext(opts.Prompt, opts.Attachments),
+		"text": AppendAttachmentContextWithCaps(opts.Prompt, opts.Attachments, caps),
 	})
 	return blocks
 }

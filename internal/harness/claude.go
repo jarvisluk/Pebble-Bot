@@ -129,6 +129,17 @@ func (h *ClaudeHarness) PermissionCapabilities() PermissionCapabilities {
 
 func (h *ClaudeHarness) SupportsCompact() bool { return true }
 
+func (h *ClaudeHarness) MediaCapabilities() MediaCapabilities {
+	return MediaCapabilities{
+		ImageDelivery:          ImageDeliveryInlineBase64,
+		MaxInlineImageBytes:    4 << 20,
+		MaxImageDimension:      1568,
+		MaxImagesPerTurn:       20,
+		NativeDocumentMIMEs:    []string{"application/pdf"},
+		MaxNativeDocumentBytes: 10 << 20,
+	}
+}
+
 const claudeWorkspaceSandboxSettingsJSON = `{"sandbox":{"enabled":true,"autoAllowBashIfSandboxed":true}}`
 
 // applyClaudeWorkspaceSandboxArgs injects Claude Code's native OS sandbox
@@ -393,6 +404,20 @@ func (h *ClaudeHarness) startProc(bin string, opts RunOptions, ephemeral bool) (
 	}
 	args = append(args, "--settings", `{"disableAllHooks":true}`)
 	args = applyClaudeWorkspaceSandboxArgs(args, opts.WorkspaceSandbox)
+	if len(opts.ReadOnlyPaths) > 0 {
+		seenDirs := make(map[string]struct{}, len(opts.ReadOnlyPaths))
+		for _, dir := range opts.ReadOnlyPaths {
+			dir = strings.TrimSpace(dir)
+			if dir == "" {
+				continue
+			}
+			if _, ok := seenDirs[dir]; ok {
+				continue
+			}
+			seenDirs[dir] = struct{}{}
+			args = append(args, "--add-dir", dir)
+		}
+	}
 	if textOnly {
 		args = append(args, "--mcp-config", `{"mcpServers":{}}`, "--strict-mcp-config", "--tools", "", "--disable-slash-commands")
 	} else if len(opts.MCPCommand) > 0 {
@@ -474,16 +499,27 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 		}
 	}
 
-	promptText := AppendAttachmentContext(opts.Prompt, opts.Attachments)
+	caps := h.MediaCapabilities()
+	promptText := AppendAttachmentContextWithCaps(opts.Prompt, opts.Attachments, caps)
 	var userContent any = promptText
 	var blocks []map[string]any
-	for _, img := range readImageAttachments(opts.Attachments) {
+	for _, img := range readImageAttachmentsWithCaps(opts.Attachments, caps) {
 		blocks = append(blocks, map[string]any{
 			"type": "image",
 			"source": map[string]any{
 				"type":       "base64",
 				"media_type": img.MimeType,
 				"data":       img.DataB64,
+			},
+		})
+	}
+	for _, doc := range readNativeDocumentAttachments(opts.Attachments, caps) {
+		blocks = append(blocks, map[string]any{
+			"type": "document",
+			"source": map[string]any{
+				"type":       "base64",
+				"media_type": doc.MimeType,
+				"data":       doc.DataB64,
 			},
 		})
 	}

@@ -150,6 +150,15 @@ func (h *AgyHarness) PermissionCapabilities() PermissionCapabilities {
 
 func (h *AgyHarness) SupportsCompact() bool { return true }
 
+func (h *AgyHarness) MediaCapabilities() MediaCapabilities {
+	return MediaCapabilities{
+		ImageDelivery:       ImageDeliveryInlineBase64,
+		MaxInlineImageBytes: 4 << 20,
+		MaxImageDimension:   2048,
+		MaxImagesPerTurn:    20,
+	}
+}
+
 func (h *AgyHarness) HasRuntimeSession(bot config.BotConfig, sessionID string) bool {
 	if h == nil {
 		return false

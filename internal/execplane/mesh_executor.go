@@ -142,14 +142,17 @@ type MeshTurnAuthPolicy struct {
 
 type MeshTurnAuthorizer func(peer mesh.PeerID, start *MeshTurnStartReq) (MeshTurnAuthPolicy, error)
 
+type MeshAttachmentMaterializer func(ctx context.Context, peer mesh.PeerID, taskID string, atts []harness.Attachment) ([]harness.Attachment, []string, error)
+
 type activeMeshTurn struct {
 	dispatchSeq int64
 	cancel      context.CancelFunc
 }
 
 type MeshTurnServer struct {
-	local Executor
-	auth  MeshTurnAuthorizer
+	local        Executor
+	auth         MeshTurnAuthorizer
+	materializer MeshAttachmentMaterializer
 
 	mu     sync.Mutex
 	closed bool
@@ -164,6 +167,15 @@ func NewMeshTurnServer(local Executor, auth MeshTurnAuthorizer) *MeshTurnServer 
 		auth:   auth,
 		active: make(map[string]*activeMeshTurn),
 	}
+}
+
+func (s *MeshTurnServer) SetAttachmentMaterializer(fn MeshAttachmentMaterializer) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.materializer = fn
+	s.mu.Unlock()
 }
 
 func (s *MeshTurnServer) AttachToNode(n *mesh.Node) {
@@ -481,18 +493,41 @@ func (s *MeshTurnServer) handleStream(ctx context.Context, remotePeer mesh.PeerI
 		}
 	}
 
+	turnAttachments := append([]harness.Attachment(nil), start.Attachments...)
+	var readOnlyPaths []string
+	if len(turnAttachments) > 0 {
+		s.mu.Lock()
+		mat := s.materializer
+		s.mu.Unlock()
+		if mat != nil {
+			matAtts, roPaths, matErr := mat(turnCtx, remotePeer, taskID, turnAttachments)
+			if matErr != nil {
+				_ = fw.WriteFrame(meshTurnFrame{
+					Kind:        meshTurnFrameError,
+					TaskID:      taskID,
+					DispatchSeq: start.DispatchSeq,
+					Text:        "materialize remote attachments: " + matErr.Error(),
+				})
+				return
+			}
+			turnAttachments = matAtts
+			readOnlyPaths = roPaths
+		}
+	}
+
 	req := TurnRequest{
 		TaskID:              taskID,
 		DispatchSeq:         start.DispatchSeq,
 		IsFollowUp:          start.IsFollowUp,
 		Bot:                 botCfg,
 		Prompt:              promptText,
-		Attachments:         append([]harness.Attachment(nil), start.Attachments...),
+		Attachments:         turnAttachments,
 		SessionID:           start.SessionID,
 		Ephemeral:           start.Ephemeral,
 		NoPool:              start.NoPool,
 		SkipWorkspaceWrites: start.SkipWorkspaceWrites,
 		WorkspaceSandbox:    start.WorkspaceSandbox || botCfg.WorkspaceSandbox,
+		ReadOnlyPaths:       readOnlyPaths,
 		PermissionMode:      effPermMode,
 		ConfigWorkspace:     start.ConfigWorkspace,
 		Workdir:             effWorkdir,

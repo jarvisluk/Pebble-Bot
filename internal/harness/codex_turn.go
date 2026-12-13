@@ -157,17 +157,20 @@ func (h *CodexHarness) runAppServerTurn(ctx context.Context, bin string, opts Ru
 		}
 		p.needsInstructions = false
 	}
+	caps := h.MediaCapabilities()
 	inputItems := []map[string]any{
 		{
 			"type": "text",
-			"text": AppendAttachmentContext(turnPrompt, opts.Attachments),
+			"text": AppendAttachmentContextWithCaps(turnPrompt, opts.Attachments, caps),
 		},
 	}
+	imgCount := 0
 	for _, att := range opts.Attachments {
-		if att.Kind == "image" && att.Path != "" {
+		if att.Kind == "image" && att.Path != "" && imgCount < caps.effectiveMaxImages() {
+			imgCount++
 			inputItems = append(inputItems, map[string]any{
 				"type": "localImage",
-				"path": att.Path,
+				"path": prepareLocalImagePath(att, caps),
 			})
 		}
 	}
@@ -612,9 +615,12 @@ func (h *CodexHarness) runExecTurn(ctx context.Context, bin string, opts RunOpti
 	if m := strings.TrimSpace(bot.Model); m != "" && m != "default" {
 		args = append(args, "--model", m)
 	}
+	caps := h.MediaCapabilities()
+	imgCount := 0
 	for _, att := range opts.Attachments {
-		if att.Kind == "image" && att.Path != "" {
-			args = append(args, "--image", att.Path)
+		if att.Kind == "image" && att.Path != "" && imgCount < caps.effectiveMaxImages() {
+			imgCount++
+			args = append(args, "--image", prepareLocalImagePath(att, caps))
 		}
 	}
 	args = append(args, "-")
@@ -637,7 +643,7 @@ func (h *CodexHarness) runExecTurn(ctx context.Context, bin string, opts RunOpti
 			turnPrompt = prependPlatformInstructions(turnPrompt, inst)
 		}
 	}
-	cmd.Stdin = strings.NewReader(AppendAttachmentContext(turnPrompt, opts.Attachments))
+	cmd.Stdin = strings.NewReader(AppendAttachmentContextWithCaps(turnPrompt, opts.Attachments, caps))
 	configureProcessGroup(cmd)
 
 	stdout, err := cmd.StdoutPipe()

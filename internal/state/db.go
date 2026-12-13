@@ -470,6 +470,31 @@ CREATE TABLE IF NOT EXISTS agent_deliveries (
   updated_at   TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_agent_deliveries_target_status ON agent_deliveries(target_kind, target_id, status, id);
+
+CREATE TABLE IF NOT EXISTS attachments (
+  id            TEXT PRIMARY KEY,
+  bot_id        TEXT NOT NULL,
+  session_id    TEXT NOT NULL DEFAULT '',
+  message_uid   TEXT NOT NULL DEFAULT '',
+  blob_hash     TEXT NOT NULL DEFAULT '',
+  sha256        TEXT NOT NULL DEFAULT '',
+  filename      TEXT NOT NULL,
+  kind          TEXT NOT NULL DEFAULT 'file',
+  mime_type     TEXT NOT NULL DEFAULT 'application/octet-stream',
+  size          INTEGER NOT NULL DEFAULT 0,
+  status        TEXT NOT NULL DEFAULT 'staged',
+  origin_host   TEXT NOT NULL DEFAULT '',
+  origin_peer   TEXT NOT NULL DEFAULT '',
+  metadata_json TEXT NOT NULL DEFAULT '{}',
+  created_at    TEXT NOT NULL,
+  updated_at    TEXT NOT NULL,
+  expires_at    TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_attachments_bot_status ON attachments(bot_id, status, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_attachments_session ON attachments(bot_id, session_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_attachments_sha256 ON attachments(sha256);
+CREATE INDEX IF NOT EXISTS idx_attachments_blob ON attachments(blob_hash);
+CREATE INDEX IF NOT EXISTS idx_attachments_expires ON attachments(status, expires_at);
 `
 
 func (s *Store) DB() *sql.DB {

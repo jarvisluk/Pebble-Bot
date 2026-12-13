@@ -120,6 +120,15 @@ func (h *ACPHarness) PermissionCapabilities() PermissionCapabilities {
 	return acpPermissionCapabilities()
 }
 
+func (h *ACPHarness) MediaCapabilities() MediaCapabilities {
+	return MediaCapabilities{
+		ImageDelivery:       ImageDeliveryInlineBase64,
+		MaxInlineImageBytes: 4 << 20,
+		MaxImageDimension:   2048,
+		MaxImagesPerTurn:    20,
+	}
+}
+
 func (h *ACPHarness) ListCommands(_ context.Context, bot config.BotConfig) ([]SlashCommand, error) {
 	builtins := h.opts.BuiltinCommands
 	if len(builtins) == 0 {
@@ -588,7 +597,7 @@ func (h *ACPHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult,
 			h.commands.set(bot.ID, cmds)
 		},
 	}
-	promptOut, err := p.runPrompt(ctx, acpPromptBlocks(promptOpts, false), acc)
+	promptOut, err := p.runPrompt(ctx, acpPromptBlocksWithCaps(promptOpts, h.MediaCapabilities()), acc)
 	if err != nil {
 		partial := acc.partialResult(bot.ID, p.sessionID)
 		dropProc()

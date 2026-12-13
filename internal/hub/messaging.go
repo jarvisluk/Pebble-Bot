@@ -1024,18 +1024,7 @@ func (h *Hub) enqueueTurnJob(ctx context.Context, botID, prompt string, opts Sen
 			queuedTurn = sess.TurnCount + 1
 		}
 	}
-	var media []state.MessageMedia
-	var atts []harness.Attachment
-	if len(opts.MediaIDs) > 0 {
-		h.inboundAttsMu.Lock()
-		for _, id := range opts.MediaIDs {
-			if entry, ok := h.inboundAtts[id]; ok {
-				media = append(media, entry.media)
-				atts = append(atts, entry.att)
-			}
-		}
-		h.inboundAttsMu.Unlock()
-	}
+	media, atts := h.resolveInboundAttachments(opts.MediaIDs)
 
 	persistedText := prompt
 	if strings.TrimSpace(opts.displayText) != "" {
@@ -1065,6 +1054,9 @@ func (h *Hub) enqueueTurnJob(ctx context.Context, botID, prompt string, opts Sen
 			Text:      persistedText,
 			Media:     media,
 		})
+	}
+	if len(opts.MediaIDs) > 0 {
+		h.commitInboundAttachments(opts.MediaIDs, queuedSessID, userMsg.ID)
 	}
 
 	jobUserMsgID := userMsg.ID

@@ -96,6 +96,14 @@ Bot-to-bot calls enforce `hop <= 4` loop protection and appear live in **both** 
     <td>Fetches sliced messages from a prior (<code>previous</code>) or active session with per-message truncation and single-message full fetch.</td>
   </tr>
   <tr>
+    <td><code>list_attachments</code></td>
+    <td>Lists historical uploaded attachments for a bot or session with MIME type, dimensions/metadata summary, and IDs.</td>
+  </tr>
+  <tr>
+    <td><code>materialize_attachment</code></td>
+    <td>Materializes a historical attachment into a read-only local path so the agent can inspect it after handoff, compaction, or harness switches.</td>
+  </tr>
+  <tr>
     <td><code>open_stage</code></td>
     <td>Submits a side tab in the user's Stage UI (<code>file</code>, <code>files</code>, <code>desktop</code>, <code>task</code>, <code>browser</code>, <code>artifact</code>, <code>mcp-app</code>) and posts a jump card in chat.</td>
   </tr>

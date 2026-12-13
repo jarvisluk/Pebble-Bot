@@ -127,9 +127,24 @@ func (h *AgyHarness) runStreamTurn(ctx context.Context, bin string, opts RunOpti
 		}
 	}
 
+	caps := h.MediaCapabilities()
+	msgPayload := map[string]any{
+		"content": AppendAttachmentContextWithCaps(opts.Prompt, opts.Attachments, caps),
+	}
+	var agyImages []map[string]any
+	for _, img := range readImageAttachmentsWithCaps(opts.Attachments, caps) {
+		agyImages = append(agyImages, map[string]any{
+			"type":     "image",
+			"data":     img.DataB64,
+			"mimeType": img.MimeType,
+		})
+	}
+	if len(agyImages) > 0 {
+		msgPayload["images"] = agyImages
+	}
 	err = p.send(map[string]any{
 		"event":   "user",
-		"message": map[string]any{"content": AppendAttachmentContext(opts.Prompt, opts.Attachments)},
+		"message": msgPayload,
 	})
 	if err != nil {
 		dropProc()

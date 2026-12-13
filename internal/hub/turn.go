@@ -1705,12 +1705,14 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			h.emitStatus(lane)
 		}
 
+		turnAttachments, readOnlyPaths := h.MaterializeAttachmentsForBot(bot.ID, attachments)
 		res, err := runner.RunTurn(turnCtx, harness.RunOptions{
 			Bot:                      bot,
 			Prompt:                   effectivePrompt,
-			Attachments:              attachments,
+			Attachments:              turnAttachments,
 			SessionID:                effectiveRuntimeSessionID,
 			WorkspaceSandbox:         bot.WorkspaceSandbox,
+			ReadOnlyPaths:            readOnlyPaths,
 			PermissionMode:           bot.EffectivePermissionMode(),
 			PlatformInstructionsPath: platPath,
 			MCPCommand:               mcpCmd,

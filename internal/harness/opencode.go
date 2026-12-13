@@ -461,6 +461,15 @@ func (h *OpenCodeHarness) PermissionCapabilities() PermissionCapabilities {
 
 func (h *OpenCodeHarness) SupportsCompact() bool { return true }
 
+func (h *OpenCodeHarness) MediaCapabilities() MediaCapabilities {
+	return MediaCapabilities{
+		ImageDelivery:       ImageDeliveryFileURI,
+		MaxInlineImageBytes: 8 << 20,
+		MaxImageDimension:   2048,
+		MaxImagesPerTurn:    20,
+	}
+}
+
 func (h *OpenCodeHarness) resolveBinary() (string, bool) {
 	return resolveBinaryFor("OPENCODE_BIN", "opencode", h.binary)
 }

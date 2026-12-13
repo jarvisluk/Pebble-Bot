@@ -261,7 +261,7 @@ func (h *AgyHarness) runACPTurn(ctx context.Context, bin string, opts RunOptions
 			h.commands.set(bot.ID, cmds)
 		},
 	}
-	promptOut, err := p.runPrompt(ctx, acpPromptBlocks(opts, true), acc)
+	promptOut, err := p.runPrompt(ctx, acpPromptBlocksWithCaps(opts, h.MediaCapabilities()), acc)
 	if err != nil {
 		partial := acc.partialResult(bot.ID, p.sessionID)
 		dropProc()

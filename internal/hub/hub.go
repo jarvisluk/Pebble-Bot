@@ -332,8 +332,10 @@ type Hub struct {
 	allowlistMu  sync.Mutex
 	sessionAllow map[string]map[string]bool
 
-	inboundAttsMu sync.Mutex
-	inboundAtts   map[string]inboundAttEntry
+	inboundAttsMu  sync.Mutex
+	inboundAtts    map[string]inboundAttEntry
+	chunkUploadsMu sync.Mutex
+	chunkUploads   map[string]*ChunkedUploadSession
 
 	stageMu      sync.RWMutex
 	latestStages map[string]*state.StageRef
@@ -459,6 +461,7 @@ func New(cfg *config.HubConfig, store *state.Store, messages *state.MessageStore
 		resolvingCards:           make(map[string]bool),
 		sessionAllow:             make(map[string]map[string]bool),
 		inboundAtts:              make(map[string]inboundAttEntry),
+		chunkUploads:             make(map[string]*ChunkedUploadSession),
 		latestStages:             make(map[string]*state.StageRef),
 		stageGen:                 make(map[string]uint64),
 		botStats:                 make(map[string]botStatusStats),
@@ -553,6 +556,7 @@ func New(cfg *config.HubConfig, store *state.Store, messages *state.MessageStore
 	h.startRippleWatchdog()
 	h.startPendingDeliveryRecovery()
 	h.startWorktreeGC()
+	h.startAttachmentGCLoop()
 	h.startProjectSyncLoops()
 	return h
 }
