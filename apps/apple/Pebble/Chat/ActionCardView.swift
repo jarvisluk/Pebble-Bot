@@ -73,7 +73,46 @@ struct ActionCardView: View {
         let cardSurface = inSidebar ? p.s1 : p.card
 
         Group {
-            if isTerminal {
+            if card.kind == "secret_receipt" {
+                let saved = card.resolvedActionId == "saved"
+                let receiptKey: String = {
+                    switch card.resolvedActionId {
+                    case "saved": return "secretReceiptSaved"
+                    case "declined": return "secretReceiptDeclined"
+                    case "takeover_requested": return "secretReceiptTakeover"
+                    case "timed_out": return "secretReceiptTimedOut"
+                    default: return "secretReceiptCancelled"
+                    }
+                }()
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Circle()
+                        .fill(saved ? p.sageInk : p.mute)
+                        .frame(width: 6, height: 6)
+                        .accessibilityHidden(true)
+                    Text(card.title)
+                        .font(AppFont.font(.secondary, weight: .medium))
+                        .foregroundStyle(p.text)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if let badge = explicitBadge {
+                        Text(badge)
+                            .font(AppFont.font(.caption, weight: .medium))
+                            .foregroundStyle(p.text2)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 1)
+                            .background(p.s1, in: Capsule())
+                            .fixedSize()
+                    }
+                    Spacer(minLength: 4)
+                    Text(hub.t(receiptKey))
+                        .font(AppFont.font(.caption, weight: .medium))
+                        .foregroundStyle(saved ? p.sageInk : p.mute)
+                        .fixedSize()
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .frame(maxWidth: inSidebar ? .infinity : 400, alignment: .leading)
+                .background(cardSurface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            } else if isTerminal {
                 let confirmed = card.status == "confirmed"
                 let statusKey = confirmed
                     ? (isSettingsCard ? "cardStatusApplied" : "cardStatusConfirmed")

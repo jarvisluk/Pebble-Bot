@@ -295,6 +295,10 @@ private fun PebbleStore.handleEvent(type: String, p: JsonObject, url: String, to
             val arr = p["items"] as? JsonArray ?: return
             questions = runCatching { HubJson.decodeFromJsonElement<List<PendingQuestion>>(arr) }.getOrDefault(emptyList())
         }
+        "secret_requests" -> {
+            val arr = p["items"] as? JsonArray ?: return
+            secrets = runCatching { HubJson.decodeFromJsonElement<List<PendingSecretRequest>>(arr) }.getOrDefault(emptyList())
+        }
         "approvals" -> {
             val arr = p["items"] as? JsonArray ?: return
             val list = runCatching { HubJson.decodeFromJsonElement<List<PendingApproval>>(arr) }.getOrDefault(emptyList())

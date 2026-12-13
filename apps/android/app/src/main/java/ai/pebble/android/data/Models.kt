@@ -1141,6 +1141,53 @@ data class PendingQuestion(
 )
 
 @Serializable
+data class SecretFieldSpec(
+    val name: String,
+    val label: String,
+    val kind: String? = null,
+    val secret: Boolean = true,
+    val placeholder: String? = null,
+    val required: Boolean = true,
+)
+
+@Serializable
+data class SecretProviderMatch(
+    val provider: String,
+    val itemId: String,
+    val title: String,
+    val username: String? = null,
+    val vault: String? = null,
+)
+
+@Serializable
+data class PendingSecretRequest(
+    val id: String,
+    val botId: String,
+    val botName: String? = null,
+    val taskId: String? = null,
+    val taskAlias: String? = null,
+    val taskTitle: String? = null,
+    val rippleId: String? = null,
+    val nodeId: String? = null,
+    val nodeName: String? = null,
+    val label: String,
+    val reason: String? = null,
+    val preset: String? = null,
+    val delivery: String = "file",
+    val url: String? = null,
+    val host: String? = null,
+    val placeholder: String? = null,
+    val multiline: Boolean? = null,
+    val fields: List<SecretFieldSpec>? = null,
+    val canTakeover: Boolean? = null,
+    val providerMatches: List<SecretProviderMatch>? = null,
+    val ttlSec: Int? = null,
+    val timeoutSec: Int? = null,
+    val expiresAt: String? = null,
+    val createdAt: String? = null,
+)
+
+@Serializable
 data class ActiveDesktopTarget(
     val target: String,
     val name: String? = null,
@@ -1316,7 +1363,7 @@ data class BotTask(
         get() = status == "completed" || status == "failed" || status == "cancelled"
 
     val isWaiting: Boolean
-        get() = status == "waiting_approval" || status == "waiting_question" || status == "waiting_takeover" || status == "paused_quota"
+        get() = status == "waiting_approval" || status == "waiting_question" || status == "waiting_secret" || status == "waiting_takeover" || status == "paused_quota"
 
     val isStandingBy: Boolean
         get() = status == "waiting"
@@ -1365,6 +1412,7 @@ data class HistorySearchResp(
 @Serializable data class NodesResp(val nodes: List<NodeInfo>? = null)
 @Serializable data class TakeoversResp(val ok: Boolean? = null, val items: List<TakeoverRequest>? = null)
 @Serializable data class QuestionsResp(val ok: Boolean? = null, val items: List<PendingQuestion>? = null)
+@Serializable data class SecretsResp(val ok: Boolean? = null, val items: List<PendingSecretRequest>? = null)
 @Serializable data class ApprovalsResp(val ok: Boolean? = null, val items: List<PendingApproval>? = null)
 @Serializable data class CardRespondResp(val message: ChatMessage? = null, val resultSummary: String? = null, val wokeBot: Boolean? = null)
 @Serializable data class RoutinesResp(val routines: List<RoutineItem>? = null)

@@ -155,6 +155,46 @@ func (m *Manager) handleQuestions(payload any) {
 	m.mu.Unlock()
 }
 
+func (m *Manager) handleSecrets(payload any) {
+	var p struct {
+		Items []struct {
+			ID      string `json:"id"`
+			BotID   string `json:"botId"`
+			BotName string `json:"botName"`
+		} `json:"items"`
+	}
+	if !decodePayload(payload, &p) {
+		return
+	}
+	current := make(map[string]bool, len(p.Items))
+	for _, item := range p.Items {
+		current[item.ID] = true
+		m.mu.Lock()
+		seen := m.knownSecrets[item.ID]
+		m.knownSecrets[item.ID] = true
+		m.mu.Unlock()
+		if seen {
+			continue
+		}
+		name := m.resolveBotProfile(item.BotID, item.BotName).Name
+		if name == "" {
+			name = "Bot"
+		}
+		m.pushAlert(APSAlert{
+			Title: name + " is waiting for input",
+			Body:  "Input required",
+		}, "active", "secret-"+item.BotID, "pebble://bot/"+url.PathEscape(item.BotID), item.BotID, "", "secret")
+	}
+
+	m.mu.Lock()
+	for id := range m.knownSecrets {
+		if !current[id] {
+			delete(m.knownSecrets, id)
+		}
+	}
+	m.mu.Unlock()
+}
+
 func (m *Manager) handleApprovals(payload any) {
 	var p struct {
 		Items []struct {

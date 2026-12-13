@@ -278,6 +278,10 @@ extension HubStore {
         }
         Task {
             guard seq == self.connSeq else { return }
+            if let s: SecretsResp = try? await self.callAPI("/api/secrets"), seq == self.connSeq { self.secrets = s.items ?? [] }
+        }
+        Task {
+            guard seq == self.connSeq else { return }
             if let a: ApprovalsResp = try? await self.callAPI("/api/approvals"), seq == self.connSeq {
                 let items = a.items ?? []
                 self.approvals = items
@@ -607,6 +611,7 @@ extension HubStore {
         rippleEventSeq = [:]
         takeovers = []
         questions = []
+        secrets = []
         approvals = []
         cacheWindowProfiles = []
         activeCacheProbes = []

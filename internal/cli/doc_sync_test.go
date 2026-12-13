@@ -77,6 +77,7 @@ func TestDocsAndToolSurfaceConsistency(t *testing.T) {
 		"node_exec":        pebbleapi.CapNodeExec,
 		"node_file":        pebbleapi.CapNodeFile,
 		"request_takeover": pebbleapi.CapDesktopTakeover,
+		"request_secret":   pebbleapi.CapSecretRequest,
 	}
 	cuTools := mcp.ComputerUseToolNames()
 	cuCaps := pebbleapi.ComputerUseCapabilities()

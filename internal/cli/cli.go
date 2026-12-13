@@ -82,7 +82,7 @@ func runMain(args []string, cwd string, stdin io.Reader, stdout, stderr io.Write
 		return runSSHMain(ctx, args[1:], cwd, stdin, stdout, stderr)
 	}
 	switch sub {
-	case "bot", "stage", "terminal", "card", "settings", "session", "cache", "routine", "task", "ripple", "memory", "node", "project", "desktop", "health", "update":
+	case "bot", "stage", "terminal", "card", "secret", "settings", "session", "cache", "routine", "task", "ripple", "memory", "node", "project", "desktop", "health", "update":
 		return runCommand(context.Background(), args, cwd, stdout, stderr)
 	case "serve", "chat", "status":
 	default:
@@ -164,6 +164,7 @@ func usageText() string {
   pebble stage    <open> [flags]                                 Submit a Stage side tab and chat jump card
   pebble terminal <list|read> [flags]                            Inspect read-only Stage terminal sessions and output
   pebble card     <send> [flags]                                 Post a persistent interactive confirmation card in chat
+  pebble secret   <request|revoke|exec> [flags]                  Request private credentials, revoke temp files, or exec with redacted output
   pebble settings <get|models|set> [flags]                       Read or update global Pebble settings and list available models
   pebble session  <list|recall|rotate|search> [flags]            Inspect, recall, rotate, or search bot sessions
   pebble cache    <list|probe|cancel|delete> [flags]             Inspect or manually probe prompt cache TTL windows

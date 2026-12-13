@@ -13,6 +13,7 @@ import (
 	"bot-hub/internal/node"
 	"bot-hub/internal/project"
 	"bot-hub/internal/push"
+	"bot-hub/internal/secretstore"
 	"bot-hub/internal/state"
 	"bot-hub/internal/terminal"
 	"bot-hub/internal/update"
@@ -327,6 +328,12 @@ type Hub struct {
 	approvalsMu sync.Mutex
 	approvals   map[string]*pendingApprovalEntry
 
+	secretsMu     sync.Mutex
+	secrets       map[string]*pendingSecretEntry
+	secretNodes   map[string]string
+	secretStoreMu sync.Mutex
+	secretStore   *secretstore.Store
+
 	cardsMu                sync.Mutex
 	resolvingCards         map[string]bool
 	cardHooksMu            sync.RWMutex
@@ -464,6 +471,8 @@ func New(cfg *config.HubConfig, store *state.Store, messages *state.MessageStore
 		botScopedTokens:          make(map[string]string),
 		questions:                make(map[string]*pendingQuestionEntry),
 		approvals:                make(map[string]*pendingApprovalEntry),
+		secrets:                  make(map[string]*pendingSecretEntry),
+		secretNodes:              make(map[string]string),
 		resolvingCards:           make(map[string]bool),
 		sessionAllow:             make(map[string]map[string]bool),
 		inboundAtts:              make(map[string]inboundAttEntry),
@@ -715,6 +724,7 @@ func (h *Hub) Close() {
 	h.cancelAllIsolated()
 	h.CancelApprovalsByBot("")
 	h.CancelQuestionsByBot("")
+	h.CancelSecretsByBot("")
 	if h.desktop != nil {
 		seenBots := make(map[string]bool, len(botIDs))
 		for _, id := range botIDs {
@@ -751,6 +761,13 @@ func (h *Hub) Close() {
 	}
 	if h.memory != nil {
 		h.memory.Close()
+	}
+	h.secretStoreMu.Lock()
+	secStore := h.secretStore
+	h.secretStore = nil
+	h.secretStoreMu.Unlock()
+	if secStore != nil {
+		secStore.Close()
 	}
 	h.closeMesh()
 	h.closeExecPlane()

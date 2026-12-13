@@ -24,6 +24,7 @@ const (
 	TaskStatusPausedQuota     = "paused_quota"
 	TaskStatusWaitingApproval = "waiting_approval"
 	TaskStatusWaitingQuestion = "waiting_question"
+	TaskStatusWaitingSecret   = "waiting_secret"
 	TaskStatusWaitingTakeover = "waiting_takeover"
 	TaskStatusCompleted       = "completed"
 	TaskStatusFailed          = "failed"
@@ -46,6 +47,7 @@ const (
 	TaskEventMessage  = "message"
 	TaskEventApproval = "approval"
 	TaskEventQuestion = "question"
+	TaskEventSecret   = "secret"
 	TaskEventTakeover = "takeover"
 	TaskEventError    = "error"
 )

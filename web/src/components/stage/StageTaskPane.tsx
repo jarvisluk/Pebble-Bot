@@ -10,9 +10,11 @@ import type {
   PendingApproval,
   PendingAttachment,
   PendingQuestion,
+  PendingSecretRequest,
   PermissionMode,
   ResolvedLang,
   Ripple,
+  SecretRespondPayload,
   SettingsData,
   TakeoverRequest,
   TaskDiffResult,
@@ -88,6 +90,7 @@ import {
 } from '../chat/MessageAttachments';
 import { useChatAutocomplete } from '../chat/useChatAutocomplete';
 import { QuestionCard } from '../QuestionCard';
+import { SecretRequestCard } from '../SecretRequestCard';
 
 interface StageTaskPaneProps {
   taskId: string;
@@ -104,6 +107,7 @@ interface StageTaskPaneProps {
   taskRefreshSeq: number;
   approvals: PendingApproval[];
   questions: PendingQuestion[];
+  secrets: PendingSecretRequest[];
   takeovers: TakeoverRequest[];
   canUseTerminal?: boolean;
   lang: ResolvedLang;
@@ -120,6 +124,7 @@ interface StageTaskPaneProps {
     reason?: string
   ) => Promise<void>;
   onReplyQuestion: (id: string, answers: Record<string, unknown>, cancelled: boolean) => Promise<void>;
+  onRespondSecret: (id: string, payload: SecretRespondPayload) => Promise<void>;
   onResolveTakeover: (to: TakeoverRequest) => Promise<void>;
   onOpenDesktopTarget: (target: string) => void;
 }
@@ -212,6 +217,7 @@ export const StageTaskPane: React.FC<StageTaskPaneProps> = ({
   taskRefreshSeq,
   approvals,
   questions,
+  secrets,
   takeovers,
   canUseTerminal = false,
   lang,
@@ -222,6 +228,7 @@ export const StageTaskPane: React.FC<StageTaskPaneProps> = ({
   onLoadModels,
   onReplyApproval,
   onReplyQuestion,
+  onRespondSecret,
   onResolveTakeover,
   onOpenDesktopTarget,
 }) => {
@@ -722,6 +729,10 @@ export const StageTaskPane: React.FC<StageTaskPaneProps> = ({
   const matchingQuestion = useMemo(
     () => (taskId ? questions.find((q) => q.taskId === taskId) || null : null),
     [questions, taskId]
+  );
+  const matchingSecret = useMemo(
+    () => (taskId ? secrets.find((s) => s.taskId === taskId) || null : null),
+    [secrets, taskId]
   );
   const matchingTakeover = useMemo(() => {
     if (!taskId) return null;
@@ -1707,6 +1718,19 @@ export const StageTaskPane: React.FC<StageTaskPaneProps> = ({
                       />
                     ) : (
                       <div className="note">{t('taskWaitingQuestionHint')}</div>
+                    ))}
+
+                  {(task.status === 'waiting_secret' || matchingSecret) &&
+                    (matchingSecret ? (
+                      <SecretRequestCard
+                        request={matchingSecret}
+                        bots={bots}
+                        lang={lang}
+                        showTaskOrigin={false}
+                        onRespond={onRespondSecret}
+                      />
+                    ) : (
+                      <div className="note">{t('taskWaitingSecretHint')}</div>
                     ))}
 
                   {task.status === 'waiting_takeover' && (

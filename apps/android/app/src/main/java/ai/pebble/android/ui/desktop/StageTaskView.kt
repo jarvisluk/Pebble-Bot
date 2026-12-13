@@ -110,6 +110,7 @@ import ai.pebble.android.ui.chat.MarkdownText
 import ai.pebble.android.ui.chat.MediaGrid
 import ai.pebble.android.ui.chat.MediaPreviewDialog
 import ai.pebble.android.ui.chat.QuestionCardView
+import ai.pebble.android.ui.chat.SecretRequestCardView
 import ai.pebble.android.ui.chat.UserImageThumbStrip
 import ai.pebble.android.ui.chat.UserMessageInlineText
 import ai.pebble.android.ui.chat.enqueueAttachmentUris
@@ -290,6 +291,7 @@ internal fun StageTaskView(
 
     val matchingApproval = store.approvals.firstOrNull { it.taskId == taskId }
     val matchingQuestion = store.questions.firstOrNull { it.taskId == taskId }
+    val matchingSecret = store.secrets.firstOrNull { it.taskId == taskId }
     val matchingTakeover = store.takeovers.firstOrNull { it.taskId == taskId }
         ?: if (task?.status == "waiting_takeover") store.takeovers.firstOrNull { it.botId == resolvedBotId } else null
 
@@ -1181,6 +1183,14 @@ internal fun StageTaskView(
 
                     if (matchingQuestion != null) {
                         QuestionCardView(store = store, question = matchingQuestion, pal = parentPal)
+                    }
+
+                    if (matchingSecret != null) {
+                        SecretRequestCardView(
+                            store = store,
+                            request = matchingSecret,
+                            showTaskOrigin = false,
+                        )
                     }
 
                     if (matchingTakeover != null) {

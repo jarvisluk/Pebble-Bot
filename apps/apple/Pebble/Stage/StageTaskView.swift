@@ -97,6 +97,10 @@ struct StageTaskView: View {
         hub.questions.first { $0.taskId == taskId }
     }
 
+    private var matchingSecret: PendingSecretRequest? {
+        hub.secrets.first { $0.taskId == taskId }
+    }
+
     private var matchingTakeover: TakeoverRequest? {
         if let exact = hub.takeovers.first(where: { $0.taskId == taskId }) {
             return exact
@@ -627,6 +631,13 @@ struct StageTaskView: View {
 
                         if let q = matchingQuestion {
                             QuestionCardView(question: q, pal: parentPal)
+                        }
+
+                        if let sec = matchingSecret {
+                            HStack {
+                                SecretRequestCardView(request: sec, showTaskOrigin: false)
+                                Spacer(minLength: 0)
+                            }
                         }
 
                         if let to = matchingTakeover {

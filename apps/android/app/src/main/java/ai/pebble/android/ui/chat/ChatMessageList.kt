@@ -288,6 +288,7 @@ internal fun ChatMessageList(
     timelineEntries: List<TimelineEntry>,
     botApprovals: List<ai.pebble.android.data.PendingApproval>,
     botQuestions: List<ai.pebble.android.data.PendingQuestion>,
+    botSecrets: List<ai.pebble.android.data.PendingSecretRequest> = emptyList(),
     sendErr: String,
     isEmptyMessages: Boolean,
     onCollabClick: (String) -> Unit,
@@ -850,6 +851,20 @@ internal fun ChatMessageList(
             item(key = "q_${q.id}") {
                 Box(modifier = Modifier.widthIn(max = ChatThreadMaxWidth).fillMaxWidth()) {
                     QuestionCardView(store = store, question = q, pal = pal)
+                }
+            }
+        }
+
+        botSecrets.forEach { sec ->
+            item(key = "sec_${sec.id}") {
+                Box(modifier = Modifier.widthIn(max = ChatThreadMaxWidth).fillMaxWidth()) {
+                    SecretRequestCardView(
+                        store = store,
+                        request = sec,
+                        showTaskOrigin = true,
+                        inSidebar = inDesktopSidebar,
+                        onOpenStageRef = onOpenStageRef,
+                    )
                 }
             }
         }

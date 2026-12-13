@@ -380,7 +380,7 @@ func isMCPRoute(method, reqPath string) bool {
 				return method == http.MethodGet
 			case "tasks", "ripples":
 				return method == http.MethodGet || method == http.MethodPost
-			case "outbound", "message", "stage", "cards", "rotate":
+			case "outbound", "message", "stage", "cards", "rotate", "secrets":
 				return method == http.MethodPost
 			default:
 				return false
@@ -497,6 +497,11 @@ func isMCPRoute(method, reqPath string) bool {
 		return false
 	}
 
+	if strings.HasPrefix(p, "/api/secrets/") {
+		seg := strings.TrimPrefix(p, "/api/secrets/")
+		return method == http.MethodDelete && isSingleSegment(seg)
+	}
+
 	return false
 }
 
@@ -591,6 +596,13 @@ func scopedTokenAllowsRequest(p authPrincipal, method, reqPath string) bool {
 		if cp == "/api/desktop/takeover/request" && method == http.MethodPost {
 			return true
 		}
+		if botID, rest, ok := splitBotRoute(cp); ok && len(rest) == 1 && rest[0] == "secrets" && method == http.MethodPost {
+			return p.BotID == "" || botID == p.BotID
+		}
+		if strings.HasPrefix(cp, "/api/secrets/") && method == http.MethodDelete {
+			seg := strings.TrimPrefix(cp, "/api/secrets/")
+			return isSingleSegment(seg)
+		}
 		targetNode, ok := nodeCallTargetFromPath(method, cp)
 		if !ok {
 			return false
@@ -673,7 +685,7 @@ func scopedTokenAllowsRequest(p authPrincipal, method, reqPath string) bool {
 	}
 	switch cp {
 	case "/api/desktop/viewer", "/api/desktop/targets", "/api/desktop/state", "/api/desktop/windows",
-		"/api/questions", "/api/models", "/api/cache-windows", "/api/context-stats",
+		"/api/questions", "/api/secrets", "/api/models", "/api/cache-windows", "/api/context-stats",
 		"/api/meta", "/api/status", "/api/health", "/api/mesh/status":
 		return method == http.MethodGet
 	case "/api/desktop/task", "/api/desktop/takeover/request":

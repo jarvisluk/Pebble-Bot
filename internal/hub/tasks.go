@@ -1897,6 +1897,7 @@ func (h *Hub) CancelTask(taskID string) (*state.BotTask, error) {
 	}
 	h.CancelApprovalsByTask(taskID)
 	h.CancelQuestionsByTask(taskID)
+	h.CancelSecretsByTask(taskID)
 	h.cancelDurableTask(taskID, "task cancelled")
 	h.clearTaskSessionAllow(task.BotID, taskID)
 	if h.desktop != nil {
@@ -2113,6 +2114,8 @@ func (h *Hub) restoreTaskRunningState(taskID, botID, fromWaitingStatus string) {
 		nextStatus = state.TaskStatusWaitingApproval
 	case h.hasPendingQuestionForTask(taskID):
 		nextStatus = state.TaskStatusWaitingQuestion
+	case h.hasPendingSecretForTask(taskID):
+		nextStatus = state.TaskStatusWaitingSecret
 	case h.hasPendingTakeoverForTask(taskID):
 		nextStatus = state.TaskStatusWaitingTakeover
 	}

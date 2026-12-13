@@ -2528,6 +2528,7 @@ func (h *Hub) cleanupBotRipplesAndWorktrees(botID, botWorkspace string) {
 		state.TaskStatusPausedQuota,
 		state.TaskStatusWaitingApproval,
 		state.TaskStatusWaitingQuestion,
+		state.TaskStatusWaitingSecret,
 		state.TaskStatusWaitingTakeover,
 	} {
 		tasks, err := h.store.ListBotTasks(botID, state.TaskListFilter{Status: st, Limit: 200})

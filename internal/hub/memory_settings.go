@@ -2,6 +2,7 @@ package hub
 
 import (
 	"bot-hub/internal/config"
+	"bot-hub/internal/secretstore"
 	"fmt"
 	"strings"
 )
@@ -137,6 +138,18 @@ func rejectMemoryPatchEnvRefs(patch MemoryConfigPatch) error {
 func (h *Hub) SetMemoryConfig(patch MemoryConfigPatch) error {
 	if err := rejectMemoryPatchEnvRefs(patch); err != nil {
 		return err
+	}
+	if patch.Embedding != nil && patch.Embedding.APIKey != nil {
+		rawKey := strings.TrimSpace(*patch.Embedding.APIKey)
+		if strings.HasPrefix(rawKey, secretstore.RefPrefix) {
+			resolved, err := h.ConsumeSecretRef(rawKey, "")
+			if err != nil {
+				return fmt.Errorf("resolve memory.embedding.apiKey secretRef: %w", err)
+			}
+			embCopy := *patch.Embedding
+			embCopy.APIKey = &resolved
+			patch.Embedding = &embCopy
+		}
 	}
 	h.lanesMu.Lock()
 	prevExpanded := cloneMemoryConfig(h.cfg.Memory)

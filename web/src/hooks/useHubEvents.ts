@@ -13,6 +13,7 @@ import type {
   NodeInfo,
   PendingApproval,
   PendingQuestion,
+  PendingSecretRequest,
   Ripple,
   RipplePost,
   RoutineRun,
@@ -74,6 +75,7 @@ export interface UseHubEventsOpts {
   refreshActiveDesktopTarget: () => Promise<void>;
   refreshApprovals: () => Promise<void>;
   refreshQuestions: () => Promise<void>;
+  refreshSecrets: () => Promise<void>;
   refreshUpdateStatus: () => Promise<void>;
   removeBotLocally: (id: string) => void;
   applyActiveDesktopTarget: (next: ActiveDesktopTarget, notifyFallback?: boolean) => void;
@@ -98,6 +100,7 @@ export interface UseHubEventsOpts {
   setTakeovers: React.Dispatch<React.SetStateAction<TakeoverRequest[]>>;
   setQuestions: React.Dispatch<React.SetStateAction<PendingQuestion[]>>;
   setApprovals: React.Dispatch<React.SetStateAction<PendingApproval[]>>;
+  setSecrets: React.Dispatch<React.SetStateAction<PendingSecretRequest[]>>;
   setRoutineRefreshSeq: React.Dispatch<React.SetStateAction<number>>;
   setClusterRefreshSeq?: React.Dispatch<React.SetStateAction<number>>;
   setProjectRefreshSeq?: React.Dispatch<React.SetStateAction<number>>;
@@ -147,6 +150,7 @@ export function useHubEvents(opts: UseHubEventsOpts) {
         cur.refreshActiveDesktopTarget(),
         cur.refreshApprovals(),
         cur.refreshQuestions(),
+        cur.refreshSecrets(),
         cur.refreshUpdateStatus(),
       ]);
       cur.setClusterRefreshSeq?.((n) => n + 1);
@@ -527,6 +531,10 @@ export function useHubEvents(opts: UseHubEventsOpts) {
       optsRef.current.setApprovals(payload?.items || []);
     });
 
+    on('secret_requests', ({ payload }: { payload?: { items?: PendingSecretRequest[] } }) => {
+      optsRef.current.setSecrets(payload?.items || []);
+    });
+
     on('routine_updated', () => {
       const cur = optsRef.current;
       cur.setRoutineRefreshSeq((n) => n + 1);
@@ -808,6 +816,7 @@ export function useHubEvents(opts: UseHubEventsOpts) {
         void optsRef.current.refreshActiveDesktopTarget();
         void optsRef.current.refreshApprovals();
         void optsRef.current.refreshQuestions();
+        void optsRef.current.refreshSecrets();
         void optsRef.current.refreshUpdateStatus();
         optsRef.current.setBootError('');
         optsRef.current.setBootReady(true);

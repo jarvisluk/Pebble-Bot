@@ -89,6 +89,67 @@ fun ActionCardView(
     val effectiveError = localError.ifEmpty { if (card.status == "failed") card.errorText.orEmpty() else "" }
     val explicitBadge = card.badge?.trim().takeIf { !it.isNullOrEmpty() }
 
+    if (card.kind == "secret_receipt") {
+        val saved = card.resolvedActionId == "saved"
+        val receiptKey = when (card.resolvedActionId) {
+            "saved" -> "secretReceiptSaved"
+            "declined" -> "secretReceiptDeclined"
+            "takeover_requested" -> "secretReceiptTakeover"
+            "timed_out" -> "secretReceiptTimedOut"
+            else -> "secretReceiptCancelled"
+        }
+        Surface(
+            color = cardBg,
+            shape = CardShape,
+            modifier = modifier.then(
+                if (inSidebar) Modifier.fillMaxWidth() else Modifier.widthIn(max = 400.dp),
+            ),
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(if (saved) p.sageInk else p.mute),
+                )
+                Text(
+                    text = card.title,
+                    color = p.text,
+                    fontSize = PebbleFont.secondary,
+                    fontWeight = FontWeight.Medium,
+                    lineHeight = PebbleFont.secondary * 1.4f,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                if (explicitBadge != null) {
+                    Surface(
+                        color = p.s1,
+                        shape = CircleShape,
+                    ) {
+                        Text(
+                            text = explicitBadge,
+                            color = p.text2,
+                            fontSize = PebbleFont.caption,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 1.dp),
+                        )
+                    }
+                }
+                Text(
+                    text = store.t(receiptKey),
+                    color = if (saved) p.sageInk else p.mute,
+                    fontSize = PebbleFont.caption,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.padding(start = 4.dp),
+                )
+            }
+        }
+        return
+    }
+
     if (isTerminal) {
         val confirmed = card.status == "confirmed"
         val detail = if (confirmed) {

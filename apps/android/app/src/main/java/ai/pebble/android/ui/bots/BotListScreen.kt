@@ -1333,16 +1333,18 @@ private fun BotListRow(
     val tool = store.tools[bot.id].orEmpty()
     val liveLastTool = store.liveTurns[bot.id]?.lastTool.orEmpty()
     val hasTakeover = store.takeovers.any { it.botId == bot.id }
+    val hasSecret = store.secrets.any { it.botId == bot.id }
     val hasApproval = store.approvals.any { it.botId == bot.id }
     val hasQuestion = store.questions.any { it.botId == bot.id }
     val previewColor = when {
-        hasTakeover || hasApproval || hasQuestion || bot.isBusy -> p.busyInk
+        hasTakeover || hasSecret || hasApproval || hasQuestion || bot.isBusy -> p.busyInk
         bot.routineErrorCount > 0 -> p.danger
         lastMsg != null -> p.text2
         else -> p.mute
     }
     val preview = when {
         hasTakeover -> store.t("takeoverWaitingBadge")
+        hasSecret -> store.t("secretWaitingBadge")
         hasApproval -> store.t("approvalWaitingBadge")
         hasQuestion -> store.t("questionWaitingBadge")
         bot.isBusy -> when {

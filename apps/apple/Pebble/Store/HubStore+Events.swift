@@ -586,6 +586,30 @@ extension HubStore {
             }
         case "questions":
             if let arr = p["items"], let list = decodeAny(arr, as: [PendingQuestion].self) { questions = list }
+        case "secret_requests":
+            if let arr = p["items"], let list = decodeAny(arr, as: [PendingSecretRequest].self) {
+                #if os(macOS)
+                let oldIDs = Set(secrets.map(\.id))
+                for item in list where !oldIDs.contains(item.id) {
+                    let botIdx = bots.firstIndex(where: { $0.id == item.botId }) ?? -1
+                    let botObj = botIdx >= 0 ? bots[botIdx] : nil
+                    let botName = item.botName ?? botObj?.displayName ?? item.botId
+                    PushManager.shared.postLocalNotification(
+                        id: "secret-\(item.id)",
+                        botId: item.botId,
+                        title: "\(botName) · \(L.t("secretWaitingBadge"))",
+                        body: L.t("taskWaitingSecretHint"),
+                        deepLink: "pebble://bot/\(enc(item.botId))",
+                        botName: botName,
+                        botAvatar: botObj?.avatar,
+                        botColor: botObj?.color,
+                        botIndex: botIdx,
+                        kind: "secret"
+                    )
+                }
+                #endif
+                secrets = list
+            }
         case "approvals":
             if let arr = p["items"], let list = decodeAny(arr, as: [PendingApproval].self) {
                 #if os(macOS)

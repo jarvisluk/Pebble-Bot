@@ -100,7 +100,7 @@ func TestUnifiedPolicyAllowlistAndCoordinatorApprove(t *testing.T) {
 			t.Fatalf("expected computer_use to allow %s, got %v", cap, err)
 		}
 	}
-	if len(allowed) != 3 || !allowed[CapNodeExec] || !allowed[CapNodeFile] || !allowed[CapDesktopTakeover] {
+	if len(allowed) != 4 || !allowed[CapNodeExec] || !allowed[CapNodeFile] || !allowed[CapDesktopTakeover] || !allowed[CapSecretRequest] {
 		t.Fatalf("unexpected ComputerUseCapabilities: %+v", ComputerUseCapabilities())
 	}
 

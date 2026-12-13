@@ -8,6 +8,7 @@ export function isTaskWaiting(status?: string): boolean {
   return (
     status === 'waiting_approval' ||
     status === 'waiting_question' ||
+    status === 'waiting_secret' ||
     status === 'waiting_takeover'
   );
 }
@@ -54,6 +55,7 @@ export function isSubBotBlocked(status?: string): boolean {
   return (
     status === 'waiting_approval' ||
     status === 'waiting_question' ||
+    status === 'waiting_secret' ||
     status === 'waiting_takeover' ||
     status === 'paused_quota'
   );
@@ -71,14 +73,16 @@ function blockedPriority(status?: string): number {
   switch (status) {
     case 'waiting_takeover':
       return 0;
-    case 'waiting_approval':
+    case 'waiting_secret':
       return 1;
-    case 'waiting_question':
+    case 'waiting_approval':
       return 2;
-    case 'paused_quota':
+    case 'waiting_question':
       return 3;
-    default:
+    case 'paused_quota':
       return 4;
+    default:
+      return 5;
   }
 }
 

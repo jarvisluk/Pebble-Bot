@@ -234,12 +234,25 @@ func (s *HTTPServer) handleAPIHealth(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	pendingSecretSince := make(map[string]time.Time)
+	for _, sItem := range s.hub.ListSecrets("") {
+		if sItem.TaskID == "" {
+			continue
+		}
+		if ts, ok := parseHealthTimestamp(sItem.CreatedAt); ok {
+			if cur, exists := pendingSecretSince[sItem.TaskID]; !exists || ts.Before(cur) {
+				pendingSecretSince[sItem.TaskID] = ts
+			}
+		}
+	}
+
 	seenTasks := make(map[string]struct{})
 	taskStatuses := []string{
 		state.TaskStatusPausedQuota,
 		state.TaskStatusRunning,
 		state.TaskStatusWaitingApproval,
 		state.TaskStatusWaitingQuestion,
+		state.TaskStatusWaitingSecret,
 		state.TaskStatusWaitingTakeover,
 	}
 	for _, taskStatus := range taskStatuses {
@@ -303,8 +316,8 @@ func (s *HTTPServer) handleAPIHealth(w http.ResponseWriter, r *http.Request) {
 					})
 				}
 
-			case state.TaskStatusWaitingApproval, state.TaskStatusWaitingQuestion, state.TaskStatusWaitingTakeover:
-				waitingSince, rawTS, ok := s.healthTaskWaitingSince(task, pendingApprovalSince, pendingQuestionSince)
+			case state.TaskStatusWaitingApproval, state.TaskStatusWaitingQuestion, state.TaskStatusWaitingSecret, state.TaskStatusWaitingTakeover:
+				waitingSince, rawTS, ok := s.healthTaskWaitingSince(task, pendingApprovalSince, pendingQuestionSince, pendingSecretSince)
 				if ok && now.Sub(waitingSince) > stuckThreshold {
 					msg := fmt.Sprintf("task %s longer than %ds", task.Status, stuckSec)
 					if title != "" {
@@ -517,7 +530,7 @@ func healthTaskRunningSince(task state.BotTask) (time.Time, string, bool) {
 	return time.Time{}, "", false
 }
 
-func (s *HTTPServer) healthTaskWaitingSince(task state.BotTask, approvalSince, questionSince map[string]time.Time) (time.Time, string, bool) {
+func (s *HTTPServer) healthTaskWaitingSince(task state.BotTask, approvalSince, questionSince, secretSince map[string]time.Time) (time.Time, string, bool) {
 	switch task.Status {
 	case state.TaskStatusWaitingApproval:
 		if ts, ok := approvalSince[task.ID]; ok {
@@ -525,6 +538,10 @@ func (s *HTTPServer) healthTaskWaitingSince(task state.BotTask, approvalSince, q
 		}
 	case state.TaskStatusWaitingQuestion:
 		if ts, ok := questionSince[task.ID]; ok {
+			return ts, ts.Format(time.RFC3339), true
+		}
+	case state.TaskStatusWaitingSecret:
+		if ts, ok := secretSince[task.ID]; ok {
 			return ts, ts.Format(time.RFC3339), true
 		}
 	}
@@ -535,6 +552,8 @@ func (s *HTTPServer) healthTaskWaitingSince(task state.BotTask, approvalSince, q
 		wantEvent = state.TaskEventApproval
 	case state.TaskStatusWaitingQuestion:
 		wantEvent = state.TaskEventQuestion
+	case state.TaskStatusWaitingSecret:
+		wantEvent = state.TaskEventSecret
 	case state.TaskStatusWaitingTakeover:
 		wantEvent = state.TaskEventTakeover
 	}
