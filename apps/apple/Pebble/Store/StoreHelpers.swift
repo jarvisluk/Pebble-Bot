@@ -14,6 +14,31 @@ enum L {
 
 enum ConnState { case idle, connecting, connected, unauthorized, error }
 
+func shouldShowConnectionGate(
+    managedMode: Bool,
+    hasActiveServer: Bool,
+    connState: ConnState
+) -> Bool {
+    if managedMode {
+        return connState == .unauthorized
+    }
+    return !hasActiveServer || connState == .unauthorized
+}
+
+func shouldShowMacSetup(
+    isRegressionMode: Bool,
+    ephemeralPrefs: Bool,
+    hasReceivedStatus: Bool,
+    snapshotMode: String,
+    lastConfiguredMode: String
+) -> Bool {
+    if isRegressionMode || ephemeralPrefs { return false }
+    if hasReceivedStatus {
+        return snapshotMode.isEmpty
+    }
+    return lastConfiguredMode.isEmpty
+}
+
 func resolveDefaultModel(_ g: String, _ h: String) -> String {
     if g.isEmpty { return "" }
     if !g.contains("/") { return g }

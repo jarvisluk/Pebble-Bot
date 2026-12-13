@@ -12,6 +12,7 @@ internal suspend fun PebbleStore.refreshBotsImpl() {
     bots = list
     list.forEach { cloneActivity.setMainBusy(it.id, it.isBusy) }
     syncLiveTurnsFromBots(list)
+    scheduleBotSnapshotPersist()
     list.forEach { b ->
         scope.launch {
             runCatching { fetchBotTasks(b.id, limit = 30) }
@@ -63,6 +64,46 @@ internal fun PebbleStore.cancelPersistJob(botId: String) {
 internal fun PebbleStore.cancelAllPersistJobs() {
     persistCacheJobs.values.forEach { it.cancel() }
     persistCacheJobs.clear()
+    persistBotSnapshotJob?.cancel()
+    persistBotSnapshotJob = null
+}
+
+internal fun PebbleStore.persistBotSnapshotImmediate() {
+    val scopeKey = activeCacheScope
+    if (isEphemeralSession || scopeKey.isNullOrEmpty()) return
+    persistBotSnapshotJob?.cancel()
+    persistBotSnapshotJob = null
+    val snapshotBots = bots
+    val snapshotLast = last.toMap()
+    scope.launch {
+        chatCache.writeBotSnapshot(scopeKey, snapshotBots, snapshotLast)
+    }
+}
+
+internal fun PebbleStore.scheduleBotSnapshotPersist() {
+    val scopeKey = activeCacheScope
+    if (isEphemeralSession || scopeKey.isNullOrEmpty()) return
+    persistBotSnapshotJob?.cancel()
+    persistBotSnapshotJob = scope.launch {
+        delay(400L)
+        if (isEphemeralSession || activeCacheScope != scopeKey) return@launch
+        persistBotSnapshotJob = null
+        chatCache.writeBotSnapshot(scopeKey, bots, last.toMap())
+    }
+}
+
+internal fun PebbleStore.prehydrateCachedScope(scopeKey: String) {
+    if (isEphemeralSession || scopeKey.isEmpty()) return
+    activeCacheScope = scopeKey
+    val snap = chatCache.readBotSnapshotSync(scopeKey) ?: return
+    val cachedBots = sanitizeCachedBots(snap.bots)
+    bots = cachedBots
+    last.clear()
+    last.putAll(snap.last)
+    val seq = connSeq
+    scope.launch {
+        hydrateChatCache(scopeKey, cachedBots, seq)
+    }
 }
 
 internal fun PebbleStore.invalidateSyncedMessages() {
@@ -179,8 +220,8 @@ internal suspend fun PebbleStore.ensureBotHydratedFromCache(botId: String) {
 }
 
 internal suspend fun PebbleStore.loadMessagesImpl(botId: String, force: Boolean = false) {
-    if (baseURL.isEmpty()) return
     ensureBotHydratedFromCache(botId)
+    if (baseURL.isEmpty() || (!isConnected && !force)) return
     if (!force && online && botId in syncedMessageBots && botId in hydratedMessageBots) {
         return
     }
@@ -298,6 +339,9 @@ internal suspend fun PebbleStore.uploadAttachmentImpl(
     api.uploadAttachment("/api/bots/${encodeURIComponent(botId)}/attachments", bytes, filename, mimeType)
 
 internal suspend fun PebbleStore.sendMessageImpl(botId: String, text: String, mediaIds: List<String> = emptyList()) {
+    if (!isConnected || baseURL.isEmpty()) {
+        throw HubException(t(if (connState == ConnState.CONNECTING) "connectingHost" else "connFailed"))
+    }
     val body = mutableMapOf<String, Any?>("message" to text, "source" to "mobile", "async" to true)
     if (mediaIds.isNotEmpty()) body["mediaIds"] = mediaIds
     val d = api.call<TextResp>(
@@ -340,12 +384,14 @@ internal suspend fun PebbleStore.botDetailImpl(botId: String): BotStatus =
 internal suspend fun PebbleStore.createBotImpl(body: Map<String, Any?>): BotStatus {
     val st = api.call<BotStatus>("/api/bots", method = "POST", body = body)
     if (bots.none { it.id == st.id }) bots = bots + st
+    scheduleBotSnapshotPersist()
     return st
 }
 
 internal suspend fun PebbleStore.createBotImpl(req: CreateBotRequest): BotStatus {
     val st = api.createBot(req)
     if (bots.none { it.id == st.id }) bots = bots + st
+    scheduleBotSnapshotPersist()
     return st
 }
 
@@ -355,6 +401,7 @@ internal suspend fun PebbleStore.updateBotImpl(botId: String, body: Map<String, 
     val idx = list.indexOfFirst { it.id == st.id }
     if (idx >= 0) list[idx] = st
     bots = list
+    scheduleBotSnapshotPersist()
     return st
 }
 

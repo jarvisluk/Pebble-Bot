@@ -107,6 +107,7 @@ export interface UseHubEventsOpts {
   setUnboxStep: React.Dispatch<React.SetStateAction<1 | 2 | 3>>;
   setUnboxOpen: React.Dispatch<React.SetStateAction<boolean>>;
   setBootReady: React.Dispatch<React.SetStateAction<boolean>>;
+  setBootError: React.Dispatch<React.SetStateAction<string>>;
 }
 
 export function useHubEvents(opts: UseHubEventsOpts) {
@@ -775,10 +776,14 @@ export function useHubEvents(opts: UseHubEventsOpts) {
     }
   }, []);
 
-  useEffect(() => {
+  const runBoot = useCallback(() => {
     const cur = optsRef.current;
-    Promise.all([cur.loadBots(), cur.loadSettings()])
-      .then(([, s]) => {
+    cur.setBootError('');
+    cur.setBootReady(false);
+    const settingsPromise = cur.loadSettings().catch(() => null);
+    cur
+      .loadBots()
+      .then(() => {
         connectEvents();
         void optsRef.current.refreshNodes();
         void optsRef.current.refreshTakeovers();
@@ -786,19 +791,30 @@ export function useHubEvents(opts: UseHubEventsOpts) {
         void optsRef.current.refreshApprovals();
         void optsRef.current.refreshQuestions();
         void optsRef.current.refreshUpdateStatus();
-        maybeAutoOpenUnbox(s);
+        optsRef.current.setBootError('');
         optsRef.current.setBootReady(true);
+        void settingsPromise.then((s) => {
+          maybeAutoOpenUnbox(s);
+        });
       })
-      .catch(() => {
+      .catch((err) => {
+        if (!optsRef.current.loginOpenRef.current) {
+          const msg = err instanceof Error && err.message && err.message !== 'unauthorized' ? err.message : '';
+          optsRef.current.setBootError(msg || 'failed');
+        }
         optsRef.current.setBootReady(true);
       });
+  }, [connectEvents, maybeAutoOpenUnbox]);
+
+  useEffect(() => {
+    runBoot();
     return () => {
       clearReconnectTimer();
       pendingHiddenReconnectRef.current = false;
       if (optsRef.current.sseOnlineRef) optsRef.current.sseOnlineRef.current = false;
       optsRef.current.esRef.current?.close();
     };
-  }, [clearReconnectTimer, connectEvents, maybeAutoOpenUnbox]);
+  }, [clearReconnectTimer, runBoot]);
 
-  return { connectEvents, maybeAutoOpenUnbox };
+  return { connectEvents, maybeAutoOpenUnbox, retryBoot: runBoot };
 }

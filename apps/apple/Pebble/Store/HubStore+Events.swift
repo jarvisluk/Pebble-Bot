@@ -36,6 +36,7 @@ extension HubStore {
         if canPersistChatCache, let scope = activeCacheScope, !scope.isEmpty {
             let cache = chatCache
             Task { await cache.deleteBot(scope: scope, botId: id) }
+            scheduleBotSnapshotPersist()
         }
         if let removedTasks = tasks.removeValue(forKey: id) {
             for t in removedTasks {
@@ -236,6 +237,9 @@ extension HubStore {
             let redundantAgentReply = isRedundantAgentReply(msg, in: list, currentLast: last[botId])
             if !redundantAgentReply {
                 last[botId] = msg
+                if !isSyntheticLocalMessage(msg) {
+                    scheduleBotSnapshotPersist()
+                }
                 if activeChat != botId { unread[botId, default: 0] += 1 }
                 if msg.role != "user" {
                     let botIdx = bots.firstIndex(where: { $0.id == botId }) ?? -1

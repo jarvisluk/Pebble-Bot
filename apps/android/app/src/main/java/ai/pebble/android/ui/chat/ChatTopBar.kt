@@ -83,6 +83,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import ai.pebble.android.data.ChatMessage
+import ai.pebble.android.data.ConnState
 import ai.pebble.android.data.ContextThermalInfo
 import ai.pebble.android.data.MentionCandidate
 import ai.pebble.android.data.MessageMedia
@@ -489,11 +490,49 @@ internal fun ChatStatusBanners(
     store: PebbleStore,
     pal: ai.pebble.android.ui.theme.BotAccent,
     botId: String = "",
+    compact: Boolean = false,
     inDesktopSidebar: Boolean,
     onOpenDesktop: (String, String?) -> Unit,
 ) {
     val p = LocalPalette.current
     val scope = rememberCoroutineScope()
+
+    if (compact && !inDesktopSidebar && (store.connState == ConnState.CONNECTING || store.connState == ConnState.ERROR)) {
+        val isErr = store.connState == ConnState.ERROR
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(if (isErr) p.pink else p.s1)
+                .padding(horizontal = 16.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            if (!isErr) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(14.dp),
+                    strokeWidth = 2.dp,
+                    color = p.text2,
+                )
+            }
+            Text(
+                text = if (isErr) store.connError.ifEmpty { store.t("connFailed") } else store.t("connectingHost"),
+                color = if (isErr) p.pinkInk else p.text2,
+                fontSize = PebbleFont.secondary,
+                fontWeight = if (isErr) FontWeight.Medium else FontWeight.Normal,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            if (isErr) {
+                TextButton(
+                    onClick = { scope.launch { store.reconnect() } },
+                    contentPadding = PaddingValues(horizontal = 8.dp),
+                ) {
+                    Text(store.t("retry"), fontSize = PebbleFont.secondary, color = p.pinkInk, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+    }
 
     if (!inDesktopSidebar && store.usingStandby) {
         Row(

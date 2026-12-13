@@ -232,6 +232,10 @@ fun ChatScreen(
         runCatching { store.loadMessages(botId) }
         runCatching { store.fetchBotTasks(botId) }
         runCatching { store.fetchBotRipples(botId) }
+    }
+
+    LaunchedEffect(botId, store.isConnected) {
+        if (!store.isConnected) return@LaunchedEffect
         commands = runCatching { store.fetchCommands(botId) }.getOrDefault(emptyList())
     }
 
@@ -602,6 +606,7 @@ fun ChatScreen(
             store = store,
             pal = pal,
             botId = botId,
+            compact = compact,
             inDesktopSidebar = inDesktopSidebar,
             onOpenDesktop = onOpenDesktop,
         )

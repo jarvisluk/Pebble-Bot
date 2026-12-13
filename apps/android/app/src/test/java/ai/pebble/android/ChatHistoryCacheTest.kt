@@ -1,12 +1,17 @@
 package ai.pebble.android
 
+import ai.pebble.android.data.BotStatus
 import ai.pebble.android.data.ChatHistoryCache
 import ai.pebble.android.data.ChatMessage
+import ai.pebble.android.data.ConnState
 import ai.pebble.android.data.HubJson
+import ai.pebble.android.data.LiveTurn
 import ai.pebble.android.data.ServerInfo
 import ai.pebble.android.data.mergeCachedWithInMemory
 import ai.pebble.android.data.mergeFetchedMessages
 import ai.pebble.android.data.prepareMessagesForCache
+import ai.pebble.android.data.sanitizeCachedBots
+import ai.pebble.android.data.shouldShowConnectionGate
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -127,6 +132,37 @@ class ChatHistoryCacheTest {
             assertNull(cache.readBot("profile:s1", "beta"))
             assertNotNull(cache.readBot("profile:s1", "alpha"))
 
+            val busyBot = BotStatus(
+                id = "alpha",
+                name = "Alpha",
+                busy = true,
+                compacting = true,
+                queued = 2,
+                liveTurn = LiveTurn(turnId = "t1", sessionId = "s1", turn = 1, lastTool = "bash", text = "working"),
+            )
+            val sanitized = sanitizeCachedBots(listOf(busyBot))
+            assertEquals(1, sanitized.size)
+            assertEquals(false, sanitized[0].busy)
+            assertFalse(sanitized[0].compacting)
+            assertEquals(0, sanitized[0].queued)
+            assertNull(sanitized[0].liveTurn)
+
+            cache.writeBotSnapshot(
+                scope = "profile:s1",
+                bots = listOf(busyBot),
+                last = mapOf(
+                    "alpha" to msg("m2"),
+                    "ghost" to msg("g1"),
+                    "cmd" to msg("cmd_1", role = "system", from = "command"),
+                ),
+            )
+            cache.pruneScope("profile:s1", setOf("alpha"))
+            val snap = cache.readBotSnapshotSync("profile:s1")
+            assertNotNull(snap)
+            assertEquals(listOf("alpha"), snap!!.bots.map { it.id })
+            assertEquals(false, snap.bots[0].busy)
+            assertEquals(setOf("alpha"), snap.last.keys)
+
             cache.deleteBot("profile:s1", "alpha")
             assertNull(cache.readBot("profile:s1", "alpha"))
 
@@ -135,5 +171,14 @@ class ChatHistoryCacheTest {
         } finally {
             tmpDir.deleteRecursively()
         }
+    }
+
+    @Test
+    fun shouldShowConnectionGateSkipsConnectingAndErrorWhenConfigured() {
+        assertTrue(shouldShowConnectionGate(hasActiveServer = false, connState = ConnState.IDLE))
+        assertFalse(shouldShowConnectionGate(hasActiveServer = true, connState = ConnState.CONNECTING))
+        assertFalse(shouldShowConnectionGate(hasActiveServer = true, connState = ConnState.ERROR))
+        assertFalse(shouldShowConnectionGate(hasActiveServer = true, connState = ConnState.CONNECTED))
+        assertTrue(shouldShowConnectionGate(hasActiveServer = true, connState = ConnState.UNAUTHORIZED))
     }
 }

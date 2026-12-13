@@ -8,6 +8,7 @@ extension HubStore {
         let list = d.bots ?? []
         bots = list
         syncLiveTurns(from: list)
+        scheduleBotSnapshotPersist()
         Task { [weak self] in
             guard let self else { return }
             await withTaskGroup(of: Void.self) { group in
@@ -33,6 +34,46 @@ extension HubStore {
     func cancelAllPersistTasks() {
         for (_, task) in persistCacheTasks { task.cancel() }
         persistCacheTasks.removeAll()
+        persistBotSnapshotTask?.cancel()
+        persistBotSnapshotTask = nil
+    }
+
+    func persistBotSnapshotImmediate() {
+        guard canPersistChatCache, let scope = activeCacheScope, !scope.isEmpty else { return }
+        persistBotSnapshotTask?.cancel()
+        persistBotSnapshotTask = nil
+        let cache = chatCache
+        let snapshotBots = bots
+        let snapshotLast = last
+        Task {
+            await cache.writeBotSnapshot(scope: scope, bots: snapshotBots, last: snapshotLast)
+        }
+    }
+
+    func scheduleBotSnapshotPersist() {
+        guard canPersistChatCache, let scope = activeCacheScope, !scope.isEmpty else { return }
+        persistBotSnapshotTask?.cancel()
+        persistBotSnapshotTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 400_000_000)
+            guard !Task.isCancelled, let self else { return }
+            guard self.canPersistChatCache, self.activeCacheScope == scope else { return }
+            self.persistBotSnapshotTask = nil
+            await self.chatCache.writeBotSnapshot(scope: scope, bots: self.bots, last: self.last)
+        }
+    }
+
+    func prehydrateCachedScope(_ scope: String) {
+        guard canPersistChatCache, !scope.isEmpty else { return }
+        activeCacheScope = scope
+        guard let snap = chatCache.readBotSnapshotSync(scope: scope) else { return }
+        let cachedBots = sanitizeCachedBots(snap.bots)
+        bots = cachedBots
+        last = snap.last
+        let seq = connSeq
+        Task { [weak self] in
+            guard let self else { return }
+            await self.hydrateChatCache(scope: scope, bots: cachedBots, seq: seq)
+        }
     }
 
     func invalidateSyncedMessages() {
@@ -152,8 +193,8 @@ extension HubStore {
     }
 
     func loadMessages(_ botId: String, force: Bool = false) async throws {
-        guard !baseURL.isEmpty else { return }
         await ensureBotHydratedFromCache(botId)
+        guard !baseURL.isEmpty, isConnected || force else { return }
         if !force && online && syncedMessageBots.contains(botId) && hydratedMessageBots.contains(botId) {
             return
         }
@@ -254,6 +295,9 @@ extension HubStore {
     }
 
     func sendMessage(_ botId: String, _ text: String, mediaIds: [String] = []) async throws {
+        guard isConnected && !baseURL.isEmpty else {
+            throw HubError(message: connState == .connecting ? L.t("connectingHost") : L.t("connFailed"))
+        }
         var body: [String: Any] = ["message": text, "source": "mobile", "async": true]
         if !mediaIds.isEmpty {
             body["mediaIds"] = mediaIds
@@ -288,6 +332,7 @@ extension HubStore {
     func createBot(_ body: [String: Any]) async throws -> BotStatus {
         let st: BotStatus = try await callAPI("/api/bots", method: "POST", body: body)
         if !bots.contains(where: { $0.id == st.id }) { bots.append(st) }
+        scheduleBotSnapshotPersist()
         return st
     }
 
@@ -321,6 +366,7 @@ extension HubStore {
         }
         let st: BotStatus = try await callAPI("/api/bots/\(enc(botId))", method: "PATCH", body: payload)
         if let i = bots.firstIndex(where: { $0.id == st.id }) { bots[i] = st }
+        scheduleBotSnapshotPersist()
         return st
     }
 

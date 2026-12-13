@@ -46,9 +46,16 @@ final class DesktopHostManager {
     var snapshot = DesktopHostSnapshot()
     var tailscale: MobileTailscaleStatus?
     var ready = false
+    var hasReceivedStatus = false
+    var lastConfiguredMode: String = ""
     var daemonError = ""
     var tsBinding = false
     var daemonProtocol: Int = 0
+
+    private static var hasCustomDataDirEnv: Bool {
+        let env = ProcessInfo.processInfo.environment
+        return !(env["PEBBLE_DATA_DIR"] ?? "").isEmpty || !(env["BOT_HUB_DATA_DIR"] ?? "").isEmpty
+    }
 
     var daemonOutdated: Bool {
         let p = snapshot.daemonProtocol ?? daemonProtocol
@@ -64,7 +71,32 @@ final class DesktopHostManager {
     @ObservationIgnored private var starting = false
     @ObservationIgnored private var terminatingForUpdate = false
 
-    private init() {}
+    private init() {
+        if !Self.hasCustomDataDirEnv {
+            lastConfiguredMode = UserDefaults.standard.string(forKey: "pebble.mac.lastMode") ?? ""
+        }
+    }
+
+    private func updateLastConfiguredMode(_ mode: String) {
+        let trimmed = mode.trimmingCharacters(in: .whitespacesAndNewlines)
+        if lastConfiguredMode != trimmed {
+            lastConfiguredMode = trimmed
+        }
+        guard !Self.hasCustomDataDirEnv else { return }
+        if trimmed.isEmpty {
+            UserDefaults.standard.removeObject(forKey: "pebble.mac.lastMode")
+            UserDefaults.standard.removeObject(forKey: "pebble.mac.lastCacheScope")
+        } else {
+            UserDefaults.standard.set(trimmed, forKey: "pebble.mac.lastMode")
+        }
+    }
+
+    private func applySnapshot(_ snap: DesktopHostSnapshot) {
+        snapshot = snap
+        hasReceivedStatus = true
+        updateLastConfiguredMode(snap.mode)
+        PlatformDesktopIdentityStore.shared.update(hostId: snap.hostId ?? "", nodeId: snap.nodeId)
+    }
 
     func startDaemonIfNeeded() {
         guard process == nil, !starting else { return }
@@ -101,6 +133,7 @@ final class DesktopHostManager {
                     self.sseTask?.cancel()
                     self.sseTask = nil
                     self.ready = false
+                    self.hasReceivedStatus = false
                     self.starting = false
                     self.daemonProtocol = 0
                     if p.terminationStatus != 0 && !self.terminatingForUpdate {
@@ -176,6 +209,7 @@ final class DesktopHostManager {
         }
         process = nil
         ready = false
+        hasReceivedStatus = false
         starting = false
         daemonProtocol = 0
     }
@@ -262,8 +296,28 @@ final class DesktopHostManager {
     func refreshStatus() async {
         guard let data = try? await controlRequest("/control/status"),
               let snap = try? JSONDecoder().decode(DesktopHostSnapshot.self, from: data) else { return }
-        snapshot = snap
-        PlatformDesktopIdentityStore.shared.update(hostId: snap.hostId ?? "", nodeId: snap.nodeId)
+        applySnapshot(snap)
+    }
+
+    func retryCurrentMode() async {
+        daemonError = ""
+        if !ready {
+            startDaemonIfNeeded()
+            return
+        }
+        do {
+            _ = try await controlRequest("/control/retry", method: "POST")
+        } catch let err as HubError where err.status == 404 {
+            if snapshot.mode == "local" {
+                await startLocal()
+            } else if snapshot.mode == "remote", !snapshot.link.isEmpty {
+                await startRemote(link: snapshot.link)
+            } else {
+                daemonError = err.message
+            }
+        } catch {
+            daemonError = error.localizedDescription
+        }
     }
 
     func startLocal() async {
@@ -299,6 +353,7 @@ final class DesktopHostManager {
     }
 
     func resetMode() async {
+        updateLastConfiguredMode("")
         do {
             _ = try await controlRequest("/control/reset", method: "POST")
         } catch {
@@ -428,8 +483,7 @@ final class DesktopHostManager {
                             if event == "status", let data = joined.data(using: .utf8),
                                let snap = try? JSONDecoder().decode(DesktopHostSnapshot.self, from: data) {
                                 await MainActor.run { [weak self] in
-                                    self?.snapshot = snap
-                                    PlatformDesktopIdentityStore.shared.update(hostId: snap.hostId ?? "", nodeId: snap.nodeId)
+                                    self?.applySnapshot(snap)
                                 }
                             } else if event == "open_url", let data = joined.data(using: .utf8),
                                       let obj = try? JSONSerialization.jsonObject(with: data) as? [String: String],

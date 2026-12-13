@@ -66,6 +66,7 @@ struct PebbleApp: App {
         let initialLang = reg?.initialRoute?.lang ?? reg?.lang
         _hub = State(initialValue: HubStore(
             autoConnect: false,
+            managedMode: true,
             ephemeralPrefs: reg != nil,
             initialThemePref: initialTheme,
             initialLangPref: initialLang
@@ -143,8 +144,44 @@ private struct MacWindowRootView: View {
     }
 
     private var showSetup: Bool {
-        if isRegressionMode || hub.ephemeralPrefs { return false }
-        return !host.ready || host.snapshot.mode.isEmpty || host.snapshot.activeUrl.isEmpty
+        shouldShowMacSetup(
+            isRegressionMode: isRegressionMode,
+            ephemeralPrefs: hub.ephemeralPrefs,
+            hasReceivedStatus: host.hasReceivedStatus,
+            snapshotMode: host.snapshot.mode,
+            lastConfiguredMode: host.lastConfiguredMode
+        )
+    }
+
+    private func syncManagedHostState() {
+        if isRegressionMode || hub.ephemeralPrefs { return }
+        let snap = host.snapshot
+        if host.hasReceivedStatus && snap.mode.isEmpty {
+            hub.disconnectManagedEndpoint()
+            router.closeBot()
+            router.desktop = nil
+            router.sheet = nil
+            return
+        }
+        guard snap.activeUrl.isEmpty else {
+            hub.managedStatusText = ""
+            return
+        }
+        if !host.daemonError.isEmpty {
+            hub.managedStatusText = ""
+            hub.connState = .error
+            hub.connError = host.daemonError
+        } else if snap.statusState == "error" {
+            hub.managedStatusText = ""
+            hub.connState = .error
+            hub.connError = snap.statusError.isEmpty ? hub.t("connFailed") : snap.statusError
+        } else if !snap.mode.isEmpty || !host.lastConfiguredMode.isEmpty {
+            hub.managedStatusText = snap.status.isEmpty ? hub.t("macModeStarting") : snap.status
+            if hub.connState != .connected {
+                hub.connState = .connecting
+                hub.connError = ""
+            }
+        }
     }
 
     private func checkAndShowMacPermsUnbox() async {
@@ -226,6 +263,12 @@ private struct MacWindowRootView: View {
             appDelegate.onReopenWindow = {
                 openWindow(id: "main")
             }
+            hub.onManagedSwitchMode = {
+                await host.resetMode()
+            }
+            hub.onManagedRetry = {
+                await host.retryCurrentMode()
+            }
             router.onMacConfirmedConnect = { link, token in
                 if host.ready {
                     Task { await host.startRemote(link: link, token: token) }
@@ -243,12 +286,14 @@ private struct MacWindowRootView: View {
             }
             if !isRegressionMode {
                 host.startDaemonIfNeeded()
+                syncManagedHostState()
             }
         }
         .onOpenURL { url in
             handleMacDeepLink(url)
         }
         .onChange(of: host.ready) { _, ready in
+            syncManagedHostState()
             if ready && !isRegressionMode {
                 Task { await PermissionsManager.shared.refresh() }
                 if let pending = pendingRemoteConnect {
@@ -256,6 +301,15 @@ private struct MacWindowRootView: View {
                     Task { await host.startRemote(link: pending.link, token: pending.token) }
                 }
             }
+        }
+        .onChange(of: host.hasReceivedStatus) { _, _ in
+            syncManagedHostState()
+        }
+        .onChange(of: host.daemonError) { _, _ in
+            syncManagedHostState()
+        }
+        .onChange(of: host.snapshot) { _, _ in
+            syncManagedHostState()
         }
         .onChange(of: showSetup) { wasSetup, isSetup in
             if isSetup {
@@ -292,10 +346,7 @@ private struct MacWindowRootView: View {
                     isRemote: snap.mode == "remote"
                 )
             } else {
-                hub.disconnectManagedEndpoint()
-                router.closeBot()
-                router.desktop = nil
-                router.sheet = nil
+                syncManagedHostState()
             }
         }
         .task(id: regressionConfig?.cmdFile ?? "") {
@@ -892,13 +943,11 @@ struct RootView: View {
     @State private var resumeTracker = ForegroundResumeTracker()
 
     private var showGate: Bool {
-        if hub.managedMode {
-            return hub.connState == .unauthorized || (hub.connState == .error && hub.bots.isEmpty)
-        }
-        return hub.activeServer == nil
-            || hub.connState == .unauthorized
-            || (hub.connState == .error && hub.bots.isEmpty)
-            || (hub.connState == .connecting && hub.bots.isEmpty)
+        shouldShowConnectionGate(
+            managedMode: hub.managedMode,
+            hasActiveServer: hub.activeServer != nil,
+            connState: hub.connState
+        )
     }
 
     var body: some View {
@@ -965,8 +1014,19 @@ struct RootView: View {
                                     .id(id)
                                     .transition(.opacity)
                             } else {
+                                let detailHint: String = {
+                                    if !hub.bots.isEmpty || hub.isConnected {
+                                        return hub.t("selectBotHint")
+                                    }
+                                    if hub.connState == .connecting {
+                                        return hub.managedMode && !hub.managedStatusText.isEmpty
+                                            ? hub.managedStatusText
+                                            : hub.t("connectingHost")
+                                    }
+                                    return hub.t("connectHost")
+                                }()
                                 ContentUnavailableView(
-                                    hub.isConnected ? hub.t("selectBotHint") : hub.t("connectHost"),
+                                    detailHint,
                                     systemImage: "bubble.left.and.bubble.right"
                                 )
                                 .frame(maxWidth: .infinity, maxHeight: .infinity)

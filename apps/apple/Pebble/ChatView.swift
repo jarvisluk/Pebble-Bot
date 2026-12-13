@@ -250,7 +250,8 @@ struct ChatView: View {
                 awayFromBottom = false
                 newSinceBaseline = nil
             }
-            .task(id: botId) {
+            .task(id: "\(botId)-\(hub.isConnected)") {
+                guard hub.isConnected else { return }
                 commands = []
                 if let list = try? await hub.fetchCommands(botId), !Task.isCancelled {
                     commands = list
@@ -463,11 +464,39 @@ struct ChatView: View {
 
     @ViewBuilder
     private func topBanners(_ pal: (accent: Color, text: Color, soft: Color)) -> some View {
+        let showConn = compact && !inDesktopSidebar && (hub.connState == .connecting || hub.connState == .error)
         let showStandby = !inDesktopSidebar && hub.usingStandby
         let showTemp = !inDesktopSidebar && hub.activeDesktopTarget.temporary
         let takeover = hub.takeovers.first
-        if showStandby || showTemp || takeover != nil {
+        if showConn || showStandby || showTemp || takeover != nil {
             VStack(spacing: 0) {
+                if showConn {
+                    let isErr = hub.connState == .error
+                    bannerRow(
+                        label: HStack(spacing: 8) {
+                            if !isErr {
+                                ProgressView()
+                                    .controlSize(platformInlineProgressControlSize)
+                            }
+                            Text(
+                                isErr
+                                    ? (hub.connError.isEmpty ? hub.t("connFailed") : hub.connError)
+                                    : (hub.managedMode && !hub.managedStatusText.isEmpty ? hub.managedStatusText : hub.t("connectingHost"))
+                            )
+                            .font(AppFont.font(.secondary, weight: isErr ? .medium : .regular))
+                            .foregroundStyle(isErr ? p.pinkInk : p.text2)
+                            .lineLimit(2)
+                        }
+                    ) {
+                        if isErr {
+                            Button(hub.t("retry")) {
+                                Task { await hub.reconnect() }
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(platformControlSize)
+                        }
+                    }
+                }
                 if showStandby {
                     bannerRow(
                         label: Label(hub.t("standbyActiveBanner"), systemImage: "arrow.triangle.2.circlepath")

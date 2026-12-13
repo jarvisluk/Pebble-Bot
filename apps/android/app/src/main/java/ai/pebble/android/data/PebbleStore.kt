@@ -311,6 +311,7 @@ class PebbleStore(context: Context) {
     internal var resyncInFlight = false
     internal var resyncPending = false
     internal val persistCacheJobs = mutableMapOf<String, Job>()
+    internal var persistBotSnapshotJob: Job? = null
 
     init {
         L.lang = resolvedLang
@@ -329,6 +330,8 @@ class PebbleStore(context: Context) {
             }
         }
         if (target != null) {
+            prehydrateCachedScope("profile:${target.id}")
+            connState = ConnState.CONNECTING
             initialConnectJob = scope.launch { connectProfile(target) }
         }
     }
@@ -560,6 +563,7 @@ class PebbleStore(context: Context) {
         val scopeKey = activeCacheScope
         if (!isEphemeralSession && !scopeKey.isNullOrEmpty()) {
             scope.launch { chatCache.deleteBot(scopeKey, id) }
+            scheduleBotSnapshotPersist()
         }
         botSteps.remove(id)
         activeBusyBots.remove(id)
@@ -607,6 +611,9 @@ class PebbleStore(context: Context) {
             )
             if (!suppressed) {
                 last[botId] = msg
+                if (!isSyntheticLocalMessage(msg)) {
+                    scheduleBotSnapshotPersist()
+                }
                 if (activeChat != botId) {
                     unread[botId] = (unread[botId] ?: 0) + 1
                 }

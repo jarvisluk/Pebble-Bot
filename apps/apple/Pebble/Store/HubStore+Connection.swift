@@ -9,6 +9,20 @@ extension HubStore {
         desktopStream.clearFallbackCache()
         online = false
         usingStandby = false
+        let targetScope: String? = (ephemeralPrefs || ephemeralServer != nil) ? nil : "profile:\(profile.id)"
+        if targetScope != activeCacheScope {
+            cancelAllPersistTasks()
+            bots = []; msgs = [:]; last = [:]
+            hydratedMessageBots = []; syncedMessageBots = []; messageEtags = [:]
+            unread = [:]; tools = [:]; routines = [:]
+            tasks = [:]; taskEvents = [:]; taskTools = [:]; taskStreamText = [:]; taskUnsequencedToolTick = [:]; taskFetchedMaxSeq = [:]
+            liveTurns = [:]; expandedLiveTurnIds = []; expandedAgentReplyIds = []
+            ripples = [:]; ripplePosts = [:]; rippleEventSeq = [:]
+            activeCacheScope = targetScope
+            if let targetScope {
+                prehydrateCachedScope(targetScope)
+            }
+        }
         connState = .connecting
         connError = ""
         serverInfo = nil
@@ -143,6 +157,7 @@ extension HubStore {
             resetModelsCache()
             await hydrateChatCache(scope: nextScope, bots: list, seq: seq)
             guard seq == connSeq else { return }
+            persistBotSnapshotImmediate()
             usingStandby = isStandby
             connState = .connected
             connError = ""
@@ -190,6 +205,7 @@ extension HubStore {
                         }
                         if let m = pickLastPreviewMessage(from: items), self.last[b.id] != m {
                             self.last[b.id] = m
+                            self.scheduleBotSnapshotPersist()
                         }
                     }
                 }
@@ -515,6 +531,14 @@ extension HubStore {
             resetModelsCache()
             await hydrateChatCache(scope: nextScope, bots: list, seq: seq)
             guard seq == connSeq else { return }
+            persistBotSnapshotImmediate()
+            if !ephemeralPrefs, let nextScope, !nextScope.isEmpty {
+                let env = ProcessInfo.processInfo.environment
+                if (env["PEBBLE_DATA_DIR"] ?? "").isEmpty && (env["BOT_HUB_DATA_DIR"] ?? "").isEmpty {
+                    UserDefaults.standard.set(nextScope, forKey: "pebble.mac.lastCacheScope")
+                }
+            }
+            managedStatusText = ""
             connState = .connected
             connError = ""
 
@@ -593,13 +617,20 @@ extension HubStore {
         updateStatus = nil
         updateChecking = false
         localEmbedStatus = nil
+        managedStatusText = ""
         connState = .idle
         connError = ""
     }
 
     func reconnect() async {
-        if managedMode, !baseURL.isEmpty {
-            await connectManagedEndpoint(url: baseURL, token: authToken, isRemote: managedIsRemote)
+        if managedMode {
+            if !baseURL.isEmpty {
+                await connectManagedEndpoint(url: baseURL, token: authToken, isRemote: managedIsRemote)
+            } else {
+                connState = .connecting
+                connError = ""
+                await onManagedRetry?()
+            }
             return
         }
         if let s = activeServer { await connectProfile(s) }

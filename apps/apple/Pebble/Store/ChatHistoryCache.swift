@@ -3,6 +3,7 @@ import Foundation
 
 let maxCachedChatMessages = 200
 private let maxCachedChatFileBytes = 10 * 1024 * 1024
+private let botSnapshotFileName = "_bots.json"
 
 struct CachedBotHistory: Codable, Equatable {
     var version: Int = 1
@@ -11,6 +12,25 @@ struct CachedBotHistory: Codable, Equatable {
     var etag: String
     var updatedAt: TimeInterval
     var messages: [ChatMessage]
+}
+
+struct CachedBotSnapshot: Codable, Equatable {
+    var version: Int = 1
+    var scope: String
+    var updatedAt: TimeInterval
+    var bots: [BotStatus]
+    var last: [String: ChatMessage]
+}
+
+func sanitizeCachedBots(_ bots: [BotStatus]) -> [BotStatus] {
+    bots.map { bot in
+        var copy = bot
+        copy.busy = false
+        copy.compacting = false
+        copy.queued = 0
+        copy.liveTurn = nil
+        return copy
+    }
 }
 
 func isSyntheticLocalMessage(_ msg: ChatMessage) -> Bool {
@@ -180,8 +200,67 @@ actor ChatHistoryCache {
         baseDirectory.appendingPathComponent(sha256Hex(scope), isDirectory: true)
     }
 
+    private nonisolated func snapshotURL(scope: String) -> URL {
+        baseDirectory
+            .appendingPathComponent(sha256Hex(scope), isDirectory: true)
+            .appendingPathComponent(botSnapshotFileName, isDirectory: false)
+    }
+
     private func fileURL(scope: String, botId: String) -> URL {
         scopeDir(for: scope).appendingPathComponent("\(sha256Hex(botId)).json", isDirectory: false)
+    }
+
+    nonisolated func readBotSnapshotSync(scope: String) -> CachedBotSnapshot? {
+        guard !scope.isEmpty else { return nil }
+        let url = snapshotURL(scope: scope)
+        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+        do {
+            let attrs = try FileManager.default.attributesOfItem(atPath: url.path)
+            if let size = attrs[.size] as? Int, size > maxCachedChatFileBytes {
+                try? FileManager.default.removeItem(at: url)
+                return nil
+            }
+            let data = try Data(contentsOf: url)
+            let snap = try JSONDecoder().decode(CachedBotSnapshot.self, from: data)
+            guard snap.version == 1, snap.scope == scope else {
+                try? FileManager.default.removeItem(at: url)
+                return nil
+            }
+            return snap
+        } catch {
+            try? FileManager.default.removeItem(at: url)
+            return nil
+        }
+    }
+
+    func writeBotSnapshot(scope: String, bots: [BotStatus], last: [String: ChatMessage]) {
+        guard !scope.isEmpty else { return }
+        let dir = scopeDir(for: scope)
+        let url = snapshotURL(scope: scope)
+        let validIds = Set(bots.map(\.id))
+        var cleanLast: [String: ChatMessage] = [:]
+        cleanLast.reserveCapacity(last.count)
+        for (k, v) in last where validIds.contains(k) && !isSyntheticLocalMessage(v) {
+            cleanLast[k] = v
+        }
+        let snap = CachedBotSnapshot(
+            version: 1,
+            scope: scope,
+            updatedAt: Date().timeIntervalSince1970,
+            bots: sanitizeCachedBots(bots),
+            last: cleanLast
+        )
+        do {
+            try ensureDirectory(dir)
+            let data = try encoder.encode(snap)
+            #if os(iOS)
+            try data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            #else
+            try data.write(to: url, options: [.atomic])
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+            #endif
+        } catch {
+        }
     }
 
     private func ensureDirectory(_ url: URL) throws {
@@ -264,7 +343,8 @@ actor ChatHistoryCache {
         guard let files = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else {
             return
         }
-        let validNames = Set(validBotIds.map { "\(sha256Hex($0)).json" })
+        var validNames = Set(validBotIds.map { "\(sha256Hex($0)).json" })
+        validNames.insert(botSnapshotFileName)
         for file in files {
             if !validNames.contains(file.lastPathComponent) {
                 try? FileManager.default.removeItem(at: file)
