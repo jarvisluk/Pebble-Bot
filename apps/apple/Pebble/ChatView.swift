@@ -466,7 +466,7 @@ struct ChatView: View {
                         .font(AppFont.font(.body, weight: .medium)).foregroundStyle(p.text)
                     ) {
                         Button(hub.t("desktopShort")) {
-                            router.openDesktop(hub.activeDesktopTarget.target)
+                            router.openDesktop(hub.activeDesktopTarget.target, botId: botId)
                         }
                         .buttonStyle(.bordered)
                         Button(hub.t("switchBackLocal")) {
@@ -480,7 +480,7 @@ struct ChatView: View {
                         label: Label(hub.t("takeoverInline", ["reason": to.reason ?? ""]), systemImage: "hand.raised.fill")
                             .font(AppFont.font(.body)).foregroundStyle(p.pinkInk)
                     ) {
-                        Button(hub.t("handleAction")) { router.openDesktop(to.target ?? "local") }
+                        Button(hub.t("handleAction")) { router.openDesktop(to.target ?? "local", botId: to.botId) }
                             .buttonStyle(.bordered)
                         Button(hub.t("resumeShort")) { Task { try? await hub.resolveTakeover(to.id) } }
                             .buttonStyle(.borderedProminent).tint(pal.accent).foregroundStyle(pal.text)

@@ -942,4 +942,26 @@ class DeepLinkRouteTest {
         assertEquals(listOf("dark" to "en"), appliedAppearances)
         assertEquals(listOf(DeepLinkAction.Bot("coder", DeepLinkBotPanel.CHAT)), dispatched)
     }
+
+    @Test
+    fun takeoverDeepLinkCarriesBotIdAndSwitchesSelectedBot() {
+        val urlWithBot = ai.pebble.android.ui.nav.buildTakeoverDeepLink("virtual:1", "ops")
+        assertEquals("pebble://desktop?target=virtual%3A1&bot=ops", urlWithBot)
+        val route = DeepLinkRoute.parse(urlWithBot)
+        assertEquals(DeepLinkAction.Desktop(target = "virtual:1", botId = "ops"), route?.action)
+
+        val router = PebbleRouter()
+        router.selectedBotId = "coder"
+        assertTrue(router.applyDeepLink(route!!.action))
+        assertEquals("ops", router.selectedBotId)
+        assertEquals("ops", router.desktop?.botId)
+        assertEquals("virtual:1", router.desktop?.target)
+        assertEquals("desktop:virtual:1", router.botStages["ops"]?.activeTabId)
+        assertNull(router.botStages["coder"])
+
+        assertEquals(
+            "pebble://desktop?target=local",
+            ai.pebble.android.ui.nav.buildTakeoverDeepLink("", null),
+        )
+    }
 }

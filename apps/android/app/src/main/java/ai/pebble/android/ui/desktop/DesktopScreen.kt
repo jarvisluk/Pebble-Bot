@@ -139,7 +139,7 @@ fun DesktopScreen(
     val activeTab = stageState.activeTab
     val activeKind = activeTab?.kind ?: StageKind.NEW
 
-    var target by remember { mutableStateOf(initialTarget.ifEmpty { "local" }) }
+    var target by remember(initialTarget) { mutableStateOf(initialTarget.ifEmpty { "local" }) }
     var streaming by remember { mutableStateOf(true) }
     var preset by remember { mutableStateOf("auto") }
     var showText by remember { mutableStateOf(false) }
@@ -654,9 +654,19 @@ fun DesktopScreen(
                             botId = resolvedBotId,
                             compact = true,
                             inDesktopSidebar = true,
+                            onOpenDesktop = { dest, targetBotId ->
+                                val nextBot = targetBotId?.trim().orEmpty().ifEmpty { resolvedBotId }
+                                target = dest
+                                if (nextBot != resolvedBotId) {
+                                    chatBotId = nextBot
+                                }
+                                router.openDesktop(dest, botId = nextBot)
+                                showChatSidebarCompact = false
+                            },
                             onSelectBot = { nextId ->
                                 if (nextId != resolvedBotId) {
                                     chatBotId = nextId
+                                    router.desktop = router.desktop?.copy(botId = nextId)
                                     router.openBot(nextId)
                                 }
                             },
@@ -715,6 +725,7 @@ fun DesktopScreen(
                             onSelectBot = { nextId ->
                                 if (nextId != resolvedBotId) {
                                     chatBotId = nextId
+                                    router.desktop = router.desktop?.copy(botId = nextId)
                                     router.openBot(nextId)
                                 }
                             },
@@ -929,6 +940,14 @@ fun DesktopScreen(
                                 botId = resolvedBotId,
                                 compact = false,
                                 inDesktopSidebar = true,
+                                onOpenDesktop = { dest, targetBotId ->
+                                    val nextBot = targetBotId?.trim().orEmpty().ifEmpty { resolvedBotId }
+                                    target = dest
+                                    if (nextBot != resolvedBotId) {
+                                        chatBotId = nextBot
+                                    }
+                                    router.openDesktop(dest, botId = nextBot)
+                                },
                                 onSelectBot = null,
                                 onOpenStageRef = { bid, ref ->
                                     router.openStageRef(bid, ref)
@@ -1005,10 +1024,14 @@ fun DesktopScreen(
                                     store = store,
                                     isActive = activeKind == StageKind.DESKTOP_GRID,
                                     isStarted = isStarted,
-                                    onFocusTarget = { dest, label ->
+                                    onFocusTarget = { dest, label, takeoverBotId ->
+                                        val nextBot = takeoverBotId?.trim().orEmpty().ifEmpty { stageBotKey }
                                         target = dest
+                                        if (nextBot != stageBotKey && nextBot != "__global__") {
+                                            chatBotId = nextBot
+                                        }
                                         router.openStage(
-                                            botId = stageBotKey,
+                                            botId = nextBot,
                                             tab = StageStateOps.desktopTab(target = dest, title = label),
                                             replaceNew = false,
                                         )
@@ -1157,7 +1180,7 @@ fun DesktopScreen(
                                     inWideStage = isWide,
                                     onOpenDesktop = { dest ->
                                         target = dest
-                                        router.openDesktop(dest)
+                                        router.openDesktop(dest, botId = resolvedBotId)
                                     },
                                     onOpenRipple = { rid ->
                                         router.openRippleById(resolvedBotId.orEmpty(), rid)

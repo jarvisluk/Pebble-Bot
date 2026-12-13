@@ -544,12 +544,16 @@ extension HubStore {
                     let botName = item.botName ?? botObj?.displayName ?? item.botId ?? "Pebble"
                     let reason = (item.reason ?? "").isEmpty ? L.t("remoteDesktop") : (item.reason ?? "")
                     let tgt = (item.target ?? "").isEmpty ? "local" : (item.target ?? "local")
+                    let bid = (item.botId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    let deepLink = bid.isEmpty
+                        ? "pebble://desktop?target=\(enc(tgt))"
+                        : "pebble://desktop?target=\(enc(tgt))&bot=\(enc(bid))"
                     PushManager.shared.postLocalNotification(
                         id: "takeover-\(item.id)",
                         botId: item.botId,
                         title: botName,
                         body: reason,
-                        deepLink: "pebble://desktop?target=\(enc(tgt))",
+                        deepLink: deepLink,
                         botName: botName,
                         botAvatar: botObj?.avatar,
                         botColor: botObj?.color,

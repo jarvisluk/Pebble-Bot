@@ -42,8 +42,11 @@ func (m *Manager) handleTakeover(payload any) {
 			if reason == "" {
 				reason = "Manual action required"
 			}
-			deepLink := "pebble://desktop?target=" + url.QueryEscape(target)
 			botID := strings.TrimSpace(item.BotID)
+			deepLink := "pebble://desktop?target=" + url.QueryEscape(target)
+			if botID != "" {
+				deepLink += "&bot=" + url.QueryEscape(botID)
+			}
 			m.pushAlert(APSAlert{
 				Title:    "Remote desktop takeover needed",
 				Subtitle: compactPreview(target, 64),
@@ -51,11 +54,12 @@ func (m *Manager) handleTakeover(payload any) {
 			}, "time-sensitive", "takeover-"+target, deepLink, botID, target, "takeover")
 
 			now := time.Now()
-			m.pushDesktopActivity("desktop:"+target, target, "start", LiveActivityContentState{
+			m.pushDesktopActivity("desktop:"+target, target, botID, "start", LiveActivityContentState{
 				Phase:          "takeover",
 				StatusText:     "Waiting for takeover",
 				StartedAt:      float64(now.UnixMilli()) / 1000.0,
 				TakeoverReason: reason,
+				BotID:          botID,
 			})
 		}
 	}
@@ -72,7 +76,7 @@ func (m *Manager) handleTakeover(payload any) {
 
 	for _, target := range cleared {
 		now := time.Now()
-		m.pushDesktopActivity("desktop:"+target, target, "end", LiveActivityContentState{
+		m.pushDesktopActivity("desktop:"+target, target, "", "end", LiveActivityContentState{
 			Phase:      "completed",
 			StatusText: "Takeover completed",
 			StartedAt:  float64(now.UnixMilli()) / 1000.0,
@@ -307,9 +311,10 @@ func (m *Manager) pushAlert(alert APSAlert, level, collapseID, deepLink, botID, 
 	}
 }
 
-func (m *Manager) pushDesktopActivity(activityKey, target, event string, stateVal LiveActivityContentState) {
+func (m *Manager) pushDesktopActivity(activityKey, target, botID, event string, stateVal LiveActivityContentState) {
 	m.pushLiveActivity(activityKey, LiveActivityAttributes{
 		Kind:   "desktop",
+		BotID:  botID,
 		Target: target,
 	}, event, stateVal)
 }

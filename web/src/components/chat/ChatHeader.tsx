@@ -23,7 +23,7 @@ interface ChatHeaderProps {
   onOpenMenu: () => void;
   onToggleDesktop: () => void;
   onOpenStage?: () => void;
-  onOpenDesktopTarget: (target: string) => void;
+  onOpenDesktopTarget: (target: string, botId?: string) => void;
   onSwitchBackLocal?: () => void;
   onResolveTakeover: (to: TakeoverRequest) => void;
   detailOpen?: boolean;
@@ -245,7 +245,7 @@ export const ChatHeader: React.FC<ChatHeaderProps> = ({
           <button
             type="button"
             className="btn"
-            onClick={() => onOpenDesktopTarget(activeDeskTarget.target)}
+            onClick={() => onOpenDesktopTarget(activeDeskTarget.target, activeBot?.id)}
           >
             {t('openDesktop')}
           </button>
@@ -272,7 +272,7 @@ export const ChatHeader: React.FC<ChatHeaderProps> = ({
             type="button"
             id={inDesktopSidebar ? `${uid}-toBannerOpen` : 'toBannerOpen'}
             className="btn"
-            onClick={() => onOpenDesktopTarget(firstTakeover.target || 'local')}
+            onClick={() => onOpenDesktopTarget(firstTakeover.target || 'local', firstTakeover.botId)}
           >
             {t('openDesktop')}
           </button>

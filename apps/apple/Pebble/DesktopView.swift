@@ -128,6 +128,7 @@ struct DesktopView: View {
     private func switchBot(_ nextId: String) {
         guard !nextId.isEmpty, nextId != resolvedBotId else { return }
         chatBotId = nextId
+        router.desktop?.botId = nextId
         router.openBot(nextId)
     }
 
@@ -323,10 +324,12 @@ struct DesktopView: View {
                 StageDesktopGridView(
                     isActive: activeTab.kind == .desktopGrid,
                     inWideStage: isWide,
-                    onOpenScreen: { dest, label in
+                    onOpenScreen: { dest, label, takeoverBotId in
+                        let cleanBot = (takeoverBotId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                        let targetBot = !cleanBot.isEmpty ? cleanBot : resolvedBotId
                         target = dest
                         let tab = StageStateOps.desktopTab(target: dest, title: label)
-                        router.openStage(botId: resolvedBotId, tab: tab, replaceNew: false)
+                        router.openStage(botId: targetBot, tab: tab, replaceNew: false)
                     }
                 )
             } else if activeTab.kind == .new {

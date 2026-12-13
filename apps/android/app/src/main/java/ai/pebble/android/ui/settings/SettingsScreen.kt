@@ -193,7 +193,7 @@ fun SettingsDetailScreen(
     onBack: () -> Unit,
     onOpenConnect: () -> Unit,
     onOpenCreateBot: () -> Unit,
-    onOpenDesktop: (String) -> Unit,
+    onOpenDesktop: (String, String?) -> Unit,
 ) {
     val p = LocalPalette.current
     val scope = rememberCoroutineScope()
@@ -467,7 +467,7 @@ fun SettingsDetailScreen(
                         SettingsTab.DESKTOP -> DesktopSettingsTab(
                             store = store,
                             router = router,
-                            onOpenDesktop = onOpenDesktop,
+                            onOpenDesktop = { onOpenDesktop(it, null) },
                             onError = { error = it },
                             onSaved = { saved = it },
                         )

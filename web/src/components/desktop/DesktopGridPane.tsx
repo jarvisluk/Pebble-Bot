@@ -14,7 +14,7 @@ interface DesktopGridPaneProps {
   lang: ResolvedLang;
   selfHostId?: string;
   clientSameHost?: boolean;
-  onOpenScreen: (target: string, label: string) => void;
+  onOpenScreen: (target: string, label: string, botId?: string) => void;
   onTakeoversChange?: (items: TakeoverRequest[]) => void;
   onToast?: (msg: string) => void;
 }
@@ -249,7 +249,7 @@ export const DesktopGridPane: React.FC<DesktopGridPaneProps> = ({
                 type="button"
                 className="stage-screen-open"
                 aria-label={sc.name}
-                onClick={() => onOpenScreen(sc.id, sc.name)}
+                onClick={() => onOpenScreen(sc.id, sc.name, takeover?.botId)}
               />
 
               {(isAsleep || isOffline || isPermDenied) && (
@@ -292,7 +292,7 @@ export const DesktopGridPane: React.FC<DesktopGridPaneProps> = ({
                     className="stage-tile-action"
                     onClick={(e) => {
                       e.stopPropagation();
-                      onOpenScreen(sc.id, sc.name);
+                      onOpenScreen(sc.id, sc.name, takeover.botId);
                     }}
                   >
                     {t('stageTakeoverAction')}

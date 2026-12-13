@@ -733,7 +733,7 @@ struct BotListView: View {
             Label(hub.t("takeoverBanner", ["bot": to.botName ?? to.botId ?? "Bot", "reason": to.reason ?? ""]), systemImage: "hand.raised.fill")
                 .font(AppFont.font(.body)).foregroundStyle(p.pinkInk)
             FlowLayout(spacing: 8) {
-                Button(hub.t("desktopShort")) { router.openDesktop(to.target ?? "local") }
+                Button(hub.t("desktopShort")) { router.openDesktop(to.target ?? "local", botId: to.botId) }
                     .buttonStyle(.bordered)
                 Button(hub.t("resumeAI")) { Task { try? await hub.resolveTakeover(to.id) } }
                     .buttonStyle(.borderedProminent)
