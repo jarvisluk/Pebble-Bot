@@ -41,6 +41,7 @@ interface DialogShellProps {
   open: boolean;
   size?: 'sm' | 'md' | 'wide';
   busy?: boolean;
+  ariaLabelledBy?: string;
   onClose: () => void;
   children: React.ReactNode;
 }
@@ -49,6 +50,7 @@ const ProjectDialogShell: React.FC<DialogShellProps> = ({
   open,
   size = 'md',
   busy = false,
+  ariaLabelledBy,
   onClose,
   children,
 }) => {
@@ -73,6 +75,7 @@ const ProjectDialogShell: React.FC<DialogShellProps> = ({
       className="dlg-wrap open"
       role="dialog"
       aria-modal="true"
+      aria-labelledby={ariaLabelledBy}
       onMouseDown={(e) => {
         if (e.target === e.currentTarget && !busy) onClose();
       }}
@@ -351,10 +354,16 @@ export const ProjectFormDialog: React.FC<ProjectFormDialogProps> = ({
         : t('projectCreateSubmit');
 
   return (
-    <ProjectDialogShell open={open} size="wide" busy={submitting} onClose={onClose}>
+    <ProjectDialogShell
+      open={open}
+      size="wide"
+      busy={submitting}
+      ariaLabelledBy="projectFormDlgTitle"
+      onClose={onClose}
+    >
       <form className="prj-dlg-form" autoComplete="off" onSubmit={handleSubmit}>
         <div className="dlg-h dlg-h-col">
-          <h3>{isEdit ? t('projectEditTitle') : t('projectAdd')}</h3>
+          <h3 id="projectFormDlgTitle">{isEdit ? t('projectEditTitle') : t('projectAdd')}</h3>
           <p>{isEdit ? editProject?.config.id : modeHint}</p>
         </div>
 
@@ -806,10 +815,16 @@ export const AttachNodeDialog: React.FC<AttachNodeDialogProps> = ({
   };
 
   return (
-    <ProjectDialogShell open={open} size="md" busy={submitting} onClose={onClose}>
+    <ProjectDialogShell
+      open={open}
+      size="md"
+      busy={submitting}
+      ariaLabelledBy="projectAttachDlgTitle"
+      onClose={onClose}
+    >
       <form className="prj-dlg-form" autoComplete="off" onSubmit={handleSubmit}>
         <div className="dlg-h dlg-h-col">
-          <h3>{t('projectAttachNode')}</h3>
+          <h3 id="projectAttachDlgTitle">{t('projectAttachNode')}</h3>
           <p>{t('projectAttachDesc', { name: projectName })}</p>
         </div>
 
@@ -983,10 +998,16 @@ export const CheckoutNodeDialog: React.FC<CheckoutNodeDialogProps> = ({
   };
 
   return (
-    <ProjectDialogShell open={open} size="md" busy={submitting} onClose={onClose}>
+    <ProjectDialogShell
+      open={open}
+      size="md"
+      busy={submitting}
+      ariaLabelledBy="projectCheckoutDlgTitle"
+      onClose={onClose}
+    >
       <form className="prj-dlg-form" autoComplete="off" onSubmit={handleSubmit}>
         <div className="dlg-h dlg-h-col">
-          <h3>{t('projectCheckoutNode')}</h3>
+          <h3 id="projectCheckoutDlgTitle">{t('projectCheckoutNode')}</h3>
           <p>{t('projectCheckoutDesc', { name: projectName })}</p>
         </div>
 
@@ -1242,10 +1263,15 @@ export const ProjectHistoryDiffDialog: React.FC<ProjectHistoryDiffDialogProps> =
   const patchLines = diffResult?.patch ? diffResult.patch.split('\n') : [];
 
   return (
-    <ProjectDialogShell open={open} size="wide" onClose={onClose}>
+    <ProjectDialogShell
+      open={open}
+      size="wide"
+      ariaLabelledBy="projectInspectDlgTitle"
+      onClose={onClose}
+    >
       <div className="dlg-h">
         <div className="flex-1">
-          <h3>{t('projectInspectHistory')}</h3>
+          <h3 id="projectInspectDlgTitle">{t('projectInspectHistory')}</h3>
           <p>{projectName}</p>
         </div>
         <div className="prj-seg" role="tablist" aria-label={t('projectInspectHistory')}>
@@ -1477,9 +1503,15 @@ export const RemoveProjectDialog: React.FC<RemoveProjectDialogProps> = ({
   };
 
   return (
-    <ProjectDialogShell open={open} size="sm" busy={submitting} onClose={onClose}>
+    <ProjectDialogShell
+      open={open}
+      size="sm"
+      busy={submitting}
+      ariaLabelledBy="projectRemoveDlgTitle"
+      onClose={onClose}
+    >
       <div className="dlg-h dlg-h-col">
-        <h3>{t('projectRemoveTitle', { name: projectName })}</h3>
+        <h3 id="projectRemoveDlgTitle">{t('projectRemoveTitle', { name: projectName })}</h3>
       </div>
       <div className="dlg-b">
         <p>{t('projectRemoveDesc')}</p>

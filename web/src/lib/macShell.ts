@@ -15,7 +15,7 @@ export function installMacWindowDragBridge(): () => void {
   let dragArmed = false;
   const inBar = (t: EventTarget | null) =>
     t instanceof Element &&
-    Boolean(t.closest('.side-hd, .chat-hd, .set-hd')) &&
+    Boolean(t.closest('.side-hd, .chat-hd, .set-hd, .stage-topbar')) &&
     !t.closest('button, input, select, textarea, a, label');
 
   const onMouseDown = (e: MouseEvent) => {

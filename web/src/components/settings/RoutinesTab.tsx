@@ -365,13 +365,14 @@ export const RoutinesTab: React.FC<RoutinesTabProps> = ({
         className="dlg-wrap open"
         role="dialog"
         aria-modal="true"
+        aria-labelledby="rtFormDlgTitle"
         onMouseDown={(e) => {
           if (e.target === e.currentTarget && !rtSaving) setFormOpen(false);
         }}
       >
         <div className="dlg rt-set-form-dlg">
           <div className="dlg-hd">
-            <h2>{isEditing ? rtName || t('rtEditBtn') : t('rtAddForBot')}</h2>
+            <h2 id="rtFormDlgTitle">{isEditing ? rtName || t('rtEditBtn') : t('rtAddForBot')}</h2>
             <button
               type="button"
               className="ghost"
@@ -708,6 +709,7 @@ export const RoutinesTab: React.FC<RoutinesTabProps> = ({
             <input
               type="search"
               className="rt-set-search"
+              aria-label={t('rtSearchPh')}
               placeholder={t('rtSearchPh')}
               value={query}
               onChange={(e) => setQuery(e.target.value)}

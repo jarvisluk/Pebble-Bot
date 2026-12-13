@@ -678,6 +678,7 @@ export const ModelsTab: React.FC<ModelsTabProps> = ({
                       {b.name}
                     </div>
                     <select
+                      aria-label={`${b.name} ${t('harnessBackend')}`}
                       value={draft.harness}
                       disabled={installedHarnesses.length === 0}
                       onChange={(e) => {

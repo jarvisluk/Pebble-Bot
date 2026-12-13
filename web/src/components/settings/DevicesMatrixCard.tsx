@@ -636,7 +636,7 @@ export const DevicesMatrixCard: React.FC<DevicesMatrixCardProps> = ({
             />
 
             {selected && (
-              <aside className="panel dev-drawer open" role="dialog" aria-label={t('devicesDetailTitle')}>
+              <aside className="panel dev-drawer open" role="dialog" aria-modal="true" aria-label={t('devicesDetailTitle')}>
                 <div className="panel-hd">
                   <h3>{selected.kind === 'host' ? selected.host.name : selected.node.name || selected.node.id}</h3>
                   <button
@@ -792,7 +792,7 @@ export const DevicesMatrixCard: React.FC<DevicesMatrixCardProps> = ({
             )}
 
             {conflictOpen && (
-              <aside className="panel dev-drawer open" role="dialog" aria-label={t('devicesConflictTitle')}>
+              <aside className="panel dev-drawer open" role="dialog" aria-modal="true" aria-label={t('devicesConflictTitle')}>
                 <div className="panel-hd">
                   <h3>{t('devicesConflictTitle')}</h3>
                   <button

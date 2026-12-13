@@ -197,7 +197,7 @@
 
 .task-pill.busy {
   background: var(--s1);
-  color: var(--busy);
+  color: var(--busy-ink);
 }
 
 .task-pill.bad {
@@ -364,7 +364,7 @@
   padding: 8px 12px;
   border-radius: 8px;
   background: var(--s1);
-  color: var(--busy);
+  color: var(--busy-ink);
   font-size: var(--fs-xs);
   font-weight: 600;
 }
@@ -513,7 +513,6 @@
   border-radius: 999px;
   padding: 0 14px;
   font-size: var(--fs-sm);
-  outline: none;
   transition: border-color var(--dur-fast);
 }
 
@@ -1177,7 +1176,7 @@
   stroke-width: 1;
 }
 .ripple-graph-badge-txt {
-  font-size: 11px;
+  font-size: var(--fs-xs);
   font-weight: 600;
   fill: var(--text-2);
 }
@@ -1191,7 +1190,7 @@
   stroke-width: 2;
 }
 .ripple-graph-node-txt {
-  font-size: 12px;
+  font-size: var(--fs-xs);
   font-weight: 600;
   fill: var(--text);
 }
@@ -1218,11 +1217,13 @@
 .tree-toggle {
   position: absolute;
   right: 8px;
-  bottom: 7px;
+  bottom: 5px;
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 2px;
-  height: 20px;
+  min-width: 24px;
+  min-height: 24px;
   padding: 0 6px;
   border-radius: 999px;
   background: var(--s1);
@@ -1510,6 +1511,7 @@
   font-variant-numeric: tabular-nums;
 }
 .subchat-copy-btn {
+  min-height: 24px;
   padding: 2px 6px;
   border-radius: 6px;
   font-size: var(--fs-xs);
@@ -1609,7 +1611,7 @@
 .subchat-live-status {
   font-size: var(--fs-sm);
   font-weight: 600;
-  color: var(--busy);
+  color: var(--busy-ink);
 }
 .subchat-quota-card {
   display: flex;

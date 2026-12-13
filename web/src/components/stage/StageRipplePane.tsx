@@ -599,6 +599,7 @@ export const StageRipplePane: React.FC<StageRipplePaneProps> = ({
           {tab === 'board' && (
             <select
               className="ripple-filter-select"
+              aria-label={t('rippleFilterAll')}
               value={memberFilter}
               onChange={(e) => setMemberFilter(e.target.value)}
             >
@@ -743,6 +744,7 @@ export const StageRipplePane: React.FC<StageRipplePaneProps> = ({
                 <textarea
                   ref={rippleInputRef}
                   className="ripple-composer-input"
+                  aria-label={t('ripplePostPlaceholder')}
                   rows={2}
                   value={draft}
                   placeholder={t('ripplePostPlaceholder')}
@@ -772,12 +774,14 @@ export const StageRipplePane: React.FC<StageRipplePaneProps> = ({
                 <div className="ripple-add-row">
                   <input
                     type="text"
+                    aria-label={t('rippleAliasPh')}
                     value={newAlias}
                     placeholder={t('rippleAliasPh')}
                     onChange={(e) => setNewAlias(e.target.value)}
                     required
                   />
                   <select
+                    aria-label={t('rippleRoleWorker')}
                     value={newRole}
                     onChange={(e) =>
                       setNewRole(e.target.value as 'worker' | 'verifier' | 'reviewer')
@@ -788,6 +792,7 @@ export const StageRipplePane: React.FC<StageRipplePaneProps> = ({
                     <option value="reviewer">{t('rippleRoleReviewer')}</option>
                   </select>
                   <select
+                    aria-label={t('rippleIsolationWorktree')}
                     value={newIsolation}
                     onChange={(e) => setNewIsolation(e.target.value as 'worktree' | 'current')}
                   >
@@ -797,6 +802,7 @@ export const StageRipplePane: React.FC<StageRipplePaneProps> = ({
                 </div>
                 <textarea
                   rows={3}
+                  aria-label={t('rippleBriefPh')}
                   value={newBrief}
                   placeholder={t('rippleBriefPh')}
                   onChange={(e) => setNewBrief(e.target.value)}
@@ -880,6 +886,7 @@ export const StageRipplePane: React.FC<StageRipplePaneProps> = ({
                   <input
                     type="range"
                     className="ripple-graph-slider"
+                    aria-label={t('rippleTabGraph')}
                     min={1}
                     max={Math.max(posts.length, 1)}
                     value={Math.max(1, graphData.sliceCount)}

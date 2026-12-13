@@ -775,8 +775,9 @@ export const NetworkTab: React.FC<NetworkTabProps> = ({
           <summary className="set-card-desc">{t('tsAdvanced')}</summary>
           <div className="ts-adv-body">
             <div className="fld">
-              <label>{t('tsHostname')}</label>
+              <label htmlFor="netTsHostname">{t('tsHostname')}</label>
               <input
+                id="netTsHostname"
                 className="mono"
                 placeholder="bothub-mac"
                 value={tsHostnameIn}
@@ -784,13 +785,14 @@ export const NetworkTab: React.FC<NetworkTabProps> = ({
               />
             </div>
             <div className="fld">
-              <label>{t('tsAuthKey')}</label>
+              <label htmlFor="netTsAuthKey">{t('tsAuthKey')}</label>
               {tailscale?.authKeyEnvRef ? (
                 <div className="set-card-desc">
                   {t('tsAuthKeyEnvHint', { ref: tailscale.authKeyEnvRef })}
                 </div>
               ) : (
                 <input
+                  id="netTsAuthKey"
                   type="password"
                   className="mono"
                   placeholder={t('tsAuthKeyPh')}
@@ -801,8 +803,9 @@ export const NetworkTab: React.FC<NetworkTabProps> = ({
               )}
             </div>
             <div className="fld">
-              <label>{t('tsControlUrl')}</label>
+              <label htmlFor="netTsControlUrl">{t('tsControlUrl')}</label>
               <input
+                id="netTsControlUrl"
                 className="mono"
                 placeholder={t('tsControlUrlPh')}
                 autoComplete="off"

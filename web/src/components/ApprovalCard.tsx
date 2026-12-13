@@ -88,6 +88,7 @@ export const ApprovalCard: React.FC<ApprovalCardProps> = ({ approval, lang, onRe
       <input
         type="text"
         className="q-input apr-reason"
+        aria-label={t('approvalReasonPh')}
         disabled={submitting}
         placeholder={t('approvalReasonPh')}
         value={reason}

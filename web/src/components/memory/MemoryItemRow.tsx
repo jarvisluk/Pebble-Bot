@@ -223,6 +223,7 @@ export const MemoryItemRow: React.FC<MemoryItemRowProps> = ({
           <div className="fld">
             <label dangerouslySetInnerHTML={{ __html: t('memTitleLbl') }} />
             <input
+              aria-label={t('memTitlePh')}
               placeholder={t('memTitlePh')}
               value={editTitle}
               onChange={(e) => setEditTitle(e.target.value)}
@@ -231,7 +232,7 @@ export const MemoryItemRow: React.FC<MemoryItemRowProps> = ({
           <div className={compact ? 'stack6' : 'two'}>
             <div className="fld">
               <label>{t('memType')}</label>
-              <select value={editKind} onChange={(e) => setEditKind(e.target.value)}>
+              <select aria-label={t('memType')} value={editKind} onChange={(e) => setEditKind(e.target.value)}>
                 {MEMORY_KINDS.map(([k, lblKey]) => (
                   <option key={k} value={k}>
                     {t(lblKey)}
@@ -242,6 +243,7 @@ export const MemoryItemRow: React.FC<MemoryItemRowProps> = ({
             <div className="fld">
               <label dangerouslySetInnerHTML={{ __html: t('tagsOptional') }} />
               <input
+                aria-label={t('tagsPh')}
                 placeholder={t('tagsPh')}
                 value={editTags}
                 onChange={(e) => setEditTags(e.target.value)}
@@ -253,6 +255,7 @@ export const MemoryItemRow: React.FC<MemoryItemRowProps> = ({
             <textarea
               rows={3}
               className="ta-sm ta-font"
+              aria-label={t('memContent')}
               value={editText}
               onChange={(e) => setEditText(e.target.value)}
             />
@@ -260,6 +263,7 @@ export const MemoryItemRow: React.FC<MemoryItemRowProps> = ({
           <div className="fld">
             <label dangerouslySetInnerHTML={{ __html: t('memWhyLbl') }} />
             <input
+              aria-label={t('memWhyPh')}
               placeholder={t('memWhyPh')}
               value={editWhy}
               onChange={(e) => setEditWhy(e.target.value)}

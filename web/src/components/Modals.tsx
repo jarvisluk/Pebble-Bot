@@ -138,6 +138,9 @@ export const CreateBotModal: React.FC<CreateBotModalProps> = ({
     <div
       id="createDlg"
       className={`dlg-wrap${open ? ' open' : ''}`}
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="createDlgTitle"
       aria-hidden={!open}
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
@@ -149,14 +152,14 @@ export const CreateBotModal: React.FC<CreateBotModalProps> = ({
             <BotAvatar id={id || 'new'} bots={bots} avatar={avatar} color={color} />
           </div>
           <div>
-            <h3>{t('newBot')}</h3>
+            <h3 id="createDlgTitle">{t('newBot')}</h3>
             <p>{t('newBotSub')}</p>
           </div>
         </div>
         <div className="dlg-b">
           <div className="two">
             <div className="fld">
-              <label>{t('name')}</label>
+              <label htmlFor="fName">{t('name')}</label>
               <input
                 id="fName"
                 placeholder="Nix · Infra"
@@ -349,6 +352,9 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({ options, lang, onClo
     <div
       id="confirmDlg"
       className={`dlg-wrap${options ? ' open' : ''}`}
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="confirmTitle"
       aria-hidden={!options}
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
@@ -441,11 +447,18 @@ export const LoginModal: React.FC<LoginModalProps> = ({ open, lang, onSuccess })
   };
 
   return (
-    <div id="loginDlg" className={`dlg-wrap${open ? ' open' : ''}`} aria-hidden={!open}>
+    <div
+      id="loginDlg"
+      className={`dlg-wrap${open ? ' open' : ''}`}
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="loginDlgTitle"
+      aria-hidden={!open}
+    >
       <form id="loginForm" className="dlg sm" onSubmit={handleSubmit}>
         <div className="dlg-h">
           <div>
-            <h3>{t('tokenRequired')}</h3>
+            <h3 id="loginDlgTitle">{t('tokenRequired')}</h3>
             <p>{t('tokenHint')}</p>
           </div>
         </div>
@@ -453,6 +466,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({ open, lang, onSuccess })
           <div className="fld">
             <input
               id="loginToken"
+              aria-label={t('tokenRequired')}
               className="mono"
               type="password"
               placeholder="token"

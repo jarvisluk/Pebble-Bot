@@ -109,6 +109,7 @@ export const MemoryIndexEditor: React.FC<MemoryIndexEditorProps> = ({
         <textarea
           rows={compact ? 7 : 10}
           className={compact ? 'ta-md' : 'ta-lg'}
+          aria-label={t('memIndexPh')}
           spellCheck={false}
           placeholder={t('memIndexPh')}
           value={draft}
