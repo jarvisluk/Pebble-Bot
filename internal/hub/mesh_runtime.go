@@ -351,10 +351,16 @@ func (h *Hub) StartMesh() error {
 	var relay mesh.RelayTransport
 	relayAddr := meshCfg.EffectiveRelayAddr()
 	if relayAddr != "" {
-		rc, rerr := mesh.NewUDPRelayClient(id.PeerID, relayAddr)
+		relayToken := meshCfg.EffectiveRelayToken()
+		if relayToken == "" {
+			relayToken = strings.TrimSpace(os.Getenv("PEBBLE_RELAY_TOKEN"))
+		}
+		rctx, rcancel := context.WithTimeout(context.Background(), 10*time.Second)
+		rc, rerr := mesh.DialRelay(rctx, id.PeerID, relayAddr, relayToken)
+		rcancel()
 		if rerr != nil {
 			h.setMeshStartError(rerr)
-			return fmt.Errorf("connect mesh udp relay: %w", rerr)
+			return fmt.Errorf("connect mesh relay: %w", rerr)
 		}
 		relay = rc
 	}
@@ -442,7 +448,11 @@ func (h *Hub) StartMesh() error {
 	if la := mn.LocalAddr(); la != nil {
 		addrStr = la.String()
 	}
-	log.Printf("[mesh] started peer=%s listen=%s", id.PeerID.ShortString(), addrStr)
+	if relay != nil {
+		log.Printf("[mesh] started peer=%s listen=%s relay=%s", id.PeerID.ShortString(), addrStr, relay.URL())
+	} else {
+		log.Printf("[mesh] started peer=%s listen=%s", id.PeerID.ShortString(), addrStr)
+	}
 	return nil
 }
 

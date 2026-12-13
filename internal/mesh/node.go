@@ -229,6 +229,7 @@ type Node struct {
 	closeOnce sync.Once
 
 	mu           sync.RWMutex
+	relayInitMu  sync.Mutex
 	closed       bool
 	peerAddrs    map[PeerID][]string
 	conns        map[PeerID]*quic.Conn
@@ -343,9 +344,12 @@ func (n *Node) LocalAddr() net.Addr { return n.magic.LocalAddr() }
 // MagicConn returns the node's underlying MagicConn.
 func (n *Node) MagicConn() *MagicConn { return n.magic }
 
-// Link returns the shareable mesh:// link for this node's local UDP address.
 func (n *Node) Link() string {
-	return FormatPeerLink(n.id.PeerID, n.LocalAddr().String())
+	relayURL := ""
+	if r := n.magic.Relay(); r != nil {
+		relayURL = strings.TrimSpace(r.URL())
+	}
+	return FormatPeerLinkWithRelay(n.id.PeerID, n.LocalAddr().String(), relayURL)
 }
 
 func (n *Node) isPeerRevoked(peer PeerID) bool {
@@ -447,22 +451,41 @@ func (n *Node) DisconnectPeer(peer PeerID) {
 	}
 }
 
-// DialTarget resolves and connects to a peer target string (mesh://..., peerID@addr, peerID, or host:port).
 func (n *Node) DialTarget(ctx context.Context, target string) (PeerID, error) {
-	expected, addr, err := ParsePeerTarget(target)
+	parsed, err := ParsePeerTargetFull(target)
 	if err != nil {
 		return ZeroPeerID, err
 	}
-	if addr != "" {
-		return n.DialAddr(ctx, addr, expected)
+	if parsed.Relay != "" && n.magic.Relay() == nil {
+		n.relayInitMu.Lock()
+		if n.magic.Relay() == nil && n.ctx.Err() == nil {
+			rc, rerr := DialRelay(ctx, n.id.PeerID, parsed.Relay, "")
+			if rerr == nil {
+				if n.ctx.Err() != nil {
+					_ = rc.Close()
+				} else {
+					n.magic.SetRelay(rc)
+				}
+			} else if parsed.Addr == "" {
+				n.relayInitMu.Unlock()
+				return ZeroPeerID, rerr
+			}
+		}
+		n.relayInitMu.Unlock()
 	}
-	if expected == nil || expected.IsZero() {
-		return ZeroPeerID, ErrUnknownPeer
+	if parsed.Peer != nil && !parsed.Peer.IsZero() {
+		if parsed.Addr != "" {
+			n.AddPeer(*parsed.Peer, parsed.Addr)
+		}
+		if _, err := n.DialPeer(ctx, *parsed.Peer); err != nil {
+			return ZeroPeerID, err
+		}
+		return *parsed.Peer, nil
 	}
-	if _, err := n.DialPeer(ctx, *expected); err != nil {
-		return ZeroPeerID, err
+	if parsed.Addr != "" {
+		return n.DialAddr(ctx, parsed.Addr, nil)
 	}
-	return *expected, nil
+	return ZeroPeerID, ErrUnknownPeer
 }
 
 // DialAddr dials a remote peer at UDP address addr, optionally pinning expectedPeer,

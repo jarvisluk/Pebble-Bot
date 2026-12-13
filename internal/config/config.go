@@ -935,6 +935,7 @@ type MeshConfig struct {
 	Enabled    *bool  `json:"enabled,omitempty"`
 	ListenAddr string `json:"listenAddr,omitempty"`
 	RelayAddr  string `json:"relayAddr,omitempty"`
+	RelayToken string `json:"relayToken,omitempty"`
 }
 
 func (m *MeshConfig) IsEnabled() bool {
@@ -955,6 +956,13 @@ func (m *MeshConfig) EffectiveRelayAddr() string {
 		return ""
 	}
 	return strings.TrimSpace(m.RelayAddr)
+}
+
+func (m *MeshConfig) EffectiveRelayToken() string {
+	if m == nil {
+		return ""
+	}
+	return strings.TrimSpace(m.RelayToken)
 }
 
 type HubConfig struct {

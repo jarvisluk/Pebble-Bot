@@ -98,14 +98,20 @@ func (t *MeshTransport) AddPeer(peer mesh.PeerID, addrs ...string) {
 	t.node.AddPeer(peer, addrs...)
 }
 
-// ParseMeshLink parses a mesh:// link or peer target into an optional PeerID and UDP address.
 func ParseMeshLink(raw string) (*mesh.PeerID, string, error) {
 	return mesh.ParsePeerTarget(raw)
 }
 
-// FormatMeshLink formats a PeerID and UDP host:port as a mesh:// link.
+func ParseMeshLinkFull(raw string) (mesh.ParsedPeerTarget, error) {
+	return mesh.ParsePeerTargetFull(raw)
+}
+
 func FormatMeshLink(peer mesh.PeerID, addr string) string {
 	return mesh.FormatPeerLink(peer, addr)
+}
+
+func FormatMeshLinkWithRelay(peer mesh.PeerID, addr, relay string) string {
+	return mesh.FormatPeerLinkWithRelay(peer, addr, relay)
 }
 
 // Listen exposes incoming streams of the configured StreamKind as a standard net.Listener.

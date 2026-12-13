@@ -124,7 +124,12 @@ func ParsePeerID(raw string) (PeerID, error) {
 	return id, nil
 }
 
-// FormatPeerLink formats a PeerID and optional UDP host:port as a mesh:// link.
+type ParsedPeerTarget struct {
+	Peer  *PeerID
+	Addr  string
+	Relay string
+}
+
 func FormatPeerLink(peer PeerID, addr string) string {
 	addr = strings.TrimSpace(addr)
 	if addr == "" {
@@ -133,48 +138,60 @@ func FormatPeerLink(peer PeerID, addr string) string {
 	return "mesh://" + peer.String() + "@" + addr
 }
 
-// ParsePeerTarget parses a peer target string in any of the following forms:
-//   - mesh://<peerID>@<host:port>
-//   - mesh://<peerID>
-//   - <peerID>@<host:port>
-//   - <peerID>
-//   - <host:port>
+func FormatPeerLinkWithRelay(peer PeerID, addr, relay string) string {
+	base := FormatPeerLink(peer, addr)
+	r := strings.TrimSpace(relay)
+	if r == "" {
+		return base
+	}
+	return base + "?relay=" + url.QueryEscape(r)
+}
+
 func ParsePeerTarget(raw string) (peer *PeerID, addr string, err error) {
+	parsed, err := ParsePeerTargetFull(raw)
+	if err != nil {
+		return nil, "", err
+	}
+	return parsed.Peer, parsed.Addr, nil
+}
+
+func ParsePeerTargetFull(raw string) (ParsedPeerTarget, error) {
 	s := strings.TrimSpace(raw)
 	if s == "" {
-		return nil, "", errors.New("empty mesh target")
+		return ParsedPeerTarget{}, errors.New("empty mesh target")
 	}
 
 	if strings.Contains(s, "://") {
 		u, uerr := url.Parse(s)
 		if uerr != nil || !strings.EqualFold(u.Scheme, "mesh") {
-			return nil, "", fmt.Errorf("invalid mesh link %q", raw)
+			return ParsedPeerTarget{}, fmt.Errorf("invalid mesh link %q", raw)
 		}
+		relay := strings.TrimSpace(u.Query().Get("relay"))
 		if u.User != nil {
 			id, perr := ParsePeerID(u.User.Username())
 			if perr != nil {
-				return nil, "", fmt.Errorf("invalid peer id in mesh link: %w", perr)
+				return ParsedPeerTarget{}, fmt.Errorf("invalid peer id in mesh link: %w", perr)
 			}
 			host := strings.TrimSpace(u.Host)
 			if host == "" {
-				return &id, "", nil
+				return ParsedPeerTarget{Peer: &id, Relay: relay}, nil
 			}
 			if _, _, herr := net.SplitHostPort(host); herr != nil {
-				return nil, "", fmt.Errorf("invalid mesh address %q: %w", host, herr)
+				return ParsedPeerTarget{}, fmt.Errorf("invalid mesh address %q: %w", host, herr)
 			}
-			return &id, host, nil
+			return ParsedPeerTarget{Peer: &id, Addr: host, Relay: relay}, nil
 		}
 		host := strings.TrimSpace(u.Host)
 		if host == "" {
-			host = strings.TrimPrefix(strings.TrimSpace(u.Path), "/")
+			host = strings.Trim(strings.TrimSpace(u.Path), "/")
 		}
 		if id, perr := ParsePeerID(host); perr == nil {
-			return &id, "", nil
+			return ParsedPeerTarget{Peer: &id, Relay: relay}, nil
 		}
 		if _, _, herr := net.SplitHostPort(host); herr != nil {
-			return nil, "", fmt.Errorf("invalid mesh link target %q", raw)
+			return ParsedPeerTarget{}, fmt.Errorf("invalid mesh link target %q", raw)
 		}
-		return nil, host, nil
+		return ParsedPeerTarget{Addr: host, Relay: relay}, nil
 	}
 
 	if at := strings.IndexByte(s, '@'); at >= 0 {
@@ -182,24 +199,24 @@ func ParsePeerTarget(raw string) (peer *PeerID, addr string, err error) {
 		right := strings.TrimSpace(s[at+1:])
 		id, perr := ParsePeerID(left)
 		if perr != nil {
-			return nil, "", fmt.Errorf("invalid peer id %q: %w", left, perr)
+			return ParsedPeerTarget{}, fmt.Errorf("invalid peer id %q: %w", left, perr)
 		}
 		if right == "" {
-			return &id, "", nil
+			return ParsedPeerTarget{Peer: &id}, nil
 		}
 		if _, _, herr := net.SplitHostPort(right); herr != nil {
-			return nil, "", fmt.Errorf("invalid peer address %q: %w", right, herr)
+			return ParsedPeerTarget{}, fmt.Errorf("invalid peer address %q: %w", right, herr)
 		}
-		return &id, right, nil
+		return ParsedPeerTarget{Peer: &id, Addr: right}, nil
 	}
 
 	if id, perr := ParsePeerID(s); perr == nil {
-		return &id, "", nil
+		return ParsedPeerTarget{Peer: &id}, nil
 	}
 	if _, _, herr := net.SplitHostPort(s); herr == nil {
-		return nil, s, nil
+		return ParsedPeerTarget{Addr: s}, nil
 	}
-	return nil, "", fmt.Errorf("invalid mesh peer target %q (expected peerID, host:port, peerID@host:port, or mesh://...)", raw)
+	return ParsedPeerTarget{}, fmt.Errorf("invalid mesh peer target %q (expected peerID, host:port, peerID@host:port, or mesh://...)", raw)
 }
 
 // Identity holds a peer's Ed25519 keypair and derived PeerID.

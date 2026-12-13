@@ -73,6 +73,7 @@ type ParsedLink struct {
 	Token      string
 	MeshPeerID *mesh.PeerID
 	Addr       string
+	Relay      string
 }
 
 func ParseAnyLink(raw string) (*ParsedLink, error) {
@@ -90,7 +91,7 @@ func ParseAnyLink(raw string) (*ParsedLink, error) {
 	switch scheme {
 	case "mesh":
 		cleanTrim := strings.TrimRight(cleanLink, "/")
-		pid, addr, merr := ParseMeshLink(cleanTrim)
+		parsed, merr := ParseMeshLinkFull(cleanTrim)
 		if merr != nil {
 			return nil, merr
 		}
@@ -98,8 +99,9 @@ func ParseAnyLink(raw string) (*ParsedLink, error) {
 			Scheme:     "mesh",
 			CleanLink:  cleanTrim,
 			Token:      tok,
-			MeshPeerID: pid,
-			Addr:       addr,
+			MeshPeerID: parsed.Peer,
+			Addr:       parsed.Addr,
+			Relay:      parsed.Relay,
 		}, nil
 	case "tailcat":
 		addr, port, terr := ParseLink(cleanLink)
@@ -141,7 +143,7 @@ func ParseAnyLink(raw string) (*ParsedLink, error) {
 func ConnectMesh(ctx context.Context, rawLink string, opts MeshTransportOptions) (dial func(context.Context) (net.Conn, error), closeFn func() error, err error) {
 	cleanLink, _ := ExtractTokenFromLink(rawLink)
 	cleanLink = strings.TrimRight(strings.TrimSpace(cleanLink), "/")
-	if _, _, perr := ParseMeshLink(cleanLink); perr != nil {
+	if _, perr := ParseMeshLinkFull(cleanLink); perr != nil {
 		return nil, nil, perr
 	}
 	if opts.StreamKind == 0 {
