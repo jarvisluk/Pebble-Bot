@@ -453,6 +453,18 @@
   align-self: flex-start;
 }
 
+.desk-side .sc-card,
+.stage-chat .sc-card {
+  background: var(--s1);
+}
+
+.desk-side .sc-input,
+.desk-side .sc-textarea,
+.stage-chat .sc-input,
+.stage-chat .sc-textarea {
+  background: var(--card);
+}
+
 .sc-receipt-badge {
   font-size: var(--fs-xs);
   font-weight: 500;

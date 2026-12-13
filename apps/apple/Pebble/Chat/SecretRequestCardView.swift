@@ -249,6 +249,10 @@ struct SecretRequestCardView: View {
         }
     }
 
+    private var inputSurface: Color {
+        inSidebar ? p.card : p.s1
+    }
+
     private func multiFieldRow(_ f: SecretFieldSpec) -> some View {
         let binding = Binding<String>(
             get: { fieldValues[f.name] ?? "" },
@@ -287,7 +291,7 @@ struct SecretRequestCardView: View {
             .padding(.horizontal, 10)
             .padding(.vertical, 6)
             .frame(minHeight: platformMinHitTarget)
-            .background(p.s1, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .background(inputSurface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
     }
 
@@ -319,7 +323,7 @@ struct SecretRequestCardView: View {
         .padding(.horizontal, 10)
         .padding(.vertical, 6)
         .frame(minHeight: platformMinHitTarget)
-        .background(p.s1, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .background(inputSurface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 
     private var multilineFieldRow: some View {
@@ -345,7 +349,7 @@ struct SecretRequestCardView: View {
                 .hubSecretInputSemantics(kind: nil, allowAutofill: false)
                 .frame(minHeight: 72, maxHeight: 140)
                 .padding(8)
-                .background(p.s1, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .background(inputSurface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                 .disabled(submitting)
         }
     }
