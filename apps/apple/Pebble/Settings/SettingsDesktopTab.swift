@@ -29,15 +29,14 @@ struct SettingsDesktopTab: View {
     }
 
     private func targetDisplayLabel(_ tr: DesktopTarget) -> String {
-        if tr.isSelf == true || tr.id == "local" {
-            let n = (tr.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            if n.isEmpty || n == hub.t("localDesktopName") || n == "This Device" {
-                return hub.t("localDesktopName")
+        let base = hub.desktopTargetDisplayName(tr)
+        if hub.isSelfControlDesktopTarget(tr.id) {
+            if base == hub.t("localDesktopName") {
+                return base
             }
-            return hub.t("desktopDeviceThisDevice", ["name": n])
+            return hub.t("desktopDeviceThisDevice", ["name": base])
         }
-        let n = (tr.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        return n.isEmpty ? tr.id : n
+        return base
     }
 
     private var selectedTargetObj: DesktopTarget? {

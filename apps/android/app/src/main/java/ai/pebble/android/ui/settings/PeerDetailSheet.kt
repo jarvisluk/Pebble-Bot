@@ -116,7 +116,7 @@ internal fun PeerDetailSheet(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
-                if (peer.isSelf) {
+                if (peer.isClientDevice == true) {
                     TagPill(store.t("meshThisDeviceBadge"), p.s2, p.text)
                 }
                 TagPill(

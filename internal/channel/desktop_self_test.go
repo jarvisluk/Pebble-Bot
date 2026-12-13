@@ -224,6 +224,11 @@ func TestSelfControlGuardAcrossDesktopEndpoints(t *testing.T) {
 		t.Fatalf("POST /api/desktop/focus same-host = %d %+v, want 403 %s", resp.StatusCode, focusErr, ErrCodeSelfControlBlocked)
 	}
 
+	resp, claimErr := doJSON(http.MethodPost, "/api/desktop/control/claim", `{"target":"local","clientId":"self-cli","clientName":"MacBook"}`, sameHostHeaders)
+	if resp.StatusCode != http.StatusForbidden || claimErr["code"] != ErrCodeSelfControlBlocked {
+		t.Fatalf("POST /api/desktop/control/claim same-host = %d %+v, want 403 %s", resp.StatusCode, claimErr, ErrCodeSelfControlBlocked)
+	}
+
 	resp, _ = doJSON(http.MethodGet, "/api/desktop/frame?target=local", "", sameHostHeaders)
 	if resp.StatusCode == http.StatusForbidden {
 		t.Fatalf("GET /api/desktop/frame same-host should allow direct view-only fetch, got 403")

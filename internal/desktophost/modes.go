@@ -394,9 +394,11 @@ func (h *Host) startRemote(ctx context.Context, rawLink, overrideToken string, d
 	h.mu.Unlock()
 
 	srv := &http.Server{
-		Handler: newRemoteProxyHandler(upstream, tr, func(resp *http.Response) error {
+		Handler: newRemoteProxyHandlerWithIdentity(upstream, tr, func(resp *http.Response) error {
 			h.syncRemoteTokenFromResponse(resp)
 			return nil
+		}, func() (string, string) {
+			return readLocalHostID(h.dir), h.currentNodeID()
 		}),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
@@ -443,11 +445,49 @@ func requireSameOrigin(next http.Handler) http.Handler {
 	})
 }
 
+func isMobileProxyRequest(r *http.Request) bool {
+	if r == nil {
+		return false
+	}
+	client := strings.ToLower(strings.TrimSpace(r.Header.Get("X-Pebble-Client")))
+	if client == "android" || client == "ios" || client == "ipados" {
+		return true
+	}
+	plat := strings.ToLower(strings.TrimSpace(r.Header.Get("X-Pebble-Client-Platform")))
+	if plat == "ios" || plat == "ipados" || plat == "android" {
+		return true
+	}
+	ua := strings.ToLower(r.UserAgent())
+	return strings.Contains(ua, "iphone") ||
+		strings.Contains(ua, "ipad") ||
+		strings.Contains(ua, "ipod") ||
+		strings.Contains(ua, "android") ||
+		strings.Contains(ua, "mobile")
+}
+
 func newRemoteProxyHandler(upstream *url.URL, tr http.RoundTripper, modifyResponse func(*http.Response) error) http.Handler {
+	return newRemoteProxyHandlerWithIdentity(upstream, tr, modifyResponse, nil)
+}
+
+func newRemoteProxyHandlerWithIdentity(
+	upstream *url.URL,
+	tr http.RoundTripper,
+	modifyResponse func(*http.Response) error,
+	clientIdentity func() (hostID, nodeID string),
+) http.Handler {
 	rp := &httputil.ReverseProxy{
 		Transport:     tr,
 		FlushInterval: -1,
 		Rewrite: func(pr *httputil.ProxyRequest) {
+			if clientIdentity != nil && !isMobileProxyRequest(pr.In) {
+				hostID, nodeID := clientIdentity()
+				if hostID != "" && strings.TrimSpace(pr.Out.Header.Get("X-Pebble-Client-Host-Id")) == "" {
+					pr.Out.Header.Set("X-Pebble-Client-Host-Id", hostID)
+				}
+				if nodeID != "" && strings.TrimSpace(pr.Out.Header.Get("X-Pebble-Client-Node-Id")) == "" {
+					pr.Out.Header.Set("X-Pebble-Client-Node-Id", nodeID)
+				}
+			}
 			if upstream != nil {
 				pr.Out.URL.Scheme = upstream.Scheme
 				pr.Out.URL.Host = upstream.Host

@@ -227,6 +227,14 @@ class PebbleStore(context: Context) {
             targets = desktopTargets,
         )
 
+    fun desktopTargetDisplayName(target: DesktopTarget): String {
+        val raw = target.name?.trim().orEmpty()
+        if (raw.isNotEmpty() && raw != "This Device") {
+            return raw
+        }
+        return if (target.id == "local") t("localDesktopName") else target.id
+    }
+
     companion object {
         fun isSemVerNewer(candidate: String, current: String): Boolean = isSemVerNewerImpl(candidate, current)
 

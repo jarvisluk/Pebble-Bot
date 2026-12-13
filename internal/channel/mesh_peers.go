@@ -18,6 +18,7 @@ type meshPeerView struct {
 	ID                  string            `json:"id"`
 	Name                string            `json:"name"`
 	IsSelf              bool              `json:"isSelf"`
+	IsClientDevice      *bool             `json:"isClientDevice,omitempty"`
 	Online              bool              `json:"online"`
 	OS                  string            `json:"os,omitempty"`
 	Arch                string            `json:"arch,omitempty"`
@@ -393,6 +394,30 @@ func (s *HTTPServer) buildMeshPeersView(
 	}
 
 	return peers, sched
+}
+
+func (s *HTTPServer) annotateMeshPeersClientDevice(r *http.Request, peers []meshPeerView) {
+	if r == nil || len(peers) == 0 {
+		return
+	}
+	nonMobile := isNonMobileClient(r)
+	sameHost := s.isSameHostInteractiveClient(r)
+	clientHostID := strings.TrimSpace(r.Header.Get(headerClientHostID))
+	clientNodeID := strings.TrimSpace(r.Header.Get(headerClientNodeID))
+	for i := range peers {
+		matched := false
+		if nonMobile {
+			if peers[i].IsSelf {
+				matched = sameHost
+			} else if clientHostID != "" && strings.EqualFold(peers[i].ID, clientHostID) {
+				matched = true
+			} else if clientNodeID != "" && strings.EqualFold(peers[i].ID, clientNodeID) {
+				matched = true
+			}
+		}
+		v := matched
+		peers[i].IsClientDevice = &v
+	}
 }
 
 func (s *HTTPServer) currentMeshPeersSnapshot(ctx context.Context) []meshPeerView {

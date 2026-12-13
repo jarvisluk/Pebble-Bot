@@ -248,3 +248,45 @@ type roundTripperFunc func(*http.Request) (*http.Response, error)
 func (f roundTripperFunc) RoundTrip(r *http.Request) (*http.Response, error) {
 	return f(r)
 }
+
+func TestRemoteProxyInjectsDesktopClientIdentityHeaders(t *testing.T) {
+	var seenHostID, seenNodeID string
+	rt := roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+		seenHostID = r.Header.Get("X-Pebble-Client-Host-Id")
+		seenNodeID = r.Header.Get("X-Pebble-Client-Node-Id")
+		rec := httptest.NewRecorder()
+		rec.WriteHeader(http.StatusOK)
+		return rec.Result(), nil
+	})
+	h := newRemoteProxyHandlerWithIdentity(nil, rt, nil, func() (string, string) {
+		return "macbook-host", "macbook-node"
+	})
+
+	reqBrowser := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:3790/api/desktop/targets", nil)
+	reqBrowser.Host = "127.0.0.1:3790"
+	reqBrowser.Header.Set("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)")
+	recBrowser := httptest.NewRecorder()
+	h.ServeHTTP(recBrowser, reqBrowser)
+	if recBrowser.Code != http.StatusOK || seenHostID != "macbook-host" || seenNodeID != "macbook-node" {
+		t.Fatalf("desktop browser proxy headers: code=%d host=%q node=%q", recBrowser.Code, seenHostID, seenNodeID)
+	}
+
+	reqNative := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:3790/api/desktop/targets", nil)
+	reqNative.Host = "127.0.0.1:3790"
+	reqNative.Header.Set("X-Pebble-Client-Host-Id", "custom-host")
+	reqNative.Header.Set("X-Pebble-Client-Node-Id", "custom-node")
+	recNative := httptest.NewRecorder()
+	h.ServeHTTP(recNative, reqNative)
+	if seenHostID != "custom-host" || seenNodeID != "custom-node" {
+		t.Fatalf("proxy must preserve explicit client headers, got host=%q node=%q", seenHostID, seenNodeID)
+	}
+
+	reqMobile := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:3790/api/desktop/targets", nil)
+	reqMobile.Host = "127.0.0.1:3790"
+	reqMobile.Header.Set("X-Pebble-Client", "ios")
+	recMobile := httptest.NewRecorder()
+	h.ServeHTTP(recMobile, reqMobile)
+	if seenHostID != "" || seenNodeID != "" {
+		t.Fatalf("mobile request must not get desktop identity injected, got host=%q node=%q", seenHostID, seenNodeID)
+	}
+}

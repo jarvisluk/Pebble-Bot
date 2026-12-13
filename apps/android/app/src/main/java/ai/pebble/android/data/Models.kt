@@ -1522,6 +1522,7 @@ data class MeshPeerItem(
     val id: String,
     val name: String,
     val isSelf: Boolean = false,
+    val isClientDevice: Boolean? = null,
     val online: Boolean = false,
     val os: String? = null,
     val arch: String? = null,

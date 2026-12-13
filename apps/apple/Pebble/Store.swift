@@ -262,6 +262,34 @@ final class HubStore {
         desktopClientSameHost ?? serverInfo?.clientSameHost
     }
 
+    func desktopTargetDisplayName(_ target: DesktopTarget) -> String {
+        let raw = (target.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !raw.isEmpty && raw != "This Device" {
+            return raw
+        }
+        return target.id == "local" ? t("localDesktopName") : target.id
+    }
+
+    func isThisDevicePeer(_ peer: MeshPeerItem) -> Bool {
+        if let explicit = peer.isClientDevice {
+            return explicit
+        }
+        guard platformCanHostLocalDesktop else {
+            return false
+        }
+        let ident = PlatformDesktopIdentityStore.shared.snapshot()
+        if !ident.hostId.isEmpty, peer.id.caseInsensitiveCompare(ident.hostId) == .orderedSame {
+            return true
+        }
+        if !ident.nodeId.isEmpty, peer.id.caseInsensitiveCompare(ident.nodeId) == .orderedSame {
+            return true
+        }
+        if peer.isSelf {
+            return effectiveClientSameHost ?? (managedMode ? !managedIsRemote : DesktopTargetResolver.isLoopbackURL(baseURL))
+        }
+        return false
+    }
+
     func isSelfControlDesktopTarget(_ target: String) -> Bool {
         let descriptors = desktopTargets.map {
             DesktopTargetDescriptor(

@@ -601,7 +601,12 @@ func (s *HTTPServer) handleDesktopControlClaim(w http.ResponseWriter, r *http.Re
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
 		return
 	}
-	target := s.normalizeCoordTarget(s.resolveDesktopTarget(r, body.Target))
+	rawTarget := s.resolveDesktopTarget(r, body.Target)
+	if s.isSelfControlTarget(r, rawTarget) {
+		writeSelfControlBlockedErr(w)
+		return
+	}
+	target := s.normalizeCoordTarget(rawTarget)
 	clientID := desktopClientIDFromRequest(r, body.ClientID)
 	st, err := s.desktopCoord().ClaimControl(target, clientID, body.ClientName, body.Force)
 	if err != nil {
