@@ -1,7 +1,4 @@
 import SwiftUI
-#if os(iOS)
-import PhotosUI
-#endif
 import UniformTypeIdentifiers
 
 struct ChatComposerView: View {
@@ -40,14 +37,8 @@ struct ChatComposerView: View {
     @State private var sending = false
     @State private var mentions: [MentionCandidate] = []
     @State private var mentionTask: Task<Void, Never>?
-    @State private var pickerPresentTask: Task<Void, Never>?
     @State private var acDismissed = false
     @State private var pendingAttachments: [PendingAttachment] = []
-    @State private var showPhotoPicker = false
-    #if os(iOS)
-    @State private var selectedPhotoItems: [PhotosPickerItem] = []
-    #endif
-    @State private var showFileImporter = false
     @State private var showChatSettings = false
     @State private var composerDropTargeted = false
     @State private var clipboardHasAttachments = false
@@ -397,8 +388,6 @@ struct ChatComposerView: View {
         .padding(.bottom, inDesktopSidebar ? 10 : 8)
         .frame(maxWidth: .infinity)
         .task(id: resolvedDraftKey) {
-            pickerPresentTask?.cancel()
-            pickerPresentTask = nil
             let key = resolvedDraftKey
             hydratedDraftKey = ""
             input = hub.chatDraft(for: key)
@@ -407,8 +396,6 @@ struct ChatComposerView: View {
             mentions = []
             acDismissed = false
             showChatSettings = false
-            showPhotoPicker = false
-            showFileImporter = false
         }
         .onChange(of: input) { _, next in
             guard hydratedDraftKey == resolvedDraftKey, !resolvedDraftKey.isEmpty else { return }
@@ -426,8 +413,6 @@ struct ChatComposerView: View {
             hub.setChatDraftAttachments(pendingAttachments, for: resolvedDraftKey)
         }
         .onDisappear {
-            pickerPresentTask?.cancel()
-            pickerPresentTask = nil
             if hydratedDraftKey == resolvedDraftKey, !resolvedDraftKey.isEmpty {
                 hub.setChatDraft(input, for: resolvedDraftKey)
                 hub.setChatDraftAttachments(pendingAttachments, for: resolvedDraftKey)
@@ -452,46 +437,6 @@ struct ChatComposerView: View {
             if let urls = pendingDrop?.urls {
                 importFileURLs(urls)
             }
-        }
-        #if os(iOS)
-        .background {
-            Color.clear
-                .photosPicker(isPresented: $showPhotoPicker, selection: $selectedPhotoItems, maxSelectionCount: 5, matching: .images)
-        }
-        .onChange(of: selectedPhotoItems) { _, items in
-            guard !items.isEmpty else { return }
-            let picked = items
-            selectedPhotoItems = []
-            sendErr = ""
-            let ts = Int(Date().timeIntervalSince1970)
-            for (idx, item) in picked.enumerated() {
-                Task {
-                    guard let raw = try? await item.loadTransferable(type: Data.self) else {
-                        sendErr = hub.t("uploadFailed")
-                        return
-                    }
-                    let norm = await Task.detached(priority: .userInitiated) {
-                        hubNormalizeWebImageData(raw, filename: "photo_\(ts)_\(idx).jpg", mimeType: "image/jpeg")
-                    }.value
-                    _ = enqueueUpload(data: norm.data, filename: norm.filename, mimeType: norm.mimeType, isImage: true)
-                }
-            }
-        }
-        #endif
-        .background {
-            Color.clear
-                .fileImporter(isPresented: $showFileImporter, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
-                    switch result {
-                    case .success(let urls):
-                        sendErr = ""
-                        importFileURLs(urls)
-                    case .failure(let err):
-                        let nsErr = err as NSError
-                        if nsErr.domain != NSCocoaErrorDomain || nsErr.code != NSUserCancelledError {
-                            sendErr = errText(err, hub.t("uploadFailed"))
-                        }
-                    }
-                }
         }
         .sensoryFeedback(.impact(weight: .light), trigger: sendFeedbackSeq)
         .sensoryFeedback(.impact(weight: .medium), trigger: stopFeedbackSeq)
@@ -548,6 +493,8 @@ struct ChatComposerView: View {
                 }
             )
             .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+            .onTapGesture { focusRequestSeq += 1 }
             .onChange(of: input) { _, v in
                     acDismissed = false
                     if v.count > 8000 { input = String(v.prefix(8000)) }
@@ -570,11 +517,23 @@ struct ChatComposerView: View {
                 Menu {
                     if platformSupportsPhotoPicker {
                         Button {
-                            schedulePickerPresentation { showPhotoPicker = true }
+                            sendErr = ""
+                            hubPresentPhotoPicker(maxSelectionCount: 5) { photos in
+                                for photo in photos {
+                                    _ = enqueueUpload(data: photo.data, filename: photo.filename, mimeType: photo.mimeType, isImage: true)
+                                }
+                            } onError: { msg in
+                                sendErr = msg
+                            }
                         } label: { Label(hub.t("photoLibrary"), systemImage: "photo") }
                     }
                     Button {
-                        schedulePickerPresentation { showFileImporter = true }
+                        sendErr = ""
+                        hubPresentFilePicker(allowsMultipleSelection: true) { urls in
+                            importFileURLs(urls)
+                        } onError: { msg in
+                            sendErr = msg
+                        }
                     } label: { Label(hub.t("chooseFile"), systemImage: "doc") }
                     if clipboardHasAttachments {
                         Button { pasteFromClipboard() } label: { Label(hub.t("pasteClipboard"), systemImage: "doc.on.clipboard") }
@@ -729,8 +688,6 @@ struct ChatComposerView: View {
             .padding(.horizontal, 10)
             .padding(.bottom, 8)
         }
-        .contentShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
-        .onTapGesture { focusRequestSeq += 1 }
         .composerCardSurface(onCard: inDesktopSidebar)
         .hubDropAttachments(isTargeted: $composerDropTargeted) { urls in
             importFileURLs(urls)
@@ -771,15 +728,6 @@ struct ChatComposerView: View {
     }
 
     private static let maxAttachmentBytes = 50 * 1024 * 1024
-
-    private func schedulePickerPresentation(_ present: @escaping @MainActor () -> Void) {
-        pickerPresentTask?.cancel()
-        pickerPresentTask = Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(160))
-            guard !Task.isCancelled else { return }
-            present()
-        }
-    }
 
     private func pasteFromClipboard() {
         guard let (urls, images) = hubExtractPasteboardAttachments() else { return }

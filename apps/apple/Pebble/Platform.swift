@@ -5,6 +5,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 import VideoToolbox
 #if canImport(UIKit)
+import PhotosUI
 import UIKit
 typealias PlatformImage = UIImage
 typealias PlatformColor = UIColor
@@ -2593,17 +2594,290 @@ private let hubWebNativeImageMIMEs: Set<String> = [
     "image/webp",
 ]
 
+private func hubSniffWebImageFormat(_ data: Data) -> (mime: String, ext: String)? {
+    let bytes = [UInt8](data.prefix(12))
+    if bytes.count >= 8,
+       bytes[0] == 0x89, bytes[1] == 0x50, bytes[2] == 0x4E, bytes[3] == 0x47,
+       bytes[4] == 0x0D, bytes[5] == 0x0A, bytes[6] == 0x1A, bytes[7] == 0x0A {
+        return ("image/png", "png")
+    }
+    if bytes.count >= 3, bytes[0] == 0xFF, bytes[1] == 0xD8, bytes[2] == 0xFF {
+        return ("image/jpeg", "jpg")
+    }
+    if bytes.count >= 6,
+       bytes[0] == 0x47, bytes[1] == 0x49, bytes[2] == 0x46, bytes[3] == 0x38,
+       (bytes[4] == 0x37 || bytes[4] == 0x39), bytes[5] == 0x61 {
+        return ("image/gif", "gif")
+    }
+    if bytes.count >= 12,
+       bytes[0] == 0x52, bytes[1] == 0x49, bytes[2] == 0x46, bytes[3] == 0x46,
+       bytes[8] == 0x57, bytes[9] == 0x45, bytes[10] == 0x42, bytes[11] == 0x50 {
+        return ("image/webp", "webp")
+    }
+    return nil
+}
+
+private func hubImageHasAlpha(_ cg: CGImage) -> Bool {
+    switch cg.alphaInfo {
+    case .first, .last, .premultipliedFirst, .premultipliedLast, .alphaOnly:
+        return true
+    default:
+        return false
+    }
+}
+
+private func hubJPEGData(from cg: CGImage, quality: CGFloat = 0.88) -> Data? {
+    let out = NSMutableData()
+    guard let dest = CGImageDestinationCreateWithData(out, UTType.jpeg.identifier as CFString, 1, nil) else {
+        return nil
+    }
+    let opts: [CFString: Any] = [kCGImageDestinationLossyCompressionQuality: quality]
+    CGImageDestinationAddImage(dest, cg, opts as CFDictionary)
+    guard CGImageDestinationFinalize(dest) else { return nil }
+    return out as Data
+}
+
+private func hubReplaceFilenameExtension(_ filename: String, newExt: String) -> String {
+    let clean = filename.trimmingCharacters(in: .whitespacesAndNewlines)
+    let stem = (clean as NSString).deletingPathExtension
+    return (stem.isEmpty ? "image" : stem) + "." + newExt
+}
+
 func hubNormalizeWebImageData(_ data: Data, filename: String, mimeType: String) -> (data: Data, filename: String, mimeType: String) {
-    let lower = mimeType.lowercased()
-    if hubWebNativeImageMIMEs.contains(lower) {
-        return (data, filename, lower)
+    if let sniffed = hubSniffWebImageFormat(data) {
+        let curExt = (filename as NSString).pathExtension.lowercased()
+        let keepExt = (sniffed.ext == "jpg" && (curExt == "jpg" || curExt == "jpeg")) || curExt == sniffed.ext
+        let nextName = keepExt ? filename : hubReplaceFilenameExtension(filename, newExt: sniffed.ext)
+        return (data, nextName, sniffed.mime)
     }
-    guard let png = hubPNGData(fromImageData: data) else {
-        return (data, filename, mimeType)
+    if let src = CGImageSourceCreateWithData(data as CFData, nil),
+       let cg = CGImageSourceCreateImageAtIndex(src, 0, [kCGImageSourceShouldCache: false] as CFDictionary) {
+        if !hubImageHasAlpha(cg), let jpg = hubJPEGData(from: cg, quality: 0.88) {
+            return (jpg, hubReplaceFilenameExtension(filename, newExt: "jpg"), "image/jpeg")
+        }
     }
-    let stem = (filename as NSString).deletingPathExtension
-    let nextName = (stem.isEmpty ? "image" : stem) + ".png"
-    return (png, nextName, "image/png")
+    if let png = hubPNGData(fromImageData: data) {
+        return (png, hubReplaceFilenameExtension(filename, newExt: "png"), "image/png")
+    }
+    return (data, filename, mimeType)
+}
+
+struct HubPickedPhoto: Sendable {
+    let data: Data
+    let filename: String
+    let mimeType: String
+}
+
+#if canImport(UIKit)
+@MainActor
+private func hubTopMostViewController() -> UIViewController? {
+    let scenes = UIApplication.shared.connectedScenes
+        .compactMap { $0 as? UIWindowScene }
+    let activeScenes = scenes.filter { $0.activationState == .foregroundActive }
+    let orderedScenes = activeScenes.isEmpty ? scenes : activeScenes
+    let window = orderedScenes
+        .flatMap(\.windows)
+        .first(where: \.isKeyWindow)
+        ?? orderedScenes.flatMap(\.windows).first(where: { !$0.isHidden && $0.rootViewController != nil })
+    guard var top = window?.rootViewController else { return nil }
+    while let presented = top.presentedViewController, !presented.isBeingDismissed {
+        top = presented
+    }
+    return top
+}
+
+@MainActor
+private final class HubPhotoPickerCoordinator: NSObject, PHPickerViewControllerDelegate, UIAdaptivePresentationControllerDelegate {
+    static var active: HubPhotoPickerCoordinator?
+    private let onPicked: ([HubPickedPhoto]) -> Void
+    private let onError: (String) -> Void
+    private var completed = false
+
+    init(onPicked: @escaping ([HubPickedPhoto]) -> Void, onError: @escaping (String) -> Void) {
+        self.onPicked = onPicked
+        self.onError = onError
+    }
+
+    func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
+        finishCleanup()
+    }
+
+    func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
+        picker.dismiss(animated: true)
+        guard !completed else { return }
+        completed = true
+        let onPicked = self.onPicked
+        let onError = self.onError
+        Self.active = nil
+        guard !results.isEmpty else { return }
+
+        let ts = Int(Date().timeIntervalSince1970)
+        Task.detached(priority: .userInitiated) {
+            var loaded: [HubPickedPhoto] = []
+            var hadFailure = false
+            for (idx, res) in results.enumerated() {
+                if let item = await Self.loadPickedPhoto(from: res.itemProvider, ts: ts, idx: idx) {
+                    loaded.append(item)
+                } else {
+                    hadFailure = true
+                }
+            }
+            let finalLoaded = loaded
+            let finalHadFailure = hadFailure
+            await MainActor.run {
+                if !finalLoaded.isEmpty {
+                    onPicked(finalLoaded)
+                }
+                if finalHadFailure && finalLoaded.isEmpty {
+                    onError(L.t("uploadFailed"))
+                }
+            }
+        }
+    }
+
+    private func finishCleanup() {
+        completed = true
+        Self.active = nil
+    }
+
+    private static func loadPickedPhoto(from provider: NSItemProvider, ts: Int, idx: Int) async -> HubPickedPhoto? {
+        let suggested = (provider.suggestedName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let preferredTypes = [UTType.jpeg.identifier, UTType.png.identifier, UTType.image.identifier]
+        for typeId in preferredTypes where provider.hasItemConformingToTypeIdentifier(typeId) {
+            if let fileData = await loadFileData(from: provider, typeIdentifier: typeId) {
+                let rawName = fileData.filename.isEmpty
+                    ? (suggested.isEmpty ? "photo_\(ts)_\(idx).jpg" : suggested)
+                    : fileData.filename
+                let ext = (rawName as NSString).pathExtension
+                let mime = UTType(filenameExtension: ext)?.preferredMIMEType
+                    ?? UTType(typeId)?.preferredMIMEType
+                    ?? "image/jpeg"
+                let norm = hubNormalizeWebImageData(fileData.data, filename: rawName, mimeType: mime)
+                return HubPickedPhoto(data: norm.data, filename: norm.filename, mimeType: norm.mimeType)
+            }
+        }
+        if provider.canLoadObject(ofClass: UIImage.self),
+           let image = await loadUIImage(from: provider) {
+            let base = suggested.isEmpty ? "photo_\(ts)_\(idx)" : suggested
+            if let jpg = image.jpegData(compressionQuality: 0.88) {
+                return HubPickedPhoto(data: jpg, filename: hubReplaceFilenameExtension(base, newExt: "jpg"), mimeType: "image/jpeg")
+            }
+            if let png = image.pngData() {
+                return HubPickedPhoto(data: png, filename: hubReplaceFilenameExtension(base, newExt: "png"), mimeType: "image/png")
+            }
+        }
+        return nil
+    }
+
+    private static func loadFileData(from provider: NSItemProvider, typeIdentifier: String) async -> (data: Data, filename: String)? {
+        await withCheckedContinuation { cont in
+            provider.loadFileRepresentation(forTypeIdentifier: typeIdentifier) { url, _ in
+                guard let url, let data = try? Data(contentsOf: url), !data.isEmpty else {
+                    cont.resume(returning: nil)
+                    return
+                }
+                cont.resume(returning: (data, url.lastPathComponent))
+            }
+        }
+    }
+
+    private static func loadUIImage(from provider: NSItemProvider) async -> UIImage? {
+        await withCheckedContinuation { cont in
+            provider.loadObject(ofClass: UIImage.self) { obj, _ in
+                cont.resume(returning: obj as? UIImage)
+            }
+        }
+    }
+}
+
+@MainActor
+private final class HubDocumentPickerCoordinator: NSObject, UIDocumentPickerDelegate, UIAdaptivePresentationControllerDelegate {
+    static var active: HubDocumentPickerCoordinator?
+    private let onPicked: ([URL]) -> Void
+
+    init(onPicked: @escaping ([URL]) -> Void) {
+        self.onPicked = onPicked
+    }
+
+    func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+        let onPicked = self.onPicked
+        Self.active = nil
+        if !urls.isEmpty {
+            onPicked(urls)
+        }
+    }
+
+    func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+        Self.active = nil
+    }
+
+    func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
+        Self.active = nil
+    }
+}
+#endif
+
+@MainActor
+func hubPresentPhotoPicker(
+    maxSelectionCount: Int = 5,
+    onPicked: @escaping @MainActor ([HubPickedPhoto]) -> Void,
+    onError: @escaping @MainActor (String) -> Void
+) {
+    #if canImport(UIKit)
+    hubDismissKeyboard()
+    guard let presenter = hubTopMostViewController() else {
+        onError(L.t("uploadFailed"))
+        return
+    }
+    var config = PHPickerConfiguration()
+    config.filter = .images
+    config.selectionLimit = maxSelectionCount
+    config.preferredAssetRepresentationMode = .compatible
+    let picker = PHPickerViewController(configuration: config)
+    let coord = HubPhotoPickerCoordinator(onPicked: onPicked, onError: onError)
+    HubPhotoPickerCoordinator.active = coord
+    picker.delegate = coord
+    picker.presentationController?.delegate = coord
+    presenter.present(picker, animated: true)
+    #endif
+}
+
+@MainActor
+func hubPresentFilePicker(
+    allowsMultipleSelection: Bool = true,
+    onPicked: @escaping @MainActor ([URL]) -> Void,
+    onError: @escaping @MainActor (String) -> Void
+) {
+    #if canImport(UIKit)
+    hubDismissKeyboard()
+    guard let presenter = hubTopMostViewController() else {
+        onError(L.t("uploadFailed"))
+        return
+    }
+    let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.item], asCopy: true)
+    picker.allowsMultipleSelection = allowsMultipleSelection
+    let coord = HubDocumentPickerCoordinator(onPicked: onPicked)
+    HubDocumentPickerCoordinator.active = coord
+    picker.delegate = coord
+    picker.presentationController?.delegate = coord
+    presenter.present(picker, animated: true)
+    #elseif canImport(AppKit)
+    let panel = NSOpenPanel()
+    panel.allowsMultipleSelection = allowsMultipleSelection
+    panel.canChooseFiles = true
+    panel.canChooseDirectories = false
+    panel.allowedContentTypes = [.item]
+    let finish: (NSApplication.ModalResponse) -> Void = { resp in
+        if resp == .OK, !panel.urls.isEmpty {
+            onPicked(panel.urls)
+        }
+    }
+    if let window = NSApp.keyWindow ?? NSApp.mainWindow {
+        panel.beginSheetModal(for: window, completionHandler: finish)
+    } else {
+        panel.begin(completionHandler: finish)
+    }
+    #endif
 }
 
 private func hubCopyDropFileToTemp(_ sourceURL: URL, preferredName: String? = nil) -> URL? {
