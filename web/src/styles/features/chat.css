@@ -254,7 +254,7 @@
   box-shadow: 0 0 0 2px var(--page);
 }
 .desk-dot[hidden] { display: none; }
-.side-ft .desk-dot { box-shadow: 0 0 0 2px var(--card); }
+.side-ft .desk-dot { top: -2px; right: -3px; box-shadow: 0 0 0 2px var(--card); }
 .stage-jump-row { margin: 2px 0; }
 .stage-jump-card {
   display: flex;

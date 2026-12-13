@@ -773,6 +773,14 @@ extension ToolbarItemPlacement {
         return .primaryAction
         #endif
     }
+
+    static var hubSidebarTrailing: ToolbarItemPlacement {
+        #if os(iOS)
+        return .topBarTrailing
+        #else
+        return .automatic
+        #endif
+    }
 }
 
 struct HubSplitLeadingToolbar<First: View, Second: View, Third: View>: ToolbarContent {

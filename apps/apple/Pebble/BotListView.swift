@@ -189,22 +189,34 @@ struct BotListView: View {
             .frame(minWidth: 0, maxWidth: .infinity)
             .navigationTitle("")
             .inlineNavTitle()
+            .toolbar { sidebarToolbar }
             .confirmAlert($confirm)
             .sensoryFeedback(.selection, trigger: hapticSelectionSeq)
         }
     }
 
     @ToolbarContentBuilder
+    private var sidebarToolbar: some ToolbarContent {
+        ToolbarItem(placement: .hubSidebarTrailing) {
+            Button { go(.createBot) } label: {
+                Label(hub.t("newBot"), systemImage: "plus")
+            }
+            .disabled(hub.managedMode && !hub.isConnected)
+            .accessibilityLabel(hub.t("newBot"))
+            .help(hub.t("newBot"))
+            .accessibilityIdentifier("sidebar.toolbar.newbot")
+        }
+    }
+
+    @ToolbarContentBuilder
     private var compactToolbar: some ToolbarContent {
         ToolbarItem(placement: .hubLeading) {
-            Menu {
-                Picker(hub.t("sortBots"), selection: $sortModeRaw) {
-                    Text(hub.t("sortByRecent")).tag(BotSortMode.recent.rawValue)
-                    Text(hub.t("sortManual")).tag(BotSortMode.manual.rawValue)
-                }
-            } label: {
-                Label(hub.t("sortBots"), systemImage: "arrow.up.arrow.down")
+            Button { router.openSettings(compact: compact) } label: {
+                Label(hub.t("settings"), systemImage: "gearshape")
             }
+            .accessibilityLabel(hub.t("settings"))
+            .help(hub.t("settings"))
+            .accessibilityIdentifier("botlist.toolbar.settings")
         }
         ToolbarItemGroup(placement: .hubTrailing) {
             Button { router.openQuickDesktop(hub: hub) } label: {
@@ -227,18 +239,22 @@ struct BotListView: View {
                 Label(hub.t("newBot"), systemImage: "plus")
             }
             .disabled(hub.managedMode && !hub.isConnected)
-            Button { router.openSettings(compact: compact) } label: {
-                Label(hub.t("settings"), systemImage: "gearshape")
-            }
+            .accessibilityLabel(hub.t("newBot"))
+            .help(hub.t("newBot"))
+            .accessibilityIdentifier("botlist.toolbar.newbot")
         }
     }
 
     @ViewBuilder
     private var compactRows: some View {
-        HubSearchBar(text: $query, placeholder: hub.t("searchBot"), focusOnGlobalShortcut: true)
-            .listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 8, trailing: 12))
-            .listRowBackground(Color.clear)
-            .listRowSeparator(.hidden)
+        HStack(spacing: 6) {
+            HubSearchBar(text: $query, placeholder: hub.t("searchBot"), focusOnGlobalShortcut: true)
+                .frame(minWidth: 0, maxWidth: .infinity)
+            sortMenuButton
+        }
+        .listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 8, trailing: 12))
+        .listRowBackground(Color.clear)
+        .listRowSeparator(.hidden)
 
         if showConnectionBanner {
             connectionBanner
@@ -346,6 +362,27 @@ struct BotListView: View {
     }
 
     @ViewBuilder
+    private var sortMenuButton: some View {
+        Menu {
+            Picker(hub.t("sortBots"), selection: $sortModeRaw) {
+                Text(hub.t("sortByRecent")).tag(BotSortMode.recent.rawValue)
+                Text(hub.t("sortManual")).tag(BotSortMode.manual.rawValue)
+            }
+        } label: {
+            Label(hub.t("sortBots"), systemImage: "arrow.up.arrow.down")
+                .labelStyle(.iconOnly)
+                .foregroundStyle(.secondary)
+                .frame(width: platformMinHitTarget, height: platformMinHitTarget)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .hubBorderlessMenu()
+        .menuIndicator(.hidden)
+        .accessibilityLabel(hub.t("sortBots"))
+        .help(hub.t("sortBots"))
+    }
+
+    @ViewBuilder
     private var sidebarSearchSortBar: some View {
         HStack(spacing: 6) {
             HubSearchBar(
@@ -355,23 +392,7 @@ struct BotListView: View {
                 focusOnGlobalShortcut: true
             )
             .frame(minWidth: 0, maxWidth: .infinity)
-            Menu {
-                Picker(hub.t("sortBots"), selection: $sortModeRaw) {
-                    Text(hub.t("sortByRecent")).tag(BotSortMode.recent.rawValue)
-                    Text(hub.t("sortManual")).tag(BotSortMode.manual.rawValue)
-                }
-            } label: {
-                Label(hub.t("sortBots"), systemImage: "arrow.up.arrow.down")
-                    .labelStyle(.iconOnly)
-                    .foregroundStyle(.secondary)
-                    .frame(width: platformMinHitTarget, height: platformMinHitTarget)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .hubBorderlessMenu()
-            .menuIndicator(.hidden)
-            .accessibilityLabel(hub.t("sortBots"))
-            .help(hub.t("sortBots"))
+            sortMenuButton
         }
         .padding(.horizontal, 12)
         .padding(.top, compact ? 8 : 4)
@@ -381,32 +402,24 @@ struct BotListView: View {
     @ViewBuilder
     private var sidebarFooterBar: some View {
         HStack(spacing: 4) {
-            Button { go(.createBot) } label: {
-                Label(hub.t("newBot"), systemImage: "plus")
-                    .font(AppFont.font(.secondary, weight: .medium))
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
-                    .padding(.horizontal, 8)
-                    .frame(minHeight: platformMinHitTarget)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(HubListRowButtonStyle(cornerRadius: 10, fullWidth: false))
-            .disabled(hub.managedMode && !hub.isConnected)
-            Spacer(minLength: 8)
             Button { router.openQuickDesktop(hub: hub) } label: {
-                ZStack(alignment: .topTrailing) {
-                    Label(hub.t("remoteDesktop"), systemImage: "display")
-                        .labelStyle(.iconOnly)
-                        .foregroundStyle(.secondary)
-                    if !hub.takeovers.isEmpty {
-                        Circle()
-                            .fill(p.busy)
-                            .frame(width: 7, height: 7)
-                            .offset(x: 3, y: -3)
+                HStack(spacing: 6) {
+                    ZStack(alignment: .topTrailing) {
+                        Image(systemName: "display")
+                        if !hub.takeovers.isEmpty {
+                            Circle()
+                                .fill(p.busy)
+                                .frame(width: 7, height: 7)
+                                .offset(x: 3, y: -3)
+                        }
                     }
+                    Text(hub.t("remoteDesktop"))
+                        .lineLimit(1)
                 }
-                .frame(width: platformMinHitTarget, height: platformMinHitTarget)
+                .font(AppFont.font(.secondary, weight: .medium))
+                .foregroundStyle(.primary)
+                .padding(.horizontal, 8)
+                .frame(minHeight: platformMinHitTarget)
                 .contentShape(Rectangle())
             }
             .buttonStyle(HubListRowButtonStyle(cornerRadius: 10, fullWidth: false))
@@ -414,17 +427,18 @@ struct BotListView: View {
             .accessibilityLabel(hub.t("remoteDesktop"))
             .help(hub.t("remoteDesktopTitle"))
             .accessibilityIdentifier("sidebar.footer.desktop")
+            Spacer(minLength: 4)
             Button { router.openSettings(compact: compact) } label: {
                 Label(hub.t("settings"), systemImage: "gearshape")
                     .font(AppFont.font(.secondary, weight: .medium))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
                     .padding(.horizontal, 8)
                     .frame(minHeight: platformMinHitTarget)
                     .contentShape(Rectangle())
             }
             .buttonStyle(HubListRowButtonStyle(cornerRadius: 10, fullWidth: false))
+            .accessibilityIdentifier("sidebar.footer.settings")
         }
         .padding(.horizontal, 10)
         .padding(.vertical, compact ? 8 : 6)
