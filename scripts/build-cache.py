@@ -383,6 +383,37 @@ def cmd_fetch(args) -> int:
     return 1
 
 
+def maybe_trigger_auto_gc(root: Path, cache_root: Path) -> None:
+    if os.environ.get("PEBBLE_DISABLE_AUTO_GC") == "1":
+        return
+    if os.environ.get("PEBBLE_BUILD_CACHE_DIR", "").strip():
+        return
+    gc_script = Path(__file__).resolve().parent / "build-gc.py"
+    if not gc_script.is_file():
+        return
+    stamp = cache_root / ".last-gc-ts"
+    now = time.time()
+    if stamp.is_file():
+        try:
+            if (now - float(stamp.read_text(encoding="utf-8").strip())) < 86400.0:
+                return
+        except Exception:
+            pass
+    cmd = [sys.executable, str(gc_script), "--root", str(root), "--auto-throttle-hours", "24"]
+    if shutil.which("nice"):
+        cmd = ["nice", "-n", "15", *cmd]
+    try:
+        subprocess.Popen(
+            cmd,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            stdin=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+    except Exception:
+        pass
+
+
 def cmd_store(args) -> int:
     if os.environ.get("PEBBLE_NO_BUILD_CACHE") == "1":
         return 0
@@ -433,6 +464,7 @@ def cmd_store(args) -> int:
                 except OSError:
                     pass
     prune_namespace(ns_dir, args.max_entries)
+    maybe_trigger_auto_gc(root, default_cache_root())
     return 0
 
 

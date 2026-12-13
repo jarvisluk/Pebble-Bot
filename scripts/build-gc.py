@@ -311,6 +311,7 @@ def main() -> int:
     parser.add_argument("--cas-max-mb", type=int, default=2048)
     parser.add_argument("--gradle-max-days", type=int, default=7)
     parser.add_argument("--min-idle-minutes", type=int, default=10)
+    parser.add_argument("--auto-throttle-hours", type=float, default=0.0)
     parser.add_argument("--skip-worktrees", action="store_true")
     parser.add_argument("--skip-cas", action="store_true")
     parser.add_argument("--tunnel-cache-dir", default="")
@@ -334,6 +335,41 @@ def main() -> int:
 
     cas_dir = Path(args.cas_dir) if args.cas_dir else (home / "Library" / "Caches" / "Pebble" / "CompilationCache.noindex")
     gradle_cache = Path(args.gradle_cache_dir) if args.gradle_cache_dir else (home / ".gradle" / "caches" / "build-cache-1")
+
+    if args.auto_throttle_hours > 0:
+        build_cache_root.mkdir(parents=True, exist_ok=True)
+        stamp = build_cache_root / ".last-gc-ts"
+        now = time.time()
+        window_sec = args.auto_throttle_hours * 3600.0
+        if stamp.is_file():
+            try:
+                last_ts = float(stamp.read_text(encoding="utf-8").strip())
+                if (now - last_ts) < window_sec:
+                    return 0
+            except Exception:
+                pass
+        if not args.dry_run:
+            lock_dir = build_cache_root / ".gc-throttle.lock"
+            try:
+                os.mkdir(lock_dir)
+            except FileExistsError:
+                return 0
+            try:
+                if stamp.is_file():
+                    try:
+                        last_ts = float(stamp.read_text(encoding="utf-8").strip())
+                        if (time.time() - last_ts) < window_sec:
+                            return 0
+                    except Exception:
+                        pass
+                tmp = build_cache_root / f".last-gc-ts.tmp.{os.getpid()}"
+                tmp.write_text(f"{now:.3f}\n", encoding="utf-8")
+                os.replace(tmp, stamp)
+            finally:
+                try:
+                    os.rmdir(lock_dir)
+                except OSError:
+                    pass
 
     cmds = list_active_commands()
     prefix = "[dry-run] " if args.dry_run else ""

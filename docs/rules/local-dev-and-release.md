@@ -8,7 +8,8 @@
 
 | 改动模块 | 构建与单测命令 |
 |---|---|
-| 新建 Git Worktree 环境初始化 | `make worktree-bootstrap`（通过 APFS clonefile 零拷贝隔离 `web/node_modules`，按需复制 `Signing.local.xcconfig`；可加 `--warm-xcode` 预热 Xcode DerivedData） |
+| 新建 Git Worktree 环境初始化 | `make worktree-bootstrap`（通过 APFS `clonefile(2)` 零拷贝隔离 `web/node_modules`，按需复制 `Signing.local.xcconfig` / `local.properties`；可加 `--warm-xcode` 预热 Xcode DerivedData） |
+| 清理冗余构建缓存与空闲 Worktree 中间产物 | `make clean-caches`（进程安全 GC，可加 `GC_ARGS="--dry-run"` 预览；macOS 可用 `make install-gc-agent` 安装每日 `04:15` 后台低优先级定时清理） |
 | Go 后端 / CLI / 协议（`cmd/`、`internal/`） | 日常快速单测 `make test-fast`（跳过 legacy Wails cgo）；完整校验 `make build && make test`；双语门禁 `make check-i18n` |
 | Web 前端（`web/`） | 构建 `make web`（产出 `internal/web/dist`），单测 `make test-web`；本地 UI 迭代可设 `PEBBLE_WEB_DIST_DIR=internal/web/dist` 让 `pebble serve` 直接从磁盘加载前端免重编 Go，交付前再执行 `make build` |
 | macOS 原生应用（`apps/apple`） | 本地 UI 增量快速回归 `make app-ui`（复用已有 sidecar 与工具）；首次/全量 Debug 构建 `make app-fast`；正式完整签名构建 `make app`；提交前静态门禁 `make check-native` |
@@ -16,6 +17,16 @@
 | Android 原生应用（`apps/android`） | 本地视觉/功能回归 `make android-fast`（`fastRelease`：保留 `ai.pebble.android` 包名与签名，关闭 R8 并默认单 ABI `arm64-v8a`）；单测 `cd apps/android && ./gradlew :app:testDebugUnitTest`；合入 `main` 与正式发包用全量 `make android-native`（`:app:assembleRelease`）；静态门禁 `make check-native` |
 | Wails 桌面壳（`cmd/bot-hub-desktop/`） | 无头门禁 `make verify-wails`（若仓库含 `scripts/verify-wails.sh` 会自动调用；Linux 下通过 `-tags purego` 无头执行免装 GTK/WebKit 头文件，macOS 下校验真实 Cocoa/WebKit cgo 并支持 `--bundle`）；隔离窗口打包 `make web && make app-wails APP=<tmp>/Pebble-wails.app`（严禁覆盖 `bin/Pebble.app`） |
 | Windows & Linux 跨平台实机回归（Parallels Desktop） | 按需唤醒并测完自动恢复原状态（如 `suspended`）：`make regress-parallels PARALLELS_ARGS="--targets windows,linux --out <Artifact>/scratch --gallery <Artifact>/parallels_regression_gallery.md"`（底层为 [`scripts/parallels-regress.sh`](../../scripts/parallels-regress.sh)）；首次创建轻量 Debian 13 ARM64 Linux VM 可用 `make provision-linux-vm`（[`scripts/parallels-provision-linux.sh`](../../scripts/parallels-provision-linux.sh)） |
+
+## 1.5 构建缓存、并发限流与资源占用约束
+
+为保证多 Worktree 并行开发时的编译速度与宿主机低内存/低磁盘占用，仓库内置以下构建约束（由 [`scripts/test_build_cache.py`](../../scripts/test_build_cache.py) 静态门禁守护，禁止无故回退）：
+
+- **跨 Worktree 内容寻址缓存**：`make web`、`make build`、`make app`/`app-fast`/`app-ui`、`make ios-sim`、`make android-fast`/`android-native`/`android-native-debug` 与 Tunnel 构建脚本统一通过 [`scripts/build-cache.py`](../../scripts/build-cache.py) 按 Git 子树与脏文件指纹共享成品（macOS 下使用 APFS `clonefile(2)` 零拷贝恢复）。排查缓存问题或强制全量重编时传 `FORCE_REBUILD=1`（或 `PEBBLE_NO_BUILD_CACHE=1`）。
+- **确定性构建元数据**：Go 构建默认使用 `HEAD` 提交时间戳作为 `BUILD_DATE`（确保同提交命中链接缓存）；Android 通过执行期任务生成 `assets/pebble-git-commit.txt`，禁止将 `GIT_COMMIT` 放回 `BuildConfig` 以免每次提交击穿 Kotlin 与 Configuration Cache。
+- **Xcode CAS 与中间产物控制**：Apple 项目固定开启 `SWIFT/CLANG_ENABLE_PREFIX_MAPPING`、`SWIFT/CLANG_ENABLE_PROJECT_PREFIX_MAPPING`、`SWIFT_ENABLE_BATCH_MODE=NO`、`COMPILATION_CACHE_LIMIT_SIZE=2048`（MB），CLI 构建关闭 `COMPILER_INDEX_STORE_ENABLE=NO` 并共享 `ModuleCache.noindex` 与 `SDKStatCaches.noindex`；非主 Worktree 构建后自动清理 `Intermediates.noindex` 等重型中间产物（调试保留可设 `PEBBLE_KEEP_DERIVED_DATA=1`）。
+- **Gradle / Kotlin 内存与单飞锁**：[`apps/android/gradle.properties`](../../apps/android/gradle.properties) 固定使用 Java 21 Generational ZGC（`-XX:+UseZGC -XX:+ZGenerational -XX:+ZUncommit -XX:ZUncommitDelay=15`）、2 分钟空闲退出与 `org.gradle.workers.max=4`；[`scripts/build-android-apk.sh`](../../scripts/build-android-apk.sh) 在缓存未命中时通过跨 Worktree 单飞锁避免拉起多个重复 Gradle Daemon，并在非主 Worktree 产出 APK 后自动清理 `app/build/intermediates`（保留可设 `PEBBLE_KEEP_ANDROID_INTERMEDIATES=1`）。
+- **并发与定时 GC**：重型编译默认在 `nice -n 10` 下运行并限制并发度（可通过 `PEBBLE_XCODE_JOBS`、`PEBBLE_GO_JOBS`、`PEBBLE_RELEASE_JOBS`、`PEBBLE_CAS_LIMIT_MB` 覆盖）。[`scripts/build-cache.py`](../../scripts/build-cache.py) 与 [`scripts/worktree-bootstrap.sh`](../../scripts/worktree-bootstrap.sh) 内置 24 小时节流自动后台 GC（设 `PEBBLE_DISABLE_AUTO_GC=1` 可关闭）；本机 macOS 可运行 `make install-gc-agent`（[`scripts/install-build-gc-agent.sh`](../../scripts/install-build-gc-agent.sh)）注册每日 `04:15` 低优先级 `launchd` 定时清理。
 
 ## 2. 隔离运行实例（联调 / 性能基准 / 回归）
 

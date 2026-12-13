@@ -300,6 +300,92 @@ compute_hash
             self.assertFalse((wt_idle / "build" / "apple-mac").exists())
             self.assertTrue((wt_idle / "build" / "darwin" / "Info.plist").exists())
 
+    def test_build_gc_auto_throttle_skips_within_window(self) -> None:
+        build_gc = SCRIPTS_DIR / "build-gc.py"
+        with tempfile.TemporaryDirectory(prefix="pebble-gc-throttle-") as td:
+            base = Path(td)
+            bcache = base / "bcache"
+            tunnel = base / "tunnel"
+            for name in ("old1", "new1"):
+                p = tunnel / "ios" / name
+                p.mkdir(parents=True)
+                (p / "f").write_bytes(b"a" * 512)
+                time.sleep(0.02)
+
+            common = [
+                sys.executable, str(build_gc),
+                "--root", str(base),
+                "--tunnel-cache-dir", str(tunnel),
+                "--build-cache-dir", str(bcache),
+                "--skip-cas",
+                "--skip-worktrees",
+                "--gradle-cache-dir", str(base / "no-gradle"),
+                "--tunnel-keep", "1",
+                "--auto-throttle-hours", "24",
+            ]
+            r1 = subprocess.run(common, capture_output=True, text=True, check=True)
+            self.assertIn("TOTAL RECLAIMED:", r1.stdout)
+            self.assertTrue((bcache / ".last-gc-ts").is_file())
+
+            p2 = tunnel / "ios" / "extra"
+            p2.mkdir(parents=True)
+            (p2 / "f").write_bytes(b"b" * 512)
+            r2 = subprocess.run(common, capture_output=True, text=True, check=True)
+            self.assertEqual(r2.stdout.strip(), "", "second call within throttle window must exit quietly")
+            self.assertTrue(p2.exists(), "throttled call must not run pruning")
+
+            (bcache / ".last-gc-ts").write_text(f"{time.time() - 90000:.3f}\n", encoding="utf-8")
+            r3 = subprocess.run(common, capture_output=True, text=True, check=True)
+            self.assertIn("TOTAL RECLAIMED:", r3.stdout)
+            self.assertEqual(len(list((tunnel / "ios").iterdir())), 1)
+
+    def test_build_perf_and_footprint_invariants(self) -> None:
+        repo_root = SCRIPTS_DIR.parent
+
+        makefile = (repo_root / "Makefile").read_text(encoding="utf-8")
+        self.assertNotIn("BUILD_DATE ?= $(shell date -u", makefile, "BUILD_DATE must remain deterministic for Go cache")
+        self.assertIn("clean-caches:", makefile)
+        self.assertIn("install-gc-agent:", makefile)
+
+        pbxproj = (repo_root / "apps/apple/Pebble.xcodeproj/project.pbxproj").read_text(encoding="utf-8")
+        for setting in (
+            "SWIFT_ENABLE_PREFIX_MAPPING = YES;",
+            "SWIFT_ENABLE_PROJECT_PREFIX_MAPPING = YES;",
+            "CLANG_ENABLE_PREFIX_MAPPING = YES;",
+            "CLANG_ENABLE_PROJECT_PREFIX_MAPPING = YES;",
+            "SWIFT_ENABLE_BATCH_MODE = NO;",
+            "COMPILATION_CACHE_LIMIT_SIZE = 2048;",
+        ):
+            self.assertIn(setting, pbxproj, f"missing Xcode build perf/footprint invariant: {setting}")
+
+        gradle_props = (repo_root / "apps/android/gradle.properties").read_text(encoding="utf-8")
+        self.assertNotIn("UseParallelGC", gradle_props, "Gradle/Kotlin must not regress to ParallelGC")
+        for prop in (
+            "-XX:+UseZGC",
+            "-XX:+ZGenerational",
+            "-XX:+ZUncommit",
+            "org.gradle.daemon.idletimeout=",
+            "org.gradle.workers.max=",
+            "org.gradle.configuration-cache=true",
+            "org.gradle.caching=true",
+            "kotlin.daemon.options.autoshutdownIdleSeconds=",
+        ):
+            self.assertIn(prop, gradle_props, f"missing Gradle/Kotlin footprint invariant: {prop}")
+
+        app_gradle = (repo_root / "apps/android/app/build.gradle.kts").read_text(encoding="utf-8")
+        self.assertNotIn('buildConfigField("String", "GIT_COMMIT"', app_gradle, "GIT_COMMIT must not live in BuildConfig")
+        self.assertIn("GenerateGitCommitAssetTask", app_gradle)
+        self.assertIn("pebble-git-commit.txt", app_gradle)
+
+        vite_cfg = (repo_root / "web/vite.config.ts").read_text(encoding="utf-8")
+        self.assertIn("reportCompressedSize: false", vite_cfg)
+        web_pkg = (repo_root / "web/package.json").read_text(encoding="utf-8")
+        self.assertIn("node scripts/build.mjs", web_pkg)
+
+        doc = (repo_root / "docs/rules/local-dev-and-release.md").read_text(encoding="utf-8")
+        for token in ("make clean-caches", "FORCE_REBUILD=1", "make install-gc-agent"):
+            self.assertIn(token, doc, f"local-dev-and-release.md missing {token}")
+
 
 if __name__ == "__main__":
     unittest.main()
