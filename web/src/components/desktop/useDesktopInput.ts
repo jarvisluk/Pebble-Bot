@@ -3,6 +3,13 @@ import type React from 'react';
 import type { DesktopFrame, DesktopHostStatus, DesktopWindow } from '../../types';
 import { api, APIError } from '../../lib/api';
 import type { DesktopDisplayMetrics, DesktopV2InputEvent } from './desktopV2Protocol';
+import {
+  applyViewportPan,
+  applyViewportZoom,
+  isViewportZoomed,
+  snapViewportAfterGesture,
+  type DesktopViewportState,
+} from './desktopInteraction';
 import type { DesktopControlHandle } from './useDesktopControl';
 import type { DesktopMode } from './wsH264Client';
 
@@ -30,6 +37,9 @@ export interface UseDesktopInputOpts {
   control: DesktopControlHandle;
   isV2ControlActive: boolean;
   readOnly?: boolean;
+  viewportContainerRef?: React.RefObject<HTMLDivElement | null>;
+  viewportRef?: React.MutableRefObject<DesktopViewportState>;
+  onViewportChange?: (next: DesktopViewportState) => void;
 }
 
 function clamp01(v: number): number {
@@ -59,10 +69,28 @@ export function useDesktopInput(opts: UseDesktopInputOpts) {
     control,
     isV2ControlActive,
     readOnly = false,
+    viewportContainerRef,
+    viewportRef,
+    onViewportChange,
   } = opts;
 
   const pressedButtonsRef = useRef<Set<'left' | 'right' | 'middle'>>(new Set());
   const activePointersRef = useRef<Map<number, 'left' | 'right' | 'middle'>>(new Map());
+  const touchPointsRef = useRef<Map<number, { x: number; y: number }>>(new Map());
+  const twoFingerRef = useRef<{
+    active: boolean;
+    mode: 'pending' | 'pinch' | 'scroll';
+    startMidX: number;
+    startMidY: number;
+    startDist: number;
+    lastMidX: number;
+    lastMidY: number;
+    lastDist: number;
+    startTime: number;
+  } | null>(null);
+  const longPressTimerRef = useRef<number | null>(null);
+  const longPressFiredRef = useRef(false);
+  const touchStartPosRef = useRef<{ x: number; y: number } | null>(null);
   const lastCoordsRef = useRef<MappedDesktopPoint | null>(null);
   const wheelCoordsRef = useRef<MappedDesktopPoint | null>(null);
   const composingRef = useRef(false);
@@ -77,6 +105,15 @@ export function useDesktopInput(opts: UseDesktopInputOpts) {
   controlRef.current = control;
   const readOnlyRef = useRef(readOnly);
   readOnlyRef.current = readOnly;
+  const onViewportChangeRef = useRef(onViewportChange);
+  onViewportChangeRef.current = onViewportChange;
+
+  const clearLongPressTimer = useCallback(() => {
+    if (longPressTimerRef.current !== null) {
+      window.clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+  }, []);
 
   const hasLiveRealtimeChannel = useCallback((): boolean => {
     if (controlRef.current.connectedRef.current) return true;
@@ -324,7 +361,47 @@ export function useDesktopInput(opts: UseDesktopInputOpts) {
   const mediaHandlers = {
     onPointerDown: (e: React.PointerEvent<HTMLElement>) => {
       if (readOnlyRef.current) return;
-      if (!e.isPrimary) return;
+      if (e.pointerType === 'touch') {
+        e.preventDefault();
+        touchPointsRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+        if (touchPointsRef.current.size >= 2) {
+          clearLongPressTimer();
+          releaseHeldButtons(e.clientX, e.clientY);
+          const pts = Array.from(touchPointsRef.current.values());
+          const midX = (pts[0].x + pts[1].x) / 2;
+          const midY = (pts[0].y + pts[1].y) / 2;
+          const dist = Math.max(1, Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y));
+          twoFingerRef.current = {
+            active: true,
+            mode: 'pending',
+            startMidX: midX,
+            startMidY: midY,
+            startDist: dist,
+            lastMidX: midX,
+            lastMidY: midY,
+            lastDist: dist,
+            startTime: performance.now(),
+          };
+          return;
+        }
+        longPressFiredRef.current = false;
+        touchStartPosRef.current = { x: e.clientX, y: e.clientY };
+        const p = mapClientPoint(e.clientX, e.clientY, false);
+        if (!p) return;
+        const startX = e.clientX;
+        const startY = e.clientY;
+        clearLongPressTimer();
+        longPressTimerRef.current = window.setTimeout(() => {
+          longPressTimerRef.current = null;
+          if (touchPointsRef.current.size !== 1 || twoFingerRef.current?.active) return;
+          longPressFiredRef.current = true;
+          releaseHeldButtons(startX, startY);
+          sendInput({ kind: 'right_click', nx: p.nx, ny: p.ny, x: p.x, y: p.y, button: 'right', clickCount: 1 });
+        }, 500);
+      } else if (!e.isPrimary) {
+        return;
+      }
+
       e.currentTarget.focus({ preventScroll: true });
       e.preventDefault();
       try {
@@ -356,6 +433,62 @@ export function useDesktopInput(opts: UseDesktopInputOpts) {
 
     onPointerMove: (e: React.PointerEvent<HTMLElement>) => {
       if (readOnlyRef.current) return;
+      if (e.pointerType === 'touch' && touchPointsRef.current.has(e.pointerId)) {
+        touchPointsRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+        if (touchPointsRef.current.size >= 2 && twoFingerRef.current?.active) {
+          const tf = twoFingerRef.current;
+          const pts = Array.from(touchPointsRef.current.values());
+          const midX = (pts[0].x + pts[1].x) / 2;
+          const midY = (pts[0].y + pts[1].y) / 2;
+          const dist = Math.max(1, Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y));
+          const panDx = midX - tf.lastMidX;
+          const panDy = midY - tf.lastMidY;
+          const boxRect = viewportContainerRef?.current?.getBoundingClientRect();
+          const boxW = boxRect?.width ?? 0;
+          const boxH = boxRect?.height ?? 0;
+          const anchorX = boxRect ? tf.lastMidX - boxRect.left : 0;
+          const anchorY = boxRect ? tf.lastMidY - boxRect.top : 0;
+          const curVp = viewportRef?.current;
+
+          if (tf.mode === 'pending') {
+            const distDelta = Math.abs(dist - tf.startDist);
+            const panTotal = Math.hypot(midX - tf.startMidX, midY - tf.startMidY);
+            if (distDelta >= 12 && curVp && boxW > 0 && boxH > 0) {
+              tf.mode = 'pinch';
+              const nextVp = applyViewportZoom(curVp, dist / Math.max(1, tf.lastDist), anchorX, anchorY, panDx, panDy, boxW, boxH);
+              viewportRef.current = nextVp;
+              onViewportChangeRef.current?.(nextVp);
+            } else if (panTotal >= 10) {
+              if (curVp && isViewportZoomed(curVp) && boxW > 0 && boxH > 0) {
+                tf.mode = 'pinch';
+                const nextVp = applyViewportPan(curVp, panDx, panDy, boxW, boxH);
+                viewportRef.current = nextVp;
+                onViewportChangeRef.current?.(nextVp);
+              } else {
+                tf.mode = 'scroll';
+                sendInput({ kind: 'wheel', dx: panDx * 1.5, dy: panDy * 1.5 });
+              }
+            }
+          } else if (tf.mode === 'pinch' && curVp && boxW > 0 && boxH > 0) {
+            const nextVp = applyViewportZoom(curVp, dist / Math.max(1, tf.lastDist), anchorX, anchorY, panDx, panDy, boxW, boxH);
+            viewportRef.current = nextVp;
+            onViewportChangeRef.current?.(nextVp);
+          } else if (tf.mode === 'scroll') {
+            if (Math.abs(panDx) > 1.5 || Math.abs(panDy) > 1.5) {
+              sendInput({ kind: 'wheel', dx: panDx * 1.5, dy: panDy * 1.5 });
+            }
+          }
+          tf.lastMidX = midX;
+          tf.lastMidY = midY;
+          tf.lastDist = dist;
+          return;
+        }
+        if (twoFingerRef.current?.active || longPressFiredRef.current) return;
+        const startPos = touchStartPosRef.current;
+        if (startPos && Math.hypot(e.clientX - startPos.x, e.clientY - startPos.y) >= 10) {
+          clearLongPressTimer();
+        }
+      }
       if (!e.isPrimary) return;
       const isTouch = e.pointerType === 'touch';
       const dragging = pressedButtonsRef.current.size > 0;
@@ -382,6 +515,38 @@ export function useDesktopInput(opts: UseDesktopInputOpts) {
 
     onPointerUp: (e: React.PointerEvent<HTMLElement>) => {
       if (readOnlyRef.current) return;
+      if (e.pointerType === 'touch') {
+        clearLongPressTimer();
+        touchPointsRef.current.delete(e.pointerId);
+        if (twoFingerRef.current?.active) {
+          const tf = twoFingerRef.current;
+          if (touchPointsRef.current.size === 0) {
+            if (tf.mode === 'pending' && performance.now() - tf.startTime <= 350) {
+              const p = mapClientPoint(tf.startMidX, tf.startMidY, false);
+              if (p) {
+                sendInput({ kind: 'right_click', nx: p.nx, ny: p.ny, x: p.x, y: p.y, button: 'right', clickCount: 1 });
+              }
+            } else if (tf.mode === 'pinch' && viewportRef?.current) {
+              const boxRect = viewportContainerRef?.current?.getBoundingClientRect();
+              const nextVp = snapViewportAfterGesture(
+                viewportRef.current,
+                boxRect?.width ?? 0,
+                boxRect?.height ?? 0
+              );
+              viewportRef.current = nextVp;
+              onViewportChangeRef.current?.(nextVp);
+            }
+            twoFingerRef.current = null;
+          }
+          return;
+        }
+        if (longPressFiredRef.current) {
+          longPressFiredRef.current = false;
+          activePointersRef.current.delete(e.pointerId);
+          pressedButtonsRef.current.clear();
+          return;
+        }
+      }
       if (!e.isPrimary) return;
       e.preventDefault();
       try {
@@ -425,6 +590,11 @@ export function useDesktopInput(opts: UseDesktopInputOpts) {
     },
 
     onPointerCancel: (e: React.PointerEvent<HTMLElement>) => {
+      clearLongPressTimer();
+      touchPointsRef.current.delete(e.pointerId);
+      if (touchPointsRef.current.size === 0) {
+        twoFingerRef.current = null;
+      }
       const trackedBtn = activePointersRef.current.get(e.pointerId);
       activePointersRef.current.delete(e.pointerId);
       releaseHeldButtons(e.clientX, e.clientY, trackedBtn);

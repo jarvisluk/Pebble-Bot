@@ -2748,3 +2748,195 @@ struct ShareSheet: UIViewControllerRepresentable {
     func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
 }
 #endif
+
+enum DesktopHapticKind {
+    case tap
+    case rightClick
+    case dragStart
+    case selection
+}
+
+@MainActor
+func platformTriggerDesktopHaptic(_ kind: DesktopHapticKind) {
+    #if os(iOS)
+    switch kind {
+    case .tap:
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+    case .rightClick:
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+    case .dragStart:
+        UIImpactFeedbackGenerator(style: .rigid).impactOccurred()
+    case .selection:
+        UISelectionFeedbackGenerator().selectionChanged()
+    }
+    #endif
+}
+
+#if os(iOS)
+private final class BackspaceDetectingUITextField: UITextField {
+    var onEmptyBackspace: (() -> Void)?
+
+    override func deleteBackward() {
+        let isEmpty = (text ?? "").isEmpty && markedTextRange == nil
+        super.deleteBackward()
+        if isEmpty {
+            onEmptyBackspace?()
+        }
+    }
+}
+
+struct DesktopBackspaceTextField: UIViewRepresentable {
+    let placeholder: String
+    @Binding var text: String
+    @Binding var isFocused: Bool
+    let textColor: Color
+    let onSubmit: () -> Void
+    let onEmptyBackspace: () -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(self)
+    }
+
+    func makeUIView(context: Context) -> UITextField {
+        let tf = BackspaceDetectingUITextField()
+        tf.delegate = context.coordinator
+        tf.borderStyle = .none
+        tf.backgroundColor = .clear
+        tf.font = AppFont.platformFont(.body)
+        tf.adjustsFontForContentSizeCategory = true
+        tf.textColor = UIColor(textColor)
+        tf.tintColor = UIColor(textColor)
+        tf.returnKeyType = .send
+        tf.autocorrectionType = .no
+        tf.autocapitalizationType = .none
+        tf.spellCheckingType = .no
+        tf.attributedPlaceholder = NSAttributedString(
+            string: placeholder,
+            attributes: [.foregroundColor: UIColor(textColor).withAlphaComponent(0.55)]
+        )
+        tf.onEmptyBackspace = { [weak coord = context.coordinator] in
+            coord?.parent.onEmptyBackspace()
+        }
+        tf.addTarget(context.coordinator, action: #selector(Coordinator.textChanged(_:)), for: .editingChanged)
+        tf.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        tf.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        tf.setContentCompressionResistancePriority(.required, for: .vertical)
+        tf.setContentHuggingPriority(.required, for: .vertical)
+        return tf
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: UITextField, context: Context) -> CGSize? {
+        let intrinsic = uiView.intrinsicContentSize
+        let width = proposal.width ?? max(120, intrinsic.width)
+        let height = max(24, ceil(intrinsic.height))
+        return CGSize(width: width, height: height)
+    }
+
+    func updateUIView(_ uiView: UITextField, context: Context) {
+        context.coordinator.parent = self
+        if let btf = uiView as? BackspaceDetectingUITextField {
+            btf.onEmptyBackspace = { [weak coord = context.coordinator] in
+                coord?.parent.onEmptyBackspace()
+            }
+        }
+        if uiView.markedTextRange == nil, (uiView.text ?? "") != text {
+            uiView.text = text
+        }
+        uiView.textColor = UIColor(textColor)
+        uiView.tintColor = UIColor(textColor)
+        uiView.attributedPlaceholder = NSAttributedString(
+            string: placeholder,
+            attributes: [.foregroundColor: UIColor(textColor).withAlphaComponent(0.55)]
+        )
+        if isFocused && !uiView.isFirstResponder {
+            DispatchQueue.main.async {
+                if self.isFocused && !uiView.isFirstResponder && uiView.window != nil {
+                    uiView.becomeFirstResponder()
+                }
+            }
+        } else if !isFocused && uiView.isFirstResponder {
+            DispatchQueue.main.async {
+                if !self.isFocused && uiView.isFirstResponder {
+                    uiView.resignFirstResponder()
+                }
+            }
+        }
+    }
+
+    final class Coordinator: NSObject, UITextFieldDelegate {
+        var parent: DesktopBackspaceTextField
+
+        init(_ parent: DesktopBackspaceTextField) {
+            self.parent = parent
+        }
+
+        @objc func textChanged(_ sender: UITextField) {
+            let next = sender.text ?? ""
+            if parent.text != next {
+                parent.text = next
+            }
+        }
+
+        func textFieldDidBeginEditing(_ textField: UITextField) {
+            if !parent.isFocused {
+                DispatchQueue.main.async {
+                    self.parent.isFocused = true
+                }
+            }
+        }
+
+        func textFieldDidEndEditing(_ textField: UITextField) {
+            if parent.isFocused {
+                DispatchQueue.main.async {
+                    self.parent.isFocused = false
+                }
+            }
+        }
+
+        func textFieldShouldReturn(_ textField: UITextField) -> Bool {
+            parent.onSubmit()
+            return false
+        }
+    }
+}
+#else
+struct DesktopBackspaceTextField: View {
+    let placeholder: String
+    @Binding var text: String
+    @Binding var isFocused: Bool
+    let textColor: Color
+    let onSubmit: () -> Void
+    let onEmptyBackspace: () -> Void
+
+    @FocusState private var localFocused: Bool
+
+    var body: some View {
+        TextField(placeholder, text: $text)
+            .textFieldStyle(.plain)
+            .font(AppFont.font(.body))
+            .foregroundStyle(textColor)
+            .focused($localFocused)
+            .onSubmit { onSubmit() }
+            .onKeyPress(.delete) {
+                guard text.isEmpty else { return .ignored }
+                onEmptyBackspace()
+                return .handled
+            }
+            .onChange(of: isFocused) { _, next in
+                if localFocused != next {
+                    localFocused = next
+                }
+            }
+            .onChange(of: localFocused) { _, next in
+                if isFocused != next {
+                    isFocused = next
+                }
+            }
+            .onAppear {
+                if isFocused {
+                    localFocused = true
+                }
+            }
+    }
+}
+#endif

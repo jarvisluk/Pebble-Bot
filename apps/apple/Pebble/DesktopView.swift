@@ -29,12 +29,13 @@ struct DesktopView: View {
     @State private var error = ""
     @State private var showText = false
     @State private var draft = ""
+    @State private var pointerMode = DesktopPointerMode.loadPersisted()
     @State private var showHiddenFiles = false
     @State private var filesRefreshSeq = 0
     @State private var viewerClientId = "apple-stage-\(UUID().uuidString.prefix(8))"
     @State private var fsState = DesktopFullscreenState()
     @State private var windowFsCtrl = PlatformWindowFullscreenController()
-    @FocusState private var draftFocused: Bool
+    @State private var draftFocused = false
 
     private var streamCtrl: H264StreamController {
         hub.desktopStream.controller
@@ -307,6 +308,7 @@ struct DesktopView: View {
                     streaming: $streaming,
                     showText: $showText,
                     draft: $draft,
+                    pointerMode: $pointerMode,
                     streamMode: $streamMode,
                     sessionState: $sessionState,
                     fallbackImage: $fallbackImage,
@@ -512,36 +514,72 @@ struct DesktopView: View {
                 }
 
                 if !isInputDisabled {
-                    Menu {
-                        Toggle(isOn: Binding(
-                            get: { showText },
-                            set: { v in
-                                showText = v
-                                if v { draftFocused = true }
+                    if platformIsTouch {
+                        if !compact {
+                            let pointerModeLabel = pointerMode == .trackpad ? hub.t("deskInputTrackpad") : hub.t("deskInputDirectTouch")
+                            Button {
+                                platformTriggerDesktopHaptic(.selection)
+                                let next = pointerMode.toggled
+                                pointerMode = next
+                                next.persist()
+                            } label: {
+                                Label(
+                                    pointerModeLabel,
+                                    systemImage: pointerMode == .trackpad
+                                        ? "rectangle.and.hand.point.up.left.filled"
+                                        : "hand.tap"
+                                )
+                                .labelStyle(.iconOnly)
                             }
-                        )) {
-                            Label(hub.t("aaInput"), systemImage: "keyboard")
-                        }
-                        if platformSupportsCaptureShortcuts {
-                            Toggle(isOn: $captureShortcuts) {
-                                Label(hub.t("deskCaptureShortcuts"), systemImage: "command")
+                            .accessibilityLabel(pointerModeLabel)
+                            .help(pointerModeLabel)
+
+                            Button {
+                                platformTriggerDesktopHaptic(.selection)
+                                showText.toggle()
+                                draftFocused = showText
+                            } label: {
+                                Label(
+                                    hub.t("aaInput"),
+                                    systemImage: showText ? "keyboard.chevron.compact.down" : "keyboard"
+                                )
+                                .labelStyle(.iconOnly)
                             }
+                            .accessibilityLabel(hub.t("aaInput"))
+                            .help(hub.t("aaInput"))
                         }
-                        Divider()
-                        Button(hub.t("keyEnter")) { sendDesktop(["kind": "key", "key": "Return", "code": "Enter"]) }
-                        Button(hub.t("keyBackspace")) { sendDesktop(["kind": "key", "key": "Backspace", "code": "Backspace"]) }
-                        Button("Delete") { sendDesktop(["kind": "key", "key": "Delete", "code": "Delete"]) }
-                        Button("Esc") { sendDesktop(["kind": "key", "key": "Escape", "code": "Escape"]) }
-                        Button("Tab") { sendDesktop(["kind": "key", "key": "Tab", "code": "Tab"]) }
-                        Divider()
-                        Button(hub.t("keyScrollUp")) { sendDesktop(["kind": "wheel", "dx": 0, "dy": 8]) }
-                        Button(hub.t("keyScrollDown")) { sendDesktop(["kind": "wheel", "dx": 0, "dy": -8]) }
-                    } label: {
-                        Label(hub.t("aaInput"), systemImage: "keyboard").labelStyle(.iconOnly)
+                    } else {
+                        Menu {
+                            Toggle(isOn: Binding(
+                                get: { showText },
+                                set: { v in
+                                    showText = v
+                                    draftFocused = v
+                                }
+                            )) {
+                                Label(hub.t("aaInput"), systemImage: "keyboard")
+                            }
+                            if platformSupportsCaptureShortcuts {
+                                Toggle(isOn: $captureShortcuts) {
+                                    Label(hub.t("deskCaptureShortcuts"), systemImage: "command")
+                                }
+                            }
+                            Divider()
+                            Button(hub.t("keyEnter")) { sendDesktop(["kind": "key", "key": "Return", "code": "Enter"]) }
+                            Button(hub.t("keyBackspace")) { sendDesktop(["kind": "key", "key": "Backspace", "code": "Backspace"]) }
+                            Button("Delete") { sendDesktop(["kind": "key", "key": "Delete", "code": "Delete"]) }
+                            Button("Esc") { sendDesktop(["kind": "key", "key": "Escape", "code": "Escape"]) }
+                            Button("Tab") { sendDesktop(["kind": "key", "key": "Tab", "code": "Tab"]) }
+                            Divider()
+                            Button(hub.t("keyScrollUp")) { sendDesktop(["kind": "wheel", "dx": 0, "dy": 8]) }
+                            Button(hub.t("keyScrollDown")) { sendDesktop(["kind": "wheel", "dx": 0, "dy": -8]) }
+                        } label: {
+                            Label(hub.t("aaInput"), systemImage: "keyboard").labelStyle(.iconOnly)
+                        }
+                        .menuIndicator(.hidden)
+                        .accessibilityLabel(hub.t("aaInput"))
+                        .help(hub.t("aaInput"))
                     }
-                    .menuIndicator(.hidden)
-                    .accessibilityLabel(hub.t("aaInput"))
-                    .help(hub.t("aaInput"))
                 }
 
                 if !compact || isInputDisabled {
@@ -580,6 +618,18 @@ struct DesktopView: View {
                             Label(streaming ? hub.t("pause") : hub.t("resume"), systemImage: streaming ? "pause.fill" : "play.fill")
                         }
                         if !isInputDisabled {
+                            if platformIsTouch {
+                                Button {
+                                    let next = pointerMode.toggled
+                                    pointerMode = next
+                                    next.persist()
+                                } label: {
+                                    Label(
+                                        pointerMode == .trackpad ? hub.t("deskInputDirectTouch") : hub.t("deskInputTrackpad"),
+                                        systemImage: pointerMode == .trackpad ? "hand.tap" : "rectangle.and.hand.point.up.left.filled"
+                                    )
+                                }
+                            }
                             Button {
                                 applyFullscreen(.togglePage)
                             } label: {

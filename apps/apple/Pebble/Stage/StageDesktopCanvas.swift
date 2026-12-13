@@ -351,13 +351,14 @@ struct StageDesktopCanvas: View {
     @Binding var streaming: Bool
     @Binding var showText: Bool
     @Binding var draft: String
+    @Binding var pointerMode: DesktopPointerMode
     @Binding var streamMode: StreamMode
     @Binding var sessionState: DesktopSessionState
     @Binding var fallbackImage: PlatformImage?
     @Binding var frameFps: Int
     @Binding var error: String
     var streamCtrl: H264StreamController
-    var draftFocused: FocusState<Bool>.Binding
+    @Binding var draftFocused: Bool
     var fullscreenMode: DesktopFullscreenMode = .none
     var onTogglePageFullscreen: (() -> Void)? = nil
     var onToggleDisplayFullscreen: (() -> Void)? = nil
@@ -377,6 +378,14 @@ struct StageDesktopCanvas: View {
     @State private var takeoverExpanded = false
     @State private var expandedTakeoverId: String? = nil
     @State private var feedbackCount = 0
+    @State private var viewport = DesktopViewportState()
+    @State private var virtualCursor = DesktopVirtualCursorState()
+    @State private var stickyMods = DesktopStickyModifiers()
+    @State private var tapRipple: DesktopTapRipple? = nil
+    @State private var rippleClearTask: Task<Void, Never>? = nil
+    @State private var lastKeyboardClosedAt: Date = .distantPast
+    @State private var localHintText: String = ""
+    @State private var localHintTask: Task<Void, Never>? = nil
 
     private var controlClientSelfControlForTarget: Bool {
         controlClient.isRunningForTarget == target && controlClient.selfControl
@@ -611,6 +620,32 @@ struct StageDesktopCanvas: View {
             accessibilityBannerDismissed = false
             serverFlaggedSelfControl = false
             showViewOnlyAlert = false
+            viewport.reset()
+            stickyMods.reset()
+        }
+        .onChange(of: controlClient.lastAckEditableSeq) { _, _ in
+            guard platformIsTouch,
+                  isActive,
+                  !inputReadOnly,
+                  controlClient.lastAckEditable,
+                  !showText,
+                  Date().timeIntervalSince(lastKeyboardClosedAt) >= 1.2 else { return }
+            showText = true
+            draftFocused = true
+        }
+        .onChange(of: showText) { _, next in
+            if !next {
+                stickyMods.reset()
+                lastKeyboardClosedAt = Date()
+            }
+        }
+        .onChange(of: draft) { oldValue, newValue in
+            guard stickyMods.hasAny,
+                  let hit = DesktopStickyModifiers.shortcutKeyFromTypedDelta(oldText: oldValue, newText: newValue) else {
+                return
+            }
+            draft = oldValue
+            sendKeyWithSticky(key: hit.key, code: hit.code)
         }
         .onChange(of: coordinator.fsm.lastErrorCode) { _, nextCode in
             if nextCode == "self_control_blocked" {
@@ -703,6 +738,10 @@ struct StageDesktopCanvas: View {
         }
         .onDisappear {
             showViewOnlyAlert = false
+            rippleClearTask?.cancel()
+            localHintTask?.cancel()
+            viewport.reset()
+            stickyMods.reset()
             coordinator.disconnect(clearImage: false)
             controlClient.disconnect()
         }
@@ -819,7 +858,11 @@ struct StageDesktopCanvas: View {
                     isFramePolling: isPolling,
                     fallbackImage: coordinator.fallbackImage,
                     boxSize: geo.size,
+                    viewport: $viewport,
+                    pointerMode: pointerMode,
+                    virtualCursor: $virtualCursor,
                     mapPoint: { pt, size, clamp in map(pt, in: size, clamp: clamp) },
+                    mapNormalizedPoint: { nx, ny in mapNormalized(nx: nx, ny: ny) },
                     onInput: { send($0) },
                     onBlur: { controlClient.sendBlur() },
                     onReadOnlyTap: {
@@ -827,8 +870,22 @@ struct StageDesktopCanvas: View {
                             showViewOnlyAlert = true
                         }
                     },
-                    readOnlyLabel: effectiveSelfControl ? hub.t("deskSelfControlTitle") : nil
+                    readOnlyLabel: effectiveSelfControl ? hub.t("deskSelfControlTitle") : nil,
+                    onTapFeedback: { pt, isRight in
+                        showTapRipple(at: pt, isRightClick: isRight)
+                    }
                 )
+
+                if platformIsTouch && pointerMode == .trackpad && !inputReadOnly && !showCenterOverlay,
+                   let imgSize = currentImageSize(),
+                   let cursorPt = virtualCursor.screenPoint(in: geo.size, imageSize: imgSize, viewport: viewport) {
+                    DesktopVirtualCursorOverlay(point: cursorPt, dragging: virtualCursor.dragging)
+                }
+
+                if let ripple = tapRipple {
+                    DesktopTapRippleOverlay(ripple: ripple)
+                        .id(ripple.id)
+                }
 
                 if state == .paused {
                     Color.black.opacity(0.45)
@@ -871,10 +928,11 @@ struct StageDesktopCanvas: View {
                         .padding(14)
                     }
                     .environment(\.colorScheme, .dark)
-                } else if !transientInputToastText.isEmpty && (state == .streaming || state == .degradedPolling) {
+                } else if (!localHintText.isEmpty || !transientInputToastText.isEmpty) && (state == .streaming || state == .degradedPolling) {
+                    let toastMsg = !localHintText.isEmpty ? localHintText : transientInputToastText
                     VStack {
                         Spacer()
-                        Text(transientInputToastText)
+                        Text(toastMsg)
                             .font(AppFont.font(.secondary))
                             .foregroundStyle(p.stageText)
                             .padding(.horizontal, 12)
@@ -885,11 +943,43 @@ struct StageDesktopCanvas: View {
                     .allowsHitTesting(false)
                 }
             }
+            .overlay(alignment: .topLeading) {
+                if viewport.isZoomed {
+                    Button {
+                        platformTriggerDesktopHaptic(.selection)
+                        withAnimation(.spring(response: 0.24, dampingFraction: 0.88)) {
+                            viewport.reset()
+                        }
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "arrow.counterclockwise")
+                                .font(AppFont.font(.caption, weight: .semibold))
+                            Text(viewport.zoomPercentText)
+                                .font(AppFont.font(.caption, weight: .semibold))
+                        }
+                        .foregroundStyle(p.stageText)
+                        .padding(.horizontal, 10)
+                        .frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget)
+                        .background(p.stagePill.opacity(0.92), in: Capsule())
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel(hub.t("deskResetZoom"))
+                    .help(hub.t("deskResetZoom"))
+                    .padding(12)
+                    .environment(\.colorScheme, .dark)
+                    .environment(\.palette, Palette(dark: true))
+                }
+            }
             .overlay(alignment: .bottomTrailing) {
                 if fullscreenMode != .none {
                     fullscreenFloatingBar
                         .padding(.horizontal, 16)
                         .padding(.bottom, state == .reconnecting ? 72 : 16)
+                } else if platformIsTouch && !inWideStage && !inputReadOnly && !showText && !showCenterOverlay {
+                    compactTouchFloatingBar
+                        .padding(.horizontal, 14)
+                        .padding(.bottom, state == .reconnecting ? 72 : 14)
                 }
             }
         }
@@ -1091,6 +1181,47 @@ struct StageDesktopCanvas: View {
     }
 
     @ViewBuilder
+    private var compactTouchFloatingBar: some View {
+        HStack(spacing: 6) {
+            stagePillButton(
+                systemImage: pointerMode == .trackpad ? "rectangle.and.hand.point.up.left.filled" : "hand.tap",
+                label: pointerMode == .trackpad ? hub.t("deskInputTrackpad") : hub.t("deskInputDirectTouch"),
+                active: pointerMode == .trackpad
+            ) {
+                platformTriggerDesktopHaptic(.selection)
+                let next = pointerMode.toggled
+                pointerMode = next
+                next.persist()
+            }
+
+            stagePillButton(
+                systemImage: "keyboard",
+                label: hub.t("aaInput"),
+                active: false
+            ) {
+                platformTriggerDesktopHaptic(.selection)
+                showText = true
+                draftFocused = true
+            }
+
+            stagePillButton(
+                systemImage: "arrow.up.left.and.arrow.down.right",
+                label: hub.t("fullscreen"),
+                active: false
+            ) {
+                platformTriggerDesktopHaptic(.selection)
+                onTogglePageFullscreen?()
+            }
+        }
+        .padding(4)
+        .hubStageFloatingBarBackground(fallbackFill: p.stagePill)
+        .glassRowContainer(spacing: 6)
+        .shadow(color: Color.black.opacity(0.35), radius: 12, x: 0, y: 4)
+        .environment(\.colorScheme, .dark)
+        .environment(\.palette, Palette(dark: true))
+    }
+
+    @ViewBuilder
     private var fullscreenFloatingBar: some View {
         HStack(spacing: 6) {
             stagePillButton(
@@ -1103,6 +1234,19 @@ struct StageDesktopCanvas: View {
             }
 
             if !inputReadOnly {
+                if platformIsTouch {
+                    stagePillButton(
+                        systemImage: pointerMode == .trackpad ? "rectangle.and.hand.point.up.left.filled" : "hand.tap",
+                        label: pointerMode == .trackpad ? hub.t("deskInputTrackpad") : hub.t("deskInputDirectTouch"),
+                        active: pointerMode == .trackpad
+                    ) {
+                        feedbackCount += 1
+                        let next = pointerMode.toggled
+                        pointerMode = next
+                        next.persist()
+                    }
+                }
+
                 stagePillButton(
                     systemImage: "keyboard",
                     label: hub.t("aaInput"),
@@ -1110,7 +1254,7 @@ struct StageDesktopCanvas: View {
                 ) {
                     feedbackCount += 1
                     showText.toggle()
-                    if showText { draftFocused.wrappedValue = true }
+                    draftFocused = showText
                 }
             }
 
@@ -1185,45 +1329,172 @@ struct StageDesktopCanvas: View {
 
     @ViewBuilder
     private var desktopTextBar: some View {
-        let row = HStack(alignment: .bottom, spacing: 10) {
-            Button {
-                feedbackCount += 1
-                showText = false
-                draftFocused.wrappedValue = false
-            } label: {
-                Image(systemName: "xmark")
-                    .font(AppFont.font(.cardTitle, weight: .semibold))
-                    .dynamicTypeSize(...DynamicTypeSize.xLarge)
-            }
-            .composerGlassButton()
-            .accessibilityLabel(hub.t("close"))
-            .help(hub.t("close"))
+        VStack(spacing: 8) {
+            DesktopTouchShortcutBar(
+                remotePlatform: controlClient.platform,
+                modifiers: $stickyMods,
+                onSendKey: { key, code in
+                    sendKeyWithSticky(key: key, code: code)
+                },
+                onSendCombo: { key, code, ctrl, meta in
+                    sendKeyCombo(key: key, code: code, ctrl: ctrl, meta: meta)
+                },
+                onPasteClipboard: {
+                    pasteLocalClipboard()
+                }
+            )
 
-            TextField(hub.t("typeDesktopPh"), text: $draft)
-                .textFieldStyle(.plain)
-                .font(AppFont.font(.body))
-                .foregroundStyle(p.stageText)
-                .focused(draftFocused)
+            let row = HStack(alignment: .bottom, spacing: 10) {
+                Button {
+                    feedbackCount += 1
+                    lastKeyboardClosedAt = Date()
+                    showText = false
+                    draftFocused = false
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(AppFont.font(.cardTitle, weight: .semibold))
+                        .dynamicTypeSize(...DynamicTypeSize.xLarge)
+                }
+                .composerGlassButton()
+                .accessibilityLabel(hub.t("close"))
+                .help(hub.t("close"))
+
+                DesktopBackspaceTextField(
+                    placeholder: hub.t("typeDesktopPh"),
+                    text: $draft,
+                    isFocused: $draftFocused,
+                    textColor: p.stageText,
+                    onSubmit: {
+                        if draft.isEmpty {
+                            sendKeyWithSticky(key: "Return", code: "Enter")
+                        } else {
+                            sendText()
+                        }
+                    },
+                    onEmptyBackspace: {
+                        sendKeyWithSticky(key: "Backspace", code: "Backspace")
+                    }
+                )
+                .frame(minHeight: 24)
                 .padding(.horizontal, 14)
                 .padding(.vertical, 8)
                 .composerGlassField()
-                .onSubmit { sendText() }
 
-            Button {
-                feedbackCount += 1
-                sendText()
-            } label: {
-                Image(systemName: "arrow.up")
-                    .font(AppFont.font(.cardTitle, weight: .bold))
-                    .dynamicTypeSize(...DynamicTypeSize.xLarge)
+                Button {
+                    feedbackCount += 1
+                    if draft.isEmpty {
+                        sendKeyWithSticky(key: "Return", code: "Enter")
+                    } else {
+                        sendText()
+                    }
+                } label: {
+                    Image(systemName: draft.isEmpty ? "return" : "arrow.up")
+                        .font(AppFont.font(.cardTitle, weight: .bold))
+                        .dynamicTypeSize(...DynamicTypeSize.xLarge)
+                }
+                .composerSendButton(accent: p.stageText)
+                .accessibilityLabel(draft.isEmpty ? hub.t("keyEnter") : hub.t("send"))
+                .help(draft.isEmpty ? hub.t("keyEnter") : hub.t("send"))
             }
-            .composerSendButton(accent: p.stageText)
-            .accessibilityLabel(hub.t("send"))
-            .help(hub.t("send"))
-            .disabled(draft.isEmpty)
-        }
 
-        row.glassRowContainer(spacing: 10)
+            row.glassRowContainer(spacing: 10)
+        }
+    }
+
+    private func currentImageSize() -> CGSize? {
+        let activeMeta = coordinator.fsm.currentTier.isPolling ? coordinator.fallbackMeta : streamCtrl.meta
+        if let m = activeMeta, m.imageWidth > 0, m.imageHeight > 0 {
+            return CGSize(width: m.imageWidth, height: m.imageHeight)
+        }
+        if let dm = controlClient.displayMetrics, dm.isValid {
+            let iw = dm.pixelWidth > 0 ? dm.pixelWidth : dm.logicalWidth
+            let ih = dm.pixelHeight > 0 ? dm.pixelHeight : dm.logicalHeight
+            if iw > 0 && ih > 0 {
+                return CGSize(width: iw, height: ih)
+            }
+        }
+        return nil
+    }
+
+    private func mapNormalized(nx: Double, ny: Double) -> DesktopMappedPoint? {
+        let cx = min(max(nx, 0), 1)
+        let cy = min(max(ny, 0), 1)
+        let activeMeta = coordinator.fsm.currentTier.isPolling ? coordinator.fallbackMeta : streamCtrl.meta
+        let logicalX: Double
+        let logicalY: Double
+        let logicalW: Double
+        let logicalH: Double
+        if let dm = controlClient.displayMetrics, dm.isValid {
+            logicalX = dm.logicalX
+            logicalY = dm.logicalY
+            logicalW = dm.logicalWidth
+            logicalH = dm.logicalHeight
+        } else if let m = activeMeta, m.logicalWidth > 0, m.logicalHeight > 0 {
+            logicalX = m.logicalX
+            logicalY = m.logicalY
+            logicalW = m.logicalWidth
+            logicalH = m.logicalHeight
+        } else {
+            return nil
+        }
+        return DesktopMappedPoint(
+            x: logicalX + cx * logicalW,
+            y: logicalY + cy * logicalH,
+            nx: cx,
+            ny: cy
+        )
+    }
+
+    private func showTapRipple(at point: CGPoint, isRightClick: Bool) {
+        rippleClearTask?.cancel()
+        let next = DesktopTapRipple(point: point, isRightClick: isRightClick)
+        tapRipple = next
+        rippleClearTask = Task {
+            try? await Task.sleep(nanoseconds: 320_000_000)
+            guard !Task.isCancelled, tapRipple?.id == next.id else { return }
+            tapRipple = nil
+        }
+    }
+
+    private func showLocalHint(_ text: String) {
+        localHintTask?.cancel()
+        localHintText = text
+        localHintTask = Task {
+            try? await Task.sleep(nanoseconds: 1_800_000_000)
+            guard !Task.isCancelled else { return }
+            localHintText = ""
+        }
+    }
+
+    private func sendKeyWithSticky(key: String, code: String) {
+        var ev: [String: Any] = ["kind": "key", "key": key, "code": code]
+        ev = stickyMods.applied(to: ev)
+        if stickyMods.hasAny {
+            stickyMods.reset()
+        }
+        send(ev)
+    }
+
+    private func sendKeyCombo(key: String, code: String, ctrl: Bool, meta: Bool) {
+        var ev: [String: Any] = ["kind": "key", "key": key, "code": code]
+        if ctrl { ev["ctrl"] = true }
+        if meta { ev["meta"] = true }
+        if stickyMods.shift { ev["shift"] = true }
+        if stickyMods.alt { ev["alt"] = true }
+        if stickyMods.hasAny {
+            stickyMods.reset()
+        }
+        send(ev)
+    }
+
+    private func pasteLocalClipboard() {
+        let clip = readClipboardString()
+        guard !clip.isEmpty else {
+            showLocalHint(hub.t("clipboardEmpty"))
+            return
+        }
+        _ = controlClient.sendClipboardSet(clip)
+        send(["kind": "text", "text": clip])
     }
 
     private func map(_ loc: CGPoint, in box: CGSize, clamp: Bool = false) -> DesktopMappedPoint? {

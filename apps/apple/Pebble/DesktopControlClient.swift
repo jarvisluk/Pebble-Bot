@@ -40,6 +40,8 @@ final class DesktopControlClient {
     var lastInputErrorMessage: String = ""
     var lastInputErrorOwnerName: String = ""
     var lastInputErrorSeq: Int = 0
+    var lastAckEditable: Bool = false
+    var lastAckEditableSeq: Int = 0
 
     @ObservationIgnored private var task: URLSessionWebSocketTask?
     @ObservationIgnored private var taskDelegate: HubWebSocketTaskDelegate?
@@ -100,6 +102,7 @@ final class DesktopControlClient {
         lastInputErrorCode = ""
         lastInputErrorMessage = ""
         lastInputErrorOwnerName = ""
+        lastAckEditable = false
     }
 
     func clearTransientInputError() {
@@ -154,6 +157,15 @@ final class DesktopControlClient {
         moveFlushTask = nil
         guard connected, task != nil else { return }
         sendControlJSON(["type": "blur"])
+    }
+
+    @discardableResult
+    func sendClipboardSet(_ text: String) -> Bool {
+        guard connected, task != nil, inputEnabled, !selfControl else { return false }
+        let id = nextInputId
+        nextInputId += 1
+        sendControlJSON(["type": "clipboard_set", "id": id, "text": text])
+        return true
     }
 
     private func cancelActiveSocketAndTimers() {
@@ -378,6 +390,10 @@ final class DesktopControlClient {
                     lastInputErrorCode = ""
                     lastInputErrorMessage = ""
                     lastInputErrorOwnerName = ""
+                }
+                if let editable = obj["editable"] as? Bool {
+                    lastAckEditable = editable
+                    lastAckEditableSeq += 1
                 }
             } else {
                 let code = (obj["code"] as? String) ?? ""

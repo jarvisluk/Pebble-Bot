@@ -385,6 +385,7 @@ internal val zhStrings: Map<String, String> = mapOf(
     "deskPresetLow" to "省流 15fps",
     "deskPresetMedium" to "高清 30fps",
     "deskPresetUltra" to "4K 60fps",
+    "deskResetZoom" to "还原缩放",
     "deskRestartToApplyPerm" to "重启 Pebble 以使权限生效",
     "deskScreenRecordingDenied" to "缺少 macOS 屏幕录制权限，请在「系统设置 → 隐私与安全性 → 录屏与系统录音」中允许 Pebble 后重试",
     "deskSelfControlBlocked" to "当前为本机画面，为防止鼠标循环锁死已禁用键鼠操控。",

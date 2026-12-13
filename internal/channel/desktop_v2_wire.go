@@ -723,11 +723,12 @@ type V2DisplayMetricsMsg struct {
 }
 
 type V2InputAckMsg struct {
-	Type  string `json:"type"`
-	ID    uint64 `json:"id"`
-	OK    bool   `json:"ok"`
-	Code  string `json:"code,omitempty"`
-	Error string `json:"error,omitempty"`
+	Type     string `json:"type"`
+	ID       uint64 `json:"id"`
+	OK       bool   `json:"ok"`
+	Code     string `json:"code,omitempty"`
+	Error    string `json:"error,omitempty"`
+	Editable *bool  `json:"editable,omitempty"`
 }
 
 type V2PermissionsMsg struct {
@@ -811,17 +812,18 @@ func ResolveV2InputCoordinates(ev V2InputEvent, m V2DisplayMetrics) (x, y float6
 
 func (ev V2InputEvent) ToUnifiedInput(m V2DisplayMetrics) desktop.UnifiedInput {
 	out := desktop.UnifiedInput{
-		Kind:   ev.Kind,
-		Button: ev.Button,
-		DX:     ev.DX,
-		DY:     ev.DY,
-		Key:    ev.Key,
-		Code:   ev.Code,
-		Shift:  ev.Shift,
-		Ctrl:   ev.Ctrl,
-		Alt:    ev.Alt,
-		Meta:   ev.Meta,
-		Text:   ev.Text,
+		Kind:       ev.Kind,
+		Button:     ev.Button,
+		ClickCount: ev.ClickCount,
+		DX:         ev.DX,
+		DY:         ev.DY,
+		Key:        ev.Key,
+		Code:       ev.Code,
+		Shift:      ev.Shift,
+		Ctrl:       ev.Ctrl,
+		Alt:        ev.Alt,
+		Meta:       ev.Meta,
+		Text:       ev.Text,
 	}
 	if x, y, ok := ResolveV2InputCoordinates(ev, m); ok {
 		out.X = &x
