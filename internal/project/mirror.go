@@ -17,14 +17,16 @@ import (
 type MirrorManager struct {
 	mirrorsDir string
 
-	mu    sync.Mutex
-	locks map[string]*sync.Mutex
+	mu         sync.Mutex
+	locks      map[string]*sync.Mutex
+	configured map[string]bool
 }
 
 func NewMirrorManager(mirrorsDir string) *MirrorManager {
 	return &MirrorManager{
 		mirrorsDir: filepath.Clean(strings.TrimSpace(mirrorsDir)),
 		locks:      make(map[string]*sync.Mutex),
+		configured: make(map[string]bool),
 	}
 }
 
@@ -81,6 +83,14 @@ func (m *MirrorManager) EnsureMirror(ctx context.Context, projectID string) (str
 	if err != nil {
 		return "", err
 	}
+	m.mu.Lock()
+	alreadyConfigured := m.configured[mirrorPath]
+	m.mu.Unlock()
+	if alreadyConfigured {
+		if info, serr := os.Stat(filepath.Join(mirrorPath, "HEAD")); serr == nil && !info.IsDir() {
+			return mirrorPath, nil
+		}
+	}
 	unlock := m.lockProject(projectID)
 	defer unlock()
 	return m.ensureMirrorLocked(ctx, mirrorPath)
@@ -112,6 +122,12 @@ func (m *MirrorManager) ensureMirrorLocked(ctx context.Context, mirrorPath strin
 			return "", err
 		}
 	}
+	m.mu.Lock()
+	if m.configured == nil {
+		m.configured = make(map[string]bool)
+	}
+	m.configured[mirrorPath] = true
+	m.mu.Unlock()
 	return mirrorPath, nil
 }
 
@@ -122,10 +138,28 @@ func (m *MirrorManager) DeleteMirror(projectID string) error {
 	}
 	unlock := m.lockProject(projectID)
 	defer unlock()
+	m.mu.Lock()
+	delete(m.configured, mirrorPath)
+	m.mu.Unlock()
 	if err := os.RemoveAll(mirrorPath); err != nil && !os.IsNotExist(err) {
 		return err
 	}
 	return nil
+}
+
+func (m *MirrorManager) MirrorRefsDigest(projectID, refNamespace string) (string, bool) {
+	mirrorPath, err := m.MirrorPath(projectID)
+	if err != nil {
+		return "", false
+	}
+	if info, serr := os.Stat(filepath.Join(mirrorPath, "HEAD")); serr != nil || info.IsDir() {
+		return "", false
+	}
+	ns, err := NormalizeRefNamespace(refNamespace)
+	if err != nil {
+		return "", false
+	}
+	return computeRefsDigestFast(mirrorPath, []string{ns, UpstreamRefsPrefix})
 }
 
 type UpstreamFetchResult struct {
