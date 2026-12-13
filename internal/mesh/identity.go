@@ -2,6 +2,7 @@ package mesh
 
 import (
 	"crypto/ed25519"
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
@@ -125,9 +126,15 @@ func ParsePeerID(raw string) (PeerID, error) {
 }
 
 type ParsedPeerTarget struct {
-	Peer  *PeerID
-	Addr  string
-	Relay string
+	Peer        *PeerID
+	Addr        string
+	Relay       string
+	TailcatAddr string
+}
+
+type PeerLinkOptions struct {
+	Relay       string
+	TailcatAddr string
 }
 
 func FormatPeerLink(peer PeerID, addr string) string {
@@ -139,12 +146,22 @@ func FormatPeerLink(peer PeerID, addr string) string {
 }
 
 func FormatPeerLinkWithRelay(peer PeerID, addr, relay string) string {
+	return FormatPeerLinkWithOptions(peer, addr, PeerLinkOptions{Relay: relay})
+}
+
+func FormatPeerLinkWithOptions(peer PeerID, addr string, opts PeerLinkOptions) string {
 	base := FormatPeerLink(peer, addr)
-	r := strings.TrimSpace(relay)
-	if r == "" {
+	var params []string
+	if r := strings.TrimSpace(opts.Relay); r != "" {
+		params = append(params, "relay="+url.QueryEscape(r))
+	}
+	if tc := strings.TrimSpace(opts.TailcatAddr); tc != "" {
+		params = append(params, "tailcat="+url.QueryEscape(tc))
+	}
+	if len(params) == 0 {
 		return base
 	}
-	return base + "?relay=" + url.QueryEscape(r)
+	return base + "?" + strings.Join(params, "&")
 }
 
 func ParsePeerTarget(raw string) (peer *PeerID, addr string, err error) {
@@ -166,7 +183,9 @@ func ParsePeerTargetFull(raw string) (ParsedPeerTarget, error) {
 		if uerr != nil || !strings.EqualFold(u.Scheme, "mesh") {
 			return ParsedPeerTarget{}, fmt.Errorf("invalid mesh link %q", raw)
 		}
-		relay := strings.TrimSpace(u.Query().Get("relay"))
+		q := u.Query()
+		relay := strings.TrimSpace(q.Get("relay"))
+		tailcatAddr := strings.TrimSpace(q.Get("tailcat"))
 		if u.User != nil {
 			id, perr := ParsePeerID(u.User.Username())
 			if perr != nil {
@@ -174,24 +193,24 @@ func ParsePeerTargetFull(raw string) (ParsedPeerTarget, error) {
 			}
 			host := strings.TrimSpace(u.Host)
 			if host == "" {
-				return ParsedPeerTarget{Peer: &id, Relay: relay}, nil
+				return ParsedPeerTarget{Peer: &id, Relay: relay, TailcatAddr: tailcatAddr}, nil
 			}
 			if _, _, herr := net.SplitHostPort(host); herr != nil {
 				return ParsedPeerTarget{}, fmt.Errorf("invalid mesh address %q: %w", host, herr)
 			}
-			return ParsedPeerTarget{Peer: &id, Addr: host, Relay: relay}, nil
+			return ParsedPeerTarget{Peer: &id, Addr: host, Relay: relay, TailcatAddr: tailcatAddr}, nil
 		}
 		host := strings.TrimSpace(u.Host)
 		if host == "" {
 			host = strings.Trim(strings.TrimSpace(u.Path), "/")
 		}
 		if id, perr := ParsePeerID(host); perr == nil {
-			return ParsedPeerTarget{Peer: &id, Relay: relay}, nil
+			return ParsedPeerTarget{Peer: &id, Relay: relay, TailcatAddr: tailcatAddr}, nil
 		}
 		if _, _, herr := net.SplitHostPort(host); herr != nil {
 			return ParsedPeerTarget{}, fmt.Errorf("invalid mesh link target %q", raw)
 		}
-		return ParsedPeerTarget{Addr: host, Relay: relay}, nil
+		return ParsedPeerTarget{Addr: host, Relay: relay, TailcatAddr: tailcatAddr}, nil
 	}
 
 	if at := strings.IndexByte(s, '@'); at >= 0 {
@@ -219,11 +238,12 @@ func ParsePeerTargetFull(raw string) (ParsedPeerTarget, error) {
 	return ParsedPeerTarget{}, fmt.Errorf("invalid mesh peer target %q (expected peerID, host:port, peerID@host:port, or mesh://...)", raw)
 }
 
-// Identity holds a peer's Ed25519 keypair and derived PeerID.
 type Identity struct {
-	PrivateKey ed25519.PrivateKey
-	PublicKey  ed25519.PublicKey
-	PeerID     PeerID
+	PrivateKey   ed25519.PrivateKey
+	PublicKey    ed25519.PublicKey
+	PeerID       PeerID
+	PQPrivateKey *mldsa.PrivateKey
+	PQPublicKey  *mldsa.PublicKey
 }
 
 // String returns only the public PeerID representation and never leaks key material.
@@ -234,7 +254,6 @@ func (id *Identity) String() string {
 	return "peer:" + id.PeerID.String()
 }
 
-// GenerateIdentity creates a new random Ed25519 mesh identity.
 func GenerateIdentity() (*Identity, error) {
 	pub, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -244,10 +263,16 @@ func GenerateIdentity() (*Identity, error) {
 	if err != nil {
 		return nil, err
 	}
+	pqPriv, err := mldsa.GenerateKey(mldsa.MLDSA65())
+	if err != nil {
+		return nil, fmt.Errorf("generate ML-DSA-65 identity: %w", err)
+	}
 	return &Identity{
-		PrivateKey: priv,
-		PublicKey:  pub,
-		PeerID:     pid,
+		PrivateKey:   priv,
+		PublicKey:    pub,
+		PeerID:       pid,
+		PQPrivateKey: pqPriv,
+		PQPublicKey:  pqPriv.PublicKey(),
 	}, nil
 }
 
@@ -272,17 +297,26 @@ func IdentityFromPrivateKey(priv ed25519.PrivateKey) (*Identity, error) {
 	if err != nil {
 		return nil, err
 	}
+	pqPriv, err := derivePQKeyFromEdSeed(privCopy.Seed())
+	if err != nil {
+		return nil, err
+	}
 	return &Identity{
-		PrivateKey: privCopy,
-		PublicKey:  pub,
-		PeerID:     pid,
+		PrivateKey:   privCopy,
+		PublicKey:    pub,
+		PeerID:       pid,
+		PQPrivateKey: pqPriv,
+		PQPublicKey:  pqPriv.PublicKey(),
 	}, nil
 }
 
 type persistedIdentity struct {
-	Version int    `json:"version"`
-	PeerID  string `json:"peerId"`
-	SeedB64 string `json:"seed"`
+	Version   int    `json:"version"`
+	PeerID    string `json:"peerId"`
+	SeedB64   string `json:"seed"`
+	PQAlg     string `json:"pqAlg,omitempty"`
+	PQSeedB64 string `json:"pqSeed,omitempty"`
+	PQPubHash string `json:"pqPubHash,omitempty"`
 }
 
 // IdentityPath returns the canonical identity file path inside stateDir.
@@ -290,31 +324,56 @@ func IdentityPath(stateDir string) string {
 	return filepath.Join(stateDir, DefaultIdentityFile)
 }
 
-// LoadIdentity loads a persisted Ed25519 Identity from path.
 func LoadIdentity(path string) (*Identity, error) {
+	id, _, err := loadIdentityWithUpgrade(path)
+	return id, err
+}
+
+func loadIdentityWithUpgrade(path string) (*Identity, bool, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	var doc persistedIdentity
 	if err := json.Unmarshal(raw, &doc); err != nil {
-		return nil, fmt.Errorf("decode mesh identity %s: %w", path, err)
+		return nil, false, fmt.Errorf("decode mesh identity %s: %w", path, err)
 	}
 	seed, err := base64.StdEncoding.DecodeString(strings.TrimSpace(doc.SeedB64))
 	if err != nil {
-		return nil, fmt.Errorf("decode mesh identity seed: %w", err)
+		return nil, false, fmt.Errorf("decode mesh identity seed: %w", err)
 	}
 	id, err := IdentityFromSeed(seed)
 	if err != nil {
-		return nil, fmt.Errorf("invalid mesh identity %s: %w", path, err)
+		return nil, false, fmt.Errorf("invalid mesh identity %s: %w", path, err)
 	}
 	if doc.PeerID != "" {
 		declared, err := ParsePeerID(doc.PeerID)
 		if err != nil || declared != id.PeerID {
-			return nil, fmt.Errorf("mesh identity peer id mismatch in %s", path)
+			return nil, false, fmt.Errorf("mesh identity peer id mismatch in %s", path)
 		}
 	}
-	return id, nil
+	rawPQSeed := strings.TrimSpace(doc.PQSeedB64)
+	if rawPQSeed == "" {
+		return id, true, nil
+	}
+	if doc.PQAlg != "" && doc.PQAlg != PQSignatureAlgorithm {
+		return nil, false, fmt.Errorf("unsupported pqAlg %q in %s", doc.PQAlg, path)
+	}
+	pqSeed, err := base64.StdEncoding.DecodeString(rawPQSeed)
+	if err != nil {
+		return nil, false, fmt.Errorf("decode mesh pq seed in %s: %w", path, err)
+	}
+	pqPriv, err := mldsa.NewPrivateKey(mldsa.MLDSA65(), pqSeed)
+	if err != nil {
+		return nil, false, fmt.Errorf("invalid mesh pq seed in %s: %w", path, err)
+	}
+	pqPub := pqPriv.PublicKey()
+	if doc.PQPubHash != "" && pqPublicKeyFingerprint(pqPub) != strings.TrimSpace(doc.PQPubHash) {
+		return nil, false, fmt.Errorf("mesh identity pq public key hash mismatch in %s", path)
+	}
+	id.PQPrivateKey = pqPriv
+	id.PQPublicKey = pqPub
+	return id, doc.Version < 2, nil
 }
 
 // SaveIdentity atomically persists an Identity to path with owner-only permissions (0600).
@@ -322,13 +381,28 @@ func SaveIdentity(path string, id *Identity) error {
 	if id == nil || len(id.PrivateKey) != ed25519.PrivateKeySize {
 		return errors.New("cannot save nil or invalid mesh identity")
 	}
+	pqPriv := id.PQPrivateKey
+	pqPub := id.PQPublicKey
+	if pqPriv == nil {
+		var derr error
+		pqPriv, derr = derivePQKeyFromEdSeed(id.PrivateKey.Seed())
+		if derr != nil {
+			return derr
+		}
+		pqPub = pqPriv.PublicKey()
+	} else if pqPub == nil {
+		pqPub = pqPriv.PublicKey()
+	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return fmt.Errorf("create mesh identity directory: %w", err)
 	}
 	doc := persistedIdentity{
-		Version: 1,
-		PeerID:  id.PeerID.String(),
-		SeedB64: base64.StdEncoding.EncodeToString(id.PrivateKey.Seed()),
+		Version:   2,
+		PeerID:    id.PeerID.String(),
+		SeedB64:   base64.StdEncoding.EncodeToString(id.PrivateKey.Seed()),
+		PQAlg:     PQSignatureAlgorithm,
+		PQSeedB64: base64.StdEncoding.EncodeToString(pqPriv.Bytes()),
+		PQPubHash: pqPublicKeyFingerprint(pqPub),
 	}
 	raw, err := json.MarshalIndent(doc, "", "  ")
 	if err != nil {
@@ -376,8 +450,13 @@ func LoadOrCreateIdentity(stateDir string) (*Identity, error) {
 		return nil, errors.New("state directory is required")
 	}
 	path := IdentityPath(dir)
-	id, err := LoadIdentity(path)
+	id, needsUpgrade, err := loadIdentityWithUpgrade(path)
 	if err == nil {
+		if needsUpgrade {
+			if uerr := SaveIdentity(path, id); uerr != nil {
+				return nil, uerr
+			}
+		}
 		return id, nil
 	}
 	if !errors.Is(err, os.ErrNotExist) {
@@ -521,8 +600,9 @@ func ServerTLSConfig(opts TLSOptions) (*tls.Config, error) {
 	cachedCert := initialCert
 
 	return &tls.Config{
-		MinVersion: tls.VersionTLS13,
-		MaxVersion: tls.VersionTLS13,
+		MinVersion:       tls.VersionTLS13,
+		MaxVersion:       tls.VersionTLS13,
+		CurvePreferences: append([]tls.CurveID(nil), PostQuantumCurvePreferences...),
 		GetCertificate: func(_ *tls.ClientHelloInfo) (*tls.Certificate, error) {
 			now := nowFn().UTC()
 			certMu.Lock()
@@ -567,9 +647,10 @@ func ClientTLSConfig(opts TLSOptions) (*tls.Config, error) {
 		serverName = expected.String() + ".pebble.mesh"
 	}
 	return &tls.Config{
-		MinVersion:   tls.VersionTLS13,
-		MaxVersion:   tls.VersionTLS13,
-		Certificates: []tls.Certificate{cert},
+		MinVersion:       tls.VersionTLS13,
+		MaxVersion:       tls.VersionTLS13,
+		CurvePreferences: append([]tls.CurveID(nil), PostQuantumCurvePreferences...),
+		Certificates:     []tls.Certificate{cert},
 		NextProtos:   append([]string(nil), alpn...),
 		ServerName:   serverName,
 		// CA verification is intentionally bypassed because mesh peers authenticate directly

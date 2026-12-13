@@ -4,8 +4,10 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
+	"encoding/binary"
 	"errors"
 	"fmt"
+	"math"
 	"net"
 	"strings"
 	"sync"
@@ -163,6 +165,20 @@ func computeRelayAuthTag(key, body []byte) []byte {
 	return sum[:relayAuthTagSize]
 }
 
+func isValidRelayAuthTimestamp(raw []byte, now time.Time) bool {
+	if len(raw) != relayAuthTimestampSize {
+		return false
+	}
+	u := binary.BigEndian.Uint64(raw)
+	if u > math.MaxInt64 {
+		return false
+	}
+	ts := int64(u)
+	diff := now.Unix() - ts
+	skew := int64(relayAuthMaxClockSkew / time.Second)
+	return diff >= -skew && diff <= skew
+}
+
 func relayAddrIPKey(addr net.Addr) string {
 	if addr == nil {
 		return ""
@@ -255,7 +271,7 @@ func (s *UDPRelayServer) gcLoop() {
 func (s *UDPRelayServer) serveLoop() {
 	defer s.wg.Done()
 	buf := make([]byte, maxUDPPacketSize)
-	maxWireSize := s.maxPacketBytes + relayHeaderForwardSize + relayAuthTagSize
+	maxWireSize := s.maxPacketBytes + relayHeaderForwardSize + relayAuthTimestampSize + relayAuthTagSize
 	for {
 		n, addr, err := s.pc.ReadFrom(buf)
 		if err != nil {
@@ -287,20 +303,27 @@ func (s *UDPRelayServer) serveLoop() {
 		if len(s.authKey) > 0 {
 			switch pktType {
 			case relayTypeRegisterAuth:
-				if n != relayHeaderRegisterSize+relayAuthTagSize {
+				bodyEnd := relayHeaderRegisterSize + relayAuthTimestampSize
+				if n != bodyEnd+relayAuthTagSize {
 					s.authFailures.Add(1)
 					s.packetsDropped.Add(1)
 					continue
 				}
-				expected := computeRelayAuthTag(s.authKey, buf[:relayHeaderRegisterSize])
-				if !hmac.Equal(buf[relayHeaderRegisterSize:n], expected) {
+				expected := computeRelayAuthTag(s.authKey, buf[:bodyEnd])
+				if !hmac.Equal(buf[bodyEnd:n], expected) {
+					s.authFailures.Add(1)
+					s.packetsDropped.Add(1)
+					continue
+				}
+				if !isValidRelayAuthTimestamp(buf[relayHeaderRegisterSize:bodyEnd], now) {
 					s.authFailures.Add(1)
 					s.packetsDropped.Add(1)
 					continue
 				}
 				isRegister = true
 			case relayTypeForwardAuth:
-				if n <= relayHeaderForwardSize+relayAuthTagSize {
+				headerEnd := relayHeaderForwardSize + relayAuthTimestampSize
+				if n <= headerEnd+relayAuthTagSize {
 					s.authFailures.Add(1)
 					s.packetsDropped.Add(1)
 					continue
@@ -312,7 +335,12 @@ func (s *UDPRelayServer) serveLoop() {
 					s.packetsDropped.Add(1)
 					continue
 				}
-				payload = buf[relayHeaderForwardSize:bodyEnd]
+				if !isValidRelayAuthTimestamp(buf[relayHeaderForwardSize:headerEnd], now) {
+					s.authFailures.Add(1)
+					s.packetsDropped.Add(1)
+					continue
+				}
+				payload = buf[headerEnd:bodyEnd]
 				isForward = true
 			default:
 				s.authFailures.Add(1)
@@ -474,10 +502,12 @@ func NewUDPRelayClientWithToken(localPeer PeerID, relayAddr, authToken string) (
 
 func (c *UDPRelayClient) register() error {
 	if len(c.authKey) > 0 {
-		var pkt [relayHeaderRegisterSize + relayAuthTagSize]byte
+		bodyEnd := relayHeaderRegisterSize + relayAuthTimestampSize
+		var pkt [relayHeaderRegisterSize + relayAuthTimestampSize + relayAuthTagSize]byte
 		pkt[0] = relayTypeRegisterAuth
 		copy(pkt[1:33], c.localPeer[:])
-		copy(pkt[33:], computeRelayAuthTag(c.authKey, pkt[:relayHeaderRegisterSize]))
+		binary.BigEndian.PutUint64(pkt[relayHeaderRegisterSize:bodyEnd], uint64(time.Now().Unix()))
+		copy(pkt[bodyEnd:], computeRelayAuthTag(c.authKey, pkt[:bodyEnd]))
 		_, err := c.pc.WriteTo(pkt[:], c.relayAddr)
 		return err
 	}
@@ -597,12 +627,14 @@ func (c *UDPRelayClient) Send(ctx context.Context, dst PeerID, payload []byte) e
 	}
 	var out []byte
 	if len(c.authKey) > 0 {
-		out = make([]byte, relayHeaderForwardSize+len(payload)+relayAuthTagSize)
+		headerEnd := relayHeaderForwardSize + relayAuthTimestampSize
+		bodyEnd := headerEnd + len(payload)
+		out = make([]byte, bodyEnd+relayAuthTagSize)
 		out[0] = relayTypeForwardAuth
 		copy(out[1:33], c.localPeer[:])
 		copy(out[33:65], dst[:])
-		copy(out[65:65+len(payload)], payload)
-		bodyEnd := relayHeaderForwardSize + len(payload)
+		binary.BigEndian.PutUint64(out[relayHeaderForwardSize:headerEnd], uint64(time.Now().Unix()))
+		copy(out[headerEnd:bodyEnd], payload)
 		copy(out[bodyEnd:], computeRelayAuthTag(c.authKey, out[:bodyEnd]))
 	} else {
 		out = make([]byte, relayHeaderForwardSize+len(payload))

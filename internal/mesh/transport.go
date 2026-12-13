@@ -26,6 +26,8 @@ const (
 	relayHeaderRegisterSize = 1 + 32
 	relayHeaderForwardSize  = 1 + 32 + 32
 	relayHeaderDeliverSize  = 1 + 32
+	relayAuthTimestampSize  = 8
+	relayAuthMaxClockSkew   = 60 * time.Second
 	relayAuthTagSize        = 16
 
 	defaultRelayPeerTTL        = 2 * time.Minute
@@ -77,6 +79,34 @@ type RelayTransport interface {
 	Close() error
 }
 
+type UnderlayAddr struct {
+	Underlay string
+	Key      string
+}
+
+func (a UnderlayAddr) Network() string {
+	if a.Underlay == "" {
+		return "mesh-underlay"
+	}
+	return "mesh-" + a.Underlay
+}
+
+func (a UnderlayAddr) String() string {
+	return a.Network() + "://" + a.Key
+}
+
+type PacketUnderlay interface {
+	Name() string
+	MaxPacketSize() int
+	Send(ctx context.Context, addr UnderlayAddr, payload []byte) error
+	Receive(ctx context.Context) (UnderlayAddr, []byte, error)
+	Close() error
+}
+
+type UnderlayReleaser interface {
+	Release(addr UnderlayAddr)
+}
+
 type inboundPacket struct {
 	data []byte
 	addr net.Addr
@@ -96,6 +126,8 @@ type MagicConn struct {
 	mu              sync.Mutex
 	relay           RelayTransport
 	relayCancel     context.CancelFunc
+	underlays       map[string]PacketUnderlay
+	underlayCancels map[string]context.CancelFunc
 	closed          bool
 	readDeadline    time.Time
 	writeDeadline   time.Time
@@ -122,6 +154,8 @@ func NewMagicConn(listenAddr string, udpConn net.PacketConn, relay RelayTranspor
 		ctx:             ctx,
 		canc:            cancel,
 		recv:            make(chan inboundPacket, defaultRecvQueueSize),
+		underlays:       make(map[string]PacketUnderlay),
+		underlayCancels: make(map[string]context.CancelFunc),
 		deadlineChanged: make(chan struct{}),
 	}
 
@@ -161,6 +195,133 @@ func (m *MagicConn) Relay() RelayTransport {
 	r := m.relay
 	m.mu.Unlock()
 	return r
+}
+
+func (m *MagicConn) SetUnderlay(u PacketUnderlay) {
+	if u == nil {
+		return
+	}
+	name := strings.TrimSpace(u.Name())
+	if name == "" {
+		return
+	}
+	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		return
+	}
+	prev := m.underlays[name]
+	prevCancel := m.underlayCancels[name]
+	uCtx, uCancel := context.WithCancel(m.ctx)
+	m.underlays[name] = u
+	m.underlayCancels[name] = uCancel
+	m.wg.Add(1)
+	go m.readUnderlayLoop(uCtx, u)
+	m.mu.Unlock()
+
+	if prevCancel != nil {
+		prevCancel()
+	}
+	if prev != nil && prev != u {
+		_ = prev.Close()
+	}
+}
+
+func (m *MagicConn) EnsureUnderlay(name string, create func() PacketUnderlay) PacketUnderlay {
+	name = strings.TrimSpace(name)
+	if name == "" || create == nil {
+		return nil
+	}
+	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		return nil
+	}
+	if existing := m.underlays[name]; existing != nil {
+		m.mu.Unlock()
+		return existing
+	}
+	m.mu.Unlock()
+
+	candidate := create()
+	if candidate == nil {
+		return nil
+	}
+
+	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		_ = candidate.Close()
+		return nil
+	}
+	if existing := m.underlays[name]; existing != nil {
+		m.mu.Unlock()
+		_ = candidate.Close()
+		return existing
+	}
+	uCtx, uCancel := context.WithCancel(m.ctx)
+	m.underlays[name] = candidate
+	m.underlayCancels[name] = uCancel
+	m.wg.Add(1)
+	go m.readUnderlayLoop(uCtx, candidate)
+	m.mu.Unlock()
+	return candidate
+}
+
+func (m *MagicConn) RemoveUnderlay(name string) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return
+	}
+	m.mu.Lock()
+	prev := m.underlays[name]
+	prevCancel := m.underlayCancels[name]
+	delete(m.underlays, name)
+	delete(m.underlayCancels, name)
+	m.mu.Unlock()
+
+	if prevCancel != nil {
+		prevCancel()
+	}
+	if prev != nil {
+		_ = prev.Close()
+	}
+}
+
+func (m *MagicConn) Underlay(name string) PacketUnderlay {
+	m.mu.Lock()
+	u := m.underlays[strings.TrimSpace(name)]
+	m.mu.Unlock()
+	return u
+}
+
+func (m *MagicConn) UnderlayMaxPacketSize(addr net.Addr) int {
+	var uName string
+	switch a := addr.(type) {
+	case UnderlayAddr:
+		uName = a.Underlay
+	case *UnderlayAddr:
+		if a != nil {
+			uName = a.Underlay
+		}
+	default:
+		return 0
+	}
+	u := m.Underlay(uName)
+	if u == nil {
+		return 0
+	}
+	return u.MaxPacketSize()
+}
+
+func (m *MagicConn) ReleaseUnderlayAddr(addr UnderlayAddr) {
+	u := m.Underlay(addr.Underlay)
+	if u == nil {
+		return
+	}
+	if r, ok := u.(UnderlayReleaser); ok {
+		r.Release(addr)
+	}
 }
 
 func (m *MagicConn) readUDPLoop() {
@@ -221,6 +382,35 @@ func (m *MagicConn) readRelayLoop(ctx context.Context, relay RelayTransport) {
 		pkt := make([]byte, len(payload))
 		copy(pkt, payload)
 		addr := RelayAddr{Peer: src, RelayURL: relayURL}
+		select {
+		case m.recv <- inboundPacket{data: pkt, addr: addr}:
+		case <-ctx.Done():
+			return
+		default:
+		}
+	}
+}
+
+func (m *MagicConn) readUnderlayLoop(ctx context.Context, u PacketUnderlay) {
+	defer m.wg.Done()
+	for {
+		addr, payload, err := u.Receive(ctx)
+		if err != nil {
+			if ctx.Err() != nil || m.isClosed() || errors.Is(err, net.ErrClosed) {
+				return
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(10 * time.Millisecond):
+				continue
+			}
+		}
+		if len(payload) == 0 {
+			continue
+		}
+		pkt := make([]byte, len(payload))
+		copy(pkt, payload)
 		select {
 		case m.recv <- inboundPacket{data: pkt, addr: addr}:
 		case <-ctx.Done():
@@ -293,6 +483,15 @@ func (m *MagicConn) WriteTo(p []byte, addr net.Addr) (int, error) {
 	}
 	relay := m.relay
 	wdl := m.writeDeadline
+	var underlay PacketUnderlay
+	switch a := addr.(type) {
+	case UnderlayAddr:
+		underlay = m.underlays[a.Underlay]
+	case *UnderlayAddr:
+		if a != nil {
+			underlay = m.underlays[a.Underlay]
+		}
+	}
 	m.mu.Unlock()
 
 	if !wdl.IsZero() && !time.Now().Before(wdl) {
@@ -331,6 +530,37 @@ func (m *MagicConn) WriteTo(p []byte, addr net.Addr) (int, error) {
 			return 0, err
 		}
 		return len(p), nil
+	case UnderlayAddr:
+		if underlay == nil {
+			return 0, fmt.Errorf("mesh underlay %q not configured", a.Underlay)
+		}
+		wctx := m.ctx
+		var cancel context.CancelFunc
+		if !wdl.IsZero() {
+			wctx, cancel = context.WithDeadline(m.ctx, wdl)
+			defer cancel()
+		}
+		if err := underlay.Send(wctx, a, p); err != nil {
+			return 0, err
+		}
+		return len(p), nil
+	case *UnderlayAddr:
+		if a == nil {
+			return 0, errors.New("nil underlay address")
+		}
+		if underlay == nil {
+			return 0, fmt.Errorf("mesh underlay %q not configured", a.Underlay)
+		}
+		wctx := m.ctx
+		var cancel context.CancelFunc
+		if !wdl.IsZero() {
+			wctx, cancel = context.WithDeadline(m.ctx, wdl)
+			defer cancel()
+		}
+		if err := underlay.Send(wctx, *a, p); err != nil {
+			return 0, err
+		}
+		return len(p), nil
 	default:
 		if !wdl.IsZero() {
 			_ = m.udp.SetWriteDeadline(wdl)
@@ -350,11 +580,24 @@ func (m *MagicConn) Close() error {
 		relay := m.relay
 		relayCancel := m.relayCancel
 		m.relayCancel = nil
+		underlays := make([]PacketUnderlay, 0, len(m.underlays))
+		for _, u := range m.underlays {
+			underlays = append(underlays, u)
+		}
+		underlayCancels := make([]context.CancelFunc, 0, len(m.underlayCancels))
+		for _, c := range m.underlayCancels {
+			underlayCancels = append(underlayCancels, c)
+		}
+		m.underlays = make(map[string]PacketUnderlay)
+		m.underlayCancels = make(map[string]context.CancelFunc)
 		close(m.deadlineChanged)
 		m.mu.Unlock()
 
 		if relayCancel != nil {
 			relayCancel()
+		}
+		for _, c := range underlayCancels {
+			c()
 		}
 		m.canc()
 		if err := m.udp.Close(); err != nil {
@@ -362,6 +605,11 @@ func (m *MagicConn) Close() error {
 		}
 		if relay != nil {
 			if err := relay.Close(); err != nil && firstErr == nil {
+				firstErr = err
+			}
+		}
+		for _, u := range underlays {
+			if err := u.Close(); err != nil && firstErr == nil {
 				firstErr = err
 			}
 		}

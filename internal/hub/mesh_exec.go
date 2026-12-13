@@ -229,9 +229,13 @@ func (h *Hub) RunRemoteShell(ctx context.Context, deviceID string, req execplane
 				lower := strings.ToLower(err.Error())
 				if errors.Is(err, mesh.ErrPeerRevoked) ||
 					errors.Is(err, mesh.ErrSSHUnauthorized) ||
+					errors.Is(err, mesh.ErrPQCAuthFailed) ||
+					errors.Is(err, mesh.ErrPQCKeyMismatch) ||
+					errors.Is(err, mesh.ErrPostQuantumKEXRequired) ||
 					strings.Contains(lower, "unauthorized") ||
 					strings.Contains(lower, "permission") ||
 					strings.Contains(lower, "revoked") ||
+					strings.Contains(lower, "bad certificate") ||
 					strings.Contains(lower, "client_only") ||
 					strings.Contains(lower, "mesh ssh handshake") ||
 					strings.Contains(lower, "ssh: command ") ||
