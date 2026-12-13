@@ -21,6 +21,7 @@ import (
 
 	"bot-hub/internal/desktop"
 	"bot-hub/internal/protocol"
+	"bot-hub/internal/tunnel"
 )
 
 const (
@@ -68,6 +69,16 @@ func classifyDirectSocketTransport(r *http.Request) desktop.TransportClass {
 	}
 	if viaTailscale(r) {
 		return desktop.TransportTailscale
+	}
+	if meta, ok := tunnel.PeerMetaFromContext(r.Context()); ok && meta.Scheme == "mesh" {
+		switch meta.TransportClass {
+		case tunnel.ClassLoopback, tunnel.ClassLAN:
+			return desktop.TransportLAN
+		case tunnel.ClassRelay:
+			return desktop.TransportTailcat
+		default:
+			return desktop.TransportWAN
+		}
 	}
 	host := strings.TrimSpace(r.RemoteAddr)
 	if h, _, err := net.SplitHostPort(host); err == nil {
@@ -1138,6 +1149,9 @@ func (s *HTTPServer) servePeerDesktopV2ControlWS(
 	spec desktop.TargetSpec,
 	clientID string,
 ) {
+	if s.tryServePeerDesktopV2ControlOverMesh(ctx, conn, target, canonicalTarget, spec, clientID) {
+		return
+	}
 	endpoint := "/api/peer/desktop/v2/control/ws"
 	if spec.VirtualSlot != "" {
 		endpoint += "?slot=" + url.QueryEscape(spec.VirtualSlot)

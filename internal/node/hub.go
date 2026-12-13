@@ -288,6 +288,8 @@ type NodeInfo struct {
 	Workspaces          []NodeWorkspace   `json:"workspaces,omitempty"`
 	MaxPermissionMode   string            `json:"maxPermissionMode,omitempty"`
 	ActiveTaskIDs       []string          `json:"activeTaskIds,omitempty"`
+	MeshPeerID          string            `json:"meshPeerId,omitempty"`
+	MeshListenAddrs     []string          `json:"meshListenAddrs,omitempty"`
 }
 
 func (n NodeInfo) HasCapability(capName string) bool {
@@ -326,6 +328,8 @@ type PollRequest struct {
 	HarnessesProbed     bool              `json:"harnessesProbed,omitempty"`
 	Workspaces          []NodeWorkspace   `json:"workspaces,omitempty"`
 	MaxPermissionMode   string            `json:"maxPermissionMode,omitempty"`
+	MeshPeerID          string            `json:"meshPeerId,omitempty"`
+	MeshListenAddrs     []string          `json:"meshListenAddrs,omitempty"`
 }
 
 type Command struct {
@@ -567,6 +571,7 @@ func snapshotInfoLocked(e *nodeEntry, now time.Time) NodeInfo {
 	info.Capabilities = append([]string(nil), e.info.Capabilities...)
 	info.Harnesses = append([]NodeHarnessInfo(nil), e.info.Harnesses...)
 	info.Workspaces = cloneNodeWorkspaces(e.info.Workspaces)
+	info.MeshListenAddrs = append([]string(nil), e.info.MeshListenAddrs...)
 	if len(e.activeTasks) > 0 {
 		ids := make([]string, 0, len(e.activeTasks))
 		for tid := range e.activeTasks {
@@ -749,7 +754,9 @@ func (r *Registry) PollWithAuth(ctx context.Context, req PollRequest, wait time.
 		!slices.Equal(e.info.Capabilities, caps) ||
 		!slices.Equal(e.info.Permissions, perms) ||
 		!equalNodeHarnesses(e.info.Harnesses, req.Harnesses) ||
-		!equalNodeWorkspaces(e.info.Workspaces, req.Workspaces)
+		!equalNodeWorkspaces(e.info.Workspaces, req.Workspaces) ||
+		e.info.MeshPeerID != strings.TrimSpace(req.MeshPeerID) ||
+		!slices.Equal(e.info.MeshListenAddrs, req.MeshListenAddrs)
 
 	if e.offlineTimer != nil {
 		e.offlineTimer.Stop()
@@ -787,6 +794,8 @@ func (r *Registry) PollWithAuth(ctx context.Context, req PollRequest, wait time.
 		HarnessesProbed:     req.HarnessesProbed,
 		Workspaces:          cloneNodeWorkspaces(req.Workspaces),
 		MaxPermissionMode:   maxPerm,
+		MeshPeerID:          strings.TrimSpace(req.MeshPeerID),
+		MeshListenAddrs:     append([]string(nil), req.MeshListenAddrs...),
 	}
 	e.connected = true
 	e.lastSeen = now

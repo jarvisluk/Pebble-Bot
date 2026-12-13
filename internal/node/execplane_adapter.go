@@ -16,7 +16,7 @@ func (n NodeInfo) ToPeerCapability() execplane.PeerCapability {
 	tier := protocol.EffectivePriorityTier(n.PriorityTier)
 	weight := protocol.EffectivePriorityWeight(tier, n.PriorityWeight)
 	isClientOnly := tier == protocol.PeerPriorityClientOnly
-	wsCapable := n.Transport == "" || n.Transport == "ws"
+	wsCapable := n.Transport == "" || n.Transport == "ws" || n.Transport == "mesh" || strings.TrimSpace(n.MeshPeerID) != ""
 
 	harnesses := make([]execplane.HarnessCap, 0, len(n.Harnesses))
 	for _, h := range n.Harnesses {

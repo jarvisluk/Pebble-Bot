@@ -116,6 +116,8 @@ type DesktopMeshBridge struct {
 	videoReasm   map[mesh.PeerID]*mesh.DatagramReassembler
 	inputReasm   map[mesh.PeerID]*mesh.DatagramReassembler
 	inputSess    map[meshPeerSlotKey]*meshInputSession
+	videoSubs    map[meshPeerSlotKey]map[uint64]chan mesh.ReassembledFrame
+	nextSubID    uint64
 	onVideoFrame func(peer mesh.PeerID, frame mesh.ReassembledFrame)
 
 	framesSent   atomic.Uint64
@@ -141,6 +143,7 @@ func NewDesktopMeshBridge(srv *HTTPServer, node *mesh.Node) *DesktopMeshBridge {
 		videoReasm:   make(map[mesh.PeerID]*mesh.DatagramReassembler),
 		inputReasm:   make(map[mesh.PeerID]*mesh.DatagramReassembler),
 		inputSess:    make(map[meshPeerSlotKey]*meshInputSession),
+		videoSubs:    make(map[meshPeerSlotKey]map[uint64]chan mesh.ReassembledFrame),
 	}
 	node.HandleDatagram(mesh.DatagramVideoNALU, b.handleInboundVideoNALU)
 	node.HandleDatagram(mesh.DatagramInputEvent, b.handleInboundInputEvent)
@@ -159,8 +162,79 @@ func (b *DesktopMeshBridge) SetOnVideoFrame(fn func(peer mesh.PeerID, frame mesh
 	b.mu.Unlock()
 }
 
-// RegisterDisplaySlot associates a numeric QUIC displaySlot ID with a virtual desktop slot name.
-// DisplaySlot 0 always maps to the default local primary display ("").
+func (b *DesktopMeshBridge) Done() <-chan struct{} {
+	if b == nil {
+		ch := make(chan struct{})
+		close(ch)
+		return ch
+	}
+	return b.ctx.Done()
+}
+
+func (b *DesktopMeshBridge) SubscribeVideoFrames(peer mesh.PeerID, displaySlot uint16) (<-chan mesh.ReassembledFrame, func()) {
+	if b == nil || peer.IsZero() {
+		ch := make(chan mesh.ReassembledFrame)
+		close(ch)
+		return ch, func() {}
+	}
+	key := meshPeerSlotKey{peer: peer, displaySlot: displaySlot}
+	ch := make(chan mesh.ReassembledFrame, 64)
+	b.mu.Lock()
+	if b.closed {
+		b.mu.Unlock()
+		close(ch)
+		return ch, func() {}
+	}
+	if b.videoSubs == nil {
+		b.videoSubs = make(map[meshPeerSlotKey]map[uint64]chan mesh.ReassembledFrame)
+	}
+	b.nextSubID++
+	subID := b.nextSubID
+	if b.videoSubs[key] == nil {
+		b.videoSubs[key] = make(map[uint64]chan mesh.ReassembledFrame)
+	}
+	b.videoSubs[key][subID] = ch
+	b.mu.Unlock()
+
+	var once sync.Once
+	return ch, func() {
+		once.Do(func() {
+			b.mu.Lock()
+			if m := b.videoSubs[key]; m != nil {
+				delete(m, subID)
+				if len(m) == 0 {
+					delete(b.videoSubs, key)
+				}
+			}
+			b.mu.Unlock()
+		})
+	}
+}
+
+func (b *DesktopMeshBridge) ResolveOrAssignDisplaySlot(slotName string) uint16 {
+	name := strings.TrimSpace(slotName)
+	if b == nil || name == "" {
+		return 0
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.slotNames == nil {
+		b.slotNames = make(map[uint16]string)
+	}
+	for id, existing := range b.slotNames {
+		if existing == name && id != 0 {
+			return id
+		}
+	}
+	for cand := uint16(1); cand != 0; cand++ {
+		if _, used := b.slotNames[cand]; !used {
+			b.slotNames[cand] = name
+			return cand
+		}
+	}
+	return 0
+}
+
 func (b *DesktopMeshBridge) RegisterDisplaySlot(displaySlot uint16, slotName string) {
 	if b == nil || displaySlot == 0 {
 		return
@@ -516,6 +590,38 @@ func (b *DesktopMeshBridge) handleInboundVideoNALU(peer mesh.PeerID, hdr mesh.Da
 	if cb != nil {
 		cb(peer, *frame)
 	}
+	key := meshPeerSlotKey{peer: peer, displaySlot: frame.DisplaySlot}
+	var subChs []chan mesh.ReassembledFrame
+	b.mu.Lock()
+	if !b.closed && b.videoSubs != nil {
+		if m := b.videoSubs[key]; len(m) > 0 {
+			subChs = make([]chan mesh.ReassembledFrame, 0, len(m))
+			for _, ch := range m {
+				subChs = append(subChs, ch)
+			}
+		}
+	}
+	b.mu.Unlock()
+	if len(subChs) > 0 {
+		dropped := false
+		for _, ch := range subChs {
+			select {
+			case ch <- *frame:
+			default:
+				dropped = true
+			}
+		}
+		if dropped && b.ctx.Err() == nil && b.node != nil {
+			slot := frame.DisplaySlot
+			fid := frame.FrameID
+			p := peer
+			go func() {
+				pctx, pcancel := context.WithTimeout(b.ctx, time.Second)
+				_ = b.node.SendVideoPLI(pctx, p, slot, fid)
+				pcancel()
+			}()
+		}
+	}
 }
 
 func (b *DesktopMeshBridge) getOrCreateInputSession(peer mesh.PeerID, displaySlot uint16, clientID string) (*meshInputSession, error) {
@@ -687,6 +793,7 @@ func (b *DesktopMeshBridge) Close() {
 		inputs = append(inputs, in)
 	}
 	b.inputSess = make(map[meshPeerSlotKey]*meshInputSession)
+	b.videoSubs = make(map[meshPeerSlotKey]map[uint64]chan mesh.ReassembledFrame)
 	b.videoReasm = make(map[mesh.PeerID]*mesh.DatagramReassembler)
 	b.inputReasm = make(map[mesh.PeerID]*mesh.DatagramReassembler)
 	b.mu.Unlock()

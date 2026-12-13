@@ -38,6 +38,9 @@ func canonicalRemoteLink(raw string) string {
 			return "tailscale://" + strings.ToLower(addr)
 		}
 	}
+	if strings.HasPrefix(lower, "mesh://") {
+		return "mesh://" + strings.TrimRight(clean[len("mesh://"):], "/")
+	}
 	if strings.HasPrefix(lower, "tailcat://") {
 		return "tailcat://" + strings.TrimRight(clean[len("tailcat://"):], "/")
 	}
@@ -193,6 +196,13 @@ func ParseRemoteTarget(rawLink string) (RemoteTarget, error) {
 	if trimmed == "" {
 		return RemoteTarget{}, errors.New("remote address is required")
 	}
+	if strings.HasPrefix(strings.ToLower(trimmed), "mesh://") {
+		trimmed = strings.TrimRight(trimmed, "/")
+		if _, _, err := tunnel.ParseMeshLink(trimmed); err != nil {
+			return RemoteTarget{}, err
+		}
+		return RemoteTarget{Kind: "mesh", Link: trimmed, Token: tok}, nil
+	}
 	if strings.HasPrefix(trimmed, "tailcat://") {
 		if _, _, err := tunnel.ParseLink(trimmed); err != nil {
 			return RemoteTarget{}, err
@@ -224,7 +234,7 @@ func ParseRemoteTarget(rawLink string) (RemoteTarget, error) {
 			BaseURL: u.Scheme + "://" + u.Host,
 		}, nil
 	}
-	return RemoteTarget{}, errors.New("expected tailcat://, tailscale://, or http(s):// address")
+	return RemoteTarget{}, errors.New("expected mesh://, tailcat://, tailscale://, or http(s):// address")
 }
 
 func (h *Host) startRemote(ctx context.Context, rawLink, overrideToken string, done chan struct{}) (string, string, error) {
@@ -239,7 +249,17 @@ func (h *Host) startRemote(ctx context.Context, rawLink, overrideToken string, d
 		closeClient func() error
 		upstream    *url.URL
 	)
-	if target.Kind == "tailcat" {
+	if target.Kind == "mesh" {
+		dial, cfn, err := tunnel.ConnectMesh(ctx, target.Link, tunnel.MeshTransportOptions{})
+		if err != nil {
+			close(done)
+			return "", "", err
+		}
+		closeClient = cfn
+		tr = &http.Transport{
+			DialContext: func(dctx context.Context, _, _ string) (net.Conn, error) { return dial(dctx) },
+		}
+	} else if target.Kind == "tailcat" {
 		dial, cfn, err := tunnel.Connect(ctx, target.Link)
 		if err != nil {
 			close(done)
@@ -476,6 +496,24 @@ func (h *Host) peerHTTPClient(ctx context.Context, rawLink, fallbackToken string
 	tok := strings.TrimSpace(linkTok)
 	if tok == "" {
 		tok = strings.TrimSpace(fallbackToken)
+	}
+	if strings.HasPrefix(strings.ToLower(link), "mesh://") {
+		link = strings.TrimRight(link, "/")
+		dial, closeClient, err := tunnel.ConnectMesh(ctx, link, tunnel.MeshTransportOptions{})
+		if err != nil {
+			return nil, "", "", nil, err
+		}
+		tr := &http.Transport{
+			DialContext: func(dctx context.Context, _, _ string) (net.Conn, error) { return dial(dctx) },
+		}
+		cli := &http.Client{
+			Timeout:   15 * time.Second,
+			Transport: tr,
+		}
+		return cli, "http://mesh.local", tok, func() {
+			tr.CloseIdleConnections()
+			_ = closeClient()
+		}, nil
 	}
 	if strings.HasPrefix(link, "tailcat://") {
 		dial, closeClient, err := tunnel.Connect(ctx, link)

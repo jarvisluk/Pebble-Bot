@@ -11,6 +11,7 @@ import (
 	"bot-hub/internal/scheduler"
 	"bot-hub/internal/state"
 	"bot-hub/internal/syncer"
+	"bot-hub/internal/tunnel"
 	"bot-hub/internal/update"
 	"bot-hub/internal/web"
 	"context"
@@ -52,6 +53,7 @@ type HTTPServer struct {
 
 	tailcat          tailcatServe
 	tailscale        tailscaleServe
+	meshHTTP         meshHTTPServe
 	nodesOnce        sync.Once
 	fallbackNodes    *node.Registry
 	deskCoordOnce    sync.Once
@@ -106,6 +108,10 @@ type HTTPServer struct {
 	meshBridgeMu     sync.Mutex
 	meshBridgeClosed bool
 	meshBridge       *DesktopMeshBridge
+
+	peerMeshMu        sync.Mutex
+	peerMeshEndpoints map[string]peerMeshEndpoint
+	lastMeshSync      *MeshSyncSnapshot
 
 	startedAt         time.Time
 	healthNowFn       func() time.Time
@@ -390,6 +396,9 @@ func NewHTTPServer(h *hub.Hub, cfg config.HTTPConfig) *HTTPServer {
 	mux.HandleFunc("POST /api/peer/desktop/input", s.handlePeerDesktopInput)
 	mux.HandleFunc("GET /api/peer/desktop/v2/video/ws", s.handlePeerDesktopV2VideoWS)
 	mux.HandleFunc("GET /api/peer/desktop/v2/control/ws", s.handlePeerDesktopV2ControlWS)
+	mux.HandleFunc("POST /api/peer/desktop/mesh/start", s.handlePeerDesktopMeshStart)
+	mux.HandleFunc("POST /api/peer/desktop/mesh/stop", s.handlePeerDesktopMeshStop)
+	mux.HandleFunc("POST /api/peer/desktop/mesh/clipboard", s.handlePeerDesktopMeshClipboard)
 	mux.HandleFunc("POST /api/desktop/setup", s.handleDesktopSetup)
 	mux.HandleFunc("POST /api/desktop/power", s.handleDesktopPower)
 	mux.HandleFunc("GET /api/desktop/takeovers", s.handleDesktopTakeovers)
@@ -405,6 +414,7 @@ func NewHTTPServer(h *hub.Hub, cfg config.HTTPConfig) *HTTPServer {
 	mux.HandleFunc("POST /api/tailscale", s.handleSetTailscale)
 	mux.HandleFunc("GET /api/tailscale/qr.png", s.handleTailscaleQR)
 	mux.HandleFunc("GET /api/mesh/status", s.handleMeshStatus)
+	mux.HandleFunc("POST /api/mesh/sync", s.handleMeshSync)
 
 	mux.HandleFunc("GET /api/nodes", s.handleNodes)
 	mux.HandleFunc("PATCH /api/nodes/{id}", s.handlePatchNode)
@@ -458,12 +468,6 @@ func NewHTTPServer(h *hub.Hub, cfg config.HTTPConfig) *HTTPServer {
 	mux.HandleFunc("POST /hooks/{id}", s.handleWebhook)
 	mux.HandleFunc("POST /hooks/{id}/routines/{routineId}", s.handleRoutineWebhook)
 
-	if h != nil {
-		h.SetStandbyMirrorSyncFunc(s.syncStandbyProjectMirrors)
-		h.SyncPortableMetaSnapshot()
-		h.SetMeshRevocationChecker(s.isMeshPeerRevoked)
-		h.OnMeshReady(s.attachDesktopMeshBridge)
-	}
 	s.srv = &http.Server{
 		Addr:              fmt.Sprintf("%s:%d", cfg.Host, cfg.Port),
 		Handler:           s.guard(mux),
@@ -471,6 +475,13 @@ func NewHTTPServer(h *hub.Hub, cfg config.HTTPConfig) *HTTPServer {
 		BaseContext: func(net.Listener) context.Context {
 			return s.serverBaseContext()
 		},
+	}
+	if h != nil {
+		h.SetStandbyMirrorSyncFunc(s.syncStandbyProjectMirrors)
+		h.SyncPortableMetaSnapshot()
+		h.SetMeshRevocationChecker(s.isMeshPeerRevoked)
+		h.OnMeshReady(s.attachDesktopMeshBridge)
+		h.OnMeshReady(s.attachMeshHTTPServer)
 	}
 	return s
 }
@@ -617,7 +628,7 @@ func (s *HTTPServer) Shutdown(ctx context.Context) error {
 		wg      sync.WaitGroup
 		mainErr error
 	)
-	wg.Add(3)
+	wg.Add(4)
 	go func() {
 		defer wg.Done()
 		s.tailcat.shutdown(ctx)
@@ -625,6 +636,10 @@ func (s *HTTPServer) Shutdown(ctx context.Context) error {
 	go func() {
 		defer wg.Done()
 		s.tailscale.shutdown(ctx)
+	}()
+	go func() {
+		defer wg.Done()
+		s.meshHTTP.shutdown(ctx)
 	}()
 	go func() {
 		defer wg.Done()
@@ -705,7 +720,7 @@ func (s *HTTPServer) guard(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		tunneled := viaTailcat(r) || viaTailscale(r)
+		tunneled := viaTailcat(r) || viaTailscale(r) || tunnel.ViaTunnel(r)
 		if s.cfg.IsLoopback() && !tunneled {
 			host := r.Host
 			if h, _, err := net.SplitHostPort(host); err == nil {

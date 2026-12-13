@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"time"
 )
 
 type SendOptions struct {
@@ -214,6 +215,18 @@ func (h *Hub) appendMessage(msg state.ChatMessage) state.ChatMessage {
 		saved, err = h.store.AppendMessage(msg)
 		if err == nil {
 			h.onSessionMessageAppended(saved)
+			if bridge := h.EventLogBridge(); bridge != nil {
+				evCtx, evCancel := context.WithTimeout(context.Background(), 2*time.Second)
+				_, _ = bridge.RecordMessage(evCtx, saved)
+				if len(saved.Media) > 0 {
+					if mediaDir := h.MediaDir(); mediaDir != "" {
+						for _, m := range saved.Media {
+							_, _, _ = bridge.RecordMediaBlob(evCtx, mediaDir, m)
+						}
+					}
+				}
+				evCancel()
+			}
 		}
 	} else if h.messages != nil {
 		saved, err = h.messages.Append(msg)

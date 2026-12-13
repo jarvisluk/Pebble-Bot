@@ -61,6 +61,8 @@ type AgentOptions struct {
 	UpdateNoRestart              bool
 	SkipCodesignVerify           bool
 	VersionOverride              string
+	MeshPeerID                   string
+	MeshListenAddrs              []string
 	OnUpdateRestart              func(update.RestartRequest)
 }
 
@@ -161,6 +163,8 @@ type Agent struct {
 	harnesses         []NodeHarnessInfo
 	harnessRegistry   *harness.Registry
 	ownsRegistry      bool
+	meshPeerID        string
+	meshListenAddrs   []string
 	loopCancel        context.CancelFunc
 	loopDone          chan struct{}
 	taskBaseCtx       context.Context
@@ -243,6 +247,8 @@ func NewAgent(opts AgentOptions) *Agent {
 		workspaces:            NormalizeWorkspaces(opts.Workspaces, home),
 		maxPermissionMode:     normalizeCeilingMode(opts.MaxPermissionMode),
 		harnessRegistry:       opts.HarnessRegistry,
+		meshPeerID:            strings.TrimSpace(opts.MeshPeerID),
+		meshListenAddrs:       append([]string(nil), opts.MeshListenAddrs...),
 		taskBaseCtx:           taskCtx,
 		taskBaseCancel:        taskCancel,
 		wakeCh:                make(chan struct{}, 1),
@@ -865,6 +871,8 @@ func (a *Agent) pollOnce(ctx context.Context) (*Command, int, error) {
 	}
 	a.mu.Lock()
 	updSt := a.updateState
+	meshPeerID := a.meshPeerID
+	meshListenAddrs := append([]string(nil), a.meshListenAddrs...)
 	a.mu.Unlock()
 	target := a.nodeInstallTarget()
 	ver := strings.TrimSpace(a.versionOverride)
@@ -892,6 +900,8 @@ func (a *Agent) pollOnce(ctx context.Context) (*Command, int, error) {
 		Harnesses:           harnesses,
 		HarnessesProbed:     harnessesProbed,
 		Workspaces:          a.snapshotWorkspaces(),
+		MeshPeerID:          meshPeerID,
+		MeshListenAddrs:     meshListenAddrs,
 	})
 	reqCtx, cancel := context.WithTimeout(ctx, 35*time.Second)
 	defer cancel()

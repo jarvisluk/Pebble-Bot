@@ -144,6 +144,10 @@ type peerProbeResult struct {
 	minPeerVersion      string
 	updateState         string
 	selfBundleSupported bool
+	meshPeerID          string
+	meshListenAddrs     []string
+	meshRelayAddr       string
+	meshLink            string
 }
 
 func (s *HTTPServer) probePeerClusterStatus(ctx context.Context, p config.SyncPeerConfig) peerProbeResult {
@@ -192,6 +196,13 @@ func (s *HTTPServer) probePeerClusterStatus(ctx context.Context, p config.SyncPe
 			IsSelf              bool   `json:"isSelf"`
 			Online              bool   `json:"online"`
 		} `json:"hosts"`
+		Mesh struct {
+			Enabled     bool     `json:"enabled"`
+			PeerID      string   `json:"peerId"`
+			Link        string   `json:"link"`
+			ListenAddrs []string `json:"listenAddrs"`
+			RelayAddr   string   `json:"relayAddr"`
+		} `json:"mesh"`
 	}
 	if json.Unmarshal(raw, &payload) != nil {
 		return peerProbeResult{online: true}
@@ -242,6 +253,13 @@ func (s *HTTPServer) probePeerClusterStatus(ctx context.Context, p config.SyncPe
 	}
 	if !res.activeHostOnline && activeID != "" && activeID == p.ID && role == cluster.RoleActive {
 		res.activeHostOnline = true
+	}
+	if payload.Mesh.Enabled && strings.TrimSpace(payload.Mesh.PeerID) != "" {
+		res.meshPeerID = strings.TrimSpace(payload.Mesh.PeerID)
+		res.meshListenAddrs = append([]string(nil), payload.Mesh.ListenAddrs...)
+		res.meshRelayAddr = strings.TrimSpace(payload.Mesh.RelayAddr)
+		res.meshLink = strings.TrimSpace(payload.Mesh.Link)
+		s.recordDiscoveredPeerMesh(p, res.meshPeerID, res.meshListenAddrs, res.meshLink)
 	}
 	return res
 }
@@ -1633,6 +1651,15 @@ func (s *HTTPServer) syncConfiguredPeers(ctx context.Context, direction string) 
 			continue
 		}
 		peerOK := false
+		if s.hub.MeshSync() != nil {
+			if pid, ok := s.resolvePeerMeshID(pctx, p); ok {
+				if mres, merr := s.syncPeerViaMesh(pctx, p.ID, pid); merr == nil {
+					peerOK = true
+					totalMsgs += mres.ReplayedMessages
+					totalFiles += mres.MediaBlobsMaterialized
+				}
+			}
+		}
 		if direction == "pull" || direction == "both" {
 			sum, serr := svc.PullFromPeer(pctx, cli, base, tok)
 			if serr == nil {

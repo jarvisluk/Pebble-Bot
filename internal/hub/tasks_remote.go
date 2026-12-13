@@ -119,6 +119,36 @@ func (h *Hub) validateRemoteAgentNode(deviceID string) (node.NodeInfo, error) {
 	if id == "" || strings.EqualFold(id, "local") {
 		return node.NodeInfo{}, nil
 	}
+	if h.MeshNode() != nil {
+		if peerID, ok := h.ResolveDeviceMeshPeer(id); ok {
+			if h.isMeshPeerRevoked(peerID) {
+				return node.NodeInfo{}, fmt.Errorf("remote device %q mesh peer is revoked", id)
+			}
+			if h.nodes != nil {
+				if info, found := h.nodes.Get(id); found {
+					if !info.Connected || info.Reconnecting {
+						return node.NodeInfo{}, fmt.Errorf("remote device %q is offline", id)
+					}
+					if protocol.EffectivePriorityTier(info.PriorityTier) == protocol.PeerPriorityClientOnly {
+						return node.NodeInfo{}, fmt.Errorf("remote device %q has priorityTier %q and cannot run agent tasks", id, protocol.PeerPriorityClientOnly)
+					}
+					if !slices.Contains(info.Permissions, node.PermAgent) {
+						return node.NodeInfo{}, fmt.Errorf("remote device %q does not have %q permission enabled", id, node.PermLabel(node.PermAgent))
+					}
+					return info, nil
+				}
+			}
+			return node.NodeInfo{
+				ID:           id,
+				Name:         id,
+				Connected:    true,
+				Transport:    "mesh",
+				PriorityTier: protocol.PeerPriorityStandard,
+				Permissions:  []string{node.PermAgent, node.PermExec, node.PermFiles},
+				MeshPeerID:   peerID.String(),
+			}, nil
+		}
+	}
 	if h.nodes == nil {
 		return node.NodeInfo{}, fmt.Errorf("remote device %q is unavailable", id)
 	}
@@ -129,7 +159,7 @@ func (h *Hub) validateRemoteAgentNode(deviceID string) (node.NodeInfo, error) {
 	if !info.Connected || info.Reconnecting {
 		return node.NodeInfo{}, fmt.Errorf("remote device %q is offline", id)
 	}
-	if info.Transport != "" && info.Transport != "ws" {
+	if info.Transport != "" && info.Transport != "ws" && info.Transport != "mesh" {
 		return node.NodeInfo{}, fmt.Errorf("remote device %q is not connected over WebSocket", id)
 	}
 	if protocol.EffectivePriorityTier(info.PriorityTier) == protocol.PeerPriorityClientOnly {
@@ -292,9 +322,11 @@ func (h *Hub) executeRemoteBotTaskTurn(
 	}
 
 	bridge, existed := h.getOrCreateRemoteBridge(task.ID, brainNodeID, bot, permMode, dispatchSeq)
-	remoteExec := h.remoteExecutorFor(brainNodeID)
+	remoteExec := h.remoteExecutorForExecution(brainNodeID)
 	if !existed || !bridge.hasStartedOnNode() {
-		remoteExec.EvictTask(task.ID)
+		if tracker, ok := remoteExec.(meshRemoteTaskTracker); ok {
+			tracker.EvictTask(task.ID)
+		}
 	}
 
 	turnCtx := ctx
@@ -454,7 +486,7 @@ func (h *Hub) executeRemoteBotTaskTurn(
 
 	res, err := remoteExec.RunTurn(turnCtx, turnReq)
 	tools := streamer.Close()
-	if remoteExec.HasStartedTask(task.ID) {
+	if tracker, ok := remoteExec.(meshRemoteTaskTracker); ok && tracker.HasStartedTask(task.ID) {
 		bridge.markStartedOnNode()
 	}
 	if res != nil && len(res.Tools) == 0 && len(tools) > 0 {
@@ -539,6 +571,7 @@ func (h *Hub) handleRemoteNodeOffline(nodeID string, activeTaskIDs []string) {
 
 func (h *Hub) handleRemoteNodeReconnected(nodeID string, info node.NodeInfo, activeTaskIDs []string) {
 	log.Printf("[tasks] remote node %s (%s) reconnected (activeTaskIds=%v)", nodeID, info.Name, activeTaskIDs)
+	h.registerRemoteNodeMeshFromInfo(nodeID, info.MeshPeerID, info.MeshListenAddrs)
 	h.onNodeReconnectedProjects(nodeID, info)
 	activeSet := make(map[string]bool, len(activeTaskIDs))
 	for _, tid := range activeTaskIDs {
