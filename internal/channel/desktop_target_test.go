@@ -18,6 +18,8 @@ func TestDesktopTargetHTTP(t *testing.T) {
 	t.Parallel()
 	s, h := newTestServer(t, `{
 		"http": {"host": "127.0.0.1", "port": 0},
+		"desktopHarness": "opencode",
+		"desktopModel": "anthropic/claude-haiku-4-5",
 		"bots": [{"id": "a", "name": "A", "harness": "opencode"}]
 	}`)
 
@@ -97,6 +99,8 @@ func TestBotBindingHTTPAndNodeExecForwarding(t *testing.T) {
 	t.Parallel()
 	s, h := newTestServer(t, `{
 		"http": {"host": "127.0.0.1", "port": 0},
+		"desktopHarness": "opencode",
+		"desktopModel": "anthropic/claude-haiku-4-5",
 		"bots": [{"id": "a", "name": "A", "harness": "opencode"}]
 	}`)
 

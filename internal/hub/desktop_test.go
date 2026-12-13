@@ -61,6 +61,52 @@ func (d *desktopWorkerFakeHarness) RunTurn(ctx context.Context, opts harness.Run
 	}, nil
 }
 
+func TestRunDesktopTaskRequiresDesktopModel(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	store, err := state.NewStore(filepath.Join(tmp, "sessions.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fakeH := &desktopWorkerFakeHarness{kind: "opencode"}
+	reg := harness.NewRegistry()
+	reg.Register(fakeH)
+
+	cfg := &config.HubConfig{
+		ProjectRoot:    tmp,
+		SharedDir:      filepath.Join(tmp, "workspaces", "_shared"),
+		StateFile:      filepath.Join(tmp, "sessions.json"),
+		DesktopHarness: "opencode",
+		DesktopModel:   "",
+		Bots: []config.BotConfig{
+			{
+				ID:        "ops",
+				Name:      "Ops",
+				Workspace: filepath.Join(tmp, "workspaces", "ops"),
+				Harness:   "opencode",
+				Model:     "anthropic/claude-opus-4-6",
+			},
+		},
+	}
+	h := New(cfg, store, nil, reg)
+	defer h.Close()
+
+	_, err = h.RunDesktopTaskResult(context.Background(), DesktopTaskRequest{
+		BotID: "ops",
+		Mode:  DesktopTaskModeBrowser,
+		Goal:  "open example.com",
+	})
+	if !errors.Is(err, ErrDesktopModelNotConfigured) {
+		t.Fatalf("expected ErrDesktopModelNotConfigured, got %v", err)
+	}
+	fakeH.mu.Lock()
+	calls := len(fakeH.calls)
+	fakeH.mu.Unlock()
+	if calls != 0 {
+		t.Fatalf("expected zero harness invocations when desktopModel is unset, got %d", calls)
+	}
+}
+
 func TestRunDesktopTaskOverrideGuardAndInterrupt(t *testing.T) {
 	t.Parallel()
 	tmp := t.TempDir()

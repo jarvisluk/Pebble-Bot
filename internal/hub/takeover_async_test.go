@@ -61,6 +61,7 @@ func TestAsyncDesktopTaskTakeoverSuspendAndResumePastTimeout(t *testing.T) {
 
 	h, _ = newTaskTestHub(t, th, func(cfg *config.HubConfig) {
 		cfg.DesktopHarness = "deskasync"
+		cfg.DesktopModel = "cheap-desktop"
 	})
 
 	type deskRes struct {
@@ -169,6 +170,7 @@ func TestAsyncDesktopTaskTakeoverEarlyResolveBeforeTurn1Ends(t *testing.T) {
 
 	h, _ = newTaskTestHub(t, th, func(cfg *config.HubConfig) {
 		cfg.DesktopHarness = "deskearly"
+		cfg.DesktopModel = "cheap-desktop"
 	})
 
 	doneCh := make(chan *DesktopTaskResult, 1)
@@ -224,6 +226,7 @@ func TestAsyncDesktopTaskCancelWhileWaitingTakeover(t *testing.T) {
 
 	h, _ = newTaskTestHub(t, th, func(cfg *config.HubConfig) {
 		cfg.DesktopHarness = "deskcancel"
+		cfg.DesktopModel = "cheap-desktop"
 	})
 
 	res, err := h.RunDesktopTaskResult(context.Background(), DesktopTaskRequest{
@@ -291,6 +294,7 @@ func TestAsyncDesktopTaskTurnErrorClearsOrphanTakeover(t *testing.T) {
 
 	h, _ = newTaskTestHub(t, th, func(cfg *config.HubConfig) {
 		cfg.DesktopHarness = "deskerr"
+		cfg.DesktopModel = "cheap-desktop"
 	})
 
 	_, err := h.RunDesktopTaskResult(context.Background(), DesktopTaskRequest{
@@ -347,6 +351,7 @@ func TestSyncDesktopTaskTakeoverPausesParentBotLaneTimeout(t *testing.T) {
 
 	h, _ = newTaskTestHub(t, th, func(cfg *config.HubConfig) {
 		cfg.DesktopHarness = "desksync"
+		cfg.DesktopModel = "cheap-desktop"
 		cfg.Bots[0].TimeoutSec = 1
 		cfg.Bots[0].PermissionMode = config.PermissionModeAuto
 	})
@@ -584,6 +589,7 @@ func TestDesktopTaskBusyErrorMentionsPendingTakeover(t *testing.T) {
 
 	h, _ = newTaskTestHub(t, th, func(cfg *config.HubConfig) {
 		cfg.DesktopHarness = "deskbusytakeover"
+		cfg.DesktopModel = "cheap-desktop"
 	})
 
 	res, err := h.RunDesktopTaskResult(context.Background(), DesktopTaskRequest{

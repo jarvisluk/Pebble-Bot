@@ -45,6 +45,7 @@ const (
 	CapDesktopTakeover Capability = "desktop.takeover"
 	CapDesktopAdmin    Capability = "desktop.admin"
 	CapStageOpen       Capability = "stage.open"
+	CapCardSend        Capability = "card.send"
 	CapUpdate          Capability = "update"
 )
 

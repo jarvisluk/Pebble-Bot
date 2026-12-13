@@ -28,6 +28,7 @@ export interface UseHubActionsOpts {
   loadBotTasks: (id: string) => Promise<void>;
   loadBotRipples: (id: string) => Promise<void>;
   loadBots: () => Promise<void>;
+  loadSettings?: () => Promise<unknown>;
   refreshApprovals: () => Promise<void>;
   refreshQuestions: () => Promise<void>;
   setActiveBotId: React.Dispatch<React.SetStateAction<string | null>>;
@@ -60,6 +61,7 @@ export function useHubActions(opts: UseHubActionsOpts) {
     loadBotTasks,
     loadBotRipples,
     loadBots,
+    loadSettings,
     refreshApprovals,
     refreshQuestions,
     setActiveBotId,
@@ -153,6 +155,44 @@ export function useHubActions(opts: UseHubActionsOpts) {
       }
     }
   };
+
+  const handleRespondCard = useCallback(
+    async (
+      cardId: string,
+      actionId: string,
+      selectedOption?: string,
+      values?: Record<string, unknown>
+    ): Promise<void> => {
+      try {
+        const body: Record<string, unknown> = { actionId };
+        if (selectedOption !== undefined) body.selectedOption = selectedOption;
+        if (values !== undefined) body.values = values;
+        const res = await api<{ message?: ChatMessage }>(`/api/cards/${encodeURIComponent(cardId)}/respond`, {
+          method: 'POST',
+          body,
+        });
+        if (res.message?.botId) {
+          const updated = res.message;
+          setMsgsMap((prev) => {
+            const list = prev[updated.botId];
+            if (!list) return prev;
+            return {
+              ...prev,
+              [updated.botId]: list.map((m) => (m.id === updated.id ? updated : m)),
+            };
+          });
+        }
+        void loadBots();
+        void loadSettings?.();
+      } catch (e) {
+        if (e instanceof Error && e.message !== 'unauthorized') {
+          showToast(e.message);
+        }
+        throw e;
+      }
+    },
+    [loadBots, loadSettings, setMsgsMap, showToast]
+  );
 
   const handleUpdateBotRuntime = async (
     botId: string,
@@ -268,6 +308,7 @@ export function useHubActions(opts: UseHubActionsOpts) {
     openPanel,
     handleResolveTakeover,
     handleReplyApproval,
+    handleRespondCard,
     handleUpdateBotRuntime,
     handleChangePermissionMode,
     handleReplyQuestion,

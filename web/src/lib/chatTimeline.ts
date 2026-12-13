@@ -9,7 +9,7 @@ export function orderMessagesForDisplay(messages: ChatMessage[]): ChatMessage[] 
       let idx = out.length;
       while (idx > 0) {
         const prev = out[idx - 1];
-        if (prev.role !== 'assistant' && prev.role !== 'stage') break;
+        if (prev.role !== 'assistant' && prev.role !== 'stage' && prev.role !== 'card') break;
         const prevTurn = prev.turn ?? 0;
         const prevSession = prev.sessionId ?? '';
         if (prevTurn === mTurn && prevSession === mSession) {
@@ -53,7 +53,7 @@ export function findLiveTurnInsertIndex(
       }
       if (entry.kind !== 'msg' || !entry.msg) return false;
       const m = entry.msg;
-      if (m.role !== 'user' && m.role !== 'assistant' && m.role !== 'stage') {
+      if (m.role !== 'user' && m.role !== 'assistant' && m.role !== 'stage' && m.role !== 'card') {
         return false;
       }
       if (!matchesSessionOrEmpty(m)) return false;
@@ -73,7 +73,7 @@ export function findLiveTurnInsertIndex(
     const msg = entry.msg;
     const msgTurn = msg.turn ?? 0;
 
-    if (msg.role === 'assistant' || msg.role === 'stage') {
+    if (msg.role === 'assistant' || msg.role === 'stage' || msg.role === 'card') {
       if (msgTurn === turn && matchesSession(msg)) {
         idx -= 1;
         continue;

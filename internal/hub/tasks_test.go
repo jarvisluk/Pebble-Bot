@@ -641,6 +641,7 @@ func TestBotTaskDesktopUnificationAndTakeover(t *testing.T) {
 
 	h, _ := newTaskTestHub(t, th, func(cfg *config.HubConfig) {
 		cfg.DesktopHarness = "deskuni"
+		cfg.DesktopModel = "desk-fast"
 	})
 	hRef = h
 

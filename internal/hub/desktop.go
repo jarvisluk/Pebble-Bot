@@ -485,6 +485,11 @@ func (h *Hub) RunDesktopTaskResult(ctx context.Context, req DesktopTaskRequest) 
 	}
 	isBrowserMode := mode == DesktopTaskModeBrowser
 
+	deskHarness, deskModel := h.DesktopWorkerSnapshot()
+	if strings.TrimSpace(deskModel) == "" {
+		return nil, ErrDesktopModelNotConfigured
+	}
+
 	target, err := h.ResolveBotDesktopTarget(botID, req.Target)
 	if err != nil {
 		return nil, err
@@ -655,7 +660,6 @@ func (h *Hub) RunDesktopTaskResult(ctx context.Context, req DesktopTaskRequest) 
 		return nil, fmt.Errorf("create computer-use workdir: %w", err)
 	}
 
-	deskHarness, deskModel := h.DesktopWorkerSnapshot()
 	var lines []string
 	if isBrowserMode {
 		lines = append(lines,

@@ -283,6 +283,12 @@ func TestClientBotsMemoryOpsSessionsTasksMethods(t *testing.T) {
 	if _, err := c.OpenStage(ctx, StageOpenRequest{}); err == nil {
 		t.Fatal("expected OpenStage missing kind error")
 	}
+	if _, err := c.SendCard(ctx, SendCardRequest{Kind: "confirm", Title: "Approve deploy"}); err != nil || lastPath != "/api/bots/ops/cards" {
+		t.Fatalf("SendCard failed: path=%q err=%v", lastPath, err)
+	}
+	if _, err := c.SendCard(ctx, SendCardRequest{}); err == nil {
+		t.Fatal("expected SendCard missing title error")
+	}
 
 	if _, err := c.SearchMemory(ctx, MemorySearchRequest{
 		Query:           "deploy",

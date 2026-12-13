@@ -419,6 +419,12 @@ func chatMessageToSyncRow(msg ChatMessage) SyncMessageRow {
 			stageJSON = string(raw)
 		}
 	}
+	cardJSON := ""
+	if msg.Card != nil {
+		if raw, err := json.Marshal(msg.Card); err == nil {
+			cardJSON = string(raw)
+		}
+	}
 	toolsJSON := "[]"
 	if len(msg.Tools) > 0 {
 		if raw, err := json.Marshal(msg.Tools); err == nil {
@@ -436,6 +442,7 @@ func chatMessageToSyncRow(msg ChatMessage) SyncMessageRow {
 		Text:         msg.Text,
 		MediaJSON:    mediaJSON,
 		StageJSON:    stageJSON,
+		CardJSON:     cardJSON,
 		ToolsJSON:    toolsJSON,
 		DurationMs:   msg.DurationMs,
 		CostUSD:      msg.CostUSD,

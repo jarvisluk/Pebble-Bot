@@ -416,4 +416,31 @@ extension HubStore {
         approvals = r.items ?? []
         LiveActivityManager.shared.handleApprovals(approvals, bots: bots)
     }
+
+    private struct CardRespondResp: Decodable {
+        var message: ChatMessage?
+        var resultSummary: String?
+        var wokeBot: Bool?
+    }
+
+    func respondCard(
+        cardID: String,
+        actionID: String,
+        selectedOption: String? = nil,
+        values: [String: JSONValue]? = nil
+    ) async throws {
+        var body: [String: Any] = ["actionId": actionID]
+        if let selectedOption, !selectedOption.isEmpty {
+            body["selectedOption"] = selectedOption
+        }
+        if let values, !values.isEmpty {
+            body["values"] = values.mapValues(\.anyValue)
+        }
+        let r: CardRespondResp = try await callAPI("/api/cards/\(enc(cardID))/respond", method: "POST", body: body)
+        if let updated = r.message, let bid = updated.botId, !bid.isEmpty {
+            updateIncoming(bid, updated)
+        }
+        try? await refreshBots()
+        _ = try? await loadSettings()
+    }
 }

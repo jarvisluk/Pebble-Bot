@@ -14,6 +14,7 @@ import (
 	"bot-hub/internal/project"
 	"bot-hub/internal/push"
 	"bot-hub/internal/state"
+	"bot-hub/internal/update"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -43,6 +44,12 @@ var ErrLocalDesktopDisabled = errors.New("local desktop control is disabled in S
 var ErrBoundDesktopOffline = errors.New("bound desktop node is offline or desktop permission is disabled")
 
 var ErrNodeUpgradeRequired = errors.New("remote node version is too old for this feature; please upgrade the node")
+
+var ErrDesktopModelNotConfigured = errors.New("desktopModel is not configured; inspect models with `pebble settings models` and ask the user to confirm one with `send_card`")
+
+var ErrCardNotFound = errors.New("interactive card not found")
+
+var ErrCardAlreadyResolved = errors.New("interactive card is already resolved")
 
 var ErrForbidden = errors.New("forbidden")
 
@@ -316,6 +323,12 @@ type Hub struct {
 	approvalsMu sync.Mutex
 	approvals   map[string]*pendingApprovalEntry
 
+	cardsMu                sync.Mutex
+	resolvingCards         map[string]bool
+	cardHooksMu            sync.RWMutex
+	updateConfigHook       func(update.ConfigPatch) error
+	remoteNodePriorityHook func(nodeID string, tier *string, weight *int) error
+
 	allowlistMu  sync.Mutex
 	sessionAllow map[string]map[string]bool
 
@@ -443,6 +456,7 @@ func New(cfg *config.HubConfig, store *state.Store, messages *state.MessageStore
 		botScopedTokens:          make(map[string]string),
 		questions:                make(map[string]*pendingQuestionEntry),
 		approvals:                make(map[string]*pendingApprovalEntry),
+		resolvingCards:           make(map[string]bool),
 		sessionAllow:             make(map[string]map[string]bool),
 		inboundAtts:              make(map[string]inboundAttEntry),
 		latestStages:             make(map[string]*state.StageRef),

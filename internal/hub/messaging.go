@@ -36,7 +36,8 @@ func isInternalSystemWakeupSource(opts SendOptions) bool {
 	return src == "ripple" || strings.HasPrefix(src, "ripple:") ||
 		src == "task" || strings.HasPrefix(src, "task:") ||
 		src == "routine" || strings.HasPrefix(src, "routine:") ||
-		src == "system" || strings.HasPrefix(src, "system:")
+		src == "system" || strings.HasPrefix(src, "system:") ||
+		src == "card" || strings.HasPrefix(src, "card:")
 }
 
 var askCmdRe = regexp.MustCompile(`(?s)^/ask\s+([a-zA-Z0-9_-]+)\s+(.+)$`)
