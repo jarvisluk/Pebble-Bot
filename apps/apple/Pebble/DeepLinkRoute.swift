@@ -47,7 +47,7 @@ enum DeepLinkAction: Equatable, Sendable {
         path: String? = nil,
         scroll: String? = nil
     )
-    case settings(tab: DeepLinkSettingsTab?)
+    case settings(tab: DeepLinkSettingsTab?, sub: String? = nil)
     case closeSettings
     case createBot
     case desktop(target: String, botId: String?)
@@ -521,7 +521,8 @@ struct DeepLinkRoute: Equatable, Sendable {
             )
         case "settings":
             let tab = DeepLinkSettingsTab.parse(parts.first ?? queryValue("tab"))
-            action = .settings(tab: tab)
+            let sub = queryValue("sub")?.lowercased()
+            action = .settings(tab: tab, sub: sub)
         case "close-settings":
             action = .closeSettings
         case "create-bot":

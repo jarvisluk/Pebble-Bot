@@ -10,9 +10,14 @@ import { DEFAULT_CONTEXT_WINDOW_TOKENS, formatTokenCount } from '../../lib/conte
 import { translate } from '../../lib/i18n';
 import { CacheWindowsCard, type CacheProbeEvent } from './CacheWindowsCard';
 import { ContextStatsCard } from './ContextStatsCard';
+import { HarnessEvalCard } from './HarnessEvalCard';
+
+export type ContextSubTab = 'policy' | 'diagnostics';
 
 interface ContextTabProps {
   active: boolean;
+  subTab: ContextSubTab;
+  onSubTabChange: (sub: ContextSubTab) => void;
   settings: SettingsData | null;
   models: Record<string, string[]>;
   modelNames?: Record<string, Record<string, string>>;
@@ -68,6 +73,8 @@ function parseStrictInt(raw: string): number {
 
 export const ContextTab: React.FC<ContextTabProps> = ({
   active,
+  subTab,
+  onSubTabChange,
   settings,
   models,
   modelNames = {},
@@ -455,10 +462,53 @@ export const ContextTab: React.FC<ContextTabProps> = ({
     };
   }, [saveRef, resetRef, saveAll, resetDrafts]);
 
+  const showDiagnostics = subTab === 'diagnostics';
+
   return (
     <div id="sTabContext" className="tab-pane tab-anim">
-      <ContextStatsCard active={active} lang={lang} />
+      <div className="set-sub-bar" role="tablist" aria-label={t('tabContext')}>
+        <button
+          type="button"
+          id="sCtxSubPolicy"
+          role="tab"
+          aria-selected={subTab === 'policy'}
+          className={`set-sub-btn${subTab === 'policy' ? ' on' : ''}`}
+          onClick={() => onSubTabChange('policy')}
+        >
+          {t('ctxSubPolicy')}
+        </button>
+        <button
+          type="button"
+          id="sCtxSubDiagnostics"
+          role="tab"
+          aria-selected={showDiagnostics}
+          className={`set-sub-btn${showDiagnostics ? ' on' : ''}`}
+          onClick={() => onSubTabChange('diagnostics')}
+        >
+          {t('ctxSubDiagnostics')}
+        </button>
+      </div>
 
+      {showDiagnostics && (
+        <>
+          <HarnessEvalCard active={active && showDiagnostics} settings={settings} lang={lang} />
+          <ContextStatsCard active={active && showDiagnostics} lang={lang} />
+          <CacheWindowsCard
+            active={active && showDiagnostics}
+            settings={settings}
+            models={models}
+            modelNames={modelNames}
+            lang={lang}
+            cacheProbeEvent={cacheProbeEvent}
+            onToast={onToast}
+            onConfirm={onConfirm}
+            onLoadModels={onLoadModels}
+          />
+        </>
+      )}
+
+      {!showDiagnostics && (
+        <>
       <section id="sAutoCompactCard" className="set-card">
         <div className="set-card-hd">
           <h2>{t('ctxWindowAutoCompactTitle')}</h2>
@@ -664,18 +714,8 @@ export const ContextTab: React.FC<ContextTabProps> = ({
         </div>
         <div className="hint">{t('sessionContextHint')}</div>
       </section>
-
-      <CacheWindowsCard
-        active={active}
-        settings={settings}
-        models={models}
-        modelNames={modelNames}
-        lang={lang}
-        cacheProbeEvent={cacheProbeEvent}
-        onToast={onToast}
-        onConfirm={onConfirm}
-        onLoadModels={onLoadModels}
-      />
+        </>
+      )}
 
       {err && (
         <div id="contextSettingsErr" className="msg-err">

@@ -46,16 +46,6 @@ struct ProjectHistoryDiffSheet: View {
                     }
                 }
 
-                Section {
-                    HubSegmentedPicker(
-                        selection: $mode,
-                        options: [
-                            (.log, hub.t("projectHistoryTitle")),
-                            (.diff, hub.t("projectDiffTitle")),
-                        ]
-                    )
-                }
-
                 if mode == .log {
                     logControlsSection
                     logListSection
@@ -65,6 +55,17 @@ struct ProjectHistoryDiffSheet: View {
                 }
             }
             .hubForm()
+            .hubSafeAreaBar(edge: .top, fadeColor: p.page) {
+                HubSegmentedPicker(
+                    selection: $mode,
+                    options: [
+                        (.log, hub.t("projectHistoryTitle")),
+                        (.diff, hub.t("projectDiffTitle")),
+                    ]
+                )
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+            }
         }
         .task(id: item.id) {
             if status == nil {

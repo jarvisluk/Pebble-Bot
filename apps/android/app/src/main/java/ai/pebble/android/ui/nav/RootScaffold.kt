@@ -67,6 +67,8 @@ import ai.pebble.android.ui.bots.CreateBotSheet
 import ai.pebble.android.ui.chat.ChatScreen
 import ai.pebble.android.ui.connect.ConnectScreen
 import ai.pebble.android.ui.desktop.DesktopScreen
+import ai.pebble.android.ui.settings.ContextSubTab
+import ai.pebble.android.ui.settings.MemorySubTab
 import ai.pebble.android.ui.settings.SettingsDetailScreen
 import ai.pebble.android.ui.settings.SettingsSidebar
 import ai.pebble.android.ui.settings.SettingsTab
@@ -111,6 +113,8 @@ class PebbleRouter {
     var translate: (String) -> String = { it }
     var inSettings by mutableStateOf(false)
     var settingsTab by mutableStateOf<SettingsTab?>(null)
+    var contextSubTab by mutableStateOf(ContextSubTab.POLICY)
+    var memorySubTab by mutableStateOf(MemorySubTab.CONTENT)
     var settingsDirty by mutableStateOf(false)
     var settingsSaving by mutableStateOf(false)
     var requestLeaveSettings by mutableStateOf(false)
@@ -585,6 +589,12 @@ class PebbleRouter {
                 desktop = null
                 detailOpen = false
                 clearSettingsDirty()
+                if (action.tab == SettingsTab.CONTEXT && action.sub != null) {
+                    ContextSubTab.fromKey(action.sub)?.let { contextSubTab = it }
+                }
+                if (action.tab == SettingsTab.MEMORY && action.sub != null) {
+                    MemorySubTab.fromKey(action.sub)?.let { memorySubTab = it }
+                }
                 if (action.tab != null) {
                     inSettings = true
                     settingsTab = action.tab

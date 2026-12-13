@@ -3,6 +3,7 @@ import SwiftUI
 struct SettingsView: View {
     @Environment(HubStore.self) private var hub
     @Environment(Router.self) private var router
+    @Environment(\.palette) private var p
     @Environment(\.hubCompact) private var compact
     @Environment(\.dismiss) private var dismiss
 
@@ -11,6 +12,7 @@ struct SettingsView: View {
     @State private var saving = false
     @State private var error = ""
     @State private var saved = ""
+    @State private var memoryCandidateCount = 0
     @State private var confirm: ConfirmItem?
     @State private var showUnsavedAlert = false
     @State private var alertTargetTab: SettingsTab? = nil
@@ -18,8 +20,42 @@ struct SettingsView: View {
     @State private var saveErrorMessage: String? = nil
     @State private var saveFeedbackSeq = 0
 
+    private var hasSubTabs: Bool {
+        tab == .context || tab == .memory
+    }
+
+    @ViewBuilder
+    private var subTabBar: some View {
+        switch tab {
+        case .context:
+            HubSegmentedPicker(
+                selection: Binding(
+                    get: { router.contextSubTab },
+                    set: { router.contextSubTab = $0 }
+                ),
+                options: [
+                    (.policy, hub.t("ctxSubPolicy")),
+                    (.diagnostics, hub.t("ctxSubDiagnostics")),
+                ]
+            )
+        case .memory:
+            HubSegmentedPicker(
+                selection: Binding(
+                    get: { router.memorySubTab },
+                    set: { router.memorySubTab = $0 }
+                ),
+                options: [
+                    (.content, memoryCandidateCount > 0 ? "\(hub.t("memSubContent")) (\(memoryCandidateCount))" : hub.t("memSubContent")),
+                    (.engine, hub.t("memSubEngine")),
+                ]
+            )
+        default:
+            EmptyView()
+        }
+    }
+
     var body: some View {
-        Form {
+        let baseForm = Form {
             if !error.isEmpty {
                 Section { StatusText(text: error) }
             }
@@ -34,7 +70,7 @@ struct SettingsView: View {
             case .context:
                 SettingsContextTab(error: $error, saved: $saved, confirm: $confirm)
             case .memory:
-                SettingsMemoryTab(error: $error, saved: $saved, confirm: $confirm)
+                SettingsMemoryTab(error: $error, saved: $saved, confirm: $confirm, candidateCountOut: $memoryCandidateCount)
             case .routines:
                 SettingsRoutinesTab(error: $error, saved: $saved, confirm: $confirm)
             case .desktop:
@@ -45,7 +81,21 @@ struct SettingsView: View {
                 SettingsProjectsTab(error: $error, saved: $saved, confirm: $confirm)
             }
         }
-        .hubSettingsForm()
+        .hubSettingsForm(topScrollFade: !hasSubTabs)
+
+        Group {
+            if hasSubTabs {
+                baseForm.hubSafeAreaBar(edge: .top, fadeColor: p.page) {
+                    subTabBar
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 8)
+                        .frame(maxWidth: 720)
+                        .frame(maxWidth: .infinity)
+                }
+            } else {
+                baseForm
+            }
+        }
         .navigationTitle(hub.t(tab.titleKey))
         .inlineNavTitle()
         .navigationBarBackButtonHidden(compact && router.settingsDirty)
@@ -60,7 +110,7 @@ struct SettingsView: View {
                     .disabled(saving)
                 }
             }
-            if (tab == .models || tab == .context) && hub.isConnected {
+            if (tab == .models || (tab == .context && (router.contextSubTab == .policy || router.settingsDirty))) && hub.isConnected {
                 ToolbarItem(placement: .confirmationAction) {
                     Button {
                         guard !saving else { return }

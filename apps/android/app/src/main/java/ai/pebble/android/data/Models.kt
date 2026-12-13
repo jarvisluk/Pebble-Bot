@@ -97,6 +97,25 @@ data class ContextRotationRecord(
 )
 
 @Serializable
+data class HarnessCacheEval(
+    val harness: String = "",
+    val firstTurnCount: Int = 0,
+    val avgFirstTurnTokens: Int = 0,
+    val p90FirstTurnTokens: Int = 0,
+    val estBasePromptTokens: Int = 0,
+    val avgFirstTurnDurationMs: Int = 0,
+    val warmTurnCount: Int = 0,
+    val avgCacheHitRate: Double = 0.0,
+    val passiveEvalCount: Int = 0,
+    val passiveHitRate: Double = 0.0,
+    val totalCacheReadTokens: Long = 0,
+    val totalCacheWriteTokens: Long = 0,
+    val startupHealth: String = "no_data",
+    val cacheHealth: String = "no_data",
+    val overallHealth: String = "no_data",
+)
+
+@Serializable
 data class ContextRotationDiagnostic(
     val code: String = "",
     val severity: String = "info",
@@ -116,6 +135,9 @@ data class ContextStatsSummary(
     val completedRotationCount: Int = 0,
     val avgFirstTurnContextTokens: Int = 0,
     val totalSavedTokens: Int = 0,
+    val platformPromptChars: Int = 0,
+    val platformPromptEstTokens: Int = 0,
+    val harnessEvaluations: List<HarnessCacheEval> = emptyList(),
     val effectiveSavingsRatio: Double = 0.0,
     val missedColdTurns: Int = 0,
     val missedColdTokens: Int = 0,

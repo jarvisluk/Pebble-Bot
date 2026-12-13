@@ -224,11 +224,37 @@ export const MemoryTab: React.FC<MemoryTabProps> = ({
     void loadMemoryStatus();
   }, [active]);
 
+  const [memSubTab, setMemSubTab] = useState<'content' | 'engine'>('content');
   const counts = memData?.counts ?? memStatusData?.counts;
   const candidateCount = counts?.candidate ?? 0;
   const semanticInfo = memData?.semantic ?? memStatusData?.semantic;
   return (
     <div id="sTabMemory" className="tab-pane tab-anim">
+      <div className="set-sub-bar" role="tablist" aria-label={t('tabMemory')}>
+        <button
+          type="button"
+          id="sMemSubContent"
+          role="tab"
+          aria-selected={memSubTab === 'content'}
+          className={`set-sub-btn${memSubTab === 'content' ? ' on' : ''}`}
+          onClick={() => setMemSubTab('content')}
+        >
+          <span>{t('memSubContent')}</span>
+          {candidateCount > 0 && <span className="mem-badge-n">{candidateCount}</span>}
+        </button>
+        <button
+          type="button"
+          id="sMemSubEngine"
+          role="tab"
+          aria-selected={memSubTab === 'engine'}
+          className={`set-sub-btn${memSubTab === 'engine' ? ' on' : ''}`}
+          onClick={() => setMemSubTab('engine')}
+        >
+          {t('memSubEngine')}
+        </button>
+      </div>
+
+      <div className="set-sub-pane" hidden={memSubTab !== 'content'}>
       <section className="set-card">
         <div className="set-card-hd">
           <div>
@@ -454,7 +480,9 @@ export const MemoryTab: React.FC<MemoryTabProps> = ({
           {memErr}
         </div>
       </section>
+      </div>
 
+      <div className="set-sub-pane" hidden={memSubTab !== 'engine'}>
       <MemorySettingsCard
         active={active}
         settings={settings}
@@ -473,6 +501,7 @@ export const MemoryTab: React.FC<MemoryTabProps> = ({
         saveConfigRef={memConfigSaveRef}
         resetConfigRef={memConfigResetRef}
       />
+      </div>
     </div>
   );
 };

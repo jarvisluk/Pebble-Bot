@@ -289,9 +289,10 @@ extension SettingsContextTab {
         }
     }
 
-    private func refreshContextStats() {
+    func refreshContextStats(days: Int? = nil) {
+        let targetDays = days ?? evalDays
         run("ctx:refresh", "opFailed") {
-            _ = try await hub.loadContextStats()
+            _ = try await hub.loadContextStats(days: targetDays)
             return nil
         }
     }
