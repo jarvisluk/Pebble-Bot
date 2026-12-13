@@ -1373,6 +1373,25 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			effectiveRuntimeSessionID = strings.TrimSpace(sess.RuntimeSessionID)
 		}
 
+		if effectiveRuntimeSessionID != "" && !harness.HasRuntimeSession(runner, bot, effectiveRuntimeSessionID) {
+			log.Printf("[hub] runtime session %s for bot=%s harness=%s not found locally; clearing stale binding for fresh handoff",
+				effectiveRuntimeSessionID, bot.ID, bot.Harness)
+			if h.store != nil && sess.ID != "" && bot.Harness != "" {
+				_ = h.store.ClearSessionHarnessRuntime(sess.ID, bot.Harness)
+				h.InvalidateBotStatusCache(bot.ID)
+				binding, hasBinding, _ = h.store.GetHarnessBinding(state.HarnessBindingOwnerSession, sess.ID, bot.Harness)
+				if refreshed, ok := h.store.GetSessionByID(sess.ID); ok {
+					sess = refreshed
+				}
+			} else {
+				sess.RuntimeSessionID = ""
+				sess.LastContextTokens = 0
+				sess.LastContextWindowTokens = 0
+				sess.LastCacheTouchAt = ""
+			}
+			effectiveRuntimeSessionID = ""
+		}
+
 		prevExecutedTarget, hasPrevExecuted := resolveLastExecutedTarget(bot.Harness, sess.Harness, sess.Provider, sess.Model, binding, hasBinding)
 		prevContextTokensForSwitch := sess.LastContextTokens
 		if prevContextTokensForSwitch == 0 && hasBinding {
@@ -1853,11 +1872,8 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 				}
 				_ = h.store.ClearSessionHarnessRuntime(sess.ID, bot.Harness)
 				h.InvalidateBotStatusCache(bot.ID)
-				h.appendMessage(state.ChatMessage{
-					BotID: bot.ID, SessionID: sess.ID, Turn: turnNum,
-					Role: "system", From: "system",
-					Text: fmt.Sprintf("Previous %s runtime session (%s) could not be resumed; retrying in a fresh %s session with handoff context.", bot.Harness, effectiveRuntimeSessionID, bot.Harness),
-				})
+				log.Printf("[hub] runtime session %s for bot=%s harness=%s could not be resumed (%v); retrying in a fresh session with handoff context",
+					effectiveRuntimeSessionID, bot.ID, bot.Harness, err)
 				h.emitStatus(lane)
 				continue
 			}

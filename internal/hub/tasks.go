@@ -2338,6 +2338,26 @@ func (h *Hub) prepareTaskHarnessTurn(
 	} else {
 		effectiveSessionID = strings.TrimSpace(task.RuntimeSessionID)
 	}
+	if effectiveSessionID != "" && !h.isRemoteBrainTask(task) && h.registry != nil {
+		if rn, rErr := h.registry.Get(harnessKind); rErr == nil && !harness.HasRuntimeSession(rn, bot, effectiveSessionID) {
+			log.Printf("[tasks] runtime session %s for task=%s bot=%s harness=%s not found locally; clearing stale binding for fresh handoff",
+				effectiveSessionID, task.ID, bot.ID, harnessKind)
+			cleared := state.HarnessBinding{
+				OwnerKind:        state.HarnessBindingOwnerTask,
+				OwnerID:          task.ID,
+				Harness:          harnessKind,
+				RuntimeSessionID: "",
+				LastSyncedSeq:    0,
+				LastModel:        bot.Model,
+				UpdatedAt:        h.now().UTC().Format(state.FixedWidthUTCFormat),
+			}
+			_ = h.store.UpsertHarnessBinding(cleared)
+			binding = cleared
+			hasBinding = true
+			task.RuntimeSessionID = ""
+			effectiveSessionID = ""
+		}
+	}
 
 	h.lanesMu.RLock()
 	sc := bot.EffectiveSessionContext(h.cfg)
@@ -3201,6 +3221,24 @@ func (h *Hub) finalizeTaskFailed(task *state.BotTask, errMsg string, run *active
 	return true
 }
 
+func isRemoteBrainPlacement(task *state.BotTask, placementRec taskPlacementRecord, hasPlacement bool) bool {
+	if task == nil {
+		return false
+	}
+	return isRemoteAgentTask(task.Kind, task.DeviceID) || (hasPlacement && !placementRec.Decision.BrainIsLocal && strings.TrimSpace(placementRec.Decision.BrainPeerID) != "" && !strings.EqualFold(placementRec.Decision.BrainPeerID, "local"))
+}
+
+func (h *Hub) isRemoteBrainTask(task *state.BotTask) bool {
+	if task == nil {
+		return false
+	}
+	if isRemoteAgentTask(task.Kind, task.DeviceID) {
+		return true
+	}
+	placementRec, hasPlacement := h.getTaskPlacementRecord(task.ID)
+	return isRemoteBrainPlacement(task, placementRec, hasPlacement)
+}
+
 func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, prompt string, attachments []harness.Attachment, req TaskSpawnRequest, hop int, isFollowUp bool, dispatchSeq int64, excludeEventSeqs map[int64]bool) (*harness.TurnResult, error) {
 	h.lanesMu.RLock()
 	lane, ok := h.lanes[task.BotID]
@@ -3246,7 +3284,7 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 	defer h.clearTaskHop(bot.ID, task.ID)
 
 	placementRec, hasPlacement := h.getTaskPlacementRecord(task.ID)
-	isRemoteBrain := isRemoteAgentTask(task.Kind, task.DeviceID) || (hasPlacement && !placementRec.Decision.BrainIsLocal && strings.TrimSpace(placementRec.Decision.BrainPeerID) != "" && !strings.EqualFold(placementRec.Decision.BrainPeerID, "local"))
+	isRemoteBrain := isRemoteBrainPlacement(task, placementRec, hasPlacement)
 
 	role := strings.TrimSpace(req.MCPRole)
 	isComputerUse := strings.EqualFold(role, "computer_use") || task.Kind == state.TaskKindDesktop
@@ -3645,6 +3683,8 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 			b, hasB, _ := h.store.GetHarnessBinding(state.HarnessBindingOwnerTask, task.ID, bot.Harness)
 			pt, hp := resolveLastExecutedTarget(bot.Harness, bot.Harness, b.LastProvider, b.LastModel, b, hasB)
 			if !evaluateModelSwitch(bot.Harness, pt, hp, bot.Model, 0, nil).ModelChanged {
+				log.Printf("[tasks] runtime session %s for task=%s bot=%s harness=%s could not be resumed (%v); retrying in a fresh session with handoff context",
+					sessionID, task.ID, bot.ID, bot.Harness, err)
 				fatalSessionRetried = true
 				_ = h.store.UpsertHarnessBinding(state.HarnessBinding{
 					OwnerKind:        state.HarnessBindingOwnerTask,

@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -594,6 +595,334 @@ func TestSameHarnessMissingSessionRecoversWithSeed(t *testing.T) {
 	if !ok || sessNow.ID != sess1.ID || sessNow.RuntimeSessionID != "rt_isolated_fresh" || h.store.ArchivedCount("dev") != 0 {
 		t.Fatalf("expected active session preserved without archiving, got ok=%v sess=%+v archived=%d", ok, sessNow, h.store.ArchivedCount("dev"))
 	}
+	msgs, _ := h.Messages("dev", 50)
+	for _, m := range msgs {
+		if strings.Contains(m.Text, "could not be resumed") {
+			t.Fatalf("unexpected resume failure notice in chat timeline: %+v", m)
+		}
+	}
+}
+
+type checkableHandoffFakeHarness struct {
+	*handoffFakeHarness
+	hasRuntimeSession func(bot config.BotConfig, sessionID string) bool
+}
+
+func (c *checkableHandoffFakeHarness) HasRuntimeSession(bot config.BotConfig, sessionID string) bool {
+	if c.hasRuntimeSession != nil {
+		return c.hasRuntimeSession(bot, sessionID)
+	}
+	return true
+}
+
+func TestMissingRuntimeSessionPrecheckSkipsWastedResume(t *testing.T) {
+	t.Parallel()
+	var hasRuntime atomic.Bool
+	hasRuntime.Store(true)
+
+	base := &handoffFakeHarness{
+		kind: "codex",
+		onRun: func(_ context.Context, callIdx int, opts harness.RunOptions) (*harness.TurnResult, error) {
+			if callIdx == 0 {
+				return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "rt_1", Text: "First turn output"}, nil
+			}
+			if opts.SessionID != "" {
+				t.Fatalf("expected empty SessionID after precheck cleared stale binding, got %q", opts.SessionID)
+			}
+			return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "rt_2", Text: "Recovered on first call"}, nil
+		},
+	}
+	codexH := &checkableHandoffFakeHarness{
+		handoffFakeHarness: base,
+		hasRuntimeSession: func(_ config.BotConfig, sessionID string) bool {
+			return hasRuntime.Load()
+		},
+	}
+	claudeH := &handoffFakeHarness{kind: "claude"}
+
+	h, _ := newCrossHarnessTestHub(t, base, claudeH)
+	h.registry.Register(codexH)
+
+	if _, err := h.Send(context.Background(), "dev", "First turn", SendOptions{Source: "web"}); err != nil {
+		t.Fatal(err)
+	}
+	sess1, ok := h.store.Get("dev")
+	if !ok {
+		t.Fatal("missing active session after turn 1")
+	}
+
+	hasRuntime.Store(false)
+	res, err := h.Send(context.Background(), "dev", "Second turn", SendOptions{Source: "web"})
+	if err != nil {
+		t.Fatalf("turn 2 failed: %v", err)
+	}
+	if res.SessionID != "rt_2" || res.Text != "Recovered on first call" {
+		t.Fatalf("unexpected turn 2 result: %+v", res)
+	}
+
+	calls := base.snapshotCalls()
+	if len(calls) != 2 {
+		t.Fatalf("expected exactly 2 calls without wasted resume attempt, got %d", len(calls))
+	}
+	if calls[1].SessionID != "" ||
+		!strings.Contains(calls[1].Prompt, "Cross-harness handoff") ||
+		!strings.Contains(calls[1].Prompt, "First turn") ||
+		!strings.Contains(calls[1].Prompt, "First turn output") ||
+		!strings.Contains(calls[1].Prompt, "Second turn") {
+		t.Fatalf("expected single seeded call, got:\n%s", calls[1].Prompt)
+	}
+
+	sessNow, ok := h.store.Get("dev")
+	if !ok || sessNow.ID != sess1.ID || sessNow.RuntimeSessionID != "rt_2" || h.store.ArchivedCount("dev") != 0 {
+		t.Fatalf("expected active session preserved, got ok=%v sess=%+v archived=%d", ok, sessNow, h.store.ArchivedCount("dev"))
+	}
+	msgs, _ := h.Messages("dev", 50)
+	for _, m := range msgs {
+		if strings.Contains(m.Text, "could not be resumed") {
+			t.Fatalf("unexpected resume failure notice in chat timeline: %+v", m)
+		}
+	}
+}
+
+func TestMissingRuntimeSessionPrecheckWorksAcrossModelSwitch(t *testing.T) {
+	t.Parallel()
+	var hasRuntime atomic.Bool
+	hasRuntime.Store(true)
+
+	base := &handoffFakeHarness{
+		kind: "codex",
+		onRun: func(_ context.Context, callIdx int, opts harness.RunOptions) (*harness.TurnResult, error) {
+			if callIdx == 0 {
+				return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "rt_stale", Model: "gpt-5.4", Text: "Initial openai plan"}, nil
+			}
+			if opts.SessionID != "" {
+				t.Fatalf("expected empty SessionID after precheck across model switch, got %q", opts.SessionID)
+			}
+			return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "rt_fresh", Model: opts.Bot.Model, Text: "Recovered after model switch"}, nil
+		},
+	}
+	codexH := &checkableHandoffFakeHarness{
+		handoffFakeHarness: base,
+		hasRuntimeSession: func(_ config.BotConfig, sessionID string) bool {
+			return hasRuntime.Load()
+		},
+	}
+	claudeH := &handoffFakeHarness{kind: "claude"}
+
+	h, _ := newCrossHarnessTestHub(t, base, claudeH)
+	h.registry.Register(codexH)
+
+	if _, err := h.Send(context.Background(), "dev", "Start task", SendOptions{Source: "web"}); err != nil {
+		t.Fatal(err)
+	}
+	sess1, ok := h.store.Get("dev")
+	if !ok {
+		t.Fatal("missing session after turn 1")
+	}
+
+	nextModel := "gpt-5.3-codex"
+	if _, err := h.UpdateBot("dev", BotUpdate{Model: &nextModel}); err != nil {
+		t.Fatalf("UpdateBot model failed: %v", err)
+	}
+	hasRuntime.Store(false)
+
+	res, err := h.Send(context.Background(), "dev", "Continue on 5.3", SendOptions{Source: "web"})
+	if err != nil {
+		t.Fatalf("expected precheck recovery across same-provider model switch, got err=%v", err)
+	}
+	if res.SessionID != "rt_fresh" || res.Text != "Recovered after model switch" {
+		t.Fatalf("unexpected result: %+v", res)
+	}
+
+	calls := base.snapshotCalls()
+	if len(calls) != 2 {
+		t.Fatalf("expected 2 calls without wasted resume attempt, got %d", len(calls))
+	}
+	if calls[1].SessionID != "" ||
+		calls[1].Model != "gpt-5.3-codex" ||
+		!strings.Contains(calls[1].Prompt, "Cross-harness handoff") ||
+		!strings.Contains(calls[1].Prompt, "Start task") ||
+		!strings.Contains(calls[1].Prompt, "Initial openai plan") {
+		t.Fatalf("expected single seeded call on gpt-5.3-codex, got %+v", calls[1])
+	}
+
+	sessNow, ok := h.store.Get("dev")
+	if !ok || sessNow.ID != sess1.ID || sessNow.RuntimeSessionID != "rt_fresh" || h.store.ArchivedCount("dev") != 0 {
+		t.Fatalf("expected session preserved without archiving, got ok=%v sess=%+v archived=%d", ok, sessNow, h.store.ArchivedCount("dev"))
+	}
+	msgs, _ := h.Messages("dev", 50)
+	for _, m := range msgs {
+		if strings.Contains(m.Text, "could not be resumed") {
+			t.Fatalf("unexpected resume failure notice in chat timeline: %+v", m)
+		}
+	}
+}
+
+func TestTaskMissingRuntimeSessionPrecheckAndFallback(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	t.Run("precheck skips wasted resume", func(t *testing.T) {
+		var hasRuntime atomic.Bool
+		hasRuntime.Store(true)
+
+		base := &handoffFakeHarness{
+			kind: "alpha",
+			onRun: func(_ context.Context, callIdx int, opts harness.RunOptions) (*harness.TurnResult, error) {
+				if callIdx == 0 {
+					return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "rt_task_1", Text: "task step 1 output"}, nil
+				}
+				if opts.SessionID != "" {
+					t.Fatalf("expected empty SessionID after task precheck, got %q", opts.SessionID)
+				}
+				return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "rt_task_2", Text: "task step 2 output"}, nil
+			},
+		}
+		alphaH := &checkableHandoffFakeHarness{
+			handoffFakeHarness: base,
+			hasRuntimeSession: func(_ config.BotConfig, sessionID string) bool {
+				return hasRuntime.Load()
+			},
+		}
+		h, store := newTaskTestHub(t, alphaH, nil)
+
+		tk, err := h.SpawnTask(ctx, TaskSpawnRequest{
+			BotID:    "ops",
+			Title:    "Precheck Worker",
+			Prompt:   "run step 1",
+			Harness:  "alpha",
+			Delivery: state.TaskDeliverySilent,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		done1, err := h.WaitTask(ctx, tk.ID)
+		if err != nil || done1.RuntimeSessionID != "rt_task_1" {
+			t.Fatalf("turn 1 failed: %+v err=%v", done1, err)
+		}
+
+		hasRuntime.Store(false)
+		if _, err := h.SendToTask(ctx, tk.ID, "run step 2"); err != nil {
+			t.Fatal(err)
+		}
+		done2, err := h.WaitTask(ctx, tk.ID)
+		if err != nil || done2.Status != state.TaskStatusCompleted || done2.RuntimeSessionID != "rt_task_2" {
+			t.Fatalf("turn 2 failed: %+v err=%v", done2, err)
+		}
+
+		calls := base.snapshotCalls()
+		if len(calls) != 2 {
+			t.Fatalf("expected exactly 2 calls without wasted resume attempt, got %d", len(calls))
+		}
+		if calls[1].SessionID != "" || !strings.Contains(calls[1].Prompt, "Continued on harness alpha") || !strings.Contains(calls[1].Prompt, "task step 1 output") {
+			t.Fatalf("expected seeded handoff prompt on turn 2, got:\n%s", calls[1].Prompt)
+		}
+		bind, ok, err := store.GetHarnessBinding(state.HarnessBindingOwnerTask, tk.ID, "alpha")
+		if err != nil || !ok || bind.RuntimeSessionID != "rt_task_2" {
+			t.Fatalf("expected updated task binding rt_task_2, got ok=%v err=%v bind=%+v", ok, err, bind)
+		}
+	})
+
+	t.Run("same-model missing session fallback recovers", func(t *testing.T) {
+		codexH := &handoffFakeHarness{
+			kind: "codex",
+			onRun: func(_ context.Context, callIdx int, opts harness.RunOptions) (*harness.TurnResult, error) {
+				switch callIdx {
+				case 0:
+					return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "rt_codex_stale", Model: "gpt-5.4", Text: "task step 1 codex"}, nil
+				case 1:
+					if opts.SessionID != "rt_codex_stale" {
+						t.Fatalf("expected attempt 0 to try rt_codex_stale, got %q", opts.SessionID)
+					}
+					return nil, errors.New("failed to resume: session not found (rt_codex_stale)")
+				default:
+					return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "rt_codex_fresh", Model: opts.Bot.Model, Text: "task recovered codex"}, nil
+				}
+			},
+		}
+		h, store := newTaskTestHub(t, codexH, func(cfg *config.HubConfig) {
+			cfg.Bots[0].Model = "gpt-5.4"
+		})
+
+		tk, err := h.SpawnTask(ctx, TaskSpawnRequest{
+			BotID:    "ops",
+			Title:    "Fallback Worker",
+			Prompt:   "step 1",
+			Harness:  "codex",
+			Model:    "gpt-5.4",
+			Delivery: state.TaskDeliverySilent,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		done1, err := h.WaitTask(ctx, tk.ID)
+		if err != nil || done1.RuntimeSessionID != "rt_codex_stale" {
+			t.Fatalf("turn 1 failed: %+v err=%v", done1, err)
+		}
+
+		if _, err := h.SendToTask(ctx, tk.ID, "step 2"); err != nil {
+			t.Fatal(err)
+		}
+		done2, err := h.WaitTask(ctx, tk.ID)
+		if err != nil || done2.Status != state.TaskStatusCompleted || done2.RuntimeSessionID != "rt_codex_fresh" {
+			t.Fatalf("turn 2 failed: %+v err=%v", done2, err)
+		}
+
+		calls := codexH.snapshotCalls()
+		if len(calls) != 3 {
+			t.Fatalf("expected 3 calls, got %d", len(calls))
+		}
+		if calls[2].SessionID != "" || !strings.Contains(calls[2].Prompt, "Continued on harness codex") || !strings.Contains(calls[2].Prompt, "task step 1 codex") {
+			t.Fatalf("expected seeded retry on attempt 1, got:\n%s", calls[2].Prompt)
+		}
+		bind, ok, err := store.GetHarnessBinding(state.HarnessBindingOwnerTask, tk.ID, "codex")
+		if err != nil || !ok || bind.RuntimeSessionID != "rt_codex_fresh" {
+			t.Fatalf("expected updated task binding rt_codex_fresh, got ok=%v err=%v bind=%+v", ok, err, bind)
+		}
+	})
+
+	t.Run("remote brain skips local precheck", func(t *testing.T) {
+		base := &handoffFakeHarness{kind: "alpha"}
+		alphaH := &checkableHandoffFakeHarness{
+			handoffFakeHarness: base,
+			hasRuntimeSession: func(_ config.BotConfig, sessionID string) bool {
+				return false
+			},
+		}
+		h, store := newTaskTestHub(t, alphaH, nil)
+		bot, ok := h.GetBot("ops")
+		if !ok {
+			t.Fatal("missing ops bot")
+		}
+
+		remoteTask := state.BotTask{
+			ID:               "tsk_remote_1",
+			BotID:            "ops",
+			Kind:             state.TaskKindWorker,
+			DeviceID:         "remote-peer-1",
+			Harness:          "alpha",
+			RuntimeSessionID: "rt_remote_1",
+		}
+		if err := store.UpsertHarnessBinding(state.HarnessBinding{
+			OwnerKind:        state.HarnessBindingOwnerTask,
+			OwnerID:          remoteTask.ID,
+			Harness:          "alpha",
+			RuntimeSessionID: "rt_remote_1",
+			LastSyncedSeq:    1,
+			UpdatedAt:        time.Now().UTC().Format(state.FixedWidthUTCFormat),
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		gotSid, _, _ := h.prepareTaskHarnessTurn(ctx, &remoteTask, bot, "follow up", "", nil)
+		if gotSid != "rt_remote_1" || remoteTask.RuntimeSessionID != "rt_remote_1" {
+			t.Fatalf("remote brain task must preserve remote runtime session, got sid=%q task=%+v", gotSid, remoteTask)
+		}
+		bind, found, err := store.GetHarnessBinding(state.HarnessBindingOwnerTask, remoteTask.ID, "alpha")
+		if err != nil || !found || bind.RuntimeSessionID != "rt_remote_1" {
+			t.Fatalf("expected remote binding preserved, found=%v err=%v bind=%+v", found, err, bind)
+		}
+	})
 }
 
 func TestContextOverflowStillArchivesSession(t *testing.T) {

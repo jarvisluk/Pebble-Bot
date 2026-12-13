@@ -306,6 +306,20 @@ type SessionCleaner interface {
 	CleanupSession(ctx context.Context, sessionID string) error
 }
 
+type RuntimeSessionChecker interface {
+	HasRuntimeSession(bot config.BotConfig, sessionID string) bool
+}
+
+func HasRuntimeSession(h Harness, bot config.BotConfig, sessionID string) bool {
+	if h == nil || strings.TrimSpace(sessionID) == "" {
+		return true
+	}
+	if sc, ok := h.(RuntimeSessionChecker); ok {
+		return sc.HasRuntimeSession(bot, sessionID)
+	}
+	return true
+}
+
 func isExternalWorkspace(opts RunOptions) bool {
 	cfgWS := strings.TrimSpace(opts.ConfigWorkspace)
 	if cfgWS == "" {

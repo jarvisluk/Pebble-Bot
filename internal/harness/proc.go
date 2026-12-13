@@ -491,6 +491,19 @@ func (p *procPool[P]) acquireUnpooled(start func() (P, error)) (P, func(), error
 	return proc, p.unpooledReleaseFunc(proc), nil
 }
 
+func (p *procPool[P]) has(botID string, match func(P) bool) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		return false
+	}
+	e := p.entries[botID]
+	if e == nil || !e.proc.alive() {
+		return false
+	}
+	return match == nil || match(e.proc)
+}
+
 func (p *procPool[P]) acquire(botID string, reusable func(P) bool, start func() (P, error)) (P, func(), error) {
 	var old P
 	var hasOld bool
