@@ -40,6 +40,8 @@ var (
 	reSelectedListRowStyle    = regexp.MustCompile(`HubListRowButtonStyle\s*\([^)]*selected\s*:\s*[^,)\s]+`)
 	reOuterSelectionFillBg    = regexp.MustCompile(`\.background\s*\([\s\S]*?RoundedRectangle[\s\S]*?\.fill\s*\(`)
 	reTimerIntervalCall       = regexp.MustCompile(`Text\s*\(\s*timerInterval\s*:`)
+	reTimerDateStyleCall      = regexp.MustCompile(`Text\s*\([^)]*style\s*:\s*\.(?:timer|relative)\b`)
+	reAndroidChronometerTrue  = regexp.MustCompile(`setUsesChronometer\s*\(\s*true\s*\)`)
 	reDistantFuture           = regexp.MustCompile(`\.distantFuture\b`)
 	reFixedSizeCall           = regexp.MustCompile(`\.fixedSize\s*\(`)
 )
@@ -720,6 +722,28 @@ func checkLiveActivityTimerLayout(rel, src string) []string {
 	return violations
 }
 
+func checkLiveActivityNoElapsedTimer(rel, src string) []string {
+	lines := stripCommentsLineByLine(src)
+	var violations []string
+	for i, line := range lines {
+		if reTimerIntervalCall.MatchString(line) || reTimerDateStyleCall.MatchString(line) {
+			violations = append(violations, fmt.Sprintf("%s:%d: elapsed timer text is disallowed in Live Activity UI: %s", rel, i+1, strings.TrimSpace(line)))
+		}
+	}
+	return violations
+}
+
+func checkAndroidNoChronometer(rel, src string) []string {
+	lines := stripCommentsLineByLine(src)
+	var violations []string
+	for i, line := range lines {
+		if reAndroidChronometerTrue.MatchString(line) {
+			violations = append(violations, fmt.Sprintf("%s:%d: elapsed chronometer is disallowed in ongoing activity notification: %s", rel, i+1, strings.TrimSpace(line)))
+		}
+	}
+	return violations
+}
+
 func TestLiveActivityTimerNoFixedSizeOrDistantFuture(t *testing.T) {
 	t.Parallel()
 	root := repoRoot(t)
@@ -731,9 +755,14 @@ func TestLiveActivityTimerNoFixedSizeOrDistantFuture(t *testing.T) {
 		}
 		rel, _ := filepath.Rel(root, abs)
 		all = append(all, checkLiveActivityTimerLayout(filepath.ToSlash(rel), string(raw))...)
+		all = append(all, checkLiveActivityNoElapsedTimer(filepath.ToSlash(rel), string(raw))...)
+	}
+	notifPath := filepath.Join(root, "apps/android/app/src/main/java/ai/pebble/android/notify/NotificationHelper.kt")
+	if raw, err := os.ReadFile(notifPath); err == nil {
+		all = append(all, checkAndroidNoChronometer("apps/android/app/src/main/java/ai/pebble/android/notify/NotificationHelper.kt", string(raw))...)
 	}
 	if len(all) > 0 {
-		t.Fatalf("Live Activity timer layout violations:\n%s", strings.Join(all, "\n"))
+		t.Fatalf("Live Activity / ongoing notification timer violations:\n%s", strings.Join(all, "\n"))
 	}
 }
 
@@ -819,5 +848,14 @@ func TestIOSHIGMatchersCatchRegressions(t *testing.T) {
 	}
 	if got := checkLiveActivityTimerLayout("apps/apple/PebbleLiveActivity/Foo.swift", "HStack {\n  Text(timerInterval: model.timerRange, countsDown: false)\n    .frame(maxWidth: 64, alignment: .trailing)\n}"); len(got) != 0 {
 		t.Fatalf("expected bounded Live Activity timer pass, got %v", got)
+	}
+	if got := checkLiveActivityNoElapsedTimer("apps/apple/PebbleLiveActivity/Foo.swift", "Text(timerInterval: range, countsDown: false)\nText(date, style: .timer)"); len(got) != 2 {
+		t.Fatalf("expected Live Activity elapsed timer catches, got %v", got)
+	}
+	if got := checkAndroidNoChronometer("apps/android/app/src/main/java/ai/pebble/android/notify/NotificationHelper.kt", "builder.setUsesChronometer(true)"); len(got) != 1 {
+		t.Fatalf("expected Android chronometer catch, got %v", got)
+	}
+	if got := checkAndroidNoChronometer("apps/android/app/src/main/java/ai/pebble/android/notify/NotificationHelper.kt", "builder.setUsesChronometer(false)"); len(got) != 0 {
+		t.Fatalf("expected Android disabled chronometer pass, got %v", got)
 	}
 }

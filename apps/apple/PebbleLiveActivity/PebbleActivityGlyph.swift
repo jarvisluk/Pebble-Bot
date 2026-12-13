@@ -118,6 +118,7 @@ struct PebbleSurfaceTokens {
     var s1: Color { PebbleBrand.color(dark ? "#232323" : "#ededef") }
     var s2: Color { PebbleBrand.color(dark ? "#303030" : "#e2e2e7") }
     var busy: Color { PebbleBrand.color(dark ? "#ff9f0a" : "#f59e0b") }
+    var busyInk: Color { PebbleBrand.color(dark ? "#ff9f0a" : "#92400e") }
     var danger: Color { PebbleBrand.color(dark ? "#ff453a" : "#dc2626") }
     var pink: Color { PebbleBrand.color(dark ? "#2c1616" : "#feecec") }
     var pinkInk: Color { PebbleBrand.color(dark ? "#ff6961" : "#dc2626") }
