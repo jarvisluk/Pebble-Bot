@@ -17,7 +17,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -28,7 +27,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -66,64 +64,74 @@ internal fun StageTabBar(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = 48.dp),
-            contentPadding = PaddingValues(horizontal = 12.dp),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             itemsIndexed(tabs, key = { _, tab -> tab.id }) { idx, tab ->
                 val active = tab.id == activeTabId
                 val nextActive = idx + 1 < tabs.size && tabs[idx + 1].id == activeTabId
-                val shape = RoundedCornerShape(8.dp)
+                val shape = RoundedCornerShape(9.dp)
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .widthIn(max = 210.dp)
-                            .clip(shape)
-                            .background(if (active) p.s1 else Color.Transparent),
-                        verticalAlignment = Alignment.CenterVertically,
+                    Box(
+                        modifier = Modifier.widthIn(max = 230.dp),
+                        contentAlignment = Alignment.Center,
                     ) {
-                        Row(
-                            modifier = Modifier
-                                .weight(1f, fill = false)
-                                .heightIn(min = 48.dp)
-                                .clickable { onSelect(tab.id) }
-                                .padding(
-                                    start = 10.dp,
-                                    end = if (tab.closable) 0.dp else 10.dp,
-                                    top = 5.dp,
-                                    bottom = 5.dp,
-                                ),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Icon(
-                                painter = painterResource(StageStateOps.iconFor(tab.kind)),
-                                contentDescription = null,
-                                tint = if (active) p.text else p.text2,
-                                modifier = Modifier.size(scaledIconDp(14.dp, maxScale = 1.3f)),
-                            )
-                            Text(
-                                text = tab.title,
-                                color = if (active) p.text else p.text2,
-                                fontSize = PebbleFont.secondary,
-                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
+                        if (active) {
+                            Box(
+                                modifier = Modifier
+                                    .matchParentSize()
+                                    .padding(vertical = 6.dp)
+                                    .background(p.s1, shape),
                             )
                         }
-                        if (tab.closable) {
-                            IconButton(
-                                onClick = { onClose(tab.id) },
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .weight(1f, fill = false)
+                                    .heightIn(min = 48.dp)
+                                    .clip(shape)
+                                    .clickable { onSelect(tab.id) }
+                                    .padding(
+                                        start = 12.dp,
+                                        end = if (tab.closable) 0.dp else 12.dp,
+                                        top = 6.dp,
+                                        bottom = 6.dp,
+                                    ),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
                                 Icon(
-                                    painter = painterResource(PebbleIcons.Close),
-                                    contentDescription = store.t("stageCloseTab"),
-                                    tint = p.mute.copy(alpha = if (active) 0.9f else 0.55f),
-                                    modifier = Modifier.size(scaledIconDp(13.dp, maxScale = 1.3f)),
+                                    painter = painterResource(StageStateOps.iconFor(tab.kind)),
+                                    contentDescription = null,
+                                    tint = if (active) p.text else p.text2,
+                                    modifier = Modifier.size(scaledIconDp(14.dp, maxScale = 1.3f)),
                                 )
+                                Text(
+                                    text = tab.title,
+                                    color = if (active) p.text else p.text2,
+                                    fontSize = PebbleFont.secondary,
+                                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            if (tab.closable) {
+                                IconButton(
+                                    onClick = { onClose(tab.id) },
+                                ) {
+                                    Icon(
+                                        painter = painterResource(PebbleIcons.Close),
+                                        contentDescription = store.t("stageCloseTab"),
+                                        tint = p.text2.copy(alpha = if (active) 0.95f else 0.8f),
+                                        modifier = Modifier.size(scaledIconDp(13.dp, maxScale = 1.3f)),
+                                    )
+                                }
                             }
                         }
                     }
