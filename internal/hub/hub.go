@@ -961,7 +961,13 @@ func (h *Hub) SetPushActivityToken(deviceID, activityKey, token string) error {
 	if h.store == nil {
 		return errors.New("state store unavailable")
 	}
-	return h.store.SetPushActivityToken(deviceID, activityKey, token)
+	if err := h.store.SetPushActivityToken(deviceID, activityKey, token); err != nil {
+		return err
+	}
+	if h.push != nil {
+		h.push.OnActivityTokenRegistered(deviceID, activityKey, token)
+	}
+	return nil
 }
 
 func (h *Hub) DeletePushDevice(deviceID string) error {

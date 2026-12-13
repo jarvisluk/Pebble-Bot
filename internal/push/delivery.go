@@ -1,6 +1,7 @@
 package push
 
 import (
+	"bot-hub/internal/state"
 	"context"
 	"encoding/json"
 	"errors"
@@ -158,12 +159,10 @@ func (m *Manager) handleApprovals(payload any) {
 		var startedAt time.Time
 		var steps int
 		var queued int
-		var recentTools []string
 		if run != nil {
 			startedAt = run.StartedAt
 			steps = run.StepCount
 			queued = run.Queued
-			recentTools = cloneStrings(run.RecentTools)
 		}
 		m.mu.Unlock()
 		if seen {
@@ -197,33 +196,28 @@ func (m *Manager) handleApprovals(payload any) {
 
 		if item.BotID != "" {
 			if startedAt.IsZero() {
-				startedAt = time.Now()
+				startedAt = m.now()
 			}
 			m.mu.Lock()
 			m.activeApprovalBots[item.BotID] = true
+			m.approvalSummary[item.BotID] = body
+			if run := m.botRuns[item.BotID]; run == nil || !run.Busy {
+				m.botRuns[item.BotID] = &botRunState{
+					BotID:     item.BotID,
+					BotName:   name,
+					StartedAt: startedAt,
+					StepCount: steps,
+					Queued:    queued,
+					MainBusy:  true,
+					Busy:      true,
+				}
+			}
 			m.mu.Unlock()
-			m.pushBotActivity("bot:"+item.BotID, item.BotID, name, "update", LiveActivityContentState{
-				Phase:       "approval",
-				StatusText:  "Approval required",
-				StepCount:   steps,
-				StartedAt:   float64(startedAt.UnixMilli()) / 1000.0,
-				Summary:     body,
-				QueuedCount: queued,
-				RecentTools: recentTools,
-			}, "")
+			m.syncUnifiedBotActivity(false, "", "", time.Time{}, 0, "")
 		}
 	}
 
-	type restoreItem struct {
-		botID       string
-		name        string
-		startedAt   time.Time
-		steps       int
-		queued      int
-		lastTool    string
-		recentTools []string
-	}
-	var toRestore []restoreItem
+	var restoredAny bool
 	m.mu.Lock()
 	for id := range m.knownApprovals {
 		if !currentIDs[id] {
@@ -233,38 +227,16 @@ func (m *Manager) handleApprovals(payload any) {
 	for botID := range m.activeApprovalBots {
 		if !currentBots[botID] {
 			delete(m.activeApprovalBots, botID)
+			delete(m.approvalSummary, botID)
 			if run := m.botRuns[botID]; run != nil && run.Busy {
-				name := m.botNames[botID]
-				if name == "" {
-					name = botID
-				}
-				toRestore = append(toRestore, restoreItem{
-					botID:       botID,
-					name:        name,
-					startedAt:   run.StartedAt,
-					steps:       run.StepCount,
-					queued:      run.Queued,
-					lastTool:    run.LastTool,
-					recentTools: cloneStrings(run.RecentTools),
-				})
+				restoredAny = true
 			}
 		}
 	}
 	m.mu.Unlock()
 
-	for _, r := range toRestore {
-		statusText := "Running"
-		if r.lastTool != "" {
-			statusText = "Running " + r.lastTool
-		}
-		m.pushBotActivity("bot:"+r.botID, r.botID, r.name, "update", LiveActivityContentState{
-			Phase:       "running",
-			StatusText:  statusText,
-			StepCount:   r.steps,
-			StartedAt:   float64(r.startedAt.UnixMilli()) / 1000.0,
-			QueuedCount: r.queued,
-			RecentTools: r.recentTools,
-		}, "")
+	if restoredAny {
+		m.syncUnifiedBotActivity(false, "", "", time.Time{}, 0, "")
 	}
 }
 
@@ -335,26 +307,58 @@ func (m *Manager) pushAlert(alert APSAlert, level, collapseID, deepLink, botID, 
 	}
 }
 
-func (m *Manager) pushBotActivity(activityKey, botID, botName, event string, stateVal LiveActivityContentState, _ string) {
-	prof := m.resolveBotProfile(botID, botName)
-	resolvedName := strings.TrimSpace(botName)
-	if resolvedName == "" {
-		resolvedName = prof.Name
-	}
-	m.pushLiveActivity(activityKey, LiveActivityAttributes{
-		Kind:      "bot",
-		BotID:     botID,
-		BotName:   resolvedName,
-		BotAvatar: prof.Avatar,
-		BotColor:  prof.Color,
-	}, event, stateVal)
-}
-
 func (m *Manager) pushDesktopActivity(activityKey, target, event string, stateVal LiveActivityContentState) {
 	m.pushLiveActivity(activityKey, LiveActivityAttributes{
 		Kind:   "desktop",
 		Target: target,
 	}, event, stateVal)
+}
+
+func (m *Manager) sendSingleLiveActivity(
+	parentCtx context.Context,
+	d state.PushDevice,
+	sendEvent string,
+	token string,
+	tokenField string,
+	activityKey string,
+	attrs LiveActivityAttributes,
+	stateVal LiveActivityContentState,
+	nowUnix int64,
+	dismissDate int64,
+) error {
+	aps := APSBody{
+		Event:        sendEvent,
+		ContentState: &stateVal,
+		Timestamp:    nowUnix,
+	}
+	if sendEvent == "start" {
+		aps.AttributesType = "PebbleActivityAttributes"
+		aps.Attributes = &attrs
+	}
+	if sendEvent == "end" && dismissDate > 0 {
+		aps.DismissalDate = dismissDate
+	}
+
+	ctx, cancel := context.WithTimeout(parentCtx, 10*time.Second)
+	err := m.sender.Send(ctx, SendRequest{
+		Platform: d.Platform,
+		Env:      d.Env,
+		BundleID: d.BundleID,
+		PushType: PushTypeLiveActivity,
+		Token:    token,
+		Priority: 10,
+		Payload: APNSPayload{
+			APS:    aps,
+			BotID:  attrs.BotID,
+			Target: attrs.Target,
+			Kind:   attrs.Kind,
+		},
+	})
+	cancel()
+	if errors.Is(err, ErrInvalidToken) && parentCtx.Err() == nil {
+		_ = m.store.ClearInvalidPushToken(d.DeviceID, tokenField, activityKey, token)
+	}
+	return err
 }
 
 func (m *Manager) pushLiveActivity(activityKey string, attrs LiveActivityAttributes, event string, stateVal LiveActivityContentState) {
@@ -366,7 +370,7 @@ func (m *Manager) pushLiveActivity(activityKey string, attrs LiveActivityAttribu
 	if err != nil {
 		return
 	}
-	nowUnix := time.Now().Unix()
+	nowUnix := m.now().Unix()
 	for _, d := range devices {
 		if parentCtx.Err() != nil {
 			return
@@ -374,7 +378,7 @@ func (m *Manager) pushLiveActivity(activityKey string, attrs LiveActivityAttribu
 		if !d.Enabled || d.Platform != "ios" || !senderSupportsPlatform(m.sender, d.Platform) {
 			continue
 		}
-		actToken := d.ActivityTokens[activityKey]
+		actToken := strings.TrimSpace(d.ActivityTokens[activityKey])
 		sendEvent := event
 		token := actToken
 		tokenField := "activity"
@@ -384,7 +388,7 @@ func (m *Manager) pushLiveActivity(activityKey string, attrs LiveActivityAttribu
 				sendEvent = "update"
 			}
 		} else {
-			if event != "start" || d.LiveActivityStartToken == "" {
+			if event != "start" || strings.TrimSpace(d.LiveActivityStartToken) == "" {
 				continue
 			}
 			sendEvent = "start"
@@ -392,37 +396,16 @@ func (m *Manager) pushLiveActivity(activityKey string, attrs LiveActivityAttribu
 			tokenField = "start"
 		}
 
-		aps := APSBody{
-			Event:        sendEvent,
-			ContentState: &stateVal,
-			Timestamp:    nowUnix,
-		}
-		if sendEvent == "start" {
-			aps.AttributesType = "PebbleActivityAttributes"
-			aps.Attributes = &attrs
-		}
+		dismissDate := int64(0)
 		if sendEvent == "end" {
-			aps.DismissalDate = nowUnix + dismissAfterSeconds
+			dismissDate = nowUnix + dismissAfterSeconds
 		}
-
-		ctx, cancel := context.WithTimeout(parentCtx, 10*time.Second)
-		err := m.sender.Send(ctx, SendRequest{
-			Platform: d.Platform,
-			Env:      d.Env,
-			BundleID: d.BundleID,
-			PushType: PushTypeLiveActivity,
-			Token:    token,
-			Priority: 10,
-			Payload: APNSPayload{
-				APS:    aps,
-				BotID:  attrs.BotID,
-				Target: attrs.Target,
-				Kind:   attrs.Kind,
-			},
-		})
-		cancel()
-		if errors.Is(err, ErrInvalidToken) && parentCtx.Err() == nil {
-			_ = m.store.ClearInvalidPushToken(d.DeviceID, tokenField, activityKey, token)
+		err := m.sendSingleLiveActivity(parentCtx, d, sendEvent, token, tokenField, activityKey, attrs, stateVal, nowUnix, dismissDate)
+		if errors.Is(err, ErrInvalidToken) && tokenField == "activity" && event == "start" && strings.TrimSpace(d.LiveActivityStartToken) != "" && parentCtx.Err() == nil {
+			_ = m.sendSingleLiveActivity(parentCtx, d, "start", d.LiveActivityStartToken, "start", activityKey, attrs, stateVal, nowUnix, 0)
+		}
+		if sendEvent == "end" && tokenField == "activity" && parentCtx.Err() == nil {
+			_ = m.store.ClearInvalidPushToken(d.DeviceID, "activity", activityKey, token)
 		}
 	}
 }
