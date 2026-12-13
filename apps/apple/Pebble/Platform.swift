@@ -573,10 +573,7 @@ private struct MacSeamlessTitlebarBridge: NSViewRepresentable {
 
 private struct MacSeamlessWindowToolbarModifier: ViewModifier {
     func body(content: Content) -> some View {
-        if #available(macOS 26.0, *) {
-            content
-                .background(MacSeamlessTitlebarBridge())
-        } else if #available(macOS 15.0, *) {
+        if #available(macOS 15.0, *) {
             content
                 .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
                 .background(MacSeamlessTitlebarBridge())
@@ -591,8 +588,17 @@ private struct MacTopScrollFadeModifier: ViewModifier {
     var fadeColor: Color
     @State private var topInset: CGFloat = 0
 
+    @ViewBuilder
+    private func edgeHidden(_ content: Content) -> some View {
+        if #available(macOS 26.0, *) {
+            content.scrollEdgeEffectHidden(true, for: .top)
+        } else {
+            content
+        }
+    }
+
     func body(content: Content) -> some View {
-        content
+        edgeHidden(content)
             .background {
                 GeometryReader { geo in
                     Color.clear
@@ -607,15 +613,15 @@ private struct MacTopScrollFadeModifier: ViewModifier {
                     LinearGradient(
                         stops: [
                             .init(color: fadeColor, location: 0),
-                            .init(color: fadeColor.opacity(0.92), location: 0.30),
-                            .init(color: fadeColor.opacity(0.62), location: 0.56),
-                            .init(color: fadeColor.opacity(0.28), location: 0.78),
+                            .init(color: fadeColor.opacity(0.95), location: 0.34),
+                            .init(color: fadeColor.opacity(0.68), location: 0.60),
+                            .init(color: fadeColor.opacity(0.28), location: 0.82),
                             .init(color: fadeColor.opacity(0), location: 1),
                         ],
                         startPoint: .top,
                         endPoint: .bottom
                     )
-                    .frame(height: topInset + 14)
+                    .frame(height: topInset + 22)
                     .ignoresSafeArea(edges: .top)
                     .allowsHitTesting(false)
                 }

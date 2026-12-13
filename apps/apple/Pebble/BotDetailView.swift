@@ -121,6 +121,7 @@ struct BotDetailView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .scrollDismissesKeyboard(.interactively)
+        .hubChatTopScrollEdge(fadeColor: p.page)
         .background(p.page.ignoresSafeArea())
     }
 
