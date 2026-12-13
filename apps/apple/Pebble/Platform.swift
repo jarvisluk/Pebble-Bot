@@ -53,12 +53,12 @@ enum AppFont {
     }
 
     #if os(macOS)
-    static let caption: CGFloat = 12
-    static let secondary: CGFloat = 13
-    static let body: CGFloat = 14
-    static let cardTitle: CGFloat = 15
-    static let title: CGFloat = 17
-    static let hero: CGFloat = 20
+    static let caption: CGFloat = 11
+    static let secondary: CGFloat = 12
+    static let body: CGFloat = 13
+    static let cardTitle: CGFloat = 13
+    static let title: CGFloat = 15
+    static let hero: CGFloat = 17
     #else
     static let caption: CGFloat = 12
     static let secondary: CGFloat = 15
@@ -97,6 +97,14 @@ enum AppFont {
         return .system(size: pointSize(for: role), weight: weight ?? .regular, design: design ?? .default)
         #else
         return .system(textStyle(for: role), design: design, weight: weight ?? .regular)
+        #endif
+    }
+
+    static var sectionHeader: Font {
+        #if os(macOS)
+        return .system(size: secondary, weight: .semibold)
+        #else
+        return .system(.footnote, weight: .semibold)
         #endif
     }
 
