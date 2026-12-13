@@ -73,7 +73,7 @@ import ai.pebble.android.ui.theme.PebbleFont
 import ai.pebble.android.ui.theme.PebbleIcons
 import ai.pebble.android.ui.theme.SectionCard
 import ai.pebble.android.ui.theme.SectionHeader
-import ai.pebble.android.ui.theme.TagPill
+import ai.pebble.android.ui.theme.StatusIndicator
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -481,7 +481,13 @@ fun DevicesMatrixCard(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     ) {
-                                        TagPill("#${idx + 1}", p.s2, if (peer.online) p.text else p.mute)
+                                        Text(
+                                            text = "#${idx + 1}",
+                                            color = if (peer.online) p.text2 else p.mute,
+                                            fontSize = PebbleFont.caption,
+                                            fontFamily = MonoFont,
+                                            fontWeight = FontWeight.Medium,
+                                        )
                                         PeerRowBody(store = store, cluster = cluster, peer = peer, modifier = Modifier.weight(1f))
                                     }
                                 }
@@ -567,7 +573,7 @@ fun DevicesMatrixCard(
                         }
                     }
                     cluster?.mobileClients.orEmpty().forEach { m ->
-                        TagPill(m.name, p.s1, p.text2)
+                        Text(m.name, color = p.text2, fontSize = PebbleFont.caption)
                     }
                 }
             }
@@ -585,7 +591,7 @@ fun DevicesMatrixCard(
                     tcOn -> "Tailcat"
                     else -> store.t("httpLan")
                 }
-                TagPill(routeText, p.s1, p.text2)
+                Text(routeText, color = p.mute, fontSize = PebbleFont.caption)
                 Spacer(Modifier.weight(1f))
                 FilledTonalButton(
                     onClick = { showJoinWizard = true },
@@ -764,7 +770,12 @@ private fun PeerRowBody(
                     modifier = Modifier.weight(1f, fill = false),
                 )
                 if (peer.isClientDevice == true) {
-                    TagPill(store.t("meshThisDeviceBadge"), p.s2, p.text)
+                    Text(
+                        text = "· ${store.t("meshThisDeviceBadge")}",
+                        color = p.mute,
+                        fontSize = PebbleFont.caption,
+                        maxLines = 1,
+                    )
                 }
             }
             Text(
@@ -777,9 +788,12 @@ private fun PeerRowBody(
         }
         val bots = peer.activeBots.orEmpty()
         if (bots.isNotEmpty()) {
-            TagPill(bots[0].name?.takeIf { it.isNotBlank() } ?: bots[0].id, p.sage, p.sageInk)
+            StatusIndicator(
+                text = bots[0].name?.takeIf { it.isNotBlank() } ?: bots[0].id,
+                color = p.sageInk,
+            )
         } else if (!peer.online) {
-            TagPill(store.t("offline"), p.s1, p.mute)
+            Text(store.t("offline"), color = p.mute, fontSize = PebbleFont.caption)
         }
         Icon(
             painter = painterResource(PebbleIcons.ChevronRight),

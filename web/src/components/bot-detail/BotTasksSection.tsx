@@ -101,6 +101,7 @@ export const BotTasksSection: React.FC<BotTasksSectionProps> = ({
           filteredTasks.map((task) => {
             const tone = taskStatusTone(task.status);
             const active = isTaskActive(task.status);
+            const stTone = tone === 'ok' ? 'ok' : tone === 'bad' ? 'bad' : tone === 'busy' ? 'warn' : 'mute';
             const remoteName = resolveRemoteDeviceName(task.deviceId, nodes);
             const statusKey = `taskStatus_${task.status}`;
             const statusLabel = translate(lang, statusKey) === statusKey ? task.status : t(statusKey);
@@ -117,8 +118,8 @@ export const BotTasksSection: React.FC<BotTasksSectionProps> = ({
               >
                 <div className="task-act-top">
                   <span className="task-act-title">{taskDisplayTitle(task)}</span>
-                  <span className={`task-pill ${tone}`}>
-                    {active && <span className="task-dot pulse" />}
+                  <span className={`st-ind ${stTone}`}>
+                    <span className={`st-dot${active ? ' pulse' : ''}`} />
                     <span>{statusLabel}</span>
                   </span>
                 </div>

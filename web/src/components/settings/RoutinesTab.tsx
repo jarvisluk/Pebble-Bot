@@ -824,27 +824,28 @@ export const RoutinesTab: React.FC<RoutinesTabProps> = ({
                 const runsOpen = expandedRunsKey === rowKey;
                 const runsList = runsByKey[rowKey] || [];
                 const lastErr = (rt.lastRun?.error || '').trim() || watchFailTxt;
+                const statusInfo = rt.running
+                  ? { label: t('rtStatusRunning'), tone: 'ok', dot: true, pulse: true }
+                  : rt.lastRun?.status === 'error' || Boolean(watchFailTxt)
+                    ? { label: t('rtStatusError'), tone: 'bad', dot: true, pulse: false }
+                    : !rt.enabled
+                      ? { label: t('rtDisabled'), tone: 'mute', dot: false, pulse: false }
+                      : rt.lastRun?.status === 'ok'
+                        ? { label: t('rtStatusOk'), tone: 'ok', dot: true, pulse: false }
+                        : rt.lastRun?.status === 'silent'
+                          ? { label: t('rtStatusSilent'), tone: 'mute', dot: false, pulse: false }
+                          : null;
 
                 return (
                   <div key={rowKey} className="set-row-block">
                     <div className="mem-top rt-set-row-top">
                       <div className="mem-meta">
                         <span className="rt-title">{rt.name || rt.id}</span>
-                        {rt.running ? (
-                          <span className="mp ok">{t('rtStatusRunning')}</span>
-                        ) : rt.lastRun?.status === 'ok' ? (
-                          <span className="mp ok">{t('rtStatusOk')}</span>
-                        ) : rt.lastRun?.status === 'silent' ? (
-                          <span className="mp">{t('rtStatusSilent')}</span>
-                        ) : rt.lastRun?.status === 'error' ? (
-                          <span className="mp bad">{t('rtStatusError')}</span>
-                        ) : null}
-                        {!rt.enabled && <span className="mp">{t('rtDisabled')}</span>}
                       </div>
                       <div className="prov-acts">
                         <button
                           type="button"
-                          className="mp"
+                          className="mem-act"
                           onClick={async () => {
                             setLoadErr('');
                             try {
@@ -862,7 +863,7 @@ export const RoutinesTab: React.FC<RoutinesTabProps> = ({
                         </button>
                         <button
                           type="button"
-                          className="mp"
+                          className="mem-act"
                           disabled={rt.running}
                           onClick={async () => {
                             setLoadErr('');
@@ -882,7 +883,7 @@ export const RoutinesTab: React.FC<RoutinesTabProps> = ({
                         </button>
                         <button
                           type="button"
-                          className={`mp${runsOpen ? ' on' : ''}`}
+                          className={`mem-act${runsOpen ? ' on' : ''}`}
                           onClick={() => {
                             if (runsOpen) {
                               setExpandedRunsKey('');
@@ -894,13 +895,13 @@ export const RoutinesTab: React.FC<RoutinesTabProps> = ({
                         >
                           {runsOpen ? t('rtRunsHide') : t('rtRunsBtn')}
                         </button>
-                        <button type="button" className="mp" onClick={() => openEditor(bid, rt)}>
+                        <button type="button" className="mem-act" onClick={() => openEditor(bid, rt)}>
                           {t('rtEditBtn')}
                         </button>
                         {rt.webhookTrigger && rt.webhookPath && (
                           <button
                             type="button"
-                            className="mp"
+                            className="mem-act"
                             onClick={() => {
                               const fullUrl = `${window.location.origin}${rt.webhookPath}`;
                               void navigator.clipboard?.writeText(fullUrl).then(() => onToast(t('rtWebhookCopied')));
@@ -911,7 +912,7 @@ export const RoutinesTab: React.FC<RoutinesTabProps> = ({
                         )}
                         <button
                           type="button"
-                          className="mp bad"
+                          className="mem-act bad"
                           onClick={() => {
                             onConfirm({
                               title: t('rtDeleteTitle', { name: rt.name || rt.id }),
@@ -933,7 +934,18 @@ export const RoutinesTab: React.FC<RoutinesTabProps> = ({
                         </button>
                       </div>
                     </div>
-                    {meta && <div className="mem-time rt-meta-line">{meta}</div>}
+                    {(statusInfo || meta) && (
+                      <div className="mem-time rt-meta-line">
+                        {statusInfo && (
+                          <span className={`st-ind ${statusInfo.tone}`}>
+                            {statusInfo.dot && <span className={`st-dot${statusInfo.pulse ? ' pulse' : ''}`} />}
+                            {statusInfo.label}
+                          </span>
+                        )}
+                        {statusInfo && meta && <span className="st-sep">·</span>}
+                        {meta && <span className="rt-meta-txt">{meta}</span>}
+                      </div>
+                    )}
                     {lastErr && <div className="rt-set-err">{lastErr}</div>}
                     {runsOpen && (
                       <div className="rt-set-runs">

@@ -345,14 +345,6 @@ struct SettingsProjectsTab: View {
                             .font(AppFont.font(.body, weight: .semibold))
                             .foregroundStyle(p.text)
                             .lineLimit(1)
-                        Tag(
-                            text: isSyncing ? hub.t("projectSyncing") : ProjectUI.statusLabel(statusKey, hub: hub),
-                            bg: colors.bg,
-                            fg: colors.fg
-                        )
-                        if hasDirty {
-                            Tag(text: hub.t("projectBadgeDirty"), bg: p.s1, fg: p.busyInk)
-                        }
                         Spacer(minLength: 4)
                         Image(systemName: "chevron.right")
                             .font(AppFont.font(.caption, weight: .semibold))
@@ -360,10 +352,29 @@ struct SettingsProjectsTab: View {
                             .accessibilityHidden(true)
                     }
 
-                    Text(metaLine)
-                        .font(AppFont.font(.caption))
-                        .foregroundStyle(p.mute)
-                        .lineLimit(1)
+                    HStack(spacing: 5) {
+                        StatusIndicator(
+                            text: isSyncing ? hub.t("projectSyncing") : ProjectUI.statusLabel(statusKey, hub: hub),
+                            color: colors.fg
+                        )
+                        Text("·")
+                            .font(AppFont.font(.caption))
+                            .foregroundStyle(p.mute)
+                        Text(metaLine)
+                            .font(AppFont.font(.caption))
+                            .foregroundStyle(p.mute)
+                            .lineLimit(1)
+                        if hasDirty {
+                            Text("·")
+                                .font(AppFont.font(.caption))
+                                .foregroundStyle(p.mute)
+                            Text(hub.t("projectBadgeDirty"))
+                                .font(AppFont.font(.caption, weight: .medium))
+                                .foregroundStyle(p.busyInk)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
+                    }
                 }
                 .padding(.vertical, 4)
                 .frame(maxWidth: .infinity, minHeight: platformMinHitTarget, alignment: .leading)

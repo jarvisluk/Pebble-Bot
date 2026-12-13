@@ -306,11 +306,11 @@ export const MemoryTab: React.FC<MemoryTabProps> = ({
           </div>
           <div className="mem-card-hd-acts">
             {isSemanticReady(semanticInfo) && (
-              <span id="sMemSemanticBadge" className="mp ok">
+              <span id="sMemSemanticBadge" className="st-txt ok">
                 {formatSemanticBadgeLabel(semanticInfo, t)}
               </span>
             )}
-            <span id="sMemStatus" className={`mp ${memStatusClass}`}>
+            <span id="sMemStatus" className={`st-txt${memStatusClass ? ` ${memStatusClass}` : ''}`}>
               {memStatus || t('notLoaded')}
             </span>
             <button

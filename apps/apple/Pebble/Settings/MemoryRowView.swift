@@ -130,7 +130,9 @@ struct MemoryRow: View {
     private var metadataBar: some View {
         FlowLayout(spacing: 6) {
             if isSessionHit {
-                Tag(text: hub.t("memOriginSession"), bg: p.s1, fg: p.text2)
+                Text(hub.t("memOriginSession"))
+                    .font(AppFont.font(.caption, weight: .semibold))
+                    .foregroundStyle(p.text2)
             } else {
                 Text(localizedMemoryKind(item.kind, hub: hub))
                     .font(AppFont.font(.caption, weight: .semibold))
@@ -149,11 +151,9 @@ struct MemoryRow: View {
 
             if status != "active" {
                 let isCand = status == "candidate"
-                Tag(
-                    text: statusBadgeText(status),
-                    bg: isCand ? p.lilac : p.s1,
-                    fg: isCand ? p.lilacInk : p.mute
-                )
+                Text(statusBadgeText(status))
+                    .font(AppFont.font(.caption, weight: .semibold))
+                    .foregroundStyle(isCand ? p.lilacInk : p.mute)
             }
 
             if showScope, let sc = item.scope, !sc.isEmpty {

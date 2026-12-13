@@ -749,7 +749,7 @@ struct BotTasksSection: View {
                         .foregroundStyle(p.text)
                         .lineLimit(1)
                     Spacer(minLength: 4)
-                    Tag(text: taskStatusText(task.status, hub: hub), bg: vis.bg, fg: vis.fg)
+                    StatusIndicator(text: taskStatusText(task.status, hub: hub), color: vis.fg)
                 }
                 if !meta.isEmpty {
                     Text(meta)

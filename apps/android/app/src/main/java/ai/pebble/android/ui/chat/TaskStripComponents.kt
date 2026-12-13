@@ -64,6 +64,7 @@ import ai.pebble.android.ui.theme.PebbleIcons
 import ai.pebble.android.ui.theme.PebblePalette
 import ai.pebble.android.ui.theme.SectionCard
 import ai.pebble.android.ui.theme.SectionHeader
+import ai.pebble.android.ui.theme.StatusIndicator
 import ai.pebble.android.ui.theme.TagPill
 import kotlinx.coroutines.launch
 
@@ -730,7 +731,7 @@ internal fun BotTasksBlock(
             } else {
                 filtered.forEachIndexed { idx, task ->
                     if (idx > 0) CardDivider()
-                    val (fg, bg) = taskStatusColors(task.status, p)
+                    val (fg, _) = taskStatusColors(task.status, p)
                     val deviceLabel = taskDeviceLabel(task.deviceId, store.nodes)
                     val activeTool = if (task.status == "running") store.taskTools[task.id].orEmpty() else ""
                     val dur = formatDurationMs(task.durationMs)
@@ -764,7 +765,7 @@ internal fun BotTasksBlock(
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f),
                             )
-                            TagPill(taskStatusText(task.status, store), bg, fg)
+                            StatusIndicator(text = taskStatusText(task.status, store), color = fg)
                         }
                         if (meta.isNotEmpty()) {
                             Text(meta, color = p.text2, fontSize = PebbleFont.caption, maxLines = 1, overflow = TextOverflow.Ellipsis)

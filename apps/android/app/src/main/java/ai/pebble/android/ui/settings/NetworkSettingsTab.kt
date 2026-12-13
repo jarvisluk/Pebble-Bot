@@ -69,6 +69,7 @@ import ai.pebble.android.ui.theme.PebbleSwitch
 import ai.pebble.android.ui.theme.SectionCard
 import ai.pebble.android.ui.theme.SectionFooter
 import ai.pebble.android.ui.theme.SectionHeader
+import ai.pebble.android.ui.theme.StatusIndicator
 import ai.pebble.android.ui.theme.TagPill
 import ai.pebble.android.ui.theme.copyToClipboard
 import ai.pebble.android.ui.theme.pebbleFieldColors
@@ -271,20 +272,25 @@ fun NetworkSettingsTab(
                         modifier = Modifier.weight(1f),
                     )
                 }
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    TagPill(
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    StatusIndicator(
+                        text = if (store.online) store.t("streamConnected") else store.t("reconnecting"),
+                        color = if (store.online) p.sageInk else p.mute,
+                    )
+                    Text("·", color = p.mute, fontSize = PebbleFont.caption)
+                    Text(
                         text = when {
                             store.isTailscale -> store.t("tailscaleE2E")
                             store.isTailcat -> store.t("tailcatE2E")
                             else -> store.t("httpLan")
                         },
-                        bg = p.lilac,
-                        fg = p.lilacInk,
-                    )
-                    TagPill(
-                        text = if (store.online) store.t("streamConnected") else store.t("reconnecting"),
-                        bg = if (store.online) p.sage else p.s2,
-                        fg = if (store.online) p.sageInk else p.text2,
+                        color = p.text2,
+                        fontSize = PebbleFont.caption,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
                 if (store.isClientOutdated) {

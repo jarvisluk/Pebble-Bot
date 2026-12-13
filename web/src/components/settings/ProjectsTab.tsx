@@ -914,6 +914,14 @@ export const ProjectsTab: React.FC<ProjectsTabProps> = ({
                 ? t('projectLastSynced', { time: formatProjectTime(lastIso, lang) })
                 : t('projectNeverSynced');
               const isSyncing = syncingId === cfg.id || syncingAll;
+              const statusTone =
+                overallStatus === 'synced'
+                  ? 'ok'
+                  : overallStatus === 'error' || overallStatus === 'diverged'
+                    ? 'bad'
+                    : overallStatus === 'ahead' || overallStatus === 'behind'
+                      ? 'warn'
+                      : 'mute';
 
               return (
                 <div key={cfg.id} className="prj-list-row">
@@ -924,17 +932,22 @@ export const ProjectsTab: React.FC<ProjectsTabProps> = ({
                   >
                     <div className="prj-list-top">
                       <span className="prj-list-name">{cfg.name || cfg.id}</span>
-                      <span className={statusPillClass(overallStatus)}>
-                        {t(`projectStatus_${overallStatus}`)}
-                      </span>
-                      {hasProjectDirtyMount(proj) && (
-                        <span className="mp warn">{t('projectBadgeDirty')}</span>
-                      )}
                     </div>
                     <div className="prj-list-meta">
+                      <span className={`st-ind ${statusTone}`}>
+                        <span className="st-dot" />
+                        {t(`projectStatus_${overallStatus}`)}
+                      </span>
+                      <span className="st-sep">·</span>
                       <span className="prj-meta-sub">
                         {t('projectMountsCount', { n: mounts.length })} · {lastSyncText}
                       </span>
+                      {hasProjectDirtyMount(proj) && (
+                        <>
+                          <span className="st-sep">·</span>
+                          <span className="st-txt warn">{t('projectBadgeDirty')}</span>
+                        </>
+                      )}
                     </div>
                   </button>
                   <div className="prj-list-acts">

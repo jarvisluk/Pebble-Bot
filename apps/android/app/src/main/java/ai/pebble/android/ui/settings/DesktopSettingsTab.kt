@@ -50,8 +50,8 @@ import ai.pebble.android.ui.theme.PebbleSwitch
 import ai.pebble.android.ui.theme.SectionCard
 import ai.pebble.android.ui.theme.SectionFooter
 import ai.pebble.android.ui.theme.SectionHeader
+import ai.pebble.android.ui.theme.StatusIndicator
 import ai.pebble.android.ui.theme.StatusTextBanner
-import ai.pebble.android.ui.theme.TagPill
 import kotlinx.coroutines.launch
 
 @Composable
@@ -372,11 +372,6 @@ fun DesktopSettingsTab(
                         "unsupported" -> store.t("deskPermUnsupported")
                         else -> store.t("deskPermNotDetermined")
                     }
-                    val bg = when (item.status) {
-                        "granted" -> p.sage
-                        "denied" -> p.pink
-                        else -> p.s1
-                    }
                     val fg = when (item.status) {
                         "granted" -> p.sageInk
                         "denied" -> p.danger
@@ -387,7 +382,7 @@ fun DesktopSettingsTab(
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             Text(permName, color = p.text, fontSize = PebbleFont.body, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                            TagPill(stLabel, bg, fg)
+                            StatusIndicator(text = stLabel, color = fg)
                         }
                         if (item.status != "granted" && permDesc.isNotBlank()) {
                             Text(permDesc, color = p.text2, fontSize = PebbleFont.secondary)
@@ -536,10 +531,9 @@ fun DesktopSettingsTab(
                         fontSize = PebbleFont.body,
                         modifier = Modifier.weight(1f),
                     )
-                    TagPill(
+                    StatusIndicator(
                         text = store.t(if (curAllowView) "desktopSharingAllowed" else "desktopSharingBlocked"),
-                        bg = if (curAllowView) p.sage else p.s1,
-                        fg = if (curAllowView) p.sageInk else p.mute,
+                        color = if (curAllowView) p.sageInk else p.mute,
                     )
                 }
                 CardDivider()
@@ -554,10 +548,9 @@ fun DesktopSettingsTab(
                         fontSize = PebbleFont.body,
                         modifier = Modifier.weight(1f),
                     )
-                    TagPill(
+                    StatusIndicator(
                         text = store.t(if (curAllowControl) "desktopSharingAllowed" else "desktopSharingBlocked"),
-                        bg = if (curAllowControl) p.sage else p.s1,
-                        fg = if (curAllowControl) p.sageInk else p.mute,
+                        color = if (curAllowControl) p.sageInk else p.mute,
                     )
                 }
             }

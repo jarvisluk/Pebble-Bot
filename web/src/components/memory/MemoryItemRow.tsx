@@ -108,12 +108,12 @@ export const MemoryItemRow: React.FC<MemoryItemRowProps> = ({
     }
   };
 
-  const statusPill = (() => {
+  const statusText = (() => {
     if (!showStatus && status === 'active') return null;
-    if (status === 'candidate') return <span className="mp warn">{t('memStatusCandidate')}</span>;
-    if (status === 'superseded') return <span className="mp">{t('memStatusSuperseded')}</span>;
-    if (status === 'archived') return <span className="mp">{t('memStatusArchived')}</span>;
-    return <span className="mp ok">{t('memStatusActive')}</span>;
+    if (status === 'candidate') return <span className="st-txt lilac">{t('memStatusCandidate')}</span>;
+    if (status === 'superseded') return <span className="st-txt">{t('memStatusSuperseded')}</span>;
+    if (status === 'archived') return <span className="st-txt">{t('memStatusArchived')}</span>;
+    return <span className="st-txt ok">{t('memStatusActive')}</span>;
   })();
 
   const subMetaParts: string[] = [];
@@ -126,11 +126,11 @@ export const MemoryItemRow: React.FC<MemoryItemRowProps> = ({
     <div className="mem-row">
       <div className="mem-top">
         <div className="mem-meta">
-          {item.pin && <span className="mp pin-pill">{t('memPinShort')}</span>}
-          {kindLabel && <span className="mp ok">{kindLabel}</span>}
-          {statusPill}
+          {kindLabel && <span className="st-txt ok">{kindLabel}</span>}
+          {item.pin && <span className="st-txt">{t('memPinShort')}</span>}
+          {statusText}
           {showScope && (item.scope || item.botId) && (
-            <span className="mp">
+            <span className="st-txt mono">
               {item.scope === 'everywhere' || item.scope === 'global'
                 ? t('memScopeEverywhere')
                 : item.botId
@@ -140,7 +140,7 @@ export const MemoryItemRow: React.FC<MemoryItemRowProps> = ({
           )}
           {expanded &&
             visibleTags.map((tg) => (
-              <span key={tg} className="mp">
+              <span key={tg} className="st-txt">
                 #{tg}
               </span>
             ))}
@@ -151,7 +151,7 @@ export const MemoryItemRow: React.FC<MemoryItemRowProps> = ({
             <>
               <button
                 type="button"
-                className="mp ok"
+                className="mem-act ok"
                 disabled={busy}
                 onClick={() =>
                   void runAction(async () => {
@@ -164,7 +164,7 @@ export const MemoryItemRow: React.FC<MemoryItemRowProps> = ({
               </button>
               <button
                 type="button"
-                className="mp bad"
+                className="mem-act bad"
                 disabled={busy}
                 onClick={() =>
                   void runAction(async () => {
@@ -179,7 +179,7 @@ export const MemoryItemRow: React.FC<MemoryItemRowProps> = ({
           )}
           <button
             type="button"
-            className="mp"
+            className="mem-act"
             disabled={busy}
             onClick={() =>
               void runAction(async () => {
@@ -193,7 +193,7 @@ export const MemoryItemRow: React.FC<MemoryItemRowProps> = ({
           </button>
           <button
             type="button"
-            className="mp"
+            className="mem-act"
             disabled={busy}
             onClick={() => {
               if (editing) setEditing(false);
@@ -205,7 +205,7 @@ export const MemoryItemRow: React.FC<MemoryItemRowProps> = ({
           {!isCandidate && (
             <button
               type="button"
-              className="mp bad"
+              className="mem-act bad"
               disabled={busy}
               onClick={() =>
                 void runAction(async () => {

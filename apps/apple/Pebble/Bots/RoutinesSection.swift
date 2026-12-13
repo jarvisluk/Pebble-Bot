@@ -105,13 +105,12 @@ struct RoutinesSection: View {
             rt.webhookTrigger == true ? hub.t("rtWebhookTag") : "",
         ].filter { !$0.isEmpty }.joined(separator: " · ")
         let running = rt.running ?? false
-        let status = running ? hub.t("rtStatusRunning") : statusText(rt.lastRun?.status)
 
         let nextStamp = (rt.enabled ?? false) ? formatShortTime(rt.nextRunAt) : ""
         let lastRunStamp = nextStamp.isEmpty ? formatShortTime(rt.lastRun?.finishedAt ?? rt.lastRun?.startedAt) : ""
         let timingText = !nextStamp.isEmpty
             ? hub.t("rtNextAt", ["time": nextStamp])
-            : (!lastRunStamp.isEmpty ? hub.t("rtLastRun", ["time": lastRunStamp]) : (rt.enabled == true ? "" : hub.t("rtDisabled")))
+            : (!lastRunStamp.isEmpty ? hub.t("rtLastRun", ["time": lastRunStamp]) : "")
         let meta = [trig, timingText].filter { !$0.isEmpty }.joined(separator: " · ")
 
         let watchExit = rt.watchState?.lastExitCode ?? 0
@@ -121,13 +120,19 @@ struct RoutinesSection: View {
         let rawErr = (rt.lastRun?.error ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let lastErr = rawErr.isEmpty ? watchFailText : rawErr
 
+        let isErr = !running && (rt.lastRun?.status == "error" || !watchFailText.isEmpty)
+        let statusDisplay: (text: String, color: Color, showDot: Bool)? = {
+            if running { return (hub.t("rtStatusRunning"), p.sageInk, true) }
+            if isErr { return (hub.t("rtStatusError"), p.danger, true) }
+            if rt.enabled != true { return (hub.t("rtDisabled"), p.mute, false) }
+            if rt.lastRun?.status == "ok" { return (hub.t("rtStatusOk"), p.sageInk, true) }
+            if rt.lastRun?.status == "silent" { return (hub.t("rtStatusSilent"), p.mute, false) }
+            return nil
+        }()
+
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
                 Text(rt.name ?? rt.id).font(AppFont.font(.body, weight: .semibold)).lineLimit(1)
-                if !status.isEmpty {
-                    Text(status).font(AppFont.font(.caption, weight: .semibold))
-                        .foregroundStyle(rt.lastRun?.status == "error" && !running ? p.danger : p.sageInk)
-                }
                 Spacer()
                 Toggle(rt.name ?? rt.id, isOn: Binding(get: { rt.enabled ?? false }, set: { v in
                     Task { do { try await hub.updateRoutine(botId, rt.id, ["enabled": v]) } catch { err = errText(error, hub.t("rtStatusUpdateFailed")) } }
@@ -138,11 +143,23 @@ struct RoutinesSection: View {
                 .tint(p.sageInk)
                 .accessibilityLabel(rt.name ?? rt.id)
             }
-            if !meta.isEmpty {
-                Text(meta)
-                    .font(AppFont.font(.caption))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+            if statusDisplay != nil || !meta.isEmpty {
+                HStack(spacing: 5) {
+                    if let st = statusDisplay {
+                        StatusIndicator(text: st.text, color: st.color, showDot: st.showDot)
+                    }
+                    if statusDisplay != nil && !meta.isEmpty {
+                        Text("·")
+                            .font(AppFont.font(.caption))
+                            .foregroundStyle(p.mute)
+                    }
+                    if !meta.isEmpty {
+                        Text(meta)
+                            .font(AppFont.font(.caption))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                }
             }
             if !lastErr.isEmpty {
                 Text(lastErr)

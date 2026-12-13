@@ -142,14 +142,13 @@ struct SettingsDesktopTab: View {
                         : item.status == "denied" ? hub.t("deskPermDenied")
                         : item.status == "unsupported" ? hub.t("deskPermUnsupported")
                         : hub.t("deskPermNotDetermined")
-                    let bg = item.status == "granted" ? p.sage : item.status == "denied" ? p.pink : p.s1
                     let fg: Color = item.status == "granted" ? p.sageInk : item.status == "denied" ? p.pinkInk : .secondary
                     VStack(alignment: .leading, spacing: 6) {
                         HStack(spacing: 8) {
                             Text(permText("deskPermName_\(item.id)", item.name))
                                 .font(AppFont.font(.body, weight: .semibold))
                             Spacer()
-                            Tag(text: stLabel, bg: bg, fg: fg)
+                            StatusIndicator(text: stLabel, color: fg)
                         }
                         if item.status != "granted" {
                             Text(permText("deskPermDesc_\(item.id)", item.description))
@@ -232,17 +231,15 @@ struct SettingsDesktopTab: View {
                 .disabled(sharingBusy)
             } else {
                 LabeledContent(hub.t("desktopAllowPeerView")) {
-                    Tag(
+                    StatusIndicator(
                         text: curView ? hub.t("desktopSharingAllowed") : hub.t("desktopSharingBlocked"),
-                        bg: curView ? p.sage : p.s1,
-                        fg: curView ? p.sageInk : p.mute
+                        color: curView ? p.sageInk : p.mute
                     )
                 }
                 LabeledContent(hub.t("desktopAllowPeerControl")) {
-                    Tag(
+                    StatusIndicator(
                         text: curControl ? hub.t("desktopSharingAllowed") : hub.t("desktopSharingBlocked"),
-                        bg: curControl ? p.sage : p.s1,
-                        fg: curControl ? p.sageInk : p.mute
+                        color: curControl ? p.sageInk : p.mute
                     )
                 }
             }

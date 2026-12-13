@@ -278,36 +278,30 @@ fun MemoryItemCardRow(
                     fontWeight = FontWeight.SemiBold,
                 )
                 if (item.pin == true) {
-                    Surface(color = p.s1, shape = CircleShape) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(3.dp),
-                        ) {
-                            Icon(
-                                painter = painterResource(PebbleIcons.PushPin),
-                                contentDescription = null,
-                                tint = accent,
-                                modifier = Modifier.size(12.dp),
-                            )
-                            Text(
-                                text = store.t("memPinnedTag"),
-                                color = accent,
-                                fontSize = PebbleFont.caption,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                        }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        Icon(
+                            painter = painterResource(PebbleIcons.PushPin),
+                            contentDescription = null,
+                            tint = accent,
+                            modifier = Modifier.size(12.dp),
+                        )
+                        Text(
+                            text = store.t("memPinnedTag"),
+                            color = accent,
+                            fontSize = PebbleFont.caption,
+                            fontWeight = FontWeight.SemiBold,
+                        )
                     }
                 }
                 if (statusVal.isNotEmpty() && statusVal != "active") {
-                    val (bg, fg) = when (statusVal) {
-                        "candidate" -> p.lilac to p.lilacInk
-                        else -> p.s1 to p.mute
-                    }
-                    TagPill(
+                    Text(
                         text = localizedMemoryStatus(statusVal, store),
-                        bg = bg,
-                        fg = fg,
+                        color = if (statusVal == "candidate") p.lilacInk else p.mute,
+                        fontSize = PebbleFont.caption,
+                        fontWeight = FontWeight.SemiBold,
                     )
                 }
                 if (showScope && !item.scope.isNullOrBlank()) {

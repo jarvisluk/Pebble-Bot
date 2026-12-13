@@ -54,6 +54,7 @@ import ai.pebble.android.ui.theme.PebbleIcons
 import ai.pebble.android.ui.theme.PebblePalette
 import ai.pebble.android.ui.theme.SectionCard
 import ai.pebble.android.ui.theme.SectionHeader
+import ai.pebble.android.ui.theme.StatusIndicator
 import ai.pebble.android.ui.theme.TagPill
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -677,7 +678,7 @@ private fun ProjectListRow(
     val p = LocalPalette.current
     val cfg = view.config
     val status = resolveProjectSummaryStatus(view, mirror, busy)
-    val (statusBg, statusFg) = projectStatusColors(status, p)
+    val (_, statusFg) = projectStatusColors(status, p)
     val hasDirty = view.mounts.any { it.dirty }
     val lastSyncIso = latestProjectSyncIso(view, mirror)
     val lastSyncText = if (lastSyncIso.isNotBlank()) {
@@ -710,21 +711,8 @@ private fun ProjectListRow(
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false),
+                modifier = Modifier.weight(1f),
             )
-            TagPill(
-                text = store.t("projectStatus_$status"),
-                bg = statusBg,
-                fg = statusFg,
-            )
-            if (hasDirty) {
-                TagPill(
-                    text = store.t("projectBadgeDirty"),
-                    bg = p.s1,
-                    fg = p.busyInk,
-                )
-            }
-            Spacer(Modifier.weight(1f))
             Icon(
                 painter = painterResource(PebbleIcons.ChevronRight),
                 contentDescription = store.t("projectDetailTitle"),
@@ -738,14 +726,35 @@ private fun ProjectListRow(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Text(
-                text = "$mountsText · $lastSyncText",
-                color = p.mute,
-                fontSize = PebbleFont.caption,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+            Row(
                 modifier = Modifier.weight(1f),
-            )
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                StatusIndicator(
+                    text = store.t("projectStatus_$status"),
+                    color = statusFg,
+                )
+                Text("·", color = p.mute, fontSize = PebbleFont.caption)
+                Text(
+                    text = "$mountsText · $lastSyncText",
+                    color = p.mute,
+                    fontSize = PebbleFont.caption,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                if (hasDirty) {
+                    Text("·", color = p.mute, fontSize = PebbleFont.caption)
+                    Text(
+                        text = store.t("projectBadgeDirty"),
+                        color = p.busyInk,
+                        fontSize = PebbleFont.caption,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                    )
+                }
+            }
             FilledTonalButton(
                 onClick = onSyncNow,
                 enabled = !busy,

@@ -613,7 +613,7 @@ export const DevicesMatrixCard: React.FC<DevicesMatrixCardProps> = ({
                         <div className="mesh-dev-title-row">
                           <span className="dev-chip-name">{peer.name}</span>
                           {isThisDevicePeer(peer) && (
-                            <span className="mp pin-pill">{t('meshThisDeviceBadge')}</span>
+                            <span className="st-txt">· {t('meshThisDeviceBadge')}</span>
                           )}
                         </div>
                         <span className={`dev-chip-sub${isBadCompat ? ' bad' : ''}`}>
@@ -622,11 +622,12 @@ export const DevicesMatrixCard: React.FC<DevicesMatrixCardProps> = ({
                       </div>
                       <div className="mesh-dev-right">
                         {(peer.activeBots || []).slice(0, 2).map((b) => (
-                          <span key={b.id} className="mp">
+                          <span key={b.id} className="st-ind ok">
+                            <span className="st-dot" />
                             {b.name}
                           </span>
                         ))}
-                        {!peer.online && <span className="mp">{t('offline')}</span>}
+                        {!peer.online && <span className="st-txt">{t('offline')}</span>}
                         <span className="mesh-row-chevron" aria-hidden="true">
                           ›
                         </span>
@@ -663,9 +664,9 @@ export const DevicesMatrixCard: React.FC<DevicesMatrixCardProps> = ({
                         <div className="mesh-dev-title-row">
                           <span className="dev-chip-name">{peer.name}</span>
                           {isThisDevicePeer(peer) && (
-                            <span className="mp pin-pill">{t('meshThisDeviceBadge')}</span>
+                            <span className="st-txt">· {t('meshThisDeviceBadge')}</span>
                           )}
-                          <span className="mp">{t('meshScheduleOnDemand')}</span>
+                          <span className="st-txt">· {t('meshScheduleOnDemand')}</span>
                         </div>
                         <span className="dev-chip-sub">{peerSubtitle(peer)}</span>
                       </div>
@@ -702,7 +703,7 @@ export const DevicesMatrixCard: React.FC<DevicesMatrixCardProps> = ({
                 </button>
               ))}
               {status.mobileClients.map((m) => (
-                <span key={m.deviceId} className="mp">
+                <span key={m.deviceId} className="st-txt">
                   {m.name}
                 </span>
               ))}

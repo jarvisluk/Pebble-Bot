@@ -363,7 +363,6 @@ struct SettingsRoutinesTab: View {
             rt.webhookTrigger == true ? hub.t("rtWebhookTag") : "",
         ].filter { !$0.isEmpty }.joined(separator: " · ")
         let running = rt.running ?? false
-        let status = running ? hub.t("rtStatusRunning") : statusText(rt.lastRun?.status)
 
         let nextStamp = (rt.enabled ?? false) ? formatShortTime(rt.nextRunAt) : ""
         let lastRunStamp = nextStamp.isEmpty ? formatShortTime(rt.lastRun?.finishedAt ?? rt.lastRun?.startedAt) : ""
@@ -379,19 +378,15 @@ struct SettingsRoutinesTab: View {
         let rawErr = (rt.lastRun?.error ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let lastErr = rawErr.isEmpty ? watchFailText : rawErr
 
-        let statusTags = Group {
-            if !status.isEmpty {
-                let isErr = rt.lastRun?.status == "error" && !running
-                Tag(
-                    text: status,
-                    bg: isErr ? p.pink : (running || rt.lastRun?.status == "ok" ? p.sage : p.s1),
-                    fg: isErr ? p.pinkInk : (running || rt.lastRun?.status == "ok" ? p.sageInk : p.text2)
-                )
-            }
-            if rt.enabled != true {
-                Tag(text: hub.t("rtDisabled"), bg: p.s1, fg: p.mute)
-            }
-        }
+        let isErr = !running && (rt.lastRun?.status == "error" || !watchFailText.isEmpty)
+        let statusDisplay: (text: String, color: Color, showDot: Bool)? = {
+            if running { return (hub.t("rtStatusRunning"), p.sageInk, true) }
+            if isErr { return (hub.t("rtStatusError"), p.danger, true) }
+            if rt.enabled != true { return (hub.t("rtDisabled"), p.mute, false) }
+            if rt.lastRun?.status == "ok" { return (hub.t("rtStatusOk"), p.sageInk, true) }
+            if rt.lastRun?.status == "silent" { return (hub.t("rtStatusSilent"), p.mute, false) }
+            return nil
+        }()
         let toggle = Toggle("", isOn: Binding(
             get: { rt.enabled ?? false },
             set: { v in
@@ -413,38 +408,32 @@ struct SettingsRoutinesTab: View {
         .accessibilityLabel(rt.name ?? rt.id)
 
         return VStack(alignment: .leading, spacing: 6) {
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 6) {
-                    Text(rt.name ?? rt.id)
-                        .font(AppFont.font(.body, weight: .semibold))
-                        .foregroundStyle(p.text)
-                        .lineLimit(1)
-                    statusTags
-                    Spacer(minLength: 4)
-                    toggle
-                }
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack(spacing: 8) {
-                        Text(rt.name ?? rt.id)
-                            .font(AppFont.font(.body, weight: .semibold))
-                            .foregroundStyle(p.text)
-                            .lineLimit(2)
-                        Spacer(minLength: 4)
-                        toggle
-                    }
-                    if !status.isEmpty || rt.enabled != true {
-                        FlowLayout(spacing: 6) {
-                            statusTags
-                        }
-                    }
-                }
+            HStack(spacing: 8) {
+                Text(rt.name ?? rt.id)
+                    .font(AppFont.font(.body, weight: .semibold))
+                    .foregroundStyle(p.text)
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                toggle
             }
 
-            if !meta.isEmpty {
-                Text(meta)
-                    .font(AppFont.font(.caption))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+            if statusDisplay != nil || !meta.isEmpty {
+                HStack(spacing: 5) {
+                    if let st = statusDisplay {
+                        StatusIndicator(text: st.text, color: st.color, showDot: st.showDot)
+                    }
+                    if statusDisplay != nil && !meta.isEmpty {
+                        Text("·")
+                            .font(AppFont.font(.caption))
+                            .foregroundStyle(p.mute)
+                    }
+                    if !meta.isEmpty {
+                        Text(meta)
+                            .font(AppFont.font(.caption))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                }
             }
             if !lastErr.isEmpty {
                 Text(lastErr)
