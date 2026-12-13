@@ -101,7 +101,7 @@ pebble/
   </tr>
   <tr>
     <td><code>send_card</code></td>
-    <td>在聊天中发送持久化交互确认/选择/配置卡，供用户一键确认或执行受控配置动作（<code>set_desktop_worker</code>、<code>update_bot_model</code>、<code>set_default_models</code>）。</td>
+    <td>在聊天中发送持久化交互卡片，支持一键确认、单选或直接嵌入原生设置控件的设置建议卡（<code>kind="settings"</code> / <code>apply_settings</code> 覆盖所有非密钥设置项并预填推荐值，同时兼容 <code>set_desktop_worker</code>、<code>update_bot_model</code>、<code>set_default_models</code>）。</td>
   </tr>
   <tr>
     <td><code>desktop_task</code></td>

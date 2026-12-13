@@ -252,6 +252,12 @@ func NewHTTPServer(h *hub.Hub, cfg config.HTTPConfig) *HTTPServer {
 		sseReset:   make(chan struct{}),
 		startedAt:  time.Now().UTC(),
 	}
+	if h != nil {
+		h.SetUpdateConfigHook(func(patch update.ConfigPatch) error {
+			_, err := s.updateManager().UpdateConfig(patch)
+			return err
+		})
+	}
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("GET /", s.handleIndex)

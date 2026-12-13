@@ -12,21 +12,23 @@ import (
 )
 
 type ChatCardCreateRequest struct {
-	Kind           string                 `json:"kind,omitempty"`
-	Badge          string                 `json:"badge,omitempty"`
-	Title          string                 `json:"title"`
-	Description    string                 `json:"description,omitempty"`
-	Fields         []state.ChatCardField  `json:"fields,omitempty"`
-	Options        []state.ChatCardOption `json:"options,omitempty"`
-	SelectedOption string                 `json:"selectedOption,omitempty"`
-	Actions        []state.ChatCardAction `json:"actions,omitempty"`
-	WakeOnResolve  *bool                  `json:"wakeOnResolve,omitempty"`
-	ContinuePrompt string                 `json:"continuePrompt,omitempty"`
+	Kind           string                  `json:"kind,omitempty"`
+	Badge          string                  `json:"badge,omitempty"`
+	Title          string                  `json:"title"`
+	Description    string                  `json:"description,omitempty"`
+	Fields         []state.ChatCardField   `json:"fields,omitempty"`
+	Settings       []state.ChatCardSetting `json:"settings,omitempty"`
+	Options        []state.ChatCardOption  `json:"options,omitempty"`
+	SelectedOption string                  `json:"selectedOption,omitempty"`
+	Actions        []state.ChatCardAction  `json:"actions,omitempty"`
+	WakeOnResolve  *bool                   `json:"wakeOnResolve,omitempty"`
+	ContinuePrompt string                  `json:"continuePrompt,omitempty"`
 }
 
 type ChatCardRespondRequest struct {
-	ActionID       string `json:"actionId"`
-	SelectedOption string `json:"selectedOption,omitempty"`
+	ActionID       string         `json:"actionId"`
+	SelectedOption string         `json:"selectedOption,omitempty"`
+	Values         map[string]any `json:"values,omitempty"`
 }
 
 type ChatCardRespondResult struct {
@@ -133,13 +135,16 @@ func cardPayloadStringMap(payload map[string]any, keys ...string) (map[string]st
 	return nil, false, nil
 }
 
-func normalizeCardKind(raw string) (string, error) {
+func normalizeCardKind(raw string, hasSettings bool) (string, error) {
 	kind := strings.ToLower(strings.TrimSpace(raw))
 	if kind == "" {
+		if hasSettings {
+			return "settings", nil
+		}
 		return "confirm", nil
 	}
 	switch kind {
-	case "confirm", "choice", "config", "info":
+	case "confirm", "choice", "config", "info", "settings":
 		return kind, nil
 	default:
 		return "", fmt.Errorf("invalid card kind %q", raw)
@@ -152,7 +157,7 @@ func normalizeCardActionKind(raw string) (string, error) {
 		return "confirm", nil
 	}
 	switch kind {
-	case "confirm", "dismiss", "set_desktop_worker", "update_bot_model", "set_default_models":
+	case "confirm", "dismiss", "apply_settings", "set_desktop_worker", "update_bot_model", "set_default_models":
 		return kind, nil
 	default:
 		return "", fmt.Errorf("invalid card action kind %q", raw)
@@ -192,7 +197,7 @@ func formatCardFallbackText(card state.ChatCard) string {
 
 func (h *Hub) validateCardPayloadSyntax(defaultBotID, actionKind string, payload map[string]any, requireFull bool) error {
 	switch actionKind {
-	case "confirm", "dismiss":
+	case "confirm", "dismiss", "apply_settings":
 		return nil
 	case "set_desktop_worker":
 		harnessKind, _ := cardPayloadString(payload, "harness", "desktopHarness")
@@ -291,7 +296,12 @@ func (h *Hub) CreateChatCard(botID string, req ChatCardCreateRequest) (state.Cha
 	if title == "" {
 		return state.ChatMessage{}, fmt.Errorf("title is required")
 	}
-	kind, err := normalizeCardKind(req.Kind)
+	kind, err := normalizeCardKind(req.Kind, len(req.Settings) > 0)
+	if err != nil {
+		return state.ChatMessage{}, err
+	}
+
+	settingsItems, err := h.normalizeCardSettings(botID, req.Settings)
 	if err != nil {
 		return state.ChatMessage{}, err
 	}
@@ -359,13 +369,30 @@ func (h *Hub) CreateChatCard(botID string, req ChatCardCreateRequest) (state.Cha
 
 	rawActions := req.Actions
 	if len(rawActions) == 0 {
-		rawActions = []state.ChatCardAction{
-			{
-				ID:    "confirm",
-				Label: "Confirm",
-				Style: "primary",
-				Kind:  "confirm",
-			},
+		if len(settingsItems) > 0 {
+			rawActions = []state.ChatCardAction{
+				{
+					ID:    "dismiss",
+					Label: "Dismiss",
+					Style: "secondary",
+					Kind:  "dismiss",
+				},
+				{
+					ID:    "apply",
+					Label: "Apply",
+					Style: "primary",
+					Kind:  "apply_settings",
+				},
+			}
+		} else {
+			rawActions = []state.ChatCardAction{
+				{
+					ID:    "confirm",
+					Label: "Confirm",
+					Style: "primary",
+					Kind:  "confirm",
+				},
+			}
 		}
 	}
 
@@ -389,6 +416,9 @@ func (h *Hub) CreateChatCard(botID string, req ChatCardCreateRequest) (state.Cha
 		aKind, err := normalizeCardActionKind(act.Kind)
 		if err != nil {
 			return state.ChatMessage{}, err
+		}
+		if aKind == "apply_settings" && len(settingsItems) == 0 {
+			return state.ChatMessage{}, fmt.Errorf("action %q with kind apply_settings requires non-empty settings", id)
 		}
 		aStyle, err := normalizeCardActionStyle(act.Style, aKind, firstPrimaryAvailable)
 		if err != nil {
@@ -436,6 +466,7 @@ func (h *Hub) CreateChatCard(botID string, req ChatCardCreateRequest) (state.Cha
 		Title:          title,
 		Description:    strings.TrimSpace(req.Description),
 		Fields:         fields,
+		Settings:       settingsItems,
 		Options:        options,
 		SelectedOption: selectedOption,
 		Actions:        actions,
@@ -726,8 +757,24 @@ func (h *Hub) RespondChatCard(ctx context.Context, cardID string, req ChatCardRe
 		return nil, fmt.Errorf("card has no options")
 	}
 
-	mergedPayload := mergeCardPayload(matchedAction.Payload, selectedOpt)
-	nextStatus, summary, execErr := h.executeCardAction(ctx, msg.BotID, *matchedAction, selectedOpt, mergedPayload)
+	var (
+		nextStatus string
+		summary    string
+		execErr    error
+	)
+	if matchedAction.Kind == "apply_settings" {
+		var updatedSettings []state.ChatCardSetting
+		updatedSettings, summary, execErr = h.applyCardSettings(ctx, msg.BotID, card.Settings, req.Values)
+		if execErr != nil {
+			nextStatus = state.ChatCardStatusFailed
+		} else {
+			nextStatus = state.ChatCardStatusConfirmed
+			card.Settings = updatedSettings
+		}
+	} else {
+		mergedPayload := mergeCardPayload(matchedAction.Payload, selectedOpt)
+		nextStatus, summary, execErr = h.executeCardAction(ctx, msg.BotID, *matchedAction, selectedOpt, mergedPayload)
+	}
 
 	now := time.Now().UTC().Format(time.RFC3339)
 	card.Status = nextStatus

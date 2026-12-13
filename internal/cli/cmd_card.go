@@ -24,11 +24,12 @@ func runCardCmd(ctx context.Context, args []string, cwd string, stdout, stderr i
 	case "send":
 		fs := newSubFlagSet("card send", stderr, &co)
 		botID := fs.String("bot", "", "target bot ID (defaults to current bot)")
-		kind := fs.String("kind", "", "card kind (confirm|choice|config|info)")
-		badge := fs.String("badge", "", "optional short category pill")
+		kind := fs.String("kind", "", "card kind (settings|confirm|choice|config|info)")
+		badge := fs.String("badge", "", "optional short category eyebrow")
 		title := fs.String("title", "", "card title")
 		description := fs.String("description", "", "optional description")
 		fieldsJSON := fs.String("fields-json", "", "JSON array of fields ([{label,value,mono?}])")
+		settingsJSON := fs.String("settings-json", "", "JSON array of Pebble setting items ([{key,value,target?,label?,harness?}])")
 		optionsJSON := fs.String("options-json", "", "JSON array of selectable options ([{id,label,description?,badge?,payload?}])")
 		selectedOption := fs.String("selected-option", "", "default selected option ID")
 		actionsJSON := fs.String("actions-json", "", "JSON array of actions ([{id,label,style?,kind?,payload?}])")
@@ -66,6 +67,13 @@ func runCardCmd(ctx context.Context, args []string, cwd string, stdout, stderr i
 				return fmt.Errorf("invalid --fields-json: %w", err)
 			}
 			req.Fields = fields
+		}
+		if s := strings.TrimSpace(*settingsJSON); s != "" {
+			var settings []pebbleapi.CardSetting
+			if err := json.Unmarshal([]byte(s), &settings); err != nil {
+				return fmt.Errorf("invalid --settings-json: %w", err)
+			}
+			req.Settings = settings
 		}
 		if s := strings.TrimSpace(*optionsJSON); s != "" {
 			var options []pebbleapi.CardOption

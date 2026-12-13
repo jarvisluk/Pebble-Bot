@@ -184,4 +184,34 @@ func TestDesktopModelGateAndCardRoutesAuth(t *testing.T) {
 	if unblockedRec.Code != http.StatusOK {
 		t.Fatalf("expected desktop task to succeed after card confirm, got %d body=%s", unblockedRec.Code, unblockedRec.Body.String())
 	}
+
+	settingsCardBody := `{
+		"kind": "settings",
+		"title": "Tune update and browser settings",
+		"settings": [
+			{"key": "desktop.model", "value": "gemini-flash"},
+			{"key": "update.channel", "value": "prerelease"}
+		],
+		"wakeOnResolve": false
+	}`
+	settingsCreateRec := doReq(http.MethodPost, "/api/bots/ops/cards", settingsCardBody, "Bearer "+scopedOps)
+	if settingsCreateRec.Code != http.StatusOK {
+		t.Fatalf("create settings card failed: %d body=%s", settingsCreateRec.Code, settingsCreateRec.Body.String())
+	}
+	var settingsCreated struct {
+		Card state.ChatCard `json:"card"`
+	}
+	if err := json.Unmarshal(settingsCreateRec.Body.Bytes(), &settingsCreated); err != nil || settingsCreated.Card.ID == "" {
+		t.Fatalf("parse settings card failed: %s err=%v", settingsCreateRec.Body.String(), err)
+	}
+	if settingsCreated.Card.Kind != "settings" || len(settingsCreated.Card.Settings) != 2 {
+		t.Fatalf("unexpected settings card: %+v", settingsCreated.Card)
+	}
+	settingsRespondRec := doReq(http.MethodPost, "/api/cards/"+settingsCreated.Card.ID+"/respond", `{"actionId":"apply","values":{"desktop.model":"gemini-pro","update.channel":"stable"}}`, "Bearer admin-secret")
+	if settingsRespondRec.Code != http.StatusOK {
+		t.Fatalf("respond settings card failed: %d body=%s", settingsRespondRec.Code, settingsRespondRec.Body.String())
+	}
+	if _, dm := h.DesktopWorkerSnapshot(); dm != "gemini-pro" {
+		t.Fatalf("expected overridden desktopModel=gemini-pro, got %q", dm)
+	}
 }

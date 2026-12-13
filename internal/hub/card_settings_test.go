@@ -1,0 +1,288 @@
+package hub
+
+import (
+	"bot-hub/internal/config"
+	"bot-hub/internal/harness"
+	"bot-hub/internal/state"
+	"bot-hub/internal/update"
+	"context"
+	"errors"
+	"strings"
+	"testing"
+)
+
+type cardTestCompactHarness struct {
+	*cardTestFakeHarness
+}
+
+func (c *cardTestCompactHarness) SupportsCompact() bool { return true }
+
+func (c *cardTestCompactHarness) PermissionCapabilities() harness.PermissionCapabilities {
+	return harness.PermissionCapabilities{
+		Modes:                 []string{config.PermissionModeAuto, config.PermissionModeAsk, config.PermissionModePlan},
+		SupportsNativeSandbox: true,
+	}
+}
+
+func TestChatCardSettingsDesktopOverrideAndUnblock(t *testing.T) {
+	h, _ := newCardTestHub(t, []string{"gemini-pro", "gemini-flash", "gemini-lite"})
+
+	if _, err := h.RunDesktopTaskResult(context.Background(), DesktopTaskRequest{
+		BotID: "slate",
+		Mode:  DesktopTaskModeBrowser,
+		Goal:  "open example.com",
+	}); !errors.Is(err, ErrDesktopModelNotConfigured) {
+		t.Fatalf("expected ErrDesktopModelNotConfigured before settings card, got %v", err)
+	}
+
+	msg, err := h.CreateChatCard("slate", ChatCardCreateRequest{
+		Title: "Configure browser submodel",
+		Settings: []state.ChatCardSetting{
+			{Key: "desktop.harness", Value: "agy"},
+			{Key: "desktop.model", Value: "gemini-flash"},
+		},
+		WakeOnResolve: boolPtr(false),
+	})
+	if err != nil {
+		t.Fatalf("CreateChatCard settings failed: %v", err)
+	}
+	if msg.Card == nil || msg.Card.Kind != "settings" {
+		t.Fatalf("expected auto-defaulted kind=settings, got %+v", msg.Card)
+	}
+	if len(msg.Card.Settings) != 2 {
+		t.Fatalf("expected 2 settings, got %d", len(msg.Card.Settings))
+	}
+	if msg.Card.Settings[0].Control != "harness" || msg.Card.Settings[1].Control != "model" || msg.Card.Settings[1].HarnessKey != "desktop.harness" {
+		t.Fatalf("unexpected enriched setting metadata: %+v", msg.Card.Settings)
+	}
+	if len(msg.Card.Actions) != 2 || msg.Card.Actions[0].Kind != "dismiss" || msg.Card.Actions[1].Kind != "apply_settings" {
+		t.Fatalf("expected auto default [dismiss, apply_settings] actions, got %+v", msg.Card.Actions)
+	}
+
+	res, err := h.RespondChatCard(context.Background(), msg.Card.ID, ChatCardRespondRequest{
+		ActionID: "apply",
+		Values: map[string]any{
+			"desktop.harness": "agy",
+			"desktop.model":   "gemini-lite",
+		},
+	})
+	if err != nil {
+		t.Fatalf("RespondChatCard failed: %v", err)
+	}
+	if res.Message.Card.Status != state.ChatCardStatusConfirmed {
+		t.Fatalf("expected confirmed status, got %q", res.Message.Card.Status)
+	}
+	if res.ResultSummary != "agy / gemini-lite" {
+		t.Fatalf("expected concise summary agy / gemini-lite, got %q", res.ResultSummary)
+	}
+	if res.Message.Card.Settings[1].Applied != "gemini-lite" {
+		t.Fatalf("expected Applied=gemini-lite, got %v", res.Message.Card.Settings[1].Applied)
+	}
+
+	dh, dm := h.DesktopWorkerSnapshot()
+	if dh != "agy" || dm != "gemini-lite" {
+		t.Fatalf("expected desktop worker agy/gemini-lite, got %q/%q", dh, dm)
+	}
+	if _, err := h.RunDesktopTaskResult(context.Background(), DesktopTaskRequest{
+		BotID: "slate",
+		Mode:  DesktopTaskModeBrowser,
+		Goal:  "open example.com",
+	}); err != nil {
+		t.Fatalf("expected desktop task unblocked after settings card apply, got %v", err)
+	}
+}
+
+func TestChatCardSettingsRejectsSecretsAndUnsupportedKeys(t *testing.T) {
+	h, _ := newCardTestHub(t, []string{"gemini-pro", "gemini-flash"})
+
+	rejected := []string{
+		"memory.embedding.apiKey",
+		"http.apiToken",
+		"bot.apiKey",
+		"routine.webhookSecret",
+		"node.authKey",
+		"unknown.setting",
+	}
+	for _, key := range rejected {
+		_, err := h.CreateChatCard("slate", ChatCardCreateRequest{
+			Title: "Bad setting " + key,
+			Settings: []state.ChatCardSetting{
+				{Key: key, Value: "secret-val"},
+			},
+		})
+		if err == nil {
+			t.Fatalf("expected error rejecting secret/unsupported key %q", key)
+		}
+	}
+}
+
+func TestChatCardSettingsAllDomainsAndRetryOnValidationError(t *testing.T) {
+	origDetect := detectHarnessFunc
+	origAuth := detectHarnessAuthFunc
+	detectHarnessFunc = func(kind string) (bool, string) { return true, "/usr/bin/" + kind }
+	detectHarnessAuthFunc = func(ctx context.Context, kind string) (string, string) { return "ready", "" }
+	t.Cleanup(func() {
+		detectHarnessFunc = origDetect
+		detectHarnessAuthFunc = origAuth
+	})
+
+	h, _ := newCardTestHub(t, []string{"gemini-pro", "gemini-flash"})
+	h.registry.Register(&cardTestCompactHarness{
+		cardTestFakeHarness: &cardTestFakeHarness{
+			kind:   "claude",
+			models: []string{"claude-sonnet-4", "claude-haiku-4"},
+		},
+	})
+
+	var capturedUpdate update.ConfigPatch
+	h.SetUpdateConfigHook(func(patch update.ConfigPatch) error {
+		capturedUpdate = patch
+		return nil
+	})
+
+	preRotate := true
+	preRecent := 12
+	if _, err := h.UpdateBot("slate", BotUpdate{
+		AllowedProjects: []string{"proj-alpha"},
+		SessionContext: &config.SessionContextConfig{
+			AutoRotate:     &preRotate,
+			RecentMessages: &preRecent,
+		},
+	}); err != nil {
+		t.Fatalf("seed bot update failed: %v", err)
+	}
+
+	msg, err := h.CreateChatCard("slate", ChatCardCreateRequest{
+		Title: "Full settings update",
+		Settings: []state.ChatCardSetting{
+			{Key: "defaults.harness", Value: "agy"},
+			{Key: "defaults.model", Value: "gemini-flash"},
+			{Key: "defaults.models.agy", Value: "gemini-flash"},
+			{Key: "defaults.permissionMode", Value: "ask"},
+			{Key: "bot.harness", Value: "claude"},
+			{Key: "bot.model", Value: "claude-haiku-4"},
+			{Key: "bot.permissionMode", Value: "plan"},
+			{Key: "bot.browserMode", Value: "isolated"},
+			{Key: "bot.workspaceSandbox", Value: true},
+			{Key: "bot.privateSessions", Value: true},
+			{Key: "bot.coordinatorCanApprove", Value: true},
+			{Key: "bot.description", Value: "Updated via card"},
+			{Key: "bot.allowedProjects", Value: []string{}},
+			{Key: "bot.sessionContext.autoCompact", Value: true},
+			{Key: "bot.sessionContext.autoCompactThresholdPct", Value: 75},
+			{Key: "sessionContext.autoCompact", Value: true},
+			{Key: "sessionContext.autoCompactThresholdPct", Value: 80},
+			{Key: "sessionContext.autoCompactHarnesses", Value: []string{"claude"}},
+			{Key: "memory.enabled", Value: true},
+			{Key: "memory.coexistence", Value: "isolated"},
+			{Key: "memory.snapshotMaxChars", Value: 12000},
+			{Key: "memory.dream.enabled", Value: true},
+			{Key: "memory.dream.dailyAt", Value: "04:30"},
+			{Key: "memory.dream.model", Value: "gemini-flash"},
+			{Key: "memory.dream.minNewMessages", Value: 15},
+			{Key: "memory.embedding.enabled", Value: true},
+			{Key: "memory.embedding.provider", Value: "local"},
+			{Key: "memory.embedding.localModel", Value: "qwen3-embedding-0.6b"},
+			{Key: "memory.embedding.idleTimeoutSec", Value: 600},
+			{Key: "node.priorityTier", Value: "primary"},
+			{Key: "node.priorityWeight", Value: 250},
+			{Key: "general.sharedUserMd", Value: "Prefer concise replies."},
+			{Key: "update.autoCheck", Value: false},
+			{Key: "update.autoFollowPeers", Value: false},
+			{Key: "update.interval", Value: "6h"},
+			{Key: "update.channel", Value: "prerelease"},
+			{Key: "update.proxy", Value: "http://127.0.0.1:7890"},
+		},
+		WakeOnResolve: boolPtr(false),
+	})
+	if err != nil {
+		t.Fatalf("CreateChatCard all domains failed: %v", err)
+	}
+
+	_, failErr := h.RespondChatCard(context.Background(), msg.Card.ID, ChatCardRespondRequest{
+		ActionID: "apply",
+		Values: map[string]any{
+			"defaults.model": "nonexistent-model-xyz",
+		},
+	})
+	if failErr == nil {
+		t.Fatal("expected error for unknown model override")
+	}
+	storedFailed, found, err := h.store.GetMessageByUID(msg.Card.ID)
+	if err != nil || !found || storedFailed.Card == nil || storedFailed.Card.Status != state.ChatCardStatusFailed {
+		t.Fatalf("expected failed retryable card status in store, got found=%v card=%+v err=%v", found, storedFailed.Card, err)
+	}
+
+	okRes, err := h.RespondChatCard(context.Background(), msg.Card.ID, ChatCardRespondRequest{
+		ActionID: "apply",
+	})
+	if err != nil {
+		t.Fatalf("retry RespondChatCard failed: %v", err)
+	}
+	if okRes.Message.Card.Status != state.ChatCardStatusConfirmed {
+		t.Fatalf("expected confirmed after retry, got %q", okRes.Message.Card.Status)
+	}
+
+	defModel, perHarness := h.DefaultModelsSnapshot()
+	if defModel != "gemini-flash" || perHarness["agy"] != "gemini-flash" {
+		t.Fatalf("unexpected defaults models: %q %+v", defModel, perHarness)
+	}
+	if h.DefaultPermissionMode() != "ask" {
+		t.Fatalf("expected defaults.permissionMode=ask, got %q", h.DefaultPermissionMode())
+	}
+
+	bot, ok := h.GetBot("slate")
+	if !ok {
+		t.Fatal("expected slate bot")
+	}
+	if bot.Harness != "claude" || bot.Model != "claude-haiku-4" || bot.PermissionMode != "plan" || bot.BrowserMode != "isolated" || !bot.WorkspaceSandbox || !bot.PrivateSessions {
+		t.Fatalf("unexpected bot fields: %+v", bot)
+	}
+	if bot.CoordinatorCanApprove == nil || !*bot.CoordinatorCanApprove {
+		t.Fatalf("expected bot.CoordinatorCanApprove=true")
+	}
+	if bot.Description != "Updated via card" {
+		t.Fatalf("unexpected bot.Description: %q", bot.Description)
+	}
+	if len(bot.AllowedProjects) != 0 {
+		t.Fatalf("expected cleared AllowedProjects, got %+v", bot.AllowedProjects)
+	}
+	if bot.SessionContext == nil || bot.SessionContext.AutoCompact == nil || !*bot.SessionContext.AutoCompact || bot.SessionContext.AutoCompactThresholdPct != 75 {
+		t.Fatalf("unexpected bot.SessionContext: %+v", bot.SessionContext)
+	}
+	if bot.SessionContext.RecentMessages == nil || *bot.SessionContext.RecentMessages != 12 {
+		t.Fatalf("expected existing bot.SessionContext.RecentMessages=12 preserved, got %+v", bot.SessionContext)
+	}
+
+	sc := h.SessionContextConfig()
+	if sc == nil || sc.AutoCompact == nil || !*sc.AutoCompact || sc.AutoCompactThresholdPct != 80 || len(sc.AutoCompactHarnesses) != 1 || sc.AutoCompactHarnesses[0] != "claude" {
+		t.Fatalf("unexpected global sessionContext: %+v", sc)
+	}
+
+	memCfg := h.MemoryConfig()
+	if !memCfg.Enabled || memCfg.Coexistence != "isolated" || memCfg.SnapshotMaxChars != 12000 {
+		t.Fatalf("unexpected memory config: %+v", memCfg)
+	}
+	if memCfg.Dream.DailyAt != "04:30" || memCfg.Dream.Model != "gemini-flash" || memCfg.Dream.MinNewMessages != 15 {
+		t.Fatalf("unexpected memory dream config: %+v", memCfg.Dream)
+	}
+	if !memCfg.Embedding.Enabled || memCfg.Embedding.LocalModel != "qwen3-embedding-0.6b" || memCfg.Embedding.IdleTimeoutSec != 600 {
+		t.Fatalf("unexpected memory embedding config: %+v", memCfg.Embedding)
+	}
+
+	nodeSnap := h.NodeSettings()
+	if nodeSnap.PriorityTier != "primary" || nodeSnap.PriorityWeight != 250 {
+		t.Fatalf("unexpected node priority: %+v", nodeSnap)
+	}
+	if strings.TrimSpace(h.SharedUserMD()) != "Prefer concise replies." {
+		t.Fatalf("unexpected sharedUserMd: %q", h.SharedUserMD())
+	}
+
+	if capturedUpdate.AutoCheck == nil || *capturedUpdate.AutoCheck != false ||
+		capturedUpdate.AutoFollowPeers == nil || *capturedUpdate.AutoFollowPeers != false ||
+		capturedUpdate.Interval == nil || *capturedUpdate.Interval != "6h" ||
+		capturedUpdate.Channel == nil || *capturedUpdate.Channel != "prerelease" ||
+		capturedUpdate.Proxy == nil || *capturedUpdate.Proxy != "http://127.0.0.1:7890" {
+		t.Fatalf("unexpected update patch forwarded to hook: %+v", capturedUpdate)
+	}
+}

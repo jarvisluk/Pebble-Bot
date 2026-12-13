@@ -14,6 +14,7 @@ import (
 	"bot-hub/internal/project"
 	"bot-hub/internal/push"
 	"bot-hub/internal/state"
+	"bot-hub/internal/update"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -322,8 +323,10 @@ type Hub struct {
 	approvalsMu sync.Mutex
 	approvals   map[string]*pendingApprovalEntry
 
-	cardsMu        sync.Mutex
-	resolvingCards map[string]bool
+	cardsMu          sync.Mutex
+	resolvingCards   map[string]bool
+	updateConfigMu   sync.RWMutex
+	updateConfigHook func(update.ConfigPatch) error
 
 	allowlistMu  sync.Mutex
 	sessionAllow map[string]map[string]bool

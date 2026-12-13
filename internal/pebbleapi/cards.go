@@ -22,6 +22,14 @@ type CardOption struct {
 	Payload     map[string]any `json:"payload,omitempty"`
 }
 
+type CardSetting struct {
+	Key     string `json:"key"`
+	Target  string `json:"target,omitempty"`
+	Label   string `json:"label,omitempty"`
+	Harness string `json:"harness,omitempty"`
+	Value   any    `json:"value,omitempty"`
+}
+
 type CardAction struct {
 	ID      string         `json:"id"`
 	Label   string         `json:"label"`
@@ -31,17 +39,18 @@ type CardAction struct {
 }
 
 type SendCardRequest struct {
-	BotID          string       `json:"-"`
-	Kind           string       `json:"kind,omitempty"`
-	Badge          string       `json:"badge,omitempty"`
-	Title          string       `json:"title"`
-	Description    string       `json:"description,omitempty"`
-	Fields         []CardField  `json:"fields,omitempty"`
-	Options        []CardOption `json:"options,omitempty"`
-	SelectedOption string       `json:"selectedOption,omitempty"`
-	Actions        []CardAction `json:"actions,omitempty"`
-	WakeOnResolve  *bool        `json:"wakeOnResolve,omitempty"`
-	ContinuePrompt string       `json:"continuePrompt,omitempty"`
+	BotID          string        `json:"-"`
+	Kind           string        `json:"kind,omitempty"`
+	Badge          string        `json:"badge,omitempty"`
+	Title          string        `json:"title"`
+	Description    string        `json:"description,omitempty"`
+	Fields         []CardField   `json:"fields,omitempty"`
+	Settings       []CardSetting `json:"settings,omitempty"`
+	Options        []CardOption  `json:"options,omitempty"`
+	SelectedOption string        `json:"selectedOption,omitempty"`
+	Actions        []CardAction  `json:"actions,omitempty"`
+	WakeOnResolve  *bool         `json:"wakeOnResolve,omitempty"`
+	ContinuePrompt string        `json:"continuePrompt,omitempty"`
 }
 
 func (c *Client) SendCard(ctx context.Context, req SendCardRequest) ([]byte, error) {

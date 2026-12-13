@@ -664,7 +664,7 @@ func toolDefinitions() []map[string]any {
 		},
 		{
 			"name":        "desktop_task",
-			"description": "Delegate a multi-step desktop GUI or web/browser task to an isolated lightweight computer-use worker (runs on the configured low-cost desktopModel; returns desktop_model_not_configured if unset—inspect models with `pebble settings models` and call `send_card` with `set_desktop_worker` to propose candidates for one-click user confirmation). Use mode='desktop' (default) for visible desktop GUI or takeover-ready visible browser tasks, or mode='browser' for background/headless web browsing and scraping without locking the visible screen. Set async=true to launch in the background and return immediately without blocking this turn.",
+			"description": "Delegate a multi-step desktop GUI or web/browser task to an isolated lightweight computer-use worker (runs on the configured low-cost desktopModel; returns desktop_model_not_configured if unset—inspect models with `pebble settings models`, explain your recommendation briefly in chat, and call `send_card` with `kind: 'settings'` and `settings: [{key: 'desktop.harness', value: ...}, {key: 'desktop.model', value: ...}]` so the user sees all real Settings options with your pick pre-selected and can apply in one click). Use mode='desktop' (default) for visible desktop GUI or takeover-ready visible browser tasks, or mode='browser' for background/headless web browsing and scraping without locking the visible screen. Set async=true to launch in the background and return immediately without blocking this turn.",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -847,30 +847,45 @@ func toolDefinitions() []map[string]any {
 		},
 		{
 			"name":        "send_card",
-			"description": "Post a persistent interactive confirmation/choice/config card into chat so the user can approve options or execute a safe server-side action (such as setting desktopModel via set_desktop_worker, switching bot model via update_bot_model, or updating default models via set_default_models) with one click.",
+			"description": "Post a compact persistent interactive card into chat. For helping the user change ANY Pebble setting (desktop.*, defaults.*, bot.*, sessionContext.*, bot.sessionContext.*, memory.*, node.*, general.sharedUserMd, update.*), prefer kind='settings' with `settings: [{key, value, target?}]` — the client embeds real native Settings controls showing ALL available options pre-selected with your recommended value, and auto-adds Dismiss/Apply buttons. Keep explanations concise in normal chat text rather than stuffing prose or redundant fields into the card.",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
 					"kind": map[string]any{
 						"type":        "string",
-						"enum":        []string{"confirm", "choice", "config", "info"},
-						"description": "Card kind (default: confirm).",
+						"enum":        []string{"settings", "confirm", "choice", "config", "info"},
+						"description": "Card kind (auto-defaults to 'settings' when settings[] is provided, otherwise 'confirm').",
 					},
 					"badge": map[string]any{
 						"type":        "string",
-						"description": "Optional short category pill shown in the card header.",
+						"description": "Optional short eyebrow label (omit for settings cards).",
 					},
 					"title": map[string]any{
 						"type":        "string",
-						"description": "Required concise card headline.",
+						"description": "Required concise card headline (keep short, e.g. 'Browser sub-model').",
 					},
 					"description": map[string]any{
 						"type":        "string",
-						"description": "Optional explanatory summary shown under the title.",
+						"description": "Optional brief note (avoid duplicating your chat reply; leave empty on settings cards).",
+					},
+					"settings": map[string]any{
+						"type":        "array",
+						"description": "Real Pebble setting rows rendered with native Settings controls exposing all available options, pre-filled with your recommended value. Supported keys: desktop.harness, desktop.model, defaults.harness, defaults.model, defaults.models.<harness>, defaults.permissionMode, bot.harness, bot.model, bot.permissionMode, bot.browserMode, bot.desktopTarget, bot.projectTarget, bot.workspaceSandbox, bot.privateSessions, bot.coordinatorCanApprove, bot.name, bot.description, bot.allowedProjects, sessionContext.* / bot.sessionContext.* (autoRotate, showContextStats, recentMessages, minRotateTokens, seedMaxChars, fallbackTtlSec, contextWindowTokens, autoCompact, autoCompactThresholdPct, autoCompactHarnesses), memory.* (enabled, coexistence, snapshotMaxChars, disableClaudeAutoMemory, dream.enabled, dream.dailyAt, dream.model, dream.minNewMessages, embedding.enabled, embedding.provider, embedding.localModel, embedding.idleTimeoutSec, embedding.mirrorUrl, embedding.baseUrl, embedding.model), node.priorityTier, node.priorityWeight, general.sharedUserMd, update.* (autoCheck, autoFollowPeers, interval, channel, proxy).",
+						"items": map[string]any{
+							"type": "object",
+							"properties": map[string]any{
+								"key":     map[string]any{"type": "string", "description": "Canonical Pebble setting key (e.g. desktop.model, bot.permissionMode)."},
+								"value":   map[string]any{"description": "Recommended value pre-selected in the native control (string, boolean, integer, or string[])."},
+								"target":  map[string]any{"type": "string", "description": "Optional target bot ID for bot.* keys (defaults to current bot)."},
+								"label":   map[string]any{"type": "string", "description": "Optional custom row label override."},
+								"harness": map[string]any{"type": "string", "description": "Optional fixed harness ID for model pickers."},
+							},
+							"required": []string{"key", "value"},
+						},
 					},
 					"fields": map[string]any{
 						"type":        "array",
-						"description": "Optional key-value metadata rows.",
+						"description": "Optional read-only key-value metadata rows (for non-settings cards).",
 						"items": map[string]any{
 							"type": "object",
 							"properties": map[string]any{
@@ -883,7 +898,7 @@ func toolDefinitions() []map[string]any {
 					},
 					"options": map[string]any{
 						"type":        "array",
-						"description": "Optional selectable choices; selected option payload merges into the confirmed action payload.",
+						"description": "Optional selectable choices for non-settings confirm/choice cards.",
 						"items": map[string]any{
 							"type": "object",
 							"properties": map[string]any{
@@ -902,14 +917,14 @@ func toolDefinitions() []map[string]any {
 					},
 					"actions": map[string]any{
 						"type":        "array",
-						"description": "Card action buttons rendered in the footer.",
+						"description": "Optional card action buttons (omit on settings cards to get default Dismiss + Apply).",
 						"items": map[string]any{
 							"type": "object",
 							"properties": map[string]any{
 								"id":    map[string]any{"type": "string"},
 								"label": map[string]any{"type": "string"},
 								"style": map[string]any{"type": "string", "enum": []string{"primary", "secondary", "danger"}},
-								"kind":  map[string]any{"type": "string", "enum": []string{"confirm", "dismiss", "set_desktop_worker", "update_bot_model", "set_default_models"}},
+								"kind":  map[string]any{"type": "string", "enum": []string{"apply_settings", "confirm", "dismiss", "set_desktop_worker", "update_bot_model", "set_default_models"}},
 								"payload": map[string]any{
 									"type": "object",
 								},

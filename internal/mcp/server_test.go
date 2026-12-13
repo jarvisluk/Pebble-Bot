@@ -594,6 +594,17 @@ func TestMCPSendCardTool(t *testing.T) {
 	if gotBody["title"] != "Pick model" || gotBody["kind"] != "config" {
 		t.Fatalf("unexpected send_card payload: %#v", gotBody)
 	}
+
+	gotBody = nil
+	out.Reset()
+	settingsInput := `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"send_card","arguments":{"kind":"settings","title":"Browser submodel","settings":[{"key":"desktop.harness","value":"agy"},{"key":"desktop.model","value":"gemini-flash"}]}}}` + "\n"
+	if err := srv.ServeStdio(context.Background(), strings.NewReader(settingsInput), &out); err != nil {
+		t.Fatalf("ServeStdio settings card failed: %v", err)
+	}
+	rawSettings, ok := gotBody["settings"].([]any)
+	if !ok || len(rawSettings) != 2 || gotBody["kind"] != "settings" {
+		t.Fatalf("unexpected settings send_card payload: %#v", gotBody)
+	}
 }
 
 func TestMCPMemoryToolsAndComputerUseBlock(t *testing.T) {

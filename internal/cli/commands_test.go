@@ -814,6 +814,14 @@ func TestCLIStageAsyncTakeoverContextDiscoveryAndComputerUseAllowlist(t *testing
 		t.Fatalf("unexpected card send payload: %#v", gotCard)
 	}
 
+	gotCard = nil
+	if out, errOut, code := runIn(ws, "card", "send", "--kind", "settings", "--title", "Browser submodel", "--settings-json", `[{"key":"desktop.harness","value":"agy"},{"key":"desktop.model","value":"gemini-flash"}]`); code != 0 || !strings.Contains(out, "card_cli_1") {
+		t.Fatalf("card send --settings-json failed: code=%d out=%s err=%s", code, out, errOut)
+	}
+	if rawS, ok := gotCard["settings"].([]any); !ok || len(rawS) != 2 || gotCard["kind"] != "settings" {
+		t.Fatalf("unexpected settings card payload: %#v", gotCard)
+	}
+
 	t.Setenv("PEBBLE_HOP", "1")
 	if out, errOut, code := runIn(subDir, "bot", "message", "--id", "worker", "--message", "bg task", "--async"); code != 0 || !strings.Contains(out, "tsk_async_1") {
 		t.Fatalf("bot message --async from subdir failed: code=%d out=%s err=%s", code, out, errOut)

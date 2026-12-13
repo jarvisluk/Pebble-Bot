@@ -101,7 +101,7 @@ Bot-to-bot calls enforce `hop <= 4` loop protection and appear live in **both** 
   </tr>
   <tr>
     <td><code>send_card</code></td>
-    <td>Posts a persistent inline interactive card in chat for one-click user confirmation, option selection, or safe configuration updates (<code>set_desktop_worker</code>, <code>update_bot_model</code>, <code>set_default_models</code>).</td>
+    <td>Posts a persistent inline interactive card in chat for one-click confirmation, option selection, or native Settings proposals (<code>kind="settings"</code> / <code>apply_settings</code> covering all non-secret settings with recommended pre-selections, plus <code>set_desktop_worker</code>, <code>update_bot_model</code>, <code>set_default_models</code>).</td>
   </tr>
   <tr>
     <td><code>desktop_task</code></td>

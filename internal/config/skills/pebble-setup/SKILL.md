@@ -161,8 +161,8 @@ By default (`PEBBLE_MCP_TOOLSET=core`, when unset), `tools/list` exposes **11 co
 - `search_history(query, botId?, sessionId?, before?, after?, limit?, maxChars?)`: Full-text search across rotated and active conversation sessions to retrieve older decisions, commands, or details.
 - `recall_session(sessionId?, botId?, tail?, offset?, limit?, query?, maxChars?, messageId?)`: Read sliced messages from `previous`, `active`, or `<sessionId>` (keep slices small; fetch oversized single messages via `messageId`).
 - `open_stage(kind, path?, taskId?, title?, subtitle?, url?, target?, autoOpen?)`: Submit a side tab in the user's Stage UI (`file` | `files` | `desktop` | `task` | `browser` | `artifact` | `mcp-app`) and post a clickable jump card in chat (`autoOpen` defaults to `false`).
-- `send_card(title, description?, kind?, badge?, fields?, options?, selectedOption?, actions?, wakeOnResolve?, continuePrompt?)`: Post a persistent inline interactive confirmation/choice/config card in chat so the user can approve options or run safe server-side actions (`set_desktop_worker`, `update_bot_model`, `set_default_models`) with one click.
-- `desktop_task(goal, mode?, nodeId?, app?, timeoutSec?)`: Delegate multi-step desktop GUI (`mode="desktop"`, visible screen) or background web/browser (`mode="browser"`, headless/tab-attached without locking the screen) tasks to the configured `desktopModel` worker (omit `nodeId` to use this bot's bound `desktopTarget` or the active desktop target; fails with `desktop_model_not_configured` if `desktopModel` is unset—run `pebble settings models` and call `send_card` with `set_desktop_worker` to suggest lightweight candidates).
+- `send_card(title, description?, kind?, badge?, fields?, options?, selectedOption?, settings?, actions?, wakeOnResolve?, continuePrompt?)`: Post a persistent inline interactive card in chat; use `kind="settings"` with `settings[]` to expose real native Settings controls pre-selected with recommended values for any non-secret Pebble setting (`apply_settings`), or use `confirm`/`choice`/`config`/`info` with `set_desktop_worker`, `update_bot_model`, or `set_default_models`.
+- `desktop_task(goal, mode?, nodeId?, app?, timeoutSec?)`: Delegate multi-step desktop GUI (`mode="desktop"`, visible screen) or background web/browser (`mode="browser"`, headless/tab-attached without locking the screen) tasks to the configured `desktopModel` worker (omit `nodeId` to use this bot's bound `desktopTarget` or the active desktop target; fails with `desktop_model_not_configured` if `desktopModel` is unset—run `pebble settings models` and call `send_card` with `kind="settings"` proposing `desktop.harness` and `desktop.model` pre-selected with a lightweight submodel).
 - `request_takeover(reason, nodeId?, app?)`: Pause automation and request human intervention in Remote Desktop (QR login, 2FA, CAPTCHA, payment) until resumed.
 
 **Toolsets & Role Policy**:
@@ -208,7 +208,7 @@ By default (`PEBBLE_MCP_TOOLSET=core`, when unset), `tools/list` exposes **11 co
 - **Stage**:
   - `pebble stage open --kind <file|files|desktop|task|ripple|browser|artifact|mcp-app> [--path <p>] [--task-id <id>] [--ripple-id <id>] [--title <t>] [--subtitle <s>] [--url <u>] [--target <t>] [--auto-open]`
 - **Interactive Cards**:
-  - `pebble card send --title <t> [--kind confirm|choice|config|info] [--badge <b>] [--description <d>] [--options-json <json>] [--actions-json <json>] [--continue-prompt <p>]`
+  - `pebble card send --title <t> [--kind settings|confirm|choice|config|info] [--badge <b>] [--description <d>] [--settings-json <json>] [--options-json <json>] [--actions-json <json>] [--continue-prompt <p>]`
 - **Tasks (Background Workers & Approvals)**:
   - `pebble task list [--bot <id>] [--kind worker|routine|desktop] [--status <s>] [--ripple <rid>] [--limit N]`
   - `pebble task get --id <taskId>`
