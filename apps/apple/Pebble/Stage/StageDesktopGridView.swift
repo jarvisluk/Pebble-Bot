@@ -8,7 +8,7 @@ struct StageDesktopGridView: View {
 
     var isActive: Bool
     var inWideStage: Bool
-    var onOpenScreen: (String, String) -> Void
+    var onOpenScreen: (String, String, String?) -> Void
 
     @State private var screens: [GridScreenItem] = []
     @State private var splitMode = false
@@ -168,7 +168,7 @@ struct StageDesktopGridView: View {
 
         ZStack {
             Button {
-                onOpenScreen(sc.id, sc.name)
+                onOpenScreen(sc.id, sc.name, takeover?.botId)
             } label: {
                 ZStack(alignment: .bottom) {
                     p.stage

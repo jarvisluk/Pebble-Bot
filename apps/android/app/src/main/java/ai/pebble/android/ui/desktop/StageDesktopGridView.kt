@@ -61,7 +61,7 @@ internal fun StageDesktopGridView(
     store: PebbleStore,
     isActive: Boolean,
     isStarted: Boolean,
-    onFocusTarget: (target: String, label: String) -> Unit,
+    onFocusTarget: (target: String, label: String, botId: String?) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val p = LocalPalette.current
@@ -200,7 +200,7 @@ internal fun StageDesktopGridView(
                                 liveState = client.targetStates[target.id],
                                 takeover = takeover,
                                 waking = wakingTarget == target.id,
-                                onFocus = { onFocusTarget(target.id, target.displayName) },
+                                onFocus = { onFocusTarget(target.id, target.displayName, takeover?.botId) },
                                 onWake = {
                                     wakingTarget = target.id
                                     scope.launch {

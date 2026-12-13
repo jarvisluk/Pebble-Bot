@@ -247,9 +247,10 @@ object NotificationHelper {
         if (!hasNotificationPermission(context)) return
         ensureChannels(context)
         val resolvedTarget = target.ifBlank { "local" }
+        val deepLink = ai.pebble.android.ui.nav.buildTakeoverDeepLink(resolvedTarget, botId)
         val openIntent = deepLinkPendingIntent(
             context,
-            "pebble://desktop?target=${Uri.encode(resolvedTarget)}",
+            deepLink,
             "tk:$id".hashCode(),
         )
         val avatarBitmap = botId?.takeIf { it.isNotBlank() }?.let {

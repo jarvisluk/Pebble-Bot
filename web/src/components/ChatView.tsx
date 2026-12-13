@@ -86,7 +86,7 @@ interface ChatViewProps {
   onToggleDesktop: () => void;
   onOpenStage?: () => void;
   onOpenStageRef?: (ref: StageRef) => void;
-  onOpenDesktopTarget: (target: string) => void;
+  onOpenDesktopTarget: (target: string, botId?: string) => void;
   onSwitchBackLocal?: () => void;
   onResolveTakeover: (to: TakeoverRequest) => void;
   onReplyApproval: (

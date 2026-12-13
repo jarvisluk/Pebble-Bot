@@ -1180,8 +1180,14 @@ func TestManagerAlertIncludesBotAvatarMetadataAndMutableContent(t *testing.T) {
 	if tkPl.Kind != "takeover" || tkPl.BotID != "coder" || tkPl.BotAvatar != "pebble-3" || tkPl.BotColor != "#5b8def" {
 		t.Fatalf("expected takeover push to inherit bot avatar metadata, got %+v", tkPl)
 	}
-	if tkPl.DeepLink != "pebble://desktop?target=virtual%3A1" {
-		t.Fatalf("expected escaped takeover deep link, got %q", tkPl.DeepLink)
+	if tkPl.DeepLink != "pebble://desktop?target=virtual%3A1&bot=coder" {
+		t.Fatalf("expected escaped takeover deep link with bot, got %q", tkPl.DeepLink)
+	}
+	if len(reqs) >= 4 {
+		laPl, _ := reqs[3].Payload.(APNSPayload)
+		if laPl.Kind != "desktop" || laPl.BotID != "coder" || laPl.APS.Attributes == nil || laPl.APS.Attributes.BotID != "coder" || laPl.APS.ContentState == nil || laPl.APS.ContentState.BotID != "coder" {
+			t.Fatalf("expected takeover live activity to carry botId=coder, got %+v", laPl)
+		}
 	}
 }
 

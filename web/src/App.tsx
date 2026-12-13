@@ -1414,11 +1414,17 @@ export default function App() {
               if (!activeBotId) return;
               openStageByRef(activeBotId, ref);
             }}
-            onOpenDesktopTarget={(target) => {
+            onOpenDesktopTarget={(target, targetBotId) => {
               const resolved = target || 'local';
+              const cleanBot = (targetBotId || '').trim();
+              const resolvedBot =
+                cleanBot && bots.some((b) => b.id === cleanBot) ? cleanBot : activeBotId || '';
               void selectDesktopTarget(resolved);
-              if (activeBotId) {
-                openStageWithTab(activeBotId, createDesktopTab(t, resolved), false);
+              if (resolvedBot) {
+                if (resolvedBot !== activeBotId) {
+                  void selectBot(resolvedBot);
+                }
+                openStageWithTab(resolvedBot, createDesktopTab(t, resolved), false);
               } else {
                 setDeskTarget(resolved);
                 openStageShell();
@@ -1596,9 +1602,10 @@ export default function App() {
             [activeBotId]: closeTab(prev[activeBotId], tabId, t),
           }));
         }}
-        onOpenStageTab={(tab, replaceNew) => {
-          if (!activeBotId) return;
-          openStageWithTab(activeBotId, tab, Boolean(replaceNew));
+        onOpenStageTab={(tab, replaceNew, targetBotId) => {
+          const bid = (targetBotId || activeBotId || '').trim();
+          if (!bid) return;
+          openStageWithTab(bid, tab, Boolean(replaceNew));
         }}
         onOpenStageRef={(ref) => {
           if (!activeBotId) return;

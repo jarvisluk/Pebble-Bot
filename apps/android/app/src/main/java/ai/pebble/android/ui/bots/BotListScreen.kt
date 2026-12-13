@@ -123,7 +123,7 @@ fun BotListScreen(
     onDeletedBot: (String) -> Unit,
     onOpenSettings: () -> Unit,
     onOpenRoutines: () -> Unit = onOpenSettings,
-    onOpenDesktop: (String) -> Unit,
+    onOpenDesktop: (String, String?) -> Unit,
     onCreateBot: (() -> Unit)? = null,
 ) {
     val p = LocalPalette.current
@@ -465,7 +465,7 @@ fun BotListScreen(
                             }
                         }
                         TextButton(
-                            onClick = { onOpenDesktop(to.target ?: "local") },
+                            onClick = { onOpenDesktop(to.target ?: "local", to.botId) },
                             contentPadding = PaddingValues(horizontal = 8.dp),
                         ) {
                             Text(store.t("handleAction"), color = p.text, fontSize = PebbleFont.secondary, fontWeight = FontWeight.SemiBold)

@@ -82,7 +82,7 @@ import kotlinx.coroutines.launch
 fun NetworkSettingsTab(
     store: PebbleStore,
     onOpenConnect: () -> Unit,
-    onOpenDesktop: (String) -> Unit,
+    onOpenDesktop: (String, String?) -> Unit,
     onError: (String) -> Unit,
     onSaved: (String) -> Unit,
     onConfirm: (ConfirmItem) -> Unit,
@@ -226,7 +226,7 @@ fun NetworkSettingsTab(
     if (store.isConnected) {
         DevicesMatrixCard(
             store = store,
-            onOpenDesktop = onOpenDesktop,
+            onOpenDesktop = { onOpenDesktop(it, null) },
             onError = onError,
             onSaved = onSaved,
             onConfirm = onConfirm,
@@ -321,7 +321,10 @@ fun NetworkSettingsTab(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(PebbleDimens.rowShape)
-                        .clickable { onOpenDesktop(store.takeovers.firstOrNull()?.target ?: "local") }
+                        .clickable {
+                            val firstTo = store.takeovers.firstOrNull()
+                            onOpenDesktop(firstTo?.target ?: "local", firstTo?.botId)
+                        }
                         .padding(vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),

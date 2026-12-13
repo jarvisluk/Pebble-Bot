@@ -546,6 +546,54 @@ struct DeepLinkRoute: Equatable, Sendable {
     }
 }
 
+func resolveNotificationDeepLink(from userInfo: [AnyHashable: Any]) -> URL? {
+    let notifBotId = (userInfo["botId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    if let raw = userInfo["deepLink"] as? String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty, let url = URL(string: trimmed) {
+            if !notifBotId.isEmpty,
+               url.host?.lowercased() == "desktop",
+               var comps = URLComponents(url: url, resolvingAgainstBaseURL: false) {
+                var items = comps.queryItems ?? []
+                let hasBot = items.contains {
+                    $0.name.caseInsensitiveCompare("bot") == .orderedSame
+                        && !($0.value ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                }
+                if !hasBot {
+                    items.append(URLQueryItem(name: "bot", value: notifBotId))
+                    comps.queryItems = items
+                    if let enriched = comps.url {
+                        return enriched
+                    }
+                }
+            }
+            return url
+        }
+    }
+    let kind = (userInfo["kind"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+    if kind == "takeover" {
+        let target = ((userInfo["target"] as? String) ?? "local").trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedTarget = target.isEmpty ? "local" : target
+        var comps = URLComponents()
+        comps.scheme = "pebble"
+        comps.host = "desktop"
+        var items = [URLQueryItem(name: "target", value: resolvedTarget)]
+        if !notifBotId.isEmpty {
+            items.append(URLQueryItem(name: "bot", value: notifBotId))
+        }
+        comps.queryItems = items
+        return comps.url
+    }
+    if !notifBotId.isEmpty {
+        var comps = URLComponents()
+        comps.scheme = "pebble"
+        comps.host = "bot"
+        comps.path = "/\(notifBotId)"
+        return comps.url
+    }
+    return nil
+}
+
 struct RegressionLaunchConfig: Equatable, Sendable {
     let url: String
     let token: String

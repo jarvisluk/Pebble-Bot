@@ -176,7 +176,7 @@ internal fun ChatTopBar(
     compact: Boolean,
     inDesktopSidebar: Boolean,
     onBack: (() -> Unit)?,
-    onOpenDesktop: (String) -> Unit,
+    onOpenDesktop: (String, String?) -> Unit,
     onOpenStage: (String) -> Unit,
     hasUnreadLatestStage: Boolean = false,
     onToggleDetail: (() -> Unit)?,
@@ -195,7 +195,7 @@ internal fun ChatTopBar(
             ?: store.takeovers.firstOrNull()?.target?.takeIf { it.isNotEmpty() }
             ?: store.activeDesktopTarget.target.takeIf { it.isNotEmpty() }
             ?: "local"
-        onOpenDesktop(toTarget)
+        onOpenDesktop(toTarget, botId)
     }
 
     if (inDesktopSidebar) {
@@ -490,7 +490,7 @@ internal fun ChatStatusBanners(
     pal: ai.pebble.android.ui.theme.BotAccent,
     botId: String = "",
     inDesktopSidebar: Boolean,
-    onOpenDesktop: (String) -> Unit,
+    onOpenDesktop: (String, String?) -> Unit,
 ) {
     val p = LocalPalette.current
     val scope = rememberCoroutineScope()
@@ -536,7 +536,7 @@ internal fun ChatStatusBanners(
                 modifier = Modifier.weight(1f),
             )
             TextButton(
-                onClick = { onOpenDesktop(store.activeDesktopTarget.target) },
+                onClick = { onOpenDesktop(store.activeDesktopTarget.target, botId) },
                 contentPadding = PaddingValues(horizontal = 6.dp),
             ) {
                 Text(store.t("desktopShort"), fontSize = PebbleFont.secondary, color = p.accent)
@@ -612,7 +612,7 @@ internal fun ChatStatusBanners(
                     }
                 }
                 OutlinedButton(
-                    onClick = { onOpenDesktop(to.target ?: "local") },
+                    onClick = { onOpenDesktop(to.target ?: "local", to.botId) },
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                 ) {
                     Text(store.t("handleAction"), fontSize = PebbleFont.secondary, color = p.text)

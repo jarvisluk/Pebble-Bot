@@ -221,6 +221,11 @@ private struct ActivityModel {
         if isDesktop {
             let rawTarget = (context.attributes.target ?? "").isEmpty ? "local" : (context.attributes.target ?? "local")
             let target = rawTarget.addingPercentEncoding(withAllowedCharacters: Self.uriComponentAllowed) ?? "local"
+            let rawBot = (context.state.botId ?? context.attributes.botId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !rawBot.isEmpty,
+               let encBot = rawBot.addingPercentEncoding(withAllowedCharacters: Self.uriComponentAllowed) {
+                return URL(string: "pebble://desktop?target=\(target)&bot=\(encBot)")
+            }
             return URL(string: "pebble://desktop?target=\(target)")
         }
         if isMultiBot {

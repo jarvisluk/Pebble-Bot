@@ -749,7 +749,7 @@ struct BotListView: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            Button(hub.t("handleAction")) { router.openDesktop(to.target ?? "local") }
+            Button(hub.t("handleAction")) { router.openDesktop(to.target ?? "local", botId: to.botId) }
                 .buttonStyle(.bordered)
                 .controlSize(platformControlSize)
         }

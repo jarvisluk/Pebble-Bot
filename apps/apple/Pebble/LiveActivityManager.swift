@@ -709,13 +709,16 @@ final class LiveActivityManager {
             let reason = (item.reason ?? "").isEmpty
                 ? "Waiting for takeover"
                 : item.reason!
+            let takeoverBotId = item.botId?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let resolvedBotId = (takeoverBotId?.isEmpty == false) ? takeoverBotId : nil
             let state = PebbleActivityAttributes.ContentState(
                 phase: "takeover",
                 statusText: "Waiting for takeover",
                 stepCount: 0,
                 startedAt: Date().timeIntervalSince1970,
                 summary: nil,
-                takeoverReason: reason
+                takeoverReason: reason,
+                botId: resolvedBotId
             )
             if let existing = desktopActivities[target], isReusable(existing) {
                 enqueueActivityOp { await existing.update(.init(state: state, staleDate: nil)) }
@@ -723,8 +726,8 @@ final class LiveActivityManager {
                 desktopActivities.removeValue(forKey: target)
                 let attrs = PebbleActivityAttributes(
                     kind: "desktop",
-                    botId: nil,
-                    botName: nil,
+                    botId: resolvedBotId,
+                    botName: item.botName,
                     botAvatar: nil,
                     botColor: pebbleColor,
                     target: target

@@ -82,7 +82,7 @@ fun ChatScreen(
     compact: Boolean,
     inDesktopSidebar: Boolean = false,
     onBack: (() -> Unit)? = null,
-    onOpenDesktop: (String) -> Unit = {},
+    onOpenDesktop: (String, String?) -> Unit = { _, _ -> },
     onOpenStage: (String) -> Unit = {},
     onOpenStageRef: (String, StageRef) -> Unit = { _, _ -> },
     hasUnreadLatestStage: Boolean = false,

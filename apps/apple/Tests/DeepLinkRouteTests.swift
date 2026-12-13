@@ -818,6 +818,34 @@ enum DeepLinkRouteTests {
             "iOS SheetHost hosts confirmation alerts when desktop cover is closed"
         )
 
+        if let enriched = resolveNotificationDeepLink(from: [
+            "deepLink": "pebble://desktop?target=mac-mini",
+            "botId": "ops",
+            "kind": "takeover",
+        ]) {
+            expectEqual(
+                DeepLinkRoute.parse(enriched),
+                DeepLinkRoute(action: .desktop(target: "mac-mini", botId: "ops"), theme: nil, lang: nil),
+                "legacy takeover notification deepLink inherits botId from userInfo"
+            )
+        } else {
+            expectNil("missing", "legacy takeover notification deepLink should resolve")
+        }
+
+        if let fallback = resolveNotificationDeepLink(from: [
+            "kind": "takeover",
+            "target": "virtual:1",
+            "botId": "coder",
+        ]) {
+            expectEqual(
+                DeepLinkRoute.parse(fallback),
+                DeepLinkRoute(action: .desktop(target: "virtual:1", botId: "coder"), theme: nil, lang: nil),
+                "fallback takeover notification deepLink preserves botId"
+            )
+        } else {
+            expectNil("missing", "fallback takeover notification deepLink should resolve")
+        }
+
         if failed > 0 {
             fputs("DeepLinkRouteTests: \(passed) passed, \(failed) failed\n", stderr)
             exit(1)
