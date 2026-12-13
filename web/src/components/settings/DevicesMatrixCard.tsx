@@ -450,7 +450,7 @@ export const DevicesMatrixCard: React.FC<DevicesMatrixCardProps> = ({
     const harnesses = (peer.harnesses || []).slice(0, 3).join(', ');
     const rtt = (peer.rttMs ?? 0) > 0 ? `${peer.rttMs} ms` : '';
     const batt = peer.onBattery ? t('meshBatteryBadge') : '';
-    return [osArch, ver, harnesses, batt, rtt].filter(Boolean).join(' · ') || t('online');
+    return [osArch, ver, harnesses, batt, rtt].filter(Boolean).join(' · ') || (peer.online ? t('online') : t('offline'));
   };
 
   const summaryStatus = meshInfo?.enabled
