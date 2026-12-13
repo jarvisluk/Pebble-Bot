@@ -464,6 +464,36 @@ export async function updateLocalNodeSettings(patch: {
   });
 }
 
+export async function updateDesktopSharing(patch: {
+  allowPeerView?: boolean;
+  allowPeerControl?: boolean;
+}): Promise<SettingsData> {
+  return api<SettingsData>('/api/settings', {
+    method: 'PUT',
+    body: { desktop: patch },
+  });
+}
+
+export async function reorderMeshDevices(
+  deviceOrder: string[],
+  onDemandDevices?: string[]
+): Promise<{ ok: boolean; deviceOrder: string[]; onDemandDevices: string[]; updatedAt?: string }> {
+  return api('/api/mesh/devices/order', {
+    method: 'POST',
+    body: onDemandDevices !== undefined ? { deviceOrder, onDemandDevices } : { deviceOrder },
+  });
+}
+
+export async function setPeerScheduleMode(
+  peerId: string,
+  mode: 'auto' | 'on_demand'
+): Promise<{ ok: boolean; deviceOrder: string[]; onDemandDevices: string[]; updatedAt?: string }> {
+  return api(`/api/mesh/devices/${encodeURIComponent(peerId)}/schedule`, {
+    method: 'POST',
+    body: { mode },
+  });
+}
+
 export async function fetchBotTasks(
   botId: string,
   opts: { kind?: string; status?: string; limit?: number } = {}

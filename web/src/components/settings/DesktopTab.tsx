@@ -7,7 +7,7 @@ import type {
   ResolvedLang,
   SettingsData,
 } from '../../types';
-import { api } from '../../lib/api';
+import { APIError, api, updateDesktopSharing } from '../../lib/api';
 import { harnessSelectionLabel, installedHarnesses as getInstalledHarnesses } from '../../lib/harnesses';
 import { translate } from '../../lib/i18n';
 import { ModelPickerField } from '../ModelPickerField';
@@ -58,6 +58,18 @@ export const DesktopTab: React.FC<DesktopTabProps> = ({
 
   const [localDeskEngine, setLocalDeskEngine] = useState('');
   const [localDeskSupported, setLocalDeskSupported] = useState(false);
+  const [targetSharing, setTargetSharing] = useState<{
+    isSelf: boolean;
+    allowPeerView: boolean;
+    allowPeerControl: boolean;
+    backend?: string;
+    supported?: boolean;
+  }>({
+    isSelf: true,
+    allowPeerView: settings?.desktop?.allowPeerView ?? true,
+    allowPeerControl: settings?.desktop?.allowPeerControl ?? true,
+  });
+  const [sharingBusy, setSharingBusy] = useState(false);
 
   const baseHarness = settings?.desktopHarness || '';
   const baseModel = (settings?.desktopModel || '').trim();
@@ -125,6 +137,48 @@ export const DesktopTab: React.FC<DesktopTabProps> = ({
     };
   }, [saveRef, resetRef, saveWorker, resetWorker]);
 
+  const loadTargetState = useCallback(
+    async (targetId = permTarget) => {
+      const target = targetId || 'local';
+      try {
+        const st = await api<{
+          isSelf?: boolean;
+          allowPeerView?: boolean;
+          allowPeerControl?: boolean;
+          status?: { supported?: boolean; backend?: string };
+        }>(`/api/desktop/state?target=${encodeURIComponent(target)}`);
+        const isSelf = st.isSelf ?? target === 'local';
+        const allowView = st.allowPeerView ?? true;
+        const allowCtrl = st.allowPeerControl ?? allowView;
+        setTargetSharing({
+          isSelf,
+          allowPeerView: allowView,
+          allowPeerControl: allowCtrl,
+          backend: st.status?.backend,
+          supported: st.status?.supported,
+        });
+        if (target === 'local') {
+          setLocalDeskEngine(
+            st.status?.backend || (st.status?.supported ? 'QUIC / H.265·H.264' : translate(lang, 'unavailable'))
+          );
+          setLocalDeskSupported(Boolean(st.status?.supported));
+        }
+      } catch (e) {
+        if (target === 'local') {
+          setLocalDeskEngine(translate(lang, 'unavailable'));
+          setLocalDeskSupported(false);
+        } else if (e instanceof APIError && e.code === 'peer_view_disabled') {
+          setTargetSharing({
+            isSelf: false,
+            allowPeerView: false,
+            allowPeerControl: false,
+          });
+        }
+      }
+    },
+    [lang, permTarget]
+  );
+
   const loadDesktopPermissions = useCallback(async (targetId = permTarget) => {
     setDeskPermsLoading(true);
     setDeskPermErr('');
@@ -134,31 +188,28 @@ export const DesktopTab: React.FC<DesktopTabProps> = ({
       );
       setDeskPerms(res.items || []);
     } catch (e) {
-      if (e instanceof Error && e.message !== 'unauthorized') setDeskPermErr(e.message);
+      if (e instanceof APIError && e.code === 'peer_view_disabled') {
+        setDeskPermErr(translate(lang, 'desktopPeerViewDisabled'));
+      } else if (e instanceof Error && e.message !== 'unauthorized') {
+        setDeskPermErr(e.message);
+      }
       setDeskPerms([]);
     } finally {
       setDeskPermsLoading(false);
     }
-  }, [permTarget]);
+  }, [lang, permTarget]);
 
   const refreshDesktopTab = useCallback(() => {
     setDeskPermErr('');
     api<{ targets?: DesktopTarget[] }>('/api/desktop/targets')
       .then((d) => setPermTargets(d.targets || []))
       .catch(() => setPermTargets([]));
-    api<{ status?: { supported?: boolean; backend?: string } }>('/api/desktop/state?target=local')
-      .then((st) => {
-        setLocalDeskEngine(
-          st?.status?.backend || (st?.status?.supported ? 'QUIC / H.265·H.264' : translate(lang, 'unavailable'))
-        );
-        setLocalDeskSupported(Boolean(st?.status?.supported));
-      })
-      .catch(() => {
-        setLocalDeskEngine(translate(lang, 'unavailable'));
-        setLocalDeskSupported(false);
-      });
+    void loadTargetState(permTarget);
+    if (permTarget !== 'local') {
+      void loadTargetState('local');
+    }
     void loadDesktopPermissions(permTarget);
-  }, [lang, loadDesktopPermissions, permTarget]);
+  }, [loadDesktopPermissions, loadTargetState, permTarget]);
 
   useEffect(() => {
     if (!active) return;
@@ -191,7 +242,60 @@ export const DesktopTab: React.FC<DesktopTabProps> = ({
     }
   };
 
+  const handleSharingToggle = async (field: 'allowPeerView' | 'allowPeerControl', nextVal: boolean) => {
+    if (sharingBusy) return;
+    setSharingBusy(true);
+    const prev = targetSharing;
+    const optimistic = {
+      ...targetSharing,
+      allowPeerView: field === 'allowPeerView' ? nextVal : nextVal ? true : targetSharing.allowPeerView,
+      allowPeerControl: field === 'allowPeerControl' ? nextVal : !nextVal ? false : targetSharing.allowPeerControl,
+    };
+    setTargetSharing(optimistic);
+    try {
+      const updated = await updateDesktopSharing(
+        field === 'allowPeerView'
+          ? { allowPeerView: nextVal }
+          : { allowPeerControl: nextVal }
+      );
+      onSettingsUpdated(updated);
+      if (updated.desktop) {
+        setTargetSharing((cur) => ({
+          ...cur,
+          allowPeerView: updated.desktop!.allowPeerView,
+          allowPeerControl: updated.desktop!.allowPeerControl,
+        }));
+      }
+      onToast(t('desktopSharingSaved'));
+    } catch (e) {
+      setTargetSharing(prev);
+      if (e instanceof Error && e.message !== 'unauthorized') {
+        onToast(e.message);
+      }
+    } finally {
+      setSharingBusy(false);
+    }
+  };
+
   const nonVirtualTargets = permTargets.filter((tr) => !tr.virtual);
+  const selectedTargetObj = nonVirtualTargets.find((tr) => tr.id === permTarget);
+  const targetLabel = (tr: DesktopTarget) => {
+    if (tr.isSelf || tr.id === 'local') {
+      const n = (tr.name || '').trim();
+      if (!n || n === t('localDesktopName') || n === 'This Device') {
+        return t('localDesktopName');
+      }
+      return t('desktopDeviceThisDevice', { name: n });
+    }
+    return tr.name || tr.id;
+  };
+  const selectedIsSelf = selectedTargetObj?.isSelf ?? (permTarget === 'local' && targetSharing.isSelf);
+  const allowPeerView = selectedIsSelf
+    ? (settings?.desktop?.allowPeerView ?? targetSharing.allowPeerView)
+    : (selectedTargetObj?.allowPeerView ?? targetSharing.allowPeerView);
+  const allowPeerControl = selectedIsSelf
+    ? (settings?.desktop?.allowPeerControl ?? targetSharing.allowPeerControl)
+    : (selectedTargetObj?.allowPeerControl ?? targetSharing.allowPeerControl);
   const installed = getInstalledHarnesses(settings);
 
   return (
@@ -200,30 +304,36 @@ export const DesktopTab: React.FC<DesktopTabProps> = ({
         <div className="set-card-hd">
           <h2>{t('deskPermsTitle')}</h2>
           <div className="row-inline-sm row-wrap">
-            {nonVirtualTargets.length > 1 && (
-              <select
-                id="sDeskPermTarget"
-                aria-label={t('deskPermTarget')}
-                value={permTarget}
-                onChange={(e) => {
-                  const next = e.target.value;
-                  setPermTarget(next);
-                  void loadDesktopPermissions(next);
-                }}
-              >
-                {nonVirtualTargets.map((tr) => (
+            <select
+              id="sDeskPermTarget"
+              aria-label={t('deskPermTarget')}
+              value={permTarget}
+              onChange={(e) => {
+                const next = e.target.value;
+                setPermTarget(next);
+                void loadTargetState(next);
+                void loadDesktopPermissions(next);
+              }}
+            >
+              {nonVirtualTargets.length === 0 ? (
+                <option value="local">{t('localDesktopName')}</option>
+              ) : (
+                nonVirtualTargets.map((tr) => (
                   <option key={tr.id} value={tr.id}>
-                    {tr.id === 'local' ? t('localDesktopName') : tr.name || tr.id}
+                    {targetLabel(tr)}
                   </option>
-                ))}
-              </select>
-            )}
+                ))
+              )}
+            </select>
             <button
               type="button"
               id="sDeskPermsRefresh"
               className="mp"
               disabled={deskPermsLoading}
-              onClick={() => void loadDesktopPermissions(permTarget)}
+              onClick={() => {
+                void loadTargetState(permTarget);
+                void loadDesktopPermissions(permTarget);
+              }}
             >
               {deskPermsLoading ? t('loading') : t('refresh')}
             </button>
@@ -288,6 +398,69 @@ export const DesktopTab: React.FC<DesktopTabProps> = ({
           })}
         </div>
         {deskPermErr && <div className="msg-err">{deskPermErr}</div>}
+      </section>
+
+      <section className="set-card" id="sDeskSharingBox">
+        <div className="set-card-hd">
+          <h2>{t('desktopSharingTitle')}</h2>
+          {selectedTargetObj && (
+            <span className="mp">{targetLabel(selectedTargetObj)}</span>
+          )}
+        </div>
+        {selectedIsSelf ? (
+          <div className="set-card-rows">
+            <div className="set-row">
+              <div className="set-row-main">
+                <div className="set-row-lbl">{t('desktopAllowPeerView')}</div>
+              </div>
+              <div className="set-row-ctrl">
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={allowPeerView}
+                  aria-label={t('desktopAllowPeerView')}
+                  className={`sw${allowPeerView ? ' on' : ''}`}
+                  disabled={sharingBusy}
+                  onClick={() => void handleSharingToggle('allowPeerView', !allowPeerView)}
+                />
+              </div>
+            </div>
+            <div className="set-row">
+              <div className="set-row-main">
+                <div className="set-row-lbl">{t('desktopAllowPeerControl')}</div>
+              </div>
+              <div className="set-row-ctrl">
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={allowPeerControl}
+                  aria-label={t('desktopAllowPeerControl')}
+                  className={`sw${allowPeerControl ? ' on' : ''}`}
+                  disabled={sharingBusy}
+                  onClick={() => void handleSharingToggle('allowPeerControl', !allowPeerControl)}
+                />
+              </div>
+            </div>
+          </div>
+        ) : (
+          <>
+            <div className="set-kv-list">
+              <div className="set-kv-row">
+                <span>{t('desktopAllowPeerView')}</span>
+                <span className={`mp${allowPeerView ? ' ok' : ''}`}>
+                  {allowPeerView ? t('desktopSharingAllowed') : t('desktopSharingBlocked')}
+                </span>
+              </div>
+              <div className="set-kv-row">
+                <span>{t('desktopAllowPeerControl')}</span>
+                <span className={`mp${allowPeerControl ? ' ok' : ''}`}>
+                  {allowPeerControl ? t('desktopSharingAllowed') : t('desktopSharingBlocked')}
+                </span>
+              </div>
+            </div>
+            <p className="set-card-desc">{t('desktopSharingReadOnlyHint')}</p>
+          </>
+        )}
       </section>
 
       <section className="set-card" id="localDeskBox">
