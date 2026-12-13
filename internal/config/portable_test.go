@@ -590,3 +590,91 @@ func TestExportAndApplyPortableSyncsAllowedProjects(t *testing.T) {
 		t.Fatalf("expected assistant AllowedProjects cleared on disk, got %v", reloadedAfterClear.Bots[0].AllowedProjects)
 	}
 }
+
+func TestApplyPortableProjectTombstonesNoResurrection(t *testing.T) {
+	t.Parallel()
+	t1 := "2026-06-01T00:00:00Z"
+	t2 := "2026-06-01T01:00:00Z"
+	t3 := "2026-06-01T02:00:00Z"
+
+	bundle := ExportPortableWithOptions(&HubConfig{
+		Projects: []project.ProjectConfig{
+			{ID: "keep-proj", Name: "Keep", UpdatedAt: t1},
+		},
+	}, "host-a", PortableExportOptions{
+		ProjectMeta: map[string]PortableProjectMeta{
+			"gone-proj": {UpdatedAt: t2, UpdatedBy: "host-a", Deleted: true},
+		},
+	})
+	if len(bundle.DeletedProjects) != 1 || bundle.DeletedProjects[0].ID != "gone-proj" {
+		t.Fatalf("expected DeletedProjects to include gone-proj, got %+v", bundle.DeletedProjects)
+	}
+
+	localCfg := &HubConfig{
+		Projects: []project.ProjectConfig{
+			{ID: "gone-proj", Name: "Gone", UpdatedAt: t1},
+		},
+	}
+	res, err := ApplyPortableWithOptions(localCfg, bundle, PortableApplyOptions{})
+	if err != nil {
+		t.Fatalf("ApplyPortableWithOptions failed: %v", err)
+	}
+	if !res.Changed {
+		t.Fatalf("expected changed=true when remote tombstone deletes local project")
+	}
+	for _, p := range localCfg.Projects {
+		if p.ID == "gone-proj" {
+			t.Fatalf("expected gone-proj to be deleted by remote tombstone")
+		}
+	}
+
+	staleBundle := PortableBundle{
+		Version: 1,
+		Projects: []project.ProjectConfig{
+			{ID: "gone-proj", Name: "Gone Old", UpdatedAt: t1},
+		},
+	}
+	res2, err := ApplyPortableWithOptions(localCfg, staleBundle, PortableApplyOptions{
+		LocalProjectMeta: map[string]PortableProjectMeta{
+			"gone-proj": {UpdatedAt: t2, UpdatedBy: "host-a", Deleted: true},
+		},
+	})
+	if err != nil {
+		t.Fatalf("ApplyPortableWithOptions stale failed: %v", err)
+	}
+	if res2.Changed {
+		t.Fatalf("expected stale remote project not to resurrect tombstoned project")
+	}
+	for _, p := range localCfg.Projects {
+		if p.ID == "gone-proj" {
+			t.Fatalf("tombstoned project resurrected unexpectedly")
+		}
+	}
+
+	recreatedBundle := PortableBundle{
+		Version: 1,
+		Projects: []project.ProjectConfig{
+			{ID: "gone-proj", Name: "Gone Recreated", UpdatedAt: t3},
+		},
+	}
+	res3, err := ApplyPortableWithOptions(localCfg, recreatedBundle, PortableApplyOptions{
+		LocalProjectMeta: map[string]PortableProjectMeta{
+			"gone-proj": {UpdatedAt: t2, UpdatedBy: "host-a", Deleted: true},
+		},
+	})
+	if err != nil {
+		t.Fatalf("ApplyPortableWithOptions recreated failed: %v", err)
+	}
+	if !res3.Changed {
+		t.Fatalf("expected strictly newer recreated project to restore")
+	}
+	found := false
+	for _, p := range localCfg.Projects {
+		if p.ID == "gone-proj" && p.Name == "Gone Recreated" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("expected recreated gone-proj in localCfg.Projects, got %+v", localCfg.Projects)
+	}
+}

@@ -984,6 +984,7 @@ func (h *Hub) AddProject(ctx context.Context, req ProjectCreateRequest) (*Projec
 		}
 	}
 
+	h.SyncPortableMetaSnapshot()
 	h.broadcast(Event{
 		Type: "projects_changed",
 		Payload: map[string]any{
@@ -1157,6 +1158,7 @@ func (h *Hub) UpdateProject(ctx context.Context, id string, req ProjectUpdateReq
 	if updated.Relay.EffectiveMode() == project.RelayModeHubMirror && h.mirrors != nil {
 		_, _ = h.mirrors.EnsureMirror(ctx, pid)
 	}
+	h.SyncPortableMetaSnapshot()
 	h.broadcastProjectPolicyToNodes(ctx, updated, "config", "", nil)
 	h.broadcast(Event{
 		Type: "projects_changed",
@@ -1245,6 +1247,8 @@ func (h *Hub) RemoveProject(ctx context.Context, id string, deleteMirror bool) e
 	delete(h.projectUpstreamLastFetch, pid)
 	h.projectsMu.Unlock()
 
+	h.RecordProjectDeletionTombstone(pid)
+	h.SyncPortableMetaSnapshot()
 	h.broadcast(Event{
 		Type: "projects_changed",
 		Payload: map[string]any{
@@ -2857,6 +2861,8 @@ func (h *Hub) SyncProjectMirrorsFromPeer(ctx context.Context, peerBaseURL, peerT
 			continue
 		}
 		synced++
+		h.broadcastProjectPolicyToNodes(ctx, proj, "peer_mirror", "", nil)
+		h.queueLocalProjectFetch(proj.ID)
 	}
 	return synced, firstErr
 }

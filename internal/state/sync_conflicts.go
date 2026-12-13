@@ -187,13 +187,25 @@ type PortableBotMeta struct {
 	Schedules map[string]PortableScheduleMeta `json:"schedules,omitempty"`
 }
 
+type PortableProjectMeta struct {
+	UpdatedAt string `json:"updatedAt,omitempty"`
+	UpdatedBy string `json:"updatedBy,omitempty"`
+	Deleted   bool   `json:"deleted,omitempty"`
+	DeletedAt string `json:"deletedAt,omitempty"`
+	Digest    string `json:"digest,omitempty"`
+}
+
 type PortableMetaState struct {
-	Bots map[string]PortableBotMeta `json:"bots,omitempty"`
+	Bots     map[string]PortableBotMeta     `json:"bots,omitempty"`
+	Projects map[string]PortableProjectMeta `json:"projects,omitempty"`
 }
 
 func (st *PortableMetaState) ensureMaps() {
 	if st.Bots == nil {
 		st.Bots = make(map[string]PortableBotMeta)
+	}
+	if st.Projects == nil {
+		st.Projects = make(map[string]PortableProjectMeta)
 	}
 }
 
@@ -325,6 +337,29 @@ func (s *Store) RecordScheduleTombstone(botID, scheduleID, hostID string, at tim
 		cur.UpdatedAt = ts
 		cur.UpdatedBy = hostID
 		st.Bots[botID] = cur
+		return nil
+	})
+	return err
+}
+
+func (s *Store) RecordProjectTombstone(projectID, hostID string, at time.Time) error {
+	projectID = strings.TrimSpace(projectID)
+	if s == nil || projectID == "" {
+		return nil
+	}
+	if at.IsZero() {
+		at = time.Now()
+	}
+	ts := formatFixedUTC(at)
+	hostID = strings.TrimSpace(hostID)
+	_, err := s.UpdatePortableMeta(func(st *PortableMetaState) error {
+		cur := st.Projects[projectID]
+		cur.Deleted = true
+		cur.DeletedAt = ts
+		cur.UpdatedAt = ts
+		cur.UpdatedBy = hostID
+		cur.Digest = ""
+		st.Projects[projectID] = cur
 		return nil
 	})
 	return err

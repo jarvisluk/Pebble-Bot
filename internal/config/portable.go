@@ -38,9 +38,22 @@ type PortableBotMeta struct {
 	DeletedScheduleAt map[string]string `json:"deletedScheduleAt,omitempty"`
 }
 
+type PortableProjectMeta struct {
+	UpdatedAt string `json:"updatedAt,omitempty"`
+	UpdatedBy string `json:"updatedBy,omitempty"`
+	Deleted   bool   `json:"deleted,omitempty"`
+}
+
+type PortableDeletedProject struct {
+	ID        string `json:"id"`
+	DeletedAt string `json:"deletedAt,omitempty"`
+	UpdatedBy string `json:"updatedBy,omitempty"`
+}
+
 type PortableExportOptions struct {
-	BotMeta map[string]PortableBotMeta
-	Now     time.Time
+	BotMeta     map[string]PortableBotMeta
+	ProjectMeta map[string]PortableProjectMeta
+	Now         time.Time
 }
 
 type ProjectCollision struct {
@@ -51,11 +64,12 @@ type ProjectCollision struct {
 }
 
 type PortableApplyOptions struct {
-	LocalBotMeta    map[string]PortableBotMeta
-	SkipBots        map[string]bool
-	ForceRemoteBots map[string]bool
-	MergeBots       map[string]bool
-	SkipProjects    map[string]bool
+	LocalBotMeta     map[string]PortableBotMeta
+	LocalProjectMeta map[string]PortableProjectMeta
+	SkipBots         map[string]bool
+	ForceRemoteBots  map[string]bool
+	MergeBots        map[string]bool
+	SkipProjects     map[string]bool
 }
 
 type PortableApplyResult struct {
@@ -83,13 +97,14 @@ type PortableMeshSchedule struct {
 }
 
 type PortableBundle struct {
-	Version      int                     `json:"version"`
-	UpdatedAt    string                  `json:"updatedAt"`
-	SourceHost   string                  `json:"sourceHost,omitempty"`
-	Memory       *PortableMemoryConfig   `json:"memory,omitempty"`
-	MeshSchedule *PortableMeshSchedule   `json:"meshSchedule,omitempty"`
-	Projects     []project.ProjectConfig `json:"projects,omitempty"`
-	Bots         []PortableBotConfig     `json:"bots"`
+	Version         int                      `json:"version"`
+	UpdatedAt       string                   `json:"updatedAt"`
+	SourceHost      string                   `json:"sourceHost,omitempty"`
+	Memory          *PortableMemoryConfig    `json:"memory,omitempty"`
+	MeshSchedule    *PortableMeshSchedule    `json:"meshSchedule,omitempty"`
+	Projects        []project.ProjectConfig  `json:"projects,omitempty"`
+	DeletedProjects []PortableDeletedProject `json:"deletedProjects,omitempty"`
+	Bots            []PortableBotConfig      `json:"bots"`
 }
 
 func SanitizePortableSchedules(in []ScheduleConfig) []ScheduleConfig {
@@ -159,6 +174,19 @@ func PortableBotDigest(b BotConfig) string {
 		Schedules:       SanitizePortableSchedules(b.Schedules),
 	}
 	raw, _ := json.Marshal(snap)
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:12])
+}
+
+func PortableProjectDigest(p project.ProjectConfig) string {
+	sanitized := exportPortableProjects([]project.ProjectConfig{p})
+	if len(sanitized) == 0 {
+		return ""
+	}
+	cp := sanitized[0]
+	cp.CreatedAt = ""
+	cp.UpdatedAt = ""
+	raw, _ := json.Marshal(cp)
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:12])
 }
@@ -298,6 +326,44 @@ func ExportPortableWithOptions(cfg *HubConfig, sourceHost string, opts PortableE
 				ID:        id,
 				Deleted:   true,
 				UpdatedAt: updatedAt,
+				UpdatedBy: updatedBy,
+			})
+		}
+	}
+
+	if len(opts.ProjectMeta) > 0 {
+		activeProjs := make(map[string]bool, len(out.Projects))
+		for i := range out.Projects {
+			pid := strings.TrimSpace(out.Projects[i].ID)
+			activeProjs[pid] = true
+			if strings.TrimSpace(out.Projects[i].UpdatedAt) == "" {
+				if meta, ok := opts.ProjectMeta[pid]; ok && strings.TrimSpace(meta.UpdatedAt) != "" {
+					out.Projects[i].UpdatedAt = strings.TrimSpace(meta.UpdatedAt)
+				}
+			}
+		}
+		delProjIDs := make([]string, 0, len(opts.ProjectMeta))
+		for id, meta := range opts.ProjectMeta {
+			id = strings.TrimSpace(id)
+			if id == "" || activeProjs[id] || !meta.Deleted {
+				continue
+			}
+			delProjIDs = append(delProjIDs, id)
+		}
+		sort.Strings(delProjIDs)
+		for _, id := range delProjIDs {
+			meta := opts.ProjectMeta[id]
+			deletedAt := strings.TrimSpace(meta.UpdatedAt)
+			if deletedAt == "" {
+				deletedAt = nowStr
+			}
+			updatedBy := strings.TrimSpace(meta.UpdatedBy)
+			if updatedBy == "" {
+				updatedBy = host
+			}
+			out.DeletedProjects = append(out.DeletedProjects, PortableDeletedProject{
+				ID:        id,
+				DeletedAt: deletedAt,
 				UpdatedBy: updatedBy,
 			})
 		}
@@ -707,8 +773,8 @@ func ApplyPortableWithOptions(cfg *HubConfig, bundle PortableBundle, opts Portab
 		}
 	}
 
-	if len(bundle.Projects) > 0 {
-		nextProjs, projChanged, collisions := mergePortableProjectsWithOptions(cfg.Projects, bundle.Projects, opts.SkipProjects)
+	if len(bundle.Projects) > 0 || len(bundle.DeletedProjects) > 0 {
+		nextProjs, projChanged, collisions := mergePortableProjectsWithOptions(cfg.Projects, bundle.Projects, bundle.DeletedProjects, opts.LocalProjectMeta, opts.SkipProjects)
 		res.ProjectCollisions = collisions
 		if projChanged {
 			cfg.Projects = nextProjs
@@ -731,8 +797,8 @@ func ApplyPortableWithOptions(cfg *HubConfig, bundle PortableBundle, opts Portab
 				raw.Mesh = nextMesh
 			}
 		}
-		if len(bundle.Projects) > 0 {
-			if nextProjs, projChanged, _ := mergePortableProjectsWithOptions(raw.Projects, bundle.Projects, opts.SkipProjects); projChanged {
+		if len(bundle.Projects) > 0 || len(bundle.DeletedProjects) > 0 {
+			if nextProjs, projChanged, _ := mergePortableProjectsWithOptions(raw.Projects, bundle.Projects, bundle.DeletedProjects, opts.LocalProjectMeta, opts.SkipProjects); projChanged {
 				raw.Projects = nextProjs
 			}
 		}
@@ -904,11 +970,11 @@ func exportPortableProjects(in []project.ProjectConfig) []project.ProjectConfig 
 }
 
 func mergePortableProjects(local, remote []project.ProjectConfig) ([]project.ProjectConfig, bool) {
-	out, changed, _ := mergePortableProjectsWithOptions(local, remote, nil)
+	out, changed, _ := mergePortableProjectsWithOptions(local, remote, nil, nil, nil)
 	return out, changed
 }
 
-func mergePortableProjectsWithOptions(local, remote []project.ProjectConfig, skipProjects map[string]bool) ([]project.ProjectConfig, bool, []ProjectCollision) {
+func mergePortableProjectsWithOptions(local, remote []project.ProjectConfig, remoteDeleted []PortableDeletedProject, localMeta map[string]PortableProjectMeta, skipProjects map[string]bool) ([]project.ProjectConfig, bool, []ProjectCollision) {
 	out := CloneProjects(local)
 	idxByID := make(map[string]int, len(out))
 	for i, p := range out {
@@ -941,7 +1007,11 @@ func mergePortableProjectsWithOptions(local, remote []project.ProjectConfig, ski
 				})
 				continue
 			}
-			if isLocalNewerThanRemote(cur.UpdatedAt, cand.UpdatedAt) {
+			localUpdatedAt := cur.UpdatedAt
+			if strings.TrimSpace(localUpdatedAt) == "" && localMeta != nil {
+				localUpdatedAt = localMeta[cand.ID].UpdatedAt
+			}
+			if isLocalNewerThanRemote(localUpdatedAt, cand.UpdatedAt) {
 				continue
 			}
 			if ContainsEnvRef(cur.Relay.URL) {
@@ -969,10 +1039,38 @@ func mergePortableProjectsWithOptions(local, remote []project.ProjectConfig, ski
 				changed = true
 			}
 		} else {
+			if localMeta != nil {
+				if lm, ok := localMeta[cand.ID]; ok && lm.Deleted && !isRemoteStrictlyNewer(lm.UpdatedAt, cand.UpdatedAt) {
+					continue
+				}
+			}
 			idxByID[cand.ID] = len(out)
 			out = append(out, cand)
 			changed = true
 		}
+	}
+	for _, dp := range remoteDeleted {
+		pid := strings.TrimSpace(dp.ID)
+		if pid == "" || skipProjects[pid] {
+			continue
+		}
+		idx, exists := idxByID[pid]
+		if !exists {
+			continue
+		}
+		localUpdatedAt := out[idx].UpdatedAt
+		if strings.TrimSpace(localUpdatedAt) == "" && localMeta != nil {
+			localUpdatedAt = localMeta[pid].UpdatedAt
+		}
+		if isLocalNewerThanRemote(localUpdatedAt, dp.DeletedAt) {
+			continue
+		}
+		out = append(out[:idx], out[idx+1:]...)
+		delete(idxByID, pid)
+		for i, p := range out {
+			idxByID[p.ID] = i
+		}
+		changed = true
 	}
 	if !changed {
 		return local, false, collisions
