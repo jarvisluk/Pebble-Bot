@@ -375,6 +375,27 @@ internal suspend fun PebbleStore.replyQuestionImpl(id: String, answers: Map<Stri
     questions = r.items.orEmpty()
 }
 
+internal suspend fun PebbleStore.respondSecretImpl(
+    id: String,
+    action: String,
+    value: String? = null,
+    values: Map<String, String>? = null,
+    provider: String? = null,
+    itemId: String? = null,
+) {
+    val body = mutableMapOf<String, Any?>("action" to action)
+    if (value != null) body["value"] = value
+    if (values != null) body["values"] = values
+    if (!provider.isNullOrEmpty()) body["provider"] = provider
+    if (!itemId.isNullOrEmpty()) body["itemId"] = itemId
+    val r = api.call<SecretsResp>(
+        "/api/secrets/${encodeURIComponent(id)}/respond",
+        method = "POST",
+        body = body,
+    )
+    secrets = r.items.orEmpty()
+}
+
 internal fun PebbleStore.harnessInfoImpl(id: String?): HarnessInfo? {
     if (id.isNullOrEmpty()) return null
     return settings?.harnesses?.firstOrNull { it.id == id }

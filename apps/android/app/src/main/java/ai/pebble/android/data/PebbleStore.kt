@@ -132,6 +132,7 @@ class PebbleStore(context: Context) {
     var takeovers by mutableStateOf<List<TakeoverRequest>>(emptyList())
         internal set
     var questions by mutableStateOf<List<PendingQuestion>>(emptyList())
+    var secrets by mutableStateOf<List<PendingSecretRequest>>(emptyList())
         internal set
     var approvals by mutableStateOf<List<PendingApproval>>(emptyList())
         internal set
@@ -994,6 +995,14 @@ class PebbleStore(context: Context) {
     suspend fun sendDesktopInput(body: Map<String, Any?>) = sendDesktopInputImpl(body)
     suspend fun resolveTakeover(id: String) = resolveTakeoverImpl(id)
     suspend fun replyQuestion(id: String, answers: Map<String, Any?>, cancelled: Boolean) = replyQuestionImpl(id, answers, cancelled)
+    suspend fun respondSecret(
+        id: String,
+        action: String,
+        value: String? = null,
+        values: Map<String, String>? = null,
+        provider: String? = null,
+        itemId: String? = null,
+    ) = respondSecretImpl(id, action, value, values, provider, itemId)
     fun harnessInfo(id: String?) : HarnessInfo? = harnessInfoImpl(id)
     fun supportsNativeSandbox(harnessId: String?): Boolean = supportsNativeSandboxImpl(harnessId)
     fun supportedPermissionModes(harnessId: String?) : List<String> = supportedPermissionModesImpl(harnessId)

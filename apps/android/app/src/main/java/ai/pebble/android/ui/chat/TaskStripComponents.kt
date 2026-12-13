@@ -81,7 +81,7 @@ internal fun taskDeviceLabel(deviceId: String?, nodes: List<NodeInfo>): String? 
 internal fun taskStatusColors(status: String, p: PebblePalette): Pair<Color, Color> = when (status) {
     "running" -> p.sageInk to p.sage
     "queued", "waiting" -> p.text2 to p.s1
-    "waiting_approval", "waiting_question", "waiting_takeover", "paused_quota" -> p.busyInk to p.busy.copy(alpha = 0.16f)
+    "waiting_approval", "waiting_question", "waiting_secret", "waiting_takeover", "paused_quota" -> p.busyInk to p.busy.copy(alpha = 0.16f)
     "completed" -> p.sageInk to p.sage
     "failed" -> p.pinkInk to p.pink
     "cancelled" -> p.mute to p.s1
@@ -134,17 +134,18 @@ internal fun isSubBotRunning(status: String): Boolean =
     status == "running" || status == "queued"
 
 internal fun isSubBotBlocked(status: String): Boolean =
-    status == "waiting_approval" || status == "waiting_question" || status == "waiting_takeover" || status == "paused_quota"
+    status == "waiting_approval" || status == "waiting_question" || status == "waiting_secret" || status == "waiting_takeover" || status == "paused_quota"
 
 internal fun isSubBotLive(status: String): Boolean =
     isSubBotRunning(status) || isSubBotBlocked(status)
 
 private fun blockedSubBotPriority(status: String): Int = when (status) {
     "waiting_takeover" -> 0
-    "waiting_approval" -> 1
-    "waiting_question" -> 2
-    "paused_quota" -> 3
-    else -> 4
+    "waiting_secret" -> 1
+    "waiting_approval" -> 2
+    "waiting_question" -> 3
+    "paused_quota" -> 4
+    else -> 5
 }
 
 internal fun blockedTasksForDock(tasks: List<BotTask>): List<BotTask> =
@@ -211,7 +212,7 @@ internal fun visibleSubBotsForSidebar(
     val standalone = mutableListOf<BotTask>()
 
     fun rank(status: String): Int = when (status) {
-        "waiting_takeover", "waiting_approval", "waiting_question" -> 0
+        "waiting_takeover", "waiting_secret", "waiting_approval", "waiting_question" -> 0
         "paused_quota" -> 1
         "running", "queued" -> 2
         "waiting" -> 3

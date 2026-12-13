@@ -121,6 +121,7 @@ fun ChatScreen(
     val messages = store.msgs[botId].orEmpty()
     val botApprovals = store.approvals.filter { it.botId == botId }
     val botQuestions = store.questions.filter { it.botId == botId }
+    val botSecrets = store.secrets.filter { it.botId == botId }
     val isInputBlank by remember(textFieldState) {
         derivedStateOf { textFieldState.text.isBlank() }
     }
@@ -267,13 +268,14 @@ fun ChatScreen(
         timelineEntries.size,
         botApprovals.size,
         botQuestions.size,
+        botSecrets.size,
         bot?.isBusy,
         bot?.queued,
         scrollRequest?.seq,
         userSendSeq,
     ) {
         val req = scrollRequest?.takeIf { it.botId == botId }
-        val hasContent = timelineEntries.isNotEmpty() || botApprovals.isNotEmpty() || botQuestions.isNotEmpty() || liveTurn != null
+        val hasContent = timelineEntries.isNotEmpty() || botApprovals.isNotEmpty() || botQuestions.isNotEmpty() || botSecrets.isNotEmpty() || liveTurn != null
         if (!hasContent) return@LaunchedEffect
         if (req?.position == "top") {
             didInitialScroll = true
@@ -281,7 +283,7 @@ fun ChatScreen(
             return@LaunchedEffect
         }
         val lastIdx = (listState.layoutInfo.totalItemsCount - 1)
-            .coerceAtLeast((timelineEntries.size + botApprovals.size + botQuestions.size).coerceAtLeast(0))
+            .coerceAtLeast((timelineEntries.size + botApprovals.size + botQuestions.size + botSecrets.size).coerceAtLeast(0))
         val lastEntry = timelineEntries.lastOrNull() as? TimelineEntry.Message
         val newUserMsg = lastEntry?.msg?.role == "user" && lastEntry.msg.id != lastHandledMsgId
         if (lastEntry != null) {
@@ -689,6 +691,7 @@ fun ChatScreen(
                     timelineEntries = timelineEntries,
                     botApprovals = botApprovals,
                     botQuestions = botQuestions,
+                    botSecrets = botSecrets,
                     sendErr = sendErr,
                     isEmptyMessages = timelineEntries.isEmpty(),
                     onCollabClick = { if (it.isNotEmpty()) collabPeerId = it },

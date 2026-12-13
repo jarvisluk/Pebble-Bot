@@ -5,6 +5,7 @@ internal val ACTIVE_CLONE_TASK_STATUSES: Set<String> = setOf(
     "queued",
     "waiting_approval",
     "waiting_question",
+    "waiting_secret",
     "waiting_takeover",
 )
 
