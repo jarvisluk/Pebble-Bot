@@ -221,6 +221,85 @@ compute_hash
             self.assertEqual(len(hi1), 64)
             self.assertEqual(hi1, hi2, "iOS tunnel hash must not depend on worktree absolute path")
 
+    def test_build_gc_prunes_stale_caches_and_protects_active_worktrees(self) -> None:
+        build_gc = SCRIPTS_DIR / "build-gc.py"
+        with tempfile.TemporaryDirectory(prefix="pebble-gc-") as td:
+            base = Path(td)
+            tunnel_root = base / "tunnel"
+            (tunnel_root / "ios" / "old1").mkdir(parents=True)
+            (tunnel_root / "ios" / "old1" / "f").write_bytes(b"x" * 1024)
+            time.sleep(0.02)
+            (tunnel_root / "ios" / "old2").mkdir(parents=True)
+            (tunnel_root / "ios" / "old2" / "f").write_bytes(b"x" * 1024)
+            time.sleep(0.02)
+            (tunnel_root / "ios" / "new1").mkdir(parents=True)
+            (tunnel_root / "ios" / "new1" / "f").write_bytes(b"x" * 1024)
+
+            (tunnel_root / "android" / "legacy-hash").mkdir(parents=True)
+            (tunnel_root / "android" / "legacy-hash" / "f").write_bytes(b"x" * 1024)
+            (tunnel_root / "android" / "abi-arm64-v8a-a").mkdir(parents=True)
+            (tunnel_root / "android" / "abi-arm64-v8a-a" / "f").write_bytes(b"x" * 1024)
+            time.sleep(0.02)
+            (tunnel_root / "android" / "abi-arm64-v8a-b").mkdir(parents=True)
+            (tunnel_root / "android" / "abi-arm64-v8a-b" / "f").write_bytes(b"x" * 1024)
+
+            bcache = base / "bcache"
+            for i in range(4):
+                p = bcache / "macos-bundle-signed" / f"k{i}"
+                p.mkdir(parents=True)
+                (p / "payload").write_bytes(b"y" * 1024)
+                time.sleep(0.02)
+
+            main_repo = base / "main"
+            wt_idle = base / "wt-idle"
+            self._init_repo(main_repo)
+            run_git(main_repo, "worktree", "add", "-q", "--detach", str(wt_idle), "HEAD")
+            (wt_idle / "build" / "apple-mac").mkdir(parents=True)
+            (wt_idle / "build" / "apple-mac" / "big.o").write_bytes(b"z" * 4096)
+            (wt_idle / "build" / "darwin").mkdir(parents=True)
+            (wt_idle / "build" / "darwin" / "Info.plist").write_text("keep", encoding="utf-8")
+
+            dry = subprocess.run(
+                [
+                    sys.executable, str(build_gc),
+                    "--root", str(main_repo),
+                    "--tunnel-cache-dir", str(tunnel_root),
+                    "--build-cache-dir", str(bcache),
+                    "--skip-cas",
+                    "--gradle-cache-dir", str(base / "no-gradle"),
+                    "--tunnel-keep", "1",
+                    "--min-idle-minutes", "0",
+                    "--dry-run",
+                ],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertIn("[dry-run]", dry.stdout)
+            self.assertTrue((wt_idle / "build" / "apple-mac" / "big.o").exists())
+
+            real = subprocess.run(
+                [
+                    sys.executable, str(build_gc),
+                    "--root", str(main_repo),
+                    "--tunnel-cache-dir", str(tunnel_root),
+                    "--build-cache-dir", str(bcache),
+                    "--skip-cas",
+                    "--gradle-cache-dir", str(base / "no-gradle"),
+                    "--tunnel-keep", "1",
+                    "--min-idle-minutes", "0",
+                ],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertEqual(real.returncode, 0)
+            self.assertEqual([p.name for p in (tunnel_root / "ios").iterdir()], ["new1"])
+            self.assertEqual([p.name for p in (tunnel_root / "android").iterdir()], ["abi-arm64-v8a-b"])
+            self.assertEqual(len(list((bcache / "macos-bundle-signed").iterdir())), 2)
+            self.assertFalse((wt_idle / "build" / "apple-mac").exists())
+            self.assertTrue((wt_idle / "build" / "darwin" / "Info.plist").exists())
+
 
 if __name__ == "__main__":
     unittest.main()

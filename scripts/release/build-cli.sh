@@ -85,7 +85,7 @@ build_target() {
 
   echo "Building $pkg_name (CGO_ENABLED=$cgo)..."
   CGO_ENABLED="$cgo" GOOS="$os" GOARCH="$arch" \
-    go build -trimpath "${GO_TAG_ARGS[@]}" -ldflags="$LDFLAGS" -o "$stage/$bin_name" ./cmd/pebble
+    nice -n 10 go build -p "${PEBBLE_GO_JOBS:-4}" -trimpath "${GO_TAG_ARGS[@]}" -ldflags="$LDFLAGS" -o "$stage/$bin_name" ./cmd/pebble
 
   cp "$ROOT/LICENSE" "$ROOT/README.md" "$ROOT/README.zh-CN.md" "$stage/"
 
@@ -102,13 +102,30 @@ build_target() {
   echo "Created $archive"
 }
 
+MAX_JOBS="${PEBBLE_RELEASE_JOBS:-3}"
 pids=()
+fail=0
 for target in $PLATFORMS; do
+  while [ "${#pids[@]}" -ge "$MAX_JOBS" ]; do
+    new_pids=()
+    for pid in "${pids[@]}"; do
+      if kill -0 "$pid" 2>/dev/null; then
+        new_pids+=("$pid")
+      else
+        if ! wait "$pid"; then
+          fail=1
+        fi
+      fi
+    done
+    pids=("${new_pids[@]}")
+    if [ "${#pids[@]}" -ge "$MAX_JOBS" ]; then
+      sleep 0.2
+    fi
+  done
   build_target "$target" &
   pids+=($!)
 done
 
-fail=0
 for pid in "${pids[@]}"; do
   if ! wait "$pid"; then
     fail=1

@@ -105,7 +105,7 @@ build_slice() {
   CGO_ENABLED=1 GOOS=ios GOARCH="$goarch" CC="$CLANG" \
     CGO_CFLAGS="-isysroot $sdk -target $target" \
     CGO_LDFLAGS="-isysroot $sdk -target $target" \
-    go build -trimpath ${tag_args[@]+"${tag_args[@]}"} -ldflags="-s -w" -buildmode=c-archive \
+    nice -n 10 go build -p "${PEBBLE_GO_JOBS:-4}" -trimpath ${tag_args[@]+"${tag_args[@]}"} -ldflags="-s -w" -buildmode=c-archive \
     -o "$dir/libbothub.a" "$ROOT/cmd/libbothub"
 }
 
@@ -192,6 +192,19 @@ if [ ! -d "$CACHE_DIR" ] || [ "${FORCE_TUNNEL_REBUILD:-0}" = "1" ]; then
   TMP_CACHE="$(mktemp -d "$CACHE_ROOT/.tmp.XXXXXX")"
   copy_tree "$OUT_BASE/PebbleTunnel.xcframework" "$TMP_CACHE/PebbleTunnel.xcframework"
   publish_cache "$TMP_CACHE" "$CACHE_DIR" "${FORCE_TUNNEL_REBUILD:-0}"
+fi
+
+if command -v python3 >/dev/null 2>&1; then
+  python3 - "$CACHE_ROOT" "${PEBBLE_TUNNEL_CACHE_MAX:-3}" <<'PY' 2>/dev/null || true
+import shutil, sys
+from pathlib import Path
+root = Path(sys.argv[1])
+keep = max(1, int(sys.argv[2]))
+entries = [p for p in root.iterdir() if not p.name.startswith(".") and not p.name.endswith(".lock") and p.is_dir()]
+entries.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+for old in entries[keep:]:
+    shutil.rmtree(old, ignore_errors=True)
+PY
 fi
 
 echo "Built $OUT_BASE/PebbleTunnel.xcframework"

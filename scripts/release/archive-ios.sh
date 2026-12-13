@@ -62,9 +62,11 @@ make ios-tunnel
 GIT_COMMIT="$(git rev-parse --short=8 HEAD 2>/dev/null || true)"
 XCODE_SHARED_CACHE="${XCODE_SHARED_CACHE_DIR:-$HOME/Library/Caches/Pebble}"
 CAS_PATH="${XCODE_CAS_PATH:-$XCODE_SHARED_CACHE/CompilationCache.noindex}"
-mkdir -p "$XCODE_SHARED_CACHE"
+XCODE_JOBS="${PEBBLE_XCODE_JOBS:-6}"
+CAS_LIMIT_MB="${PEBBLE_CAS_LIMIT_MB:-2048}"
+mkdir -p "$XCODE_SHARED_CACHE" "$XCODE_SHARED_CACHE/ModuleCache.noindex"
 rm -rf "$ARCHIVE_PATH"
-xcodebuild archive \
+nice -n 10 xcodebuild -jobs "$XCODE_JOBS" archive \
   -project "$ROOT/apps/apple/Pebble.xcodeproj" \
   -scheme Pebble \
   -configuration Release \
@@ -74,9 +76,11 @@ xcodebuild archive \
   COMPILER_INDEX_STORE_ENABLE=NO \
   COMPILATION_CACHE_ENABLE_CACHING=YES \
   COMPILATION_CACHE_CAS_PATH="$CAS_PATH" \
+  COMPILATION_CACHE_LIMIT_SIZE="$CAS_LIMIT_MB" \
   SWIFT_OTHER_PREFIX_MAPPINGS="$ROOT=/^repo" \
   CLANG_OTHER_PREFIX_MAPPINGS="$ROOT=/^repo" \
-  SDK_STAT_CACHE_DIR="$XCODE_SHARED_CACHE"
+  SDK_STAT_CACHE_DIR="$XCODE_SHARED_CACHE" \
+  MODULE_CACHE_DIR="$XCODE_SHARED_CACHE/ModuleCache.noindex"
 
 echo "Created $ARCHIVE_PATH"
 
