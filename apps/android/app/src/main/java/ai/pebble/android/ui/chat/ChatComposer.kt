@@ -108,6 +108,14 @@ import ai.pebble.android.ui.theme.PebbleDimens
 import ai.pebble.android.ui.theme.PebbleFont
 import ai.pebble.android.ui.theme.PebbleIcons
 import ai.pebble.android.ui.theme.scaledIconDp
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isMetaPressed
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import kotlinx.coroutines.delay
@@ -548,6 +556,13 @@ internal fun BoxScope.ChatComposer(
                     }
                 }
 
+            val defaultRunningMode = if (store.settings?.defaultRunningSendMode == "queue") "queue" else "steer"
+            val isSlashDraft = input.trimStart().startsWith("/")
+            val runningWithContent = running && hasContent
+            val effectiveRunningMode = if (isSlashDraft) "queue" else defaultRunningMode
+            val canFlipMode = runningWithContent && !isSlashDraft
+            val showResume = !running && queueHeld && !hasContent && (queuedItems.isNotEmpty() || queuedCount > 0)
+
             val floatBg = if (inDesktopSidebar) p.s1 else if (p.dark) p.card else Color.White
             val cardTapInteraction = remember { MutableInteractionSource() }
             Surface(
@@ -600,6 +615,45 @@ internal fun BoxScope.ChatComposer(
                             .fillMaxWidth()
                             .focusRequester(inputFocus)
                             .contentReceiver(receiveContentListener)
+                            .onPreviewKeyEvent { ev ->
+                                if (ev.type == KeyEventType.KeyDown &&
+                                    (ev.key == Key.Enter || ev.key == Key.NumPadEnter) &&
+                                    !ev.isShiftPressed &&
+                                    !showSlashAC &&
+                                    !showMentionAC
+                                ) {
+                                    val altMod = ev.isCtrlPressed || ev.isMetaPressed
+                                    when {
+                                        showStop -> {
+                                            if (!stopGuardActive) onInterrupt()
+                                            true
+                                        }
+                                        showResume -> {
+                                            scope.launch {
+                                                runCatching { effectiveResume() }
+                                                    .onFailure { onError(it.message ?: store.t("sendFailed")) }
+                                            }
+                                            true
+                                        }
+                                        hasContent && !hasUploading && !sending -> {
+                                            if (runningWithContent) {
+                                                val mode = when {
+                                                    isSlashDraft -> "queue"
+                                                    altMod -> if (defaultRunningMode == "steer") "queue" else "steer"
+                                                    else -> defaultRunningMode
+                                                }
+                                                onSubmit(mode)
+                                            } else {
+                                                onSubmit(null)
+                                            }
+                                            true
+                                        }
+                                        else -> false
+                                    }
+                                } else {
+                                    false
+                                }
+                            }
                             .testTag("chat.composer.input"),
                     )
 
@@ -737,12 +791,6 @@ internal fun BoxScope.ChatComposer(
                             }
                         }
 
-                        val defaultRunningMode = if (store.settings?.defaultRunningSendMode == "queue") "queue" else "steer"
-                        val isSlashDraft = input.trimStart().startsWith("/")
-                        val runningWithContent = running && hasContent
-                        val effectiveRunningMode = if (isSlashDraft) "queue" else defaultRunningMode
-                        val canFlipMode = runningWithContent && !isSlashDraft
-                        val showResume = !running && queueHeld && !hasContent && (queuedItems.isNotEmpty() || queuedCount > 0)
                         val sendEnabled = if (showStop) !stopGuardActive else (showResume || (hasContent && !hasUploading && !sending))
                         val btnBg = when {
                             showStop -> p.danger

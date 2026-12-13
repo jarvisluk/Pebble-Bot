@@ -492,10 +492,20 @@ struct ChatComposerView: View {
                 placeholder: placeholderOverride ?? hub.t("msgBotPh", ["name": name]),
                 focusTrigger: focusRequestSeq,
                 pendingCursorOffset: $pendingCursorOffset,
-                canSubmit: { showStop || !hasUploading },
-                onSubmit: {
+                canSubmit: { showStop || showResume || !hasUploading },
+                onSubmit: { altModifier in
                     if showStop {
-                        interrupt()
+                        if !stopGuardActive { interrupt() }
+                    } else if showResume {
+                        resumeQueue()
+                    } else if isBusy {
+                        let flipped = altModifier || commandModifierHeld
+                        let mode = isSlashDraft
+                            ? "queue"
+                            : (flipped
+                                ? (defaultRunningSendMode == "steer" ? "queue" : "steer")
+                                : defaultRunningSendMode)
+                        submit(mode: mode)
                     } else {
                         submit()
                     }
@@ -637,6 +647,14 @@ struct ChatComposerView: View {
                     return hub.t("sendMsg")
                 }()
 
+                let sendHelp: String = {
+                    if !canFlipMode { return sendLabel }
+                    let opp = effectiveRunningMode == "queue"
+                        ? hub.t("runningSendModeSteer")
+                        : hub.t("runningSendModeQueue")
+                    return "\(sendLabel) · \(hub.t("steerModifierHint", ["mode": opp]))"
+                }()
+
                 Button {
                     if showStop {
                         if !stopGuardActive { interrupt() }
@@ -655,7 +673,7 @@ struct ChatComposerView: View {
                 .disabled(showStop ? stopGuardActive : !(showResume || (hasContent && !hasUploading && !sending)))
                 .keyboardShortcut(.return, modifiers: .command)
                 .accessibilityLabel(sendLabel)
-                .help(sendLabel)
+                .help(sendHelp)
                 .accessibilityIdentifier("chat.composer.send")
                 .contextMenu {
                     if canFlipMode {

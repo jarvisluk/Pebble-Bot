@@ -1880,7 +1880,7 @@ struct HubComposerTextView: View {
     var minHeight: CGFloat = composerControlHeight
     var maxHeight: CGFloat = hubComposerMaxInputHeight
     var canSubmit: () -> Bool = { false }
-    var onSubmit: () -> Void = {}
+    var onSubmit: (Bool) -> Void = { _ in }
     var onPasteAttachments: (([URL], [Data], Int?) -> Void)? = nil
 
     @Environment(\.palette) private var p
@@ -1966,7 +1966,7 @@ private struct HubMacComposerText: NSViewRepresentable {
     var minHeight: CGFloat
     var maxHeight: CGFloat
     var canSubmit: () -> Bool
-    var onSubmit: () -> Void
+    var onSubmit: (Bool) -> Void
     var onPasteAttachments: (([URL], [Data], Int?) -> Void)?
     var onMarkedTextChange: (Bool) -> Void
     var onHeightChange: (CGFloat) -> Void
@@ -2175,7 +2175,7 @@ final class HubComposerTextContainer: NSView, NSTextViewDelegate {
 
 final class HubNSComposerTextView: NSTextView {
     var canSubmit: () -> Bool = { false }
-    var onSubmit: () -> Void = {}
+    var onSubmit: (Bool) -> Void = { _ in }
     var onPasteAttachments: (([URL], [Data], Int?) -> Void)?
     var onCompositionChange: (() -> Void)?
 
@@ -2208,7 +2208,7 @@ final class HubNSComposerTextView: NSTextView {
            !modifiers.contains(.option),
            !modifiers.contains(.control) {
             if canSubmit() {
-                onSubmit()
+                onSubmit(modifiers.contains(.command))
             }
             return
         }
@@ -2242,7 +2242,7 @@ private struct HubIOSComposerText: UIViewRepresentable {
     var minHeight: CGFloat
     var maxHeight: CGFloat
     var canSubmit: () -> Bool
-    var onSubmit: () -> Void
+    var onSubmit: (Bool) -> Void
     var onPasteAttachments: (([URL], [Data], Int?) -> Void)?
     var onHeightChange: (CGFloat) -> Void
 
@@ -2374,7 +2374,7 @@ final class HubUIComposerContainer: UIView, UITextViewDelegate {
 
 final class HubUIComposerTextView: UITextView {
     var canSubmit: () -> Bool = { false }
-    var onSubmit: () -> Void = {}
+    var onSubmit: (Bool) -> Void = { _ in }
     var onPasteAttachments: (([URL], [Data], Int?) -> Void)?
 
     override var keyCommands: [UIKeyCommand]? {
@@ -2382,12 +2382,21 @@ final class HubUIComposerTextView: UITextView {
         let sendCmd = UIKeyCommand(input: "\r", modifierFlags: .command, action: #selector(handleCmdReturn))
         sendCmd.wantsPriorityOverSystemBehavior = true
         cmds.append(sendCmd)
+        let altSendCmd = UIKeyCommand(input: "\r", modifierFlags: [.command, .alternate], action: #selector(handleAltCmdReturn))
+        altSendCmd.wantsPriorityOverSystemBehavior = true
+        cmds.append(altSendCmd)
         return cmds
     }
 
     @objc private func handleCmdReturn() {
         if canSubmit() {
-            onSubmit()
+            onSubmit(false)
+        }
+    }
+
+    @objc private func handleAltCmdReturn() {
+        if canSubmit() {
+            onSubmit(true)
         }
     }
 

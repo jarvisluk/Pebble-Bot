@@ -513,7 +513,11 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
             }
             if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
               e.preventDefault();
-              if (runningWithContent) {
+              if (stopMode) {
+                if (!stopGuardActive) void onSend();
+              } else if (resumeMode) {
+                void onResumeQueue?.();
+              } else if (runningWithContent) {
                 const mode: RunningSendMode = isSlashDraft
                   ? 'queue'
                   : e.metaKey || e.ctrlKey
