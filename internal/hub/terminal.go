@@ -188,7 +188,7 @@ func (h *Hub) HandbackTerminal(ctx context.Context, termID string, req HandbackT
 	var turnNum int
 	if h.store != nil {
 		if rec, ok := h.store.Get(info.BotID); ok {
-			sessID = rec.SessionID
+			sessID = rec.ID
 			turnNum = rec.TurnCount
 		}
 	}

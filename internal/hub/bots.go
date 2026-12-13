@@ -357,7 +357,7 @@ func (h *Hub) snapshotLaneLocked(lane *botLane) botLaneSnapshot {
 		enabledRoutines: enabledRoutines,
 		busy:            lane.busy.Load(),
 		compacting:      lane.compacting.Load(),
-		queued:          lane.queued.Load(),
+		queued:          lane.queuedUser.Load(),
 		live:            lane.liveTurnSnapshot(),
 	}
 }

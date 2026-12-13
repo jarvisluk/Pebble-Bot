@@ -373,3 +373,60 @@ func TestSQLitePragmasSessionsRecallAndPushTransactions(t *testing.T) {
 		t.Fatalf("expected all 10 concurrent activity tokens preserved, got len=%d ok=%v err=%v", len(devRec.ActivityTokens), ok, err)
 	}
 }
+
+func TestSyncMessagesPreservesRotationAndCacheFields(t *testing.T) {
+	t.Parallel()
+	s1, err := NewStore(filepath.Join(t.TempDir(), "s1.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s1.Close()
+	s2, err := NewStore(filepath.Join(t.TempDir(), "s2.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s2.Close()
+
+	hitRate := 0.8
+	_, err = s1.AppendMessage(ChatMessage{
+		BotID:            "dev",
+		SessionID:        "sess-2",
+		Turn:             0,
+		Role:             "context_rotation",
+		From:             "system",
+		Text:             "Rotated",
+		CacheReadTokens:  12000,
+		CacheWriteTokens: 400,
+		ContextTokens:    15000,
+		CacheHitRate:     &hitRate,
+		Rotation: &ContextRotationRecord{
+			ID:                "rot-1",
+			BotID:             "dev",
+			OldSessionID:      "sess-1",
+			NewSessionID:      "sess-2",
+			Reason:            "cache_rotated",
+			PrevContextTokens: 80000,
+		},
+		OriginHost: "host-a",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	exported, _, err := s1.ExportMessagesSince(0, 10)
+	if err != nil || len(exported) != 1 {
+		t.Fatalf("ExportMessagesSince: len=%d err=%v", len(exported), err)
+	}
+	if exported[0].RotationJSON == "" || exported[0].CacheReadTokens != 12000 || exported[0].ContextTokens != 15000 {
+		t.Fatalf("expected rotation and cache fields exported, got %+v", exported[0])
+	}
+
+	ins, err := s2.ImportMessages(exported)
+	if err != nil || ins != 1 {
+		t.Fatalf("ImportMessages: ins=%d err=%v", ins, err)
+	}
+	listed, err := s2.ListMessages("dev", 10)
+	if err != nil || len(listed) != 1 || listed[0].Rotation == nil || listed[0].Rotation.ID != "rot-1" || listed[0].CacheReadTokens != 12000 {
+		t.Fatalf("ListMessages lost rotation/cache fields after sync: %+v err=%v", listed, err)
+	}
+}
