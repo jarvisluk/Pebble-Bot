@@ -245,6 +245,7 @@ data class DeepLinkRoute(
             "file" -> "file"
             "files" -> "files"
             "desktop" -> "desktop"
+            "terminal" -> "terminal"
             "new" -> "new"
             else -> null
         }

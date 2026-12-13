@@ -948,7 +948,18 @@ fun DesktopScreen(
                                 activeTabId = activeTab?.id.orEmpty(),
                                 inCard = isWide,
                                 onSelect = { tabId -> router.selectStageTab(stageBotKey, tabId) },
-                                onClose = { tabId -> router.closeStageTab(stageBotKey, tabId) },
+                                onClose = { tabId ->
+                                    val closing = stageState.tabs.firstOrNull { it.id == tabId }
+                                    if (closing?.kind == StageKind.TERMINAL) {
+                                        val tid = closing.terminalId?.takeIf { it.isNotBlank() }
+                                            ?: closing.id.removePrefix("terminal:").takeIf { it.isNotBlank() }
+                                        if (tid != null) {
+                                            store.terminalsById.remove(tid)
+                                            scope.launch { runCatching { store.api.deleteTerminal(tid) } }
+                                        }
+                                    }
+                                    router.closeStageTab(stageBotKey, tabId)
+                                },
                                 onNewTab = { router.openNewStageTab(stageBotKey) },
                             )
                         }
@@ -963,7 +974,25 @@ fun DesktopScreen(
                                     store = store,
                                     botId = resolvedBotId.orEmpty(),
                                     canUseFiles = canUseFiles,
+                                    canUseTerminal = store.supports("stage.terminal"),
                                     inWideStage = isWide,
+                                    onOpenTerminal = {
+                                        val bid = resolvedBotId.orEmpty()
+                                        if (bid.isNotBlank()) {
+                                            scope.launch {
+                                                try {
+                                                    val term = store.api.createTerminal(bid)
+                                                    store.terminalsById[term.id] = term
+                                                    router.replaceNewOrOpenStageTab(
+                                                        stageBotKey,
+                                                        StageStateOps.terminalTab(term, store.t("stageTerminalTab")),
+                                                    )
+                                                } catch (e: Exception) {
+                                                    store.showToast(errText(e, store.t("terminalCreateFailed")))
+                                                }
+                                            }
+                                        }
+                                    },
                                     onOpenFiles = {
                                         router.replaceNewOrOpenStageTab(
                                             stageBotKey,
@@ -1150,19 +1179,43 @@ fun DesktopScreen(
                                         }
                                     },
                                 )
-                                StageKind.TASK -> StageTaskView(
-                                    store = store,
-                                    botId = resolvedBotId.orEmpty(),
-                                    taskId = activeTab?.taskId.orEmpty().ifEmpty { activeTab?.id?.removePrefix("task:").orEmpty() },
-                                    inWideStage = isWide,
-                                    onOpenDesktop = { dest ->
-                                        target = dest
-                                        router.openDesktop(dest)
-                                    },
-                                    onOpenRipple = { rid ->
-                                        router.openRippleById(resolvedBotId.orEmpty(), rid)
-                                    },
-                                )
+                                StageKind.TASK -> androidx.compose.runtime.CompositionLocalProvider(
+                                    ai.pebble.android.ui.chat.LocalRunCodeBlock provides if (store.supports("stage.terminal")) {
+                                        { code ->
+                                            val bid = resolvedBotId.orEmpty()
+                                            val tid = activeTab?.taskId.orEmpty().ifEmpty { activeTab?.id?.removePrefix("task:").orEmpty() }
+                                            if (bid.isNotBlank()) {
+                                                scope.launch {
+                                                    try {
+                                                        val term = store.api.runTerminalCommand(bid, code, taskId = tid.ifBlank { null })
+                                                        store.terminalsById[term.id] = term
+                                                        router.openStage(
+                                                            botId = stageBotKey,
+                                                            tab = StageStateOps.terminalTab(term, store.t("stageTerminalTab")),
+                                                            replaceNew = false,
+                                                        )
+                                                    } catch (e: Exception) {
+                                                        store.showToast(errText(e, store.t("terminalCreateFailed")))
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    } else null
+                                ) {
+                                    StageTaskView(
+                                        store = store,
+                                        botId = resolvedBotId.orEmpty(),
+                                        taskId = activeTab?.taskId.orEmpty().ifEmpty { activeTab?.id?.removePrefix("task:").orEmpty() },
+                                        inWideStage = isWide,
+                                        onOpenDesktop = { dest ->
+                                            target = dest
+                                            router.openDesktop(dest)
+                                        },
+                                        onOpenRipple = { rid ->
+                                            router.openRippleById(resolvedBotId.orEmpty(), rid)
+                                        },
+                                    )
+                                }
                                 StageKind.RIPPLE -> StageRippleView(
                                     store = store,
                                     botId = resolvedBotId.orEmpty(),
@@ -1172,6 +1225,16 @@ fun DesktopScreen(
                                         router.openTask(botId = resolvedBotId.orEmpty(), task = task, replaceNew = false)
                                     },
                                 )
+                                StageKind.TERMINAL -> {
+                                    val termId = activeTab?.terminalId.orEmpty().ifEmpty { activeTab?.id?.removePrefix("terminal:").orEmpty() }
+                                    if (termId.isNotBlank()) {
+                                        StageTerminalView(
+                                            store = store,
+                                            terminalId = termId,
+                                            isActive = activeKind == StageKind.TERMINAL,
+                                        )
+                                    }
+                                }
                                 StageKind.BROWSER, StageKind.ARTIFACT, StageKind.MCP_APP -> {
                                     if (activeTab != null) {
                                         StageExtensionPane(

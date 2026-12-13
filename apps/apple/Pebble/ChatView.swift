@@ -829,6 +829,17 @@ struct ChatView: View {
                     CollabPillRow(botId: botId, peerId: peerId, items: items)
                 case let .message(m):
                     MessageBubble(msg: m, soft: pal.soft, botId: botId, inSidebar: inDesktopSidebar, onPreviewMedia: { previewMedia = $0 })
+                        .environment(\.runCodeBlock, hub.supports("stage.terminal") ? { code in
+                            Task {
+                                do {
+                                    let term = try await hub.runScriptInTerminal(botId: botId, command: code)
+                                    let tab = StageStateOps.terminalTab(session: term, defaultTitle: hub.t("stageTerminalTab"))
+                                    router.openStage(botId: botId, tab: tab, replaceNew: false)
+                                } catch {
+                                    hub.showToast(errText(error, hub.t("terminalCreateFailed")))
+                                }
+                            }
+                        } : nil)
                 }
             }
             .padding(.top, row.switchedSide ? 6 : 0)

@@ -82,6 +82,7 @@ final class HubStore {
     var modelNames: [String: [String: String]] = [:]
     var modelsGeneration = 0
     var nodes: [NodeInfo] = []
+    var terminalsById: [String: TerminalSession] = [:]
     var projects: [ProjectItem] = []
     var projectStatuses: [String: ProjectStatus] = [:]
     var projectsLoading = false
@@ -121,6 +122,9 @@ final class HubStore {
     var rippleEventSeq: [String: Int] = [:]
     var pendingStageOpen: StageOpenEvent?
     var pendingChatInsert: PendingChatInsert?
+    var toastMessage: String = ""
+
+    @ObservationIgnored var toastClearTask: Task<Void, Never>? = nil
 
     @ObservationIgnored var activeChat: String?
     @ObservationIgnored var connSeq = 0

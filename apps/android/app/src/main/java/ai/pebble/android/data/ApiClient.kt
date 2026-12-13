@@ -781,6 +781,50 @@ class ApiClient(
             body = mapOf("scheduleMode" to scheduleMode),
         )
 
+    suspend fun listTerminals(botId: String): List<TerminalSession> {
+        val resp: TerminalListResponse = call("/api/bots/${encodeURIComponent(botId)}/terminals")
+        return resp.terminals.orEmpty()
+    }
+
+    suspend fun createTerminal(botId: String, taskId: String? = null, command: String? = null): TerminalSession {
+        val body = buildMap<String, Any?> {
+            if (!taskId.isNullOrBlank()) put("taskId", taskId)
+            if (!command.isNullOrBlank()) put("command", command)
+        }
+        val resp: TerminalSessionEnvelope = call("/api/bots/${encodeURIComponent(botId)}/terminals", method = "POST", body = body)
+        return resp.terminal
+    }
+
+    suspend fun runTerminalCommand(botId: String, command: String, taskId: String? = null): TerminalSession {
+        val body = buildMap<String, Any?> {
+            put("command", command)
+            if (!taskId.isNullOrBlank()) put("taskId", taskId)
+        }
+        val resp: TerminalSessionEnvelope = call("/api/bots/${encodeURIComponent(botId)}/terminals/run", method = "POST", body = body)
+        return resp.terminal
+    }
+
+    suspend fun handbackTerminal(termId: String, selection: String = ""): HandbackTerminalResponse {
+        val body = buildMap<String, Any?> {
+            if (selection.isNotBlank()) put("selection", selection)
+        }
+        return call("/api/terminals/${encodeURIComponent(termId)}/handback", method = "POST", body = body)
+    }
+
+    suspend fun deleteTerminal(termId: String) {
+        rawText("/api/terminals/${encodeURIComponent(termId)}", method = "DELETE")
+    }
+
+    fun terminalWsUrl(termId: String): String {
+        val cleanBase = base.trimEnd('/')
+        val wsBase = when {
+            cleanBase.startsWith("https://", ignoreCase = true) -> "wss://" + cleanBase.substring(8)
+            cleanBase.startsWith("http://", ignoreCase = true) -> "ws://" + cleanBase.substring(7)
+            else -> cleanBase
+        }
+        return "$wsBase/api/terminals/${encodeURIComponent(termId)}/ws?proto=${CLIENT_PROTOCOL}"
+    }
+
 }
 
 class EventStream {
