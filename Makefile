@@ -1,4 +1,4 @@
-.PHONY: worktree-bootstrap ensure-web-deps web build desktop verify-wails app app-fast app-ui app-wails deploy-mac-mini deploy-predator serve chat status vet test test-fast check-i18n check-native check-web check-ui check-arch test-web e2e-remote ios-tunnel ios-sim android-tunnel android-native android-native-debug android-fast regress-sandbox regress-ui regress-parallels provision-linux-vm version version-check version-sync version-plan bump release-prepare release-cli release-macos release-android release-ios release-checksums
+.PHONY: worktree-bootstrap ensure-web-deps clean-caches web build desktop verify-wails app app-fast app-ui app-wails deploy-mac-mini deploy-predator serve chat status vet test test-fast check-i18n check-native check-web check-ui check-arch test-web e2e-remote ios-tunnel ios-sim android-tunnel android-native android-native-debug android-fast regress-sandbox regress-ui regress-parallels provision-linux-vm version version-check version-sync version-plan bump release-prepare release-cli release-macos release-android release-ios release-checksums
 
 VERSION ?= $(shell sed -n 's/^[[:space:]]*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' version.json 2>/dev/null | head -n 1)
 GIT_COMMIT ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
@@ -20,9 +20,13 @@ AGENT_DESKTOP_VERSION ?= 1.0.2
 AGENT_BROWSER_VERSION ?= 0.41.0
 VERIFY_HELPER_VERSIONS ?= 0
 FORCE_REBUILD ?= 0
+PEBBLE_GO_JOBS ?= 6
 
 worktree-bootstrap:
 	./scripts/worktree-bootstrap.sh $(BOOTSTRAP_ARGS)
+
+clean-caches:
+	python3 scripts/build-gc.py $(GC_ARGS)
 
 ensure-web-deps:
 	@set -e; \
@@ -66,7 +70,7 @@ web:
 	$(MAKE) ensure-web-deps; \
 	(cd web && npm run build); \
 	key=$$(cat "$$key_file" 2>/dev/null || true); \
-	FORCE_REBUILD="$(FORCE_REBUILD)" python3 scripts/build-cache.py store --namespace web-dist $${key:+--key "$$key"} --git-path web --salt "node=$$node_ver" --output internal/web/dist --stamp build/.stamps/web-dist.stamp --sentinel index.html
+	FORCE_REBUILD="$(FORCE_REBUILD)" python3 scripts/build-cache.py store --namespace web-dist $${key:+--key "$$key"} --git-path web --salt "node=$$node_ver" --output internal/web/dist --stamp build/.stamps/web-dist.stamp --sentinel index.html --max-entries 3
 
 BIN ?= bin/pebble
 
@@ -82,14 +86,14 @@ build:
 		--extra-path internal/web/dist \
 		--salt "go=$$go_meta" --salt "cgo_flags=$${CGO_CFLAGS:-}|$${CGO_LDFLAGS:-}" --salt "tags=$(GO_TAGS)" --salt "ldflags=$(GO_LDFLAGS)" \
 		--output "$(BIN)" --stamp "$$stamp" --executable --key-out "$$key_file"; then \
-		go build -trimpath $(GO_TAG_FLAGS) -ldflags="$(GO_LDFLAGS)" -o "$(BIN)" ./cmd/pebble; \
+		nice -n 10 go build -p "$(PEBBLE_GO_JOBS)" -trimpath $(GO_TAG_FLAGS) -ldflags="$(GO_LDFLAGS)" -o "$(BIN)" ./cmd/pebble; \
 		key=$$(cat "$$key_file" 2>/dev/null || true); \
 		FORCE_REBUILD="$(FORCE_REBUILD)" python3 scripts/build-cache.py store --namespace go-pebble \
 			$${key:+--key "$$key"} \
 			--git-path cmd/pebble --git-path internal --git-path go.mod --git-path go.sum --git-path scripts/go-build-tags.txt \
 			--extra-path internal/web/dist \
 			--salt "go=$$go_meta" --salt "cgo_flags=$${CGO_CFLAGS:-}|$${CGO_LDFLAGS:-}" --salt "tags=$(GO_TAGS)" --salt "ldflags=$(GO_LDFLAGS)" \
-			--output "$(BIN)" --stamp "$$stamp"; \
+			--output "$(BIN)" --stamp "$$stamp" --max-entries 3; \
 	fi; \
 	if [ "$(BIN)" = "bin/pebble" ]; then ln -sf pebble bin/bot-hub; fi
 

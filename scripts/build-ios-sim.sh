@@ -51,8 +51,10 @@ if python3 "$ROOT/scripts/build-cache.py" fetch "${CACHE_ARGS[@]}" \
   exit 0
 fi
 
-mkdir -p "$XCODE_SHARED_CACHE"
-xcodebuild -project apps/apple/Pebble.xcodeproj -scheme Pebble -configuration Debug -derivedDataPath build/apple-ios-sim \
+XCODE_JOBS="${PEBBLE_XCODE_JOBS:-6}"
+CAS_LIMIT_MB="${PEBBLE_CAS_LIMIT_MB:-2048}"
+mkdir -p "$XCODE_SHARED_CACHE" "$XCODE_SHARED_CACHE/ModuleCache.noindex"
+nice -n 10 xcodebuild -jobs "$XCODE_JOBS" -project apps/apple/Pebble.xcodeproj -scheme Pebble -configuration Debug -derivedDataPath build/apple-ios-sim \
   -destination "generic/platform=iOS Simulator" \
   ARCHS="$ARCH" \
   ONLY_ACTIVE_ARCH=YES \
@@ -63,6 +65,7 @@ xcodebuild -project apps/apple/Pebble.xcodeproj -scheme Pebble -configuration De
   SWIFT_ENABLE_BATCH_MODE=NO \
   COMPILATION_CACHE_ENABLE_CACHING=YES \
   COMPILATION_CACHE_CAS_PATH="$CAS_PATH" \
+  COMPILATION_CACHE_LIMIT_SIZE="$CAS_LIMIT_MB" \
   SWIFT_ENABLE_PREFIX_MAPPING=YES \
   SWIFT_ENABLE_PROJECT_PREFIX_MAPPING=YES \
   SWIFT_OTHER_PREFIX_MAPPINGS="$ROOT=/^repo" \
@@ -70,8 +73,18 @@ xcodebuild -project apps/apple/Pebble.xcodeproj -scheme Pebble -configuration De
   CLANG_ENABLE_PROJECT_PREFIX_MAPPING=YES \
   CLANG_OTHER_PREFIX_MAPPINGS="$ROOT=/^repo" \
   SDK_STAT_CACHE_DIR="$XCODE_SHARED_CACHE" \
+  MODULE_CACHE_DIR="$XCODE_SHARED_CACHE/ModuleCache.noindex" \
   CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO build
 
 KEY="$(cat "$KEY_FILE" 2>/dev/null || true)"
 python3 "$ROOT/scripts/build-cache.py" store "${CACHE_ARGS[@]}" \
-  ${KEY:+--key "$KEY"} --output "$PRODUCT_APP" --stamp "$STAMP_FILE" --sentinel "Pebble"
+  ${KEY:+--key "$KEY"} --output "$PRODUCT_APP" --stamp "$STAMP_FILE" --sentinel "Pebble" --max-entries 2
+
+if [ -f "$ROOT/.git" ] && [ "${PEBBLE_KEEP_DERIVED_DATA:-0}" != "1" ]; then
+  rm -rf build/apple-ios-sim/Build/Intermediates.noindex \
+    build/apple-ios-sim/SDKExplicitPrecompiledModules \
+    build/apple-ios-sim/CompilationCache.noindex \
+    build/apple-ios-sim/ModuleCache.noindex \
+    build/apple-ios-sim/SDKStatCaches.noindex \
+    build/apple-ios-sim/Index.noindex
+fi

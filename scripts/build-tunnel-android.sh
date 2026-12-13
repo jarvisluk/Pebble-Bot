@@ -233,7 +233,7 @@ build_abi() {
   fi
   CGO_ENABLED=1 GOOS=android GOARCH="$goarch" CC="$cc" \
     CGO_LDFLAGS="-Wl,-z,max-page-size=16384" \
-    go build -trimpath ${tag_args[@]+"${tag_args[@]}"} -ldflags="-s -w" -buildmode=c-shared \
+    nice -n 10 go build -p "${PEBBLE_GO_JOBS:-4}" -trimpath ${tag_args[@]+"${tag_args[@]}"} -ldflags="-s -w" -buildmode=c-shared \
     -o "$OUT_BASE/$abi/libbothub.so" "$ROOT/cmd/libbothub"
   printf '%s\n' "${BASE_HASH}_${abi}" > "$OUT_BASE/$abi/.build-hash"
 }
@@ -313,5 +313,30 @@ for abi in "${ABIS[@]}"; do
     publish_cache "$TMP_CACHE" "$abi_cache" "${FORCE_TUNNEL_REBUILD:-0}"
   fi
 done
+
+if command -v python3 >/dev/null 2>&1; then
+  python3 - "$CACHE_ROOT" "${PEBBLE_TUNNEL_CACHE_MAX:-3}" <<'PY' 2>/dev/null || true
+import shutil, sys
+from pathlib import Path
+root = Path(sys.argv[1])
+keep = max(1, int(sys.argv[2]))
+groups = {}
+for p in root.iterdir():
+    if p.name.startswith(".") or p.name.endswith(".lock") or not p.is_dir():
+        continue
+    if p.name.startswith("abi-arm64-v8a-"):
+        g = "arm64-v8a"
+    elif p.name.startswith("abi-x86_64-"):
+        g = "x86_64"
+    else:
+        g = "legacy"
+    groups.setdefault(g, []).append(p)
+for g, items in groups.items():
+    items.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+    limit = 0 if g == "legacy" else keep
+    for old in items[limit:]:
+        shutil.rmtree(old, ignore_errors=True)
+PY
+fi
 
 echo "Built Android jniLibs under $OUT_BASE (abis ${ABIS_NORM}, synced to $NATIVE_LIBS)"

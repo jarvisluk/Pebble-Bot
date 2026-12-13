@@ -213,10 +213,11 @@ build_sidecar() {
   if [ -n "$GO_TAGS" ]; then
     tag_args=(-tags="$GO_TAGS")
   fi
-  go build -trimpath ${tag_args[@]+"${tag_args[@]}"} -ldflags="$GO_LDFLAGS" -o "$SIDECAR_OUT" ./cmd/pebble
+  local go_jobs="${PEBBLE_GO_JOBS:-6}"
+  nice -n 10 go build -p "$go_jobs" -trimpath ${tag_args[@]+"${tag_args[@]}"} -ldflags="$GO_LDFLAGS" -o "$SIDECAR_OUT" ./cmd/pebble
   if [ "$SIDECAR_OUT" = "bin/pebble" ]; then ln -sf pebble bin/bot-hub; fi
   python3 "$ROOT/scripts/build-cache.py" store "${SIDECAR_CACHE_ARGS[@]}" \
-    --key "$SIDECAR_KEY" --output "$SIDECAR_OUT" --stamp "$stamp"
+    --key "$SIDECAR_KEY" --output "$SIDECAR_OUT" --stamp "$stamp" --max-entries 3
 }
 
 build_xcode() {
@@ -231,8 +232,10 @@ build_xcode() {
   if [ "$APP_CONFIG" = "Release" ] && [ "$WHOLE_MODULE" != "1" ]; then
     extra_args+=(SWIFT_COMPILATION_MODE=incremental SWIFT_OPTIMIZATION_LEVEL=-O)
   fi
-  mkdir -p "$XCODE_SHARED_CACHE"
-  xcodebuild -project apps/apple/Pebble.xcodeproj -scheme PebbleMac -configuration "$APP_CONFIG" -derivedDataPath build/apple-mac \
+  local xcode_jobs="${PEBBLE_XCODE_JOBS:-6}"
+  local cas_limit_mb="${PEBBLE_CAS_LIMIT_MB:-2048}"
+  mkdir -p "$XCODE_SHARED_CACHE" "$XCODE_SHARED_CACHE/ModuleCache.noindex"
+  nice -n 10 xcodebuild -jobs "$xcode_jobs" -project apps/apple/Pebble.xcodeproj -scheme PebbleMac -configuration "$APP_CONFIG" -derivedDataPath build/apple-mac \
     -destination "platform=macOS,arch=$ARCH" ONLY_ACTIVE_ARCH=YES \
     ${extra_args[@]+"${extra_args[@]}"} \
     PEBBLE_GIT_COMMIT="$GIT_COMMIT" \
@@ -241,6 +244,7 @@ build_xcode() {
     SWIFT_ENABLE_BATCH_MODE=NO \
     COMPILATION_CACHE_ENABLE_CACHING=YES \
     COMPILATION_CACHE_CAS_PATH="$CAS_PATH" \
+    COMPILATION_CACHE_LIMIT_SIZE="$cas_limit_mb" \
     SWIFT_ENABLE_PREFIX_MAPPING=YES \
     SWIFT_ENABLE_PROJECT_PREFIX_MAPPING=YES \
     SWIFT_OTHER_PREFIX_MAPPINGS="$ROOT=/^repo" \
@@ -248,9 +252,18 @@ build_xcode() {
     CLANG_ENABLE_PROJECT_PREFIX_MAPPING=YES \
     CLANG_OTHER_PREFIX_MAPPINGS="$ROOT=/^repo" \
     SDK_STAT_CACHE_DIR="$XCODE_SHARED_CACHE" \
+    MODULE_CACHE_DIR="$XCODE_SHARED_CACHE/ModuleCache.noindex" \
     CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO build
   python3 "$ROOT/scripts/build-cache.py" store "${APPLE_CACHE_ARGS[@]}" \
-    --key "$APPLE_KEY" --output "$PRODUCT_APP" --stamp "$PRODUCT_STAMP" --sentinel "Contents/MacOS/Pebble"
+    --key "$APPLE_KEY" --output "$PRODUCT_APP" --stamp "$PRODUCT_STAMP" --sentinel "Contents/MacOS/Pebble" --max-entries 2
+  if [ -f "$ROOT/.git" ] && [ "${PEBBLE_KEEP_DERIVED_DATA:-0}" != "1" ]; then
+    rm -rf build/apple-mac/Build/Intermediates.noindex \
+      build/apple-mac/SDKExplicitPrecompiledModules \
+      build/apple-mac/CompilationCache.noindex \
+      build/apple-mac/ModuleCache.noindex \
+      build/apple-mac/SDKStatCaches.noindex \
+      build/apple-mac/Index.noindex
+  fi
 }
 
 go_pid=""
@@ -379,4 +392,4 @@ if [ "$NEED_SIDECAR" = "1" ]; then
 fi
 python3 "$ROOT/scripts/build-cache.py" store \
   --root "$ROOT" --namespace "macos-bundle-signed" --key "$BUNDLE_KEY" \
-  --output "$APP" --stamp "$BUNDLE_STAMP" --sentinel "Contents/MacOS/Pebble" --max-entries 4
+  --output "$APP" --stamp "$BUNDLE_STAMP" --sentinel "Contents/MacOS/Pebble" --max-entries 2
