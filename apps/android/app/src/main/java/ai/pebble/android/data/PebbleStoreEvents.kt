@@ -138,14 +138,23 @@ private fun PebbleStore.handleEvent(type: String, p: JsonObject, url: String, to
             val m = runCatching { HubJson.decodeFromJsonElement<ChatMessage>(p) }.getOrNull() ?: return
             if (m.role == "agent_reply") {
                 val prevLive = liveTurns[bid]
-                val prevKey = prevLive?.turnId?.takeIf { it.isNotEmpty() } ?: "live_$bid"
-                if (expandedReplyKeys.remove(prevKey) == true && m.id.isNotEmpty()) {
-                    expandedReplyKeys[m.id] = true
+                val matchesLive = prevLive != null &&
+                    (prevLive.turn == null || prevLive.turn <= 0 || m.turn == null || m.turn <= 0 || m.turn == prevLive.turn) &&
+                    (prevLive.sessionId.isNullOrEmpty() || m.sessionId.isNullOrEmpty() || prevLive.sessionId == m.sessionId)
+                if (matchesLive) {
+                    val prevKey = prevLive?.turnId?.takeIf { it.isNotEmpty() } ?: "live_$bid"
+                    if (expandedReplyKeys.remove(prevKey) == true && m.id.isNotEmpty()) {
+                        expandedReplyKeys[m.id] = true
+                    }
+                    clearLiveTurn(bid)
                 }
-                clearLiveTurn(bid)
             } else if (m.role == "assistant") {
+                val isTurnFinal = (m.durationMs ?: 0.0) > 0.0 ||
+                    (m.costUsd ?: 0.0) > 0.0 ||
+                    (m.contextTokens ?: 0) > 0 ||
+                    !m.tools.isNullOrEmpty()
                 val prevLive = liveTurns[bid]
-                if (prevLive != null && prevLive.turn != null && prevLive.turn > 0 && m.turn == prevLive.turn &&
+                if (isTurnFinal && prevLive != null && prevLive.turn != null && prevLive.turn > 0 && m.turn == prevLive.turn &&
                     (prevLive.sessionId.isNullOrEmpty() || prevLive.sessionId == m.sessionId)
                 ) {
                     clearLiveTurn(bid)

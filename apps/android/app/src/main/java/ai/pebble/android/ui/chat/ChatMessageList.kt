@@ -109,21 +109,52 @@ import ai.pebble.android.ui.theme.PebbleIcons
 
 internal fun orderMessagesForDisplay(messages: List<ChatMessage>): List<ChatMessage> {
     val out = ArrayList<ChatMessage>(messages.size)
+    fun hasEarlierSameTurn(beforeIdx: Int, turn: Int, session: String): Boolean {
+        for (i in (beforeIdx - 1) downTo 0) {
+            val m = out[i]
+            if (m.role != "user" && m.role != "assistant" && m.role != "stage" && m.role != "card" && m.role != "bot_out" && m.role != "bot_in") {
+                return false
+            }
+            val ms = m.sessionId.orEmpty()
+            if (session.isNotEmpty() && ms.isNotEmpty() && ms != session) return false
+            val mt = m.turn ?: 0
+            if (mt == turn && (session.isEmpty() || ms == session || m.role == "user")) return true
+            if (m.role == "user" && (mt > turn || mt == 0)) continue
+            return false
+        }
+        return false
+    }
     for (m in messages) {
         if (m.role == "agent_reply") {
             val mTurn = m.turn ?: 0
             val mSession = m.sessionId.orEmpty()
+            if (mTurn <= 0) {
+                out.add(m)
+                continue
+            }
             var idx = out.size
             while (idx > 0) {
                 val prev = out[idx - 1]
-                if (prev.role != "assistant" && prev.role != "stage" && prev.role != "card") break
                 val prevTurn = prev.turn ?: 0
                 val prevSession = prev.sessionId.orEmpty()
-                if (prevTurn == mTurn && prevSession == mSession) {
+                if ((prev.role == "assistant" || prev.role == "stage" || prev.role == "card" || prev.role == "bot_out" || prev.role == "bot_in") &&
+                    prevTurn == mTurn &&
+                    prevSession == mSession
+                ) {
                     idx -= 1
-                } else {
-                    break
+                    continue
                 }
+                if (prev.role == "user" && (mSession.isEmpty() || prevSession.isEmpty() || prevSession == mSession)) {
+                    if (prevTurn > mTurn && (mSession.isEmpty() || prevSession == mSession)) {
+                        idx -= 1
+                        continue
+                    }
+                    if ((prevTurn == mTurn || prevTurn == 0) && hasEarlierSameTurn(idx - 1, mTurn, mSession)) {
+                        idx -= 1
+                        continue
+                    }
+                }
+                break
             }
             out.add(idx, m)
         } else {
@@ -186,30 +217,41 @@ internal fun findLiveTurnInsertIndex(
 
     var idx = entries.size
     while (idx > 0) {
-        val entry = entries[idx - 1] as? TimelineEntry.Message ?: break
-        val msg = entry.msg
-        val msgTurn = msg.turn ?: 0
-        when (msg.role) {
-            "assistant", "stage", "card" -> {
-                if (hasTurn && msgTurn == turn && sameSessionStrict(msg)) {
+        when (val prevEntry = entries[idx - 1]) {
+            is TimelineEntry.Collab -> {
+                val first = prevEntry.items.firstOrNull()
+                if (hasTurn && first != null && sameSessionStrict(first) && (first.turn ?: 0) == turn) {
                     idx -= 1
-                } else {
-                    break
+                    continue
+                }
+                break
+            }
+            is TimelineEntry.Message -> {
+                val msg = prevEntry.msg
+                val msgTurn = msg.turn ?: 0
+                when (msg.role) {
+                    "assistant", "stage", "card" -> {
+                        if (hasTurn && msgTurn == turn && sameSessionStrict(msg)) {
+                            idx -= 1
+                        } else {
+                            break
+                        }
+                    }
+                    "user" -> {
+                        val strictlyFutureTurn = hasTurn && msgTurn > turn!! && sameSessionStrict(msg)
+                        val matchesTurnOrNewer = !hasTurn || msgTurn == 0 || msgTurn >= turn!!
+                        val queuedByTime = sameSession(msg) && matchesTurnOrNewer && isAfterLiveStart(msg)
+                        val queuedByCount = remainingQueued > 0 && sameSession(msg) && matchesTurnOrNewer && hasEarlierCurrentTurnEntry(idx - 1)
+                        if (strictlyFutureTurn || queuedByTime || queuedByCount) {
+                            idx -= 1
+                            if (remainingQueued > 0) remainingQueued -= 1
+                        } else {
+                            break
+                        }
+                    }
+                    else -> break
                 }
             }
-            "user" -> {
-                val strictlyFutureTurn = hasTurn && msgTurn > turn!! && sameSessionStrict(msg)
-                val matchesTurnOrNewer = !hasTurn || msgTurn == 0 || msgTurn >= turn!!
-                val queuedByTime = sameSession(msg) && matchesTurnOrNewer && isAfterLiveStart(msg)
-                val queuedByCount = remainingQueued > 0 && sameSession(msg) && matchesTurnOrNewer && hasEarlierCurrentTurnEntry(idx - 1)
-                if (strictlyFutureTurn || queuedByTime || queuedByCount) {
-                    idx -= 1
-                    if (remainingQueued > 0) remainingQueued -= 1
-                } else {
-                    break
-                }
-            }
-            else -> break
         }
     }
     return idx
@@ -287,6 +329,16 @@ internal fun ChatMessageList(
     var heldFinalMsgId by remember(botId) { mutableStateOf<String?>(null) }
     var cachedLive by remember(botId) { mutableStateOf<ai.pebble.android.data.LiveTurn?>(null) }
     var cachedMsgCount by remember(botId) { mutableStateOf(0) }
+    var cachedLastAssistantId by remember(botId) { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(botId, departingInterim?.key) {
+        val snapKey = departingInterim?.key ?: return@LaunchedEffect
+        kotlinx.coroutines.delay(750L)
+        if (departingInterim?.key == snapKey) {
+            heldFinalMsgId = null
+            departingInterim = null
+        }
+    }
 
     LaunchedEffect(botId, currentLive, bot?.compacting) {
         if (currentLive != null) {
@@ -294,19 +346,32 @@ internal fun ChatMessageList(
             heldFinalMsgId = null
             if (cachedLive?.turnId != currentLive.turnId) {
                 cachedMsgCount = timelineEntries.size
+                cachedLastAssistantId = timelineEntries.lastOrNull {
+                    (it as? TimelineEntry.Message)?.msg?.role == "assistant"
+                }?.let { (it as TimelineEntry.Message).msg.id }
             }
             cachedLive = currentLive
         } else if (cachedLive != null) {
             val prev = cachedLive!!
             val prevText = prev.interimText.orEmpty().trim()
             if (prevText.isNotEmpty() && bot?.compacting != true) {
-                val newestMsg = (timelineEntries.lastOrNull() as? TimelineEntry.Message)?.msg
-                val newlyArrivedAssistant = newestMsg != null &&
-                    newestMsg.role == "assistant" &&
-                    ((prev.turn != null && prev.turn > 0 && newestMsg.turn == prev.turn &&
-                        (prev.sessionId.isNullOrEmpty() || newestMsg.sessionId == prev.sessionId)) ||
-                        timelineEntries.size > cachedMsgCount)
-                heldFinalMsgId = if (newlyArrivedAssistant) newestMsg?.id else null
+                var matchedFinalId: String? = null
+                for (i in timelineEntries.lastIndex downTo 0) {
+                    val m = (timelineEntries[i] as? TimelineEntry.Message)?.msg ?: continue
+                    if (m.role == "system" || m.role == "context_rotation") break
+                    if (m.role == "assistant") {
+                        if (m.id == cachedLastAssistantId) break
+                        val sameTurn = prev.turn != null && prev.turn > 0 && m.turn == prev.turn &&
+                            (prev.sessionId.isNullOrEmpty() || m.sessionId == prev.sessionId)
+                        val newlyAdded = i >= cachedMsgCount &&
+                            (prev.sessionId.isNullOrEmpty() || m.sessionId.isNullOrEmpty() || m.sessionId == prev.sessionId)
+                        if (sameTurn || newlyAdded) {
+                            matchedFinalId = m.id
+                        }
+                        break
+                    }
+                }
+                heldFinalMsgId = matchedFinalId
                 val lt = prev.lastTool.orEmpty()
                 departingInterim = DepartingInterimSnapshot(
                     key = "${prev.turnId}_${UUID.randomUUID()}",
@@ -318,6 +383,9 @@ internal fun ChatMessageList(
                     } else {
                         store.t("thinking")
                     },
+                    sessionId = prev.sessionId,
+                    turn = prev.turn,
+                    startedAt = prev.startedAt,
                 )
             }
             cachedLive = null
@@ -373,7 +441,8 @@ internal fun ChatMessageList(
         }
         val queuedCount = (bot?.queued ?: 0).coerceAtLeast(0)
         val hasInlineLive = currentLive != null && bot?.compacting != true
-        val hasInlineFallbackBusy = !hasInlineLive && departingInterim == null && bot?.compacting != true && bot?.isBusy == true
+        val hasInlineDeparting = !hasInlineLive && departingInterim != null && bot?.compacting != true
+        val hasInlineFallbackBusy = !hasInlineLive && !hasInlineDeparting && bot?.compacting != true && bot?.isBusy == true
         val liveInsertIdx = when {
             hasInlineLive -> findLiveTurnInsertIndex(
                 entries = visibleEntries,
@@ -381,6 +450,13 @@ internal fun ChatMessageList(
                 turn = currentLive.turn,
                 queuedCount = queuedCount,
                 liveStartedAtMs = currentLive.startedAt,
+            )
+            hasInlineDeparting -> findLiveTurnInsertIndex(
+                entries = visibleEntries,
+                sessionId = departingInterim!!.sessionId,
+                turn = departingInterim!!.turn,
+                queuedCount = queuedCount,
+                liveStartedAtMs = departingInterim!!.startedAt,
             )
             hasInlineFallbackBusy && queuedCount > 0 -> findLiveTurnInsertIndex(
                 entries = visibleEntries,
@@ -499,6 +575,32 @@ internal fun ChatMessageList(
                         liveTurn = currentLive!!,
                         inSidebar = inDesktopSidebar,
                         expandKey = currentLive.turnId.ifEmpty { "live_$botId" },
+                    )
+                }
+            }
+        } else if (hasInlineDeparting && liveInsertIdx < visibleEntries.size) {
+            val snap = departingInterim!!
+            item(key = "departing_${snap.key}") {
+                Box(
+                    modifier = Modifier
+                        .widthIn(max = ChatThreadMaxWidth)
+                        .fillMaxWidth()
+                        .padding(vertical = 4.dp),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    DepartingInterimVapor(
+                        store = store,
+                        snapshot = snap,
+                        inSidebar = inDesktopSidebar,
+                        onSwap = {
+                            heldFinalMsgId = null
+                            onLayoutSettled()
+                        },
+                        onDone = {
+                            heldFinalMsgId = null
+                            departingInterim = null
+                            onLayoutSettled()
+                        },
                     )
                 }
             }
@@ -667,29 +769,31 @@ internal fun ChatMessageList(
                 }
             }
         } else if (departingInterim != null) {
-            val snap = departingInterim!!
-            item(key = "departing_${snap.key}") {
-                Box(
-                    modifier = Modifier
-                        .widthIn(max = ChatThreadMaxWidth)
-                        .fillMaxWidth()
-                        .padding(vertical = 4.dp),
-                    contentAlignment = Alignment.CenterStart,
-                ) {
-                    DepartingInterimVapor(
-                        store = store,
-                        snapshot = snap,
-                        inSidebar = inDesktopSidebar,
-                        onSwap = {
-                            heldFinalMsgId = null
-                            onLayoutSettled()
-                        },
-                        onDone = {
-                            heldFinalMsgId = null
-                            departingInterim = null
-                            onLayoutSettled()
-                        },
-                    )
+            if (liveInsertIdx >= visibleEntries.size) {
+                val snap = departingInterim!!
+                item(key = "departing_${snap.key}") {
+                    Box(
+                        modifier = Modifier
+                            .widthIn(max = ChatThreadMaxWidth)
+                            .fillMaxWidth()
+                            .padding(vertical = 4.dp),
+                        contentAlignment = Alignment.CenterStart,
+                    ) {
+                        DepartingInterimVapor(
+                            store = store,
+                            snapshot = snap,
+                            inSidebar = inDesktopSidebar,
+                            onSwap = {
+                                heldFinalMsgId = null
+                                onLayoutSettled()
+                            },
+                            onDone = {
+                                heldFinalMsgId = null
+                                departingInterim = null
+                                onLayoutSettled()
+                            },
+                        )
+                    }
                 }
             }
         } else if (bot?.isBusy == true && liveInsertIdx >= visibleEntries.size) {

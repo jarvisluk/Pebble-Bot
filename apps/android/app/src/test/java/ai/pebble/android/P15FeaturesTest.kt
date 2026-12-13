@@ -15,16 +15,23 @@ import ai.pebble.android.data.JoinResolutionChoice
 import ai.pebble.android.data.PendingApproval
 import ai.pebble.android.data.PendingQuestion
 import ai.pebble.android.data.ScreenState
+import ai.pebble.android.data.BotTaskEvent
 import ai.pebble.android.data.isWorkingCloneStatus
 import ai.pebble.android.data.mapToJsonObject
 import ai.pebble.android.data.parseHubErrorDetails
+import ai.pebble.android.data.pickLastPreviewMessage
+import ai.pebble.android.data.shouldSuppressAgentReplyPreview
 import ai.pebble.android.i18n.enStrings
 import ai.pebble.android.i18n.zhStrings
 import ai.pebble.android.ui.chat.TimelineEntry
 import ai.pebble.android.ui.chat.cloneAttributionBadgeText
 import ai.pebble.android.ui.chat.findLiveTurnInsertIndex
+import ai.pebble.android.ui.chat.orderMessagesForDisplay
 import ai.pebble.android.ui.desktop.DesktopControlMessage
 import ai.pebble.android.ui.desktop.DesktopV2Protocol
+import ai.pebble.android.ui.desktop.SubBotStreamItem
+import ai.pebble.android.ui.desktop.buildLiveTaskSteps
+import ai.pebble.android.ui.desktop.findSubBotLiveInsertIndex
 import ai.pebble.android.ui.desktop.parseControlTextMessage
 import ai.pebble.android.ui.settings.clusterJoinStatusLabel
 import ai.pebble.android.ui.settings.clusterJoinStrategyLabel
@@ -452,6 +459,64 @@ class P15FeaturesTest {
                 liveStartedAtMs = liveStartMs,
             ),
         )
+
+        val withCollabAndQueued = listOf(
+            TimelineEntry.Message(ChatMessage(id = "u3", role = "user", sessionId = "s1", turn = 3)),
+            TimelineEntry.Collab(
+                id = "c1",
+                peerId = "b2",
+                items = listOf(ChatMessage(id = "co1", role = "bot_out", sessionId = "s1", turn = 3)),
+                createdAt = null,
+            ),
+            TimelineEntry.Message(ChatMessage(id = "uq1", role = "user", sessionId = "s1", turn = 3)),
+        )
+        assertEquals(1, findLiveTurnInsertIndex(withCollabAndQueued, "s1", 3, queuedCount = 1))
+
+        val retryHistory = listOf(
+            ChatMessage(id = "u_fail", role = "user", sessionId = "s1", turn = 3, text = "first"),
+            ChatMessage(id = "a_partial", role = "assistant", sessionId = "s1", turn = 3, text = "partial"),
+            ChatMessage(id = "err1", role = "system", from = "error", sessionId = "s1", turn = 3, text = "interrupted"),
+            ChatMessage(id = "u_retry", role = "user", sessionId = "s1", turn = 3, text = "continue"),
+            ChatMessage(id = "r_retry", role = "agent_reply", sessionId = "s1", turn = 3, text = "done"),
+        )
+        assertFalse(shouldSuppressAgentReplyPreview(retryHistory.last(), retryHistory[3], retryHistory))
+        assertEquals("r_retry", pickLastPreviewMessage(retryHistory)?.id)
+
+        val interleavedOrder = orderMessagesForDisplay(
+            listOf(
+                ChatMessage(id = "u1", role = "user", sessionId = "s1", turn = 3),
+                ChatMessage(id = "a1", role = "assistant", sessionId = "s1", turn = 3),
+                ChatMessage(id = "uq", role = "user", sessionId = "s1", turn = 3),
+                ChatMessage(id = "a2", role = "assistant", sessionId = "s1", turn = 3),
+                ChatMessage(id = "r1", role = "agent_reply", sessionId = "s1", turn = 3),
+            ),
+        ).map { it.id }
+        assertEquals(listOf("u1", "r1", "a1", "uq", "a2"), interleavedOrder)
+
+        val turnZeroOrder = orderMessagesForDisplay(
+            listOf(
+                ChatMessage(id = "a0", role = "assistant", sessionId = "", turn = 0),
+                ChatMessage(id = "r0", role = "agent_reply", sessionId = "", turn = 0),
+            ),
+        ).map { it.id }
+        assertEquals(listOf("a0", "r0"), turnZeroOrder)
+
+        assertEquals(
+            2,
+            findSubBotLiveInsertIndex(
+                listOf(
+                    SubBotStreamItem.UserMsg("u1", "start", emptyList(), null, false),
+                    SubBotStreamItem.StepsGroup("s1", emptyList(), emptyList(), null),
+                    SubBotStreamItem.UserMsg("u2", "follow-up", emptyList(), null, false),
+                ),
+            ),
+        )
+        val queuedTaskEvents = listOf(
+            BotTaskEvent(seq = 1, taskId = "t1", botId = "b1", eventType = "message", payload = mapToJsonObject(mapOf("role" to "user", "text" to "start"))),
+            BotTaskEvent(seq = 2, taskId = "t1", botId = "b1", eventType = "tool_use", payload = mapToJsonObject(mapOf("tool" to "bash"))),
+            BotTaskEvent(seq = 3, taskId = "t1", botId = "b1", eventType = "message", payload = mapToJsonObject(mapOf("role" to "user", "text" to "follow-up"))),
+        )
+        assertEquals(emptyList<ai.pebble.android.data.LiveTurnStep>(), buildLiveTaskSteps(queuedTaskEvents, listOf("bash×2")))
     }
 
     @Test

@@ -29,31 +29,51 @@ internal fun isSameTurnSession(a: ChatMessage, b: ChatMessage): Boolean {
     return aSid.isNotEmpty() && aSid == bSid
 }
 
+internal fun hasSameAttemptAssistant(
+    messages: List<ChatMessage>,
+    target: ChatMessage,
+    beforeIndex: Int = messages.lastIndex,
+): Boolean {
+    if (messages.isEmpty()) return false
+    val start = beforeIndex.coerceAtMost(messages.lastIndex)
+    for (i in start downTo 0) {
+        val other = messages[i]
+        if (other.id.isNotEmpty() && other.id == target.id) continue
+        if (other.role == "user" || other.role == "system" || other.role == "context_rotation") {
+            break
+        }
+        if (other.role == "assistant" && isSameTurnSession(other, target)) {
+            return true
+        }
+    }
+    return false
+}
+
 internal fun shouldSuppressAgentReplyPreview(
     incoming: ChatMessage,
     currentLast: ChatMessage?,
     history: List<ChatMessage>,
 ): Boolean {
     if (incoming.role != "agent_reply") return false
+    if (history.isNotEmpty()) {
+        return hasSameAttemptAssistant(history, incoming)
+    }
     if (currentLast != null && currentLast.role == "assistant" && isSameTurnSession(currentLast, incoming)) {
         return true
     }
-    return history.any { it.role == "assistant" && isSameTurnSession(it, incoming) }
+    return false
 }
 
 internal fun pickLastPreviewMessage(messages: List<ChatMessage>): ChatMessage? {
     for (i in messages.lastIndex downTo 0) {
         val m = messages[i]
         if (m.role == "context_rotation" || m.role == "system") continue
-        if (m.role == "agent_reply") {
-            val hasFormalReply = messages.any { other ->
-                other.role == "assistant" && isSameTurnSession(other, m)
-            }
-            if (hasFormalReply) continue
+        if (m.role == "agent_reply" && hasSameAttemptAssistant(messages, m, i - 1)) {
+            continue
         }
         return m
     }
-    return messages.lastOrNull { it.role != "context_rotation" }
+    return null
 }
 
 internal fun PebbleStore.cancelPersistJob(botId: String) {

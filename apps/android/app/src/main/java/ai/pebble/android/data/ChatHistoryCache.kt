@@ -67,6 +67,19 @@ private fun insertMessageOrdered(list: MutableList<ChatMessage>, msg: ChatMessag
             return
         }
     }
+    if (isSyntheticLocalMessage(msg)) {
+        val msgInst = parseIsoInstant(msg.createdAt)
+        if (msgInst != null) {
+            val insertAt = list.indexOfFirst { other ->
+                val otherInst = parseIsoInstant(other.createdAt)
+                otherInst != null && otherInst.isAfter(msgInst)
+            }
+            if (insertAt >= 0) {
+                list.add(insertAt, msg)
+                return
+            }
+        }
+    }
     list.add(msg)
 }
 
