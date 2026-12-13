@@ -20,24 +20,6 @@ func buildInitialCardSettingValues(_ items: [ChatCardSetting]) -> [String: JSONV
     return out
 }
 
-private func cardSettingValuesMatch(_ a: JSONValue?, _ b: JSONValue?) -> Bool {
-    switch (a, b) {
-    case (.bool(let x), .bool(let y)):
-        return x == y
-    case (.array(let x), .array(let y)):
-        let xs = x.compactMap(\.stringValue).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
-        let ys = y.compactMap(\.stringValue).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
-        return xs == ys
-    default:
-        if let ix = a?.intValue, let iy = b?.intValue {
-            return ix == iy
-        }
-        let sx = (a?.stringValue ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let sy = (b?.stringValue ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        return sx == sy
-    }
-}
-
 @MainActor
 func formatAppliedCardSettingsSummary(_ items: [ChatCardSetting], hub: HubStore) -> String {
     guard !items.isEmpty else { return "" }
@@ -211,6 +193,29 @@ struct ActionCardSettingsView: View {
         return (item.harness ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    private func handleHarnessChanged(_ item: ChatCardSetting, next: String) {
+        values[item.slotKey] = .string(next)
+        onEdited?()
+        if !next.isEmpty {
+            Task { _ = try? await hub.loadModels(next, force: false) }
+        }
+        if item.key == "bot.harness" {
+            let target = (item.target ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if let permItem = items.first(where: { $0.key == "bot.permissionMode" && ($0.target ?? "").trimmingCharacters(in: .whitespacesAndNewlines) == target }) {
+                let curMode = values[permItem.slotKey]?.stringValue ?? permItem.value?.stringValue ?? ""
+                let clamped = hub.clampPermissionMode(curMode, harnessId: next)
+                if clamped != curMode {
+                    values[permItem.slotKey] = .string(clamped)
+                }
+            }
+            if let sbItem = items.first(where: { $0.key == "bot.workspaceSandbox" && ($0.target ?? "").trimmingCharacters(in: .whitespacesAndNewlines) == target }) {
+                if !hub.supportsNativeSandbox(for: next) {
+                    values[sbItem.slotKey] = .bool(false)
+                }
+            }
+        }
+    }
+
     private var compactHarnessOptions: [(id: String, label: String)] {
         let hasFlag = allHarnesses.contains { $0.supportsCompact != nil }
         var seen: Set<String> = []
@@ -251,25 +256,27 @@ struct ActionCardSettingsView: View {
     @ViewBuilder
     private func settingRow(_ item: ChatCardSetting) -> some View {
         let label = labelFor(item)
-        let isRec = cardSettingValuesMatch(values[item.slotKey] ?? item.value, item.value)
         let control = item.control ?? "text"
 
         switch control {
         case "bool":
-            Toggle(isOn: boolBinding(for: item)) {
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text(label)
-                        .font(AppFont.font(.secondary, weight: .medium))
-                        .foregroundStyle(p.text)
-                    if isRec {
-                        Text(hub.t("cardRecommendedTag"))
-                            .font(AppFont.font(.caption, weight: .medium))
-                            .foregroundStyle(p.sageInk)
-                    }
+            let isSandbox = item.key == "bot.workspaceSandbox"
+            let linkedH = isSandbox ? effectiveHarness(for: item) : ""
+            let sandboxAllowed = !isSandbox || linkedH.isEmpty || hub.supportsNativeSandbox(for: linkedH)
+            Toggle(isOn: Binding(
+                get: { sandboxAllowed && (values[item.slotKey]?.boolValue ?? item.value?.boolValue ?? false) },
+                set: { next in
+                    values[item.slotKey] = .bool(next)
+                    onEdited?()
                 }
+            )) {
+                Text(label)
+                    .font(AppFont.font(.secondary, weight: .medium))
+                    .foregroundStyle(sandboxAllowed ? p.text : p.mute)
             }
             .toggleStyle(.switch)
             .controlSize(platformSwitchControlSize)
+            .disabled(!sandboxAllowed)
             .frame(minHeight: platformIsTouch ? platformMinHitTarget : 28)
 
         case "harness":
@@ -280,18 +287,12 @@ struct ActionCardSettingsView: View {
                 + installedHarnesses.map { ($0.id, $0.title) }
             let cur = stringBinding(for: item).wrappedValue
             VStack(alignment: .leading, spacing: 4) {
-                rowHeader(label: label, isRecommended: isRec)
+                rowHeader(label: label)
                 menuSelect(
                     title: label,
                     selection: Binding(
                         get: { cur },
-                        set: { next in
-                            values[item.slotKey] = .string(next)
-                            onEdited?()
-                            if !next.isEmpty {
-                                Task { _ = try? await hub.loadModels(next, force: false) }
-                            }
-                        }
+                        set: { handleHarnessChanged(item, next: $0) }
                     ),
                     options: opts,
                     fallbackLabel: cur.isEmpty ? emptyLabel : harnessLabelForSelection(cur, from: hub)
@@ -303,7 +304,7 @@ struct ActionCardSettingsView: View {
             let defHarness = hub.settings?.defaultHarness ?? installedHarnesses.first?.id ?? ""
             let placeholder = item.allowEmpty == false ? hub.t("model") : hub.t("rtModelPh")
             VStack(alignment: .leading, spacing: 4) {
-                rowHeader(label: label, isRecommended: isRec)
+                rowHeader(label: label)
                 if effHarness.isEmpty {
                     GlobalModelFieldRow(
                         title: label,
@@ -329,32 +330,47 @@ struct ActionCardSettingsView: View {
             }
 
         case "enum":
-            let opts = (item.choices ?? []).map { ($0.value, choiceLabel($0)) }
-            let cur = stringBinding(for: item).wrappedValue
+            let rawCur = stringBinding(for: item).wrappedValue
+            let baseCur = (item.key == "bot.browserMode" && rawCur.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) ? "auto" : rawCur
+            let linkedH = item.key == "bot.permissionMode" ? effectiveHarness(for: item) : ""
+            let filteredChoices: [ChatCardChoice] = {
+                let all = item.choices ?? []
+                guard item.key == "bot.permissionMode", !linkedH.isEmpty else { return all }
+                let supported = hub.supportedPermissionModes(for: linkedH)
+                return all.filter { supported.contains($0.value) }
+            }()
+            let cur = (item.key == "bot.permissionMode" && !linkedH.isEmpty)
+                ? hub.clampPermissionMode(baseCur, harnessId: linkedH)
+                : baseCur
+            let locked = item.key == "bot.permissionMode" && !linkedH.isEmpty && filteredChoices.count <= 1
+            let opts = filteredChoices.map { ($0.value, choiceLabel($0)) }
             VStack(alignment: .leading, spacing: 4) {
-                rowHeader(label: label, isRecommended: isRec)
+                rowHeader(label: label)
                 menuSelect(
                     title: label,
-                    selection: stringBinding(for: item),
+                    selection: Binding(
+                        get: { cur },
+                        set: { next in
+                            values[item.slotKey] = .string(next)
+                            onEdited?()
+                        }
+                    ),
                     options: opts,
-                    fallbackLabel: cur
+                    fallbackLabel: cur,
+                    locked: locked
                 )
             }
 
         case "desktop_target":
-            let opts: [(String, String)] = [("", hub.t("cardDesktopTargetDefault"))]
-                + hub.desktopTargets.map { tr in
-                    let nm = tr.id == "local" ? hub.t("localDesktopName") : ((tr.name?.isEmpty == false ? tr.name! : tr.id))
-                    return (tr.id, nm)
-                }
             let cur = stringBinding(for: item).wrappedValue
+            let opts = desktopTargetOptions(botId: (item.target ?? "").trimmingCharacters(in: .whitespacesAndNewlines), current: cur)
             VStack(alignment: .leading, spacing: 4) {
-                rowHeader(label: label, isRecommended: isRec)
+                rowHeader(label: label)
                 menuSelect(
                     title: label,
                     selection: stringBinding(for: item),
                     options: opts,
-                    fallbackLabel: cur.isEmpty ? hub.t("cardDesktopTargetDefault") : cur
+                    fallbackLabel: cur.isEmpty ? hub.t("deskBindDefault") : cur
                 )
             }
 
@@ -362,7 +378,7 @@ struct ActionCardSettingsView: View {
             let opts = projectTargetOptions(current: stringBinding(for: item).wrappedValue)
             let cur = stringBinding(for: item).wrappedValue
             VStack(alignment: .leading, spacing: 4) {
-                rowHeader(label: label, isRecommended: isRec)
+                rowHeader(label: label)
                 menuSelect(
                     title: label,
                     selection: stringBinding(for: item),
@@ -378,7 +394,7 @@ struct ActionCardSettingsView: View {
                 : allHarnesses.map { ($0.id, $0.title) }
             let opts = mergedChipOptions(base: base, selected: selected)
             VStack(alignment: .leading, spacing: 4) {
-                rowHeader(label: label, isRecommended: isRec)
+                rowHeader(label: label)
                 chipGroup(options: opts, selected: selected, item: item)
             }
 
@@ -390,13 +406,13 @@ struct ActionCardSettingsView: View {
             }
             let opts = mergedChipOptions(base: base, selected: selected)
             VStack(alignment: .leading, spacing: 4) {
-                rowHeader(label: label, isRecommended: isRec)
+                rowHeader(label: label)
                 chipGroup(options: opts, selected: selected, item: item)
             }
 
         case "int":
             VStack(alignment: .leading, spacing: 4) {
-                rowHeader(label: label, isRecommended: isRec)
+                rowHeader(label: label)
                 HStack(spacing: 6) {
                     TextField(label, text: Binding(
                         get: { values[item.slotKey]?.stringValue ?? item.value?.stringValue ?? "" },
@@ -426,7 +442,7 @@ struct ActionCardSettingsView: View {
 
         case "textarea":
             VStack(alignment: .leading, spacing: 4) {
-                rowHeader(label: label, isRecommended: isRec)
+                rowHeader(label: label)
                 TextField(label, text: stringBinding(for: item), axis: .vertical)
                     .textFieldStyle(.plain)
                     .font(AppFont.font(.secondary, design: .monospaced))
@@ -439,7 +455,7 @@ struct ActionCardSettingsView: View {
 
         default:
             VStack(alignment: .leading, spacing: 4) {
-                rowHeader(label: label, isRecommended: isRec)
+                rowHeader(label: label)
                 TextField(label, text: stringBinding(for: item))
                     .textFieldStyle(.plain)
                     .font(control == "time" ? AppFont.font(.secondary, design: .monospaced) : AppFont.font(.secondary))
@@ -451,70 +467,66 @@ struct ActionCardSettingsView: View {
         }
     }
 
-    private func rowHeader(label: String, isRecommended: Bool) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Text(label)
-                .font(AppFont.font(.caption, weight: .medium))
-                .foregroundStyle(p.text2)
-                .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 8)
-            if isRecommended {
-                Text(hub.t("cardRecommendedTag"))
-                    .font(AppFont.font(.caption, weight: .medium))
-                    .foregroundStyle(p.sageInk)
-                    .fixedSize()
-            }
-        }
-        .padding(.horizontal, 2)
+    private func rowHeader(label: String) -> some View {
+        Text(label)
+            .font(AppFont.font(.caption, weight: .medium))
+            .foregroundStyle(p.text2)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 2)
     }
 
     private func menuSelect(
         title: String,
         selection: Binding<String>,
         options: [(String, String)],
-        fallbackLabel: String
+        fallbackLabel: String,
+        locked: Bool = false
     ) -> some View {
         let currentLabel = options.first(where: { $0.0 == selection.wrappedValue })?.1 ?? fallbackLabel
         return HStack(spacing: 6) {
             Text(currentLabel)
                 .font(AppFont.font(.secondary, weight: .medium))
-                .foregroundStyle(selection.wrappedValue.isEmpty ? p.text2 : p.text)
+                .foregroundStyle(locked ? p.mute : (selection.wrappedValue.isEmpty ? p.text2 : p.text))
                 .lineLimit(1)
                 .truncationMode(.tail)
             Spacer(minLength: 4)
-            Image(systemName: "chevron.up.chevron.down")
-                .font(AppFont.font(.caption, weight: .medium))
-                .foregroundStyle(p.text2)
-                .accessibilityHidden(true)
+            if !locked {
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(AppFont.font(.caption, weight: .medium))
+                    .foregroundStyle(p.text2)
+                    .accessibilityHidden(true)
+            }
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 4)
         .frame(maxWidth: .infinity, minHeight: platformMinHitTarget, alignment: .leading)
         .background(fieldSurface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .accessibilityHidden(true)
+        .accessibilityHidden(!locked)
         .overlay {
-            Menu {
-                ForEach(Array(options.enumerated()), id: \.offset) { _, opt in
-                    Button {
-                        selection.wrappedValue = opt.0
-                    } label: {
-                        if selection.wrappedValue == opt.0 {
-                            Label(opt.1, systemImage: "checkmark")
-                        } else {
-                            Text(opt.1)
+            if !locked {
+                Menu {
+                    ForEach(Array(options.enumerated()), id: \.offset) { _, opt in
+                        Button {
+                            selection.wrappedValue = opt.0
+                        } label: {
+                            if selection.wrappedValue == opt.0 {
+                                Label(opt.1, systemImage: "checkmark")
+                            } else {
+                                Text(opt.1)
+                            }
                         }
                     }
+                } label: {
+                    Color.clear
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                 }
-            } label: {
-                Color.clear
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .hubBorderlessMenu()
+                .menuIndicator(.hidden)
+                .accessibilityLabel(title)
+                .accessibilityValue(currentLabel)
+                .help(title)
             }
-            .hubBorderlessMenu()
-            .menuIndicator(.hidden)
-            .accessibilityLabel(title)
-            .accessibilityValue(currentLabel)
-            .help(title)
         }
     }
 
@@ -558,6 +570,35 @@ struct ActionCardSettingsView: View {
                 }
             }
         }
+    }
+
+    private func desktopTargetOptions(botId: String, current: String) -> [(String, String)] {
+        var seen: Set<String> = ["", "local"]
+        var opts: [(String, String)] = [
+            ("", hub.t("deskBindDefault")),
+            ("local", hub.t("localDesktopName")),
+        ]
+        if let local = hub.desktopTargets.first(where: { $0.id == "local" }), local.virtualSupported == true, !botId.isEmpty {
+            let vId = "virtual:\(botId)"
+            seen.insert(vId)
+            opts.append((vId, hub.t("deskBindLocalVirtual")))
+        }
+        for tr in hub.desktopTargets where tr.id != "local" {
+            let nm = (tr.name?.isEmpty == false ? tr.name! : tr.id)
+            if seen.insert(tr.id).inserted {
+                opts.append((tr.id, nm))
+            }
+            if tr.virtual != true, tr.virtualSupported == true, !botId.isEmpty {
+                let rvId = "\(tr.id):virtual:\(botId)"
+                if seen.insert(rvId).inserted {
+                    opts.append((rvId, hub.t("deskBindRemoteVirtual", ["name": nm])))
+                }
+            }
+        }
+        if !current.isEmpty && !seen.contains(current) {
+            opts.append((current, current))
+        }
+        return opts
     }
 
     private func projectTargetOptions(current: String) -> [(String, String)] {

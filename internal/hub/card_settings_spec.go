@@ -13,16 +13,17 @@ import (
 )
 
 type cardSettingSpec struct {
-	control     string
-	labelKey    string
-	harnessKey  string
-	harness     string
-	allowEmpty  bool
-	min         *int
-	max         *int
-	unit        string
-	choices     []state.ChatCardChoice
-	isBotScoped bool
+	control      string
+	labelKey     string
+	harnessKey   string
+	harness      string
+	allowEmpty   bool
+	min          *int
+	max          *int
+	unit         string
+	choices      []state.ChatCardChoice
+	isBotScoped  bool
+	isNodeScoped bool
 }
 
 func intPtr(v int) *int { return &v }
@@ -38,9 +39,24 @@ var (
 		{Value: "isolated", LabelKey: "browserModeIsolated"},
 		{Value: "attach", LabelKey: "browserModeAttach"},
 	}
+	botAvatarChoices = []state.ChatCardChoice{
+		{Value: "blob", Label: "blob"},
+		{Value: "pebble-1", Label: "pebble-1"},
+		{Value: "pebble-2", Label: "pebble-2"},
+		{Value: "pebble-3", Label: "pebble-3"},
+		{Value: "pebble-4", Label: "pebble-4"},
+		{Value: "pebble-5", Label: "pebble-5"},
+		{Value: "pebble-6", Label: "pebble-6"},
+		{Value: "pebble-7", Label: "pebble-7"},
+	}
 	memoryCoexistenceChoices = []state.ChatCardChoice{
 		{Value: config.MemoryCoexistenceAuto, LabelKey: "cardSettingMemoryCoexistenceAuto"},
 		{Value: config.MemoryCoexistenceIsolated, LabelKey: "cardSettingMemoryCoexistenceIsolated"},
+	}
+	memoryEmbedModeChoices = []state.ChatCardChoice{
+		{Value: "off", LabelKey: "memEmbedModeOff"},
+		{Value: config.MemoryEmbedProviderLocal, LabelKey: "memEmbedModeLocal"},
+		{Value: config.MemoryEmbedProviderCustom, LabelKey: "memEmbedModeCustom"},
 	}
 	memoryEmbedProviderChoices = []state.ChatCardChoice{
 		{Value: config.MemoryEmbedProviderLocal, LabelKey: "memEmbedModeLocal"},
@@ -146,7 +162,7 @@ func (h *Hub) resolveCardSettingSpec(key string) (cardSettingSpec, error) {
 	case "bot.model":
 		return cardSettingSpec{control: "model", labelKey: "cardSettingBotModel", harnessKey: "bot.harness", allowEmpty: true, isBotScoped: true}, nil
 	case "bot.permissionMode":
-		return cardSettingSpec{control: "enum", labelKey: "permMode", choices: permModeChoices, isBotScoped: true}, nil
+		return cardSettingSpec{control: "enum", labelKey: "permMode", harnessKey: "bot.harness", choices: permModeChoices, isBotScoped: true}, nil
 	case "bot.browserMode":
 		return cardSettingSpec{control: "enum", labelKey: "botBrowserMode", choices: browserModeChoices, isBotScoped: true}, nil
 	case "bot.desktopTarget":
@@ -154,7 +170,7 @@ func (h *Hub) resolveCardSettingSpec(key string) (cardSettingSpec, error) {
 	case "bot.projectTarget":
 		return cardSettingSpec{control: "project_target", labelKey: "botProjectTarget", allowEmpty: true, isBotScoped: true}, nil
 	case "bot.workspaceSandbox":
-		return cardSettingSpec{control: "bool", labelKey: "botWorkspaceSandbox", isBotScoped: true}, nil
+		return cardSettingSpec{control: "bool", labelKey: "botWorkspaceSandbox", harnessKey: "bot.harness", isBotScoped: true}, nil
 	case "bot.privateSessions":
 		return cardSettingSpec{control: "bool", labelKey: "cardSettingPrivateSessions", isBotScoped: true}, nil
 	case "bot.coordinatorCanApprove":
@@ -163,6 +179,12 @@ func (h *Hub) resolveCardSettingSpec(key string) (cardSettingSpec, error) {
 		return cardSettingSpec{control: "text", labelKey: "cardSettingBotName", isBotScoped: true}, nil
 	case "bot.description":
 		return cardSettingSpec{control: "text", labelKey: "cardSettingBotDescription", allowEmpty: true, isBotScoped: true}, nil
+	case "bot.instructions":
+		return cardSettingSpec{control: "textarea", labelKey: "cardSettingBotInstructions", allowEmpty: true, isBotScoped: true}, nil
+	case "bot.avatar":
+		return cardSettingSpec{control: "enum", labelKey: "avatarShape", choices: botAvatarChoices, isBotScoped: true}, nil
+	case "bot.color":
+		return cardSettingSpec{control: "text", labelKey: "cardSettingBotColor", allowEmpty: true, isBotScoped: true}, nil
 	case "bot.allowedProjects":
 		return cardSettingSpec{control: "projects", labelKey: "botAllowedProjects", isBotScoped: true}, nil
 	case "memory.enabled":
@@ -181,6 +203,8 @@ func (h *Hub) resolveCardSettingSpec(key string) (cardSettingSpec, error) {
 		return cardSettingSpec{control: "model", labelKey: "memDreamModel", allowEmpty: true}, nil
 	case "memory.dream.minNewMessages":
 		return cardSettingSpec{control: "int", labelKey: "cardSettingMemoryDreamMinMessages", min: intPtr(1), max: intPtr(500)}, nil
+	case "memory.embedding.mode":
+		return cardSettingSpec{control: "enum", labelKey: "cardSettingMemoryEmbedMode", choices: memoryEmbedModeChoices}, nil
 	case "memory.embedding.enabled":
 		return cardSettingSpec{control: "bool", labelKey: "cardSettingMemoryEmbedEnabled"}, nil
 	case "memory.embedding.provider":
@@ -196,9 +220,9 @@ func (h *Hub) resolveCardSettingSpec(key string) (cardSettingSpec, error) {
 	case "memory.embedding.model":
 		return cardSettingSpec{control: "text", labelKey: "cardSettingMemoryEmbedModel", allowEmpty: true}, nil
 	case "node.priorityTier":
-		return cardSettingSpec{control: "enum", labelKey: "nodePriorityLabel", choices: nodePriorityTierChoices}, nil
+		return cardSettingSpec{control: "enum", labelKey: "nodePriorityLabel", choices: nodePriorityTierChoices, isNodeScoped: true}, nil
 	case "node.priorityWeight":
-		return cardSettingSpec{control: "int", labelKey: "cardSettingNodePriorityWeight", min: intPtr(1), max: intPtr(1000)}, nil
+		return cardSettingSpec{control: "int", labelKey: "cardSettingNodePriorityWeight", min: intPtr(1), max: intPtr(1000), isNodeScoped: true}, nil
 	case "general.sharedUserMd":
 		return cardSettingSpec{control: "textarea", labelKey: "cardSettingSharedUserMd", allowEmpty: true}, nil
 	case "update.autoCheck":
@@ -368,6 +392,16 @@ func (h *Hub) coerceAndValidateSettingValue(key string, spec cardSettingSpec, ra
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", key, err)
 		}
+		if key == "bot.browserMode" && s == "" {
+			return "auto", nil
+		}
+		if key == "bot.avatar" {
+			norm, err := config.NormalizeBotAvatar(s)
+			if err != nil {
+				return nil, fmt.Errorf("%s: %w", key, err)
+			}
+			return norm, nil
+		}
 		lower := strings.ToLower(s)
 		for _, ch := range spec.choices {
 			if strings.EqualFold(ch.Value, lower) {
@@ -434,6 +468,13 @@ func (h *Hub) coerceAndValidateSettingValue(key string, spec cardSettingSpec, ra
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", key, err)
 		}
+		if key == "bot.color" {
+			norm, err := config.NormalizeBotColor(s)
+			if err != nil {
+				return nil, fmt.Errorf("%s: %w", key, err)
+			}
+			return norm, nil
+		}
 		if s == "" && !spec.allowEmpty {
 			return nil, fmt.Errorf("%s cannot be empty", key)
 		}
@@ -474,6 +515,10 @@ func (h *Hub) normalizeCardSettings(botID string, raw []state.ChatCardSetting) (
 			if _, ok := h.GetBot(target); !ok {
 				return nil, fmt.Errorf("bot %q not found: %w", target, ErrBotNotFound)
 			}
+		} else if spec.isNodeScoped {
+			if strings.EqualFold(target, "local") {
+				target = ""
+			}
 		} else {
 			target = ""
 		}
@@ -504,29 +549,27 @@ func (h *Hub) normalizeCardSettings(botID string, raw []state.ChatCardSetting) (
 		if len(spec.choices) > 0 {
 			item.Choices = append([]state.ChatCardChoice(nil), spec.choices...)
 		}
-		if spec.control == "model" {
-			if spec.harness != "" {
-				item.Harness = spec.harness
-			} else if explicitH := strings.TrimSpace(r.Harness); explicitH != "" {
-				if err := h.ValidateHarnessKey(explicitH); err != nil {
-					return nil, err
-				}
-				item.Harness = explicitH
+		if spec.harness != "" {
+			item.Harness = spec.harness
+		} else if explicitH := strings.TrimSpace(r.Harness); explicitH != "" && (spec.control == "model" || spec.harnessKey != "") {
+			if err := h.ValidateHarnessKey(explicitH); err != nil {
+				return nil, err
 			}
-			if spec.harnessKey != "" {
-				sibSlot := cardSettingSlotKey(state.ChatCardSetting{Key: spec.harnessKey, Target: target})
-				if presentBySlot[sibSlot] {
-					item.HarnessKey = spec.harnessKey
-				} else if item.Harness == "" {
-					switch spec.harnessKey {
-					case "desktop.harness":
-						item.Harness = curDeskHarness
-					case "defaults.harness":
-						item.Harness = curDefHarness
-					case "bot.harness":
-						if b, ok := h.GetBot(target); ok {
-							item.Harness = b.Harness
-						}
+			item.Harness = explicitH
+		}
+		if spec.harnessKey != "" {
+			sibSlot := cardSettingSlotKey(state.ChatCardSetting{Key: spec.harnessKey, Target: target})
+			if presentBySlot[sibSlot] {
+				item.HarnessKey = spec.harnessKey
+			} else if item.Harness == "" {
+				switch spec.harnessKey {
+				case "desktop.harness":
+					item.Harness = curDeskHarness
+				case "defaults.harness":
+					item.Harness = curDefHarness
+				case "bot.harness":
+					if b, ok := h.GetBot(target); ok {
+						item.Harness = b.Harness
 					}
 				}
 			}

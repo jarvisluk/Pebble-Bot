@@ -139,6 +139,19 @@ func TestChatCardSettingsAllDomainsAndRetryOnValidationError(t *testing.T) {
 		capturedUpdate = patch
 		return nil
 	})
+	var remoteNodeID string
+	var remoteNodeTier string
+	var remoteNodeWeight int
+	h.SetRemoteNodePriorityHook(func(nodeID string, tier *string, weight *int) error {
+		remoteNodeID = nodeID
+		if tier != nil {
+			remoteNodeTier = *tier
+		}
+		if weight != nil {
+			remoteNodeWeight = *weight
+		}
+		return nil
+	})
 
 	preRotate := true
 	preRecent := 12
@@ -167,6 +180,9 @@ func TestChatCardSettingsAllDomainsAndRetryOnValidationError(t *testing.T) {
 			{Key: "bot.privateSessions", Value: true},
 			{Key: "bot.coordinatorCanApprove", Value: true},
 			{Key: "bot.description", Value: "Updated via card"},
+			{Key: "bot.instructions", Value: "Always reply concisely."},
+			{Key: "bot.avatar", Value: "pebble-3"},
+			{Key: "bot.color", Value: "#4a90e2"},
 			{Key: "bot.allowedProjects", Value: []string{}},
 			{Key: "bot.sessionContext.autoCompact", Value: true},
 			{Key: "bot.sessionContext.autoCompactThresholdPct", Value: 75},
@@ -180,12 +196,13 @@ func TestChatCardSettingsAllDomainsAndRetryOnValidationError(t *testing.T) {
 			{Key: "memory.dream.dailyAt", Value: "04:30"},
 			{Key: "memory.dream.model", Value: "gemini-flash"},
 			{Key: "memory.dream.minNewMessages", Value: 15},
-			{Key: "memory.embedding.enabled", Value: true},
-			{Key: "memory.embedding.provider", Value: "local"},
+			{Key: "memory.embedding.mode", Value: "local"},
 			{Key: "memory.embedding.localModel", Value: "qwen3-embedding-0.6b"},
 			{Key: "memory.embedding.idleTimeoutSec", Value: 600},
 			{Key: "node.priorityTier", Value: "primary"},
 			{Key: "node.priorityWeight", Value: 250},
+			{Key: "node.priorityTier", Target: "mac-mini", Value: "on_demand"},
+			{Key: "node.priorityWeight", Target: "mac-mini", Value: 50},
 			{Key: "general.sharedUserMd", Value: "Prefer concise replies."},
 			{Key: "update.autoCheck", Value: false},
 			{Key: "update.autoFollowPeers", Value: false},
@@ -241,8 +258,11 @@ func TestChatCardSettingsAllDomainsAndRetryOnValidationError(t *testing.T) {
 	if bot.CoordinatorCanApprove == nil || !*bot.CoordinatorCanApprove {
 		t.Fatalf("expected bot.CoordinatorCanApprove=true")
 	}
-	if bot.Description != "Updated via card" {
-		t.Fatalf("unexpected bot.Description: %q", bot.Description)
+	if bot.Description != "Updated via card" || bot.Avatar != "pebble-3" || bot.Color != "#4a90e2" {
+		t.Fatalf("unexpected bot profile fields: desc=%q avatar=%q color=%q", bot.Description, bot.Avatar, bot.Color)
+	}
+	if detail, err := h.GetBotDetail("slate"); err != nil || !strings.Contains(detail.Instructions, "Always reply concisely.") {
+		t.Fatalf("expected updated bot instructions, got err=%v detail=%+v", err, detail)
 	}
 	if len(bot.AllowedProjects) != 0 {
 		t.Fatalf("expected cleared AllowedProjects, got %+v", bot.AllowedProjects)
@@ -273,6 +293,9 @@ func TestChatCardSettingsAllDomainsAndRetryOnValidationError(t *testing.T) {
 	nodeSnap := h.NodeSettings()
 	if nodeSnap.PriorityTier != "primary" || nodeSnap.PriorityWeight != 250 {
 		t.Fatalf("unexpected node priority: %+v", nodeSnap)
+	}
+	if remoteNodeID != "mac-mini" || remoteNodeTier != "on_demand" || remoteNodeWeight != 50 {
+		t.Fatalf("unexpected remote node priority hook call: id=%q tier=%q weight=%d", remoteNodeID, remoteNodeTier, remoteNodeWeight)
 	}
 	if strings.TrimSpace(h.SharedUserMD()) != "Prefer concise replies." {
 		t.Fatalf("unexpected sharedUserMd: %q", h.SharedUserMD())

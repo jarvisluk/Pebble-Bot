@@ -59,7 +59,6 @@ import ai.pebble.android.ui.theme.PebbleIcons
 import ai.pebble.android.ui.theme.PebbleSwitch
 import ai.pebble.android.ui.theme.pebbleFieldColors
 import kotlinx.coroutines.launch
-import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.intOrNull
 
@@ -149,23 +148,6 @@ fun formatAppliedCardSettingsSummary(items: List<ChatCardSetting>, store: Pebble
         }
     }
     return items.joinToString(" · ") { "${labelFor(it)}: ${valueFor(it)}" }
-}
-
-private fun cardSettingValuesMatch(draft: Any?, recommended: JsonElement?, control: String): Boolean {
-    return when (control) {
-        "bool" -> (draft as? Boolean ?: false) == (recommended?.asBoolValue() ?: false)
-        "harnesses", "projects" -> {
-            val a = (draft as? List<*>).orEmpty().map { it.toString().trim() }.filter { it.isNotEmpty() }
-            val b = recommended?.asStringList().orEmpty().map { it.trim() }.filter { it.isNotEmpty() }
-            a == b
-        }
-        "int" -> {
-            val a = (draft as? Number)?.toInt() ?: draft?.toString()?.trim()?.toIntOrNull()
-            val b = (recommended as? JsonPrimitive)?.intOrNull ?: recommended?.asDisplayString()?.trim()?.toIntOrNull()
-            if (a != null && b != null) a == b else draft?.toString()?.trim().orEmpty() == recommended?.asDisplayString()?.trim().orEmpty()
-        }
-        else -> draft?.toString()?.trim().orEmpty() == recommended?.asDisplayString()?.trim().orEmpty()
-    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -262,6 +244,30 @@ fun ActionCardSettingsSection(
         return item.harness?.trim().orEmpty()
     }
 
+    fun handleHarnessChanged(item: ChatCardSetting, slot: String, next: String) {
+        onChange(slot, next)
+        if (next.isNotEmpty()) loadModelsFor(next)
+        if (item.key == "bot.harness") {
+            val target = item.target?.trim().orEmpty()
+            val permItem = items.firstOrNull {
+                it.key == "bot.permissionMode" && it.target?.trim().orEmpty() == target
+            }
+            if (permItem != null) {
+                val permSlot = permItem.slotKey
+                val curMode = values[permSlot]?.toString().orEmpty()
+                val clamped = store.clampPermissionMode(curMode, next)
+                if (clamped != curMode) onChange(permSlot, clamped)
+            }
+            val sbItem = items.firstOrNull {
+                it.key == "bot.workspaceSandbox" && it.target?.trim().orEmpty() == target
+            }
+            if (sbItem != null && !store.supportsNativeSandbox(next)) {
+                val sbSlot = sbItem.slotKey
+                if (values[sbSlot] == true) onChange(sbSlot, false)
+            }
+        }
+    }
+
     Column(
         modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -271,39 +277,28 @@ fun ActionCardSettingsSection(
             val curVal = values[slot]
             val control = item.control ?: "text"
             val label = labelFor(item)
-            val isRec = cardSettingValuesMatch(curVal, item.value, control)
 
             when (control) {
                 "bool" -> {
-                    val checked = curVal as? Boolean ?: false
+                    val isSandbox = item.key == "bot.workspaceSandbox"
+                    val linkedH = if (isSandbox) effectiveHarnessFor(item) else ""
+                    val sandboxAllowed = !isSandbox || linkedH.isEmpty() || store.supportsNativeSandbox(linkedH)
+                    val checked = sandboxAllowed && (curVal as? Boolean ?: false)
                     Row(
                         modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Row(
+                        Text(
+                            text = label,
+                            color = if (sandboxAllowed) p.text else p.mute,
+                            fontSize = PebbleFont.secondary,
+                            fontWeight = FontWeight.Medium,
                             modifier = Modifier.weight(1f),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Text(
-                                text = label,
-                                color = p.text,
-                                fontSize = PebbleFont.secondary,
-                                fontWeight = FontWeight.Medium,
-                            )
-                            if (isRec) {
-                                Text(
-                                    text = store.t("cardRecommendedTag"),
-                                    color = p.sageInk,
-                                    fontSize = PebbleFont.caption,
-                                    fontWeight = FontWeight.Medium,
-                                )
-                            }
-                        }
+                        )
                         PebbleSwitch(
                             checked = checked,
-                            enabled = !disabled,
+                            enabled = !disabled && sandboxAllowed,
                             onCheckedChange = { onChange(slot, it) },
                         )
                     }
@@ -322,17 +317,14 @@ fun ActionCardSettingsSection(
                     }
                     val display = if (cur.isEmpty()) emptyLabel else harnessLabelForSelection(cur, store)
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        SettingRowHeader(label = label, isRecommended = isRec, recText = store.t("cardRecommendedTag"))
+                        SettingRowHeader(label = label)
                         CardDropdownField(
                             valueLabel = display,
                             isPlaceholder = cur.isEmpty(),
                             options = opts,
                             disabled = disabled,
                             background = fieldBg,
-                            onSelect = { next ->
-                                onChange(slot, next)
-                                if (next.isNotEmpty()) loadModelsFor(next)
-                            },
+                            onSelect = { next -> handleHarnessChanged(item, slot, next) },
                         )
                     }
                 }
@@ -342,7 +334,7 @@ fun ActionCardSettingsSection(
                     val effHarness = effectiveHarnessFor(item)
                     val placeholder = if (item.allowEmpty == false) store.t("model") else store.t("rtModelPh")
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        SettingRowHeader(label = label, isRecommended = isRec, recText = store.t("cardRecommendedTag"))
+                        SettingRowHeader(label = label)
                         if (effHarness.isEmpty()) {
                             GlobalModelInputWithMenu(
                                 value = cur,
@@ -381,16 +373,30 @@ fun ActionCardSettingsSection(
                 }
 
                 "enum" -> {
-                    val cur = curVal?.toString().orEmpty()
-                    val opts = item.choices.orEmpty().map { it.value to choiceLabel(it) }
+                    val rawCur = curVal?.toString().orEmpty()
+                    val baseCur = if (item.key == "bot.browserMode" && rawCur.isBlank()) "auto" else rawCur
+                    val linkedH = if (item.key == "bot.permissionMode") effectiveHarnessFor(item) else ""
+                    val choices = if (item.key == "bot.permissionMode" && linkedH.isNotEmpty()) {
+                        val supported = store.supportedPermissionModes(linkedH)
+                        item.choices.orEmpty().filter { it.value in supported }
+                    } else {
+                        item.choices.orEmpty()
+                    }
+                    val cur = if (item.key == "bot.permissionMode" && linkedH.isNotEmpty()) {
+                        store.clampPermissionMode(baseCur, linkedH)
+                    } else {
+                        baseCur
+                    }
+                    val locked = item.key == "bot.permissionMode" && linkedH.isNotEmpty() && choices.size <= 1
+                    val opts = choices.map { it.value to choiceLabel(it) }
                     val display = opts.firstOrNull { it.first == cur }?.second ?: cur
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        SettingRowHeader(label = label, isRecommended = isRec, recText = store.t("cardRecommendedTag"))
+                        SettingRowHeader(label = label)
                         CardDropdownField(
                             valueLabel = display,
                             isPlaceholder = cur.isEmpty(),
                             options = opts,
-                            disabled = disabled,
+                            disabled = disabled || locked,
                             background = fieldBg,
                             onSelect = { onChange(slot, it) },
                         )
@@ -399,16 +405,33 @@ fun ActionCardSettingsSection(
 
                 "desktop_target" -> {
                     val cur = curVal?.toString().orEmpty()
+                    val botId = item.target?.trim().orEmpty()
+                    val seen = mutableSetOf("", "local")
                     val opts = buildList {
-                        add("" to store.t("cardDesktopTargetDefault"))
-                        store.desktopTargets.forEach { tr ->
-                            val nm = if (tr.id == "local") store.t("localDesktopName") else tr.name?.takeIf { it.isNotBlank() } ?: tr.id
-                            add(tr.id to nm)
+                        add("" to store.t("deskBindDefault"))
+                        add("local" to store.t("localDesktopName"))
+                        val localEntry = store.desktopTargets.firstOrNull { it.id == "local" }
+                        if (localEntry?.virtualSupported == true && botId.isNotEmpty()) {
+                            val vId = "virtual:$botId"
+                            seen.add(vId)
+                            add(vId to store.t("deskBindLocalVirtual"))
                         }
+                        store.desktopTargets.forEach { tr ->
+                            if (tr.id == "local") return@forEach
+                            val nm = tr.name?.takeIf { it.isNotBlank() } ?: tr.id
+                            if (seen.add(tr.id)) add(tr.id to nm)
+                            if (tr.virtual != true && tr.virtualSupported == true && botId.isNotEmpty()) {
+                                val rvId = "${tr.id}:virtual:$botId"
+                                if (seen.add(rvId)) {
+                                    add(rvId to store.t("deskBindRemoteVirtual", mapOf("name" to nm)))
+                                }
+                            }
+                        }
+                        if (cur.isNotEmpty() && seen.add(cur)) add(cur to cur)
                     }
                     val display = opts.firstOrNull { it.first == cur }?.second ?: cur
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        SettingRowHeader(label = label, isRecommended = isRec, recText = store.t("cardRecommendedTag"))
+                        SettingRowHeader(label = label)
                         CardDropdownField(
                             valueLabel = display,
                             isPlaceholder = cur.isEmpty(),
@@ -441,7 +464,7 @@ fun ActionCardSettingsSection(
                     }
                     val display = opts.firstOrNull { it.first == cur }?.second ?: cur
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        SettingRowHeader(label = label, isRecommended = isRec, recText = store.t("cardRecommendedTag"))
+                        SettingRowHeader(label = label)
                         CardDropdownField(
                             valueLabel = display,
                             isPlaceholder = cur.isEmpty(),
@@ -466,7 +489,7 @@ fun ActionCardSettingsSection(
                         selected.forEach { if (seen.add(it)) add(it to it) }
                     }
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        SettingRowHeader(label = label, isRecommended = isRec, recText = store.t("cardRecommendedTag"))
+                        SettingRowHeader(label = label)
                         FlowRow(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -507,7 +530,7 @@ fun ActionCardSettingsSection(
                 "int" -> {
                     val rawStr = curVal?.toString().orEmpty()
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        SettingRowHeader(label = label, isRecommended = isRec, recText = store.t("cardRecommendedTag"))
+                        SettingRowHeader(label = label)
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
@@ -537,7 +560,7 @@ fun ActionCardSettingsSection(
                 "textarea" -> {
                     val str = curVal?.toString().orEmpty()
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        SettingRowHeader(label = label, isRecommended = isRec, recText = store.t("cardRecommendedTag"))
+                        SettingRowHeader(label = label)
                         OutlinedTextField(
                             value = str,
                             onValueChange = { onChange(slot, it) },
@@ -555,7 +578,7 @@ fun ActionCardSettingsSection(
                 else -> {
                     val str = curVal?.toString().orEmpty()
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        SettingRowHeader(label = label, isRecommended = isRec, recText = store.t("cardRecommendedTag"))
+                        SettingRowHeader(label = label)
                         OutlinedTextField(
                             value = str,
                             onValueChange = { onChange(slot, it) },
@@ -577,29 +600,15 @@ fun ActionCardSettingsSection(
 }
 
 @Composable
-private fun SettingRowHeader(label: String, isRecommended: Boolean, recText: String) {
+private fun SettingRowHeader(label: String) {
     val p = LocalPalette.current
-    Row(
+    Text(
+        text = label,
+        color = p.text2,
+        fontSize = PebbleFont.caption,
+        fontWeight = FontWeight.Medium,
         modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            text = label,
-            color = p.text2,
-            fontSize = PebbleFont.caption,
-            fontWeight = FontWeight.Medium,
-            modifier = Modifier.weight(1f),
-        )
-        if (isRecommended) {
-            Text(
-                text = recText,
-                color = p.sageInk,
-                fontSize = PebbleFont.caption,
-                fontWeight = FontWeight.Medium,
-            )
-        }
-    }
+    )
 }
 
 @Composable
@@ -627,18 +636,20 @@ private fun CardDropdownField(
         ) {
             Text(
                 text = valueLabel,
-                color = if (isPlaceholder) p.text2 else p.text,
+                color = if (disabled) p.mute else if (isPlaceholder) p.text2 else p.text,
                 fontSize = PebbleFont.secondary,
                 fontWeight = FontWeight.Medium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
-            Icon(
-                painter = painterResource(PebbleIcons.ArrowDropDown),
-                contentDescription = null,
-                tint = p.mute,
-            )
+            if (!disabled) {
+                Icon(
+                    painter = painterResource(PebbleIcons.ArrowDropDown),
+                    contentDescription = null,
+                    tint = p.mute,
+                )
+            }
         }
         DropdownMenu(
             expanded = expanded,

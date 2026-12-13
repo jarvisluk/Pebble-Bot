@@ -152,14 +152,6 @@
   color: var(--text-2);
 }
 
-.ac-rec-tag {
-  font-size: var(--fs-xs);
-  font-weight: 500;
-  color: var(--sage-ink);
-  flex: none;
-  white-space: nowrap;
-}
-
 .ac-set-bool-row {
   display: flex;
   align-items: center;
@@ -167,14 +159,6 @@
   gap: 12px;
   min-height: 32px;
   padding: 2px 2px;
-}
-
-.ac-set-bool-lbl {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-  min-width: 0;
-  flex-wrap: wrap;
 }
 
 .ac-set-num-wrap {

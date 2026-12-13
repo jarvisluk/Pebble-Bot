@@ -257,6 +257,10 @@ func NewHTTPServer(h *hub.Hub, cfg config.HTTPConfig) *HTTPServer {
 			_, err := s.updateManager().UpdateConfig(patch)
 			return err
 		})
+		h.SetRemoteNodePriorityHook(func(nodeID string, tier *string, weight *int) error {
+			_, err := s.nodes().SetPriority(nodeID, tier, weight)
+			return err
+		})
 	}
 	mux := http.NewServeMux()
 

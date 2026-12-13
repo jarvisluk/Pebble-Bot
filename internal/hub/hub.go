@@ -323,10 +323,11 @@ type Hub struct {
 	approvalsMu sync.Mutex
 	approvals   map[string]*pendingApprovalEntry
 
-	cardsMu          sync.Mutex
-	resolvingCards   map[string]bool
-	updateConfigMu   sync.RWMutex
-	updateConfigHook func(update.ConfigPatch) error
+	cardsMu                sync.Mutex
+	resolvingCards         map[string]bool
+	cardHooksMu            sync.RWMutex
+	updateConfigHook       func(update.ConfigPatch) error
+	remoteNodePriorityHook func(nodeID string, tier *string, weight *int) error
 
 	allowlistMu  sync.Mutex
 	sessionAllow map[string]map[string]bool

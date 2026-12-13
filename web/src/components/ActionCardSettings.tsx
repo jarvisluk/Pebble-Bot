@@ -8,6 +8,11 @@ import type {
   SettingsData,
 } from '../types';
 import { api } from '../lib/api';
+import {
+  clampPermissionMode,
+  harnessSupportsNativeSandbox,
+  resolveHarnessPermissionModes,
+} from '../lib/composerModel';
 import { harnessSelectionLabel, installedHarnesses as getInstalledHarnesses } from '../lib/harnesses';
 import { translate } from '../lib/i18n';
 import { ModelPickerField } from './ModelPickerField';
@@ -117,23 +122,6 @@ function normalizeStringList(val: unknown): string[] {
   return val.map((v) => String(v).trim()).filter(Boolean);
 }
 
-function valuesMatch(a: unknown, b: unknown): boolean {
-  if (Array.isArray(a) || Array.isArray(b)) {
-    const la = normalizeStringList(a);
-    const lb = normalizeStringList(b);
-    return la.length === lb.length && la.every((v, idx) => v === lb[idx]);
-  }
-  if (typeof a === 'boolean' || typeof b === 'boolean') {
-    return Boolean(a) === Boolean(b);
-  }
-  if (typeof a === 'number' || typeof b === 'number') {
-    const na = typeof a === 'number' ? a : Number(String(a ?? '').trim());
-    const nb = typeof b === 'number' ? b : Number(String(b ?? '').trim());
-    if (Number.isFinite(na) && Number.isFinite(nb)) return na === nb;
-  }
-  return String(a ?? '').trim() === String(b ?? '').trim();
-}
-
 export interface ActionCardSettingsProps {
   items: ChatCardSetting[];
   values: Record<string, unknown>;
@@ -219,6 +207,16 @@ export const ActionCardSettings: React.FC<ActionCardSettingsProps> = ({
     };
   }, [needsProjects]);
 
+  const resolveLinkedHarness = (item: ChatCardSetting): string => {
+    let h = (item.harness || '').trim();
+    if (item.harnessKey) {
+      const sibSlot = item.target ? `${item.target}::${item.harnessKey}` : item.harnessKey;
+      const sibVal = values[sibSlot] ?? values[item.harnessKey];
+      if (typeof sibVal === 'string') h = sibVal.trim();
+    }
+    return h;
+  };
+
   const modelHarnessListKey = useMemo(() => {
     const set = new Set<string>();
     for (const item of items) {
@@ -255,32 +253,55 @@ export const ActionCardSettings: React.FC<ActionCardSettingsProps> = ({
     return out;
   }, [allHarnesses]);
 
+  const handleHarnessChanged = (item: ChatCardSetting, slot: string, nextHarness: string) => {
+    onChange(slot, nextHarness);
+    if (nextHarness && onLoadModels) void onLoadModels(nextHarness);
+    if (item.key === 'bot.harness') {
+      const target = (item.target || '').trim();
+      const permItem = items.find(
+        (it) => it.key === 'bot.permissionMode' && (it.target || '').trim() === target
+      );
+      if (permItem) {
+        const permSlot = settingSlotKey(permItem);
+        const supported = resolveHarnessPermissionModes(nextHarness, allHarnesses);
+        const clamped = clampPermissionMode(String(values[permSlot] ?? ''), supported);
+        if (clamped !== values[permSlot]) onChange(permSlot, clamped);
+      }
+      const sbItem = items.find(
+        (it) => it.key === 'bot.workspaceSandbox' && (it.target || '').trim() === target
+      );
+      if (sbItem && !harnessSupportsNativeSandbox(nextHarness, allHarnesses)) {
+        const sbSlot = settingSlotKey(sbItem);
+        if (values[sbSlot]) onChange(sbSlot, false);
+      }
+    }
+  };
+
   return (
     <div className="ac-settings">
       {items.map((item, idx) => {
         const slot = settingSlotKey(item);
         const curVal = values[slot];
-        const isRec = valuesMatch(curVal, item.value);
         const inputId = `${baseId}-set-${idx}`;
         const label = labelFor(item);
         const control = item.control || 'text';
 
         if (control === 'bool') {
-          const checked = Boolean(curVal);
+          const isSandbox = item.key === 'bot.workspaceSandbox';
+          const linkedHarness = isSandbox ? resolveLinkedHarness(item) : '';
+          const sandboxAllowed = !isSandbox || !linkedHarness || harnessSupportsNativeSandbox(linkedHarness, allHarnesses);
+          const checked = sandboxAllowed && Boolean(curVal);
           return (
             <div key={slot} className="ac-set-bool-row">
-              <div className="ac-set-bool-lbl">
-                <label htmlFor={inputId} className="ac-set-lbl">
-                  {label}
-                </label>
-                {isRec ? <span className="ac-rec-tag">{t('cardRecommendedTag')}</span> : null}
-              </div>
+              <label htmlFor={inputId} className="ac-set-lbl">
+                {label}
+              </label>
               <button
                 id={inputId}
                 type="button"
                 role="switch"
                 aria-checked={checked}
-                disabled={disabled}
+                disabled={disabled || !sandboxAllowed}
                 className={`sw${checked ? ' on' : ''}`}
                 onClick={() => onChange(slot, !checked)}
               />
@@ -293,7 +314,6 @@ export const ActionCardSettings: React.FC<ActionCardSettingsProps> = ({
             <label htmlFor={inputId} className="ac-set-lbl">
               {label}
             </label>
-            {isRec ? <span className="ac-rec-tag">{t('cardRecommendedTag')}</span> : null}
           </div>
         );
 
@@ -308,11 +328,7 @@ export const ActionCardSettings: React.FC<ActionCardSettingsProps> = ({
                 id={inputId}
                 disabled={disabled}
                 value={strVal}
-                onChange={(e) => {
-                  const next = e.target.value;
-                  onChange(slot, next);
-                  if (next && onLoadModels) void onLoadModels(next);
-                }}
+                onChange={(e) => handleHarnessChanged(item, slot, e.target.value)}
               >
                 {item.allowEmpty ? <option value="">{emptyLabel}</option> : null}
                 {strVal && !hasInInstalled ? (
@@ -332,12 +348,7 @@ export const ActionCardSettings: React.FC<ActionCardSettingsProps> = ({
 
         if (control === 'model') {
           const strVal = typeof curVal === 'string' ? curVal : String(curVal ?? '');
-          let effectiveHarness = (item.harness || '').trim();
-          if (item.harnessKey) {
-            const sibSlot = item.target ? `${item.target}::${item.harnessKey}` : item.harnessKey;
-            const sibVal = values[sibSlot] ?? values[item.harnessKey];
-            if (typeof sibVal === 'string') effectiveHarness = sibVal.trim();
-          }
+          const effectiveHarness = resolveLinkedHarness(item);
           const defaultH = settings?.defaultHarness || installedList[0]?.id || '';
           return (
             <div key={slot} className="fld ac-set-row">
@@ -376,15 +387,28 @@ export const ActionCardSettings: React.FC<ActionCardSettingsProps> = ({
         }
 
         if (control === 'enum') {
-          const strVal = typeof curVal === 'string' ? curVal : String(curVal ?? '');
-          const choices = item.choices || [];
+          let strVal = typeof curVal === 'string' ? curVal : String(curVal ?? '');
+          if (item.key === 'bot.browserMode' && !strVal.trim()) {
+            strVal = 'auto';
+          }
+          let choices = item.choices || [];
+          let lockedSingle = false;
+          if (item.key === 'bot.permissionMode') {
+            const linkedH = resolveLinkedHarness(item);
+            if (linkedH) {
+              const supported = resolveHarnessPermissionModes(linkedH, allHarnesses);
+              choices = choices.filter((ch) => supported.includes(ch.value as never));
+              strVal = clampPermissionMode(strVal, supported);
+              lockedSingle = choices.length <= 1;
+            }
+          }
           const hasCurrent = choices.some((c) => c.value === strVal);
           return (
             <div key={slot} className="fld ac-set-row">
               {header}
               <select
                 id={inputId}
-                disabled={disabled}
+                disabled={disabled || lockedSingle}
                 value={strVal}
                 onChange={(e) => onChange(slot, e.target.value)}
               >
@@ -404,7 +428,38 @@ export const ActionCardSettings: React.FC<ActionCardSettingsProps> = ({
 
         if (control === 'desktop_target') {
           const strVal = typeof curVal === 'string' ? curVal : String(curVal ?? '');
-          const hasCurrent = !strVal || desktopTargets.some((tr) => tr.id === strVal);
+          const botId = (item.target || '').trim();
+          const seen = new Set<string>(['', 'local']);
+          const opts: Array<{ value: string; label: string }> = [
+            { value: '', label: t('deskBindDefault') },
+            { value: 'local', label: t('localDesktopName') },
+          ];
+          const localEntry = desktopTargets.find((tr) => tr.id === 'local');
+          if (localEntry?.virtualSupported && botId) {
+            const vId = `virtual:${botId}`;
+            seen.add(vId);
+            opts.push({ value: vId, label: t('deskBindLocalVirtual') });
+          }
+          for (const tr of desktopTargets) {
+            if (tr.id === 'local') continue;
+            if (!seen.has(tr.id)) {
+              seen.add(tr.id);
+              opts.push({ value: tr.id, label: tr.name || tr.id });
+            }
+            if (!tr.virtual && tr.virtualSupported && botId) {
+              const rvId = `${tr.id}:virtual:${botId}`;
+              if (!seen.has(rvId)) {
+                seen.add(rvId);
+                opts.push({
+                  value: rvId,
+                  label: t('deskBindRemoteVirtual', { name: tr.name || tr.id }),
+                });
+              }
+            }
+          }
+          if (strVal && !seen.has(strVal)) {
+            opts.push({ value: strVal, label: strVal });
+          }
           return (
             <div key={slot} className="fld ac-set-row">
               {header}
@@ -414,11 +469,9 @@ export const ActionCardSettings: React.FC<ActionCardSettingsProps> = ({
                 value={strVal}
                 onChange={(e) => onChange(slot, e.target.value)}
               >
-                <option value="">{t('cardDesktopTargetDefault')}</option>
-                {strVal && !hasCurrent ? <option value={strVal}>{strVal}</option> : null}
-                {desktopTargets.map((tr) => (
-                  <option key={tr.id} value={tr.id}>
-                    {tr.id === 'local' ? t('localDesktopName') : tr.name || tr.id}
+                {opts.map((opt) => (
+                  <option key={opt.value || '_default'} value={opt.value}>
+                    {opt.label}
                   </option>
                 ))}
               </select>

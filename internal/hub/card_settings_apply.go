@@ -17,19 +17,38 @@ func (h *Hub) SetUpdateConfigHook(fn func(update.ConfigPatch) error) {
 	if h == nil {
 		return
 	}
-	h.updateConfigMu.Lock()
+	h.cardHooksMu.Lock()
 	h.updateConfigHook = fn
-	h.updateConfigMu.Unlock()
+	h.cardHooksMu.Unlock()
+}
+
+func (h *Hub) SetRemoteNodePriorityHook(fn func(nodeID string, tier *string, weight *int) error) {
+	if h == nil {
+		return
+	}
+	h.cardHooksMu.Lock()
+	h.remoteNodePriorityHook = fn
+	h.cardHooksMu.Unlock()
 }
 
 func (h *Hub) applyUpdateConfigPatch(patch update.ConfigPatch) error {
-	h.updateConfigMu.RLock()
+	h.cardHooksMu.RLock()
 	fn := h.updateConfigHook
-	h.updateConfigMu.RUnlock()
+	h.cardHooksMu.RUnlock()
 	if fn == nil {
 		return fmt.Errorf("update settings unavailable")
 	}
 	return fn(patch)
+}
+
+func (h *Hub) applyRemoteNodePriority(nodeID string, tier *string, weight *int) error {
+	h.cardHooksMu.RLock()
+	fn := h.remoteNodePriorityHook
+	h.cardHooksMu.RUnlock()
+	if fn == nil {
+		return fmt.Errorf("remote node priority unavailable")
+	}
+	return fn(nodeID, tier, weight)
 }
 
 func applySessionContextField(sc *config.SessionContextConfig, field string, val any) {
@@ -123,16 +142,33 @@ func (h *Hub) applyCardSettings(
 		botSC      = make(map[string]*config.SessionContextConfig)
 		botOrder   []string
 
-		globalSC    *config.SessionContextConfig
-		memPatch    *MemoryConfigPatch
-		hasNodeTier bool
-		nodeTierVal string
-		hasNodeWt   bool
-		nodeWtVal   int
+		globalSC       *config.SessionContextConfig
+		memPatch       *MemoryConfigPatch
+		nodePatches    = make(map[string]*struct {
+			tier   *string
+			weight *int
+		})
+		nodeOrder   []string
 		hasUserMD   bool
 		userMDVal   string
 		updatePatch *update.ConfigPatch
 	)
+
+	ensureNodePatch := func(nodeID string) *struct {
+		tier   *string
+		weight *int
+	} {
+		if p, ok := nodePatches[nodeID]; ok {
+			return p
+		}
+		p := &struct {
+			tier   *string
+			weight *int
+		}{}
+		nodePatches[nodeID] = p
+		nodeOrder = append(nodeOrder, nodeID)
+		return p
+	}
 
 	ensureBotPatch := func(bid string) *BotUpdate {
 		if p, ok := botPatches[bid]; ok {
@@ -264,6 +300,15 @@ func (h *Hub) applyCardSettings(
 			case "bot.description":
 				s := val.(string)
 				p.Description = &s
+			case "bot.instructions":
+				s := val.(string)
+				p.Instructions = &s
+			case "bot.avatar":
+				s := val.(string)
+				p.Avatar = &s
+			case "bot.color":
+				s := val.(string)
+				p.Color = &s
 			case "bot.allowedProjects":
 				list := val.([]string)
 				cp := make([]string, len(list))
@@ -276,11 +321,19 @@ func (h *Hub) applyCardSettings(
 		case strings.HasPrefix(item.Key, "memory."):
 			applyMemorySettingPatch(ensureMemPatch(), item.Key, val)
 		case item.Key == "node.priorityTier":
-			hasNodeTier = true
-			nodeTierVal = val.(string)
+			nodeTarget := strings.TrimSpace(item.Target)
+			if strings.EqualFold(nodeTarget, "local") {
+				nodeTarget = ""
+			}
+			s := val.(string)
+			ensureNodePatch(nodeTarget).tier = &s
 		case item.Key == "node.priorityWeight":
-			hasNodeWt = true
-			nodeWtVal = val.(int)
+			nodeTarget := strings.TrimSpace(item.Target)
+			if strings.EqualFold(nodeTarget, "local") {
+				nodeTarget = ""
+			}
+			n := val.(int)
+			ensureNodePatch(nodeTarget).weight = &n
 		case item.Key == "general.sharedUserMd":
 			hasUserMD = true
 			userMDVal = val.(string)
@@ -390,20 +443,35 @@ func (h *Hub) applyCardSettings(
 			return nil, "", err
 		}
 	}
-	if hasNodeTier {
-		if _, err := protocol.NormalizePriorityTier(nodeTierVal); err != nil {
-			return nil, "", err
+	hasRemoteNodePatch := false
+	for _, nid := range nodeOrder {
+		np := nodePatches[nid]
+		if np.tier != nil {
+			if _, err := protocol.NormalizePriorityTier(*np.tier); err != nil {
+				return nil, "", err
+			}
+		}
+		if np.weight != nil {
+			if err := protocol.ValidatePriorityWeight(*np.weight); err != nil {
+				return nil, "", err
+			}
+		}
+		if nid != "" {
+			hasRemoteNodePatch = true
 		}
 	}
-	if hasNodeWt {
-		if err := protocol.ValidatePriorityWeight(nodeWtVal); err != nil {
-			return nil, "", err
+	if hasRemoteNodePatch {
+		h.cardHooksMu.RLock()
+		hasHook := h.remoteNodePriorityHook != nil
+		h.cardHooksMu.RUnlock()
+		if !hasHook {
+			return nil, "", fmt.Errorf("remote node priority unavailable")
 		}
 	}
 	if updatePatch != nil {
-		h.updateConfigMu.RLock()
+		h.cardHooksMu.RLock()
 		hasHook := h.updateConfigHook != nil
-		h.updateConfigMu.RUnlock()
+		h.cardHooksMu.RUnlock()
 		if !hasHook {
 			return nil, "", fmt.Errorf("update settings unavailable")
 		}
@@ -444,17 +512,16 @@ func (h *Hub) applyCardSettings(
 			return nil, "", err
 		}
 	}
-	if hasNodeTier || hasNodeWt {
-		var tPtr *string
-		var wPtr *int
-		if hasNodeTier {
-			tPtr = &nodeTierVal
-		}
-		if hasNodeWt {
-			wPtr = &nodeWtVal
-		}
-		if err := h.SetNodePriority(tPtr, wPtr); err != nil {
-			return nil, "", err
+	for _, nid := range nodeOrder {
+		np := nodePatches[nid]
+		if nid == "" {
+			if err := h.SetNodePriority(np.tier, np.weight); err != nil {
+				return nil, "", err
+			}
+		} else {
+			if err := h.applyRemoteNodePriority(nid, np.tier, np.weight); err != nil {
+				return nil, "", err
+			}
 		}
 	}
 	if hasUserMD {
@@ -510,6 +577,19 @@ func applyMemorySettingPatch(mp *MemoryConfigPatch, key string, val any) {
 		}
 		n := val.(int)
 		mp.Dream.MinNewMessages = &n
+	case "memory.embedding.mode":
+		if mp.Embedding == nil {
+			mp.Embedding = &MemoryEmbedConfigPatch{}
+		}
+		mode := strings.ToLower(strings.TrimSpace(val.(string)))
+		if mode == "off" {
+			f := false
+			mp.Embedding.Enabled = &f
+		} else {
+			t := true
+			mp.Embedding.Enabled = &t
+			mp.Embedding.Provider = &mode
+		}
 	case "memory.embedding.enabled":
 		if mp.Embedding == nil {
 			mp.Embedding = &MemoryEmbedConfigPatch{}
