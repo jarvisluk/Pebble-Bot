@@ -166,43 +166,43 @@ struct HubMenuPicker<Selection: Hashable>: View {
             }
             .frame(minHeight: platformIsTouch ? platformMinHitTarget : 0, alignment: .leading)
         } else {
-            Menu {
-                ForEach(Array(options.enumerated()), id: \.offset) { _, opt in
-                    Button {
-                        selection = opt.0
-                    } label: {
-                        if selection == opt.0 {
-                            Label(opt.1, systemImage: "checkmark")
-                        } else {
-                            Text(opt.1)
+            LabeledContent {
+                Menu {
+                    ForEach(Array(options.enumerated()), id: \.offset) { _, opt in
+                        Button {
+                            selection = opt.0
+                        } label: {
+                            if selection == opt.0 {
+                                Label(opt.1, systemImage: "checkmark")
+                            } else {
+                                Text(opt.1)
+                            }
                         }
                     }
-                }
-            } label: {
-                HStack(alignment: .center, spacing: 12) {
-                    Text(title)
-                        .foregroundStyle(p.text)
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
-                        .layoutPriority(1)
-                    Spacer(minLength: 12)
-                    (Text(currentLabel).foregroundStyle(p.text2)
-                        + Text(" ")
-                        + Text(Image(systemName: "chevron.up.chevron.down"))
+                } label: {
+                    HStack(alignment: .center, spacing: 4) {
+                        Text(currentLabel)
+                            .foregroundStyle(p.text2)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        Image(systemName: "chevron.up.chevron.down")
                             .font(AppFont.font(.caption, weight: .medium))
-                            .foregroundStyle(p.mute))
-                    .lineLimit(1)
-                    .truncationMode(.middle)
+                            .foregroundStyle(p.mute)
+                    }
+                    .frame(minHeight: platformIsTouch ? platformMinHitTarget : 0, alignment: .trailing)
+                    .contentShape(Rectangle())
                 }
-                .frame(maxWidth: .infinity, minHeight: platformIsTouch ? platformMinHitTarget : 0, alignment: .leading)
-                .contentShape(Rectangle())
+                .hubBorderlessMenu()
+                .menuIndicator(.hidden)
+                .accessibilityLabel(title)
+                .help(title)
+                .accessibilityValue(currentLabel)
+            } label: {
+                Text(title)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .layoutPriority(1)
             }
-            .buttonStyle(.plain)
-            .hubBorderlessMenu()
-            .menuIndicator(.hidden)
-            .accessibilityLabel(title)
-            .help(title)
-            .accessibilityValue(currentLabel)
         }
     }
 }

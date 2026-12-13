@@ -5,7 +5,7 @@
 
 .search { flex: none; display: flex; align-items: center; gap: 8px; height: 36px; margin: 8px 0; padding: 0 12px; border-radius: var(--r-row); background: var(--s1); border: 1px solid transparent; color: var(--mute); transition: border-color var(--dur-fast); }
 .search:focus-within { border-color: var(--accent); }
-.search:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
+.search:has(input:focus-visible) { border-color: transparent; outline: 2px solid var(--accent); outline-offset: -1px; }
 .search svg { width: 1.05em; height: 1.05em; flex: none; }
 .search input { flex: 1; min-width: 0; outline: none; color: var(--text); font-size: var(--fs-base); }
 .search input::placeholder { color: var(--mute); }
