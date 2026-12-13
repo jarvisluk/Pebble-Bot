@@ -82,6 +82,7 @@ export const PeerDetailDrawer: React.FC<PeerDetailDrawerProps> = ({
   );
 
   const harnesses = peer.harnesses || [];
+  const embeddingModels = peer.embeddingModels || [];
   const workspaces = peer.workspaces || [];
   const bots = peer.activeBots || [];
 
@@ -179,13 +180,19 @@ export const PeerDetailDrawer: React.FC<PeerDetailDrawerProps> = ({
             </div>
           </div>
 
-          {(harnesses.length > 0 || (peer.permissions && peer.permissions.length > 0) || peer.onBattery || (peer.rttMs ?? 0) > 0) && (
+          {(harnesses.length > 0 || embeddingModels.length > 0 || (peer.permissions && peer.permissions.length > 0) || peer.onBattery || (peer.rttMs ?? 0) > 0) && (
             <div className="dev-drawer-sec">
               <div className="dev-drawer-lbl">{t('meshCapabilitiesSection')}</div>
               <div className="dev-drawer-pills">
                 {harnesses.map((h) => (
                   <span key={h} className="node-tag-mono">
                     {h}
+                  </span>
+                ))}
+                {embeddingModels.map((m) => (
+                  <span key={`emb:${m}`} className={`mp${peer.embeddingWarm ? ' ok' : ''}`}>
+                    {t('meshEmbeddingLabel')}: {m}
+                    {peer.embeddingWarm ? ` · ${t('meshEmbeddingWarm')}` : ''}
                   </span>
                 ))}
                 {(peer.permissions || []).map((perm) => (

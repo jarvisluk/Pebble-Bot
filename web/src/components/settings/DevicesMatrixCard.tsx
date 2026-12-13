@@ -454,9 +454,10 @@ export const DevicesMatrixCard: React.FC<DevicesMatrixCardProps> = ({
     const osArch = peer.os && peer.arch ? `${peer.os}/${peer.arch}` : peer.os || '';
     const ver = peer.version ? `v${peer.version}` : '';
     const harnesses = (peer.harnesses || []).slice(0, 3).join(', ');
+    const embed = (peer.embeddingModels || []).length > 0 ? t('meshEmbeddingLabel') : '';
     const rtt = (peer.rttMs ?? 0) > 0 ? `${peer.rttMs} ms` : '';
     const batt = peer.onBattery ? t('meshBatteryBadge') : '';
-    return [osArch, ver, harnesses, batt, rtt].filter(Boolean).join(' · ') || (peer.online ? t('online') : t('offline'));
+    return [osArch, ver, harnesses, embed, batt, rtt].filter(Boolean).join(' · ') || (peer.online ? t('online') : t('offline'));
   };
 
   const summaryStatus = meshInfo?.enabled

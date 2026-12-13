@@ -300,9 +300,10 @@ internal fun PeerDetailSheet(
             }
 
             val harnesses = peer.harnesses.orEmpty()
+            val embedModels = peer.embeddingModels.orEmpty()
             val bots = peer.activeBots.orEmpty()
             val workspaces = peer.workspaces.orEmpty()
-            if (harnesses.isNotEmpty() || bots.isNotEmpty() || workspaces.isNotEmpty()) {
+            if (harnesses.isNotEmpty() || embedModels.isNotEmpty() || bots.isNotEmpty() || workspaces.isNotEmpty()) {
                 CardDivider()
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
@@ -320,6 +321,21 @@ internal fun PeerDetailSheet(
                             ) {
                                 harnesses.forEach { h ->
                                     TagPill(h, p.s1, p.text2)
+                                }
+                            }
+                        }
+                    }
+                    if (embedModels.isNotEmpty()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(store.t("meshEmbeddingLabel"), color = p.text2, fontSize = PebbleFont.caption)
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                val warm = peer.embeddingWarm == true
+                                embedModels.forEach { m ->
+                                    val lbl = if (warm) "$m · ${store.t("meshEmbeddingWarm")}" else m
+                                    TagPill(lbl, if (warm) p.sage else p.s1, if (warm) p.sageInk else p.text2)
                                 }
                             }
                         }

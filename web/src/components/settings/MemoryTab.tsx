@@ -15,6 +15,7 @@ import {
   listMemories,
   MEMORY_KINDS,
 } from '../../lib/memoryApi';
+import { formatSemanticBadgeLabel, isSemanticReady } from '../../lib/localEmbed';
 import { MemoryAddForm } from '../memory/MemoryAddForm';
 import { MemoryIndexEditor } from '../memory/MemoryIndexEditor';
 import { MemoryItemRow } from '../memory/MemoryItemRow';
@@ -305,9 +306,9 @@ export const MemoryTab: React.FC<MemoryTabProps> = ({
             <span className="set-card-desc">{t('pebbleMemDesc')}</span>
           </div>
           <div className="mem-card-hd-acts">
-            {semanticInfo?.active && (
+            {isSemanticReady(semanticInfo) && (
               <span id="sMemSemanticBadge" className="mp ok">
-                {t('memSemanticOn')}
+                {formatSemanticBadgeLabel(semanticInfo, t)}
               </span>
             )}
             <span id="sMemStatus" className={`mp ${memStatusClass}`}>

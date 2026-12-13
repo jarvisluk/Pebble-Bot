@@ -180,3 +180,75 @@ func TestHubDirectQUICMeshEmbedding(t *testing.T) {
 		t.Fatalf("unexpected direct QUIC vectors: %+v", vecs)
 	}
 }
+
+func TestHubMemoryStatusEnrichesMeshEmbedPeersAndRoute(t *testing.T) {
+	h, _ := newTaskTestHub(t, &taskTestHarness{kind: "claude"}, func(cfg *config.HubConfig) {
+		cfg.Memory = &config.MemoryConfig{
+			Embedding: &config.MemoryEmbedConfig{
+				Enabled:    true,
+				Provider:   memory.EmbedProviderLocal,
+				LocalModel: "embeddinggemma-300m",
+			},
+		}
+	})
+	h.SetLocalBatteryHook(func() bool { return false })
+
+	wsSrv := startTestNodeWSServer(t, h, nil)
+	agentPrimary := node.NewAgent(node.AgentOptions{
+		NodeID:         "predator",
+		Name:           "Predator",
+		BaseURL:        wsSrv.URL,
+		PriorityTier:   protocol.PeerPriorityPrimary,
+		PriorityWeight: 900,
+		Permissions:    []string{node.PermFiles},
+		Enabled:        true,
+		EmbedProvider:  &stubEmbedProvider{models: []string{"embeddinggemma-300m"}, warm: true, tag: 1},
+	})
+	defer agentPrimary.Close()
+	agentSecondary := node.NewAgent(node.AgentOptions{
+		NodeID:         "mac-mini",
+		Name:           "Mac mini",
+		BaseURL:        wsSrv.URL,
+		PriorityTier:   protocol.PeerPriorityOnDemand,
+		PriorityWeight: 600,
+		Permissions:    []string{node.PermFiles},
+		Enabled:        true,
+		EmbedProvider:  &stubEmbedProvider{models: []string{"embeddinggemma-300m", "qwen3-embedding-0.6b"}, warm: false, tag: 2},
+	})
+	defer agentSecondary.Close()
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if len(h.MeshEmbedCandidates(context.Background(), "embeddinggemma-300m")) >= 2 {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+
+	st, err := h.MemoryStatus(context.Background(), "", "")
+	if err != nil {
+		t.Fatalf("MemoryStatus: %v", err)
+	}
+	if st.Semantic == nil {
+		t.Fatalf("expected non-nil SemanticStatus")
+	}
+	if len(st.Semantic.MeshPeers) != 2 {
+		t.Fatalf("expected 2 mesh embed peers, got %+v", st.Semantic.MeshPeers)
+	}
+	if st.Semantic.MeshPeers[0].PeerID != "predator" || !st.Semantic.MeshPeers[0].Warm {
+		t.Fatalf("expected predator first and warm, got %+v", st.Semantic.MeshPeers[0])
+	}
+	if st.Semantic.RoutePeerID != "predator" || st.Semantic.RoutePeerName != "Predator" || st.Semantic.RouteIsLocal {
+		t.Fatalf("unexpected route peer: id=%q name=%q local=%v", st.Semantic.RoutePeerID, st.Semantic.RoutePeerName, st.Semantic.RouteIsLocal)
+	}
+
+	sem2 := &memory.SemanticStatus{
+		Enabled:  true,
+		Provider: memory.EmbedProviderLocal,
+		Model:    "qwen3-embedding-0.6b",
+	}
+	h.enrichSemanticMeshStatus(context.Background(), sem2)
+	if sem2.RoutePeerID != "mac-mini" || sem2.RoutePeerName != "Mac mini" {
+		t.Fatalf("expected qwen3 routed to mac-mini, got id=%q name=%q", sem2.RoutePeerID, sem2.RoutePeerName)
+	}
+}

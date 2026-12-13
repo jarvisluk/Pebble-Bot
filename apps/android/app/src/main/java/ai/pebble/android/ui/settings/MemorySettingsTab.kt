@@ -441,7 +441,7 @@ fun MemorySettingsTab(
                     store.t("memLocalInstallStarted")
                 }
             },
-            onUseLocalModel = { modelId ->
+            onUseLocalModel = { modelId, viaMesh, modelName ->
                 runOp("mem:local:use:$modelId", "saveFailed") {
                     val embMap = mutableMapOf<String, Any?>(
                         "enabled" to true,
@@ -457,7 +457,11 @@ fun MemorySettingsTab(
                     cfgEmbLocalModel = modelId
                     if (!isConfigDirty()) cfgTouched = false
                     loadStatus()
-                    store.t("memLocalActivated")
+                    if (viaMesh) {
+                        store.t("memMeshActivated", mapOf("name" to modelName.ifBlank { modelId }))
+                    } else {
+                        store.t("memLocalActivated")
+                    }
                 }
             },
             onCancelLocalInstall = {

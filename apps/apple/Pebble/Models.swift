@@ -874,6 +874,16 @@ struct LocalEmbedActionResp: Codable {
     var error: String?
 }
 
+struct MeshEmbedPeerInfo: Codable, Hashable, Identifiable {
+    var peerId: String
+    var name: String
+    var isLocal: Bool?
+    var warm: Bool?
+    var models: [String]?
+
+    var id: String { peerId }
+}
+
 struct MemorySemanticStatus: Codable, Hashable {
     var enabled: Bool?
     var provider: String?
@@ -885,6 +895,37 @@ struct MemorySemanticStatus: Codable, Hashable {
     var totalChunks: Int?
     var error: String?
     var local: LocalEmbedStatus?
+    var routePeerId: String?
+    var routePeerName: String?
+    var routeIsLocal: Bool?
+    var meshPeers: [MeshEmbedPeerInfo]?
+
+    var isEffectiveReady: Bool {
+        active == true || (enabled == true && modelReady == true)
+    }
+
+    var remoteMeshPeers: [MeshEmbedPeerInfo] {
+        (meshPeers ?? []).filter { $0.isLocal != true && !($0.models ?? []).isEmpty }
+    }
+
+    func remotePeers(forModel modelId: String) -> [MeshEmbedPeerInfo] {
+        let want = modelId.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !want.isEmpty else { return [] }
+        return remoteMeshPeers.filter { peer in
+            (peer.models ?? []).contains { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == want }
+        }
+    }
+
+    func isActiveViaMesh(modelId: String, localReady: Bool) -> Bool {
+        guard !localReady,
+              enabled == true,
+              modelReady == true,
+              (provider ?? "").lowercased() == "local",
+              routeIsLocal != true
+        else { return false }
+        return (model ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            == modelId.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
 }
 
 struct MemoryList: Codable {
@@ -2214,6 +2255,8 @@ struct MeshPeerItem: Decodable, Identifiable, Hashable {
     var canRemove: Bool? = nil
     var workspaces: [NodeWorkspace]? = nil
     var harnesses: [String]? = nil
+    var embeddingModels: [String]? = nil
+    var embeddingWarm: Bool? = nil
     var permissions: [String]? = nil
     var maxPermissionMode: String? = nil
     var activeBots: [ClusterBotBadge]? = nil

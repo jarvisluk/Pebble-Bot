@@ -15,6 +15,8 @@ import { translate } from '../../lib/i18n';
 import {
   DEFAULT_LOCAL_EMBED_IDLE_SEC,
   DEFAULT_LOCAL_EMBED_MODEL,
+  formatSemanticBadgeLabel,
+  isSemanticReady,
   MAX_LOCAL_EMBED_IDLE_SEC,
   resolveMemoryEmbedMode,
   type MemoryEmbedMode,
@@ -484,7 +486,7 @@ export const MemorySettingsCard: React.FC<MemorySettingsCardProps> = ({
   }, [applyLocalEmbedStatus]);
 
   const handleUseLocalModel = useCallback(
-    async (model: LocalEmbedModelInfo) => {
+    async (model: LocalEmbedModelInfo, viaMesh = false) => {
       setSwitchingModelId(model.id);
       setErr('');
       try {
@@ -504,7 +506,11 @@ export const MemorySettingsCard: React.FC<MemorySettingsCardProps> = ({
         onSettingsUpdated(next);
         setEmbedMode('local');
         setEmbedLocalModel(model.id);
-        onToast(translate(lang, 'memLocalModelSwitched', { name: model.name }));
+        onToast(
+          translate(lang, viaMesh ? 'memMeshActivated' : 'memLocalModelSwitched', {
+            name: model.name,
+          })
+        );
         await onRefreshAll();
       } catch (e) {
         if (mountedRef.current && e instanceof Error && e.message !== 'unauthorized') {
@@ -645,6 +651,14 @@ export const MemorySettingsCard: React.FC<MemorySettingsCardProps> = ({
           <span className="set-card-desc">{t('memSettingsDesc')}</span>
         </div>
         <div className="mem-card-hd-acts">
+          {memStatus?.semantic && (
+            <span
+              id="sMemCfgSemanticBadge"
+              className={`mp${isSemanticReady(memStatus.semantic) ? ' ok' : ''}`}
+            >
+              {formatSemanticBadgeLabel(memStatus.semantic, t)}
+            </span>
+          )}
           {typeof memStatus?.docCount === 'number' && (
             <span className="mp">
               {t('memIndexStats', {
@@ -772,6 +786,7 @@ export const MemorySettingsCard: React.FC<MemorySettingsCardProps> = ({
         {embedMode === 'local' && (
           <LocalEmbedSection
             localEmbed={localEmbed}
+            semantic={memStatus?.semantic ?? null}
             loading={localEmbedLoading}
             idleSec={embedIdleSec}
             mirrorUrl={embedMirrorUrl}
@@ -791,7 +806,7 @@ export const MemorySettingsCard: React.FC<MemorySettingsCardProps> = ({
             }}
             onInstallModel={(id) => void handleInstallLocalModel(id)}
             onCancelInstall={() => void handleCancelLocalInstall()}
-            onUseModel={(m) => void handleUseLocalModel(m)}
+            onUseModel={(m, viaMesh) => void handleUseLocalModel(m, viaMesh)}
             onUninstallModel={handleUninstallLocalModel}
             onUnloadServer={() => void handleUnloadLocalServer()}
           />

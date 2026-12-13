@@ -164,6 +164,7 @@ func (h *Hub) SetMemoryConfig(patch MemoryConfigPatch) error {
 
 	if memStore != nil {
 		memStore.UpdateConfig(engineCfg)
+		h.maybeKickMeshBackgroundEmbed()
 	}
 	h.notifySchedulesChanged()
 	return nil
