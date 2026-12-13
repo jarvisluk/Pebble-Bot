@@ -511,11 +511,12 @@ struct ChatView: View {
                 actions()
             }
             VStack(alignment: .leading, spacing: 8) {
-                label.fixedSize(horizontal: false, vertical: true)
+                label.lineLimit(4)
                 FlowLayout(spacing: 8) {
                     actions()
                 }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
         .controlSize(platformControlSize)
         .padding(.horizontal, 16).padding(.vertical, 8)

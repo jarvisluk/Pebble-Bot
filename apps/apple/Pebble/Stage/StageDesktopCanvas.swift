@@ -472,7 +472,7 @@ struct StageDesktopCanvas: View {
                         switchBtn
                     }
                     VStack(alignment: .leading, spacing: 8) {
-                        tempLabel.fixedSize(horizontal: false, vertical: true)
+                        tempLabel.lineLimit(3)
                         switchBtn
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -511,12 +511,12 @@ struct StageDesktopCanvas: View {
 
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 10) {
-                        takeoverLabel
+                        takeoverLabel.lineLimit(2)
                         Spacer(minLength: 4)
                         resumeBtn
                     }
                     VStack(alignment: .leading, spacing: 8) {
-                        takeoverLabel.fixedSize(horizontal: false, vertical: true)
+                        takeoverLabel.lineLimit(4)
                         resumeBtn
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
