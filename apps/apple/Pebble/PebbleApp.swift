@@ -528,6 +528,8 @@ struct DesktopPresentation: Identifiable, Equatable {
     let id = UUID()
     var target: String
     var botId: String? = nil
+    var standalone: Bool = false
+    var gridMode: Bool = false
 }
 
 struct ChatScrollRequest: Equatable {
@@ -852,22 +854,41 @@ final class Router {
         openStage(botId: botId ?? selected, tab: tab, replaceNew: false)
     }
 
+    func openStandaloneDesktop(target: String = "local") {
+        let resolved = target.trimmingCharacters(in: .whitespacesAndNewlines)
+        let dest = resolved.isEmpty ? "local" : resolved
+        sheet = nil
+        leaveSettings()
+        detailOpen = false
+        desktop = DesktopPresentation(target: dest, botId: nil, standalone: true, gridMode: false)
+    }
+
+    func openStandaloneDesktopGrid() {
+        sheet = nil
+        leaveSettings()
+        detailOpen = false
+        desktop = DesktopPresentation(target: "local", botId: nil, standalone: true, gridMode: true)
+    }
+
     func openQuickDesktop(hub: HubStore) {
-        let firstTakeover = hub.takeovers.first
-        let takeoverBotId = firstTakeover?.botId?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let validTakeoverBotId = takeoverBotId.flatMap { bid in
-            !bid.isEmpty && hub.bots.contains(where: { $0.id == bid }) ? bid : nil
+        if let firstTakeover = hub.takeovers.first {
+            let rawTarget = (firstTakeover.target ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            openStandaloneDesktop(target: rawTarget.isEmpty ? "local" : rawTarget)
+            return
         }
-        let validSelectedBotId = selected.flatMap { bid in
-            hub.bots.contains(where: { $0.id == bid }) ? bid : nil
+        let targets = hub.desktopTargets
+        if targets.count > 1 {
+            let remoteTargets = targets.filter { !hub.isSelfControlDesktopTarget($0.id) }
+            if remoteTargets.count == 1, let only = remoteTargets.first {
+                openStandaloneDesktop(target: only.id)
+            } else {
+                openStandaloneDesktopGrid()
+            }
+            return
         }
-        let resolvedBotId = validTakeoverBotId ?? validSelectedBotId ?? hub.bots.first?.id
-        let resolvedBot = resolvedBotId.flatMap { bid in hub.bots.first(where: { $0.id == bid }) }
-        let rawTarget = (firstTakeover?.target ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let botTarget = (resolvedBot?.desktopTarget ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let activeTarget = hub.activeDesktopTarget.target.trimmingCharacters(in: .whitespacesAndNewlines)
-        let dest = !rawTarget.isEmpty ? rawTarget : (!botTarget.isEmpty ? botTarget : (activeTarget.isEmpty ? "local" : activeTarget))
-        openDesktop(dest, botId: resolvedBotId)
+        let fallback = targets.first?.id ?? (activeTarget.isEmpty ? "local" : activeTarget)
+        openStandaloneDesktop(target: fallback)
     }
 
     func openFiles(botId: String, path: String? = nil) {
@@ -1018,7 +1039,9 @@ struct RootView: View {
             } else if macStage, let pres = router.desktop {
                 DesktopView(
                     initialTarget: pres.target,
-                    initialBotId: pres.botId ?? router.selected,
+                    initialBotId: pres.standalone ? nil : (pres.botId ?? router.selected),
+                    standalone: pres.standalone,
+                    initialGridMode: pres.gridMode,
                     onClose: { router.closeStage() }
                 )
                 .id(pres.id)
@@ -1150,7 +1173,9 @@ struct RootView: View {
         .fullScreenCover(item: $r.desktop) { pres in
             DesktopView(
                 initialTarget: pres.target,
-                initialBotId: pres.botId ?? router.selected
+                initialBotId: pres.standalone ? nil : (pres.botId ?? router.selected),
+                standalone: pres.standalone,
+                initialGridMode: pres.gridMode
             )
             .deepLinkConfirmationAlerts(active: true)
             .environment(\.palette, palette)

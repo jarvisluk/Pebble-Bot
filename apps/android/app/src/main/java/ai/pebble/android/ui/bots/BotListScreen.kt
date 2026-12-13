@@ -131,6 +131,8 @@ fun BotListScreen(
     onOpenSettings: () -> Unit,
     onOpenRoutines: () -> Unit = onOpenSettings,
     onOpenDesktop: (String, String?) -> Unit,
+    onOpenStandaloneDesktop: (String) -> Unit = { onOpenDesktop(it, null) },
+    onOpenStandaloneDesktopGrid: () -> Unit = {},
     onOpenConnect: () -> Unit = {},
     onCreateBot: (() -> Unit)? = null,
 ) {
@@ -140,6 +142,7 @@ fun BotListScreen(
     var query by remember { mutableStateOf("") }
     var refreshing by remember { mutableStateOf(false) }
     var sortMenuOpen by remember { mutableStateOf(false) }
+    var desktopMenuOpen by remember { mutableStateOf(false) }
     var collapsedTrees by remember { mutableStateOf<Set<String>>(emptySet()) }
     var confirm by remember { mutableStateOf<ConfirmItem?>(null) }
 
@@ -257,11 +260,86 @@ fun BotListScreen(
     fun openQuickDesktop() {
         val dest = resolveQuickDesktopDestination(
             takeovers = store.takeovers,
-            bots = store.bots,
-            selectedBotId = selectedBotId,
+            targets = store.desktopTargets,
             activeDesktopTarget = store.activeDesktopTarget.target,
         )
-        onOpenDesktop(dest.target, dest.botId)
+        if (dest.gridMode) {
+            onOpenStandaloneDesktopGrid()
+        } else {
+            onOpenStandaloneDesktop(dest.target)
+        }
+    }
+
+    val sortedDesktopTargets by remember(store.desktopTargets, store.takeovers) {
+        derivedStateOf {
+            val takeoverTargets = store.takeovers.map { it.target?.trim().orEmpty().ifEmpty { "local" } }.toSet()
+            store.desktopTargets.sortedByDescending { it.id in takeoverTargets }
+        }
+    }
+
+    @Composable
+    fun DesktopTargetsDropdownMenu(
+        expanded: Boolean,
+        onDismiss: () -> Unit,
+    ) {
+        val takeoverTargets = store.takeovers.map { it.target?.trim().orEmpty().ifEmpty { "local" } }.toSet()
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = onDismiss,
+            containerColor = p.card,
+        ) {
+            sortedDesktopTargets.forEach { tr ->
+                val label = tr.name?.trim().orEmpty().ifEmpty {
+                    if (tr.id == "local") store.t("localDesktopName") else tr.id
+                }
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            text = label,
+                            color = p.text,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    },
+                    leadingIcon = {
+                        BadgedBox(
+                            badge = {
+                                if (tr.id in takeoverTargets) {
+                                    Badge(containerColor = p.busy)
+                                }
+                            },
+                        ) {
+                            Icon(
+                                painter = painterResource(PebbleIcons.DesktopWindows),
+                                contentDescription = null,
+                                tint = p.text2,
+                                modifier = Modifier.size(scaledIconDp(18.dp)),
+                            )
+                        }
+                    },
+                    onClick = {
+                        onDismiss()
+                        onOpenStandaloneDesktop(tr.id)
+                    },
+                )
+            }
+            HorizontalDivider(color = p.s2)
+            DropdownMenuItem(
+                text = { Text(store.t("stageAllScreens"), color = p.text) },
+                leadingIcon = {
+                    Icon(
+                        painter = painterResource(PebbleIcons.Devices),
+                        contentDescription = null,
+                        tint = p.text2,
+                        modifier = Modifier.size(scaledIconDp(18.dp)),
+                    )
+                },
+                onClick = {
+                    onDismiss()
+                    onOpenStandaloneDesktopGrid()
+                },
+            )
+        }
     }
 
     @Composable
@@ -269,25 +347,37 @@ fun BotListScreen(
         tint: Color,
         tag: String,
     ) {
-        IconButton(
-            onClick = { openQuickDesktop() },
-            enabled = store.isConnected,
-            modifier = Modifier.testTag(tag),
-        ) {
-            BadgedBox(
-                badge = {
-                    if (store.takeovers.isNotEmpty()) {
-                        Badge(containerColor = p.busy)
+        Box {
+            IconButton(
+                onClick = {
+                    if (store.desktopTargets.size > 1) {
+                        desktopMenuOpen = true
+                    } else {
+                        openQuickDesktop()
                     }
                 },
+                enabled = store.isConnected,
+                modifier = Modifier.testTag(tag),
             ) {
-                Icon(
-                    painter = painterResource(PebbleIcons.DesktopWindows),
-                    contentDescription = store.t("remoteDesktop"),
-                    tint = if (store.isConnected) tint else p.mute,
-                    modifier = Modifier.size(scaledIconDp(20.dp)),
-                )
+                BadgedBox(
+                    badge = {
+                        if (store.takeovers.isNotEmpty()) {
+                            Badge(containerColor = p.busy)
+                        }
+                    },
+                ) {
+                    Icon(
+                        painter = painterResource(PebbleIcons.DesktopWindows),
+                        contentDescription = store.t("remoteDesktop"),
+                        tint = if (store.isConnected) tint else p.mute,
+                        modifier = Modifier.size(scaledIconDp(20.dp)),
+                    )
+                }
             }
+            DesktopTargetsDropdownMenu(
+                expanded = desktopMenuOpen,
+                onDismiss = { desktopMenuOpen = false },
+            )
         }
     }
 
@@ -897,36 +987,48 @@ fun BotListScreen(
                     .padding(horizontal = 10.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                TextButton(
-                    onClick = { openQuickDesktop() },
-                    enabled = store.isConnected,
-                    colors = ButtonDefaults.textButtonColors(
-                        contentColor = p.text,
-                        disabledContentColor = p.mute,
-                    ),
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
-                    modifier = Modifier.testTag("sidebar.footer.desktop"),
-                ) {
-                    BadgedBox(
-                        badge = {
-                            if (store.takeovers.isNotEmpty()) {
-                                Badge(containerColor = p.busy)
+                Box {
+                    TextButton(
+                        onClick = {
+                            if (store.desktopTargets.size > 1) {
+                                desktopMenuOpen = true
+                            } else {
+                                openQuickDesktop()
                             }
                         },
+                        enabled = store.isConnected,
+                        colors = ButtonDefaults.textButtonColors(
+                            contentColor = p.text,
+                            disabledContentColor = p.mute,
+                        ),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                        modifier = Modifier.testTag("sidebar.footer.desktop"),
                     ) {
-                        Icon(
-                            painter = painterResource(PebbleIcons.DesktopWindows),
-                            contentDescription = null,
-                            modifier = Modifier.size(scaledIconDp(17.dp)),
+                        BadgedBox(
+                            badge = {
+                                if (store.takeovers.isNotEmpty()) {
+                                    Badge(containerColor = p.busy)
+                                }
+                            },
+                        ) {
+                            Icon(
+                                painter = painterResource(PebbleIcons.DesktopWindows),
+                                contentDescription = null,
+                                modifier = Modifier.size(scaledIconDp(17.dp)),
+                            )
+                        }
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = store.t("remoteDesktop"),
+                            fontSize = PebbleFont.secondary,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        text = store.t("remoteDesktop"),
-                        fontSize = PebbleFont.secondary,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                    DesktopTargetsDropdownMenu(
+                        expanded = desktopMenuOpen,
+                        onDismiss = { desktopMenuOpen = false },
                     )
                 }
                 Spacer(Modifier.weight(1f))

@@ -8,6 +8,7 @@ import type {
   CacheProbeJob,
   ChatMessage,
   ConfirmOptions,
+  DesktopTarget,
   LangPref,
   LocalEmbedStatusEvent,
   NodeInfo,
@@ -80,6 +81,11 @@ import { Sidebar } from './components/Sidebar';
 import { ChatView } from './components/ChatView';
 import { AppOverlays } from './components/AppOverlays';
 import { StageShell } from './components/StageShell';
+import {
+  StandaloneDesktopShell,
+  type StandaloneDesktopState,
+} from './components/StandaloneDesktopShell';
+import { isSelfControlDesktopTarget } from './components/desktop/desktopV2Protocol';
 import { SettingsView } from './components/settings/SettingsView';
 import { UnboxPage } from './components/onboarding/UnboxPage';
 
@@ -176,6 +182,8 @@ export default function App() {
   const [mobileSideOpen, setMobileSideOpen] = useState(false);
 
   const [deskOpen, setDeskOpen] = useState(false);
+  const [standaloneDesktop, setStandaloneDesktop] = useState<StandaloneDesktopState>(null);
+  const [desktopTargets, setDesktopTargets] = useState<DesktopTarget[]>([]);
   const [botStages, setBotStages] = useState<Record<string, BotStageState>>({});
   const [stageInsert, setStageInsert] = useState<{ seq: number; botId: string; text: string } | null>(null);
   const [deskTarget, setDeskTarget] = useState('local');
@@ -542,6 +550,7 @@ export default function App() {
     setQuestions,
     setServerInfo,
     setActiveDeskTarget,
+    setDesktopTargets,
     setDeskTarget,
     setPanelOpen,
   });
@@ -838,38 +847,53 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, [bootReady, loginOpen, bots, lastMap]);
 
-  const openQuickDesktop = useCallback(() => {
-    if (!bootReadyRef.current || loginOpenRef.current) return;
-    const launch = () => {
-      setConfirmOpts(null);
-      setUnboxOpen(false);
-      closeAllOverlays();
-      const firstTakeover = takeovers[0];
-      const takeoverBot =
-        firstTakeover?.botId ? botsRef.current.find((b) => b.id === firstTakeover.botId) : undefined;
-      const currentBot =
-        (activeBotIdRef.current && botsRef.current.find((b) => b.id === activeBotIdRef.current)) ||
-        undefined;
-      const targetBot = takeoverBot || currentBot || botsRef.current[0];
-      const resolvedTarget =
-        firstTakeover?.target ||
-        targetBot?.desktopTarget ||
-        activeDeskTargetRef.current.target ||
-        'local';
-      if (targetBot && targetBot.id !== activeBotIdRef.current) {
-        void selectBot(targetBot.id);
-      }
-      openStageWithTab(targetBot?.id || '__global__', createDesktopTab(t, resolvedTarget), false);
-    };
-    if (viewRef.current === 'settings') {
-      confirmLeaveSettingsThen(() => {
-        setView('chat');
+  const openStandaloneDesktopView = useCallback(
+    (next: NonNullable<StandaloneDesktopState>) => {
+      if (!bootReadyRef.current || loginOpenRef.current) return;
+      const launch = () => {
+        setConfirmOpts(null);
+        setUnboxOpen(false);
+        closeAllOverlays();
+        setDeskOpen(false);
+        setStandaloneDesktop(next);
+      };
+      if (viewRef.current === 'settings') {
+        confirmLeaveSettingsThen(() => {
+          setView('chat');
+          launch();
+        }, false);
+      } else {
         launch();
-      }, false);
-    } else {
-      launch();
+      }
+    },
+    [closeAllOverlays, confirmLeaveSettingsThen]
+  );
+
+  const openQuickDesktop = useCallback(() => {
+    const firstTakeover = takeovers[0];
+    if (firstTakeover) {
+      openStandaloneDesktopView({ mode: 'single', target: firstTakeover.target || 'local' });
+      return;
     }
-  }, [closeAllOverlays, confirmLeaveSettingsThen, openStageWithTab, selectBot, t, takeovers]);
+    if (desktopTargets.length > 1) {
+      const remoteTargets = desktopTargets.filter(
+        (tr) =>
+          !isSelfControlDesktopTarget(tr.id, {
+            selfHostId: serverInfo?.hostId,
+            clientSameHost: serverInfo?.clientSameHost,
+            targets: desktopTargets,
+          })
+      );
+      if (remoteTargets.length === 1) {
+        openStandaloneDesktopView({ mode: 'single', target: remoteTargets[0].id });
+      } else {
+        openStandaloneDesktopView({ mode: 'grid' });
+      }
+      return;
+    }
+    const fallback = desktopTargets[0]?.id || activeDeskTargetRef.current.target || 'local';
+    openStandaloneDesktopView({ mode: 'single', target: fallback });
+  }, [desktopTargets, openStandaloneDesktopView, serverInfo?.clientSameHost, serverInfo?.hostId, takeovers]);
 
   const { toggleDesktopSidebar, handleSideResizeStart, handleSideResizeReset } = useAppLayout({
     sideWidth,
@@ -881,6 +905,7 @@ export default function App() {
     collabPeerId,
     mobileSideOpen,
     deskOpen,
+    standaloneDeskOpen: Boolean(standaloneDesktop),
     viewRef,
     filterInputRef,
     closeAllOverlays,
@@ -892,6 +917,7 @@ export default function App() {
     setConfirmOpts,
     setUnboxOpen,
     setDeskOpen,
+    onCloseStandaloneDesktop: useCallback(() => setStandaloneDesktop(null), []),
     setSettingsTab,
     setView,
     setSideWidth,
@@ -1330,7 +1356,10 @@ export default function App() {
           questions={questions}
           filter={filter}
           lang={lang}
-          deskOpen={deskOpen}
+          deskOpen={deskOpen || Boolean(standaloneDesktop)}
+          desktopTargets={desktopTargets}
+          selfHostId={serverInfo?.hostId}
+          clientSameHost={serverInfo?.clientSameHost}
           connecting={!bootReady && !loginOpen}
           connError={loginOpen ? '' : bootError}
           onRetryConnect={retryBoot}
@@ -1377,11 +1406,14 @@ export default function App() {
             else toggleDesktopSidebar(true);
           }}
           onOpenDesktop={openQuickDesktop}
+          onOpenStandaloneDesktop={(target) => openStandaloneDesktopView({ mode: 'single', target })}
+          onOpenStandaloneDesktopGrid={() => openStandaloneDesktopView({ mode: 'grid' })}
           onToggleSettings={() => {
             if (view === 'settings') {
               leaveSettings();
             } else {
               closeAllOverlays();
+              setStandaloneDesktop(null);
               setDeskOpen(false);
               setSettingsTab('general');
               setView('settings');
@@ -1772,6 +1804,35 @@ export default function App() {
           void loadSettings();
         }}
         showToast={showToast}
+      />
+
+      <StandaloneDesktopShell
+        state={standaloneDesktop}
+        activeDeskTarget={activeDeskTarget}
+        screenSeq={screenSeq}
+        liveScreen={liveScreen}
+        takeovers={takeovers}
+        lang={lang}
+        supportsV2={hasServerCap('desktop.v2')}
+        supportsV2HEVC={hasServerCap('desktop.v2_hevc')}
+        supportsV2RemoteVideo={hasServerCap('desktop.v2_remote_video')}
+        supportsWS={hasServerCap('desktop.ws_h264')}
+        supportsHEVC={hasServerCap('desktop.ws_hevc')}
+        selfHostId={serverInfo?.hostId}
+        clientSameHost={serverInfo?.clientSameHost}
+        onUnsupportedCap={markCapUnsupported}
+        onActiveTargetSync={applyActiveDesktopTarget}
+        onTakeoversChange={setTakeovers}
+        onResolveTakeover={handleResolveTakeover}
+        onOpenPermissions={() => {
+          setStandaloneDesktop(null);
+          setDeskOpen(false);
+          setSettingsTab('desktop');
+          setView('settings');
+          void loadSettings();
+        }}
+        onChangeState={setStandaloneDesktop}
+        onToast={showToast}
       />
 
 

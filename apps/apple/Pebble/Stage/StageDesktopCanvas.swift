@@ -362,6 +362,10 @@ struct StageDesktopCanvas: View {
     var fullscreenMode: DesktopFullscreenMode = .none
     var onTogglePageFullscreen: (() -> Void)? = nil
     var onToggleDisplayFullscreen: (() -> Void)? = nil
+    var standalone: Bool = false
+    var allTargets: [DesktopTarget] = []
+    var onOpenAllScreens: (() -> Void)? = nil
+    var onCloseStandalone: (() -> Void)? = nil
 
     enum StreamMode: Equatable {
         case wsHEVC
@@ -1258,7 +1262,65 @@ struct StageDesktopCanvas: View {
                 }
             }
 
-            if platformSupportsDisplayFullscreen {
+            if standalone && allTargets.count > 1 {
+                Menu {
+                    ForEach(allTargets) { tr in
+                        let base = hub.desktopTargetDisplayName(tr)
+                        let lbl = hub.isSelfControlDesktopTarget(tr.id)
+                            ? "\(base) (\(hub.t("deskSelfControlTag")))"
+                            : base
+                        Button {
+                            onSelectTarget?(tr.id)
+                        } label: {
+                            Label(lbl, systemImage: tr.id == target ? "checkmark" : "display")
+                        }
+                    }
+                    if let onOpenAllScreens {
+                        Divider()
+                        Button {
+                            onOpenAllScreens()
+                        } label: {
+                            Label(hub.t("stageAllScreens"), systemImage: "square.grid.2x2")
+                        }
+                    }
+                } label: {
+                    Image(systemName: "display")
+                        .font(AppFont.font(.secondary, weight: .semibold))
+                        .foregroundStyle(p.stageText)
+                        .frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .hubBorderlessMenu()
+                .menuIndicator(.hidden)
+                .accessibilityLabel(hub.t("botDesktopTarget"))
+                .help(hub.t("botDesktopTarget"))
+                .accessibilityIdentifier("standalone.desktop.targets")
+            }
+
+            if standalone {
+                if platformSupportsDisplayFullscreen {
+                    let displayActive = fullscreenMode == .display
+                    stagePillButton(
+                        systemImage: displayActive
+                            ? "arrow.down.right.and.arrow.up.left"
+                            : "arrow.up.left.and.arrow.down.right",
+                        label: displayActive ? hub.t("deskExitDisplayFullscreen") : hub.t("deskDisplayFullscreen"),
+                        active: displayActive
+                    ) {
+                        feedbackCount += 1
+                        onToggleDisplayFullscreen?()
+                    }
+                }
+                stagePillButton(
+                    systemImage: "xmark",
+                    label: hub.t("closeDesktop"),
+                    active: true
+                ) {
+                    feedbackCount += 1
+                    onCloseStandalone?()
+                }
+            } else if platformSupportsDisplayFullscreen {
                 let pageActive = fullscreenMode == .page
                 stagePillButton(
                     systemImage: pageActive

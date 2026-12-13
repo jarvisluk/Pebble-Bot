@@ -114,15 +114,18 @@ fun DesktopScreen(
     router: PebbleRouter,
     initialTarget: String,
     initialBotId: String?,
+    standalone: Boolean = false,
+    initialGridMode: Boolean = false,
     onClose: () -> Unit,
 ) {
     val p = LocalPalette.current
     val scope = rememberCoroutineScope()
     val canUseFiles = store.supports("stage.files")
 
+    var standaloneGridMode by remember(initialGridMode) { mutableStateOf(initialGridMode) }
     var chatBotId by remember(initialBotId) { mutableStateOf(initialBotId.orEmpty()) }
-    val resolvedBotId = remember(chatBotId, store.bots) {
-        when {
+    val resolvedBotId = remember(standalone, chatBotId, store.bots) {
+        if (standalone) null else when {
             chatBotId.isNotEmpty() && store.bots.any { it.id == chatBotId } -> chatBotId
             else -> store.bots.firstOrNull()?.id
         }
@@ -138,7 +141,11 @@ fun DesktopScreen(
         StageStateOps.ensureNonEmpty(filtered, newTabTitle = store.t("stageNewTab"))
     }
     val activeTab = stageState.activeTab
-    val activeKind = activeTab?.kind ?: StageKind.NEW
+    val activeKind = if (standalone) {
+        if (standaloneGridMode) StageKind.DESKTOP_GRID else StageKind.DESKTOP
+    } else {
+        activeTab?.kind ?: StageKind.NEW
+    }
 
     var target by remember(initialTarget) { mutableStateOf(initialTarget.ifEmpty { "local" }) }
     var streaming by remember { mutableStateOf(true) }
@@ -229,7 +236,8 @@ fun DesktopScreen(
         }
     }
 
-    LaunchedEffect(activeTab?.id, activeTab?.target) {
+    LaunchedEffect(standalone, activeTab?.id, activeTab?.target) {
+        if (standalone) return@LaunchedEffect
         if (activeKind != StageKind.DESKTOP && isFullscreen) {
             isFullscreen = false
         }
@@ -267,8 +275,8 @@ fun DesktopScreen(
         runCatching { store.refreshDesktopTargets() }
     }
 
-    LaunchedEffect(store.activeDesktopTarget.target, hasBoundTarget) {
-        if (hasBoundTarget) return@LaunchedEffect
+    LaunchedEffect(standalone, store.activeDesktopTarget.target, hasBoundTarget) {
+        if (standalone || hasBoundTarget) return@LaunchedEffect
         val next = store.activeDesktopTarget.target.ifEmpty { "local" }
         if (target != next) target = next
     }
@@ -663,10 +671,19 @@ fun DesktopScreen(
         .ifEmpty { legacyControlHolderName }
         .ifEmpty { desktopOwnerClientName }
 
-    val deskFullscreen = isFullscreen && activeKind == StageKind.DESKTOP
+    val deskFullscreen = activeKind == StageKind.DESKTOP && (standalone || isFullscreen)
 
-    BackHandler(enabled = deskFullscreen) {
-        isFullscreen = false
+    BackHandler(enabled = deskFullscreen || standalone) {
+        if (standalone) {
+            if (showText) {
+                lastKeyboardClosedMs = SystemClock.elapsedRealtime()
+                showText = false
+            } else {
+                onClose()
+            }
+        } else {
+            isFullscreen = false
+        }
     }
 
     val hostView = LocalView.current
@@ -698,7 +715,7 @@ fun DesktopScreen(
         val isWide = maxWidth >= 840.dp
         val showChatSidebar = if (isWide) showChatSidebarWide else showChatSidebarCompact
 
-        if (!deskFullscreen && !isWide && showChatSidebarCompact) {
+        if (!standalone && !deskFullscreen && !isWide && showChatSidebarCompact) {
             ModalBottomSheet(
                 onDismissRequest = { showChatSidebarCompact = false },
                 sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -757,36 +774,47 @@ fun DesktopScreen(
                             IconButton(onClick = onClose) {
                                 Icon(painterResource(PebbleIcons.ArrowBackIosNew), contentDescription = store.t("close"), tint = p.text, modifier = Modifier.size(20.dp))
                             }
-                            IconButton(
-                                onClick = {
-                                    if (isWide) showChatSidebarWide = !showChatSidebarWide
-                                    else showChatSidebarCompact = !showChatSidebarCompact
-                                },
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(36.dp)
-                                        .clip(CircleShape)
-                                        .background(if (showChatSidebar) p.s1 else Color.Transparent),
-                                    contentAlignment = Alignment.Center,
+                            if (!standalone) {
+                                IconButton(
+                                    onClick = {
+                                        if (isWide) showChatSidebarWide = !showChatSidebarWide
+                                        else showChatSidebarCompact = !showChatSidebarCompact
+                                    },
                                 ) {
-                                    Icon(painterResource(PebbleIcons.Chat), contentDescription = store.t("deskChatSidebar"), tint = p.text, modifier = Modifier.size(20.dp))
+                                    Box(
+                                        modifier = Modifier
+                                            .size(36.dp)
+                                            .clip(CircleShape)
+                                            .background(if (showChatSidebar) p.s1 else Color.Transparent),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(painterResource(PebbleIcons.Chat), contentDescription = store.t("deskChatSidebar"), tint = p.text, modifier = Modifier.size(20.dp))
+                                    }
                                 }
                             }
                         }
                     },
                     title = {
-                        StageBotSwitcher(
-                            store = store,
-                            selectedBotId = resolvedBotId,
-                            onSelectBot = { nextId ->
-                                if (nextId != resolvedBotId) {
-                                    chatBotId = nextId
-                                    router.desktop = router.desktop?.copy(botId = nextId)
-                                    router.openBot(nextId)
-                                }
-                            },
-                        )
+                        if (standalone) {
+                            Text(
+                                text = store.t("stageAllScreens"),
+                                color = p.text,
+                                fontSize = PebbleFont.cardTitle,
+                                maxLines = 1,
+                            )
+                        } else {
+                            StageBotSwitcher(
+                                store = store,
+                                selectedBotId = resolvedBotId,
+                                onSelectBot = { nextId ->
+                                    if (nextId != resolvedBotId) {
+                                        chatBotId = nextId
+                                        router.desktop = router.desktop?.copy(botId = nextId)
+                                        router.openBot(nextId)
+                                    }
+                                },
+                            )
+                        }
                     },
                     actions = {
                         when (activeKind) {
@@ -1039,7 +1067,7 @@ fun DesktopScreen(
 
                 val rightPaneContent: @Composable () -> Unit = {
                     Column(modifier = Modifier.fillMaxSize()) {
-                        if (!deskFullscreen) {
+                        if (!standalone && !deskFullscreen) {
                             StageTabBar(
                                 store = store,
                                 tabs = stageState.tabs,
@@ -1133,16 +1161,20 @@ fun DesktopScreen(
                                     isActive = activeKind == StageKind.DESKTOP_GRID,
                                     isStarted = isStarted,
                                     onFocusTarget = { dest, label, takeoverBotId ->
-                                        val nextBot = takeoverBotId?.trim().orEmpty().ifEmpty { stageBotKey }
                                         target = dest
-                                        if (nextBot != stageBotKey && nextBot != "__global__") {
-                                            chatBotId = nextBot
+                                        if (standalone) {
+                                            standaloneGridMode = false
+                                        } else {
+                                            val nextBot = takeoverBotId?.trim().orEmpty().ifEmpty { stageBotKey }
+                                            if (nextBot != stageBotKey && nextBot != "__global__") {
+                                                chatBotId = nextBot
+                                            }
+                                            router.openStage(
+                                                botId = nextBot,
+                                                tab = StageStateOps.desktopTab(target = dest, title = label),
+                                                replaceNew = false,
+                                            )
                                         }
-                                        router.openStage(
-                                            botId = nextBot,
-                                            tab = StageStateOps.desktopTab(target = dest, title = label),
-                                            replaceNew = false,
-                                        )
                                     },
                                 )
                                 StageKind.FILES -> WorkspaceFilesView(
@@ -1216,7 +1248,13 @@ fun DesktopScreen(
                                     },
                                     onToggleInputMode = ::toggleInputMode,
                                     onEnterFullscreen = { isFullscreen = true },
-                                    onExitFullscreen = { isFullscreen = false },
+                                    onExitFullscreen = {
+                                        if (standalone) onClose() else isFullscreen = false
+                                    },
+                                    standalone = standalone,
+                                    allTargets = targets,
+                                    onSelectTarget = { nextTarget -> target = nextTarget },
+                                    onOpenAllScreens = { standaloneGridMode = true },
                                     onDraftChange = { draft = it },
                                     onCloseText = {
                                         lastKeyboardClosedMs = SystemClock.elapsedRealtime()

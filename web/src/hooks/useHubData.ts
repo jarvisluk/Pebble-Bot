@@ -7,6 +7,7 @@ import type {
   BotTask,
   BotTaskEvent,
   ChatMessage,
+  DesktopTarget,
   NodeInfo,
   PendingApproval,
   PendingQuestion,
@@ -69,6 +70,7 @@ export interface UseHubDataOpts {
   setQuestions: React.Dispatch<React.SetStateAction<PendingQuestion[]>>;
   setServerInfo: React.Dispatch<React.SetStateAction<ServerInfo | null>>;
   setActiveDeskTarget: React.Dispatch<React.SetStateAction<ActiveDesktopTarget>>;
+  setDesktopTargets?: React.Dispatch<React.SetStateAction<DesktopTarget[]>>;
   setDeskTarget: React.Dispatch<React.SetStateAction<string>>;
   setPanelOpen: React.Dispatch<React.SetStateAction<boolean>>;
 }
@@ -115,6 +117,7 @@ export function useHubData(opts: UseHubDataOpts) {
     setQuestions,
     setServerInfo,
     setActiveDeskTarget,
+    setDesktopTargets,
     setDeskTarget,
     setPanelOpen,
   } = opts;
@@ -719,12 +722,15 @@ export function useHubData(opts: UseHubDataOpts) {
 
   const refreshActiveDesktopTarget = useCallback(async () => {
     try {
-      const d = await api<{ activeTarget?: ActiveDesktopTarget }>('/api/desktop/targets');
+      const d = await api<{ targets?: DesktopTarget[]; activeTarget?: ActiveDesktopTarget }>('/api/desktop/targets');
+      if (Array.isArray(d.targets)) {
+        setDesktopTargets?.(d.targets);
+      }
       if (d.activeTarget) {
         applyActiveDesktopTarget(d.activeTarget);
       }
     } catch {}
-  }, [applyActiveDesktopTarget]);
+  }, [applyActiveDesktopTarget, setDesktopTargets]);
 
   const selectDesktopTarget = useCallback(
     async (nextTarget: string) => {

@@ -43,6 +43,57 @@ body.resizing-side, body.resizing-side * { cursor: col-resize !important; user-s
 .side-hd h2 span { font-size: var(--fs-sm); font-weight: 600; color: var(--mute); margin-left: 6px; }
 .side-acts { display: flex; align-items: center; gap: 2px; }
 .side-ft { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 4px; margin: 8px 0 -2px; }
+.side-ft-wrap { position: relative; min-width: 0; }
+.side-ft-menu {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 6px);
+  min-width: 196px;
+  max-width: 260px;
+  padding: 6px;
+  border-radius: 16px;
+  background: var(--float);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, .18), 0 0 0 1px var(--s2);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  z-index: var(--z-panel);
+}
+.side-ft-menu-item {
+  width: 100%;
+  min-height: 32px;
+  padding: 0 10px;
+  border-radius: 10px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--fs-sm);
+  font-weight: 500;
+  color: var(--text);
+  text-align: left;
+  transition: background var(--dur-fast);
+}
+@media (hover: hover) {
+  .side-ft-menu-item:hover { background: var(--s1); }
+}
+.side-ft-menu-item svg { width: 1rem; height: 1rem; color: var(--text-2); flex: none; }
+.side-ft-menu-sep { height: 1px; background: var(--s2); margin: 4px 6px; }
+.standalone-grid-bar {
+  height: var(--bar);
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 0 var(--pad);
+  --wails-draggable: drag;
+  -webkit-user-select: none;
+  user-select: none;
+}
+.standalone-grid-bar button, .standalone-grid-bar button * { --wails-draggable: no-drag; }
+.standalone-grid-left { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.standalone-grid-title { font-size: var(--fs-md); font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+html.mac-app .standalone-grid-bar { padding-left: 84px; }
 .side-ft-btn {
   position: relative;
   display: inline-flex;
