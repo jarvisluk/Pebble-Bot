@@ -2,4 +2,6 @@
 
 package protocol
 
-const defaultDesktopWSHEVCSupported = true
+func hostSupportsDesktopWSHEVC() bool {
+	return true
+}

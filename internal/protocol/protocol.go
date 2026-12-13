@@ -211,7 +211,7 @@ func HasCapability(caps []string, capName string) bool {
 }
 
 func HostSupportsDesktopWSHEVC() bool {
-	return defaultDesktopWSHEVCSupported
+	return hostSupportsDesktopWSHEVC()
 }
 
 func DesktopV2Enabled() bool {

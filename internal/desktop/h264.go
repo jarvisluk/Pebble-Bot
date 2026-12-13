@@ -32,8 +32,8 @@ type VideoPresetConfig struct {
 var videoPresets = map[string]VideoPresetConfig{
 	"ultra":   {FPS: 60, MaxDim: 3840, BitrateKbps: 35000},
 	"high":    {FPS: 60, MaxDim: 2560, BitrateKbps: 16000},
-	"medium":  {FPS: 30, MaxDim: 1600, BitrateKbps: 3000},
-	"low":     {FPS: 15, MaxDim: 1080, BitrateKbps: 1200},
+	"medium":  {FPS: 30, MaxDim: 1920, BitrateKbps: 4500},
+	"low":     {FPS: 20, MaxDim: 1280, BitrateKbps: 1800},
 	"preview": {FPS: 4, MaxDim: 640, BitrateKbps: 600},
 }
 
@@ -172,7 +172,9 @@ type H264Meta struct {
 }
 
 type AnnexBSplitter struct {
+	isHEVC     bool
 	buf        []byte
+	vps        []byte
 	sps        []byte
 	pps        []byte
 	auBuf      []byte
@@ -237,9 +239,16 @@ func isFirstSliceOfFrame(nal []byte) bool {
 	return len(nal) <= 1 || (nal[1]&0x80) != 0
 }
 
+func isFirstHEVCSliceOfFrame(nal []byte) bool {
+	return len(nal) <= 2 || (nal[2]&0x80) != 0
+}
+
 func (s *AnnexBSplitter) handleNAL(nal []byte, emit func(H264Chunk) error) error {
 	if len(nal) == 0 {
 		return nil
+	}
+	if s.isHEVC {
+		return s.handleHEVCNAL(nal, emit)
 	}
 	nalType := nal[0] & 0x1F
 	switch nalType {
@@ -300,6 +309,79 @@ func (s *AnnexBSplitter) handleNAL(nal []byte, emit func(H264Chunk) error) error
 	return nil
 }
 
+func (s *AnnexBSplitter) handleHEVCNAL(nal []byte, emit func(H264Chunk) error) error {
+	if len(nal) < 2 {
+		return nil
+	}
+	nalType := (nal[0] >> 1) & 0x3F
+	switch {
+	case nalType == 32:
+		if s.auHasSlice {
+			if err := s.flushAU(emit); err != nil {
+				return err
+			}
+		}
+		s.vps = append([]byte(nil), nal...)
+	case nalType == 33:
+		if s.auHasSlice {
+			if err := s.flushAU(emit); err != nil {
+				return err
+			}
+		}
+		s.sps = append([]byte(nil), nal...)
+	case nalType == 34:
+		if s.auHasSlice {
+			if err := s.flushAU(emit); err != nil {
+				return err
+			}
+		}
+		s.pps = append([]byte(nil), nal...)
+	case nalType == 35:
+		if s.auHasSlice {
+			return s.flushAU(emit)
+		}
+	case nalType >= 16 && nalType <= 21:
+		if s.auHasSlice && isFirstHEVCSliceOfFrame(nal) {
+			if err := s.flushAU(emit); err != nil {
+				return err
+			}
+		}
+		if !s.auHasSlice {
+			if len(s.vps) > 0 {
+				s.appendAnnexBNAL(s.vps)
+			}
+			if len(s.sps) > 0 {
+				s.appendAnnexBNAL(s.sps)
+			}
+			if len(s.pps) > 0 {
+				s.appendAnnexBNAL(s.pps)
+			}
+			s.auIsKey = true
+		}
+		s.appendAnnexBNAL(nal)
+		s.appendAVCCNAL(nal)
+		s.auHasSlice = true
+	case nalType <= 9:
+		if s.auHasSlice && isFirstHEVCSliceOfFrame(nal) {
+			if err := s.flushAU(emit); err != nil {
+				return err
+			}
+		}
+		if !s.auHasSlice {
+			s.auIsKey = false
+		}
+		s.appendAnnexBNAL(nal)
+		s.appendAVCCNAL(nal)
+		s.auHasSlice = true
+	default:
+		if s.auHasSlice {
+			s.appendAnnexBNAL(nal)
+			s.appendAVCCNAL(nal)
+		}
+	}
+	return nil
+}
+
 func (s *AnnexBSplitter) appendAnnexBNAL(nal []byte) {
 	s.auBuf = append(s.auBuf, 0x00, 0x00, 0x00, 0x01)
 	s.auBuf = append(s.auBuf, nal...)
@@ -330,6 +412,9 @@ func (s *AnnexBSplitter) flushAU(emit func(H264Chunk) error) error {
 	key := s.auIsKey
 	var paramSets [][]byte
 	if key {
+		if s.isHEVC && len(s.vps) > 0 {
+			paramSets = append(paramSets, append([]byte(nil), s.vps...))
+		}
 		if len(s.sps) > 0 {
 			paramSets = append(paramSets, append([]byte(nil), s.sps...))
 		}
@@ -973,13 +1058,27 @@ func (e *Engine) StartVideoStream(
 		return errors.New("ffmpeg is required to enable video streaming")
 	}
 
-	encoders := orderedFFmpegH264EncodersForOS()
-	if len(encoders) == 0 {
+	type encCandidate struct {
+		encoder string
+		codec   string
+	}
+	var candidates []encCandidate
+	if codecName == "hevc" {
+		for _, enc := range orderedFFmpegHEVCEncodersForOS() {
+			candidates = append(candidates, encCandidate{encoder: enc, codec: "hevc"})
+		}
+	}
+	for _, enc := range orderedFFmpegH264EncodersForOS() {
+		candidates = append(candidates, encCandidate{encoder: enc, codec: "h264"})
+	}
+	if len(candidates) == 0 {
 		return fmt.Errorf("video streaming unsupported on %s", runtime.GOOS)
 	}
 
 	var lastErr error
-	for _, enc := range encoders {
+	for _, cand := range candidates {
+		enc := cand.encoder
+		candCodec := cand.codec
 		emitted := 0
 		meta := H264Meta{
 			Width:         w,
@@ -991,17 +1090,17 @@ func (e *Engine) StartVideoStream(
 			FPS:           cfg.FPS,
 			BitrateKbps:   cfg.BitrateKbps,
 			Preset:        presetName,
-			Codec:         "h264",
+			Codec:         candCodec,
 			Backend:       "ffmpeg/" + enc,
 		}
 		ctrl := newFFmpegStreamControl(cfg.BitrateKbps, nil)
 		metaSent := false
 		ffmpegEnv := resolveStreamEnvForOS(e.Env())
 		args := buildFFmpegH264Args(enc, ffmpegEnv, srcW, srcH, w, h, cfg)
-		err := runFFmpegH264(ctx, ffmpegPath, ffmpegEnv, args, func(c H264Chunk) error {
+		err := runFFmpegVideo(ctx, ffmpegPath, ffmpegEnv, args, candCodec == "hevc", func(c H264Chunk) error {
 			if !metaSent {
 				metaSent = true
-				recordWorkingFFmpegEncoder(enc)
+				recordWorkingFFmpegEncoder(candCodec, enc)
 				if onMeta != nil {
 					if merr := onMeta(meta); merr != nil {
 						return merr
@@ -1073,31 +1172,59 @@ func evenDim(v int) int {
 }
 
 var (
-	preferredFFmpegEncMu   sync.RWMutex
-	preferredFFmpegEncoder string
+	preferredFFmpegEncMu       sync.RWMutex
+	preferredFFmpegEncoder     string
+	preferredFFmpegHEVCEncoder string
+
+	hwHEVCProbeOnce sync.Once
+	hwHEVCProbeOK   bool
 )
 
-func recordWorkingFFmpegEncoder(enc string) {
+func HardwareHEVCSupported() bool {
+	if nativeCaptureAvailable() {
+		return true
+	}
+	hwHEVCProbeOnce.Do(func() {
+		if runtime.GOOS != "linux" {
+			return
+		}
+		if _, err := os.Stat("/dev/nvidia0"); err != nil {
+			return
+		}
+		ffmpegPath, err := exec.LookPath("ffmpeg")
+		if err != nil {
+			return
+		}
+		pctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		out, err := exec.CommandContext(pctx, ffmpegPath, "-hide_banner", "-encoders").Output()
+		if err != nil {
+			return
+		}
+		if strings.Contains(string(out), "hevc_nvenc") {
+			hwHEVCProbeOK = true
+		}
+	})
+	return hwHEVCProbeOK
+}
+
+func recordWorkingFFmpegEncoder(codec, enc string) {
 	if enc == "" {
 		return
 	}
 	preferredFFmpegEncMu.Lock()
-	preferredFFmpegEncoder = enc
+	if codec == "hevc" {
+		preferredFFmpegHEVCEncoder = enc
+	} else {
+		preferredFFmpegEncoder = enc
+	}
 	preferredFFmpegEncMu.Unlock()
 }
 
-func orderedFFmpegH264EncodersForOS() []string {
-	base := h264EncodersForOS()
-	if len(base) <= 1 {
+func reorderWithPreferred(base []string, pref string) []string {
+	if len(base) <= 1 || pref == "" || base[0] == pref {
 		return base
 	}
-	preferredFFmpegEncMu.RLock()
-	pref := preferredFFmpegEncoder
-	preferredFFmpegEncMu.RUnlock()
-	if pref == "" || base[0] == pref {
-		return base
-	}
-	out := make([]string, 0, len(base))
 	found := false
 	for _, enc := range base {
 		if enc == pref {
@@ -1108,6 +1235,7 @@ func orderedFFmpegH264EncodersForOS() []string {
 	if !found {
 		return base
 	}
+	out := make([]string, 0, len(base))
 	out = append(out, pref)
 	for _, enc := range base {
 		if enc != pref {
@@ -1115,6 +1243,35 @@ func orderedFFmpegH264EncodersForOS() []string {
 		}
 	}
 	return out
+}
+
+func orderedFFmpegH264EncodersForOS() []string {
+	base := h264EncodersForOS()
+	preferredFFmpegEncMu.RLock()
+	pref := preferredFFmpegEncoder
+	preferredFFmpegEncMu.RUnlock()
+	return reorderWithPreferred(base, pref)
+}
+
+func orderedFFmpegHEVCEncodersForOS() []string {
+	base := hevcEncodersForOS()
+	preferredFFmpegEncMu.RLock()
+	pref := preferredFFmpegHEVCEncoder
+	preferredFFmpegEncMu.RUnlock()
+	return reorderWithPreferred(base, pref)
+}
+
+func hevcEncodersForOS() []string {
+	switch runtime.GOOS {
+	case "darwin":
+		return []string{"hevc_videotoolbox"}
+	case "linux":
+		return []string{"hevc_nvenc", "hevc_vaapi"}
+	case "windows":
+		return []string{"hevc_nvenc", "hevc_qsv"}
+	default:
+		return nil
+	}
 }
 
 func h264EncodersForOS() []string {
@@ -1130,6 +1287,10 @@ func h264EncodersForOS() []string {
 	}
 }
 
+func isHEVCEncoder(enc string) bool {
+	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(enc)), "hevc_")
+}
+
 func buildFFmpegH264Args(encoder string, env []string, srcW, srcH, w, h int, cfg VideoPresetConfig) []string {
 	return buildFFmpegH264ArgsForOS(runtime.GOOS, encoder, env, srcW, srcH, w, h, cfg)
 }
@@ -1143,16 +1304,20 @@ func buildFFmpegH264ArgsForOS(goos, encoder string, env []string, srcW, srcH, w,
 	gop := strconv.Itoa(fpsVal * 3)
 	kbps := strconv.Itoa(cfg.BitrateKbps)
 	maxKbps := strconv.Itoa((cfg.BitrateKbps * 15) / 10)
-	nvencCQ := "24"
-	x264CRF := "23"
+	nvencCQ := "22"
+	x264CRF := "21"
 	if cfg.BitrateKbps > 0 && cfg.BitrateKbps <= 1500 {
-		nvencCQ = "27"
-		x264CRF = "26"
+		nvencCQ = "26"
+		x264CRF = "25"
+	} else if cfg.BitrateKbps >= 8000 {
+		nvencCQ = "19"
+		x264CRF = "19"
 	}
+	isVAAPI := encoder == "h264_vaapi" || encoder == "hevc_vaapi"
 
 	var args []string
 	args = append(args, "-loglevel", "error", "-nostdin", "-fflags", "nobuffer", "-flags", "low_delay")
-	if encoder == "h264_vaapi" {
+	if isVAAPI {
 		args = append(args, "-vaapi_device", "/dev/dri/renderD128")
 	}
 	switch goos {
@@ -1177,9 +1342,9 @@ func buildFFmpegH264ArgsForOS(goos, encoder string, env []string, srcW, srcH, w,
 
 	var vfParts []string
 	if w > 0 && h > 0 && (w != evenDim(srcW) || h != evenDim(srcH)) {
-		vfParts = append(vfParts, fmt.Sprintf("scale=%d:%d:flags=fast_bilinear", w, h))
+		vfParts = append(vfParts, fmt.Sprintf("scale=%d:%d:flags=lanczos", w, h))
 	}
-	if encoder == "h264_vaapi" {
+	if isVAAPI {
 		vfParts = append(vfParts, "format=nv12", "hwupload")
 	}
 	if len(vfParts) > 0 {
@@ -1196,6 +1361,15 @@ func buildFFmpegH264ArgsForOS(goos, encoder string, env []string, srcW, srcH, w,
 			"-bf", "0",
 			"-pix_fmt", "nv12",
 		)
+	case "hevc_videotoolbox":
+		args = append(args,
+			"-c:v", "hevc_videotoolbox",
+			"-realtime", "1",
+			"-prio_speed", "1",
+			"-profile:v", "main",
+			"-bf", "0",
+			"-pix_fmt", "nv12",
+		)
 	case "h264_nvenc":
 		args = append(args,
 			"-c:v", "h264_nvenc",
@@ -1204,20 +1378,37 @@ func buildFFmpegH264ArgsForOS(goos, encoder string, env []string, srcW, srcH, w,
 			"-rc", "vbr",
 			"-cq", nvencCQ,
 			"-b:v", "0",
+			"-spatial-aq", "1",
+			"-aq-strength", "8",
 			"-aud", "1",
 			"-bf", "0",
 			"-refs", "1",
 			"-pix_fmt", "yuv420p",
 		)
-	case "h264_vaapi":
+	case "hevc_nvenc":
 		args = append(args,
-			"-c:v", "h264_vaapi",
+			"-c:v", "hevc_nvenc",
+			"-preset", "p1",
+			"-tune", "ull",
+			"-rc", "vbr",
+			"-cq", nvencCQ,
+			"-b:v", "0",
+			"-spatial-aq", "1",
+			"-aq-strength", "8",
+			"-aud", "1",
+			"-bf", "0",
+			"-refs", "1",
+			"-pix_fmt", "yuv420p",
+		)
+	case "h264_vaapi", "hevc_vaapi":
+		args = append(args,
+			"-c:v", encoder,
 			"-bf", "0",
 			"-refs", "1",
 		)
-	case "h264_qsv":
+	case "h264_qsv", "hevc_qsv":
 		args = append(args,
-			"-c:v", "h264_qsv",
+			"-c:v", encoder,
 			"-preset", "veryfast",
 			"-bf", "0",
 			"-refs", "1",
@@ -1250,7 +1441,7 @@ func buildFFmpegH264ArgsForOS(goos, encoder string, env []string, srcW, srcH, w,
 		"-g", gop,
 	)
 	switch encoder {
-	case "h264_videotoolbox", "h264_vaapi", "h264_qsv", "h264_mf":
+	case "h264_videotoolbox", "hevc_videotoolbox", "h264_vaapi", "hevc_vaapi", "h264_qsv", "hevc_qsv", "h264_mf":
 		args = append(args,
 			"-b:v", kbps+"k",
 			"-maxrate", maxKbps+"k",
@@ -1262,9 +1453,13 @@ func buildFFmpegH264ArgsForOS(goos, encoder string, env []string, srcW, srcH, w,
 			"-bufsize", kbps+"k",
 		)
 	}
+	outFmt := "h264"
+	if isHEVCEncoder(encoder) {
+		outFmt = "hevc"
+	}
 	args = append(args,
 		"-flush_packets", "1",
-		"-f", "h264",
+		"-f", outFmt,
 		"pipe:1",
 	)
 	return args
@@ -1281,6 +1476,10 @@ func envValue(env []string, key string) string {
 }
 
 func runFFmpegH264(ctx context.Context, ffmpegPath string, env, args []string, emit func(H264Chunk) error) error {
+	return runFFmpegVideo(ctx, ffmpegPath, env, args, false, emit)
+}
+
+func runFFmpegVideo(ctx context.Context, ffmpegPath string, env, args []string, isHEVC bool, emit func(H264Chunk) error) error {
 	cmd := exec.CommandContext(ctx, ffmpegPath, args...)
 	if len(env) > 0 {
 		cmd.Env = mergeEnv(os.Environ(), env)
@@ -1295,7 +1494,7 @@ func runFFmpegH264(ctx context.Context, ffmpegPath string, env, args []string, e
 		return err
 	}
 
-	splitter := &AnnexBSplitter{}
+	splitter := &AnnexBSplitter{isHEVC: isHEVC}
 	buf := make([]byte, 32*1024)
 	var readErr error
 	for {

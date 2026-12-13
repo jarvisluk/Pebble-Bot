@@ -43,6 +43,7 @@ static inline double bh_host_now_sec(void) {
     CVPixelBufferRef _lastPixelBuffer;
     CMTime _lastPTS;
     double _lastEncodeSec;
+    uint64_t _frameGen;
     BOOL _receivedAnyFrame;
     int _encodeErrors;
 }
@@ -372,6 +373,20 @@ static CVPixelBufferRef bh_pixel_buffer_from_cgimage(CGImageRef img, int width, 
     _lastEncodeSec = bh_host_now_sec();
 }
 
+- (void)scheduleSharpnessRefine:(uint64_t)gen {
+    __weak BHScreenCapturer *weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 180 * NSEC_PER_MSEC), _sampleQueue, ^{
+        BHScreenCapturer *strongSelf = weakSelf;
+        if (!strongSelf || atomic_load(&strongSelf->_stopped) || !strongSelf.vtSession) {
+            return;
+        }
+        if (strongSelf->_frameGen != gen || !strongSelf->_lastPixelBuffer) {
+            return;
+        }
+        [strongSelf encodePixelBuffer:strongSelf->_lastPixelBuffer pts:kCMTimeInvalid forceKey:NO idleHeartbeat:YES];
+    });
+}
+
 - (void)stream:(SCStream *)stream didOutputSampleBuffer:(CMSampleBufferRef)sampleBuffer ofType:(SCStreamOutputType)type {
     (void)stream;
     if (type != SCStreamOutputTypeScreen || atomic_load(&_stopped) || !_vtSession) {
@@ -389,9 +404,12 @@ static CVPixelBufferRef bh_pixel_buffer_from_cgimage(CGImageRef img, int width, 
         _lastPixelBuffer = CVPixelBufferRetain(pb);
     }
     _receivedAnyFrame = YES;
+    _frameGen++;
+    uint64_t gen = _frameGen;
 
     CMTime pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer);
     [self encodePixelBuffer:pb pts:pts forceKey:NO idleHeartbeat:NO];
+    [self scheduleSharpnessRefine:gen];
 }
 
 - (void)stream:(SCStream *)stream didStopWithError:(NSError *)error {
@@ -411,13 +429,13 @@ static void bh_apply_vt_bitrate(VTCompressionSessionRef session, int bitrateKbps
         VTSessionSetProperty(session, kVTCompressionPropertyKey_AverageBitRate, avgNum);
         CFRelease(avgNum);
     }
-    int64_t peakBytesPerSec = (avgBps * 3) / 16;
-    if (peakBytesPerSec < 32768) {
-        peakBytesPerSec = 32768;
+    int64_t peakBytesPerWindow = (avgBps * 3) / 64;
+    if (peakBytesPerWindow < 24576) {
+        peakBytesPerWindow = 24576;
     }
-    double oneSec = 1.0;
-    CFNumberRef limitBytes = CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt64Type, &peakBytesPerSec);
-    CFNumberRef limitSec = CFNumberCreate(kCFAllocatorDefault, kCFNumberDoubleType, &oneSec);
+    double windowSec = 0.25;
+    CFNumberRef limitBytes = CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt64Type, &peakBytesPerWindow);
+    CFNumberRef limitSec = CFNumberCreate(kCFAllocatorDefault, kCFNumberDoubleType, &windowSec);
     if (limitBytes && limitSec) {
         const void *vals[2] = {limitBytes, limitSec};
         CFArrayRef limits = CFArrayCreate(kCFAllocatorDefault, vals, 2, &kCFTypeArrayCallBacks);
@@ -513,6 +531,7 @@ void *bh_sck_start(uintptr_t handle, int width, int height, int fps, int bitrate
         cap->_lastPixelBuffer = NULL;
         cap->_lastPTS = kCMTimeInvalid;
         cap->_lastEncodeSec = 0.0;
+        cap->_frameGen = 0;
         cap->_receivedAnyFrame = NO;
         cap->_encodeErrors = 0;
         cap.targetWidth = width;
@@ -523,13 +542,17 @@ void *bh_sck_start(uintptr_t handle, int width, int height, int fps, int bitrate
         dispatch_queue_set_specific(cap.sampleQueue, kBHSampleQueueKey, (__bridge void *)cap, NULL);
 
         CMVideoCodecType codecType = isHEVC ? kCMVideoCodecType_HEVC : kCMVideoCodecType_H264;
+        NSDictionary *encSpec = @{
+            (__bridge NSString *)kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder: @YES,
+            (__bridge NSString *)kVTVideoEncoderSpecification_EnableLowLatencyRateControl: @YES,
+        };
         VTCompressionSessionRef vt = NULL;
         OSStatus vtStatus = VTCompressionSessionCreate(
             kCFAllocatorDefault,
             width,
             height,
             codecType,
-            NULL,
+            (__bridge CFDictionaryRef)encSpec,
             NULL,
             NULL,
             bh_vt_output_callback,
@@ -537,17 +560,44 @@ void *bh_sck_start(uintptr_t handle, int width, int height, int fps, int bitrate
             &vt
         );
         if (vtStatus != noErr || !vt) {
+            vtStatus = VTCompressionSessionCreate(
+                kCFAllocatorDefault,
+                width,
+                height,
+                codecType,
+                NULL,
+                NULL,
+                NULL,
+                bh_vt_output_callback,
+                (__bridge void *)cap,
+                &vt
+            );
+        }
+        if (vtStatus != noErr || !vt) {
             bh_set_err(errOut, [NSString stringWithFormat:@"VTCompressionSessionCreate failed: %d", (int)vtStatus]);
             return NULL;
         }
 
         VTSessionSetProperty(vt, kVTCompressionPropertyKey_RealTime, kCFBooleanTrue);
         VTSessionSetProperty(vt, kVTCompressionPropertyKey_AllowFrameReordering, kCFBooleanFalse);
-        int maxDelay = 1;
+        VTSessionSetProperty(vt, kVTCompressionPropertyKey_AllowOpenGOP, kCFBooleanFalse);
+        VTSessionSetProperty(vt, kVTCompressionPropertyKey_PrioritizeEncodingSpeedOverQuality, kCFBooleanTrue);
+        VTSessionSetProperty(vt, kVTCompressionPropertyKey_ColorPrimaries, kCVImageBufferColorPrimaries_ITU_R_709_2);
+        VTSessionSetProperty(vt, kVTCompressionPropertyKey_TransferFunction, kCVImageBufferTransferFunction_ITU_R_709_2);
+        VTSessionSetProperty(vt, kVTCompressionPropertyKey_YCbCrMatrix, kCVImageBufferYCbCrMatrix_ITU_R_709_2);
+        int maxDelay = 0;
         CFNumberRef maxDelayNum = CFNumberCreate(kCFAllocatorDefault, kCFNumberIntType, &maxDelay);
         if (maxDelayNum) {
             VTSessionSetProperty(vt, kVTCompressionPropertyKey_MaxFrameDelayCount, maxDelayNum);
             CFRelease(maxDelayNum);
+        }
+        if (@available(macOS 12.0, *)) {
+            int maxQP = 38;
+            CFNumberRef maxQPNum = CFNumberCreate(kCFAllocatorDefault, kCFNumberIntType, &maxQP);
+            if (maxQPNum) {
+                VTSessionSetProperty(vt, kVTCompressionPropertyKey_MaxAllowedFrameQP, maxQPNum);
+                CFRelease(maxQPNum);
+            }
         }
         double expectedFps = (double)cap.fps;
         CFNumberRef fpsNum = CFNumberCreate(kCFAllocatorDefault, kCFNumberDoubleType, &expectedFps);
@@ -581,9 +631,11 @@ void *bh_sck_start(uintptr_t handle, int width, int height, int fps, int bitrate
         cfg.width = (size_t)width;
         cfg.height = (size_t)height;
         cfg.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
+        cfg.colorSpaceName = kCGColorSpaceSRGB;
+        cfg.colorMatrix = kCGDisplayStreamYCbCrMatrix_ITU_R_709_2;
         cfg.minimumFrameInterval = CMTimeMake(1, cap.fps);
         cfg.showsCursor = YES;
-        cfg.queueDepth = 3;
+        cfg.queueDepth = 2;
         if (@available(macOS 13.0, *)) {
             cfg.capturesAudio = NO;
         }
@@ -666,10 +718,18 @@ void *bh_sck_start(uintptr_t handle, int width, int height, int fps, int bitrate
 }
 
 void bh_sck_set_bitrate(void *ctx, int bitrateKbps) {
-    if (!ctx) return;
+    if (!ctx || bitrateKbps <= 0) return;
     BHScreenCapturer *cap = (__bridge BHScreenCapturer *)ctx;
-    if (atomic_load(&cap->_stopped) || !cap.vtSession) return;
-    bh_apply_vt_bitrate(cap.vtSession, bitrateKbps);
+    if (atomic_load(&cap->_stopped)) return;
+    dispatch_queue_t q = cap.sampleQueue;
+    if (!q) return;
+    BHScreenCapturer *strongCap = cap;
+    dispatch_async(q, ^{
+        if (atomic_load(&strongCap->_stopped) || !strongCap.vtSession) {
+            return;
+        }
+        bh_apply_vt_bitrate(strongCap.vtSession, bitrateKbps);
+    });
 }
 
 void bh_sck_force_keyframe(void *ctx) {

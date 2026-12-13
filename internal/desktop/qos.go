@@ -66,17 +66,17 @@ func MinTransportClass(a, b TransportClass) TransportClass {
 func PresetBitrateBounds(preset string) (floorKbps, initialKbps, ceilingKbps int) {
 	switch strings.ToLower(strings.TrimSpace(preset)) {
 	case "ultra":
-		return 10000, 25000, 35000
+		return 10000, 25000, 40000
 	case "high":
-		return 5000, 12000, 16000
+		return 5000, 12000, 20000
 	case "medium":
-		return 1500, 3000, 6000
+		return 1200, 4500, 9000
 	case "low":
-		return 500, 1200, 2500
+		return 450, 1800, 3500
 	case "preview":
 		return 250, 600, 1000
 	default:
-		return 1500, 3000, 6000
+		return 1200, 4500, 9000
 	}
 }
 
@@ -84,26 +84,26 @@ func InitialAutoProfile(transport TransportClass, maxViewportDim int) (preset st
 	switch transport {
 	case TransportCellular:
 		if maxViewportDim > 0 && maxViewportDim <= 1080 {
-			return "low", 1000, "medium", 3000
+			return "medium", 2200, "high", 10000
 		}
-		return "low", 1200, "medium", 4000
+		return "medium", 2800, "high", 12000
 	case TransportTailcat:
 		if maxViewportDim > 0 && maxViewportDim <= 1080 {
-			return "low", 1500, "medium", 3500
+			return "medium", 2400, "high", 9000
 		}
-		return "medium", 2500, "medium", 4000
+		return "medium", 3000, "high", 10000
 	case TransportLAN:
 		if maxViewportDim > 1920 {
-			return "medium", 4000, "ultra", 25000
+			return "medium", 6000, "ultra", 35000
 		}
-		return "medium", 4000, "high", 12000
+		return "medium", 6000, "high", 18000
 	case TransportTailscale, TransportWAN:
 		if maxViewportDim > 0 && maxViewportDim <= 1080 {
-			return "medium", 2200, "medium", 5000
+			return "medium", 3200, "high", 10000
 		}
-		return "medium", 3000, "high", 10000
+		return "medium", 4000, "high", 14000
 	default:
-		return "medium", 3000, "high", 10000
+		return "medium", 4000, "high", 14000
 	}
 }
 
@@ -232,8 +232,8 @@ func (c *QoSController) tierBoundsLocked() (floorKbps, initKbps, ceilKbps int) {
 	if c.maxCeilingKbps > 0 && ceilKbps > c.maxCeilingKbps {
 		ceilKbps = c.maxCeilingKbps
 	}
-	if c.autoMode && c.transport == TransportLAN && c.curPreset == "medium" && ceilKbps > 4000 {
-		ceilKbps = 4000
+	if c.autoMode && c.transport == TransportLAN && c.curPreset == "medium" && ceilKbps > 6000 {
+		ceilKbps = 6000
 	}
 	if initKbps > ceilKbps {
 		initKbps = ceilKbps
@@ -355,7 +355,13 @@ func (c *QoSController) OnClientFeedback(fb QoSFeedback) QoSAction {
 			dropRatio = 1.0
 		}
 	}
-	congested := dropRatio > 0.05 || fb.QueueDepth >= 4 || fb.RTTMs > 250
+	congestedRTT := 320.0
+	healthyRTT := 160.0
+	if c.transport == TransportLAN {
+		congestedRTT = 220.0
+		healthyRTT = 80.0
+	}
+	congested := dropRatio > 0.05 || fb.QueueDepth >= 4 || fb.RTTMs > congestedRTT
 	if congested {
 		severe := fb.RTTMs >= qosSevereRTTMs || dropRatio >= 0.35 || fb.QueueDepth >= 6
 		c.lastClientBadAt = now
@@ -363,7 +369,7 @@ func (c *QoSController) OnClientFeedback(fb QoSFeedback) QoSAction {
 		return c.applyBackoffLocked(now, severe)
 	}
 
-	healthy := fb.DroppedFrames == 0 && fb.QueueDepth <= 1 && (fb.RTTMs <= 0 || fb.RTTMs < 80)
+	healthy := fb.DroppedFrames == 0 && fb.QueueDepth <= 1 && (fb.RTTMs <= 0 || fb.RTTMs < healthyRTT)
 	if healthy {
 		c.atFloorSince = time.Time{}
 		if c.healthySince.IsZero() {
@@ -457,9 +463,9 @@ func (c *QoSController) maybeRampUpLocked(now time.Time) QoSAction {
 
 	_, _, ceilKbps := c.tierBoundsLocked()
 	if c.curBitrateKbps < ceilKbps {
-		next := (c.curBitrateKbps * 5) / 4
-		if next < c.curBitrateKbps+250 {
-			next = c.curBitrateKbps + 250
+		next := (c.curBitrateKbps * 27) / 20
+		if next < c.curBitrateKbps+500 {
+			next = c.curBitrateKbps + 500
 		}
 		if next > ceilKbps {
 			next = ceilKbps

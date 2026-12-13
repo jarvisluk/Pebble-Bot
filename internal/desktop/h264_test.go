@@ -241,7 +241,7 @@ func TestBuildFFmpegLinuxArgsX11GrabAndVAAPI(t *testing.T) {
 	if !strings.Contains(joined, "-g 90") {
 		t.Fatalf("expected 3s GOP (-g 90) to avoid cellular IDR bursts: %s", joined)
 	}
-	if !strings.Contains(joined, "-crf 23") || !strings.Contains(joined, "-maxrate 3000k -bufsize 3000k") || strings.Contains(joined, "-b:v ") {
+	if !strings.Contains(joined, "-crf 21") || !strings.Contains(joined, "-maxrate 3000k -bufsize 3000k") || strings.Contains(joined, "-b:v ") {
 		t.Fatalf("expected constrained VBR (-crf + -maxrate, no -b:v) for libx264: %s", joined)
 	}
 	if !strings.Contains(joined, "-x264-params repeat-headers=1:aud=1:ref=1") {
@@ -262,23 +262,80 @@ func TestBuildFFmpegLinuxArgsX11GrabAndVAAPI(t *testing.T) {
 	if !strings.Contains(vaapiJoined, "-b:v 3000k") {
 		t.Fatalf("expected hardware encoder h264_vaapi to retain -b:v: %s", vaapiJoined)
 	}
-	if !strings.Contains(vaapiJoined, "-vf scale=1600:900:flags=fast_bilinear,format=nv12,hwupload") {
+	if !strings.Contains(vaapiJoined, "-vf scale=1600:900:flags=lanczos,format=nv12,hwupload") {
 		t.Fatalf("expected combined VAAPI -vf filter: %s", vaapiJoined)
 	}
 
 	nvencArgs := buildFFmpegH264ArgsForOS("linux", "h264_nvenc", []string{"DISPLAY=:0"}, 1920, 1080, 1920, 1080, cfg)
 	nvencJoined := strings.Join(nvencArgs, " ")
-	if !strings.Contains(nvencJoined, "-c:v h264_nvenc") || !strings.Contains(nvencJoined, "-rc vbr -cq 24 -b:v 0 -aud 1 -bf 0 -refs 1") || !strings.Contains(nvencJoined, "-g 90") || !strings.Contains(nvencJoined, "-maxrate 3000k -bufsize 3000k") {
+	if !strings.Contains(nvencJoined, "-c:v h264_nvenc") || !strings.Contains(nvencJoined, "-rc vbr -cq 22 -b:v 0 -spatial-aq 1 -aq-strength 8 -aud 1 -bf 0 -refs 1") || !strings.Contains(nvencJoined, "-g 90") || !strings.Contains(nvencJoined, "-maxrate 3000k -bufsize 3000k") {
 		t.Fatalf("unexpected h264_nvenc args: %s", nvencJoined)
+	}
+
+	hevcNvencArgs := buildFFmpegH264ArgsForOS("linux", "hevc_nvenc", []string{"DISPLAY=:0"}, 1920, 1080, 1920, 1080, cfg)
+	hevcNvencJoined := strings.Join(hevcNvencArgs, " ")
+	if !strings.Contains(hevcNvencJoined, "-c:v hevc_nvenc") || !strings.Contains(hevcNvencJoined, "-spatial-aq 1") || !strings.Contains(hevcNvencJoined, "-f hevc pipe:1") {
+		t.Fatalf("unexpected hevc_nvenc args: %s", hevcNvencJoined)
 	}
 
 	lowCfg := VideoPresetConfig{FPS: 15, MaxDim: 1080, BitrateKbps: 1200}
 	lowNvenc := strings.Join(buildFFmpegH264ArgsForOS("linux", "h264_nvenc", []string{"DISPLAY=:0"}, 1920, 1080, 1080, 608, lowCfg), " ")
-	if !strings.Contains(lowNvenc, "-cq 27") || !strings.Contains(lowNvenc, "-g 45") || !strings.Contains(lowNvenc, "-maxrate 1200k -bufsize 1200k") {
+	if !strings.Contains(lowNvenc, "-cq 26") || !strings.Contains(lowNvenc, "-g 45") || !strings.Contains(lowNvenc, "-maxrate 1200k -bufsize 1200k") {
 		t.Fatalf("unexpected low-bitrate nvenc args: %s", lowNvenc)
 	}
 	lowX264 := strings.Join(buildFFmpegH264ArgsForOS("linux", "libx264", []string{"DISPLAY=:0"}, 1920, 1080, 1080, 608, lowCfg), " ")
-	if !strings.Contains(lowX264, "-crf 26") || !strings.Contains(lowX264, "-g 45") || !strings.Contains(lowX264, "-maxrate 1200k -bufsize 1200k") {
+	if !strings.Contains(lowX264, "-crf 25") || !strings.Contains(lowX264, "-g 45") || !strings.Contains(lowX264, "-maxrate 1200k -bufsize 1200k") {
 		t.Fatalf("unexpected low-bitrate libx264 args: %s", lowX264)
+	}
+}
+
+func TestAnnexBSplitterHEVC(t *testing.T) {
+	t.Parallel()
+	vps := []byte{0x40, 0x01, 0x0C, 0x01, 0xFF, 0xFF}
+	sps := []byte{0x42, 0x01, 0x01, 0x01, 0x60, 0x00}
+	pps := []byte{0x44, 0x01, 0xC1, 0x72}
+	idr := []byte{0x26, 0x01, 0xAF, 0x09, 0x40}
+	trail1 := []byte{0x02, 0x01, 0x80, 0x11, 0x22}
+	trail2 := []byte{0x02, 0x01, 0x00, 0x33, 0x44}
+	trailNext := []byte{0x02, 0x01, 0x90, 0x55, 0x66}
+
+	var stream bytes.Buffer
+	for _, nal := range [][]byte{vps, sps, pps, idr, trail1, trail2, trailNext} {
+		stream.Write([]byte{0x00, 0x00, 0x00, 0x01})
+		stream.Write(nal)
+	}
+
+	var got []H264Chunk
+	sp := &AnnexBSplitter{isHEVC: true}
+	raw := stream.Bytes()
+	for i := 0; i < len(raw); i += 4 {
+		end := i + 4
+		if end > len(raw) {
+			end = len(raw)
+		}
+		if err := sp.Push(raw[i:end], func(c H264Chunk) error {
+			got = append(got, c)
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := sp.Flush(func(c H264Chunk) error {
+		got = append(got, c)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 3 {
+		t.Fatalf("expected 3 HEVC chunks, got %d", len(got))
+	}
+	if !got[0].Key || len(got[0].ParamSets) != 3 {
+		t.Fatalf("expected first HEVC chunk keyframe with 3 param sets, got key=%v ps=%d", got[0].Key, len(got[0].ParamSets))
+	}
+	if got[1].Key || !bytes.Contains(got[1].Data, trail1) || !bytes.Contains(got[1].Data, trail2) {
+		t.Fatalf("expected multi-slice HEVC delta chunk")
+	}
+	if got[2].Key || !bytes.Contains(got[2].Data, trailNext) {
+		t.Fatalf("expected third HEVC delta chunk")
 	}
 }

@@ -1,5 +1,7 @@
-//go:build !darwin || !cgo
+//go:build (!darwin || !cgo) && !linux
 
 package protocol
 
-const defaultDesktopWSHEVCSupported = false
+func hostSupportsDesktopWSHEVC() bool {
+	return false
+}
