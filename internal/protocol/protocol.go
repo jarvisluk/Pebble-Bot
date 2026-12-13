@@ -88,6 +88,7 @@ const (
 	CapNodeWS                 = "node.ws"
 	CapNodeAgentExec          = "node.agent_exec"
 	CapNodeWorkspaces         = "node.workspaces"
+	CapNodeEmbedding          = "node.embedding"
 	CapNodeProjectSync        = "node.project_sync"
 	CapNodeWorktrees          = "node.worktrees"
 	CapNodeExecPlane          = "node.execplane"

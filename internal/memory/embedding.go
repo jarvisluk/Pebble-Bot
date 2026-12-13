@@ -33,6 +33,7 @@ type EmbeddingClient struct {
 	cfg           EmbeddingConfig
 	endpoint      string
 	endpointLease func(ctx context.Context) (string, func(), error)
+	customEmbed   func(ctx context.Context, model string, inputs []string) ([][]float32, error)
 	readyFn       func() bool
 	httpClient    *http.Client
 	maxInputRunes int
@@ -97,6 +98,36 @@ func NewLocalEmbeddingClient(mgr *LocalLlamaManager, cfg EmbeddingConfig) *Embed
 	}
 }
 
+func NewRoutedEmbeddingClient(
+	cfg EmbeddingConfig,
+	readyFn func() bool,
+	embedFn func(ctx context.Context, model string, inputs []string) ([][]float32, error),
+) *EmbeddingClient {
+	modelID := strings.TrimSpace(cfg.Model)
+	if modelID == "" {
+		modelID = strings.TrimSpace(cfg.LocalModel)
+	}
+	maxRunes := defaultEmbedMaxInputRunes
+	if preset, ok := FindLocalEmbedPreset(modelID); ok {
+		modelID = preset.ID
+		if preset.ContextLen > 0 {
+			maxRunes = (preset.ContextLen * 3) / 5
+			if maxRunes < 512 {
+				maxRunes = 512
+			}
+		}
+	}
+	cfg.Model = modelID
+	cfg.LocalModel = modelID
+	return &EmbeddingClient{
+		cfg:           cfg,
+		customEmbed:   embedFn,
+		readyFn:       readyFn,
+		maxInputRunes: maxRunes,
+		cache:         make(map[string]cachedQueryVec),
+	}
+}
+
 func normalizeEmbeddingEndpoint(baseURL string) string {
 	u := strings.TrimRight(strings.TrimSpace(baseURL), "/")
 	if u == "" {
@@ -146,18 +177,6 @@ func (c *EmbeddingClient) Embed(ctx context.Context, inputs []string) ([][]float
 	if len(inputs) == 0 {
 		return nil, nil
 	}
-	endpoint := c.endpoint
-	if c.endpointLease != nil {
-		var release func()
-		var err error
-		endpoint, release, err = c.endpointLease(ctx)
-		if err != nil {
-			return nil, err
-		}
-		if release != nil {
-			defer release()
-		}
-	}
 
 	reqInputs := inputs
 	if c.maxInputRunes > 0 {
@@ -168,6 +187,23 @@ func (c *EmbeddingClient) Embed(ctx context.Context, inputs []string) ([][]float
 				}
 				reqInputs[i] = truncateEmbedInput(in, c.maxInputRunes)
 			}
+		}
+	}
+
+	if c.customEmbed != nil {
+		return c.customEmbed(ctx, c.Model(), reqInputs)
+	}
+
+	endpoint := c.endpoint
+	if c.endpointLease != nil {
+		var release func()
+		var err error
+		endpoint, release, err = c.endpointLease(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if release != nil {
+			defer release()
 		}
 	}
 

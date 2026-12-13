@@ -85,6 +85,8 @@ func RequiredPerm(action string) (string, error) {
 		"worktree_ensure_target", "worktree_cleanup_target",
 		"worktree_list", "worktree_prune":
 		return PermAgent, nil
+	case "embed":
+		return "", nil
 	default:
 		return "", fmt.Errorf("unsupported node action %q", action)
 	}
@@ -290,6 +292,8 @@ type NodeInfo struct {
 	ActiveTaskIDs       []string          `json:"activeTaskIds,omitempty"`
 	MeshPeerID          string            `json:"meshPeerId,omitempty"`
 	MeshListenAddrs     []string          `json:"meshListenAddrs,omitempty"`
+	EmbeddingModels     []string          `json:"embeddingModels,omitempty"`
+	EmbeddingWarm       bool              `json:"embeddingWarm,omitempty"`
 }
 
 func (n NodeInfo) HasCapability(capName string) bool {
@@ -330,6 +334,8 @@ type PollRequest struct {
 	MaxPermissionMode   string            `json:"maxPermissionMode,omitempty"`
 	MeshPeerID          string            `json:"meshPeerId,omitempty"`
 	MeshListenAddrs     []string          `json:"meshListenAddrs,omitempty"`
+	EmbeddingModels     []string          `json:"embeddingModels,omitempty"`
+	EmbeddingWarm       bool              `json:"embeddingWarm,omitempty"`
 }
 
 type Command struct {
@@ -756,7 +762,9 @@ func (r *Registry) PollWithAuth(ctx context.Context, req PollRequest, wait time.
 		!equalNodeHarnesses(e.info.Harnesses, req.Harnesses) ||
 		!equalNodeWorkspaces(e.info.Workspaces, req.Workspaces) ||
 		e.info.MeshPeerID != strings.TrimSpace(req.MeshPeerID) ||
-		!slices.Equal(e.info.MeshListenAddrs, req.MeshListenAddrs)
+		!slices.Equal(e.info.MeshListenAddrs, req.MeshListenAddrs) ||
+		!slices.Equal(e.info.EmbeddingModels, req.EmbeddingModels) ||
+		e.info.EmbeddingWarm != req.EmbeddingWarm
 
 	if e.offlineTimer != nil {
 		e.offlineTimer.Stop()
@@ -796,6 +804,8 @@ func (r *Registry) PollWithAuth(ctx context.Context, req PollRequest, wait time.
 		MaxPermissionMode:   maxPerm,
 		MeshPeerID:          strings.TrimSpace(req.MeshPeerID),
 		MeshListenAddrs:     append([]string(nil), req.MeshListenAddrs...),
+		EmbeddingModels:     append([]string(nil), req.EmbeddingModels...),
+		EmbeddingWarm:       req.EmbeddingWarm,
 	}
 	e.connected = true
 	e.lastSeen = now

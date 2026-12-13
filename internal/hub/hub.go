@@ -381,6 +381,7 @@ type Hub struct {
 	meshSync        *eventlog.MeshSync
 	meshSSH         *mesh.SSHServer
 	meshTurnSrv     *execplane.MeshTurnServer
+	meshEmbedSrv    *execplane.MeshEmbedServer
 	meshRelay       mesh.RelayTransport
 	meshDevicePeers map[string]mesh.PeerID
 	meshReadyHooks  []func(*mesh.Node)
@@ -503,13 +504,16 @@ func New(cfg *config.HubConfig, store *state.Store, messages *state.MessageStore
 	}
 	h.probeRunner = newHubProbeRunner(h)
 	h.cacheProber = cachewindow.NewProber(h.probeRunner)
-	if h.memory != nil && h.memory.LocalLlama() != nil {
-		h.memory.LocalLlama().SetOnChange(func(st memory.LocalEmbedStatus) {
-			h.broadcast(Event{
-				Type:    "local_embed_status",
-				Payload: st,
+	if h.memory != nil {
+		h.memory.SetMeshEmbedRouter(newHubMeshEmbedRouter(h))
+		if h.memory.LocalLlama() != nil {
+			h.memory.LocalLlama().SetOnChange(func(st memory.LocalEmbedStatus) {
+				h.broadcast(Event{
+					Type:    "local_embed_status",
+					Payload: st,
+				})
 			})
-		})
+		}
 	}
 	if store != nil {
 		_, _ = store.SettleInterruptedTasks("interrupted by hub restart")
@@ -517,6 +521,7 @@ func New(cfg *config.HubConfig, store *state.Store, messages *state.MessageStore
 	}
 	h.nodes = node.NewRegistry(func() {
 		h.reconcileActiveDesktopTarget()
+		h.maybeKickMeshBackgroundEmbed()
 		h.broadcast(Event{
 			Type:    "nodes_changed",
 			Payload: map[string]any{"nodes": h.nodes.List()},

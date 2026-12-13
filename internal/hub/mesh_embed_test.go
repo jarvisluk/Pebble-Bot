@@ -1,0 +1,182 @@
+package hub
+
+import (
+	"bot-hub/internal/config"
+	"bot-hub/internal/execplane"
+	"bot-hub/internal/memory"
+	"bot-hub/internal/node"
+	"bot-hub/internal/protocol"
+	"context"
+	"errors"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+type stubEmbedProvider struct {
+	models []string
+	warm   bool
+	fail   atomic.Bool
+	calls  atomic.Int32
+	tag    float32
+}
+
+func (s *stubEmbedProvider) InstalledModelIDs() []string { return append([]string(nil), s.models...) }
+func (s *stubEmbedProvider) IsWarm(string) bool          { return s.warm }
+func (s *stubEmbedProvider) Embed(_ context.Context, _ string, inputs []string) ([][]float32, error) {
+	s.calls.Add(1)
+	if s.fail.Load() {
+		return nil, errors.New("provider unavailable")
+	}
+	out := make([][]float32, len(inputs))
+	for i := range inputs {
+		out[i] = []float32{s.tag, float32(i + 1), 1.0}
+	}
+	return out, nil
+}
+
+func TestHubMeshEmbeddingPriorityOrderAndFailover(t *testing.T) {
+	h, _ := newTaskTestHub(t, &taskTestHarness{kind: "claude"}, func(cfg *config.HubConfig) {
+		cfg.Memory = &config.MemoryConfig{
+			Embedding: &config.MemoryEmbedConfig{
+				Enabled:    true,
+				Provider:   memory.EmbedProviderLocal,
+				LocalModel: "embeddinggemma-300m",
+			},
+		}
+	})
+	h.SetLocalBatteryHook(func() bool { return false })
+
+	wsSrv := startTestNodeWSServer(t, h, nil)
+
+	provPrimary := &stubEmbedProvider{models: []string{"embeddinggemma-300m"}, warm: true, tag: 10}
+	provSecondary := &stubEmbedProvider{models: []string{"embeddinggemma-300m"}, warm: false, tag: 20}
+
+	agentPrimary := node.NewAgent(node.AgentOptions{
+		NodeID:         "predator",
+		Name:           "Predator",
+		BaseURL:        wsSrv.URL,
+		PriorityTier:   protocol.PeerPriorityPrimary,
+		PriorityWeight: 800,
+		Permissions:    []string{node.PermFiles},
+		Enabled:        true,
+		EmbedProvider:  provPrimary,
+	})
+	defer agentPrimary.Close()
+
+	agentSecondary := node.NewAgent(node.AgentOptions{
+		NodeID:         "mac-mini",
+		Name:           "Mac mini",
+		BaseURL:        wsSrv.URL,
+		PriorityTier:   protocol.PeerPriorityStandard,
+		PriorityWeight: 500,
+		Permissions:    []string{node.PermFiles},
+		Enabled:        true,
+		EmbedProvider:  provSecondary,
+	})
+	defer agentSecondary.Close()
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		cands := h.MeshEmbedCandidates(context.Background(), "embeddinggemma-300m")
+		if len(cands) == 2 {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+
+	cands := h.MeshEmbedCandidates(context.Background(), "embeddinggemma-300m")
+	if len(cands) != 2 || cands[0].PeerID != "predator" || cands[1].PeerID != "mac-mini" {
+		t.Fatalf("unexpected initial candidate order: %+v", cands)
+	}
+
+	router := newHubMeshEmbedRouter(h)
+	if !router.Ready("embeddinggemma-300m") {
+		t.Fatalf("expected router.Ready to be true via remote peers")
+	}
+
+	vecs, err := router.Embed(context.Background(), "embeddinggemma-300m", []string{"alpha"})
+	if err != nil {
+		t.Fatalf("Embed via primary: %v", err)
+	}
+	if len(vecs) != 1 || vecs[0][0] != 10 {
+		t.Fatalf("expected vector from predator (tag=10), got %+v", vecs)
+	}
+
+	provPrimary.fail.Store(true)
+	vecs, err = router.Embed(context.Background(), "embeddinggemma-300m", []string{"beta"})
+	if err != nil {
+		t.Fatalf("Embed failover to mac-mini: %v", err)
+	}
+	if len(vecs) != 1 || vecs[0][0] != 20 {
+		t.Fatalf("expected failover vector from mac-mini (tag=20), got %+v", vecs)
+	}
+
+	provPrimary.fail.Store(false)
+	if _, err := h.SetMeshDeviceSchedule([]string{"mac-mini", "predator"}, nil); err != nil {
+		t.Fatalf("SetMeshDeviceSchedule: %v", err)
+	}
+	vecs, err = router.Embed(context.Background(), "embeddinggemma-300m", []string{"gamma"})
+	if err != nil {
+		t.Fatalf("Embed after DeviceOrder override: %v", err)
+	}
+	if len(vecs) != 1 || vecs[0][0] != 20 {
+		t.Fatalf("expected DeviceOrder to route to mac-mini first (tag=20), got %+v", vecs)
+	}
+}
+
+func TestHubDirectQUICMeshEmbedding(t *testing.T) {
+	meshEnabled := true
+	hubA, _ := newTaskTestHub(t, &taskTestHarness{kind: "claude"}, func(cfg *config.HubConfig) {
+		cfg.Mesh = &config.MeshConfig{
+			Enabled:    &meshEnabled,
+			ListenAddr: "127.0.0.1:0",
+		}
+	})
+	hubB, _ := newTaskTestHub(t, &taskTestHarness{kind: "claude"}, func(cfg *config.HubConfig) {
+		cfg.Mesh = &config.MeshConfig{
+			Enabled:    &meshEnabled,
+			ListenAddr: "127.0.0.1:0",
+		}
+	})
+
+	mnA := hubA.MeshNode()
+	mnB := hubB.MeshNode()
+	if mnA == nil || mnB == nil {
+		t.Fatalf("expected both hubs to start mesh nodes")
+	}
+
+	embedSrv := execplane.NewMeshEmbedServer(
+		func(_ context.Context, _ string, inputs []string) ([][]float32, error) {
+			out := make([][]float32, len(inputs))
+			for i := range inputs {
+				out[i] = []float32{42, float32(i)}
+			}
+			return out, nil
+		},
+		hubB.authorizeMeshEmbedding,
+	)
+	embedSrv.AttachToNode(mnB)
+	defer embedSrv.Close()
+
+	hubA.RegisterDeviceMeshPeer("peer-b", mnB.PeerID(), mnB.LocalAddr().String())
+	hubA.SetDeviceMeshCapability("peer-b", execplane.PeerCapability{
+		PeerID:          "peer-b",
+		Name:            "Peer B",
+		Online:          true,
+		PriorityTier:    execplane.PriorityPrimary,
+		PriorityWeight:  800,
+		HasEmbedding:    true,
+		EmbeddingModels: []string{"embeddinggemma-300m"},
+		EmbeddingWarm:   true,
+	})
+
+	routerA := newHubMeshEmbedRouter(hubA)
+	vecs, err := routerA.Embed(context.Background(), "embeddinggemma-300m", []string{"direct quic"})
+	if err != nil {
+		t.Fatalf("direct QUIC mesh embed failed: %v", err)
+	}
+	if len(vecs) != 1 || vecs[0][0] != 42 {
+		t.Fatalf("unexpected direct QUIC vectors: %+v", vecs)
+	}
+}

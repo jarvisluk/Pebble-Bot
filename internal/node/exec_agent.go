@@ -312,6 +312,7 @@ func (a *Agent) buildHelloPayload(ctx context.Context) WSHelloPayload {
 	if ver == "" {
 		ver = protocol.AppVersion
 	}
+	embedModels, embedWarm := a.snapshotEmbedding()
 	return WSHelloPayload{
 		ID:                  a.nodeID,
 		Name:                name,
@@ -337,6 +338,8 @@ func (a *Agent) buildHelloPayload(ctx context.Context) WSHelloPayload {
 		ActiveTaskIDs:       activeIDs,
 		MeshPeerID:          meshPeerID,
 		MeshListenAddrs:     meshListenAddrs,
+		EmbeddingModels:     embedModels,
+		EmbeddingWarm:       embedWarm,
 	}
 }
 
@@ -344,12 +347,15 @@ func (a *Agent) buildHeartbeatPayload(ctx context.Context, ts int64) WSPingPaylo
 	prioTier, prioWeight := a.snapshotPriority()
 	activeCnt := len(a.activeTaskIDs())
 	onBatt := a.isOnBattery()
+	embedModels, embedWarm := a.snapshotEmbedding()
 	p := WSPingPayload{
 		Timestamp:       ts,
 		PriorityTier:    prioTier,
 		PriorityWeight:  prioWeight,
 		ActiveTaskCount: &activeCnt,
 		OnBattery:       &onBatt,
+		EmbeddingModels: embedModels,
+		EmbeddingWarm:   &embedWarm,
 	}
 	if a.hasPerm(PermAgent) {
 		probed := true
