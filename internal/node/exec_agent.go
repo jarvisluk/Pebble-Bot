@@ -1147,7 +1147,8 @@ func (a *Agent) executeAgentTurn(task *remoteAgentTask, runner harness.Harness, 
 		a.sendAgentError(task.taskID, dispatchSeq, "node agent stopped")
 		return
 	}
-	turnCtx, cancel := context.WithTimeout(baseCtx, time.Duration(timeoutSec)*time.Second)
+	turnBase, _ := harness.WithTurnTimeoutPauseGroup(baseCtx)
+	turnCtx, cancel := harness.NewPausableTimeout(turnBase, time.Duration(timeoutSec)*time.Second)
 	defer cancel()
 
 	task.mu.Lock()
@@ -1301,9 +1302,13 @@ func (a *Agent) executeAgentTurn(task *remoteAgentTask, runner harness.Harness, 
 			}, false)
 		},
 		OnPermission: func(pCtx context.Context, req harness.PermissionRequest) (harness.PermissionResponse, error) {
+			defer harness.PauseTurnTimeout(pCtx)()
+			defer harness.PauseTurnTimeout(turnCtx)()
 			return a.bridgeApproval(pCtx, task.taskID, botCopy.ID, req)
 		},
 		OnQuestion: func(qCtx context.Context, req harness.QuestionRequest) (harness.QuestionResponse, error) {
+			defer harness.PauseTurnTimeout(qCtx)()
+			defer harness.PauseTurnTimeout(turnCtx)()
 			return a.bridgeQuestion(qCtx, task.taskID, botCopy.ID, req)
 		},
 	})

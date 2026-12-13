@@ -137,6 +137,9 @@ func (h *Hub) AskQuestion(ctx context.Context, bot config.BotConfig, req harness
 }
 
 func (h *Hub) AskQuestionForTask(ctx context.Context, bot config.BotConfig, taskID, deviceID string, req harness.QuestionRequest) (harness.QuestionResponse, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	taskID = strings.TrimSpace(taskID)
 	deviceID = strings.TrimSpace(deviceID)
 	taskAlias, taskTitle, rippleID := h.lookupTaskAttribution(taskID)
@@ -201,14 +204,16 @@ func (h *Hub) AskQuestionForTask(ctx context.Context, bot config.BotConfig, task
 		}
 	}()
 
-	timer := time.NewTimer(questionWaitTimeout)
-	defer timer.Stop()
+	resumeTurnTimeout := harness.PauseTurnTimeout(ctx)
+	defer resumeTurnTimeout()
+	if taskID != "" && h.isManagedDeliveryTask(taskID) {
+		resumeLaneTimeout := h.pauseBotLaneTurnTimeout(bot.ID)
+		defer resumeLaneTimeout()
+	}
 
 	select {
 	case resp := <-entry.ch:
 		return resp, nil
-	case <-timer.C:
-		return harness.QuestionResponse{Cancelled: true, Message: "question timed out"}, nil
 	case <-ctx.Done():
 		return harness.QuestionResponse{Cancelled: true}, ctx.Err()
 	}
@@ -283,10 +288,6 @@ func (h *Hub) AnswerQuestion(id string, answers map[string]any, cancelled bool, 
 	h.broadcastQuestions(items)
 	return items, nil
 }
-
-const approvalWaitTimeout = 15 * time.Minute
-
-var questionWaitTimeout = approvalWaitTimeout
 
 func (h *Hub) hasPendingQuestionForTask(taskID string) bool {
 	taskID = strings.TrimSpace(taskID)
@@ -565,6 +566,9 @@ func (h *Hub) RequestApproval(ctx context.Context, bot config.BotConfig, mode st
 }
 
 func (h *Hub) RequestApprovalForTask(ctx context.Context, bot config.BotConfig, taskID, deviceID, mode string, req harness.PermissionRequest) (harness.PermissionResponse, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	taskID = strings.TrimSpace(taskID)
 	deviceID = strings.TrimSpace(deviceID)
 	allowKey := scopedApprovalAllowKey(taskID, deviceID, req)
@@ -664,8 +668,12 @@ func (h *Hub) RequestApprovalForTask(ctx context.Context, bot config.BotConfig, 
 		}
 	}()
 
-	timer := time.NewTimer(approvalWaitTimeout)
-	defer timer.Stop()
+	resumeTurnTimeout := harness.PauseTurnTimeout(ctx)
+	defer resumeTurnTimeout()
+	if taskID != "" && h.isManagedDeliveryTask(taskID) {
+		resumeLaneTimeout := h.pauseBotLaneTurnTimeout(bot.ID)
+		defer resumeLaneTimeout()
+	}
 
 	select {
 	case resp := <-entry.ch:
@@ -675,10 +683,6 @@ func (h *Hub) RequestApprovalForTask(ctx context.Context, bot config.BotConfig, 
 		if resp.Decision != "cancelled" {
 			h.auditApproval(bot.ID, taskID, req, resp)
 		}
-		return resp, nil
-	case <-timer.C:
-		resp := harness.PermissionResponse{Decision: "reject", Reason: "approval timed out"}
-		h.auditApproval(bot.ID, taskID, req, resp)
 		return resp, nil
 	case <-ctx.Done():
 		return harness.PermissionResponse{Decision: "cancelled"}, ctx.Err()

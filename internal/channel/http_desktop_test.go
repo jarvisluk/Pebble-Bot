@@ -66,6 +66,94 @@ func TestDesktopTakeoverRoutes(t *testing.T) {
 	if st := s.desktopCoord().ScreenState("local"); st.Owner != "idle" {
 		t.Fatalf("expected idle owner after resolve, got %+v", st)
 	}
+
+	expReq := httptest.NewRequest(http.MethodPost, "/api/desktop/takeover/request", bytes.NewBufferString(`{"target":"local","botId":"ops","reason":"timeout check","timeoutSec":1}`))
+	expReq.Host = "127.0.0.1:3789"
+	expRec := httptest.NewRecorder()
+	mux.ServeHTTP(expRec, expReq)
+	if expRec.Code != http.StatusRequestTimeout {
+		t.Fatalf("expected explicit timeoutSec=1 to return 408, got %d %s", expRec.Code, expRec.Body.String())
+	}
+
+	blockCtx, blockCancel := context.WithCancel(t.Context())
+	blockDone := make(chan int, 1)
+	go func() {
+		req := httptest.NewRequest(http.MethodPost, "/api/desktop/takeover/request", bytes.NewBufferString(`{"target":"local","botId":"ops","reason":"wait unbounded"}`)).WithContext(blockCtx)
+		req.Host = "127.0.0.1:3789"
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		blockDone <- rec.Code
+	}()
+	deadline2 := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline2) && len(s.desktopCoord().ListTakeovers()) == 0 {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if len(s.desktopCoord().ListTakeovers()) != 1 {
+		t.Fatalf("expected unbounded blocking takeover registered")
+	}
+	time.Sleep(120 * time.Millisecond)
+	if len(s.desktopCoord().ListTakeovers()) != 1 {
+		t.Fatalf("expected unbounded blocking takeover to remain active without default timeout")
+	}
+	blockCancel()
+	if code := <-blockDone; code != http.StatusRequestTimeout {
+		t.Fatalf("expected 408 on request context cancel, got %d", code)
+	}
+}
+
+func TestDesktopTakeoverAsyncRoute(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	store, err := state.NewStore(filepath.Join(tmp, "sessions.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	msgStore, err := state.NewMessageStore(filepath.Join(tmp, "messages"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg := harness.NewRegistry()
+	reg.Register(&stubHTTPTestHarness{})
+
+	cfg := &config.HubConfig{
+		ProjectRoot: tmp,
+		SharedDir:   filepath.Join(tmp, "workspaces", "_shared"),
+		StateFile:   filepath.Join(tmp, "sessions.json"),
+		MessagesDir: filepath.Join(tmp, "messages"),
+		Bots: []config.BotConfig{
+			{ID: "ops", Name: "Ops", Workspace: filepath.Join(tmp, "workspaces", "ops"), Harness: "stub"},
+		},
+	}
+	h := hub.New(cfg, store, msgStore, reg)
+	defer h.Close()
+
+	s := NewHTTPServer(h, config.HTTPConfig{Host: "127.0.0.1"})
+	defer s.Shutdown(t.Context())
+	mux := s.srv.Handler
+
+	req := httptest.NewRequest(http.MethodPost, "/api/desktop/takeover/request", bytes.NewBufferString(`{"target":"local","botId":"ops","reason":"Scan QR","async":true}`))
+	req.Host = "127.0.0.1:3789"
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for async takeover, got %d %s", rec.Code, rec.Body.String())
+	}
+	var resp struct {
+		OK         bool   `json:"ok"`
+		Async      bool   `json:"async"`
+		TakeoverID string `json:"takeoverId"`
+		Note       string `json:"note"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode async takeover response: %v", err)
+	}
+	if !resp.OK || !resp.Async || resp.TakeoverID == "" {
+		t.Fatalf("unexpected async takeover payload: %+v", resp)
+	}
+	if len(s.desktopCoord().ListTakeovers()) != 1 {
+		t.Fatalf("expected active takeover retained after async response, got %+v", s.desktopCoord().ListTakeovers())
+	}
+	s.desktopCoord().CancelTakeoversByBot("ops")
 }
 
 type blockingDesktopHarness struct {

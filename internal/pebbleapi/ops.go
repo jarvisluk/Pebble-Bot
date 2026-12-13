@@ -43,6 +43,7 @@ type DesktopTakeoverRequest struct {
 	TaskID     string
 	DeviceID   string
 	TimeoutSec int
+	Async      bool
 }
 
 type HealthOptions struct {
@@ -369,6 +370,9 @@ func (c *Client) DesktopTakeover(ctx context.Context, req DesktopTakeoverRequest
 	}
 	if req.TimeoutSec > 0 {
 		payload["timeoutSec"] = req.TimeoutSec
+	}
+	if req.Async {
+		payload["async"] = true
 	}
 	return c.DoJSON(ctx, http.MethodPost, "/api/desktop/takeover/request", payload)
 }

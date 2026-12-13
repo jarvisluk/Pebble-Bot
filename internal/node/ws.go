@@ -22,7 +22,6 @@ const (
 	wsHelloTimeout                = 10 * time.Second
 	wsWriteTimeout                = 5 * time.Second
 	wsKeepalivePeriod             = 20 * time.Second
-	wsPromptWaitLimit             = 15 * time.Minute
 	maxPendingPromptFramesPerNode = 64
 	pendingPromptGraceBuffer      = 15 * time.Second
 )
@@ -1485,9 +1484,7 @@ func (r *Registry) handleAgentApprovalReq(nodeID string, req AgentApprovalReques
 		if taskCtx == nil {
 			taskCtx = context.Background()
 		}
-		pctx, cancel := context.WithTimeout(taskCtx, wsPromptWaitLimit)
-		resp, err := handler(pctx, req)
-		cancel()
+		resp, err := handler(taskCtx, req)
 		if err != nil {
 			respMsg.Error = err.Error()
 			respMsg.Response = harness.PermissionResponse{Decision: "cancelled", Reason: err.Error()}
@@ -1529,9 +1526,7 @@ func (r *Registry) handleAgentQuestionReq(nodeID string, req AgentQuestionReques
 		if taskCtx == nil {
 			taskCtx = context.Background()
 		}
-		qctx, cancel := context.WithTimeout(taskCtx, wsPromptWaitLimit)
-		resp, err := handler(qctx, req)
-		cancel()
+		resp, err := handler(taskCtx, req)
 		if err != nil {
 			respMsg.Error = err.Error()
 			respMsg.Response = harness.QuestionResponse{Cancelled: true, Message: err.Error()}

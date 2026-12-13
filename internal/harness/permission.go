@@ -53,7 +53,7 @@ func withTurnTimeout(ctx context.Context, timeoutSec int, opts RunOptions) (cont
 	if needsInteractiveFloor && timeoutSec < approvalTurnMinTimeoutSec {
 		timeoutSec = approvalTurnMinTimeoutSec
 	}
-	return context.WithTimeout(ctx, time.Duration(timeoutSec)*time.Second)
+	return NewPausableTimeout(ctx, time.Duration(timeoutSec)*time.Second)
 }
 
 func isTransientPoolEnvKey(key string) bool {

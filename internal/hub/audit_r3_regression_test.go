@@ -136,19 +136,35 @@ func TestM2P1_1_CoordinatorAllowAlwaysRejectedScopedSessionAllowAndQuestionTimeo
 		t.Fatalf("expected remote device to prompt (not inherit local sessionAllow), got err=%v", err)
 	}
 
-	origTimeout := questionWaitTimeout
-	questionWaitTimeout = 40 * time.Millisecond
-	t.Cleanup(func() { questionWaitTimeout = origTimeout })
-
-	qResp, qErr := h.AskQuestionForTask(context.Background(), bot, "", "local", harness.QuestionRequest{
-		Title:  "Need input",
-		Fields: []harness.QuestionField{{Key: "k", Title: "K", Type: "string"}},
-	})
-	if qErr != nil || !qResp.Cancelled || !strings.Contains(qResp.Message, "timed out") {
-		t.Fatalf("expected bounded question timeout, got resp=%+v err=%v", qResp, qErr)
+	qCtx, qCancel := context.WithCancel(context.Background())
+	qDone := make(chan struct {
+		resp harness.QuestionResponse
+		err  error
+	}, 1)
+	go func() {
+		qResp, qErr := h.AskQuestionForTask(qCtx, bot, "", "local", harness.QuestionRequest{
+			Title:  "Need input",
+			Fields: []harness.QuestionField{{Key: "k", Title: "K", Type: "string"}},
+		})
+		qDone <- struct {
+			resp harness.QuestionResponse
+			err  error
+		}{resp: qResp, err: qErr}
+	}()
+	waitForHubCondition(t, 2*time.Second, func() bool {
+		return len(h.ListQuestions("ops")) == 1
+	}, "pending question registered")
+	time.Sleep(80 * time.Millisecond)
+	if len(h.ListQuestions("ops")) != 1 {
+		t.Fatalf("expected question to remain pending without auto-timeout, got %+v", h.ListQuestions("ops"))
+	}
+	qCancel()
+	qOut := <-qDone
+	if !errors.Is(qOut.err, context.Canceled) || !qOut.resp.Cancelled {
+		t.Fatalf("expected context.Canceled after explicit cancel, got resp=%+v err=%v", qOut.resp, qOut.err)
 	}
 	if len(h.ListQuestions("ops")) != 0 {
-		t.Fatalf("expected timed-out question removed from hub, got %+v", h.ListQuestions("ops"))
+		t.Fatalf("expected cancelled question removed from hub, got %+v", h.ListQuestions("ops"))
 	}
 }
 

@@ -363,14 +363,15 @@ func (s *MeshTurnServer) handleStream(ctx context.Context, remotePeer mesh.PeerI
 	s.wg.Add(1)
 	defer s.wg.Done()
 
+	turnBase, _ := harness.WithTurnTimeoutPauseGroup(ctx)
 	var (
 		turnCtx    context.Context
 		turnCancel context.CancelFunc
 	)
 	if start.TimeoutSec > 0 {
-		turnCtx, turnCancel = context.WithTimeout(ctx, time.Duration(start.TimeoutSec)*time.Second)
+		turnCtx, turnCancel = harness.NewPausableTimeout(turnBase, time.Duration(start.TimeoutSec)*time.Second)
 	} else {
-		turnCtx, turnCancel = context.WithCancel(ctx)
+		turnCtx, turnCancel = context.WithCancel(turnBase)
 	}
 	defer turnCancel()
 
@@ -550,6 +551,8 @@ func (s *MeshTurnServer) handleStream(ctx context.Context, remotePeer mesh.PeerI
 			})
 		},
 		OnPermission: func(pCtx context.Context, pReq harness.PermissionRequest) (harness.PermissionResponse, error) {
+			defer harness.PauseTurnTimeout(pCtx)()
+			defer harness.PauseTurnTimeout(turnCtx)()
 			reqID := strings.TrimSpace(pReq.ID)
 			if reqID == "" {
 				reqID = fmt.Sprintf("perm-%d", reqSeq.Add(1))
@@ -586,6 +589,8 @@ func (s *MeshTurnServer) handleStream(ctx context.Context, remotePeer mesh.PeerI
 			}
 		},
 		OnQuestion: func(qCtx context.Context, qReq harness.QuestionRequest) (harness.QuestionResponse, error) {
+			defer harness.PauseTurnTimeout(qCtx)()
+			defer harness.PauseTurnTimeout(turnCtx)()
 			reqID := strings.TrimSpace(qReq.ID)
 			if reqID == "" {
 				reqID = fmt.Sprintf("q-%d", reqSeq.Add(1))

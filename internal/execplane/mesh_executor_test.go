@@ -376,3 +376,70 @@ func TestMeshRemoteExecutorRunShellOverSSH(t *testing.T) {
 		t.Fatal("expected invalid env key to fail")
 	}
 }
+
+func TestMeshTurnServerApprovalAndQuestionPauseTurnTimeout(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	clientNode, serverNode := newTestMeshPair(t)
+	reg := harness.NewRegistry()
+	reg.Register(&stubHarness{
+		kind: "claude",
+		fn: func(tctx context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+			pResp, err := opts.OnPermission(tctx, harness.PermissionRequest{
+				ToolName: "bash",
+				Summary:  "echo hi",
+			})
+			if err != nil {
+				return nil, err
+			}
+			qResp, err := opts.OnQuestion(tctx, harness.QuestionRequest{
+				Title:  "Target",
+				Fields: []harness.QuestionField{{Key: "env", Title: "Env", Type: "string"}},
+			})
+			if err != nil {
+				return nil, err
+			}
+			env, _ := qResp.Answers["env"].(string)
+			return &harness.TurnResult{Text: pResp.Decision + ":" + env}, nil
+		},
+	})
+	localExec := NewLocalExecutor(LocalExecutorConfig{PeerID: "local", Harnesses: reg})
+	srv := NewMeshTurnServer(localExec, func(_ mesh.PeerID, _ *MeshTurnStartReq) (MeshTurnAuthPolicy, error) {
+		return MeshTurnAuthPolicy{PermissionCeiling: config.PermissionModeAsk}, nil
+	})
+	srv.AttachToNode(serverNode)
+	t.Cleanup(srv.Close)
+
+	remoteExec := NewMeshRemoteExecutor("peer-b", serverNode.PeerID(), clientNode, nil)
+	res, err := remoteExec.RunTurn(ctx, TurnRequest{
+		TaskID:         "task-mesh-pause",
+		Bot:            config.BotConfig{ID: "bot-1", Harness: "claude"},
+		PermissionMode: config.PermissionModeAsk,
+		TimeoutSec:     1,
+		Prompt:         "wait past 1s",
+		OnPermission: func(pctx context.Context, _ harness.PermissionRequest) (harness.PermissionResponse, error) {
+			select {
+			case <-time.After(650 * time.Millisecond):
+				return harness.PermissionResponse{Decision: "allow_once"}, nil
+			case <-pctx.Done():
+				return harness.PermissionResponse{Decision: "cancelled"}, pctx.Err()
+			}
+		},
+		OnQuestion: func(qctx context.Context, _ harness.QuestionRequest) (harness.QuestionResponse, error) {
+			select {
+			case <-time.After(650 * time.Millisecond):
+				return harness.QuestionResponse{Answers: map[string]any{"env": "prod"}}, nil
+			case <-qctx.Done():
+				return harness.QuestionResponse{Cancelled: true}, qctx.Err()
+			}
+		},
+	})
+	if err != nil {
+		t.Fatalf("mesh RunTurn failed: %v", err)
+	}
+	if res == nil || res.Text != "allow_once:prod" {
+		t.Fatalf("expected allow_once:prod, got %+v", res)
+	}
+}
