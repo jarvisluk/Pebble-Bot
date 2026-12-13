@@ -136,7 +136,7 @@
 .desk-chat-pane .scroll { scroll-padding-bottom: calc(var(--composer-h, 84px) + 12px); }
 .desk-chat-pane .thread { padding: 12px 12px calc(var(--composer-h, 84px) + 12px); }
 .desk-chat-pane .composer-wrap { --composer-fade: var(--card); padding: 24px 12px 12px; }
-.desk-chat-pane .composer { padding: 8px 8px 8px 12px; }
+.desk-chat-pane .composer { padding: 8px 8px 8px 12px; background: var(--s1); box-shadow: none; }
 .desk-chat-pane .hello { padding: 24px 16px; }
 .d-tl-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .d-status-btn { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; color: var(--stage-text); white-space: nowrap; }

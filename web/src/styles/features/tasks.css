@@ -964,7 +964,8 @@
   align-items: flex-end;
   gap: 8px;
   background: var(--float);
-  border: 1px solid var(--s2);
+  border: 0;
+  box-shadow: var(--pop-shadow);
   border-radius: var(--r-card);
   padding: 8px 12px;
   cursor: text;

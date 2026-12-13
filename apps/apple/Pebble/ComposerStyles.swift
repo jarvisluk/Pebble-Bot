@@ -109,7 +109,6 @@ private struct MacComposerCardSurfaceModifier: ViewModifier {
         let floatFill = p.float
         content
             .background(onCard ? p.s1 : floatFill, in: shape)
-            .overlay(shape.stroke(p.s2, lineWidth: 1))
             .shadow(color: .black.opacity(p.dark ? 0.28 : 0.08), radius: 10, y: 3)
     }
 }
@@ -276,7 +275,6 @@ private struct IOSComposerCardSurfaceModifier: ViewModifier {
         } else {
             content
                 .background(onCard ? AnyShapeStyle(p.s1) : AnyShapeStyle(.regularMaterial), in: shape)
-                .overlay(shape.stroke(p.s2, lineWidth: 0.5))
                 .shadow(color: .black.opacity(p.dark ? 0.24 : 0.08), radius: 10, y: 3)
         }
     }
