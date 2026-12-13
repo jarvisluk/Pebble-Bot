@@ -6,6 +6,7 @@ enum LiveActivityCloneTracker {
         "queued",
         "waiting_approval",
         "waiting_question",
+        "waiting_secret",
         "waiting_takeover",
     ]
 

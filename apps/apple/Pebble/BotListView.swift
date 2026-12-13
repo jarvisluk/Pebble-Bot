@@ -874,6 +874,9 @@ struct BotRow: View {
             if hub.takeovers.contains(where: { $0.botId == bot.id }) {
                 return (hub.t("takeoverWaitingBadge"), p.busyInk)
             }
+            if hub.secrets.contains(where: { $0.botId == bot.id }) {
+                return (hub.t("secretWaitingBadge"), p.busyInk)
+            }
             if hub.approvals.contains(where: { $0.botId == bot.id }) {
                 return (hub.t("approvalWaitingBadge"), p.busyInk)
             }

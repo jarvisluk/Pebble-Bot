@@ -94,6 +94,7 @@ final class HubStore {
     var tsBinding = false
     var takeovers: [TakeoverRequest] = []
     var questions: [PendingQuestion] = []
+    var secrets: [PendingSecretRequest] = []
     var approvals: [PendingApproval] = []
     var desktopTargets: [DesktopTarget] = []
     var clusterActiveHostId: String = ""

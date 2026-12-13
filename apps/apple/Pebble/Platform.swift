@@ -190,6 +190,66 @@ func openExternalURL(_ url: URL) {
     #endif
 }
 
+extension View {
+    @ViewBuilder
+    func hubSecretInputSemantics(kind: String?, allowAutofill: Bool) -> some View {
+        let normalized = (kind ?? "").lowercased()
+        if allowAutofill {
+            #if canImport(UIKit)
+            switch normalized {
+            case "username":
+                self
+                    .textContentType(.username)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled(true)
+            case "email":
+                self
+                    .textContentType(.emailAddress)
+                    .keyboardType(.emailAddress)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled(true)
+            case "password":
+                self
+                    .textContentType(.password)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled(true)
+            case "otp":
+                self
+                    .textContentType(.oneTimeCode)
+                    .keyboardType(.numberPad)
+                    .autocorrectionDisabled(true)
+            default:
+                self
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled(true)
+            }
+            #else
+            switch normalized {
+            case "username":
+                self.textContentType(.username).autocorrectionDisabled(true)
+            case "email":
+                self.textContentType(.emailAddress).autocorrectionDisabled(true)
+            case "password":
+                self.textContentType(.password).autocorrectionDisabled(true)
+            case "otp":
+                self.textContentType(.oneTimeCode).autocorrectionDisabled(true)
+            default:
+                self.autocorrectionDisabled(true)
+            }
+            #endif
+        } else {
+            #if canImport(UIKit)
+            self
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled(true)
+            #else
+            self
+                .autocorrectionDisabled(true)
+            #endif
+        }
+    }
+}
+
 func openSystemSettingsURL(_ url: URL) {
     guard let scheme = url.scheme?.lowercased() else { return }
     #if canImport(UIKit)

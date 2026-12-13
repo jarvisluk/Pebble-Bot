@@ -61,7 +61,7 @@ func taskStatusVisual(_ status: String, palette p: Palette) -> (fg: Color, bg: C
         return (p.sageInk, p.sage)
     case "queued", "waiting":
         return (p.text2, p.s1)
-    case "waiting_approval", "waiting_question", "waiting_takeover", "paused_quota":
+    case "waiting_approval", "waiting_question", "waiting_secret", "waiting_takeover", "paused_quota":
         return (p.busyInk, p.busy.opacity(0.16))
     case "completed":
         return (p.sageInk, p.sage)
@@ -135,7 +135,7 @@ func isSubBotRunning(_ status: String) -> Bool {
 }
 
 func isSubBotBlocked(_ status: String) -> Bool {
-    status == "waiting_approval" || status == "waiting_question" || status == "waiting_takeover" || status == "paused_quota"
+    status == "waiting_approval" || status == "waiting_question" || status == "waiting_secret" || status == "waiting_takeover" || status == "paused_quota"
 }
 
 func isSubBotLive(_ status: String) -> Bool {
@@ -145,10 +145,11 @@ func isSubBotLive(_ status: String) -> Bool {
 private func blockedSubBotPriority(_ status: String) -> Int {
     switch status {
     case "waiting_takeover": return 0
-    case "waiting_approval": return 1
-    case "waiting_question": return 2
-    case "paused_quota": return 3
-    default: return 4
+    case "waiting_secret": return 1
+    case "waiting_approval": return 2
+    case "waiting_question": return 3
+    case "paused_quota": return 4
+    default: return 5
     }
 }
 
@@ -216,7 +217,7 @@ func visibleSubBotsForSidebar(tasks: [BotTask], ripples: [Ripple]) -> SidebarSub
 
     func rank(_ status: String) -> Int {
         switch status {
-        case "waiting_takeover", "waiting_approval", "waiting_question": return 0
+        case "waiting_takeover", "waiting_secret", "waiting_approval", "waiting_question": return 0
         case "paused_quota": return 1
         case "running", "queued": return 2
         case "waiting": return 3

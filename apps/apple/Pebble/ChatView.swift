@@ -160,6 +160,28 @@ struct ChatView: View {
     private var list: [ChatMessage] { hub.msgs[botId] ?? [] }
     private var botApprovals: [PendingApproval] { hub.approvals.filter { $0.botId == botId } }
     private var botQuestions: [PendingQuestion] { hub.questions.filter { $0.botId == botId } }
+    private var botSecrets: [PendingSecretRequest] { hub.secrets.filter { $0.botId == botId } }
+    private var pendingPromptCount: Int { botApprovals.count + botQuestions.count + botSecrets.count }
+
+    @ViewBuilder
+    private func botPendingCardsView(pal: (accent: Color, text: Color, soft: Color)) -> some View {
+        ForEach(botApprovals) { apr in
+            ApprovalCardView(approval: apr, pal: pal)
+        }
+        ForEach(botQuestions) { q in
+            QuestionCardView(question: q, pal: pal)
+        }
+        ForEach(botSecrets) { sec in
+            HStack {
+                SecretRequestCardView(
+                    request: sec,
+                    showTaskOrigin: true,
+                    inSidebar: inDesktopSidebar
+                )
+                Spacer(minLength: 0)
+            }
+        }
+    }
 
     var body: some View {
         let pal = p.bot(botId, index, custom: bot?.color)
@@ -712,7 +734,7 @@ struct ChatView: View {
     private func thread(_ pal: (accent: Color, text: Color, soft: Color)) -> some View {
         let allEntries = timelineEntries
         let composerFade = inDesktopSidebar ? p.card : p.page
-        if allEntries.isEmpty && bot?.isBusy != true && bot?.isCompacting != true && botQuestions.isEmpty && sendErr.isEmpty {
+        if allEntries.isEmpty && bot?.isBusy != true && bot?.isCompacting != true && botQuestions.isEmpty && botSecrets.isEmpty && sendErr.isEmpty {
             GeometryReader { geo in
                 ScrollView {
                     emptyState(pal)
@@ -776,12 +798,7 @@ struct ChatView: View {
                                 Spacer(minLength: 0)
                             }
                         }
-                        ForEach(botApprovals) { apr in
-                            ApprovalCardView(approval: apr, pal: pal)
-                        }
-                        ForEach(botQuestions) { q in
-                            QuestionCardView(question: q, pal: pal)
-                        }
+                        botPendingCardsView(pal: pal)
                         if !sendErr.isEmpty { StatusText(text: sendErr) }
                         Color.clear
                             .frame(height: 1)
@@ -890,10 +907,7 @@ struct ChatView: View {
                 .onChange(of: list.last?.body) { _, _ in
                     requestScrollToBottom(proxy: proxy, animated: false, force: false)
                 }
-                .onChange(of: botApprovals.count) { _, _ in
-                    requestScrollToBottom(proxy: proxy, animated: true, force: false)
-                }
-                .onChange(of: botQuestions.count) { _, _ in
+                .onChange(of: pendingPromptCount) { _, _ in
                     requestScrollToBottom(proxy: proxy, animated: true, force: false)
                 }
                 .onChange(of: bot?.isBusy) { _, _ in
