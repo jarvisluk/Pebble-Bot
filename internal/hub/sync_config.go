@@ -366,6 +366,7 @@ func (h *Hub) ExportPortableBundle(sourceHost string) config.PortableBundle {
 	}
 	cfgSnap := &config.HubConfig{
 		Memory:   cloneMemoryConfig(h.cfg.Memory),
+		Mesh:     config.CloneMeshConfig(h.cfg.Mesh),
 		Projects: config.CloneProjects(h.cfg.Projects),
 		Bots:     cloneBotsSlice(h.cfg.Bots),
 	}
@@ -424,12 +425,14 @@ func (h *Hub) ApplyPortableBundleWithOptions(bundle config.PortableBundle, opts 
 
 	prevBots := cloneBotsSlice(h.cfg.Bots)
 	prevMem := cloneMemoryConfig(h.cfg.Memory)
+	prevMesh := config.CloneMeshConfig(h.cfg.Mesh)
 	prevProjects := config.CloneProjects(h.cfg.Projects)
 
 	res, err = config.ApplyPortableWithOptions(h.cfg, bundle, opts)
 	if err != nil {
 		h.cfg.Bots = prevBots
 		h.cfg.Memory = prevMem
+		h.cfg.Mesh = prevMesh
 		h.cfg.Projects = prevProjects
 		h.lanesMu.Unlock()
 		return config.PortableApplyResult{}, nil, err
@@ -640,6 +643,9 @@ func (h *Hub) ApplyPortableBundleWithOptions(bundle config.PortableBundle, opts 
 		h.broadcast(Event{Type: "bot_status", BotID: st.ID, Payload: st})
 	}
 	if res.Changed {
+		if bundle.MeshSchedule != nil && cfgSnap != nil {
+			h.recordMeshScheduleToEventLog(h.MeshDeviceScheduleSnapshot())
+		}
 		h.notifySchedulesChanged()
 	}
 	return res, cfgSnap, nil

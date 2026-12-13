@@ -392,6 +392,8 @@ func NewHTTPServer(h *hub.Hub, cfg config.HTTPConfig) *HTTPServer {
 	mux.HandleFunc("GET /api/peer/desktop/state", s.handlePeerDesktopState)
 	mux.HandleFunc("GET /api/peer/desktop/frame", s.handlePeerDesktopFrame)
 	mux.HandleFunc("GET /api/peer/desktop/windows", s.handlePeerDesktopWindows)
+	mux.HandleFunc("GET /api/peer/desktop/permissions", s.handlePeerDesktopPermissions)
+	mux.HandleFunc("POST /api/peer/desktop/permissions/request", s.handlePeerDesktopPermissionRequest)
 	mux.HandleFunc("POST /api/peer/desktop/focus", s.handlePeerDesktopFocus)
 	mux.HandleFunc("POST /api/peer/desktop/input", s.handlePeerDesktopInput)
 	mux.HandleFunc("GET /api/peer/desktop/v2/video/ws", s.handlePeerDesktopV2VideoWS)
@@ -415,6 +417,8 @@ func NewHTTPServer(h *hub.Hub, cfg config.HTTPConfig) *HTTPServer {
 	mux.HandleFunc("GET /api/tailscale/qr.png", s.handleTailscaleQR)
 	mux.HandleFunc("GET /api/mesh/status", s.handleMeshStatus)
 	mux.HandleFunc("POST /api/mesh/sync", s.handleMeshSync)
+	mux.HandleFunc("POST /api/mesh/devices/order", s.handleMeshDevicesOrder)
+	mux.HandleFunc("POST /api/mesh/devices/{id}/schedule", s.handleMeshDeviceSchedule)
 
 	mux.HandleFunc("GET /api/nodes", s.handleNodes)
 	mux.HandleFunc("PATCH /api/nodes/{id}", s.handlePatchNode)

@@ -198,11 +198,34 @@ func TestRouterDecidePlacementTableDriven(t *testing.T) {
 			wantHarness: "claude",
 		},
 		{
-			name:        "plugged-in standard beats battery standard",
+			name:        "battery peer not penalized against plugged-in peer under manual ordering",
 			peers:       []PeerCapability{laptopBattery, laptopPlugged, gpuHandsOnly},
 			req:         PlacementRequest{RequestedHarness: "codex", ExplicitDeviceID: "linux-gpu", ProjectGitSynced: true, TaskKind: TaskKindCoding},
 			wantMode:    ModeSplitGitSync,
-			wantBrain:   "laptop-plugged",
+			wantBrain:   "laptop-battery",
+			wantHands:   "linux-gpu",
+			wantHarness: "codex",
+		},
+		{
+			name: "higher manual priority weight beats plugged-in peer even with battery and load",
+			peers: []PeerCapability{
+				func() PeerCapability {
+					p := laptopBattery
+					p.PriorityWeight = 980
+					p.ActiveTasks = 2
+					return p
+				}(),
+				func() PeerCapability {
+					p := laptopPlugged
+					p.PriorityWeight = 960
+					p.ActiveTasks = 0
+					return p
+				}(),
+				gpuHandsOnly,
+			},
+			req:         PlacementRequest{RequestedHarness: "codex", ExplicitDeviceID: "linux-gpu", ProjectGitSynced: true, TaskKind: TaskKindCoding},
+			wantMode:    ModeSplitGitSync,
+			wantBrain:   "laptop-battery",
 			wantHands:   "linux-gpu",
 			wantHarness: "codex",
 		},

@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"os"
 	"reflect"
 	"strings"
 	"sync"
@@ -265,7 +266,7 @@ func (h *Hub) inspectLocalPeerCapability(ctx context.Context) execplane.PeerCapa
 	weight := nodeCfg.EffectivePriorityWeight()
 	isClientOnly := tier == protocol.PeerPriorityClientOnly
 
-	name := "local"
+	name := ""
 	if nodeCfg != nil {
 		if n := strings.TrimSpace(nodeCfg.Name); n != "" {
 			name = n
@@ -273,9 +274,13 @@ func (h *Hub) inspectLocalPeerCapability(ctx context.Context) execplane.PeerCapa
 			name = id
 		}
 	}
-	if name == "local" {
-		if host := strings.TrimSpace(h.HostID()); host != "" {
+	if name == "" {
+		if hn, err := os.Hostname(); err == nil && strings.TrimSpace(hn) != "" {
+			name = strings.TrimSpace(hn)
+		} else if host := strings.TrimSpace(h.HostID()); host != "" {
 			name = host
+		} else {
+			name = "local"
 		}
 	}
 
@@ -358,7 +363,7 @@ func (h *Hub) buildExecPlanePeers(ctx context.Context, requestedHarness string) 
 		}
 	}
 	peers = append(peers, h.snapshotMeshOnlyPeerCapabilities(seen, want)...)
-	return peers
+	return h.applyMeshScheduleToPeers(peers)
 }
 
 func (h *Hub) PeerCapabilities(ctx context.Context) []execplane.PeerCapability {

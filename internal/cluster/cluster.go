@@ -238,6 +238,13 @@ type PeerObservation struct {
 	CompatReason        string    `json:"compatReason,omitempty"`
 	RequiredVersion     string    `json:"requiredVersion,omitempty"`
 	Incompatible        bool      `json:"incompatible,omitempty"`
+	AllowPeerView       *bool     `json:"allowPeerView,omitempty"`
+	AllowPeerControl    *bool     `json:"allowPeerControl,omitempty"`
+	PriorityTier        string    `json:"priorityTier,omitempty"`
+	PriorityWeight      int       `json:"priorityWeight,omitempty"`
+	OnBattery           bool      `json:"onBattery,omitempty"`
+	ActiveTaskCount     int       `json:"activeTaskCount,omitempty"`
+	Harnesses           []string  `json:"harnesses,omitempty"`
 	LastSeenAt          time.Time `json:"lastSeenAt"`
 }
 

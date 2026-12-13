@@ -35,6 +35,11 @@ type settingsNodePatch struct {
 	PriorityWeight *int    `json:"priorityWeight,omitempty"`
 }
 
+type settingsDesktopPatch struct {
+	AllowPeerView    *bool `json:"allowPeerView,omitempty"`
+	AllowPeerControl *bool `json:"allowPeerControl,omitempty"`
+}
+
 type settingsBody struct {
 	DefaultHarness        *string                      `json:"defaultHarness,omitempty"`
 	DefaultPermissionMode *string                      `json:"defaultPermissionMode,omitempty"`
@@ -49,6 +54,7 @@ type settingsBody struct {
 	SessionContext        *settingsSessionContextPatch `json:"sessionContext,omitempty"`
 	ShowContextStats      *bool                        `json:"showContextStats,omitempty"`
 	Node                  *settingsNodePatch           `json:"node,omitempty"`
+	Desktop               *settingsDesktopPatch        `json:"desktop,omitempty"`
 }
 
 var DesktopResetFunc func()
@@ -98,6 +104,7 @@ func (s *HTTPServer) handleSettings(w http.ResponseWriter, r *http.Request) {
 		"sessionContext":        sessionCtx,
 		"showContextStats":      sessionCtx.ShouldShowContextStats(),
 		"node":                  s.hub.NodeSettings(),
+		"desktop":               s.hub.DesktopSharingSnapshot(),
 		"mesh":                  s.meshStatus(),
 		"harnesses":             harnesses,
 		"canResetDesktopMode":   DesktopResetFunc != nil,
@@ -395,6 +402,12 @@ func (s *HTTPServer) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if body.Node != nil {
 		if err := s.hub.SetNodePriority(body.Node.PriorityTier, body.Node.PriorityWeight); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+	}
+	if body.Desktop != nil {
+		if _, err := s.hub.SetDesktopSharing(body.Desktop.AllowPeerView, body.Desktop.AllowPeerControl); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return
 		}
