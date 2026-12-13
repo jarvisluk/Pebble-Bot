@@ -25,19 +25,48 @@ var (
 	ErrInsecureRedirect = errors.New("disallowed redirect")
 )
 
-var disallowedPrefixes = []netip.Prefix{
-	netip.MustParsePrefix("0.0.0.0/8"),
-	netip.MustParsePrefix("100.64.0.0/10"),
-	netip.MustParsePrefix("192.0.0.0/24"),
-	netip.MustParsePrefix("192.0.2.0/24"),
-	netip.MustParsePrefix("198.18.0.0/15"),
-	netip.MustParsePrefix("198.51.100.0/24"),
-	netip.MustParsePrefix("203.0.113.0/24"),
-	netip.MustParsePrefix("240.0.0.0/4"),
-	netip.MustParsePrefix("64:ff9b::/96"),
-	netip.MustParsePrefix("64:ff9b:1::/48"),
-	netip.MustParsePrefix("100::/64"),
-	netip.MustParsePrefix("2001:db8::/32"),
+var (
+	tunnelFakeIPv4Prefix   = netip.MustParsePrefix("198.18.0.0/15")
+	singBoxFakeIPv6Prefix  = netip.MustParsePrefix("fdfe:dcba:9876::/48")
+	mihomoFakeIPv6Prefix   = netip.MustParsePrefix("fc00::/18")
+	disallowedPrefixes     = []netip.Prefix{
+		netip.MustParsePrefix("0.0.0.0/8"),
+		netip.MustParsePrefix("100.64.0.0/10"),
+		netip.MustParsePrefix("192.0.0.0/24"),
+		netip.MustParsePrefix("192.0.2.0/24"),
+		tunnelFakeIPv4Prefix,
+		netip.MustParsePrefix("198.51.100.0/24"),
+		netip.MustParsePrefix("203.0.113.0/24"),
+		netip.MustParsePrefix("240.0.0.0/4"),
+		netip.MustParsePrefix("64:ff9b::/96"),
+		netip.MustParsePrefix("64:ff9b:1::/48"),
+		netip.MustParsePrefix("100::/64"),
+		netip.MustParsePrefix("2001:db8::/32"),
+	}
+)
+
+func isBlockedHostname(host string) bool {
+	lower := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
+	return lower == "" ||
+		lower == "localhost" ||
+		strings.HasSuffix(lower, ".localhost") ||
+		strings.HasSuffix(lower, ".local") ||
+		strings.HasSuffix(lower, ".internal")
+}
+
+func isResolvedTunnelFakeIP(ip net.IP, hasFakeIPv4 bool) bool {
+	addr, ok := netip.AddrFromSlice(ip)
+	if !ok {
+		return false
+	}
+	addr = addr.Unmap()
+	if !addr.IsValid() {
+		return false
+	}
+	if tunnelFakeIPv4Prefix.Contains(addr) || singBoxFakeIPv6Prefix.Contains(addr) {
+		return true
+	}
+	return hasFakeIPv4 && mihomoFakeIPv6Prefix.Contains(addr)
 }
 
 func ValidatePublicIP(ip net.IP) error {
@@ -84,11 +113,7 @@ func ValidateRemoteURL(rawURL string, allowPrivate bool) (*url.URL, error) {
 	if strings.Contains(host, "%") {
 		return nil, fmt.Errorf("%w: IPv6 zone ID not allowed in %q", ErrBlockedAddress, host)
 	}
-	lower := strings.ToLower(strings.TrimSuffix(host, "."))
-	if lower == "localhost" ||
-		strings.HasSuffix(lower, ".localhost") ||
-		strings.HasSuffix(lower, ".local") ||
-		strings.HasSuffix(lower, ".internal") {
+	if isBlockedHostname(host) {
 		return nil, fmt.Errorf("%w: host %q is not allowed", ErrBlockedAddress, host)
 	}
 	if ip := net.ParseIP(host); ip != nil {
@@ -102,12 +127,22 @@ func ValidateRemoteURL(rawURL string, allowPrivate bool) (*url.URL, error) {
 type allowedProxyAddrKey struct{}
 
 func SafeDialContext(baseDial func(ctx context.Context, network, addr string) (net.Conn, error)) func(ctx context.Context, network, addr string) (net.Conn, error) {
+	return safeDialContextWithLookup(baseDial, net.DefaultResolver.LookupIPAddr)
+}
+
+func safeDialContextWithLookup(
+	baseDial func(ctx context.Context, network, addr string) (net.Conn, error),
+	lookupIPAddr func(ctx context.Context, host string) ([]net.IPAddr, error),
+) func(ctx context.Context, network, addr string) (net.Conn, error) {
 	if baseDial == nil {
 		d := &net.Dialer{
 			Timeout:   30 * time.Second,
 			KeepAlive: 30 * time.Second,
 		}
 		baseDial = d.DialContext
+	}
+	if lookupIPAddr == nil {
+		lookupIPAddr = net.DefaultResolver.LookupIPAddr
 	}
 	return func(ctx context.Context, network, addr string) (net.Conn, error) {
 		if allowedProxy, ok := ctx.Value(allowedProxyAddrKey{}).(string); ok && allowedProxy != "" && strings.EqualFold(addr, allowedProxy) {
@@ -127,16 +162,26 @@ func SafeDialContext(baseDial func(ctx context.Context, network, addr string) (n
 			}
 			return baseDial(ctx, network, net.JoinHostPort(ip.String(), port))
 		}
+		if isBlockedHostname(host) {
+			return nil, fmt.Errorf("%w: host %q is not allowed", ErrBlockedAddress, host)
+		}
 
-		ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+		ips, err := lookupIPAddr(ctx, host)
 		if err != nil {
 			return nil, err
 		}
 		if len(ips) == 0 {
 			return nil, fmt.Errorf("%w: no IP addresses resolved for %q", ErrBlockedAddress, host)
 		}
+		hasFakeIPv4 := false
 		for _, ipAddr := range ips {
-			if err := ValidatePublicIP(ipAddr.IP); err != nil {
+			if addr, ok := netip.AddrFromSlice(ipAddr.IP); ok && tunnelFakeIPv4Prefix.Contains(addr.Unmap()) {
+				hasFakeIPv4 = true
+				break
+			}
+		}
+		for _, ipAddr := range ips {
+			if err := ValidatePublicIP(ipAddr.IP); err != nil && !isResolvedTunnelFakeIP(ipAddr.IP, hasFakeIPv4) {
 				return nil, fmt.Errorf("resolved %q to %w", host, err)
 			}
 		}
