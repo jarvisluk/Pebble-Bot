@@ -773,6 +773,14 @@ extension ToolbarItemPlacement {
         return .primaryAction
         #endif
     }
+
+    static var hubSidebarTrailing: ToolbarItemPlacement {
+        #if os(iOS)
+        return .topBarTrailing
+        #else
+        return .automatic
+        #endif
+    }
 }
 
 struct HubSplitLeadingToolbar<First: View, Second: View, Third: View>: ToolbarContent {
@@ -1751,6 +1759,7 @@ extension Notification.Name {
     static let hubFocusChatSearch = Notification.Name("pebble.focusChatSearch")
     static let hubOpenSettings = Notification.Name("pebble.openSettings")
     static let hubNewBot = Notification.Name("pebble.newBot")
+    static let hubOpenDesktop = Notification.Name("pebble.openDesktop")
     static let hubOpenUnboxPermissions = Notification.Name("pebble.openUnboxPermissions")
 }
 

@@ -22,6 +22,12 @@ private struct HubAppCommands: Commands {
                 NotificationCenter.default.post(name: .hubFocusSearch, object: nil)
             }
             .keyboardShortcut("k", modifiers: .command)
+
+            Button(hub.t("remoteDesktop")) {
+                NotificationCenter.default.post(name: .hubOpenDesktop, object: nil)
+            }
+            .keyboardShortcut("d", modifiers: [.command, .shift])
+            .disabled(!hub.isConnected)
         }
         CommandGroup(after: .textEditing) {
             Button(hub.t("chatSearch")) {
@@ -391,6 +397,14 @@ private struct MacMenuBarContent: View {
             NSApp.activate(ignoringOtherApps: true)
             openWindow(id: "main")
         }
+        Button(hub.t("remoteDesktop")) {
+            NSApp.activate(ignoringOtherApps: true)
+            openWindow(id: "main")
+            DispatchQueue.main.async {
+                NotificationCenter.default.post(name: .hubOpenDesktop, object: nil)
+            }
+        }
+        .disabled(!hub.isConnected)
         Button(hub.t("macSwitchMode")) {
             Task {
                 await host.resetMode()
@@ -762,14 +776,12 @@ final class Router {
         sheet = nil
         leaveSettings()
         detailOpen = false
-        if !bid.isEmpty {
-            var cur = botStages[bid] ?? BotStageState()
-            cur = replaceNew ? StageStateOps.replaceNewOrOpen(cur, tab: tab) : StageStateOps.upsert(cur, tab: tab, activate: true)
-            cur.unreadLatestStageId = nil
-            botStages[bid] = cur
-            if selected != bid {
-                openBot(bid)
-            }
+        var cur = botStages[bid] ?? BotStageState()
+        cur = replaceNew ? StageStateOps.replaceNewOrOpen(cur, tab: tab) : StageStateOps.upsert(cur, tab: tab, activate: true)
+        cur.unreadLatestStageId = nil
+        botStages[bid] = cur
+        if !bid.isEmpty, selected != bid {
+            openBot(bid)
         }
         let target = (tab.kind == .desktop ? (tab.target ?? "local") : "local")
         let presBotId = bid.isEmpty ? nil : bid
@@ -838,6 +850,24 @@ final class Router {
         let dest = resolved.isEmpty ? "local" : resolved
         let tab = StageStateOps.desktopTab(target: dest, title: L.t("stageDesktopTab"))
         openStage(botId: botId ?? selected, tab: tab, replaceNew: false)
+    }
+
+    func openQuickDesktop(hub: HubStore) {
+        let firstTakeover = hub.takeovers.first
+        let takeoverBotId = firstTakeover?.botId?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let validTakeoverBotId = takeoverBotId.flatMap { bid in
+            !bid.isEmpty && hub.bots.contains(where: { $0.id == bid }) ? bid : nil
+        }
+        let validSelectedBotId = selected.flatMap { bid in
+            hub.bots.contains(where: { $0.id == bid }) ? bid : nil
+        }
+        let resolvedBotId = validTakeoverBotId ?? validSelectedBotId ?? hub.bots.first?.id
+        let resolvedBot = resolvedBotId.flatMap { bid in hub.bots.first(where: { $0.id == bid }) }
+        let rawTarget = (firstTakeover?.target ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let botTarget = (resolvedBot?.desktopTarget ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let activeTarget = hub.activeDesktopTarget.target.trimmingCharacters(in: .whitespacesAndNewlines)
+        let dest = !rawTarget.isEmpty ? rawTarget : (!botTarget.isEmpty ? botTarget : (activeTarget.isEmpty ? "local" : activeTarget))
+        openDesktop(dest, botId: resolvedBotId)
     }
 
     func openFiles(botId: String, path: String? = nil) {
@@ -1204,6 +1234,11 @@ struct RootView: View {
         .onReceive(NotificationCenter.default.publisher(for: .hubNewBot)) { _ in
             if hub.isConnected {
                 router.sheet = .createBot
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .hubOpenDesktop)) { _ in
+            if !showGate && hub.isConnected {
+                router.openQuickDesktop(hub: hub)
             }
         }
         .onChange(of: hub.bots.map(\.id)) { _, _ in
@@ -1643,7 +1678,8 @@ private func applyDeepLinkAction(
         router.leaveSettings()
         router.sheet = .createBot
     case let .desktop(target, botId):
-        router.openDesktop(target, botId: botId)
+        let resolvedBot = botId ?? router.selected ?? hub.bots.first?.id
+        router.openDesktop(target, botId: resolvedBot)
     }
 }
 

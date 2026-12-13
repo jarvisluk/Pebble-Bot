@@ -50,6 +50,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import ai.pebble.android.data.BotStatus
+import ai.pebble.android.data.TakeoverRequest
 import ai.pebble.android.data.BotTask
 import ai.pebble.android.data.ConnState
 import ai.pebble.android.data.PebbleStore
@@ -355,21 +356,22 @@ class PebbleRouter {
         sheet = null
         leaveSettings()
         detailOpen = false
-        if (bid.isNotEmpty() && bid != "__global__") {
-            val cur = botStages[bid] ?: BotStageState()
+        val stageKey = bid.ifEmpty { "__global__" }
+        if (stageKey != "__global__") {
+            val cur = botStages[stageKey] ?: BotStageState()
             val next = (if (replaceNew) StageStateOps.replaceNewOrOpen(cur, tab) else StageStateOps.upsert(cur, tab, activate = true))
                 .copy(unreadLatestStageId = null)
-            botStages = botStages + (bid to next)
-            if (selectedBotId != bid) {
-                selectedBotId = bid
+            botStages = botStages + (stageKey to next)
+            if (selectedBotId != stageKey) {
+                selectedBotId = stageKey
             }
-        } else if (bid == "__global__") {
-            val cur = botStages[bid] ?: BotStageState()
+        } else {
+            val cur = botStages[stageKey] ?: BotStageState()
             val next = if (replaceNew) StageStateOps.replaceNewOrOpen(cur, tab) else StageStateOps.upsert(cur, tab, activate = true)
-            botStages = botStages + (bid to next)
+            botStages = botStages + (stageKey to next)
         }
         val target = if (tab.kind == StageKind.DESKTOP) (tab.target?.ifBlank { "local" } ?: "local") else "local"
-        val presBotId = bid.takeIf { it.isNotEmpty() && it != "__global__" }
+        val presBotId = stageKey.takeIf { it != "__global__" }
         if (desktop == null || desktop?.botId != presBotId || tab.kind == StageKind.DESKTOP) {
             desktop = DesktopPresentation(target = target, botId = presBotId)
         }
@@ -412,6 +414,16 @@ class PebbleRouter {
         val resolved = target.trim().ifEmpty { "local" }
         val tab = StageStateOps.desktopTab(target = resolved, title = translate("stageDesktopTab"))
         openStage(botId = botId ?: selectedBotId, tab = tab, replaceNew = false)
+    }
+
+    fun openQuickDesktop(store: PebbleStore) {
+        val dest = resolveQuickDesktopDestination(
+            takeovers = store.takeovers,
+            bots = store.bots,
+            selectedBotId = selectedBotId,
+            activeDesktopTarget = store.activeDesktopTarget.target,
+        )
+        openDesktop(target = dest.target, botId = dest.botId)
     }
 
     fun openFiles(botId: String, path: String? = null) {
@@ -603,6 +615,34 @@ class PebbleRouter {
     }
 }
 
+internal data class QuickDesktopDestination(
+    val target: String,
+    val botId: String?,
+)
+
+internal fun resolveQuickDesktopDestination(
+    takeovers: List<TakeoverRequest>,
+    bots: List<BotStatus>,
+    selectedBotId: String?,
+    activeDesktopTarget: String,
+): QuickDesktopDestination {
+    val firstTakeover = takeovers.firstOrNull()
+    val takeoverBotId = firstTakeover?.botId?.trim()?.takeIf { id -> id.isNotEmpty() && bots.any { it.id == id } }
+    val validSelectedBotId = selectedBotId?.trim()?.takeIf { id -> id.isNotEmpty() && bots.any { it.id == id } }
+    val resolvedBotId = takeoverBotId ?: validSelectedBotId ?: bots.firstOrNull()?.id
+    val resolvedBot = resolvedBotId?.let { id -> bots.firstOrNull { it.id == id } }
+    val takeoverTarget = firstTakeover?.target?.trim().orEmpty()
+    val botTarget = resolvedBot?.desktopTarget?.trim().orEmpty()
+    val activeTarget = activeDesktopTarget.trim()
+    val target = when {
+        takeoverTarget.isNotEmpty() -> takeoverTarget
+        botTarget.isNotEmpty() -> botTarget
+        activeTarget.isNotEmpty() -> activeTarget
+        else -> "local"
+    }
+    return QuickDesktopDestination(target = target, botId = resolvedBotId)
+}
+
 internal fun routeIncomingDeepLink(
     route: DeepLinkRoute,
     isConnected: Boolean,
@@ -702,6 +742,10 @@ internal fun dispatchConnectedDeepLink(
                     },
                 )
             }
+        }
+        is DeepLinkAction.Desktop -> {
+            val resolvedBot = action.botId ?: router.selectedBotId ?: store.bots.firstOrNull()?.id
+            router.openDesktop(target = action.target, botId = resolvedBot)
         }
         else -> {
             router.applyDeepLink(

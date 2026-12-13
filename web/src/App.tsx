@@ -838,6 +838,39 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, [bootReady, loginOpen, bots, lastMap]);
 
+  const openQuickDesktop = useCallback(() => {
+    if (!bootReadyRef.current || loginOpenRef.current) return;
+    const launch = () => {
+      setConfirmOpts(null);
+      setUnboxOpen(false);
+      closeAllOverlays();
+      const firstTakeover = takeovers[0];
+      const takeoverBot =
+        firstTakeover?.botId ? botsRef.current.find((b) => b.id === firstTakeover.botId) : undefined;
+      const currentBot =
+        (activeBotIdRef.current && botsRef.current.find((b) => b.id === activeBotIdRef.current)) ||
+        undefined;
+      const targetBot = takeoverBot || currentBot || botsRef.current[0];
+      const resolvedTarget =
+        firstTakeover?.target ||
+        targetBot?.desktopTarget ||
+        activeDeskTargetRef.current.target ||
+        'local';
+      if (targetBot && targetBot.id !== activeBotIdRef.current) {
+        void selectBot(targetBot.id);
+      }
+      openStageWithTab(targetBot?.id || '__global__', createDesktopTab(t, resolvedTarget), false);
+    };
+    if (viewRef.current === 'settings') {
+      confirmLeaveSettingsThen(() => {
+        setView('chat');
+        launch();
+      }, false);
+    } else {
+      launch();
+    }
+  }, [closeAllOverlays, confirmLeaveSettingsThen, openStageWithTab, selectBot, t, takeovers]);
+
   const { toggleDesktopSidebar, handleSideResizeStart, handleSideResizeReset } = useAppLayout({
     sideWidth,
     loginOpen,
@@ -853,6 +886,7 @@ export default function App() {
     closeAllOverlays,
     leaveSettings,
     loadSettings,
+    onOpenDesktop: openQuickDesktop,
     setSideCollapsed,
     setMobileSideOpen,
     setConfirmOpts,
@@ -1119,12 +1153,7 @@ export default function App() {
           }
           const resolvedTarget =
             route.target || targetBot?.desktopTarget || activeDeskTargetRef.current.target || 'local';
-          if (targetBot) {
-            openStageWithTab(targetBot.id, createDesktopTab(routeT, resolvedTarget), false);
-          } else {
-            setDeskTarget(resolvedTarget);
-            openStageShell();
-          }
+          openStageWithTab(targetBot?.id || '__global__', createDesktopTab(routeT, resolvedTarget), false);
           return;
         }
       }
@@ -1301,6 +1330,7 @@ export default function App() {
           questions={questions}
           filter={filter}
           lang={lang}
+          deskOpen={deskOpen}
           connecting={!bootReady && !loginOpen}
           connError={loginOpen ? '' : bootError}
           onRetryConnect={retryBoot}
@@ -1346,6 +1376,7 @@ export default function App() {
             if (matchMedia('(max-width: 820px)').matches) closeAllOverlays();
             else toggleDesktopSidebar(true);
           }}
+          onOpenDesktop={openQuickDesktop}
           onToggleSettings={() => {
             if (view === 'settings') {
               leaveSettings();
@@ -1485,15 +1516,10 @@ export default function App() {
               const resolvedBot =
                 cleanBot && bots.some((b) => b.id === cleanBot) ? cleanBot : activeBotId || '';
               void selectDesktopTarget(resolved);
-              if (resolvedBot) {
-                if (resolvedBot !== activeBotId) {
-                  void selectBot(resolvedBot);
-                }
-                openStageWithTab(resolvedBot, createDesktopTab(t, resolved), false);
-              } else {
-                setDeskTarget(resolved);
-                openStageShell();
+              if (resolvedBot && resolvedBot !== activeBotId) {
+                void selectBot(resolvedBot);
               }
+              openStageWithTab(resolvedBot || '__global__', createDesktopTab(t, resolved), false);
             }}
             onSwitchBackLocal={() => void selectDesktopTarget('local')}
             onResolveTakeover={(to) => void handleResolveTakeover(to)}
@@ -1602,7 +1628,7 @@ export default function App() {
         authenticated={bootReady && !loginOpen}
         deskOpen={deskOpen}
         deskChatOpen={deskChatOpen}
-        botStageState={activeBotId ? botStages[activeBotId] : undefined}
+        botStageState={botStages[activeBotId || '__global__']}
         canUseFiles={canUseFiles}
         canUseTerminal={canUseTerminal}
         terminalsMap={terminalsMap}
@@ -1653,18 +1679,18 @@ export default function App() {
         setDeskChatOpen={setDeskChatOpen}
         setDeskTarget={setDeskTarget}
         onSelectStageTab={(tabId) => {
-          if (!activeBotId) return;
+          const stageKey = activeBotId || '__global__';
           setBotStages((prev) => {
-            const cur = ensureNonEmptyStageState(prev[activeBotId], t);
+            const cur = ensureNonEmptyStageState(prev[stageKey], t);
             return {
               ...prev,
-              [activeBotId]: { ...cur, activeTabId: tabId, unreadLatestStageId: undefined },
+              [stageKey]: { ...cur, activeTabId: tabId, unreadLatestStageId: undefined },
             };
           });
         }}
         onCloseStageTab={(tabId) => {
-          if (!activeBotId) return;
-          const closing = botStages[activeBotId]?.tabs.find((x) => x.id === tabId);
+          const stageKey = activeBotId || '__global__';
+          const closing = botStages[stageKey]?.tabs.find((x) => x.id === tabId);
           if (closing?.kind === 'terminal' && closing.terminalId) {
             const tid = closing.terminalId;
             void deleteTerminal(tid).catch(() => {});
@@ -1677,11 +1703,11 @@ export default function App() {
           }
           setBotStages((prev) => ({
             ...prev,
-            [activeBotId]: closeTab(prev[activeBotId], tabId, t),
+            [stageKey]: closeTab(prev[stageKey], tabId, t),
           }));
         }}
         onOpenStageTab={(tab, replaceNew, targetBotId) => {
-          const bid = (targetBotId || activeBotId || '').trim();
+          const bid = (targetBotId || activeBotId || '__global__').trim();
           if (!bid) return;
           openStageWithTab(bid, tab, Boolean(replaceNew));
         }}

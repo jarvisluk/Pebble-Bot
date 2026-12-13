@@ -455,7 +455,7 @@ struct ChatView: View {
                                     }
                                 }
                             }
-                            .help(hub.t("remoteDesktop"))
+                            .help(hub.t("remoteDesktopTitle"))
                             .accessibilityLabel(hub.t("remoteDesktop"))
                             .accessibilityValue(hub.takeovers.isEmpty ? "" : hub.t("takeoverWaitingBadge"))
                             Button {

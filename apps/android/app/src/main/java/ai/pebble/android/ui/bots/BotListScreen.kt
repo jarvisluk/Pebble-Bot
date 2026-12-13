@@ -34,13 +34,14 @@ import ai.pebble.android.ui.theme.pebbleTopAppBarColors
 import ai.pebble.android.ui.theme.scaledIconDp
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -98,6 +99,7 @@ import ai.pebble.android.ui.chat.subBotLabel
 import ai.pebble.android.ui.chat.taskStatusColors
 import ai.pebble.android.ui.chat.taskStatusText
 import ai.pebble.android.ui.chat.visibleSubBotsForSidebar
+import ai.pebble.android.ui.nav.resolveQuickDesktopDestination
 import ai.pebble.android.ui.theme.BotAvatar
 import ai.pebble.android.ui.theme.MonoFont
 import ai.pebble.android.ui.theme.PebbleFont
@@ -252,6 +254,43 @@ fun BotListScreen(
         )
     }
 
+    fun openQuickDesktop() {
+        val dest = resolveQuickDesktopDestination(
+            takeovers = store.takeovers,
+            bots = store.bots,
+            selectedBotId = selectedBotId,
+            activeDesktopTarget = store.activeDesktopTarget.target,
+        )
+        onOpenDesktop(dest.target, dest.botId)
+    }
+
+    @Composable
+    fun DesktopShortcutIconButton(
+        tint: Color,
+        tag: String,
+    ) {
+        IconButton(
+            onClick = { openQuickDesktop() },
+            enabled = store.isConnected,
+            modifier = Modifier.testTag(tag),
+        ) {
+            BadgedBox(
+                badge = {
+                    if (store.takeovers.isNotEmpty()) {
+                        Badge(containerColor = p.busy)
+                    }
+                },
+            ) {
+                Icon(
+                    painter = painterResource(PebbleIcons.DesktopWindows),
+                    contentDescription = store.t("remoteDesktop"),
+                    tint = if (store.isConnected) tint else p.mute,
+                    modifier = Modifier.size(scaledIconDp(20.dp)),
+                )
+            }
+        }
+    }
+
     @Composable
     fun SortMenuAction() {
         Box {
@@ -299,11 +338,16 @@ fun BotListScreen(
     fun LazyListScope.botListItems(includeSearchBar: Boolean) {
         if (includeSearchBar) {
             item(key = "search_bar") {
-                SearchBarField(
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(top = 2.dp, bottom = 6.dp),
-                )
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    SearchBarField(modifier = Modifier.weight(1f))
+                    SortMenuAction()
+                }
             }
         }
         if (store.connState == ConnState.CONNECTING || store.connState == ConnState.ERROR) {
@@ -709,8 +753,27 @@ fun BotListScreen(
                         )
                     },
                     actions = {
-                        SortMenuAction()
-                        IconButton(onClick = onOpenSettings) {
+                        DesktopShortcutIconButton(
+                            tint = p.text,
+                            tag = "botlist.toolbar.desktop",
+                        )
+                        if (onCreateBot != null) {
+                            IconButton(
+                                onClick = onCreateBot,
+                                modifier = Modifier.testTag("botlist.toolbar.newbot"),
+                            ) {
+                                Icon(
+                                    painter = painterResource(PebbleIcons.Add),
+                                    contentDescription = store.t("newBot"),
+                                    tint = p.text,
+                                    modifier = Modifier.size(scaledIconDp(20.dp)),
+                                )
+                            }
+                        }
+                        IconButton(
+                            onClick = onOpenSettings,
+                            modifier = Modifier.testTag("botlist.toolbar.settings"),
+                        ) {
                             Icon(
                                 painter = painterResource(PebbleIcons.Settings),
                                 contentDescription = store.t("settings"),
@@ -720,20 +783,6 @@ fun BotListScreen(
                         }
                     },
                 )
-            },
-            floatingActionButton = {
-                if (onCreateBot != null) {
-                    FloatingActionButton(
-                        onClick = onCreateBot,
-                        containerColor = p.accent,
-                        contentColor = p.onAccent,
-                    ) {
-                        Icon(
-                            painter = painterResource(PebbleIcons.Add),
-                            contentDescription = store.t("newBot"),
-                        )
-                    }
-                }
             },
         ) { innerPadding ->
             PullToRefreshBox(
@@ -757,7 +806,7 @@ fun BotListScreen(
                         .fillMaxSize()
                         .nestedScroll(topBarScrollBehavior.nestedScrollConnection)
                         .nestedScroll(dismissKeyboardOnScroll),
-                    contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 88.dp),
+                    contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 16.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     botListItems(includeSearchBar = true)
@@ -774,7 +823,35 @@ fun BotListScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .statusBarsPadding()
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                    .padding(start = 16.dp, end = 6.dp, top = 6.dp, bottom = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "Pebble",
+                    color = p.text,
+                    fontSize = PebbleFont.title,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    modifier = Modifier.weight(1f),
+                )
+                if (onCreateBot != null) {
+                    IconButton(
+                        onClick = onCreateBot,
+                        modifier = Modifier.testTag("sidebar.toolbar.newbot"),
+                    ) {
+                        Icon(
+                            painter = painterResource(PebbleIcons.Add),
+                            contentDescription = store.t("newBot"),
+                            tint = p.text,
+                            modifier = Modifier.size(scaledIconDp(20.dp)),
+                        )
+                    }
+                }
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
@@ -820,26 +897,53 @@ fun BotListScreen(
                     .padding(horizontal = 10.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                if (onCreateBot != null) {
-                    TextButton(
-                        onClick = onCreateBot,
-                        colors = ButtonDefaults.textButtonColors(contentColor = p.text),
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                TextButton(
+                    onClick = { openQuickDesktop() },
+                    enabled = store.isConnected,
+                    colors = ButtonDefaults.textButtonColors(
+                        contentColor = p.text,
+                        disabledContentColor = p.mute,
+                    ),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                    modifier = Modifier.testTag("sidebar.footer.desktop"),
+                ) {
+                    BadgedBox(
+                        badge = {
+                            if (store.takeovers.isNotEmpty()) {
+                                Badge(containerColor = p.busy)
+                            }
+                        },
                     ) {
-                        Icon(painterResource(PebbleIcons.Add), contentDescription = null, modifier = Modifier.size(scaledIconDp(17.dp)))
-                        Spacer(Modifier.width(5.dp))
-                        Text(store.t("newBot"), fontSize = PebbleFont.secondary, fontWeight = FontWeight.Medium)
+                        Icon(
+                            painter = painterResource(PebbleIcons.DesktopWindows),
+                            contentDescription = null,
+                            modifier = Modifier.size(scaledIconDp(17.dp)),
+                        )
                     }
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = store.t("remoteDesktop"),
+                        fontSize = PebbleFont.secondary,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
                 Spacer(Modifier.weight(1f))
                 TextButton(
                     onClick = onOpenSettings,
                     colors = ButtonDefaults.textButtonColors(contentColor = p.text2),
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                    modifier = Modifier.testTag("sidebar.footer.settings"),
                 ) {
                     Icon(painterResource(PebbleIcons.Settings), contentDescription = null, modifier = Modifier.size(scaledIconDp(17.dp)))
                     Spacer(Modifier.width(5.dp))
-                    Text(store.t("settings"), fontSize = PebbleFont.secondary, fontWeight = FontWeight.Medium)
+                    Text(
+                        text = store.t("settings"),
+                        fontSize = PebbleFont.secondary,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                    )
                 }
             }
         }

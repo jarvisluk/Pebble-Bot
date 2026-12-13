@@ -214,7 +214,8 @@ button.mp:hover { background: var(--s2); color: var(--text); }
   .dlg-wrap,
   .dlg,
   .jump-latest,
-  .subchat-scroll-btn {
+  .subchat-scroll-btn,
+  .side-ft-btn {
     transition: none !important;
   }
 }
@@ -234,6 +235,7 @@ button.mp:hover { background: var(--s2); color: var(--text); }
   button.mp,
   a.mp,
   .link-btn,
+  .side-ft-btn,
   .stage-bot-btn,
   .stage-tab-pill,
   .node-prio-sel,

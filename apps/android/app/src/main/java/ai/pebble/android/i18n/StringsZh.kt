@@ -1138,6 +1138,7 @@ internal val zhStrings: Map<String, String> = mapOf(
     "refreshFiles" to "刷新",
     "refreshing" to "刷新中",
     "remoteDesktop" to "远程桌面",
+    "remoteDesktopTitle" to "远程桌面 (⌘⇧D)",
     "remoteDevicesTitle" to "远程与设备",
     "remoteDisableDesc" to "手机和其他设备将暂时无法通过此配对链接访问本机。",
     "remoteDisableTitle" to "停用远程访问？",

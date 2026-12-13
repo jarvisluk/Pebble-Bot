@@ -829,6 +829,7 @@
     "refresh": "Refresh",
     "refreshFiles": "Refresh",
     "remoteDesktop": "Remote Desktop",
+    "remoteDesktopTitle": "Remote Desktop (⌘⇧D)",
     "remoteDisableDesc": "Phones and other devices will no longer be able to reach this device via the pairing link.",
     "remoteDisableTitle": "Disable Remote Access?",
     "remoteHelpConnecting": "Connecting to relay and generating pairing link…",

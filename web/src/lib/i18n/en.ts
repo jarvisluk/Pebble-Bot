@@ -1162,6 +1162,7 @@ export const en: Record<string, string> = {
   refreshStream: 'Refresh & reconnect',
   remoteConnecting: 'Connecting relay…',
   remoteDesktop: 'Remote Desktop',
+  remoteDesktopTitle: 'Remote Desktop (⌘⇧D)',
   remoteDisableDesc: 'Active Tailcat tunnel connections will disconnect immediately.',
   remoteDisableTitle: 'Disable remote access?',
   remoteDisabledToast: 'Remote access disabled',

@@ -721,6 +721,7 @@ struct HubListRowButtonStyle: ButtonStyle {
     @Environment(\.palette) private var p
     var selected: Bool = false
     var cornerRadius: CGFloat = 12
+    var fullWidth: Bool = true
     @State private var hovering = false
 
     func makeBody(configuration: Configuration) -> some View {
@@ -734,7 +735,7 @@ struct HubListRowButtonStyle: ButtonStyle {
             Color.clear
         }
         configuration.label
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(maxWidth: fullWidth ? .infinity : nil, alignment: .leading)
             .background(
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                     .fill(fill)
