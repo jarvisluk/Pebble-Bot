@@ -8,19 +8,6 @@ interface ActionCardProps {
   onRespond?: (cardId: string, actionId: string, selectedOption?: string) => Promise<void>;
 }
 
-function statusPillClass(status: string): string {
-  switch (status) {
-    case 'confirmed':
-      return 'ac-status confirmed';
-    case 'dismissed':
-      return 'ac-status dismissed';
-    case 'failed':
-      return 'ac-status failed';
-    default:
-      return 'ac-status pending';
-  }
-}
-
 function statusLabelKey(status: string): string {
   switch (status) {
     case 'confirmed':
@@ -34,27 +21,14 @@ function statusLabelKey(status: string): string {
   }
 }
 
-function kindLabelKey(kind?: string): string {
-  switch (kind) {
-    case 'choice':
-      return 'cardKindChoice';
-    case 'config':
-      return 'cardKindConfig';
-    case 'info':
-      return 'cardKindInfo';
-    default:
-      return 'cardKindConfirm';
-  }
-}
-
 function actionBtnClass(style?: string): string {
   switch (style) {
     case 'primary':
-      return 'btn go ac-btn';
+      return 'btn go ac-btn ac-btn-primary';
     case 'danger':
-      return 'btn bad ac-btn';
+      return 'btn ac-btn ac-btn-danger';
     default:
-      return 'btn ac-btn';
+      return 'btn ac-btn ac-btn-ghost';
   }
 }
 
@@ -77,7 +51,7 @@ export const ActionCard: React.FC<ActionCardProps> = ({ card, lang, onRespond })
   const isTerminal = card.status === 'confirmed' || card.status === 'dismissed';
   const busy = submittingActionId !== null;
   const effectiveError = localError || (card.status === 'failed' ? card.errorText || '' : '');
-  const badgeText = card.badge || (card.kind ? t(kindLabelKey(card.kind)) : '');
+  const explicitBadge = card.badge?.trim() || '';
 
   const handleAction = async (actionId: string) => {
     if (!onRespond || busy || isTerminal) return;
@@ -92,107 +66,105 @@ export const ActionCard: React.FC<ActionCardProps> = ({ card, lang, onRespond })
     }
   };
 
-  const summaryText =
-    card.status === 'confirmed'
-      ? `${t('cardConfirmedPrefix')}${card.resultSummary || card.resolvedLabel || ''}`
-      : t('cardDismissedSummary');
+  if (isTerminal) {
+    const detail = card.status === 'confirmed' ? (card.resultSummary || card.resolvedLabel || '').trim() : '';
+    return (
+      <div className="ac-card is-terminal" role="region" aria-label={card.title}>
+        <div className="ac-term-hd">
+          <span className={`ac-dot ${card.status}`} aria-hidden="true" />
+          <span className="ac-term-title">{card.title}</span>
+          <span className={`ac-term-status ${card.status}`}>{t(statusLabelKey(card.status))}</span>
+        </div>
+        {detail ? <div className="ac-term-detail">{detail}</div> : null}
+      </div>
+    );
+  }
 
   return (
-    <div
-      className={`ac-card${isTerminal ? ' is-terminal' : ''}`}
-      role="region"
-      aria-label={card.title}
-    >
+    <div className="ac-card" role="region" aria-label={card.title}>
+      {explicitBadge ? <div className="ac-eyebrow">{explicitBadge}</div> : null}
+
       <div className="ac-hd">
-        <div className="ac-hd-left">
-          {badgeText ? <span className="ac-kind">{badgeText}</span> : null}
-          <h4 className="ac-title">{card.title}</h4>
-        </div>
-        <span className={statusPillClass(card.status)}>{t(statusLabelKey(card.status))}</span>
+        <h4 className="ac-title">{card.title}</h4>
+        {card.status === 'failed' ? (
+          <span className="ac-status failed">
+            <span className="ac-status-dot" aria-hidden="true" />
+            {t('cardStatusFailed')}
+          </span>
+        ) : null}
       </div>
 
-      {isTerminal ? (
-        <div className={`ac-summary ${card.status}`}>
-          <span className="ac-summary-dot" aria-hidden="true" />
-          <span className="ac-summary-text">{summaryText}</span>
+      {card.description ? <p className="ac-desc">{card.description}</p> : null}
+
+      {fields.length > 0 ? (
+        <dl className="ac-fields">
+          {fields.map((field, idx) => (
+            <div key={`${field.label}-${idx}`} className="ac-field-row">
+              <dt className="ac-field-lbl">{field.label}</dt>
+              <dd className={`ac-field-val${field.mono ? ' mono' : ''}`}>{field.value}</dd>
+            </div>
+          ))}
+        </dl>
+      ) : null}
+
+      {options.length > 0 ? (
+        <div className="ac-opts" role="radiogroup" aria-label={card.title}>
+          {options.map((opt) => {
+            const checked = selectedOpt === opt.id;
+            return (
+              <button
+                key={opt.id}
+                type="button"
+                role="radio"
+                aria-checked={checked}
+                disabled={busy}
+                className={`ac-opt${checked ? ' on' : ''}`}
+                onClick={() => {
+                  setSelectedOpt(opt.id);
+                  if (localError) setLocalError('');
+                }}
+              >
+                <span className="ac-opt-radio" aria-hidden="true">
+                  <span className="ac-opt-dot" />
+                </span>
+                <span className="ac-opt-main">
+                  <span className="ac-opt-top">
+                    <span className="ac-opt-lbl">{opt.label}</span>
+                    {opt.badge ? <span className="ac-opt-badge">{opt.badge}</span> : null}
+                  </span>
+                  {opt.description ? <span className="ac-opt-desc">{opt.description}</span> : null}
+                </span>
+              </button>
+            );
+          })}
         </div>
-      ) : (
-        <>
-          {card.description ? <p className="ac-desc">{card.description}</p> : null}
+      ) : null}
 
-          {fields.length > 0 ? (
-            <dl className="ac-fields">
-              {fields.map((field, idx) => (
-                <div key={`${field.label}-${idx}`} className="ac-field-row">
-                  <dt className="ac-field-lbl">{field.label}</dt>
-                  <dd className={`ac-field-val${field.mono ? ' mono' : ''}`}>{field.value}</dd>
-                </div>
-              ))}
-            </dl>
-          ) : null}
+      {effectiveError ? (
+        <div className="ac-err" role="alert">
+          <div className="ac-err-main">{`${t('cardFailedPrefix')}${effectiveError}`}</div>
+          <div className="ac-err-hint">{t('cardRetryHint')}</div>
+        </div>
+      ) : null}
 
-          {options.length > 0 ? (
-            <div className="ac-opts" role="radiogroup" aria-label={card.title}>
-              {options.map((opt) => {
-                const checked = selectedOpt === opt.id;
-                return (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    role="radio"
-                    aria-checked={checked}
-                    disabled={busy}
-                    className={`ac-opt${checked ? ' on' : ''}`}
-                    onClick={() => {
-                      setSelectedOpt(opt.id);
-                      if (localError) setLocalError('');
-                    }}
-                  >
-                    <span className="ac-opt-radio" aria-hidden="true">
-                      <span className="ac-opt-dot" />
-                    </span>
-                    <span className="ac-opt-main">
-                      <span className="ac-opt-top">
-                        <span className="ac-opt-lbl">{opt.label}</span>
-                        {opt.badge ? <span className="ac-opt-badge">{opt.badge}</span> : null}
-                      </span>
-                      {opt.description ? (
-                        <span className="ac-opt-desc">{opt.description}</span>
-                      ) : null}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-          ) : null}
-
-          {effectiveError ? (
-            <div className="ac-err" role="alert">
-              <div className="ac-err-main">{`${t('cardFailedPrefix')}${effectiveError}`}</div>
-              <div className="ac-err-hint">{t('cardRetryHint')}</div>
-            </div>
-          ) : null}
-
-          {actions.length > 0 ? (
-            <div className="ac-acts">
-              {actions.map((act) => {
-                const isThisBusy = submittingActionId === act.id;
-                return (
-                  <button
-                    key={act.id}
-                    type="button"
-                    disabled={busy || !onRespond}
-                    className={actionBtnClass(act.style)}
-                    onClick={() => void handleAction(act.id)}
-                  >
-                    {isThisBusy ? t('cardSubmitting') : act.label}
-                  </button>
-                );
-              })}
-            </div>
-          ) : null}
-        </>
-      )}
+      {actions.length > 0 ? (
+        <div className="ac-acts">
+          {actions.map((act) => {
+            const isThisBusy = submittingActionId === act.id;
+            return (
+              <button
+                key={act.id}
+                type="button"
+                disabled={busy || !onRespond}
+                className={actionBtnClass(act.style)}
+                onClick={() => void handleAction(act.id)}
+              >
+                {isThisBusy ? t('cardSubmitting') : act.label}
+              </button>
+            );
+          })}
+        </div>
+      ) : null}
     </div>
   );
 };

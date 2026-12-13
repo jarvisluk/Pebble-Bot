@@ -35,229 +35,221 @@ struct ActionCardView: View {
         return ""
     }
 
+    private var explicitBadge: String? {
+        guard let raw = card.badge?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+            return nil
+        }
+        return raw
+    }
+
     private var botPalette: (accent: Color, text: Color, soft: Color) {
         let idx = max(0, hub.bots.firstIndex { $0.id == botId } ?? 0)
         let botObj = hub.bots.first { $0.id == botId }
         return p.bot(botId, idx, custom: botObj?.color)
     }
 
-    private var statusBadge: (text: String, bg: Color, fg: Color) {
-        switch card.status {
-        case "confirmed":
-            return (hub.t("cardStatusConfirmed"), p.sage, p.sageInk)
-        case "dismissed":
-            return (hub.t("cardStatusDismissed"), inSidebar ? p.card : p.s1, p.text2)
-        case "failed":
-            return (hub.t("cardStatusFailed"), p.pink, p.pinkInk)
-        default:
-            return (hub.t("cardStatusPending"), inSidebar ? p.card : p.s1, p.busyInk)
-        }
-    }
-
-    private var categoryBadge: String {
-        if let raw = card.badge?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty {
-            return raw
-        }
-        switch card.kind {
-        case "choice": return hub.t("cardKindChoice")
-        case "config": return hub.t("cardKindConfig")
-        case "info": return hub.t("cardKindInfo")
-        default: return hub.t("cardKindConfirm")
-        }
-    }
-
-    private var terminalSummary: String {
-        if card.status == "confirmed" {
-            let detail = card.resultSummary ?? card.resolvedLabel ?? ""
-            return hub.t("cardConfirmedPrefix") + detail
-        }
-        return hub.t("cardDismissedSummary")
+    private var terminalDetail: String? {
+        guard card.status == "confirmed" else { return nil }
+        let raw = (card.resultSummary ?? card.resolvedLabel ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return raw.isEmpty ? nil : raw
     }
 
     var body: some View {
         let pal = botPalette
-        let st = statusBadge
-        let subSurface = inSidebar ? p.card : p.s1
+        let cardSurface = inSidebar ? p.s1 : p.card
 
-        VStack(alignment: .leading, spacing: isTerminal ? 10 : 12) {
-            HStack(alignment: .top, spacing: 10) {
-                VStack(alignment: .leading, spacing: 6) {
-                    if !categoryBadge.isEmpty {
-                        Text(categoryBadge)
-                            .font(AppFont.font(.caption, weight: .medium))
-                            .foregroundStyle(p.text2)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3)
-                            .background(subSurface, in: Capsule())
-                    }
-                    Text(card.title)
-                        .font(AppFont.font(.cardTitle, weight: .bold))
-                        .foregroundStyle(p.text)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-
-                Spacer(minLength: 8)
-
-                Text(st.text)
-                    .font(AppFont.font(.caption, weight: .semibold))
-                    .foregroundStyle(st.fg)
-                    .fixedSize()
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 3)
-                    .background(st.bg, in: Capsule())
-            }
-
+        Group {
             if isTerminal {
-                HStack(spacing: 8) {
-                    Circle()
-                        .fill(card.status == "confirmed" ? p.sageInk : p.mute)
-                        .frame(width: 7, height: 7)
-                        .accessibilityHidden(true)
-                    Text(terminalSummary)
-                        .font(AppFont.font(.secondary))
-                        .foregroundStyle(p.text2)
-                        .fixedSize(horizontal: false, vertical: true)
+                let confirmed = card.status == "confirmed"
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Circle()
+                            .fill(confirmed ? p.sageInk : p.mute)
+                            .frame(width: 6, height: 6)
+                            .accessibilityHidden(true)
+                        Text(card.title)
+                            .font(AppFont.font(.secondary, weight: .medium))
+                            .foregroundStyle(p.text)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Text(hub.t(confirmed ? "cardStatusConfirmed" : "cardStatusDismissed"))
+                            .font(AppFont.font(.caption, weight: .medium))
+                            .foregroundStyle(confirmed ? p.sageInk : p.mute)
+                            .fixedSize()
+                            .padding(.leading, 4)
+                    }
+                    if let detail = terminalDetail {
+                        Text(detail)
+                            .font(AppFont.font(.caption))
+                            .foregroundStyle(p.text2)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(.leading, 14)
+                    }
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 9)
-                .background(subSurface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .frame(maxWidth: inSidebar ? .infinity : 400, alignment: .leading)
+                .background(cardSurface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
             } else {
-                if let desc = card.description, !desc.isEmpty {
-                    Text(desc)
-                        .font(AppFont.font(.secondary))
-                        .foregroundStyle(p.text2)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
+                VStack(alignment: .leading, spacing: 8) {
+                    if let badge = explicitBadge {
+                        Text(badge)
+                            .font(AppFont.font(.caption, weight: .medium))
+                            .foregroundStyle(p.mute)
+                    }
 
-                if !fields.isEmpty {
-                    VStack(spacing: 0) {
-                        ForEach(Array(fields.enumerated()), id: \.offset) { idx, field in
-                            HStack(alignment: .firstTextBaseline, spacing: 12) {
-                                Text(field.label)
-                                    .font(AppFont.font(.caption))
-                                    .foregroundStyle(p.mute)
-                                Spacer(minLength: 8)
-                                Text(field.value)
-                                    .font(
-                                        field.mono == true
-                                            ? AppFont.font(.caption, design: .monospaced)
-                                            : AppFont.font(.secondary)
-                                    )
-                                    .foregroundStyle(p.text)
-                                    .multilineTextAlignment(.trailing)
-                            }
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 8)
-                            if idx < fields.count - 1 {
-                                Rectangle()
-                                    .fill(p.s2)
-                                    .frame(height: 0.5)
-                                    .padding(.horizontal, 12)
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text(card.title)
+                            .font(AppFont.font(.body, weight: .semibold))
+                            .foregroundStyle(p.text)
+                            .fixedSize(horizontal: false, vertical: true)
+
+                        if card.status == "failed" {
+                            Spacer(minLength: 8)
+                            HStack(spacing: 5) {
+                                Circle()
+                                    .fill(p.danger)
+                                    .frame(width: 6, height: 6)
+                                    .accessibilityHidden(true)
+                                Text(hub.t("cardStatusFailed"))
+                                    .font(AppFont.font(.caption, weight: .medium))
+                                    .foregroundStyle(p.pinkInk)
+                                    .fixedSize()
                             }
                         }
                     }
-                    .background(subSurface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                }
 
-                if !options.isEmpty {
-                    VStack(spacing: 8) {
-                        ForEach(options) { opt in
-                            let selected = effectiveSelectedOpt == opt.id
-                            Button {
-                                selectedOpt = opt.id
-                                if !localError.isEmpty { localError = "" }
-                                selectSeq += 1
-                            } label: {
-                                HStack(alignment: .top, spacing: 10) {
-                                    ZStack {
-                                        Circle()
-                                            .stroke(selected ? pal.accent : p.mute, lineWidth: 1.5)
-                                            .frame(width: 16, height: 16)
-                                        if selected {
-                                            Circle()
-                                                .fill(pal.accent)
-                                                .frame(width: 8, height: 8)
-                                        }
+                    if let desc = card.description, !desc.isEmpty {
+                        Text(desc)
+                            .font(AppFont.font(.secondary))
+                            .foregroundStyle(p.text2)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+
+                    if !fields.isEmpty {
+                        VStack(spacing: 0) {
+                            Rectangle()
+                                .fill(p.s2)
+                                .frame(height: 0.5)
+                            VStack(spacing: 4) {
+                                ForEach(Array(fields.enumerated()), id: \.offset) { _, field in
+                                    HStack(alignment: .firstTextBaseline, spacing: 12) {
+                                        Text(field.label)
+                                            .font(AppFont.font(.caption))
+                                            .foregroundStyle(p.mute)
+                                        Spacer(minLength: 8)
+                                        Text(field.value)
+                                            .font(
+                                                field.mono == true
+                                                    ? AppFont.font(.caption, design: .monospaced)
+                                                    : AppFont.font(.caption)
+                                            )
+                                            .foregroundStyle(field.mono == true ? p.text : p.text2)
+                                            .multilineTextAlignment(.trailing)
                                     }
-                                    .padding(.top, 2)
-                                    .accessibilityHidden(true)
+                                }
+                            }
+                            .padding(.vertical, 6)
+                            Rectangle()
+                                .fill(p.s2)
+                                .frame(height: 0.5)
+                        }
+                        .padding(.top, 2)
+                    }
 
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        HStack(spacing: 6) {
-                                            Text(opt.label)
-                                                .font(AppFont.font(.body, weight: .semibold))
-                                                .foregroundStyle(p.text)
-                                                .multilineTextAlignment(.leading)
-                                            if let b = opt.badge, !b.isEmpty {
-                                                Text(b)
-                                                    .font(AppFont.font(.caption, weight: .semibold))
-                                                    .foregroundStyle(p.sageInk)
-                                                    .padding(.horizontal, 7)
-                                                    .padding(.vertical, 1)
-                                                    .background(p.sage, in: Capsule())
+                    if !options.isEmpty {
+                        VStack(spacing: 2) {
+                            ForEach(options) { opt in
+                                let selected = effectiveSelectedOpt == opt.id
+                                Button {
+                                    selectedOpt = opt.id
+                                    if !localError.isEmpty { localError = "" }
+                                    selectSeq += 1
+                                } label: {
+                                    HStack(alignment: .top, spacing: 9) {
+                                        ZStack {
+                                            Circle()
+                                                .stroke(selected ? pal.accent : p.mute, lineWidth: 1.5)
+                                                .frame(width: 14, height: 14)
+                                            if selected {
+                                                Circle()
+                                                    .fill(pal.accent)
+                                                    .frame(width: 7, height: 7)
                                             }
                                         }
-                                        if let desc = opt.description, !desc.isEmpty {
-                                            Text(desc)
-                                                .font(AppFont.font(.caption))
-                                                .foregroundStyle(p.text2)
-                                                .multilineTextAlignment(.leading)
+                                        .padding(.top, 3)
+                                        .accessibilityHidden(true)
+
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                                                Text(opt.label)
+                                                    .font(AppFont.font(.secondary, weight: selected ? .semibold : .medium))
+                                                    .foregroundStyle(p.text)
+                                                    .multilineTextAlignment(.leading)
+                                                if let b = opt.badge, !b.isEmpty {
+                                                    Text(b)
+                                                        .font(AppFont.font(.caption, weight: .medium))
+                                                        .foregroundStyle(p.sageInk)
+                                                }
+                                            }
+                                            if let desc = opt.description, !desc.isEmpty {
+                                                Text(desc)
+                                                    .font(AppFont.font(.caption))
+                                                    .foregroundStyle(p.mute)
+                                                    .multilineTextAlignment(.leading)
+                                            }
                                         }
+                                        Spacer(minLength: 0)
                                     }
-                                    Spacer(minLength: 0)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 7)
+                                    .frame(maxWidth: .infinity, minHeight: platformIsTouch ? platformMinHitTarget : 0, alignment: .leading)
+                                    .background(
+                                        selected ? pal.soft : Color.clear,
+                                        in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    )
+                                    .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                                 }
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 10)
-                                .frame(maxWidth: .infinity, minHeight: platformMinHitTarget, alignment: .leading)
-                                .background(
-                                    selected ? pal.soft : subSurface,
-                                    in: RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                )
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                        .stroke(selected ? pal.accent : .clear, lineWidth: 1)
-                                )
-                                .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                .buttonStyle(PressStyle())
+                                .disabled(submittingActionID != nil)
+                                .accessibilityAddTraits(selected ? .isSelected : [])
                             }
-                            .buttonStyle(PressStyle())
-                            .disabled(submittingActionID != nil)
-                            .accessibilityAddTraits(selected ? .isSelected : [])
                         }
                     }
-                }
 
-                if !effectiveError.isEmpty {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(hub.t("cardFailedPrefix") + effectiveError)
-                            .font(AppFont.font(.secondary, weight: .semibold))
-                            .foregroundStyle(p.pinkInk)
-                        Text(hub.t("cardRetryHint"))
-                            .font(AppFont.font(.caption))
-                            .foregroundStyle(p.pinkInk)
+                    if !effectiveError.isEmpty {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(hub.t("cardFailedPrefix") + effectiveError)
+                                .font(AppFont.font(.caption, weight: .semibold))
+                                .foregroundStyle(p.pinkInk)
+                            Text(hub.t("cardRetryHint"))
+                                .font(AppFont.font(.caption))
+                                .foregroundStyle(p.pinkInk)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 8)
+                        .background(p.pink, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 10)
-                    .background(p.pink, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                }
 
-                if !actions.isEmpty {
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 8) {
-                            Spacer(minLength: 0)
-                            actionButtons(pal: pal)
+                    if !actions.isEmpty {
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 6) {
+                                Spacer(minLength: 0)
+                                actionButtons(pal: pal)
+                            }
+                            FlowLayout(spacing: 6) {
+                                actionButtons(pal: pal)
+                            }
                         }
-                        FlowLayout(spacing: 8) {
-                            actionButtons(pal: pal)
-                        }
+                        .padding(.top, 2)
                     }
                 }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 12)
+                .frame(maxWidth: inSidebar ? .infinity : 420, alignment: .leading)
+                .background(cardSurface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
             }
         }
-        .padding(16)
-        .frame(maxWidth: inSidebar ? .infinity : 520, alignment: .leading)
-        .background(inSidebar ? p.s1 : p.card, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
         .onAppear {
             if selectedOpt.isEmpty {
                 selectedOpt = card.selectedOption ?? options.first?.id ?? ""
@@ -295,19 +287,28 @@ struct ActionCardView: View {
                 .controlSize(platformControlSize)
                 .disabled(busy)
             case "danger":
-                Button(label) {
+                Button {
                     triggerAction(act)
+                } label: {
+                    Text(label)
+                        .font(AppFont.font(.secondary, weight: .medium))
+                        .padding(.horizontal, 6)
+                        .frame(minHeight: platformIsTouch ? platformMinHitTarget : 0)
                 }
-                .buttonStyle(.bordered)
-                .tint(p.danger)
-                .controlSize(platformControlSize)
+                .buttonStyle(.borderless)
+                .foregroundStyle(p.danger)
                 .disabled(busy)
             default:
-                Button(label) {
+                Button {
                     triggerAction(act)
+                } label: {
+                    Text(label)
+                        .font(AppFont.font(.secondary, weight: .medium))
+                        .padding(.horizontal, 6)
+                        .frame(minHeight: platformIsTouch ? platformMinHitTarget : 0)
                 }
-                .buttonStyle(.bordered)
-                .controlSize(platformControlSize)
+                .buttonStyle(.borderless)
+                .foregroundStyle(p.text2)
                 .disabled(busy)
             }
         }
