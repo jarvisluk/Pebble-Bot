@@ -1,4 +1,4 @@
-.PHONY: worktree-bootstrap ensure-web-deps web build desktop verify-wails app app-fast app-ui app-wails deploy-mac-mini serve chat status vet test test-fast check-i18n check-native check-web check-ui check-arch test-web e2e-remote ios-tunnel ios-sim android-tunnel android-native android-native-debug android-fast regress-sandbox regress-ui regress-parallels provision-linux-vm version version-check version-sync version-plan bump release-prepare release-cli release-macos release-android release-ios release-checksums
+.PHONY: worktree-bootstrap ensure-web-deps web build desktop verify-wails app app-fast app-ui app-wails deploy-mac-mini deploy-predator serve chat status vet test test-fast check-i18n check-native check-web check-ui check-arch test-web e2e-remote ios-tunnel ios-sim android-tunnel android-native android-native-debug android-fast regress-sandbox regress-ui regress-parallels provision-linux-vm version version-check version-sync version-plan bump release-prepare release-cli release-macos release-android release-ios release-checksums
 
 VERSION ?= $(shell python3 scripts/version.py show --field version)
 GIT_COMMIT ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
@@ -94,6 +94,9 @@ verify-wails:
 APP ?= bin/Pebble.app
 MAC_MINI_SSH ?= mac-mini
 MAC_MINI_APP ?= /Applications/Pebble.app
+PREDATOR_SSH ?= predator
+PREDATOR_BIN ?= /home/acer/srv/pebble/bin/pebble
+PREDATOR_SERVICE ?= pebble.service
 RES_BIN = $(APP)/Contents/Resources/bin
 CODESIGN_IDENTITY ?=
 
@@ -449,6 +452,9 @@ e2e-remote:
 
 deploy-mac-mini:
 	./scripts/deploy-mac-mini.sh "$(APP)" "$(MAC_MINI_SSH)" "$(MAC_MINI_APP)"
+
+deploy-predator:
+	./scripts/deploy-predator.sh "$(PREDATOR_SSH)" "$(PREDATOR_BIN)" "$(PREDATOR_SERVICE)"
 
 ios-tunnel:
 	./scripts/build-tunnel-ios.sh
