@@ -113,6 +113,9 @@ func TestMeshStatusAndSettingsPriorityAndNodesAPI(t *testing.T) {
 	if resp.StatusCode != http.StatusOK || !meshSt.Enabled || meshSt.PeerID == "" || len(meshSt.ListenAddrs) == 0 {
 		t.Fatalf("unexpected GET /api/mesh/status: code=%d body=%+v", resp.StatusCode, meshSt)
 	}
+	if meshSt.Security == nil || !meshSt.Security.PostQuantumKEX || meshSt.Security.PQPubKeyFingerprint == "" {
+		t.Fatalf("unexpected GET /api/mesh/status security: %+v", meshSt.Security)
+	}
 
 	// Scoped token can read GET /api/mesh/status.
 	scopedTok := h.IssueScopedToken(hub.ScopedTokenClaims{BotID: cfg.Bots[0].ID})

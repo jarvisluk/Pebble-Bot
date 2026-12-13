@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"sync"
+	"time"
 
 	"bot-hub/internal/mesh"
 )
@@ -25,9 +26,10 @@ type MeshTransportOptions struct {
 	Identity   *mesh.Identity
 	StateDir   string
 	ListenAddr string
-	Relay      mesh.RelayTransport
-	Manifest   *mesh.ClusterManifest
-	IsRevoked  func(mesh.PeerID) bool
+	Relay             mesh.RelayTransport
+	Manifest          *mesh.ClusterManifest
+	IsRevoked         func(mesh.PeerID) bool
+	DirectDialTimeout time.Duration
 
 	// StreamKind selects which multiplexed mesh stream kind carries tunnel connections.
 	// Defaults to mesh.StreamControlRPC.
@@ -52,7 +54,7 @@ func NewMeshTransport(opts MeshTransportOptions) (*MeshTransport, error) {
 	if kind == 0 {
 		kind = mesh.StreamControlRPC
 	}
-	if !kind.IsValid() {
+	if !kind.IsValid() || kind == mesh.StreamPQCAuth {
 		return nil, fmt.Errorf("invalid mesh transport stream kind: %s", kind)
 	}
 
@@ -61,18 +63,20 @@ func NewMeshTransport(opts MeshTransportOptions) (*MeshTransport, error) {
 	if node == nil {
 		var err error
 		node, err = mesh.NewNode(mesh.NodeConfig{
-			Identity:   opts.Identity,
-			StateDir:   opts.StateDir,
-			ListenAddr: opts.ListenAddr,
-			Relay:      opts.Relay,
-			Manifest:   opts.Manifest,
-			IsRevoked:  opts.IsRevoked,
+			Identity:          opts.Identity,
+			StateDir:          opts.StateDir,
+			ListenAddr:        opts.ListenAddr,
+			Relay:             opts.Relay,
+			Manifest:          opts.Manifest,
+			IsRevoked:         opts.IsRevoked,
+			DirectDialTimeout: opts.DirectDialTimeout,
 		})
 		if err != nil {
 			return nil, fmt.Errorf("start mesh transport node: %w", err)
 		}
 		ownsNode = true
 	}
+	RegisterTailcatUnderlayDialer(node)
 
 	return &MeshTransport{
 		node:       node,
@@ -112,6 +116,10 @@ func FormatMeshLink(peer mesh.PeerID, addr string) string {
 
 func FormatMeshLinkWithRelay(peer mesh.PeerID, addr, relay string) string {
 	return mesh.FormatPeerLinkWithRelay(peer, addr, relay)
+}
+
+func FormatMeshLinkWithOptions(peer mesh.PeerID, addr string, opts mesh.PeerLinkOptions) string {
+	return mesh.FormatPeerLinkWithOptions(peer, addr, opts)
 }
 
 // Listen exposes incoming streams of the configured StreamKind as a standard net.Listener.

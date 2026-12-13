@@ -68,12 +68,13 @@ func ViaTunnel(r *http.Request) bool {
 }
 
 type ParsedLink struct {
-	Scheme     string
-	CleanLink  string
-	Token      string
-	MeshPeerID *mesh.PeerID
-	Addr       string
-	Relay      string
+	Scheme      string
+	CleanLink   string
+	Token       string
+	MeshPeerID  *mesh.PeerID
+	Addr        string
+	Relay       string
+	TailcatAddr string
 }
 
 func ParseAnyLink(raw string) (*ParsedLink, error) {
@@ -96,12 +97,13 @@ func ParseAnyLink(raw string) (*ParsedLink, error) {
 			return nil, merr
 		}
 		return &ParsedLink{
-			Scheme:     "mesh",
-			CleanLink:  cleanTrim,
-			Token:      tok,
-			MeshPeerID: parsed.Peer,
-			Addr:       parsed.Addr,
-			Relay:      parsed.Relay,
+			Scheme:      "mesh",
+			CleanLink:   cleanTrim,
+			Token:       tok,
+			MeshPeerID:  parsed.Peer,
+			Addr:        parsed.Addr,
+			Relay:       parsed.Relay,
+			TailcatAddr: parsed.TailcatAddr,
 		}, nil
 	case "tailcat":
 		addr, port, terr := ParseLink(cleanLink)
@@ -171,9 +173,26 @@ func ClassifyMeshRemoteAddr(addr net.Addr) TransportClass {
 	if addr == nil {
 		return ClassWANP2P
 	}
-	switch addr.(type) {
+	switch a := addr.(type) {
 	case mesh.RelayAddr, *mesh.RelayAddr:
 		return ClassRelay
+	case mesh.UnderlayAddr:
+		switch a.Underlay {
+		case TailcatUnderlayKind, TailcatServerUnderlayName, TailcatClientUnderlayName:
+			return ClassWANP2P
+		default:
+			return ClassRelay
+		}
+	case *mesh.UnderlayAddr:
+		if a == nil {
+			return ClassRelay
+		}
+		switch a.Underlay {
+		case TailcatUnderlayKind, TailcatServerUnderlayName, TailcatClientUnderlayName:
+			return ClassWANP2P
+		default:
+			return ClassRelay
+		}
 	}
 	var ip net.IP
 	switch a := addr.(type) {

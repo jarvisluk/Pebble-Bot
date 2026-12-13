@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"bot-hub/internal/mesh"
 	"github.com/tailscale/tailcat"
 )
 
@@ -369,23 +370,59 @@ func (m *managedTailcatClient) Close() error {
 	return nil
 }
 
-func Listen(ctx context.Context, identityFile, derpMapURL string) (net.Listener, string, func(), error) {
+type TailcatHandle struct {
+	TCPListener net.Listener
+	Link        string
+	Addr        string
+	srv         *tailcat.Server
+	mu          sync.Mutex
+	closed      bool
+	meshNode    *mesh.Node
+	detachMesh  func()
+	closeOnce   sync.Once
+}
+
+func (h *TailcatHandle) Close() error {
+	if h == nil {
+		return nil
+	}
+	var firstErr error
+	h.closeOnce.Do(func() {
+		h.mu.Lock()
+		h.closed = true
+		h.mu.Unlock()
+		h.DetachMesh()
+		if h.TCPListener != nil {
+			if err := h.TCPListener.Close(); err != nil && firstErr == nil {
+				firstErr = err
+			}
+		}
+		if h.srv != nil {
+			if err := h.srv.Close(); err != nil && firstErr == nil {
+				firstErr = err
+			}
+		}
+	})
+	return firstErr
+}
+
+func ListenHandle(ctx context.Context, identityFile, derpMapURL string) (*TailcatHandle, error) {
 	id, err := loadIdentity(identityFile)
 	if err != nil {
-		return nil, "", nil, err
+		return nil, err
 	}
 	srv := &tailcat.Server{Key: id.Private, PresharedKey: id.Public.PresharedKey, DERPMapURL: derpMapURL, Logf: logf}
 	if len(id.Public.Region) > 0 && derpMapURL == "" {
 		srv.Region = id.Public.Region[0]
 	}
-	ctx, cancel := context.WithTimeout(ctx, 40*time.Second)
+	lctx, cancel := context.WithTimeout(ctx, 40*time.Second)
 	defer cancel()
-	ln, err := srv.Listen(ctx, "tcp", fmt.Sprintf(":%d", Port))
+	ln, err := srv.Listen(lctx, "tcp", fmt.Sprintf(":%d", Port))
 	if err != nil {
 		srv.Close()
-		return nil, "", nil, fmt.Errorf("tailcat: %w", err)
+		return nil, fmt.Errorf("tailcat: %w", err)
 	}
-	addr, err := srv.TailcatAddr().Resolve(ctx)
+	addr, err := srv.TailcatAddr().Resolve(lctx)
 	if err == nil {
 		var info tailcat.ConnInfo
 		if info, err = tailcat.ParseAddr(addr); err == nil {
@@ -396,10 +433,23 @@ func Listen(ctx context.Context, identityFile, derpMapURL string) (net.Listener,
 	if err != nil {
 		ln.Close()
 		srv.Close()
-		return nil, "", nil, fmt.Errorf("tailcat: %w", err)
+		return nil, fmt.Errorf("tailcat: %w", err)
 	}
 	link := fmt.Sprintf("tailcat://connect/%s?port=%d", addr, Port)
-	return ln, link, func() { ln.Close(); srv.Close() }, nil
+	return &TailcatHandle{
+		TCPListener: ln,
+		Link:        link,
+		Addr:        string(addr),
+		srv:         srv,
+	}, nil
+}
+
+func Listen(ctx context.Context, identityFile, derpMapURL string) (net.Listener, string, func(), error) {
+	h, err := ListenHandle(ctx, identityFile, derpMapURL)
+	if err != nil {
+		return nil, "", nil, err
+	}
+	return h.TCPListener, h.Link, func() { _ = h.Close() }, nil
 }
 
 func Connect(ctx context.Context, link string) (dial func(context.Context) (net.Conn, error), closeFn func() error, err error) {

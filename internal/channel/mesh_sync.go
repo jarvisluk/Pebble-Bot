@@ -28,10 +28,11 @@ const (
 )
 
 type peerMeshEndpoint struct {
-	PeerID    mesh.PeerID
-	Addrs     []string
-	Link      string
-	UpdatedAt time.Time
+	PeerID      mesh.PeerID
+	Addrs       []string
+	TailcatAddr string
+	Link        string
+	UpdatedAt   time.Time
 }
 
 type MeshSyncPeerResult struct {
@@ -179,9 +180,20 @@ func (s *HTTPServer) recordDiscoveredPeerMesh(p config.SyncPeerConfig, rawPeerID
 		return
 	}
 	addrs := collectConcretePeerAddrs(p.URL, listenAddrs, meshLink)
+	var tailcatAddr string
+	if strings.TrimSpace(meshLink) != "" {
+		if parsed, perr := tunnel.ParseMeshLinkFull(strings.TrimSpace(meshLink)); perr == nil {
+			tailcatAddr = parsed.TailcatAddr
+		}
+	}
 	if s.hub != nil {
-		if mn := s.hub.MeshNode(); mn != nil && len(addrs) > 0 && pid != mn.PeerID() {
-			mn.AddPeer(pid, addrs...)
+		if mn := s.hub.MeshNode(); mn != nil && pid != mn.PeerID() {
+			if len(addrs) > 0 {
+				mn.AddPeer(pid, addrs...)
+			}
+			if tailcatAddr != "" {
+				mn.AddPeerUnderlay(pid, tunnel.TailcatUnderlayKind, tailcatAddr)
+			}
 		}
 		if strings.TrimSpace(p.ID) != "" {
 			s.hub.RegisterDeviceMeshPeer(p.ID, pid, addrs...)
@@ -196,10 +208,11 @@ func (s *HTTPServer) recordDiscoveredPeerMesh(p config.SyncPeerConfig, rawPeerID
 		s.peerMeshEndpoints = make(map[string]peerMeshEndpoint)
 	}
 	s.peerMeshEndpoints[key] = peerMeshEndpoint{
-		PeerID:    pid,
-		Addrs:     addrs,
-		Link:      strings.TrimSpace(meshLink),
-		UpdatedAt: time.Now().UTC(),
+		PeerID:      pid,
+		Addrs:       addrs,
+		TailcatAddr: tailcatAddr,
+		Link:        strings.TrimSpace(meshLink),
+		UpdatedAt:   time.Now().UTC(),
 	}
 	s.peerMeshMu.Unlock()
 }
@@ -211,13 +224,18 @@ func (s *HTTPServer) resolvePeerMeshID(ctx context.Context, p config.SyncPeerCon
 	cleanURL, _ := tunnel.ExtractTokenFromLink(strings.TrimSpace(p.URL))
 	cleanURL = strings.TrimRight(strings.TrimSpace(cleanURL), "/")
 	if strings.HasPrefix(strings.ToLower(cleanURL), "mesh://") {
-		if pid, addr, err := tunnel.ParseMeshLink(cleanURL); err == nil && pid != nil && !pid.IsZero() {
-			if addr != "" && s.hub != nil {
+		if parsed, err := tunnel.ParseMeshLinkFull(cleanURL); err == nil && parsed.Peer != nil && !parsed.Peer.IsZero() {
+			if s.hub != nil {
 				if mn := s.hub.MeshNode(); mn != nil {
-					mn.AddPeer(*pid, addr)
+					if parsed.Addr != "" {
+						mn.AddPeer(*parsed.Peer, parsed.Addr)
+					}
+					if parsed.TailcatAddr != "" {
+						mn.AddPeerUnderlay(*parsed.Peer, tunnel.TailcatUnderlayKind, parsed.TailcatAddr)
+					}
 				}
 			}
-			return *pid, true
+			return *parsed.Peer, true
 		}
 	}
 
@@ -227,9 +245,14 @@ func (s *HTTPServer) resolvePeerMeshID(ctx context.Context, p config.SyncPeerCon
 		ep, ok := s.peerMeshEndpoints[key]
 		s.peerMeshMu.Unlock()
 		if ok && !ep.PeerID.IsZero() {
-			if len(ep.Addrs) > 0 && s.hub != nil {
+			if s.hub != nil {
 				if mn := s.hub.MeshNode(); mn != nil {
-					mn.AddPeer(ep.PeerID, ep.Addrs...)
+					if len(ep.Addrs) > 0 {
+						mn.AddPeer(ep.PeerID, ep.Addrs...)
+					}
+					if ep.TailcatAddr != "" {
+						mn.AddPeerUnderlay(ep.PeerID, tunnel.TailcatUnderlayKind, ep.TailcatAddr)
+					}
 				}
 			}
 			return ep.PeerID, true
