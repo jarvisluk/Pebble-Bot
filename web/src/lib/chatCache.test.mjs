@@ -5,7 +5,10 @@ import {
   areMessagesEquivalent,
   mergeCachedWithInMemory,
   prepareMessagesForCache,
+  readCachedBotsSnapshot,
   resolveWebCacheScope,
+  sanitizeCachedBots,
+  writeCachedBotsSnapshot,
 } from './chatCache.ts';
 
 function msg(id, extra = {}) {
@@ -92,4 +95,49 @@ test('areMessageListsEquivalent detects metadata changes and matches identical s
   assert.equal(areMessageListsEquivalent(a, b), true);
   assert.equal(areMessageListsEquivalent(a, c), false);
   assert.equal(areMessageListsEquivalent(a, d), false);
+});
+
+test('bot snapshot cache sanitizes runtime fields and filters stale/synthetic previews', () => {
+  const mem = new Map();
+  const storage = {
+    getItem: (k) => (mem.has(k) ? mem.get(k) : null),
+    setItem: (k, v) => mem.set(k, v),
+    removeItem: (k) => mem.delete(k),
+  };
+  const bots = [
+    {
+      id: 'alpha',
+      name: 'Alpha',
+      busy: true,
+      compacting: true,
+      queued: 3,
+      liveTurn: { turnId: 't1', lastTool: 'bash' },
+    },
+  ];
+  const sanitized = sanitizeCachedBots(bots);
+  assert.equal(sanitized[0].busy, false);
+  assert.equal(sanitized[0].compacting, false);
+  assert.equal(sanitized[0].queued, 0);
+  assert.equal(sanitized[0].liveTurn, undefined);
+
+  writeCachedBotsSnapshot(
+    bots,
+    {
+      alpha: msg('m2'),
+      ghost: msg('g1'),
+      cmd: { id: 'command_1', botId: 'alpha', role: 'system', from: 'command', text: 'ok' },
+    },
+    'http://127.0.0.1:3789',
+    storage
+  );
+
+  const loaded = readCachedBotsSnapshot('http://127.0.0.1:3789', storage);
+  assert.ok(loaded);
+  assert.deepEqual(
+    loaded.bots.map((b) => b.id),
+    ['alpha']
+  );
+  assert.equal(loaded.bots[0].busy, false);
+  assert.deepEqual(Object.keys(loaded.last), ['alpha']);
+  assert.equal(readCachedBotsSnapshot('http://127.0.0.1:9999', storage), null);
 });

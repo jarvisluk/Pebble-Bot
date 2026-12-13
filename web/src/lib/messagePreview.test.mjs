@@ -49,6 +49,21 @@ test('pickLastPreviewMessage keeps agent_reply when turn has no assistant messag
 
   assert.equal(pickLastPreviewMessage([assistant1, user2, reply2]), reply2);
   assert.equal(pickLastPreviewMessage([user2, reply2]), reply2);
+
+  const userFail = msg({ id: 'u_fail', role: 'user', turn: 3, text: 'first try' });
+  const partialAssistant = msg({ id: 'a_partial', role: 'assistant', turn: 3, text: 'partial progress' });
+  const sysErr = msg({ id: 'err1', role: 'system', from: 'error', turn: 3, text: 'interrupted by hub shutdown' });
+  const userRetry = msg({ id: 'u_retry', role: 'user', turn: 3, text: 'continue' });
+  const retryReply = msg({ id: 'r_retry', role: 'agent_reply', turn: 3, text: 'retry complete' });
+  const afterRetry = [userFail, partialAssistant, sysErr, userRetry, retryReply];
+  assert.equal(pickLastPreviewMessage(afterRetry), retryReply);
+  assert.equal(
+    isAgentReplyShadowedByAssistant(retryReply, {
+      currentLast: userRetry,
+      existingMessages: afterRetry,
+    }),
+    false
+  );
 });
 
 test('isAgentReplyShadowedByAssistant detects assistant across currentLast, history, and seen turn keys', () => {

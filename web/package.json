@@ -1,7 +1,7 @@
 {
   "name": "bot-hub-web",
   "private": true,
-  "version": "0.2.26",
+  "version": "0.2.33",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -10,6 +10,8 @@
     "test": "node --test src/lib/*.test.mjs"
   },
   "dependencies": {
+    "@xterm/addon-fit": "^0.11.0",
+    "@xterm/xterm": "^6.0.0",
     "react": "^19.1.0",
     "react-dom": "^19.1.0"
   },

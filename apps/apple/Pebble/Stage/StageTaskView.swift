@@ -408,7 +408,29 @@ struct StageTaskView: View {
                         }
                         worktreeFeedbackBanner(inForm: false)
 
+                        let subBotLiveIdx: Int = running
+                            ? findSubBotLiveInsertIndex(
+                                count: items.count,
+                                isUserAt: { if case .user = items[$0] { return true }; return false },
+                                isRunContentAt: { if case .steps = items[$0] { return true }; return false },
+                                isBarrierAt: {
+                                    switch items[$0] {
+                                    case .assistant, .error: return true
+                                    case .user, .steps: return false
+                                    }
+                                }
+                            )
+                            : items.count
+
                         ForEach(Array(items.enumerated()), id: \.element.id) { idx, item in
+                            if running && idx == subBotLiveIdx {
+                                subBotLiveStatusView(
+                                    avatarSeed: avatarSeed,
+                                    parentColorHex: parentColorHex,
+                                    liveTool: liveTool,
+                                    liveStream: liveStream
+                                )
+                            }
                             if let stamp = stampText(at: idx, in: items) {
                                 Text(stamp)
                                     .font(AppFont.font(.caption))
@@ -538,6 +560,17 @@ struct StageTaskView: View {
                                     if !text.isEmpty {
                                         MarkdownText(text: text)
                                             .frame(maxWidth: .infinity, alignment: .leading)
+                                            .environment(\.runCodeBlock, hub.supports("stage.terminal") ? { code in
+                                                Task {
+                                                    do {
+                                                        let term = try await hub.runScriptInTerminal(botId: botId, command: code, taskId: taskId)
+                                                        let tab = StageStateOps.terminalTab(session: term, defaultTitle: hub.t("stageTerminalTab"))
+                                                        router.openStage(botId: botId, tab: tab, replaceNew: false)
+                                                    } catch {
+                                                        hub.showToast(errText(error, hub.t("terminalCreateFailed")))
+                                                    }
+                                                }
+                                            } : nil)
                                     }
 
                                     if !media.isEmpty {
@@ -579,24 +612,13 @@ struct StageTaskView: View {
                             }
                         }
 
-                        if running {
-                            VStack(alignment: .leading, spacing: 8) {
-                                HStack(spacing: 8) {
-                                    BotAvatar(id: avatarSeed, size: 24, color: parentColorHex, busy: true, subBot: true)
-                                    ProgressView()
-                                        .controlSize(platformInlineProgressControlSize)
-                                        .fixedSize()
-                                    Text(!liveTool.isEmpty ? hub.t("callingTool", ["tool": liveTool]) : hub.t("subBotWorking"))
-                                        .font(AppFont.font(.secondary, weight: .semibold))
-                                        .foregroundStyle(p.busyInk)
-                                        .lineLimit(1)
-                                }
-                                if !liveStream.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                                    MarkdownText(text: liveStream)
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                }
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                        if running && subBotLiveIdx >= items.count {
+                            subBotLiveStatusView(
+                                avatarSeed: avatarSeed,
+                                parentColorHex: parentColorHex,
+                                liveTool: liveTool,
+                                liveStream: liveStream
+                            )
                         }
 
                         if let apr = matchingApproval {
@@ -641,6 +663,7 @@ struct StageTaskView: View {
                 }
                 .hubChatScrollAnchor()
                 .scrollDismissesKeyboard(.interactively)
+                .hubDismissKeyboardOnTap()
                 .hubSmoothScrollToBottom(
                     trigger: jumpToBottomSeq,
                     reduceMotion: reduceMotion,
@@ -1445,6 +1468,32 @@ struct StageTaskView: View {
             )
         }
         return out
+    }
+
+    @ViewBuilder
+    private func subBotLiveStatusView(
+        avatarSeed: String,
+        parentColorHex: String?,
+        liveTool: String,
+        liveStream: String
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                BotAvatar(id: avatarSeed, size: 24, color: parentColorHex, busy: true, subBot: true)
+                ProgressView()
+                    .controlSize(platformInlineProgressControlSize)
+                    .fixedSize()
+                Text(!liveTool.isEmpty ? hub.t("callingTool", ["tool": liveTool]) : hub.t("subBotWorking"))
+                    .font(AppFont.font(.secondary, weight: .semibold))
+                    .foregroundStyle(p.busyInk)
+                    .lineLimit(1)
+            }
+            if !liveStream.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                MarkdownText(text: liveStream)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func formatStep(_ ev: BotTaskEvent) -> (String, String?) {

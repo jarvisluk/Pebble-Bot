@@ -232,6 +232,10 @@ fun ChatScreen(
         runCatching { store.loadMessages(botId) }
         runCatching { store.fetchBotTasks(botId) }
         runCatching { store.fetchBotRipples(botId) }
+    }
+
+    LaunchedEffect(botId, store.isConnected) {
+        if (!store.isConnected) return@LaunchedEffect
         commands = runCatching { store.fetchCommands(botId) }.getOrDefault(emptyList())
     }
 
@@ -447,14 +451,16 @@ fun ChatScreen(
         focusManager.clearFocus()
         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         val live = if (bot?.compacting == true) null else store.liveTurns[botId]
-        val liveIdx = live?.let {
-            findLiveTurnInsertIndex(
+        val queuedCount = (bot?.queued ?: 0).coerceAtLeast(0)
+        val liveIdx = when {
+            live != null -> findLiveTurnInsertIndex(
                 entries = timelineEntries,
-                sessionId = it.sessionId,
-                turn = it.turn,
+                sessionId = live.sessionId,
+                turn = live.turn,
                 queuedCount = 0,
-                liveStartedAtMs = it.startedAt,
+                liveStartedAtMs = live.startedAt,
             )
+            else -> null
         }
         val lazyIdx = lazyIndexForEntry(entryIdx, liveIdx, timelineEntries.size)
         jumpToLatestJob?.cancel()
@@ -602,6 +608,7 @@ fun ChatScreen(
             store = store,
             pal = pal,
             botId = botId,
+            compact = compact,
             inDesktopSidebar = inDesktopSidebar,
             onOpenDesktop = onOpenDesktop,
         )
@@ -645,29 +652,54 @@ fun ChatScreen(
             } else {
                 112.dp
             }
-            ChatMessageList(
-                store = store,
-                botId = botId,
-                bot = bot,
-                index = index,
-                botName = botName,
-                pal = pal,
-                inDesktopSidebar = inDesktopSidebar,
-                compact = compact,
-                listState = listState,
-                timelineEntries = timelineEntries,
-                botApprovals = botApprovals,
-                botQuestions = botQuestions,
-                sendErr = sendErr,
-                isEmptyMessages = timelineEntries.isEmpty(),
-                onCollabClick = { if (it.isNotEmpty()) collabPeerId = it },
-                onPreviewMedia = { previewMedia = it },
-                onOpenStageRef = { ref -> onOpenStageRef(botId, ref) },
-                highlightEntryId = flashEntryId,
-                highlightAlpha = { flashAlpha.value },
-                bottomContentPadding = bottomPad,
-                onLayoutSettled = { layoutSettledSeq += 1 },
-            )
+            androidx.compose.runtime.CompositionLocalProvider(
+                LocalRunCodeBlock provides if (store.supports("stage.terminal")) {
+                    { code ->
+                        scope.launch {
+                            try {
+                                val term = store.api.runTerminalCommand(botId, code)
+                                store.terminalsById[term.id] = term
+                                onOpenStageRef(
+                                    botId,
+                                    StageRef(
+                                        id = "terminal:${term.id}",
+                                        kind = "terminal",
+                                        title = term.title.ifBlank { store.t("stageTerminalTab") },
+                                        target = term.target,
+                                        terminalId = term.id,
+                                    ),
+                                )
+                            } catch (e: Exception) {
+                                store.showToast(ai.pebble.android.data.errText(e, store.t("terminalCreateFailed")))
+                            }
+                        }
+                    }
+                } else null
+            ) {
+                ChatMessageList(
+                    store = store,
+                    botId = botId,
+                    bot = bot,
+                    index = index,
+                    botName = botName,
+                    pal = pal,
+                    inDesktopSidebar = inDesktopSidebar,
+                    compact = compact,
+                    listState = listState,
+                    timelineEntries = timelineEntries,
+                    botApprovals = botApprovals,
+                    botQuestions = botQuestions,
+                    sendErr = sendErr,
+                    isEmptyMessages = timelineEntries.isEmpty(),
+                    onCollabClick = { if (it.isNotEmpty()) collabPeerId = it },
+                    onPreviewMedia = { previewMedia = it },
+                    onOpenStageRef = { ref -> onOpenStageRef(botId, ref) },
+                    highlightEntryId = flashEntryId,
+                    highlightAlpha = { flashAlpha.value },
+                    bottomContentPadding = bottomPad,
+                    onLayoutSettled = { layoutSettledSeq += 1 },
+                )
+            }
 
             ChatComposer(
                 store = store,

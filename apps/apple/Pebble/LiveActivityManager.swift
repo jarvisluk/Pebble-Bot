@@ -487,6 +487,17 @@ final class LiveActivityManager {
         }
     }
 
+    private func requestActivity(
+        attributes: PebbleActivityAttributes,
+        state: PebbleActivityAttributes.ContentState
+    ) -> Activity<PebbleActivityAttributes>? {
+        let content = ActivityContent(state: state, staleDate: nil)
+        if let act = try? Activity.request(attributes: attributes, content: content, pushType: .token) {
+            return act
+        }
+        return try? Activity.request(attributes: attributes, content: content, pushType: nil)
+    }
+
     private func applyBotActivitySync(finishedSummary: String? = nil) {
         guard activitiesEnabled else { return }
         let now = Date().timeIntervalSince1970
@@ -525,11 +536,7 @@ final class LiveActivityManager {
                     target: nil
                 )
                 let state = makeContentState(from: aggregated)
-                if let act = try? Activity.request(
-                    attributes: attrs,
-                    content: .init(state: state, staleDate: nil),
-                    pushType: .token
-                ) {
+                if let act = requestActivity(attributes: attrs, state: state) {
                     botActivity = act
                     lastAppliedBotState = aggregated
                     observeActivityToken(act, key: LiveActivityStatePlanner.unifiedActivityKey)
@@ -732,11 +739,7 @@ final class LiveActivityManager {
                     botColor: pebbleColor,
                     target: target
                 )
-                if let act = try? Activity.request(
-                    attributes: attrs,
-                    content: .init(state: state, staleDate: nil),
-                    pushType: .token
-                ) {
+                if let act = requestActivity(attributes: attrs, state: state) {
                     desktopActivities[target] = act
                     observeActivityToken(act, key: "desktop:\(target)")
                 }

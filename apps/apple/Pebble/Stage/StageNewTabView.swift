@@ -9,7 +9,9 @@ struct StageNewTabView: View {
 
     var botId: String
     var canUseFiles: Bool
+    var canUseTerminal: Bool = false
     var inWideStage: Bool = false
+    var onOpenTerminal: (() -> Void)? = nil
     var onOpenFiles: () -> Void
     var onOpenAllScreens: () -> Void
     var onOpenDesktop: (String?, String?) -> Void
@@ -25,15 +27,27 @@ struct StageNewTabView: View {
     }
 
     private var entries: [LauncherEntry] {
-        var list: [LauncherEntry] = [
+        var list: [LauncherEntry] = []
+        if canUseTerminal, let onOpenTerminal {
+            list.append(
+                LauncherEntry(
+                    id: "terminal",
+                    symbol: "terminal",
+                    title: hub.t("stageTerminalTab"),
+                    desc: hub.t("stageTerminalTabDesc"),
+                    action: onOpenTerminal
+                )
+            )
+        }
+        list.append(
             LauncherEntry(
                 id: "desktop_grid",
                 symbol: "square.grid.2x2",
                 title: hub.t("stageAllScreens"),
                 desc: hub.t("stageAllScreensDesc"),
                 action: onOpenAllScreens
-            ),
-        ]
+            )
+        )
         if canUseFiles {
             list.append(
                 LauncherEntry(

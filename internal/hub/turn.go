@@ -38,6 +38,8 @@ type turnJob struct {
 	opts                    SendOptions
 	userMsgID               string
 	queuedSessionID         string
+	queuedTurn              int
+	countsAsUserQueued      bool
 	queuedHarness           string
 	autoCompactBeforeTokens int
 	respCh                  chan turnResponse
@@ -66,6 +68,8 @@ type botLane struct {
 	compacting        atomic.Bool
 	autoCompactQueued atomic.Bool
 	queued            atomic.Int64
+	queuedUser        atomic.Int64
+	statusEmitMu      sync.Mutex
 	stopCh            chan struct{}
 	stopped           chan struct{}
 	stopOnce          sync.Once
@@ -200,6 +204,8 @@ func (h *Hub) startLaneLocked(bot config.BotConfig) {
 }
 
 func (h *Hub) emitStatus(lane *botLane) {
+	lane.statusEmitMu.Lock()
+	defer lane.statusEmitMu.Unlock()
 	h.lanesMu.RLock()
 	snap := h.snapshotLaneLocked(lane)
 	h.lanesMu.RUnlock()
@@ -212,10 +218,18 @@ func (h *Hub) emitStatus(lane *botLane) {
 }
 
 func (h *Hub) drainQueuedLaneJobs(lane *botLane) {
+	h.drainQueuedLaneJobsWithErr(lane, ErrHubClosed)
+}
+
+func (h *Hub) drainQueuedLaneJobsWithErr(lane *botLane, drainErr error) {
 	lane.queueMu.Lock()
 	rem := lane.pendingJobs
 	lane.pendingJobs = nil
 	lane.queued.Store(0)
+	if !errors.Is(drainErr, ErrHubClosed) {
+		lane.queueHeld.Store(false)
+	}
+	botID := lane.bot.ID
 	lane.queueMu.Unlock()
 
 	for _, qJob := range rem {
@@ -229,8 +243,11 @@ func (h *Hub) drainQueuedLaneJobs(lane *botLane) {
 		if isAutoCompactSource(job.opts) {
 			lane.autoCompactQueued.Store(false)
 		}
+		if qJob.persisted && h.store != nil && !errors.Is(drainErr, ErrHubClosed) {
+			_, _, _ = h.store.DeletePendingDelivery(state.DeliveryTargetBot, botID, qJob.id)
+		}
 		if job.respCh != nil {
-			job.respCh <- turnResponse{err: ErrHubClosed}
+			job.respCh <- turnResponse{err: drainErr}
 		}
 	}
 }
@@ -308,6 +325,7 @@ func (h *Hub) runLane(lane *botLane) {
 			}
 			if !internalWakeup {
 				job.userMsgID = userMsg.ID
+				job.queuedTurn = userMsg.Turn
 			}
 			qJob.msgPersisted = true
 		}
@@ -320,7 +338,7 @@ func (h *Hub) runLane(lane *botLane) {
 		h.emitStatus(lane)
 		h.notifyDrainState()
 
-		res, err := h.executeTurn(ctx, lane, bot, job.prompt, job.attachments, job.opts, job.userMsgID, job.queuedSessionID, job.queuedHarness, job.autoCompactBeforeTokens)
+		res, err := h.executeTurn(ctx, lane, bot, job.prompt, job.attachments, job.opts, job.userMsgID, job.queuedSessionID, job.queuedTurn, job.queuedHarness, job.autoCompactBeforeTokens)
 		lane.cancelMu.Lock()
 		lane.cancel = nil
 		lane.cancelMu.Unlock()
@@ -1275,7 +1293,24 @@ func firstLineSummary(s string, max int) string {
 	return string(r[:max-1]) + "…"
 }
 
-func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConfig, prompt string, attachments []harness.Attachment, opts SendOptions, userMsgID, queuedSessionID, queuedHarness string, autoCompactBeforeTokens int) (*harness.TurnResult, error) {
+func (h *Hub) reassignUserMessageSession(botID, msgID, sessionID string, turn int) {
+	if h.store == nil || msgID == "" || sessionID == "" {
+		return
+	}
+	if err := h.store.ReassignMessageSession(msgID, sessionID, turn); err != nil {
+		return
+	}
+	h.InvalidateBotStatusCache(botID)
+	if updated, ok, err := h.store.GetMessageByUID(msgID); err == nil && ok {
+		h.broadcast(Event{
+			Type:    "message_updated",
+			BotID:   botID,
+			Payload: updated,
+		})
+	}
+}
+
+func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConfig, prompt string, attachments []harness.Attachment, opts SendOptions, userMsgID, queuedSessionID string, queuedTurn int, queuedHarness string, autoCompactBeforeTokens int) (*harness.TurnResult, error) {
 	runner, err := h.registry.Get(bot.Harness)
 	if err != nil {
 		return nil, err
@@ -1376,10 +1411,11 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 					return &harness.TurnResult{BotID: bot.ID, SessionID: sess.RuntimeSessionID}, nil
 				}
 			}
-			if userMsgID != "" && sess.ID != queuedSessionID {
-				_ = h.store.ReassignMessageSession(userMsgID, sess.ID, sess.TurnCount+1)
-				h.InvalidateBotStatusCache(bot.ID)
+			if userMsgID != "" && (sess.ID != queuedSessionID || queuedTurn != sess.TurnCount+1) {
+				targetTurn := sess.TurnCount + 1
+				h.reassignUserMessageSession(bot.ID, userMsgID, sess.ID, targetTurn)
 				queuedSessionID = sess.ID
+				queuedTurn = targetTurn
 			}
 		} else if isAutoCompact {
 			return &harness.TurnResult{BotID: bot.ID}, nil
@@ -1500,9 +1536,10 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 						hasPrevExecuted = false
 						modelSwitch = modelSwitchDecision{NextTarget: resolveDesiredModelTarget(bot.Harness, bot.Model)}
 						if userMsgID != "" {
-							_ = h.store.ReassignMessageSession(userMsgID, sess.ID, sess.TurnCount+1)
-							h.InvalidateBotStatusCache(bot.ID)
+							targetTurn := sess.TurnCount + 1
+							h.reassignUserMessageSession(bot.ID, userMsgID, sess.ID, targetTurn)
 							queuedSessionID = sess.ID
+							queuedTurn = targetTurn
 						}
 						rotRec := state.ContextRotationRecord{
 							ID:                  state.NewContextRotationID(),
@@ -1640,6 +1677,15 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			effectivePrompt = h.buildCrossHarnessSeedPrompt(bot, sess.ID, prompt, anchorFirst, seedMsgs, totalBefore, sc.EffectiveSeedMaxChars(), workspaceNote, platPath, pendingReceipts, pendingTasks, memSnapshot, isModelSwitchHandoff)
 		default:
 			effectivePrompt = h.buildTurnPromptForSession(bot, prompt, isFreshSession, userMsgID, platPath, pendingReceipts, pendingTasks, memSnapshot)
+		}
+
+		var terminalCursors map[string]int64
+		if !isSlashCmd && !isAutoCompact && !strings.HasPrefix(strings.TrimSpace(opts.Source), "terminal:") {
+			var termBlock string
+			termBlock, terminalCursors = h.peekTerminalContext(bot.ID, "")
+			if termBlock != "" {
+				effectivePrompt = termBlock + "\n\n" + effectivePrompt
+			}
 		}
 
 		// Append-only mid-session projects delta (preserves Turn-1 prefix cache).
@@ -1979,6 +2025,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 				log.Printf("[hub] transient error on bot=%s (attempt %d/%d, kind=%s): %v; retrying in %s",
 					bot.ID, transientRetries+1, maxTransientTurnRetries+1, classified.Kind, err, delay)
 				transientRetries++
+				h.emitStatus(lane)
 				if sleepErr := sleepWithContext(ctx, delay); sleepErr != nil {
 					if errors.Is(context.Cause(ctx), errTurnUserStopped) {
 						h.appendMessage(state.ChatMessage{
@@ -2269,6 +2316,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			}
 			_ = h.store.MarkReceiptsInjected(receiptIDs)
 		}
+		h.commitTerminalContext(terminalCursors)
 
 		res.Tools = tools
 		if opts.FromBotID != "" {

@@ -36,6 +36,8 @@ import type {
   TaskDiffResult,
   TaskLandResult,
   TaskRollbackResult,
+  TerminalSession,
+  HandbackTerminalResponse,
   UpdateProjectRequest,
   UpdateStatus,
   WorkspaceFileContent,
@@ -949,4 +951,52 @@ export async function executeClusterJoin(
     method: 'POST',
     body: req,
   });
+}
+
+export async function listBotTerminals(botId: string): Promise<TerminalSession[]> {
+  const res = await api<{ terminals?: TerminalSession[] }>(
+    `/api/bots/${encodeURIComponent(botId)}/terminals`
+  );
+  return res.terminals || [];
+}
+
+export async function createBotTerminal(
+  botId: string,
+  req: { taskId?: string; title?: string; target?: string; cwd?: string; cols?: number; rows?: number; command?: string } = {}
+): Promise<TerminalSession> {
+  const res = await api<{ terminal: TerminalSession }>(
+    `/api/bots/${encodeURIComponent(botId)}/terminals`,
+    { method: 'POST', body: req }
+  );
+  return res.terminal;
+}
+
+export async function runBotTerminalCommand(
+  botId: string,
+  req: { command: string; terminalId?: string; taskId?: string; target?: string; cols?: number; rows?: number }
+): Promise<TerminalSession> {
+  const res = await api<{ terminal: TerminalSession }>(
+    `/api/bots/${encodeURIComponent(botId)}/terminals/run`,
+    { method: 'POST', body: req }
+  );
+  return res.terminal;
+}
+
+export async function handbackTerminal(
+  termId: string,
+  req: { selection?: string; note?: string } = {}
+): Promise<HandbackTerminalResponse> {
+  return api<HandbackTerminalResponse>(
+    `/api/terminals/${encodeURIComponent(termId)}/handback`,
+    { method: 'POST', body: req }
+  );
+}
+
+export async function deleteTerminal(termId: string): Promise<void> {
+  await api(`/api/terminals/${encodeURIComponent(termId)}`, { method: 'DELETE' });
+}
+
+export function terminalWSUrl(termId: string): string {
+  const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+  return `${proto}//${window.location.host}/api/terminals/${encodeURIComponent(termId)}/ws?proto=${CLIENT_PROTOCOL}`;
 }

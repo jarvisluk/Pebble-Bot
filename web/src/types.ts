@@ -1313,6 +1313,7 @@ export type StageKind =
   | 'desktop_grid'
   | 'task'
   | 'ripple'
+  | 'terminal'
   | 'browser'
   | 'artifact'
   | 'mcp-app'
@@ -1694,6 +1695,7 @@ export interface StageRef {
   target?: string;
   taskId?: string;
   rippleId?: string;
+  terminalId?: string;
   closable?: boolean;
   payload?: Record<string, unknown>;
   createdAt?: string;
@@ -1711,6 +1713,7 @@ export interface StageTab {
   target?: string;
   taskId?: string;
   rippleId?: string;
+  terminalId?: string;
   closable?: boolean;
 }
 
@@ -1726,9 +1729,35 @@ export interface StageOpenEvent {
   target?: string;
   taskId?: string;
   rippleId?: string;
+  terminalId?: string;
   closable?: boolean;
   autoOpen?: boolean;
   createdAt?: string;
+}
+
+export interface TerminalSession {
+  id: string;
+  botId: string;
+  taskId?: string;
+  title: string;
+  target: string;
+  cwd: string;
+  shell: string;
+  status: 'running' | 'exited' | string;
+  exitCode?: number;
+  cols: number;
+  rows: number;
+  createdAt: string;
+  lastActivityAt: string;
+}
+
+export interface HandbackTerminalResponse {
+  terminalId: string;
+  botId: string;
+  taskId?: string;
+  lineCount: number;
+  truncated?: boolean;
+  wokeBot: boolean;
 }
 
 export type ProjectRelayMode = 'hub_mirror' | 'external';

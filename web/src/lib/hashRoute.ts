@@ -1,7 +1,7 @@
 import type { LangPref, SettingsTab, ThemePref } from '../types';
 
 export type BotHashPanel = 'chat' | 'detail' | 'info' | 'files' | 'stage';
-export type BotStageKind = 'task' | 'ripple' | 'file' | 'files' | 'desktop' | 'new';
+export type BotStageKind = 'task' | 'ripple' | 'terminal' | 'file' | 'files' | 'desktop' | 'new';
 export type HashScrollPosition = 'top' | 'bottom';
 
 export interface HashRouteScrollRequest {
@@ -55,6 +55,7 @@ export const VALID_BOT_PANELS: readonly BotHashPanel[] = [
 export const VALID_BOT_STAGE_KINDS: readonly BotStageKind[] = [
   'task',
   'ripple',
+  'terminal',
   'file',
   'files',
   'desktop',

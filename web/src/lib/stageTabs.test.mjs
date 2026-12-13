@@ -7,6 +7,7 @@ import {
   createFilesTab,
   createNewTab,
   createTaskTab,
+  createTerminalTab,
   ensureNonEmptyStageState,
   replaceNewTabOrOpen,
   stageTabFromRef,
@@ -93,4 +94,17 @@ test('ensureNonEmptyStageState returns a stable default new tab ID across render
   assert.equal(first.activeTabId, 'new:default');
   assert.equal(second.activeTabId, 'new:default');
   assert.equal(first.tabs[0].id, second.tabs[0].id);
+});
+
+test('createTerminalTab and stageTabFromRef handle terminal stage tabs', () => {
+  const tab = createTerminalTab({ id: 'term_1', title: 'slate', botId: 'slate', target: 'local' }, t);
+  assert.equal(tab.id, 'terminal:term_1');
+  assert.equal(tab.kind, 'terminal');
+  assert.equal(tab.terminalId, 'term_1');
+
+  const fromRef = stageTabFromRef({ kind: 'terminal', terminalId: 'term_2', title: 'DS920' }, t, 'slate');
+  assert.equal(fromRef.id, 'terminal:term_2');
+  assert.equal(fromRef.kind, 'terminal');
+  assert.equal(fromRef.terminalId, 'term_2');
+  assert.equal(fromRef.title, 'DS920');
 });

@@ -535,70 +535,76 @@ extension View {
         @ViewBuilder content: () -> Bar
     ) -> some View {
         let edgeSet: Edge.Set = edge == .top ? .top : .bottom
-        if #available(iOS 26.0, macOS 26.0, *) {
-            self
-                .scrollEdgeEffectStyle(.soft, for: edgeSet)
-                .safeAreaBar(edge: edge, spacing: 0) {
-                    content()
-                }
-        } else {
-            self.safeAreaInset(edge: edge, spacing: 0) {
-                if let fadeColor {
-                    content()
-                        .background(
-                            LinearGradient(
-                                stops: [
-                                    .init(color: fadeColor, location: 0),
-                                    .init(color: fadeColor, location: 0.78),
-                                    .init(color: fadeColor.opacity(0), location: 1),
-                                ],
-                                startPoint: edge == .top ? .top : .bottom,
-                                endPoint: edge == .top ? .bottom : .top
+        let base = Group {
+            if #available(iOS 26.0, macOS 26.0, *) {
+                self
+                    .scrollEdgeEffectStyle(.soft, for: edgeSet)
+                    .safeAreaBar(edge: edge, spacing: 0) {
+                        content()
+                    }
+            } else {
+                self.safeAreaInset(edge: edge, spacing: 0) {
+                    if let fadeColor {
+                        content()
+                            .background(
+                                LinearGradient(
+                                    stops: [
+                                        .init(color: fadeColor, location: 0),
+                                        .init(color: fadeColor, location: 0.78),
+                                        .init(color: fadeColor.opacity(0), location: 1),
+                                    ],
+                                    startPoint: edge == .top ? .top : .bottom,
+                                    endPoint: edge == .top ? .bottom : .top
+                                )
+                                .ignoresSafeArea(edges: edgeSet)
                             )
-                            .ignoresSafeArea(edges: edgeSet)
-                        )
-                } else {
-                    content()
+                    } else {
+                        content()
+                    }
                 }
             }
         }
+        if edge == .bottom {
+            base.hubIgnoreUndockedKeyboard()
+        } else {
+            base
+        }
     }
 
-    /// 悬浮聊天输入框专用底栏：
-    /// - iOS 26+：原生 `.scrollEdgeEffectStyle(.soft, for: .bottom)` + `.safeAreaBar(edge: .bottom)`（需直接挂在 `ScrollView` 上）。
-    /// - macOS 与旧系统：使用 `.safeAreaInset(edge: .bottom)` 避免 macOS `safeAreaBar` 对高卡片生成黑色硬切矩形，
-    ///   并配以从顶部完全透明到底色平滑过渡的渐变，使滚过的消息柔和渐隐于圆角输入框下方。
     @ViewBuilder
     func hubFloatingComposerBar<Bar: View>(
         fadeColor: Color,
         @ViewBuilder content: () -> Bar
     ) -> some View {
         #if os(iOS)
-        if #available(iOS 26.0, *) {
-            self
-                .scrollEdgeEffectStyle(.soft, for: .bottom)
-                .safeAreaBar(edge: .bottom, spacing: 0) {
+        Group {
+            if #available(iOS 26.0, *) {
+                self
+                    .scrollEdgeEffectStyle(.soft, for: .bottom)
+                    .safeAreaBar(edge: .bottom, spacing: 0) {
+                        content()
+                    }
+            } else {
+                self.safeAreaInset(edge: .bottom, spacing: 0) {
                     content()
-                }
-        } else {
-            self.safeAreaInset(edge: .bottom, spacing: 0) {
-                content()
-                    .background(
-                        LinearGradient(
-                            stops: [
-                                .init(color: fadeColor.opacity(0), location: 0),
-                                .init(color: fadeColor.opacity(0.65), location: 0.36),
-                                .init(color: fadeColor, location: 0.72),
-                                .init(color: fadeColor, location: 1),
-                            ],
-                            startPoint: .top,
-                            endPoint: .bottom
+                        .background(
+                            LinearGradient(
+                                stops: [
+                                    .init(color: fadeColor.opacity(0), location: 0),
+                                    .init(color: fadeColor.opacity(0.65), location: 0.36),
+                                    .init(color: fadeColor, location: 0.72),
+                                    .init(color: fadeColor, location: 1),
+                                ],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                            .ignoresSafeArea(edges: .bottom)
+                            .allowsHitTesting(false)
                         )
-                        .ignoresSafeArea(edges: .bottom)
-                        .allowsHitTesting(false)
-                    )
+                }
             }
         }
+        .hubIgnoreUndockedKeyboard()
         #else
         self.safeAreaInset(edge: .bottom, spacing: 0) {
             content()

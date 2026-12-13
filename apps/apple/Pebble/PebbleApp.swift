@@ -66,6 +66,7 @@ struct PebbleApp: App {
         let initialLang = reg?.initialRoute?.lang ?? reg?.lang
         _hub = State(initialValue: HubStore(
             autoConnect: false,
+            managedMode: true,
             ephemeralPrefs: reg != nil,
             initialThemePref: initialTheme,
             initialLangPref: initialLang
@@ -143,8 +144,44 @@ private struct MacWindowRootView: View {
     }
 
     private var showSetup: Bool {
-        if isRegressionMode || hub.ephemeralPrefs { return false }
-        return !host.ready || host.snapshot.mode.isEmpty || host.snapshot.activeUrl.isEmpty
+        shouldShowMacSetup(
+            isRegressionMode: isRegressionMode,
+            ephemeralPrefs: hub.ephemeralPrefs,
+            hasReceivedStatus: host.hasReceivedStatus,
+            snapshotMode: host.snapshot.mode,
+            lastConfiguredMode: host.lastConfiguredMode
+        )
+    }
+
+    private func syncManagedHostState() {
+        if isRegressionMode || hub.ephemeralPrefs { return }
+        let snap = host.snapshot
+        if host.hasReceivedStatus && snap.mode.isEmpty {
+            hub.disconnectManagedEndpoint()
+            router.closeBot()
+            router.desktop = nil
+            router.sheet = nil
+            return
+        }
+        guard snap.activeUrl.isEmpty else {
+            hub.managedStatusText = ""
+            return
+        }
+        if !host.daemonError.isEmpty {
+            hub.managedStatusText = ""
+            hub.connState = .error
+            hub.connError = host.daemonError
+        } else if snap.statusState == "error" {
+            hub.managedStatusText = ""
+            hub.connState = .error
+            hub.connError = snap.statusError.isEmpty ? hub.t("connFailed") : snap.statusError
+        } else if !snap.mode.isEmpty || !host.lastConfiguredMode.isEmpty {
+            hub.managedStatusText = snap.status.isEmpty ? hub.t("macModeStarting") : snap.status
+            if hub.connState != .connected {
+                hub.connState = .connecting
+                hub.connError = ""
+            }
+        }
     }
 
     private func checkAndShowMacPermsUnbox() async {
@@ -226,6 +263,12 @@ private struct MacWindowRootView: View {
             appDelegate.onReopenWindow = {
                 openWindow(id: "main")
             }
+            hub.onManagedSwitchMode = {
+                await host.resetMode()
+            }
+            hub.onManagedRetry = {
+                await host.retryCurrentMode()
+            }
             router.onMacConfirmedConnect = { link, token in
                 if host.ready {
                     Task { await host.startRemote(link: link, token: token) }
@@ -243,12 +286,14 @@ private struct MacWindowRootView: View {
             }
             if !isRegressionMode {
                 host.startDaemonIfNeeded()
+                syncManagedHostState()
             }
         }
         .onOpenURL { url in
             handleMacDeepLink(url)
         }
         .onChange(of: host.ready) { _, ready in
+            syncManagedHostState()
             if ready && !isRegressionMode {
                 Task { await PermissionsManager.shared.refresh() }
                 if let pending = pendingRemoteConnect {
@@ -256,6 +301,15 @@ private struct MacWindowRootView: View {
                     Task { await host.startRemote(link: pending.link, token: pending.token) }
                 }
             }
+        }
+        .onChange(of: host.hasReceivedStatus) { _, _ in
+            syncManagedHostState()
+        }
+        .onChange(of: host.daemonError) { _, _ in
+            syncManagedHostState()
+        }
+        .onChange(of: host.snapshot) { _, _ in
+            syncManagedHostState()
         }
         .onChange(of: showSetup) { wasSetup, isSetup in
             if isSetup {
@@ -292,10 +346,7 @@ private struct MacWindowRootView: View {
                     isRemote: snap.mode == "remote"
                 )
             } else {
-                hub.disconnectManagedEndpoint()
-                router.closeBot()
-                router.desktop = nil
-                router.sheet = nil
+                syncManagedHostState()
             }
         }
         .task(id: regressionConfig?.cmdFile ?? "") {
@@ -892,13 +943,11 @@ struct RootView: View {
     @State private var resumeTracker = ForegroundResumeTracker()
 
     private var showGate: Bool {
-        if hub.managedMode {
-            return hub.connState == .unauthorized || (hub.connState == .error && hub.bots.isEmpty)
-        }
-        return hub.activeServer == nil
-            || hub.connState == .unauthorized
-            || (hub.connState == .error && hub.bots.isEmpty)
-            || (hub.connState == .connecting && hub.bots.isEmpty)
+        shouldShowConnectionGate(
+            managedMode: hub.managedMode,
+            hasActiveServer: hub.activeServer != nil,
+            connState: hub.connState
+        )
     }
 
     var body: some View {
@@ -945,6 +994,15 @@ struct RootView: View {
                 .id(pres.id)
                 .transition(.opacity)
             } else {
+                let selectedBotId: String? = (!router.inSettings)
+                    ? router.selected.flatMap { id in hub.bots.contains(where: { $0.id == id }) ? id : nil }
+                    : nil
+                let inspectorPresented = Binding<Bool>(
+                    get: { selectedBotId != nil && router.detailOpen },
+                    set: { next in
+                        router.detailOpen = selectedBotId != nil ? next : false
+                    }
+                )
                 NavigationSplitView(preferredCompactColumn: $r.preferredColumn) {
                     Group {
                         if router.inSettings && !compact {
@@ -960,17 +1018,29 @@ struct RootView: View {
                         Group {
                             if router.inSettings && !compact {
                                 SettingsView(tab: router.settingsTab ?? .general)
-                            } else if let id = router.selected, hub.bots.contains(where: { $0.id == id }) {
+                            } else if let id = selectedBotId {
                                 ChatView(botId: id)
                                     .id(id)
                                     .transition(.opacity)
                             } else {
+                                let detailHint: String = {
+                                    if !hub.bots.isEmpty || hub.isConnected {
+                                        return hub.t("selectBotHint")
+                                    }
+                                    if hub.connState == .connecting {
+                                        return hub.managedMode && !hub.managedStatusText.isEmpty
+                                            ? hub.managedStatusText
+                                            : hub.t("connectingHost")
+                                    }
+                                    return hub.t("connectHost")
+                                }()
                                 ContentUnavailableView(
-                                    hub.isConnected ? hub.t("selectBotHint") : hub.t("connectHost"),
+                                    detailHint,
                                     systemImage: "bubble.left.and.bubble.right"
                                 )
                                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                                 .background(palette.page.ignoresSafeArea())
+                                .hubDismissKeyboardOnTap()
                                 .navigationTitle("")
                                 .inlineNavTitle()
                             }
@@ -979,10 +1049,10 @@ struct RootView: View {
                     }
                     .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: router.selected)
                 }
-                .hubSplitInspector(isPresented: $r.detailOpen) {
+                .hubSplitInspector(isPresented: inspectorPresented) {
                     Group {
-                        if let id = router.selected, hub.bots.contains(where: { $0.id == id }) {
-                            BotDetailView(botId: id, isPresented: $r.detailOpen)
+                        if let id = selectedBotId {
+                            BotDetailView(botId: id, isPresented: inspectorPresented)
                                 .id(id)
                         } else {
                             Color.clear
@@ -1008,6 +1078,11 @@ struct RootView: View {
                     .font(AppFont.font(.body))
                     .dynamicTypeSize(...DynamicTypeSize.accessibility3)
                     .environment(\.colorScheme, resolvedScheme)
+                }
+                .onChange(of: selectedBotId) { _, id in
+                    if id == nil && router.detailOpen {
+                        router.detailOpen = false
+                    }
                 }
             }
         }
@@ -1153,6 +1228,9 @@ struct RootView: View {
                 router.consumePendingBotIfAvailable(bots: hub.bots)
             }
         }
+        .overlay(alignment: .bottom) {
+            HubToastOverlay(message: hub.toastMessage, palette: palette)
+        }
     }
 
     #if os(iOS)
@@ -1178,6 +1256,30 @@ struct RootView: View {
             hub.langPref = lang
         }
         applyDeepLinkAction(pending.action, hub: hub, router: router, compact: compact)
+    }
+}
+
+private struct HubToastOverlay: View {
+    let message: String
+    let palette: Palette
+
+    var body: some View {
+        Group {
+            if !message.isEmpty {
+                Text(message)
+                    .font(AppFont.font(.caption, weight: .medium))
+                    .foregroundStyle(palette.text)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .background(palette.card, in: Capsule())
+                    .overlay(Capsule().stroke(palette.s2, lineWidth: 1))
+                    .shadow(color: Color.black.opacity(0.18), radius: 8, y: 2)
+                    .padding(.bottom, 20)
+                    .transition(.opacity)
+                    .allowsHitTesting(false)
+            }
+        }
+        .animation(.easeOut(duration: 0.16), value: message)
     }
 }
 
@@ -1429,6 +1531,20 @@ private func openStageDeepLink(
             ?? hub.bots.first(where: { $0.id == botId })?.desktopTarget.flatMap { $0.isEmpty ? nil : $0 }
             ?? (hub.activeDesktopTarget.target.isEmpty ? "local" : hub.activeDesktopTarget.target)
         router.openDesktop(toTarget, botId: botId)
+    case "terminal":
+        Task {
+            do {
+                let list = try await hub.listBotTerminals(botId: botId)
+                let term: TerminalSession
+                if let running = list.first(where: { $0.status == "running" }) ?? list.first {
+                    term = running
+                } else {
+                    term = try await hub.createTerminalSession(botId: botId)
+                }
+                let tab = StageStateOps.terminalTab(session: term, defaultTitle: L.t("stageTerminalTab"))
+                router.openStage(botId: botId, tab: tab, replaceNew: false)
+            } catch {}
+        }
     case "new":
         if let existingNew = router.botStages[botId]?.tabs.first(where: { $0.kind == .new }) {
             router.openStage(botId: botId, tab: existingNew, replaceNew: false)

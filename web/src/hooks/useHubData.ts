@@ -21,6 +21,7 @@ import {
   chatHistoryCache,
   mergeCachedWithInMemory,
   resolveWebCacheScope,
+  writeCachedBotsSnapshot,
 } from '../lib/chatCache';
 import { isSyntheticLocalMessage, mergeFetchedMessages } from '../lib/hubSync';
 import { clearLiveTurn, hydrateLiveTurnsFromBots, type LiveTurnState } from '../lib/liveTurn';
@@ -500,6 +501,7 @@ export function useHubData(opts: UseHubDataOpts) {
     void chatHistoryCache.pruneScope(nextScope, validBotIds);
 
     setBots(list);
+    writeCachedBotsSnapshot(list, lastMapRef?.current || {});
     setLiveTurnMap?.((prev) => hydrateLiveTurnsFromBots(prev, list));
     setToolMap((prev) => {
       let changed = false;

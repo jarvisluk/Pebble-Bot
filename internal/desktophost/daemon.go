@@ -189,6 +189,23 @@ func (s *controlServer) handler() http.Handler {
 		WriteJSON(w, map[string]any{"ok": true})
 	})
 
+	mux.HandleFunc("/control/retry", func(w http.ResponseWriter, r *http.Request) {
+		if !s.authorize(w, r) {
+			return
+		}
+		if r.Method != http.MethodPost {
+			http.Error(w, `{"error":"method not allowed"}`, http.StatusMethodNotAllowed)
+			return
+		}
+		p := s.host.Prefs()
+		if strings.TrimSpace(p.Mode) == "" {
+			writeControlJSON(w, http.StatusBadRequest, map[string]any{"error": "no mode configured"})
+			return
+		}
+		go s.host.Start(p)
+		WriteJSON(w, map[string]any{"ok": true})
+	})
+
 	mux.HandleFunc("/control/reset", func(w http.ResponseWriter, r *http.Request) {
 		if !s.authorize(w, r) {
 			return

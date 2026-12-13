@@ -7,6 +7,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -32,7 +34,9 @@ import ai.pebble.android.ui.theme.pebbleTopAppBarColors
 import ai.pebble.android.ui.theme.scaledIconDp
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -80,6 +84,7 @@ import androidx.compose.ui.unit.sp
 import ai.pebble.android.data.BotSortMode
 import ai.pebble.android.data.BotStatus
 import ai.pebble.android.data.BotTask
+import ai.pebble.android.data.ConnState
 import ai.pebble.android.data.PebbleStore
 import ai.pebble.android.data.totalRoutineErrors
 import ai.pebble.android.data.Ripple
@@ -109,7 +114,7 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.ui.res.painterResource
 import ai.pebble.android.ui.theme.PebbleIcons
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun BotListScreen(
     store: PebbleStore,
@@ -124,6 +129,7 @@ fun BotListScreen(
     onOpenSettings: () -> Unit,
     onOpenRoutines: () -> Unit = onOpenSettings,
     onOpenDesktop: (String, String?) -> Unit,
+    onOpenConnect: () -> Unit = {},
     onCreateBot: (() -> Unit)? = null,
 ) {
     val p = LocalPalette.current
@@ -298,6 +304,94 @@ fun BotListScreen(
                         .fillMaxWidth()
                         .padding(top = 2.dp, bottom = 6.dp),
                 )
+            }
+        }
+        if (store.connState == ConnState.CONNECTING || store.connState == ConnState.ERROR) {
+            item(key = "connection_notice") {
+                val isErr = store.connState == ConnState.ERROR
+                Surface(
+                    color = if (isErr) p.pink else p.s1,
+                    shape = PebbleDimens.rowShape,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 4.dp),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            if (!isErr) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp,
+                                    color = p.text2,
+                                )
+                            }
+                            Text(
+                                text = if (isErr) {
+                                    store.connError.ifEmpty { store.t("connFailed") }
+                                } else {
+                                    store.t("connectingHost")
+                                },
+                                color = if (isErr) p.pinkInk else p.text2,
+                                fontSize = PebbleFont.secondary,
+                                fontWeight = if (isErr) FontWeight.Medium else FontWeight.Normal,
+                                maxLines = 3,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (!isErr) {
+                                TextButton(
+                                    onClick = onOpenConnect,
+                                    contentPadding = PaddingValues(horizontal = 8.dp),
+                                ) {
+                                    Text(
+                                        text = store.t("switchHost"),
+                                        color = p.text2,
+                                        fontSize = PebbleFont.caption,
+                                        fontWeight = FontWeight.Medium,
+                                    )
+                                }
+                            }
+                        }
+                        if (isErr) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Button(
+                                    onClick = { scope.launch { store.reconnect() } },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = p.accent,
+                                        contentColor = p.onAccent,
+                                    ),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                ) {
+                                    Text(
+                                        text = store.t("retry"),
+                                        fontSize = PebbleFont.caption,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                }
+                                OutlinedButton(
+                                    onClick = onOpenConnect,
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                ) {
+                                    Text(
+                                        text = store.t("switchHost"),
+                                        color = p.text,
+                                        fontSize = PebbleFont.caption,
+                                        fontWeight = FontWeight.Medium,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
         if (store.showCompatBanner) {
@@ -475,26 +569,35 @@ fun BotListScreen(
             }
         }
 
+        val showConnBanner = store.connState == ConnState.CONNECTING || store.connState == ConnState.ERROR
         if (orderedBots.isEmpty()) {
-            item(key = "empty") {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 24.dp, vertical = 48.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Icon(
-                        painter = painterResource(if (query.isEmpty()) PebbleIcons.Chat else PebbleIcons.Search),
-                        contentDescription = null,
-                        tint = p.mute,
-                        modifier = Modifier.size(scaledIconDp(28.dp)),
-                    )
-                    Text(
-                        text = if (query.isEmpty()) store.t("noBotsYet") else store.t("noMatchedBots"),
-                        color = p.mute,
-                        fontSize = PebbleFont.body,
-                    )
+            if (query.isNotEmpty() || !showConnBanner) {
+                item(key = "empty") {
+                    val emptyText = when {
+                        query.isNotEmpty() -> store.t("noMatchedBots")
+                        store.connState == ConnState.CONNECTING -> store.t("connectingHost")
+                        store.connState == ConnState.ERROR -> store.connError.ifEmpty { store.t("connFailed") }
+                        else -> store.t("noBotsYet")
+                    }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 24.dp, vertical = 48.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Icon(
+                            painter = painterResource(if (query.isEmpty()) PebbleIcons.Chat else PebbleIcons.Search),
+                            contentDescription = null,
+                            tint = p.mute,
+                            modifier = Modifier.size(scaledIconDp(28.dp)),
+                        )
+                        Text(
+                            text = emptyText,
+                            color = p.mute,
+                            fontSize = PebbleFont.body,
+                        )
+                    }
                 }
             }
         } else {

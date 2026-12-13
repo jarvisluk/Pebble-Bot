@@ -88,6 +88,7 @@ object NotificationHelper {
             .setContentText(text)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
+            .setShowWhen(false)
             .setContentIntent(openIntent)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .build()
@@ -114,7 +115,6 @@ object NotificationHelper {
         botAvatar: String? = null,
         botColor: String? = null,
         botIndex: Int = -1,
-        startedAtMs: Long = 0L,
         recentTools: List<String> = emptyList(),
     ) {
         if (!hasNotificationPermission(context)) return
@@ -132,6 +132,8 @@ object NotificationHelper {
             .setContentText(statusText)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
+            .setShowWhen(false)
+            .setUsesChronometer(false)
             .setProgress(0, 0, true)
             .setContentIntent(openIntent)
             .setPriority(NotificationCompat.PRIORITY_LOW)
@@ -142,9 +144,6 @@ object NotificationHelper {
         if (recentTrail.isNotEmpty()) {
             val recentLine = L.t("notifRecentTools", mapOf("tools" to recentTrail))
             builder.setStyle(NotificationCompat.BigTextStyle().bigText("$statusText\n$recentLine"))
-        }
-        if (startedAtMs > 0L) {
-            builder.setWhen(startedAtMs).setShowWhen(true).setUsesChronometer(true)
         }
         NotificationManagerCompat.from(context).notify(botNotificationId(botId), builder.build())
     }

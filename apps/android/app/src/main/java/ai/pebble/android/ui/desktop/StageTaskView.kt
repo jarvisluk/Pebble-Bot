@@ -141,14 +141,14 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import java.util.Locale
 
-private data class SubBotStepEntry(
+internal data class SubBotStepEntry(
     val seq: Long,
     val toolName: String?,
     val text: String,
     val createdAt: String?,
 )
 
-private sealed interface SubBotStreamItem {
+internal sealed interface SubBotStreamItem {
     val id: String
     val createdAt: String?
 
@@ -896,7 +896,31 @@ internal fun StageTaskView(
                         StatusTextBanner(text = landMsg, error = false)
                     }
 
+                    val subBotLiveIdx = if (running) findSubBotLiveInsertIndex(streamItems) else streamItems.size
+                    val renderSubBotLive: @Composable () -> Unit = {
+                        val liveSteps = remember(events, task?.tools, liveToolSeq) {
+                            buildLiveTaskSteps(events, task?.tools)
+                        }
+                        val activeLastTool = liveTool.ifEmpty { liveSteps.lastOrNull()?.tool.orEmpty() }
+                        LiveTurnCard(
+                            store = store,
+                            liveTurn = LiveTurn(
+                                turnId = "task_$taskId",
+                                startedAt = liveStartedAt,
+                                steps = liveSteps,
+                                toolCount = liveSteps.size,
+                                lastTool = activeLastTool.ifEmpty { null },
+                                text = liveStream.ifEmpty { null },
+                            ),
+                            inSidebar = false,
+                            expandKey = "task_live_$taskId",
+                        )
+                    }
+
                     streamItems.forEachIndexed { idx, item ->
+                        if (running && idx == subBotLiveIdx) {
+                            renderSubBotLive()
+                        }
                         val stamp = subBotStampText(idx, streamItems)
                         if (stamp != null) {
                             Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
@@ -1121,24 +1145,8 @@ internal fun StageTaskView(
                         }
                     }
 
-                    if (running) {
-                        val liveSteps = remember(events, task?.tools, liveToolSeq) {
-                            buildLiveTaskSteps(events, task?.tools)
-                        }
-                        val activeLastTool = liveTool.ifEmpty { liveSteps.lastOrNull()?.tool.orEmpty() }
-                        LiveTurnCard(
-                            store = store,
-                            liveTurn = LiveTurn(
-                                turnId = "task_$taskId",
-                                startedAt = liveStartedAt,
-                                steps = liveSteps,
-                                toolCount = liveSteps.size,
-                                lastTool = activeLastTool.ifEmpty { null },
-                                text = liveStream.ifEmpty { null },
-                            ),
-                            inSidebar = false,
-                            expandKey = "task_live_$taskId",
-                        )
+                    if (running && subBotLiveIdx >= streamItems.size) {
+                        renderSubBotLive()
                     }
 
                     if (matchingApproval != null) {
@@ -1921,12 +1929,53 @@ private fun InspectorDetailRow(label: String, value: String, mono: Boolean = fal
 private fun eventField(payload: JsonElement?, key: String): String? =
     (payload as? JsonObject)?.get(key)?.asDisplayString()?.takeIf { it.isNotEmpty() }
 
+internal fun findSubBotLiveInsertIndex(items: List<SubBotStreamItem>): Int {
+    var idx = items.size
+    while (idx > 0 && items[idx - 1] is SubBotStreamItem.UserMsg) {
+        var hasEarlierInRun = false
+        for (i in (idx - 2) downTo 0) {
+            when (items[i]) {
+                is SubBotStreamItem.UserMsg, is SubBotStreamItem.StepsGroup -> {
+                    hasEarlierInRun = true
+                    break
+                }
+                is SubBotStreamItem.AssistantMsg, is SubBotStreamItem.ErrorItem -> break
+            }
+        }
+        if (hasEarlierInRun) {
+            idx -= 1
+        } else {
+            break
+        }
+    }
+    return idx
+}
+
 internal fun buildLiveTaskSteps(
     events: List<BotTaskEvent>,
     fallbackTools: List<String>? = null,
 ): List<LiveTurnStep> {
-    val lastBoundary = events.indexOfLast { it.eventType == "message" || it.eventType == "error" }
-    val tail = if (lastBoundary >= 0) events.subList(lastBoundary + 1, events.size) else events
+    var boundaryIdx = events.indexOfLast { it.eventType == "message" || it.eventType == "error" }
+    var endedOnQueuedUser = false
+    if (boundaryIdx >= 0 && events[boundaryIdx].eventType == "message" &&
+        eventField(events[boundaryIdx].payload, "role") == "user"
+    ) {
+        for (i in (boundaryIdx - 1) downTo 0) {
+            val ev = events[i]
+            if (ev.eventType == "tool_use" ||
+                (ev.eventType == "message" && eventField(ev.payload, "role") == "user")
+            ) {
+                endedOnQueuedUser = true
+                break
+            }
+            if (ev.eventType == "error" ||
+                (ev.eventType == "message" && eventField(ev.payload, "role") != "user")
+            ) {
+                break
+            }
+        }
+    }
+    val tail = if (boundaryIdx >= 0) events.subList(boundaryIdx + 1, events.size) else events
     val steps = mutableListOf<LiveTurnStep>()
     for (ev in tail) {
         if (ev.eventType != "tool_use") continue
@@ -1940,7 +1989,7 @@ internal fun buildLiveTaskSteps(
             ),
         )
     }
-    if (steps.isEmpty() && !fallbackTools.isNullOrEmpty()) {
+    if (steps.isEmpty() && !endedOnQueuedUser && !fallbackTools.isNullOrEmpty()) {
         var idx = 1L
         for (entry in fallbackTools) {
             val clean = entry.trim()

@@ -409,6 +409,7 @@ struct StageRippleView: View {
             .frame(maxWidth: .infinity)
         }
         .scrollDismissesKeyboard(.interactively)
+        .hubDismissKeyboardOnTap()
         .hubFloatingComposerBar(fadeColor: pageBg) {
             if live {
                 HStack(alignment: .bottom, spacing: 8) {
@@ -1217,7 +1218,7 @@ struct StageRippleView: View {
     }
 
     private func refreshIncremental() async {
-        let lastSeq = hub.ripplePosts[rippleId]?.last?.seq ?? 0
+        let lastSeq = hub.rippleFetchedMaxSeq[rippleId] ?? 0
         _ = try? await hub.fetchRipplePosts(rippleId, afterSeq: lastSeq, limit: 200)
         if let updated = try? await hub.fetchRipple(rippleId) {
             fallbackRipple = updated

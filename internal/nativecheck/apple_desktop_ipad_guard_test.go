@@ -620,18 +620,19 @@ func checkAppleMacTopScrollFadeGuard(platformSrc, chatSrc, detailSrc string) []s
 	if !ok {
 		out = append(out, "Platform.swift: missing MacSeamlessWindowToolbarModifier")
 	} else {
-		if !strings.Contains(toolbarBlock, ".toolbarBackgroundVisibility(.hidden, for: .windowToolbar)") {
-			out = append(out, "Platform.swift: MacSeamlessWindowToolbarModifier must apply .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)")
-		}
-		if strings.Contains(toolbarBlock, "#available(macOS 26.0") {
-			out = append(out, "Platform.swift: MacSeamlessWindowToolbarModifier must not bypass .toolbarBackgroundVisibility(.hidden, for: .windowToolbar) on macOS 26+")
+		if !strings.Contains(toolbarBlock, "#available(macOS 26.0") {
+			out = append(out, "Platform.swift: MacSeamlessWindowToolbarModifier must keep native macOS 26+ windowToolbar for native top scroll-edge fade")
 		}
 	}
-	fadeBlock, ok := extractSwiftStructBlock(platformSrc, "struct MacTopScrollFadeModifier")
-	if !ok {
-		out = append(out, "Platform.swift: missing MacTopScrollFadeModifier")
-	} else if !strings.Contains(fadeBlock, ".scrollEdgeEffectHidden(true, for: .top)") {
-		out = append(out, "Platform.swift: MacTopScrollFadeModifier must call .scrollEdgeEffectHidden(true, for: .top) on macOS 26+ to suppress native hard top divider")
+	if !strings.Contains(platformSrc, "func hubChatTopScrollEdge(") {
+		out = append(out, "Platform.swift: missing hubChatTopScrollEdge")
+	} else {
+		if !strings.Contains(platformSrc, "#available(iOS 26.0, macOS 26.0") || !strings.Contains(platformSrc, ".scrollEdgeEffectStyle(.soft, for: .top)") {
+			out = append(out, "Platform.swift: hubChatTopScrollEdge must use native .scrollEdgeEffectStyle(.soft, for: .top) on macOS 26+")
+		}
+	}
+	if strings.Contains(platformSrc, ".scrollEdgeEffectHidden(true, for: .top)") {
+		out = append(out, "Platform.swift: do not hide native macOS 26+ top scroll edge behind a custom black gradient")
 	}
 	if !strings.Contains(chatSrc, ".hubChatTopScrollEdge(") {
 		out = append(out, "ChatView.swift: chat ScrollView must apply .hubChatTopScrollEdge(...)")
@@ -724,25 +725,6 @@ func TestAppleDesktopIPadMatchersCatchRegressions(t *testing.T) {
 	badPlatform := `
 private struct MacSeamlessWindowToolbarModifier: ViewModifier {
     func body(content: Content) -> some View {
-        if #available(macOS 26.0, *) {
-            content.background(MacSeamlessTitlebarBridge())
-        } else {
-            content.toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
-        }
-    }
-}
-private struct MacTopScrollFadeModifier: ViewModifier {
-    func body(content: Content) -> some View {
-        content.overlay(alignment: .top) { Color.clear }
-    }
-}
-`
-	if got := checkAppleMacTopScrollFadeGuard(badPlatform, "ScrollView {}", "ScrollView {}"); len(got) != 4 {
-		t.Fatalf("expected 4 macOS top scroll fade violations, got %d: %v", len(got), got)
-	}
-	goodPlatform := `
-private struct MacSeamlessWindowToolbarModifier: ViewModifier {
-    func body(content: Content) -> some View {
         if #available(macOS 15.0, *) {
             content.toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
         }
@@ -751,6 +733,28 @@ private struct MacSeamlessWindowToolbarModifier: ViewModifier {
 private struct MacTopScrollFadeModifier: ViewModifier {
     func body(content: Content) -> some View {
         content.scrollEdgeEffectHidden(true, for: .top)
+    }
+}
+func hubChatTopScrollEdge(fadeColor: Color? = nil) -> some View { self }
+`
+	if got := checkAppleMacTopScrollFadeGuard(badPlatform, "ScrollView {}", "ScrollView {}"); len(got) != 5 {
+		t.Fatalf("expected 5 macOS top scroll fade violations, got %d: %v", len(got), got)
+	}
+	goodPlatform := `
+private struct MacSeamlessWindowToolbarModifier: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(macOS 26.0, *) {
+            content.background(MacSeamlessTitlebarBridge())
+        } else if #available(macOS 15.0, *) {
+            content.toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
+        }
+    }
+}
+func hubChatTopScrollEdge(fadeColor: Color? = nil) -> some View {
+    if #available(iOS 26.0, macOS 26.0, *) {
+        self.scrollEdgeEffectStyle(.soft, for: .top)
+    } else {
+        self
     }
 }
 `

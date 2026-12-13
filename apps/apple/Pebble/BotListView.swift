@@ -85,7 +85,29 @@ struct BotListView: View {
     }
 
     private func go(_ route: SheetRoute) {
-        router.sheet = hub.isConnected ? route : .connect(scan: false)
+        if hub.isConnected {
+            router.sheet = route
+        } else if !hub.managedMode {
+            router.sheet = .connect(scan: false)
+        }
+    }
+
+    private var showConnectionBanner: Bool {
+        hub.connState == .connecting || hub.connState == .error
+    }
+
+    private var connectingBannerText: String {
+        if hub.managedMode && !hub.managedStatusText.isEmpty {
+            return hub.managedStatusText
+        }
+        return hub.t("connectingHost")
+    }
+
+    private var emptyListHint: String {
+        if !query.isEmpty { return hub.t("noMatchedBots") }
+        if hub.connState == .connecting { return connectingBannerText }
+        if hub.connState == .error { return hub.connError.isEmpty ? hub.t("connFailed") : hub.connError }
+        return hub.t("noBotsYet")
     }
 
     private func togglePin(_ id: String) {
@@ -158,6 +180,7 @@ struct BotListView: View {
                 .padding(.bottom, 8)
             }
             .scrollDismissesKeyboard(.interactively)
+            .hubDismissKeyboardOnTap()
             .refreshable {
                 if hub.isConnected { try? await hub.refreshBots() } else { await hub.reconnect() }
             }
@@ -187,6 +210,7 @@ struct BotListView: View {
             Button { go(.createBot) } label: {
                 Label(hub.t("newBot"), systemImage: "plus")
             }
+            .disabled(hub.managedMode && !hub.isConnected)
             Button { router.openSettings(compact: compact) } label: {
                 Label(hub.t("settings"), systemImage: "gearshape")
             }
@@ -200,6 +224,18 @@ struct BotListView: View {
             .listRowBackground(Color.clear)
             .listRowSeparator(.hidden)
 
+        if showConnectionBanner {
+            connectionBanner
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(
+                    hub.connState == .error ? p.pink : p.s1,
+                    in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                )
+                .listRowInsets(EdgeInsets(top: 2, leading: 12, bottom: 6, trailing: 12))
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
+        }
         if hub.showCompatBanner {
             compatBanner
                 .padding(10)
@@ -281,9 +317,9 @@ struct BotListView: View {
         }
         .onMove(perform: sortMode == .manual && query.isEmpty ? moveBots : nil)
 
-        if orderedBots.isEmpty {
+        if orderedBots.isEmpty && (!query.isEmpty || !showConnectionBanner) {
             ContentUnavailableView(
-                query.isEmpty ? hub.t("noBotsYet") : hub.t("noMatchedBots"),
+                emptyListHint,
                 systemImage: query.isEmpty ? "bubble.left.and.bubble.right" : "magnifyingglass"
             )
             .frame(maxWidth: .infinity, minHeight: 240)
@@ -338,6 +374,7 @@ struct BotListView: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(HubListRowButtonStyle(cornerRadius: 10))
+            .disabled(hub.managedMode && !hub.isConnected)
             Spacer(minLength: 8)
             Button { router.openSettings(compact: compact) } label: {
                 Label(hub.t("settings"), systemImage: "gearshape")
@@ -411,6 +448,16 @@ struct BotListView: View {
     @ViewBuilder
     private var botRows: some View {
         let canReorder = sortMode == .manual && query.isEmpty
+        if showConnectionBanner {
+            connectionBanner
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(
+                    hub.connState == .error ? p.pink : p.s1,
+                    in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                )
+                .padding(.bottom, 4)
+        }
         if hub.showCompatBanner {
             compatBanner
                 .padding(10)
@@ -458,9 +505,9 @@ struct BotListView: View {
                 row
             }
         }
-        if orderedBots.isEmpty {
+        if orderedBots.isEmpty && (!query.isEmpty || !showConnectionBanner) {
             ContentUnavailableView(
-                query.isEmpty ? hub.t("noBotsYet") : hub.t("noMatchedBots"),
+                emptyListHint,
                 systemImage: query.isEmpty ? "bubble.left.and.bubble.right" : "magnifyingglass"
             )
             .frame(maxWidth: .infinity, minHeight: 200)
@@ -488,6 +535,59 @@ struct BotListView: View {
                 Label(hub.t("delete"), systemImage: "trash")
             }
         }
+    }
+
+    @ViewBuilder
+    private var connectionBanner: some View {
+        let isErr = hub.connState == .error
+        let msg = HStack(alignment: .center, spacing: 8) {
+            if !isErr {
+                ProgressView()
+                    .controlSize(platformInlineProgressControlSize)
+            }
+            Text(isErr ? (hub.connError.isEmpty ? hub.t("connFailed") : hub.connError) : connectingBannerText)
+                .font(AppFont.font(.secondary, weight: isErr ? .medium : .regular))
+                .foregroundStyle(isErr ? p.pinkInk : p.text2)
+                .lineLimit(3)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .center, spacing: 8) {
+                msg
+                connectionBannerButtons(isErr: isErr)
+            }
+            VStack(alignment: .leading, spacing: 8) {
+                msg
+                FlowLayout(spacing: 8) {
+                    connectionBannerButtons(isErr: isErr)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.vertical, 2)
+        .accessibilityIdentifier("botlist.connection_banner")
+    }
+
+    @ViewBuilder
+    private func connectionBannerButtons(isErr: Bool) -> some View {
+        if isErr {
+            Button(hub.t("retry")) {
+                Task { await hub.reconnect() }
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(p.accent)
+            .hubProminentForeground()
+            .controlSize(platformControlSize)
+        }
+        Button(hub.managedMode ? hub.t("macSwitchMode") : hub.t("switchHost")) {
+            if hub.managedMode {
+                Task { await hub.onManagedSwitchMode?() }
+            } else {
+                router.sheet = .connect(scan: false)
+            }
+        }
+        .buttonStyle(.bordered)
+        .controlSize(platformControlSize)
     }
 
     private var compatBanner: some View {

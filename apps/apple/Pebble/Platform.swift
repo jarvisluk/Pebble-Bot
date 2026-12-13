@@ -551,8 +551,10 @@ private final class MacSeamlessTitlebarView: NSView {
         appliedWindow = window
         DispatchQueue.main.async { [weak window] in
             guard let window else { return }
-            if !window.titlebarAppearsTransparent {
-                window.titlebarAppearsTransparent = true
+            if #unavailable(macOS 26.0) {
+                if !window.titlebarAppearsTransparent {
+                    window.titlebarAppearsTransparent = true
+                }
             }
             if window.titlebarSeparatorStyle != .none {
                 window.titlebarSeparatorStyle = .none
@@ -573,7 +575,10 @@ private struct MacSeamlessTitlebarBridge: NSViewRepresentable {
 
 private struct MacSeamlessWindowToolbarModifier: ViewModifier {
     func body(content: Content) -> some View {
-        if #available(macOS 15.0, *) {
+        if #available(macOS 26.0, *) {
+            content
+                .background(MacSeamlessTitlebarBridge())
+        } else if #available(macOS 15.0, *) {
             content
                 .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
                 .background(MacSeamlessTitlebarBridge())
@@ -588,17 +593,8 @@ private struct MacTopScrollFadeModifier: ViewModifier {
     var fadeColor: Color
     @State private var topInset: CGFloat = 0
 
-    @ViewBuilder
-    private func edgeHidden(_ content: Content) -> some View {
-        if #available(macOS 26.0, *) {
-            content.scrollEdgeEffectHidden(true, for: .top)
-        } else {
-            content
-        }
-    }
-
     func body(content: Content) -> some View {
-        edgeHidden(content)
+        content
             .background {
                 GeometryReader { geo in
                     Color.clear
@@ -612,16 +608,16 @@ private struct MacTopScrollFadeModifier: ViewModifier {
                 if topInset > 1 {
                     LinearGradient(
                         stops: [
-                            .init(color: fadeColor, location: 0),
-                            .init(color: fadeColor.opacity(0.95), location: 0.34),
-                            .init(color: fadeColor.opacity(0.68), location: 0.60),
-                            .init(color: fadeColor.opacity(0.28), location: 0.82),
+                            .init(color: fadeColor.opacity(0.88), location: 0),
+                            .init(color: fadeColor.opacity(0.68), location: 0.28),
+                            .init(color: fadeColor.opacity(0.40), location: 0.56),
+                            .init(color: fadeColor.opacity(0.16), location: 0.80),
                             .init(color: fadeColor.opacity(0), location: 1),
                         ],
                         startPoint: .top,
                         endPoint: .bottom
                     )
-                    .frame(height: topInset + 22)
+                    .frame(height: topInset + 8)
                     .ignoresSafeArea(edges: .top)
                     .allowsHitTesting(false)
                 }
@@ -939,17 +935,19 @@ extension View {
 
     @ViewBuilder
     func hubChatTopScrollEdge(fadeColor: Color? = nil) -> some View {
-        #if os(iOS)
-        if #available(iOS 26.0, *) {
+        #if os(iOS) || os(macOS)
+        if #available(iOS 26.0, macOS 26.0, *) {
             self.scrollEdgeEffectStyle(.soft, for: .top)
         } else {
+            #if os(macOS)
+            if let fadeColor {
+                self.modifier(MacTopScrollFadeModifier(fadeColor: fadeColor))
+            } else {
+                self
+            }
+            #else
             self
-        }
-        #elseif os(macOS)
-        if let fadeColor {
-            self.modifier(MacTopScrollFadeModifier(fadeColor: fadeColor))
-        } else {
-            self
+            #endif
         }
         #else
         self

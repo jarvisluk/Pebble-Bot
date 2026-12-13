@@ -23,6 +23,7 @@ import type {
   StageRef,
   StageTab,
   TakeoverRequest,
+  TerminalSession,
   ThemePref,
   UpdateStatus,
 } from './types';
@@ -32,13 +33,18 @@ import {
   cancelUpdate,
   checkForUpdates,
   CLIENT_PROTOCOL,
+  createBotTerminal,
+  deleteTerminal,
   fetchUpdateStatus,
   isUnsupportedCapabilityError,
+  listBotTerminals,
+  runBotTerminalCommand,
   safeHttpsUrl,
   saveUpdateConfig,
   setUnauthorizedHandler,
   updateRipple,
 } from './lib/api';
+import { readCachedBotsSnapshot, writeCachedBotsSnapshot } from './lib/chatCache';
 import { DEFAULT_CONTEXT_WINDOW_TOKENS } from './lib/contextStats';
 import type { LiveTurnState } from './lib/liveTurn';
 import {
@@ -63,6 +69,7 @@ import {
   createNewTab,
   createRippleTab,
   createTaskTab,
+  createTerminalTab,
   ensureNonEmptyStageState,
   replaceNewTabOrOpen,
   stageTabFromRef,
@@ -88,10 +95,19 @@ export default function App() {
     [lang]
   );
 
-  const [bots, setBots] = useState<BotStatus[]>([]);
-  const [activeBotId, setActiveBotId] = useState<string | null>(null);
+  const [initialCache] = useState(() => readCachedBotsSnapshot());
+  const [bots, setBots] = useState<BotStatus[]>(() => initialCache?.bots || []);
+  const [activeBotId, setActiveBotId] = useState<string | null>(() => {
+    const cached = initialCache?.bots || [];
+    if (cached.length === 0) return null;
+    try {
+      const saved = localStorage.getItem('bothub.active');
+      if (saved && cached.some((b) => b.id === saved)) return saved;
+    } catch {}
+    return typeof window !== 'undefined' && window.innerWidth > 820 ? cached[0].id : null;
+  });
   const [msgsMap, setMsgsMap] = useState<Record<string, ChatMessage[]>>({});
-  const [lastMap, setLastMap] = useState<Record<string, ChatMessage>>({});
+  const [lastMap, setLastMap] = useState<Record<string, ChatMessage>>(() => initialCache?.last || {});
   const [unreadMap, setUnreadMap] = useState<Record<string, number>>({});
   const [toolMap, setToolMap] = useState<Record<string, string>>({});
   const [liveTurnMap, setLiveTurnMap] = useState<Record<string, LiveTurnState>>({});
@@ -180,6 +196,7 @@ export default function App() {
   const [unboxOpen, setUnboxOpen] = useState(false);
   const [unboxStep, setUnboxStep] = useState<1 | 2 | 3>(1);
   const [bootReady, setBootReady] = useState(false);
+  const [bootError, setBootError] = useState('');
   const [loginOpen, setLoginOpen] = useState(false);
   const [loginPendingBots, setLoginPendingBots] = useState(false);
   const [confirmOpts, setConfirmOpts] = useState<ConfirmOptions | null>(null);
@@ -258,8 +275,11 @@ export default function App() {
   }, []);
 
   const canUseFiles = hasServerCap('stage.files');
+  const canUseTerminal = hasServerCap('stage.terminal');
   const canCheckUpdate = hasServerCap('update.check');
   const canApplyUpdate = hasServerCap('update.apply');
+  const [terminalsMap, setTerminalsMap] = useState<Record<string, TerminalSession>>({});
+  const openStageWithTabRef = useRef<(botId: string, tab: StageTab, replaceNew?: boolean) => void>(() => {});
 
   const refreshUpdateStatus = useCallback(async () => {
     try {
@@ -371,6 +391,26 @@ export default function App() {
     });
     const onDocCopyClick = (e: MouseEvent) => {
       const target = e.target as HTMLElement | null;
+      const runBtn = target?.closest<HTMLElement>('[data-run]');
+      if (runBtn) {
+        const code =
+          runBtn.closest('.code')?.querySelector('code')?.textContent || runBtn.dataset.run || '';
+        const botId = activeBotIdRef.current;
+        if (!code.trim() || !botId) return;
+        const taskEl = runBtn.closest<HTMLElement>('[data-task-id]');
+        const taskId = taskEl?.dataset.taskId || undefined;
+        void runBotTerminalCommand(botId, { command: code, taskId })
+          .then((term) => {
+            setTerminalsMap((prev) => ({ ...prev, [term.id]: term }));
+            const tab = createTerminalTab(term, (k, vars) => translate(langRef.current, k, vars));
+            setDeskChatOpen(window.innerWidth > 820);
+            openStageWithTabRef.current(botId, tab, false);
+          })
+          .catch((err) => {
+            showToast(err instanceof Error ? err.message : translate(langRef.current, 'terminalCreateFailed'));
+          });
+        return;
+      }
       const copyBtn = target?.closest<HTMLElement>('[data-copy]');
       if (!copyBtn) return;
       const code =
@@ -607,6 +647,7 @@ export default function App() {
     },
     [openStageShell]
   );
+  openStageWithTabRef.current = openStageWithTab;
 
   const openTaskInStage = useCallback(
     (
@@ -722,7 +763,7 @@ export default function App() {
     [openStageShell, selectBot, t]
   );
 
-  const { connectEvents, maybeAutoOpenUnbox } = useHubEvents({
+  const { connectEvents, maybeAutoOpenUnbox, retryBoot } = useHubEvents({
     esRef,
     lastEventIdRef,
     sseOnlineRef,
@@ -786,7 +827,16 @@ export default function App() {
     setUnboxStep,
     setUnboxOpen,
     setBootReady,
+    setBootError,
   });
+
+  useEffect(() => {
+    if (!bootReady || loginOpen || bots.length === 0) return;
+    const timer = window.setTimeout(() => {
+      writeCachedBotsSnapshot(botsRef.current, lastMapRef.current);
+    }, 500);
+    return () => window.clearTimeout(timer);
+  }, [bootReady, loginOpen, bots, lastMap]);
 
   const { toggleDesktopSidebar, handleSideResizeStart, handleSideResizeReset } = useAppLayout({
     sideWidth,
@@ -978,6 +1028,25 @@ export default function App() {
                 openStageWithTab(route.botId, createDesktopTab(routeT, resolvedTarget), false);
                 return;
               }
+              case 'terminal': {
+                if (!canUseTerminal) {
+                  setDeskOpen(false);
+                  return;
+                }
+                setDeskChatOpen(window.innerWidth > 820);
+                void listBotTerminals(route.botId)
+                  .then((list) => {
+                    const running = list.find((item) => item.status === 'running') || list[0];
+                    if (running) return running;
+                    return createBotTerminal(route.botId);
+                  })
+                  .then((term) => {
+                    setTerminalsMap((prev) => ({ ...prev, [term.id]: term }));
+                    openStageWithTab(route.botId, createTerminalTab(term, routeT), false);
+                  })
+                  .catch(() => {});
+                return;
+              }
               case 'new': {
                 setDeskChatOpen(window.innerWidth > 820);
                 const existingNew = botStages[route.botId]?.tabs.find((tab) => tab.kind === 'new');
@@ -1164,14 +1233,6 @@ export default function App() {
     );
   }
 
-  if (!bootReady && !loginOpen) {
-    return (
-      <div className="dsetup-page">
-        <div className="dsetup-sub">{t('desktopSetupStarting')}</div>
-      </div>
-    );
-  }
-
   const compatNotice =
     serverInfo && serverInfo.protocolVersion > CLIENT_PROTOCOL
       ? (() => {
@@ -1240,6 +1301,9 @@ export default function App() {
           questions={questions}
           filter={filter}
           lang={lang}
+          connecting={!bootReady && !loginOpen}
+          connError={loginOpen ? '' : bootError}
+          onRetryConnect={retryBoot}
           compatNotice={compatNotice}
           updateNotice={updateNotice}
           filterInputRef={filterInputRef}
@@ -1379,6 +1443,7 @@ export default function App() {
               settings?.sessionContext?.contextWindowTokens || DEFAULT_CONTEXT_WINDOW_TOKENS
             }
             deskOpen={deskOpen}
+            canUseTerminal={canUseTerminal}
             hasUnreadLatestStage={Boolean(activeBotId && botStages[activeBotId]?.unreadLatestStageId)}
             lang={lang}
             inputRef={inputRef}
@@ -1539,6 +1604,8 @@ export default function App() {
         deskChatOpen={deskChatOpen}
         botStageState={activeBotId ? botStages[activeBotId] : undefined}
         canUseFiles={canUseFiles}
+        canUseTerminal={canUseTerminal}
+        terminalsMap={terminalsMap}
         bots={bots}
         activeBot={activeBot}
         activeBotId={activeBotId}
@@ -1597,6 +1664,17 @@ export default function App() {
         }}
         onCloseStageTab={(tabId) => {
           if (!activeBotId) return;
+          const closing = botStages[activeBotId]?.tabs.find((x) => x.id === tabId);
+          if (closing?.kind === 'terminal' && closing.terminalId) {
+            const tid = closing.terminalId;
+            void deleteTerminal(tid).catch(() => {});
+            setTerminalsMap((prev) => {
+              if (!prev[tid]) return prev;
+              const next = { ...prev };
+              delete next[tid];
+              return next;
+            });
+          }
           setBotStages((prev) => ({
             ...prev,
             [activeBotId]: closeTab(prev[activeBotId], tabId, t),
@@ -1610,6 +1688,17 @@ export default function App() {
         onOpenStageRef={(ref) => {
           if (!activeBotId) return;
           openStageByRef(activeBotId, ref);
+        }}
+        onOpenTerminal={(replaceNew) => {
+          if (!activeBotId) return;
+          void createBotTerminal(activeBotId)
+            .then((term) => {
+              setTerminalsMap((prev) => ({ ...prev, [term.id]: term }));
+              openStageWithTab(activeBotId, createTerminalTab(term, t), Boolean(replaceNew));
+            })
+            .catch((err) => {
+              showToast(err instanceof Error ? err.message : t('terminalCreateFailed'));
+            });
         }}
         setCollabPeerId={setCollabPeerId}
         setCreateOpen={setCreateOpen}

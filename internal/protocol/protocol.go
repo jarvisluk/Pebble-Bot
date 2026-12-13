@@ -19,7 +19,7 @@ const (
 	MinNodeProtocol = 2
 )
 
-var AppVersion = "0.2.26"
+var AppVersion = "0.2.33"
 
 var (
 	MinPeerVersion   = "0.2.0"
@@ -69,6 +69,7 @@ const (
 	CapSyncV2               = "sync.v2"
 	CapStageFiles           = "stage.files"
 	CapStageTabs            = "stage.tabs"
+	CapStageTerminal        = "stage.terminal"
 	CapQuestions            = "questions"
 	CapRoutines             = "routines"
 	CapProjects             = "projects"
@@ -241,6 +242,7 @@ func ServerCapabilitiesWithOptions(opts ServerCapabilitiesOptions) []string {
 		CapRoutines,
 		CapStageFiles,
 		CapStageTabs,
+		CapStageTerminal,
 		CapSyncV2,
 		CapUpdateApply,
 		CapUpdateCheck,

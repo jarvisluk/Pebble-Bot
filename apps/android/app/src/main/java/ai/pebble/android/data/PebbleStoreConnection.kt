@@ -59,6 +59,21 @@ internal suspend fun PebbleStore.connectProfileImpl(profile: ServerProfile) {
     stream.stop()
     online = false
     usingStandby = false
+    val targetScope = if (isEphemeralSession || profile.id == EPHEMERAL_SERVER_ID) null else "profile:${profile.id}"
+    if (targetScope != activeCacheScope) {
+        cancelAllPersistJobs()
+        bots = emptyList()
+        msgs.clear(); last.clear()
+        hydratedMessageBots.clear(); syncedMessageBots.clear(); messageEtags.clear()
+        unread.clear(); tools.clear(); liveTurns.clear(); expandedReplyKeys.clear(); routines.clear()
+        tasks.clear(); taskEvents.clear(); taskFetchedSeq.clear(); taskTools.clear(); taskToolSeq.clear(); taskStreamText.clear()
+        ripples.clear(); ripplePosts.clear(); rippleEventSeq.clear()
+        cloneActivity.clear()
+        activeCacheScope = targetScope
+        if (targetScope != null) {
+            prehydrateCachedScope(targetScope)
+        }
+    }
     connState = ConnState.CONNECTING
     connError = ""
     serverInfo = null
@@ -205,6 +220,7 @@ private suspend fun PebbleStore.connectEndpoint(
         resetModelsCache()
         hydrateChatCache(nextScope, list, seq)
         if (seq != connSeq) return
+        persistBotSnapshotImmediate()
         usingStandby = isStandby
         connState = ConnState.CONNECTED
         connError = ""
@@ -232,7 +248,10 @@ private suspend fun PebbleStore.connectEndpoint(
                         persistBotCacheImmediate(b.id, hydrated.messages, "")
                     }
                     pickLastPreviewMessage(items)?.let { m ->
-                        if (last[b.id] != m) last[b.id] = m
+                        if (last[b.id] != m) {
+                            last[b.id] = m
+                            scheduleBotSnapshotPersist()
+                        }
                     }
                 }
             }

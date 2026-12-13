@@ -32,6 +32,7 @@ type StageRef struct {
 	Target      string         `json:"target,omitempty"`
 	TaskID      string         `json:"taskId,omitempty"`
 	RippleID    string         `json:"rippleId,omitempty"`
+	TerminalID  string         `json:"terminalId,omitempty"`
 	Closable    *bool          `json:"closable,omitempty"`
 	Payload     map[string]any `json:"payload,omitempty"`
 	CreatedAt   string         `json:"createdAt,omitempty"`

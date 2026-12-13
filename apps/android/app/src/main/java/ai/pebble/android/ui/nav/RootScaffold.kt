@@ -57,6 +57,7 @@ import ai.pebble.android.data.Ripple
 import ai.pebble.android.data.StageKind
 import ai.pebble.android.data.StageOpenEvent
 import ai.pebble.android.data.normalizeAddress
+import ai.pebble.android.data.shouldShowConnectionGate
 import ai.pebble.android.data.stripLinkFragment
 import ai.pebble.android.ui.bots.BotDetailScreen
 import ai.pebble.android.ui.bots.BotInfoSheet
@@ -484,6 +485,7 @@ class PebbleRouter {
         taskForBot: (botId: String, taskId: String?) -> BotTask? = { _, _ -> null },
         rippleForBot: (botId: String, rippleId: String?) -> Ripple? = { _, _ -> null },
         desktopTargetForBot: (String) -> String? = { null },
+        onOpenTerminal: ((botId: String) -> Unit)? = null,
     ): Boolean {
         when (action) {
             is DeepLinkAction.Bot -> {
@@ -549,6 +551,9 @@ class PebbleRouter {
                             "desktop" -> {
                                 val target = desktopTargetForBot(action.botId)?.trim()?.ifEmpty { null } ?: "local"
                                 openDesktop(target = target, botId = action.botId)
+                            }
+                            "terminal" -> {
+                                onOpenTerminal?.invoke(action.botId)
                             }
                             "new" -> {
                                 val existingNew = botStages[action.botId]?.tabs?.firstOrNull { it.kind == StageKind.NEW }
@@ -679,6 +684,22 @@ internal fun dispatchConnectedDeepLink(
                     desktopTargetForBot = { botId ->
                         store.bots.firstOrNull { it.id == botId }?.desktopTarget
                     },
+                    onOpenTerminal = { botId ->
+                        store.scope.launch {
+                            runCatching {
+                                val list = store.api.listTerminals(botId)
+                                val term = list.firstOrNull { it.status == "running" }
+                                    ?: list.firstOrNull()
+                                    ?: store.api.createTerminal(botId)
+                                store.terminalsById[term.id] = term
+                                router.openStage(
+                                    botId = botId,
+                                    tab = StageStateOps.terminalTab(term, store.t("stageTerminalTab")),
+                                    replaceNew = false,
+                                )
+                            }
+                        }
+                    },
                 )
             }
         }
@@ -708,10 +729,10 @@ fun RootScaffold(
         if (!canUseFiles) router.stripFileTabs()
     }
 
-    val showGate = store.activeServer == null ||
-        store.connState == ConnState.UNAUTHORIZED ||
-        (store.connState == ConnState.ERROR && store.bots.isEmpty()) ||
-        (store.connState == ConnState.CONNECTING && store.bots.isEmpty())
+    val showGate = shouldShowConnectionGate(
+        hasActiveServer = store.activeServer != null,
+        connState = store.connState,
+    )
 
     LaunchedEffect(showGate) {
         if (showGate) {
@@ -870,6 +891,7 @@ fun RootScaffold(
                         onOpenSettings = { router.openSettings(compact = true) },
                         onOpenRoutines = { router.openSettingsTab(SettingsTab.ROUTINES) },
                         onOpenDesktop = { target, botId -> router.openDesktop(target, botId = botId) },
+                        onOpenConnect = { router.sheet = SheetRoute.Connect(false) },
                         onCreateBot = { router.sheet = SheetRoute.CreateBot },
                     )
                 }
@@ -920,6 +942,7 @@ fun RootScaffold(
                             onOpenSettings = { router.openSettings(compact = false) },
                             onOpenRoutines = { router.openSettingsTab(SettingsTab.ROUTINES) },
                             onOpenDesktop = { target, botId -> router.openDesktop(target, botId = botId) },
+                            onOpenConnect = { router.sheet = SheetRoute.Connect(false) },
                             onCreateBot = { router.sheet = SheetRoute.CreateBot },
                         )
                     }
@@ -955,8 +978,13 @@ fun RootScaffold(
                                         tint = p.mute,
                                         modifier = Modifier.size(44.dp),
                                     )
+                                    val detailHint = when {
+                                        store.bots.isNotEmpty() || store.isConnected -> store.t("selectBotHint")
+                                        store.connState == ConnState.CONNECTING -> store.t("connectingHost")
+                                        else -> store.t("connectHost")
+                                    }
                                     Text(
-                                        text = store.t(if (store.isConnected) "selectBotHint" else "connectHost"),
+                                        text = detailHint,
                                         color = p.text2,
                                         fontSize = PebbleFont.cardTitle,
                                         fontWeight = FontWeight.Medium,

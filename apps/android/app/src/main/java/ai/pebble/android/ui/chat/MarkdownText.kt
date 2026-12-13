@@ -29,6 +29,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -431,6 +432,17 @@ private fun MarkdownImageView(alt: String, url: String) {
     }
 }
 
+val LocalRunCodeBlock = compositionLocalOf<((String) -> Unit)?> { null }
+
+private val RUNNABLE_SHELL_LANGS = setOf(
+    "bash", "sh", "zsh", "shell", "console", "fish", "powershell", "pwsh", "cmd",
+)
+
+internal fun isRunnableShellLang(lang: String): Boolean {
+    val token = lang.trim().split(Regex("\\s+")).firstOrNull().orEmpty().lowercase()
+    return token in RUNNABLE_SHELL_LANGS
+}
+
 @Composable
 fun CodeCard(
     lang: String,
@@ -439,6 +451,7 @@ fun CodeCard(
 ) {
     val p = LocalPalette.current
     val context = LocalContext.current
+    val onRun = LocalRunCodeBlock.current
     var copied by remember { mutableStateOf(false) }
 
     LaunchedEffect(copied) {
@@ -459,6 +472,7 @@ fun CodeCard(
                 .fillMaxWidth()
                 .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Text(
                 text = lang.ifEmpty { "code" },
@@ -467,6 +481,21 @@ fun CodeCard(
                 modifier = Modifier.weight(1f),
             )
             val haptic = LocalHapticFeedback.current
+            if (onRun != null && isRunnableShellLang(lang)) {
+                Text(
+                    text = L.t("terminalRun"),
+                    color = p.text2,
+                    fontSize = PebbleFont.secondary,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onRun(code)
+                        }
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                )
+            }
             Text(
                 text = if (copied) L.t("copied") else L.t("copy"),
                 color = p.text2,

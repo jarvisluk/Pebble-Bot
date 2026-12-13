@@ -1,0 +1,391 @@
+package ai.pebble.android.ui.desktop
+
+import android.annotation.SuppressLint
+import android.os.Handler
+import android.os.Looper
+import android.view.ViewGroup
+import android.webkit.JavascriptInterface
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import ai.pebble.android.data.ApiClient
+import ai.pebble.android.data.PebbleStore
+import ai.pebble.android.data.SharedHttp
+import ai.pebble.android.data.errText
+import ai.pebble.android.ui.theme.LocalPalette
+import ai.pebble.android.ui.theme.MonoFont
+import ai.pebble.android.ui.theme.PebbleFont
+import ai.pebble.android.ui.theme.PebbleIcons
+import kotlinx.coroutines.launch
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import org.json.JSONObject
+
+private class TerminalJsBridge(
+    private val onMessage: (String) -> Unit,
+) {
+    @JavascriptInterface
+    fun postMessage(raw: String) {
+        onMessage(raw)
+    }
+}
+
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+internal fun StageTerminalView(
+    store: PebbleStore,
+    terminalId: String,
+    isActive: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val p = LocalPalette.current
+    val scope = rememberCoroutineScope()
+    val mainHandler = remember { Handler(Looper.getMainLooper()) }
+    val session = store.terminalsById[terminalId]
+
+    var connected by remember(terminalId) { mutableStateOf(false) }
+    var exitCode by remember(terminalId) { mutableStateOf(if (session?.status == "exited") (session.exitCode ?: 0) else null) }
+    var handingBack by remember(terminalId) { mutableStateOf(false) }
+    var reconnectSeq by remember(terminalId) { mutableStateOf(0) }
+    var webReady by remember(terminalId) { mutableStateOf(false) }
+    val pendingChunks = remember(terminalId) { mutableListOf<String>() }
+    var lastCols by remember(terminalId) { mutableStateOf(80) }
+    var lastRows by remember(terminalId) { mutableStateOf(24) }
+    var webViewRef by remember(terminalId) { mutableStateOf<WebView?>(null) }
+    var socketRef by remember(terminalId) { mutableStateOf<WebSocket?>(null) }
+
+    fun sendJson(obj: JSONObject) {
+        socketRef?.send(obj.toString())
+    }
+
+    fun writeBase64ToWeb(b64: String) {
+        val clean = b64.replace("'", "")
+        mainHandler.post {
+            webViewRef?.evaluateJavascript("window.__pebbleTerm && window.__pebbleTerm.writeBase64('$clean');", null)
+        }
+    }
+
+    fun sendInput(seq: String) {
+        sendJson(JSONObject().put("type", "input").put("data", seq))
+        mainHandler.post {
+            webViewRef?.evaluateJavascript("window.__pebbleTerm && window.__pebbleTerm.focus();", null)
+        }
+    }
+
+    DisposableEffect(terminalId, reconnectSeq, store.baseURL, store.authToken) {
+        val wsUrl = store.api.terminalWsUrl(terminalId)
+        val reqBuilder = ApiClient.attachClientHeaders(Request.Builder().url(wsUrl))
+        if (store.authToken.isNotEmpty()) {
+            reqBuilder.header("Authorization", "Bearer ${store.authToken}")
+        }
+        val socket = SharedHttp.wsClient.newWebSocket(
+            reqBuilder.build(),
+            object : WebSocketListener() {
+                override fun onOpen(webSocket: WebSocket, response: Response) {
+                    mainHandler.post {
+                        connected = true
+                        webSocket.send(JSONObject().put("type", "resize").put("cols", lastCols).put("rows", lastRows).toString())
+                    }
+                }
+
+                override fun onMessage(webSocket: WebSocket, text: String) {
+                    val obj = runCatching { JSONObject(text) }.getOrNull() ?: return
+                    when (obj.optString("type")) {
+                        "output" -> {
+                            val b64 = obj.optString("data")
+                            if (b64.isNotEmpty()) {
+                                mainHandler.post {
+                                    if (webReady) {
+                                        writeBase64ToWeb(b64)
+                                    } else {
+                                        pendingChunks.add(b64)
+                                    }
+                                }
+                            }
+                        }
+                        "exit" -> {
+                            val code = obj.optInt("exitCode", 0)
+                            mainHandler.post { exitCode = code }
+                        }
+                    }
+                }
+
+                override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                    mainHandler.post { connected = false }
+                }
+
+                override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                    mainHandler.post { connected = false }
+                }
+            },
+        )
+        socketRef = socket
+        onDispose {
+            if (socketRef === socket) socketRef = null
+            socket.close(1000, "")
+            connected = false
+        }
+    }
+
+    LaunchedEffect(isActive) {
+        if (isActive) {
+            webViewRef?.evaluateJavascript("window.__pebbleTerm && (window.__pebbleTerm.fit(), window.__pebbleTerm.focus());", null)
+        }
+    }
+
+    val subtitle = listOfNotNull(
+        session?.target?.takeIf { it.isNotBlank() } ?: "local",
+        session?.cwd?.takeIf { it.isNotBlank() },
+    ).joinToString(" · ")
+    val isLive = connected && exitCode == null
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(p.stage),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(p.card)
+                .padding(start = 12.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(if (isLive) p.sageInk else p.mute),
+                )
+                Text(
+                    text = subtitle.ifEmpty { store.t("stageTerminalTab") },
+                    color = p.mute,
+                    fontFamily = MonoFont,
+                    fontSize = PebbleFont.caption,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                exitCode?.let { code ->
+                    Text(
+                        text = store.t("terminalExited", mapOf("code" to code.toString())),
+                        color = p.mute,
+                        fontSize = PebbleFont.caption,
+                        maxLines = 1,
+                    )
+                }
+            }
+
+            if (!connected && exitCode == null) {
+                TextButton(onClick = { reconnectSeq += 1 }) {
+                    Text(
+                        text = store.t("terminalReconnect"),
+                        fontSize = PebbleFont.caption,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+
+            FilledTonalButton(
+                enabled = !handingBack,
+                onClick = {
+                    if (handingBack) return@FilledTonalButton
+                    handingBack = true
+                    val wv = webViewRef
+                    val submitHandback: (String) -> Unit = { sel ->
+                        scope.launch {
+                            try {
+                                store.api.handbackTerminal(terminalId, sel)
+                                store.showToast(store.t("terminalHandbackDone"))
+                            } catch (e: Exception) {
+                                store.showToast(errText(e, store.t("terminalCreateFailed")))
+                            } finally {
+                                handingBack = false
+                            }
+                        }
+                    }
+                    if (wv != null && webReady) {
+                        wv.evaluateJavascript("window.__pebbleTerm ? window.__pebbleTerm.getSelection() : ''") { raw ->
+                            val decoded = runCatching {
+                                if (raw != null && raw.startsWith("\"") && raw.endsWith("\"")) {
+                                    org.json.JSONTokener(raw).nextValue() as? String ?: ""
+                                } else ""
+                            }.getOrDefault("")
+                            submitHandback(decoded)
+                        }
+                    } else {
+                        submitHandback("")
+                    }
+                },
+            ) {
+                Text(
+                    text = store.t("terminalHandback"),
+                    fontSize = PebbleFont.caption,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+
+            IconButton(
+                onClick = {
+                    sendJson(JSONObject().put("type", "clear"))
+                    webViewRef?.evaluateJavascript("window.__pebbleTerm && window.__pebbleTerm.clear();", null)
+                },
+            ) {
+                Icon(
+                    painter = painterResource(PebbleIcons.DeleteOutline),
+                    contentDescription = store.t("terminalClear"),
+                    tint = p.mute,
+                )
+            }
+        }
+
+        HorizontalDivider(thickness = 1.dp, color = p.s2)
+
+        AndroidView(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .background(p.stage),
+            factory = { ctx ->
+                WebView(ctx).apply {
+                    layoutParams = ViewGroup.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                    )
+                    settings.javaScriptEnabled = true
+                    settings.domStorageEnabled = false
+                    settings.cacheMode = WebSettings.LOAD_NO_CACHE
+                    webViewClient = WebViewClient()
+                    addJavascriptInterface(
+                        TerminalJsBridge { raw ->
+                            val obj = runCatching { JSONObject(raw) }.getOrNull() ?: return@TerminalJsBridge
+                            when (obj.optString("type")) {
+                                "ready" -> mainHandler.post {
+                                    webReady = true
+                                    val c = obj.optInt("cols", 80)
+                                    val r = obj.optInt("rows", 24)
+                                    if (c > 0 && r > 0) {
+                                        lastCols = c
+                                        lastRows = r
+                                    }
+                                    if (pendingChunks.isNotEmpty()) {
+                                        val queued = pendingChunks.toList()
+                                        pendingChunks.clear()
+                                        queued.forEach { writeBase64ToWeb(it) }
+                                    }
+                                    if (connected) {
+                                        sendJson(JSONObject().put("type", "resize").put("cols", lastCols).put("rows", lastRows))
+                                    }
+                                }
+                                "input" -> {
+                                    val data = obj.optString("data")
+                                    if (data.isNotEmpty()) {
+                                        sendJson(JSONObject().put("type", "input").put("data", data))
+                                    }
+                                }
+                                "resize" -> {
+                                    val c = obj.optInt("cols", 0)
+                                    val r = obj.optInt("rows", 0)
+                                    if (c > 0 && r > 0) {
+                                        mainHandler.post {
+                                            lastCols = c
+                                            lastRows = r
+                                        }
+                                        sendJson(JSONObject().put("type", "resize").put("cols", c).put("rows", r))
+                                    }
+                                }
+                            }
+                        },
+                        "PebbleTerm",
+                    )
+                    loadUrl("file:///android_asset/terminal-embed.html")
+                    webViewRef = this
+                }
+            },
+            onRelease = { wv ->
+                if (webViewRef === wv) webViewRef = null
+                wv.removeJavascriptInterface("PebbleTerm")
+                wv.destroy()
+            },
+        )
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(p.stagePill)
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 8.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            listOf(
+                "Ctrl+C" to "\u0003",
+                "Tab" to "\t",
+                "Esc" to "\u001B",
+                "↑" to "\u001B[A",
+                "↓" to "\u001B[B",
+            ).forEach { (label, seq) ->
+                TextButton(
+                    onClick = { sendInput(seq) },
+                    modifier = Modifier
+                        .widthIn(min = 48.dp)
+                        .heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(8.dp)),
+                ) {
+                    Text(
+                        text = label,
+                        color = p.stageText,
+                        fontFamily = MonoFont,
+                        fontSize = PebbleFont.caption,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+        }
+    }
+}

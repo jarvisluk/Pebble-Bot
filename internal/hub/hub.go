@@ -14,6 +14,7 @@ import (
 	"bot-hub/internal/project"
 	"bot-hub/internal/push"
 	"bot-hub/internal/state"
+	"bot-hub/internal/terminal"
 	"bot-hub/internal/update"
 	"context"
 	"crypto/rand"
@@ -221,6 +222,8 @@ type Hub struct {
 	mirrors       *project.MirrorManager
 	localDeskPool *desktop.EnginePool
 	desktop       *desktop.Coordinator
+	terminalsOnce sync.Once
+	terminals     *terminal.Manager
 
 	projectsMu               sync.Mutex
 	projectMounts            map[string]*projectMountRuntime
@@ -721,6 +724,9 @@ func (h *Hub) Close() {
 	}
 	h.laneWG.Wait()
 	h.taskWg.Wait()
+	if h.terminals != nil {
+		h.terminals.Close()
+	}
 	h.bgWG.Wait()
 	h.desktopTargetMu.Lock()
 	if h.activeDesktopTimer != nil {

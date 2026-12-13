@@ -12,6 +12,7 @@ internal suspend fun PebbleStore.refreshBotsImpl() {
     bots = list
     list.forEach { cloneActivity.setMainBusy(it.id, it.isBusy) }
     syncLiveTurnsFromBots(list)
+    scheduleBotSnapshotPersist()
     list.forEach { b ->
         scope.launch {
             runCatching { fetchBotTasks(b.id, limit = 30) }
@@ -29,31 +30,51 @@ internal fun isSameTurnSession(a: ChatMessage, b: ChatMessage): Boolean {
     return aSid.isNotEmpty() && aSid == bSid
 }
 
+internal fun hasSameAttemptAssistant(
+    messages: List<ChatMessage>,
+    target: ChatMessage,
+    beforeIndex: Int = messages.lastIndex,
+): Boolean {
+    if (messages.isEmpty()) return false
+    val start = beforeIndex.coerceAtMost(messages.lastIndex)
+    for (i in start downTo 0) {
+        val other = messages[i]
+        if (other.id.isNotEmpty() && other.id == target.id) continue
+        if (other.role == "user" || other.role == "system" || other.role == "context_rotation") {
+            break
+        }
+        if (other.role == "assistant" && isSameTurnSession(other, target)) {
+            return true
+        }
+    }
+    return false
+}
+
 internal fun shouldSuppressAgentReplyPreview(
     incoming: ChatMessage,
     currentLast: ChatMessage?,
     history: List<ChatMessage>,
 ): Boolean {
     if (incoming.role != "agent_reply") return false
+    if (history.isNotEmpty()) {
+        return hasSameAttemptAssistant(history, incoming)
+    }
     if (currentLast != null && currentLast.role == "assistant" && isSameTurnSession(currentLast, incoming)) {
         return true
     }
-    return history.any { it.role == "assistant" && isSameTurnSession(it, incoming) }
+    return false
 }
 
 internal fun pickLastPreviewMessage(messages: List<ChatMessage>): ChatMessage? {
     for (i in messages.lastIndex downTo 0) {
         val m = messages[i]
         if (m.role == "context_rotation" || m.role == "system") continue
-        if (m.role == "agent_reply") {
-            val hasFormalReply = messages.any { other ->
-                other.role == "assistant" && isSameTurnSession(other, m)
-            }
-            if (hasFormalReply) continue
+        if (m.role == "agent_reply" && hasSameAttemptAssistant(messages, m, i - 1)) {
+            continue
         }
         return m
     }
-    return messages.lastOrNull { it.role != "context_rotation" }
+    return null
 }
 
 internal fun PebbleStore.cancelPersistJob(botId: String) {
@@ -63,6 +84,46 @@ internal fun PebbleStore.cancelPersistJob(botId: String) {
 internal fun PebbleStore.cancelAllPersistJobs() {
     persistCacheJobs.values.forEach { it.cancel() }
     persistCacheJobs.clear()
+    persistBotSnapshotJob?.cancel()
+    persistBotSnapshotJob = null
+}
+
+internal fun PebbleStore.persistBotSnapshotImmediate() {
+    val scopeKey = activeCacheScope
+    if (isEphemeralSession || scopeKey.isNullOrEmpty()) return
+    persistBotSnapshotJob?.cancel()
+    persistBotSnapshotJob = null
+    val snapshotBots = bots
+    val snapshotLast = last.toMap()
+    scope.launch {
+        chatCache.writeBotSnapshot(scopeKey, snapshotBots, snapshotLast)
+    }
+}
+
+internal fun PebbleStore.scheduleBotSnapshotPersist() {
+    val scopeKey = activeCacheScope
+    if (isEphemeralSession || scopeKey.isNullOrEmpty()) return
+    persistBotSnapshotJob?.cancel()
+    persistBotSnapshotJob = scope.launch {
+        delay(400L)
+        if (isEphemeralSession || activeCacheScope != scopeKey) return@launch
+        persistBotSnapshotJob = null
+        chatCache.writeBotSnapshot(scopeKey, bots, last.toMap())
+    }
+}
+
+internal fun PebbleStore.prehydrateCachedScope(scopeKey: String) {
+    if (isEphemeralSession || scopeKey.isEmpty()) return
+    activeCacheScope = scopeKey
+    val snap = chatCache.readBotSnapshotSync(scopeKey) ?: return
+    val cachedBots = sanitizeCachedBots(snap.bots)
+    bots = cachedBots
+    last.clear()
+    last.putAll(snap.last)
+    val seq = connSeq
+    scope.launch {
+        hydrateChatCache(scopeKey, cachedBots, seq)
+    }
 }
 
 internal fun PebbleStore.invalidateSyncedMessages() {
@@ -179,8 +240,8 @@ internal suspend fun PebbleStore.ensureBotHydratedFromCache(botId: String) {
 }
 
 internal suspend fun PebbleStore.loadMessagesImpl(botId: String, force: Boolean = false) {
-    if (baseURL.isEmpty()) return
     ensureBotHydratedFromCache(botId)
+    if (baseURL.isEmpty() || (!isConnected && !force)) return
     if (!force && online && botId in syncedMessageBots && botId in hydratedMessageBots) {
         return
     }
@@ -303,6 +364,9 @@ internal suspend fun PebbleStore.sendMessageImpl(
     mediaIds: List<String> = emptyList(),
     mode: String? = null,
 ): String? {
+    if (!isConnected || baseURL.isEmpty()) {
+        throw HubException(t(if (connState == ConnState.CONNECTING) "connectingHost" else "connFailed"))
+    }
     val body = mutableMapOf<String, Any?>("message" to text, "source" to "mobile", "async" to true)
     if (mediaIds.isNotEmpty()) body["mediaIds"] = mediaIds
     if (!mode.isNullOrBlank()) body["mode"] = mode
@@ -362,12 +426,14 @@ internal suspend fun PebbleStore.botDetailImpl(botId: String): BotStatus =
 internal suspend fun PebbleStore.createBotImpl(body: Map<String, Any?>): BotStatus {
     val st = api.call<BotStatus>("/api/bots", method = "POST", body = body)
     if (bots.none { it.id == st.id }) bots = bots + st
+    scheduleBotSnapshotPersist()
     return st
 }
 
 internal suspend fun PebbleStore.createBotImpl(req: CreateBotRequest): BotStatus {
     val st = api.createBot(req)
     if (bots.none { it.id == st.id }) bots = bots + st
+    scheduleBotSnapshotPersist()
     return st
 }
 
@@ -377,6 +443,7 @@ internal suspend fun PebbleStore.updateBotImpl(botId: String, body: Map<String, 
     val idx = list.indexOfFirst { it.id == st.id }
     if (idx >= 0) list[idx] = st
     bots = list
+    scheduleBotSnapshotPersist()
     return st
 }
 

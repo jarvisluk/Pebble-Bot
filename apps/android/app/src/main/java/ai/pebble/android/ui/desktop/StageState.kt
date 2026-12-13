@@ -32,6 +32,7 @@ object StageStateOps {
         StageKind.DESKTOP_GRID -> PebbleIcons.Devices
         StageKind.TASK -> PebbleIcons.List
         StageKind.RIPPLE -> PebbleIcons.Hub
+        StageKind.TERMINAL -> PebbleIcons.Code
         StageKind.BROWSER -> PebbleIcons.Public
         StageKind.ARTIFACT -> PebbleIcons.Code
         StageKind.MCP_APP -> PebbleIcons.Extension
@@ -144,6 +145,25 @@ object StageStateOps {
         )
     }
 
+    fun terminalTab(
+        session: ai.pebble.android.data.TerminalSession,
+        defaultTitle: String,
+    ): StageTab {
+        val cleanTitle = session.title.trim()
+        return StageTab(
+            id = "terminal:${session.id}",
+            kind = StageKind.TERMINAL,
+            rawKind = StageKind.TERMINAL.raw,
+            title = cleanTitle.ifEmpty { defaultTitle },
+            subtitle = if (session.target == "local") null else session.target,
+            botId = session.botId,
+            target = session.target,
+            taskId = session.taskId,
+            terminalId = session.id,
+            closable = true,
+        )
+    }
+
     fun tabFromRef(
         ref: StageRef,
         botId: String? = null,
@@ -224,6 +244,24 @@ object StageStateOps {
                     subtitle = rawSub.ifEmpty { null },
                     botId = botId,
                     rippleId = rid.ifEmpty { null },
+                    closable = ref.closable ?: true,
+                )
+            }
+            StageKind.TERMINAL -> {
+                val rawId = ref.id?.trim().orEmpty()
+                val tid = ref.terminalId?.trim().orEmpty().ifEmpty {
+                    if (rawId.startsWith("terminal:")) rawId.removePrefix("terminal:") else rawId
+                }
+                StageTab(
+                    id = rawId.ifEmpty { "terminal:$tid" },
+                    kind = StageKind.TERMINAL,
+                    rawKind = ref.kind,
+                    title = rawTitle.ifEmpty { "Terminal" },
+                    subtitle = rawSub.ifEmpty { null },
+                    botId = botId,
+                    target = ref.target ?: "local",
+                    taskId = ref.taskId,
+                    terminalId = tid.ifEmpty { null },
                     closable = ref.closable ?: true,
                 )
             }

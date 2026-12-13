@@ -911,3 +911,50 @@ func TestLocalNodePriorityControlAndPersistence(t *testing.T) {
 		t.Fatalf("expected tier=client_only weight=0 after alias update, got %+v", p)
 	}
 }
+
+func TestControlRetryEndpoint(t *testing.T) {
+	dir := t.TempDir()
+	host := New(dir, Hooks{})
+	host.Load()
+	cs := newControlServer(host, "retry-secret")
+	h := cs.handler()
+
+	reqEmpty := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:9000/control/retry", nil)
+	reqEmpty.Header.Set("Authorization", "Bearer retry-secret")
+	recEmpty := httptest.NewRecorder()
+	h.ServeHTTP(recEmpty, reqEmpty)
+	if recEmpty.Code != http.StatusBadRequest {
+		t.Fatalf("POST /control/retry with empty mode = %d, want 400", recEmpty.Code)
+	}
+
+	started := make(chan struct{}, 1)
+	host2 := New(dir, Hooks{
+		ServeLocal: func(ctx context.Context, _ string) error {
+			select {
+			case started <- struct{}{}:
+			default:
+			}
+			<-ctx.Done()
+			return nil
+		},
+	})
+	host2.mu.Lock()
+	host2.prefs.Mode = "local"
+	host2.mu.Unlock()
+	cs2 := newControlServer(host2, "retry-secret")
+	h2 := cs2.handler()
+
+	reqOK := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:9000/control/retry", nil)
+	reqOK.Header.Set("Authorization", "Bearer retry-secret")
+	recOK := httptest.NewRecorder()
+	h2.ServeHTTP(recOK, reqOK)
+	if recOK.Code != http.StatusOK {
+		t.Fatalf("POST /control/retry = %d, want 200 (%s)", recOK.Code, recOK.Body.String())
+	}
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for ServeLocal to start after /control/retry")
+	}
+	host2.Halt()
+}

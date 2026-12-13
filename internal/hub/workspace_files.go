@@ -76,6 +76,7 @@ type StageOpenPayload struct {
 	Target      string         `json:"target,omitempty"`
 	TaskID      string         `json:"taskId,omitempty"`
 	RippleID    string         `json:"rippleId,omitempty"`
+	TerminalID  string         `json:"terminalId,omitempty"`
 	Closable    *bool          `json:"closable,omitempty"`
 	AutoOpen    bool           `json:"autoOpen,omitempty"`
 	Silent      bool           `json:"silent,omitempty"`
@@ -549,7 +550,7 @@ func (h *Hub) OpenBotStage(botID string, req StageOpenPayload) (*StageOpenPayloa
 	}
 	kind := strings.TrimSpace(req.Kind)
 	switch kind {
-	case "file", "files", "desktop", "task", "ripple", "browser", "artifact", "mcp-app":
+	case "file", "files", "desktop", "task", "ripple", "terminal", "browser", "artifact", "mcp-app":
 	default:
 		return nil, fmt.Errorf("%w: %s", ErrInvalidStageKind, kind)
 	}
@@ -567,6 +568,7 @@ func (h *Hub) OpenBotStage(botID string, req StageOpenPayload) (*StageOpenPayloa
 		Target:      strings.TrimSpace(req.Target),
 		TaskID:      strings.TrimSpace(req.TaskID),
 		RippleID:    strings.TrimSpace(req.RippleID),
+		TerminalID:  strings.TrimSpace(req.TerminalID),
 		Closable:    req.Closable,
 		AutoOpen:    req.AutoOpen,
 		Silent:      req.Silent,
@@ -703,6 +705,12 @@ func (h *Hub) OpenBotStage(botID string, req StageOpenPayload) (*StageOpenPayloa
 			out.ID = "task:" + out.TaskID
 		case kind == "ripple":
 			out.ID = "ripple:" + out.RippleID
+		case kind == "terminal":
+			if out.TerminalID != "" {
+				out.ID = "terminal:" + out.TerminalID
+			} else {
+				out.ID = "terminal:" + botID + ":" + strconv.FormatInt(time.Now().UnixMilli(), 10)
+			}
 		default:
 			out.ID = kind + ":" + botID + ":" + strconv.FormatInt(time.Now().UnixMilli(), 10)
 		}
@@ -719,6 +727,7 @@ func (h *Hub) OpenBotStage(botID string, req StageOpenPayload) (*StageOpenPayloa
 		Target:      out.Target,
 		TaskID:      out.TaskID,
 		RippleID:    out.RippleID,
+		TerminalID:  out.TerminalID,
 		Closable:    out.Closable,
 		Payload:     out.Payload,
 		CreatedAt:   out.CreatedAt,

@@ -561,6 +561,48 @@ struct APIClient {
         }
         return try await raw("/api/nodes/\(enc(id))", method: "PATCH", body: body)
     }
+
+    func listTerminals(botId: String) async throws -> [TerminalSession] {
+        let res: TerminalListResponse = try await call("/api/bots/\(enc(botId))/terminals")
+        return res.terminals ?? []
+    }
+
+    func createTerminal(botId: String, taskId: String? = nil, command: String? = nil) async throws -> TerminalSession {
+        var body: [String: Any] = [:]
+        if let taskId, !taskId.isEmpty { body["taskId"] = taskId }
+        if let command, !command.isEmpty { body["command"] = command }
+        let res: TerminalSessionEnvelope = try await call("/api/bots/\(enc(botId))/terminals", method: "POST", body: body)
+        return res.terminal
+    }
+
+    func runTerminalCommand(botId: String, command: String, taskId: String? = nil) async throws -> TerminalSession {
+        var body: [String: Any] = ["command": command]
+        if let taskId, !taskId.isEmpty { body["taskId"] = taskId }
+        let res: TerminalSessionEnvelope = try await call("/api/bots/\(enc(botId))/terminals/run", method: "POST", body: body)
+        return res.terminal
+    }
+
+    func handbackTerminal(termId: String, selection: String = "") async throws -> HandbackTerminalResponse {
+        var body: [String: Any] = [:]
+        if !selection.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            body["selection"] = selection
+        }
+        return try await call("/api/terminals/\(enc(termId))/handback", method: "POST", body: body)
+    }
+
+    func deleteTerminal(termId: String) async throws {
+        _ = try await raw("/api/terminals/\(enc(termId))", method: "DELETE")
+    }
+
+    func terminalWSRequest(termId: String) throws -> URLRequest {
+        var req = try buildRequest("/api/terminals/\(enc(termId))/ws?proto=\(ClientProtocol.current)")
+        if let url = req.url, var comps = URLComponents(url: url, resolvingAgainstBaseURL: false) {
+            if comps.scheme == "https" { comps.scheme = "wss" }
+            else if comps.scheme == "http" { comps.scheme = "ws" }
+            if let wsURL = comps.url { req.url = wsURL }
+        }
+        return req
+    }
 }
 
 final class EventStream {
