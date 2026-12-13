@@ -50,6 +50,7 @@ interface DesktopStageProps {
   takeovers: TakeoverRequest[];
   chatOpen: boolean;
   embeddedInStage?: boolean;
+  standalone?: boolean;
   fullscreenMode?: DesktopFullscreenMode;
   activeBotName?: string;
   lang: ResolvedLang;
@@ -63,6 +64,7 @@ interface DesktopStageProps {
   onUnsupportedCap?: (cap: string) => void;
   onFullscreenModeChange?: (mode: DesktopFullscreenMode) => void;
   onChangeTarget: (target: string) => void;
+  onOpenAllScreens?: () => void;
   onActiveTargetSync?: (active: ActiveDesktopTarget) => void;
   onTakeoversChange: (items: TakeoverRequest[]) => void;
   onResolveTakeover: (to: TakeoverRequest) => Promise<void>;
@@ -80,6 +82,7 @@ export const DesktopStage: React.FC<DesktopStageProps> = ({
   takeovers,
   chatOpen,
   embeddedInStage = false,
+  standalone = false,
   fullscreenMode = 'none',
   activeBotName,
   lang,
@@ -93,6 +96,7 @@ export const DesktopStage: React.FC<DesktopStageProps> = ({
   onUnsupportedCap,
   onFullscreenModeChange,
   onChangeTarget,
+  onOpenAllScreens,
   onActiveTargetSync,
   onTakeoversChange,
   onResolveTakeover,
@@ -819,6 +823,23 @@ export const DesktopStage: React.FC<DesktopStageProps> = ({
                     </option>
                   )}
                 </select>
+                {standalone && targets.length > 1 && onOpenAllScreens && (
+                  <button
+                    type="button"
+                    id="deskAllScreensBtn"
+                    className="d-btn"
+                    title={t('stageAllScreens')}
+                    aria-label={t('stageAllScreens')}
+                    onClick={onOpenAllScreens}
+                  >
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+                      <rect x="3" y="3" width="7.5" height="7.5" rx="1.8" />
+                      <rect x="13.5" y="3" width="7.5" height="7.5" rx="1.8" />
+                      <rect x="3" y="13.5" width="7.5" height="7.5" rx="1.8" />
+                      <rect x="13.5" y="13.5" width="7.5" height="7.5" rx="1.8" />
+                    </svg>
+                  </button>
+                )}
                 <select
                   id="deskWindow"
                   className="d-sel"
@@ -880,29 +901,32 @@ export const DesktopStage: React.FC<DesktopStageProps> = ({
             {!embeddedInStage && (
               <div className="d-pill tr">
                 <div className="d-tools">
-                  <button
-                    type="button"
-                    id="deskChatBtn"
-                    className={`d-btn d-chat-btn${chatOpen ? ' on' : ''}`}
-                    title={t('deskChatSidebarTitle')}
-                    onClick={onToggleChat}
-                  >
-                    <svg
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth="1.9"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
+                  {!standalone && (
+                    <button
+                      type="button"
+                      id="deskChatBtn"
+                      className={`d-btn d-chat-btn${chatOpen ? ' on' : ''}`}
+                      title={t('deskChatSidebarTitle')}
+                      onClick={onToggleChat}
                     >
-                      <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
-                    </svg>
-                    <span>{activeBotName ? activeBotName : t('deskChatSidebar')}</span>
-                  </button>
+                      <svg
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="1.9"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      >
+                        <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+                      </svg>
+                      <span>{activeBotName ? activeBotName : t('deskChatSidebar')}</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     id="deskCloseTopBtn"
                     className="d-btn"
+                    aria-label={t('closeDesktop')}
                     title={t('closeDesktop')}
                     onClick={onClose}
                   >
@@ -1267,27 +1291,29 @@ export const DesktopStage: React.FC<DesktopStageProps> = ({
                 <path d="M21 3v6h-6" />
               </svg>
             </button>
-            <button
-              type="button"
-              id="deskPageFsBtn"
-              className={`d-btn${fullscreenMode === 'page' ? ' on' : ''}`}
-              title={fullscreenMode === 'page' ? t('deskExitPageFullscreen') : t('deskPageFullscreen')}
-              aria-label={fullscreenMode === 'page' ? t('deskExitPageFullscreen') : t('deskPageFullscreen')}
-              aria-pressed={fullscreenMode === 'page'}
-              onClick={() => applyFullscreenAction('toggle_page')}
-            >
-              {fullscreenMode === 'page' ? (
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                  <rect x="2.5" y="4.5" width="19" height="15" rx="2.5" />
-                  <path d="M16.5 11.5h-3v-3M7.5 12.5h3v3" />
-                </svg>
-              ) : (
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                  <rect x="2.5" y="4.5" width="19" height="15" rx="2.5" />
-                  <path d="M13.5 8.5h3.5V12M10.5 15.5H7V12" />
-                </svg>
-              )}
-            </button>
+            {!standalone && (
+              <button
+                type="button"
+                id="deskPageFsBtn"
+                className={`d-btn${fullscreenMode === 'page' ? ' on' : ''}`}
+                title={fullscreenMode === 'page' ? t('deskExitPageFullscreen') : t('deskPageFullscreen')}
+                aria-label={fullscreenMode === 'page' ? t('deskExitPageFullscreen') : t('deskPageFullscreen')}
+                aria-pressed={fullscreenMode === 'page'}
+                onClick={() => applyFullscreenAction('toggle_page')}
+              >
+                {fullscreenMode === 'page' ? (
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <rect x="2.5" y="4.5" width="19" height="15" rx="2.5" />
+                    <path d="M16.5 11.5h-3v-3M7.5 12.5h3v3" />
+                  </svg>
+                ) : (
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <rect x="2.5" y="4.5" width="19" height="15" rx="2.5" />
+                    <path d="M13.5 8.5h3.5V12M10.5 15.5H7V12" />
+                  </svg>
+                )}
+              </button>
+            )}
             {supportsDisplayFs && (
               <button
                 type="button"

@@ -12,10 +12,13 @@ struct DesktopView: View {
 
     var initialTarget: String
     var initialBotId: String? = nil
+    var standalone: Bool = false
+    var initialGridMode: Bool = false
     var onClose: (() -> Void)? = nil
 
     @State private var target: String
     @State private var chatBotId: String
+    @State private var standaloneGridMode: Bool
     @State private var showChatSidebar = true
     @State private var didInitSidebar = false
     @State private var showChatSheet = false
@@ -41,17 +44,27 @@ struct DesktopView: View {
         hub.desktopStream.controller
     }
 
-    init(initialTarget: String, initialBotId: String? = nil, onClose: (() -> Void)? = nil) {
+    init(
+        initialTarget: String,
+        initialBotId: String? = nil,
+        standalone: Bool = false,
+        initialGridMode: Bool = false,
+        onClose: (() -> Void)? = nil
+    ) {
         self.initialTarget = initialTarget
         self.initialBotId = initialBotId
+        self.standalone = standalone
+        self.initialGridMode = initialGridMode
         self.onClose = onClose
         _target = State(initialValue: initialTarget.isEmpty ? "local" : initialTarget)
         _chatBotId = State(initialValue: initialBotId ?? "")
+        _standaloneGridMode = State(initialValue: initialGridMode)
     }
 
     private var isWide: Bool { !compact }
 
     private var resolvedBotId: String {
+        if standalone { return "" }
         if !chatBotId.isEmpty, hub.bots.contains(where: { $0.id == chatBotId }) { return chatBotId }
         if let sel = router.selected, hub.bots.contains(where: { $0.id == sel }) { return sel }
         return hub.bots.first?.id ?? ""
@@ -71,7 +84,15 @@ struct DesktopView: View {
     }
 
     private var isDesktopFullscreen: Bool {
-        activeTab.kind == .desktop && fsState.mode != .none
+        if standalone {
+            return !standaloneGridMode
+        }
+        return activeTab.kind == .desktop && fsState.mode != .none
+    }
+
+    private func closeView() {
+        applyFullscreen(.reset, animated: false)
+        if let onClose { onClose() } else { dismiss() }
     }
 
     private func applyFullscreen(_ action: DesktopFullscreenAction, animated: Bool = true) {
@@ -140,7 +161,7 @@ struct DesktopView: View {
         NavigationStack {
             GeometryReader { geo in
                 HStack(spacing: 0) {
-                    if !desktopFullscreen && isWide && showChatSidebar {
+                    if !standalone && !desktopFullscreen && isWide && showChatSidebar {
                         sidebarChatView(closable: false)
                             .frame(width: min(340, max(260, geo.size.width * 0.34)))
                             .background(p.card, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
@@ -151,7 +172,7 @@ struct DesktopView: View {
                     }
 
                     VStack(spacing: 0) {
-                        if !desktopFullscreen {
+                        if !standalone && !desktopFullscreen {
                             StageTabBar(
                                 tabs: stageState.tabs,
                                 activeTabId: activeTab.id,
@@ -192,7 +213,7 @@ struct DesktopView: View {
             .clipped()
             .background((desktopFullscreen ? p.stage : p.page).ignoresSafeArea())
             .macSeamlessWindowToolbar()
-            .navigationTitle("")
+            .navigationTitle(standalone && standaloneGridMode ? hub.t("stageAllScreens") : "")
             .inlineNavTitle()
             .hubDesktopChromeHidden(desktopFullscreen)
             .toolbar { stageToolbar }
@@ -200,7 +221,16 @@ struct DesktopView: View {
                 applyFullscreen(.systemFullscreenChanged(isSystemFs))
             }
             .onKeyPress(.escape) {
-                guard fsState.mode == .page, !draftFocused else { return .ignored }
+                guard !draftFocused else { return .ignored }
+                if standalone {
+                    if fsState.mode == .display {
+                        applyFullscreen(.toggleDisplay)
+                    } else {
+                        closeView()
+                    }
+                    return .handled
+                }
+                guard fsState.mode == .page else { return .ignored }
                 applyFullscreen(.togglePage)
                 return .handled
             }
@@ -220,8 +250,9 @@ struct DesktopView: View {
         .onAppear {
             if !didInitSidebar {
                 didInitSidebar = true
-                showChatSidebar = !compact
+                showChatSidebar = !standalone && !compact
             }
+            guard !standalone else { return }
             router.ensureStageTab(botId: resolvedBotId, newTabTitle: hub.t("stageNewTab"))
             if let t = activeTab.target, !t.isEmpty {
                 target = t
@@ -229,11 +260,13 @@ struct DesktopView: View {
             router.clearUnreadLatestStage(botId: resolvedBotId)
         }
         .onChange(of: router.desktop?.botId) { _, nextId in
+            guard !standalone else { return }
             if let nextId, !nextId.isEmpty, nextId != chatBotId {
                 chatBotId = nextId
             }
         }
         .onChange(of: activeTab.id) { _, _ in
+            guard !standalone else { return }
             if activeTab.kind != .desktop && fsState.mode != .none {
                 applyFullscreen(.reset)
             }
@@ -242,6 +275,7 @@ struct DesktopView: View {
             }
         }
         .onChange(of: resolvedBotId) { _, nextBotId in
+            guard !standalone else { return }
             router.ensureStageTab(botId: nextBotId, newTabTitle: hub.t("stageNewTab"))
             if activeTab.kind == .desktop, let t = activeTab.target, !t.isEmpty, target != t {
                 target = t
@@ -249,7 +283,7 @@ struct DesktopView: View {
             router.clearUnreadLatestStage(botId: nextBotId)
         }
         .task(id: resolvedBotId) {
-            guard !resolvedBotId.isEmpty else { return }
+            guard !standalone, !resolvedBotId.isEmpty else { return }
             if let taskList = try? await hub.fetchBotTasks(resolvedBotId) {
                 router.syncStageMetadata(botId: resolvedBotId, tasks: taskList, ripples: hub.ripples[resolvedBotId] ?? [])
             }
@@ -262,17 +296,19 @@ struct DesktopView: View {
                 router.stripFileTabs(newTabTitle: hub.t("stageNewTab"))
             }
         }
-        .task(id: "\(hub.isConnected)-\(activeTab.kind.rawValue)-\(target)-\(resolvedBotId)") {
+        .task(id: "\(hub.isConnected)-\(standalone)-\(standaloneGridMode)-\(activeTab.kind.rawValue)-\(target)-\(resolvedBotId)") {
             guard hub.isConnected else { return }
-            guard activeTab.kind == .desktop || activeTab.kind == .desktopGrid else {
+            let isGrid = standalone ? standaloneGridMode : activeTab.kind == .desktopGrid
+            let isSingle = standalone ? !standaloneGridMode : activeTab.kind == .desktop
+            guard isGrid || isSingle else {
                 await hub.reportViewerFocus(clientId: viewerClientId, clear: true)
                 return
             }
             while !Task.isCancelled {
-                if activeTab.kind == .desktopGrid {
+                if isGrid {
                     await hub.reportViewerFocus(
                         clientId: viewerClientId,
-                        botId: resolvedBotId,
+                        botId: standalone ? "" : resolvedBotId,
                         mode: "grid",
                         targets: hub.desktopTargets.map(\.id)
                     )
@@ -280,7 +316,7 @@ struct DesktopView: View {
                     let label = hub.desktopTargets.first(where: { $0.id == target })?.name ?? target
                     await hub.reportViewerFocus(
                         clientId: viewerClientId,
-                        botId: resolvedBotId,
+                        botId: standalone ? "" : resolvedBotId,
                         mode: "single",
                         target: target,
                         name: label
@@ -298,6 +334,52 @@ struct DesktopView: View {
 
     @ViewBuilder
     private var stageBody: some View {
+        if standalone {
+            if standaloneGridMode {
+                StageDesktopGridView(
+                    isActive: true,
+                    inWideStage: isWide,
+                    onOpenScreen: { dest, _, _ in
+                        target = dest
+                        standaloneGridMode = false
+                    }
+                )
+            } else {
+                StageDesktopCanvas(
+                    isActive: true,
+                    resolvedBotId: "",
+                    inWideStage: isWide,
+                    captureShortcuts: captureShortcuts,
+                    isSelfControl: isSelfControlTarget,
+                    otherTargets: otherNonSelfTargets,
+                    onSelectTarget: { nextTarget in
+                        target = nextTarget
+                    },
+                    target: $target,
+                    streaming: $streaming,
+                    showText: $showText,
+                    draft: $draft,
+                    pointerMode: $pointerMode,
+                    streamMode: $streamMode,
+                    sessionState: $sessionState,
+                    fallbackImage: $fallbackImage,
+                    frameFps: $frameFps,
+                    error: $error,
+                    streamCtrl: streamCtrl,
+                    draftFocused: $draftFocused,
+                    fullscreenMode: fsState.mode == .display ? .display : .page,
+                    onTogglePageFullscreen: { closeView() },
+                    onToggleDisplayFullscreen: { applyFullscreen(.toggleDisplay) },
+                    standalone: true,
+                    allTargets: targets,
+                    onOpenAllScreens: {
+                        applyFullscreen(.reset, animated: false)
+                        standaloneGridMode = true
+                    },
+                    onCloseStandalone: { closeView() }
+                )
+            }
+        } else {
         ZStack {
             if hasDesktopTab {
                 StageDesktopCanvas(
@@ -445,10 +527,24 @@ struct DesktopView: View {
                 .background(p.page)
             }
         }
+        }
     }
 
     @ToolbarContentBuilder
     private var stageToolbar: some ToolbarContent {
+        if standalone {
+            ToolbarItem(placement: .hubLeading) {
+                Button {
+                    closeView()
+                } label: {
+                    Label(hub.t("closeDesktop"), systemImage: isWide ? "chevron.backward" : "xmark")
+                        .labelStyle(.iconOnly)
+                }
+                .help(hub.t("closeDesktop"))
+                .accessibilityLabel(hub.t("closeDesktop"))
+                .accessibilityIdentifier("standalone.desktop.close")
+            }
+        } else {
         let hasSwitcher = !resolvedBotId.isEmpty && hub.bots.contains(where: { $0.id == resolvedBotId })
         if hasSwitcher {
             HubSplitLeadingToolbar {
@@ -698,6 +794,7 @@ struct DesktopView: View {
                 .accessibilityLabel(hub.t("settings"))
                 .help(hub.t("settings"))
             }
+        }
         }
     }
 

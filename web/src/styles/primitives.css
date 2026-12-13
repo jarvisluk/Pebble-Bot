@@ -236,6 +236,7 @@ button.mp:hover { background: var(--s2); color: var(--text); }
   a.mp,
   .link-btn,
   .side-ft-btn,
+  .side-ft-menu-item,
   .stage-bot-btn,
   .stage-tab-pill,
   .node-prio-sel,

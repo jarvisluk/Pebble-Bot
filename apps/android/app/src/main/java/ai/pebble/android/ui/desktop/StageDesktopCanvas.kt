@@ -28,7 +28,10 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
@@ -79,6 +82,7 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import ai.pebble.android.data.DesktopTarget
 import ai.pebble.android.data.PebbleStore
 import ai.pebble.android.data.StageKind
 import ai.pebble.android.data.StageTab
@@ -185,6 +189,10 @@ internal fun StageDesktopCanvas(
     onToggleInputMode: () -> Unit = {},
     onEnterFullscreen: () -> Unit = {},
     onExitFullscreen: () -> Unit = {},
+    standalone: Boolean = false,
+    allTargets: List<DesktopTarget> = emptyList(),
+    onSelectTarget: (String) -> Unit = {},
+    onOpenAllScreens: () -> Unit = {},
     onDraftChange: (String) -> Unit,
     onCloseText: () -> Unit,
     onSendText: () -> Unit,
@@ -1249,6 +1257,7 @@ internal fun StageDesktopCanvas(
                 }
 
                 if (isFullscreen) {
+                    var targetMenuOpen by remember { mutableStateOf(false) }
                     Surface(
                         color = pillBg,
                         shape = RoundedCornerShape(16.dp),
@@ -1262,6 +1271,64 @@ internal fun StageDesktopCanvas(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(2.dp),
                         ) {
+                            if (standalone && allTargets.size > 1) {
+                                Box {
+                                    IconButton(
+                                        onClick = { targetMenuOpen = true },
+                                    ) {
+                                        Icon(
+                                            painter = painterResource(PebbleIcons.DesktopWindows),
+                                            contentDescription = store.t("botDesktopTarget"),
+                                            tint = pillMute,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
+                                    DropdownMenu(
+                                        expanded = targetMenuOpen,
+                                        onDismissRequest = { targetMenuOpen = false },
+                                        containerColor = p.card,
+                                    ) {
+                                        allTargets.forEach { tr ->
+                                            val lbl = tr.name?.trim().orEmpty().ifEmpty {
+                                                if (tr.id == "local") store.t("localDesktopName") else tr.id
+                                            }
+                                            DropdownMenuItem(
+                                                text = { Text(lbl, color = p.text, fontSize = PebbleFont.body) },
+                                                trailingIcon = {
+                                                    if (target == tr.id) {
+                                                        Icon(
+                                                            painter = painterResource(PebbleIcons.Check),
+                                                            contentDescription = null,
+                                                            tint = p.text,
+                                                            modifier = Modifier.size(16.dp),
+                                                        )
+                                                    }
+                                                },
+                                                onClick = {
+                                                    targetMenuOpen = false
+                                                    onSelectTarget(tr.id)
+                                                },
+                                            )
+                                        }
+                                        HorizontalDivider(color = p.s2)
+                                        DropdownMenuItem(
+                                            text = { Text(store.t("stageAllScreens"), color = p.text, fontSize = PebbleFont.body) },
+                                            leadingIcon = {
+                                                Icon(
+                                                    painter = painterResource(PebbleIcons.Devices),
+                                                    contentDescription = null,
+                                                    tint = p.text2,
+                                                    modifier = Modifier.size(18.dp),
+                                                )
+                                            },
+                                            onClick = {
+                                                targetMenuOpen = false
+                                                onOpenAllScreens()
+                                            },
+                                        )
+                                    }
+                                }
+                            }
                             IconButton(
                                 onClick = onToggleStreaming,
                             ) {
@@ -1321,8 +1388,8 @@ internal fun StageDesktopCanvas(
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     Icon(
-                                        painter = painterResource(PebbleIcons.CloseFullscreen),
-                                        contentDescription = store.t("deskExitFullscreen"),
+                                        painter = painterResource(if (standalone) PebbleIcons.Close else PebbleIcons.CloseFullscreen),
+                                        contentDescription = store.t(if (standalone) "closeDesktop" else "deskExitFullscreen"),
                                         tint = stageBg,
                                         modifier = Modifier.size(18.dp),
                                     )

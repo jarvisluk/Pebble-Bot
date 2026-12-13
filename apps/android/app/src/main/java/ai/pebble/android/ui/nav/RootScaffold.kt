@@ -88,6 +88,8 @@ sealed interface SheetRoute {
 data class DesktopPresentation(
     val target: String,
     val botId: String? = null,
+    val standalone: Boolean = false,
+    val gridMode: Boolean = false,
 )
 
 data class ChatScrollRequest(
@@ -420,14 +422,32 @@ class PebbleRouter {
         openStage(botId = botId ?: selectedBotId, tab = tab, replaceNew = false)
     }
 
+    fun openStandaloneDesktop(target: String = "local") {
+        val resolved = target.trim().ifEmpty { "local" }
+        sheet = null
+        leaveSettings()
+        detailOpen = false
+        desktop = DesktopPresentation(target = resolved, botId = null, standalone = true, gridMode = false)
+    }
+
+    fun openStandaloneDesktopGrid() {
+        sheet = null
+        leaveSettings()
+        detailOpen = false
+        desktop = DesktopPresentation(target = "local", botId = null, standalone = true, gridMode = true)
+    }
+
     fun openQuickDesktop(store: PebbleStore) {
         val dest = resolveQuickDesktopDestination(
             takeovers = store.takeovers,
-            bots = store.bots,
-            selectedBotId = selectedBotId,
+            targets = store.desktopTargets,
             activeDesktopTarget = store.activeDesktopTarget.target,
         )
-        openDesktop(target = dest.target, botId = dest.botId)
+        if (dest.gridMode) {
+            openStandaloneDesktopGrid()
+        } else {
+            openStandaloneDesktop(target = dest.target)
+        }
     }
 
     fun openFiles(botId: String, path: String? = null) {
@@ -627,30 +647,33 @@ class PebbleRouter {
 
 internal data class QuickDesktopDestination(
     val target: String,
-    val botId: String?,
+    val gridMode: Boolean = false,
 )
 
 internal fun resolveQuickDesktopDestination(
     takeovers: List<TakeoverRequest>,
-    bots: List<BotStatus>,
-    selectedBotId: String?,
+    targets: List<ai.pebble.android.data.DesktopTarget>,
     activeDesktopTarget: String,
+    isSelfControl: (String) -> Boolean = { false },
 ): QuickDesktopDestination {
     val firstTakeover = takeovers.firstOrNull()
-    val takeoverBotId = firstTakeover?.botId?.trim()?.takeIf { id -> id.isNotEmpty() && bots.any { it.id == id } }
-    val validSelectedBotId = selectedBotId?.trim()?.takeIf { id -> id.isNotEmpty() && bots.any { it.id == id } }
-    val resolvedBotId = takeoverBotId ?: validSelectedBotId ?: bots.firstOrNull()?.id
-    val resolvedBot = resolvedBotId?.let { id -> bots.firstOrNull { it.id == id } }
-    val takeoverTarget = firstTakeover?.target?.trim().orEmpty()
-    val botTarget = resolvedBot?.desktopTarget?.trim().orEmpty()
-    val activeTarget = activeDesktopTarget.trim()
-    val target = when {
-        takeoverTarget.isNotEmpty() -> takeoverTarget
-        botTarget.isNotEmpty() -> botTarget
-        activeTarget.isNotEmpty() -> activeTarget
-        else -> "local"
+    if (firstTakeover != null) {
+        val takeoverTarget = firstTakeover.target?.trim().orEmpty().ifEmpty { "local" }
+        return QuickDesktopDestination(target = takeoverTarget, gridMode = false)
     }
-    return QuickDesktopDestination(target = target, botId = resolvedBotId)
+    if (targets.size > 1) {
+        val remoteTargets = targets.filter { !isSelfControl(it.id) }
+        return if (remoteTargets.size == 1) {
+            QuickDesktopDestination(target = remoteTargets.first().id, gridMode = false)
+        } else {
+            QuickDesktopDestination(target = "local", gridMode = true)
+        }
+    }
+    val activeTarget = activeDesktopTarget.trim()
+    val fallback = targets.firstOrNull()?.id?.trim().orEmpty()
+        .ifEmpty { activeTarget }
+        .ifEmpty { "local" }
+    return QuickDesktopDestination(target = fallback, gridMode = false)
 }
 
 internal fun routeIncomingDeepLink(
@@ -945,6 +968,8 @@ fun RootScaffold(
                         onOpenSettings = { router.openSettings(compact = true) },
                         onOpenRoutines = { router.openSettingsTab(SettingsTab.ROUTINES) },
                         onOpenDesktop = { target, botId -> router.openDesktop(target, botId = botId) },
+                        onOpenStandaloneDesktop = { target -> router.openStandaloneDesktop(target) },
+                        onOpenStandaloneDesktopGrid = { router.openStandaloneDesktopGrid() },
                         onOpenConnect = { router.sheet = SheetRoute.Connect(false) },
                         onCreateBot = { router.sheet = SheetRoute.CreateBot },
                     )
@@ -996,6 +1021,8 @@ fun RootScaffold(
                             onOpenSettings = { router.openSettings(compact = false) },
                             onOpenRoutines = { router.openSettingsTab(SettingsTab.ROUTINES) },
                             onOpenDesktop = { target, botId -> router.openDesktop(target, botId = botId) },
+                            onOpenStandaloneDesktop = { target -> router.openStandaloneDesktop(target) },
+                            onOpenStandaloneDesktopGrid = { router.openStandaloneDesktopGrid() },
                             onOpenConnect = { router.sheet = SheetRoute.Connect(false) },
                             onCreateBot = { router.sheet = SheetRoute.CreateBot },
                         )
@@ -1209,7 +1236,9 @@ fun RootScaffold(
                 store = store,
                 router = router,
                 initialTarget = pres.target,
-                initialBotId = pres.botId ?: router.selectedBotId,
+                initialBotId = if (pres.standalone) null else (pres.botId ?: router.selectedBotId),
+                standalone = pres.standalone,
+                initialGridMode = pres.gridMode,
                 onClose = { router.desktop = null },
             )
         }

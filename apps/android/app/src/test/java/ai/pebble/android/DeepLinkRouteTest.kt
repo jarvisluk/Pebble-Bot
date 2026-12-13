@@ -2,6 +2,7 @@ package ai.pebble.android
 
 import ai.pebble.android.data.BotStatus
 import ai.pebble.android.data.BotTask
+import ai.pebble.android.data.DesktopTarget
 import ai.pebble.android.data.EPHEMERAL_SERVER_ID
 import ai.pebble.android.data.Ripple
 import ai.pebble.android.data.ServerProfile
@@ -549,48 +550,76 @@ class DeepLinkRouteTest {
     }
 
     @Test
-    fun resolveQuickDesktopDestinationPrefersTakeoverThenSelectedThenFirstBot() {
-        val bots = listOf(
-            BotStatus(id = "bot-a", name = "A", desktopTarget = "node-a"),
-            BotStatus(id = "bot-b", name = "B", desktopTarget = "node-b"),
+    fun openStandaloneDesktopLeavesSelectedBotAndStagesUntouched() {
+        val router = PebbleRouter()
+        router.translate = { it }
+        router.selectedBotId = "bot-a"
+
+        router.openStandaloneDesktop(target = "mac-mini")
+
+        assertEquals("bot-a", router.selectedBotId)
+        assertEquals("mac-mini", router.desktop?.target)
+        assertNull(router.desktop?.botId)
+        assertTrue(router.desktop?.standalone == true)
+        assertFalse(router.desktop?.gridMode == true)
+        assertTrue(router.botStages.isEmpty())
+
+        router.openStandaloneDesktopGrid()
+        assertEquals("bot-a", router.selectedBotId)
+        assertTrue(router.desktop?.standalone == true)
+        assertTrue(router.desktop?.gridMode == true)
+    }
+
+    @Test
+    fun resolveQuickDesktopDestinationPrefersTakeoverThenSingleRemoteElseGrid() {
+        val targets = listOf(
+            DesktopTarget(id = "local", name = "MacBook", local = true, supported = true),
+            DesktopTarget(id = "mac-mini", name = "Mac mini", local = false, supported = true),
+            DesktopTarget(id = "predator", name = "Predator", local = false, supported = true),
         )
-        val takeover = TakeoverRequest(id = "to-1", botId = "bot-b", target = "node-to")
+        val takeover = TakeoverRequest(id = "to-1", botId = "bot-b", target = "mac-mini")
 
         val fromTakeover = resolveQuickDesktopDestination(
             takeovers = listOf(takeover),
-            bots = bots,
-            selectedBotId = "bot-a",
+            targets = targets,
+            activeDesktopTarget = "local",
+            isSelfControl = { it == "local" },
+        )
+        assertEquals("mac-mini", fromTakeover.target)
+        assertFalse(fromTakeover.gridMode)
+
+        val multiRemoteOpensGrid = resolveQuickDesktopDestination(
+            takeovers = emptyList(),
+            targets = targets,
+            activeDesktopTarget = "local",
+            isSelfControl = { it == "local" },
+        )
+        assertTrue(multiRemoteOpensGrid.gridMode)
+
+        val singleRemotePicksRemote = resolveQuickDesktopDestination(
+            takeovers = emptyList(),
+            targets = targets.take(2),
+            activeDesktopTarget = "local",
+            isSelfControl = { it == "local" },
+        )
+        assertEquals("mac-mini", singleRemotePicksRemote.target)
+        assertFalse(singleRemotePicksRemote.gridMode)
+
+        val singleTargetDirect = resolveQuickDesktopDestination(
+            takeovers = emptyList(),
+            targets = targets.take(1),
             activeDesktopTarget = "local",
         )
-        assertEquals("node-to", fromTakeover.target)
-        assertEquals("bot-b", fromTakeover.botId)
+        assertEquals("local", singleTargetDirect.target)
+        assertFalse(singleTargetDirect.gridMode)
 
-        val fromSelected = resolveQuickDesktopDestination(
+        val noTargetsFallback = resolveQuickDesktopDestination(
             takeovers = emptyList(),
-            bots = bots,
-            selectedBotId = "bot-b",
-            activeDesktopTarget = "local",
-        )
-        assertEquals("node-b", fromSelected.target)
-        assertEquals("bot-b", fromSelected.botId)
-
-        val fromFirst = resolveQuickDesktopDestination(
-            takeovers = emptyList(),
-            bots = bots,
-            selectedBotId = null,
-            activeDesktopTarget = "local",
-        )
-        assertEquals("node-a", fromFirst.target)
-        assertEquals("bot-a", fromFirst.botId)
-
-        val noBots = resolveQuickDesktopDestination(
-            takeovers = emptyList(),
-            bots = emptyList(),
-            selectedBotId = null,
+            targets = emptyList(),
             activeDesktopTarget = "mac-mini",
         )
-        assertEquals("mac-mini", noBots.target)
-        assertNull(noBots.botId)
+        assertEquals("mac-mini", noTargetsFallback.target)
+        assertFalse(noTargetsFallback.gridMode)
     }
 
     @Test

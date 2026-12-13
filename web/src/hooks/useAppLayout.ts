@@ -12,6 +12,7 @@ export interface UseAppLayoutOpts {
   collabPeerId: string | null;
   mobileSideOpen: boolean;
   deskOpen: boolean;
+  standaloneDeskOpen?: boolean;
   viewRef: React.MutableRefObject<'chat' | 'settings'>;
   filterInputRef: React.RefObject<HTMLInputElement | null>;
   closeAllOverlays: () => void;
@@ -23,6 +24,7 @@ export interface UseAppLayoutOpts {
   setConfirmOpts: React.Dispatch<React.SetStateAction<ConfirmOptions | null>>;
   setUnboxOpen: React.Dispatch<React.SetStateAction<boolean>>;
   setDeskOpen: React.Dispatch<React.SetStateAction<boolean>>;
+  onCloseStandaloneDesktop?: () => void;
   setSettingsTab: React.Dispatch<React.SetStateAction<SettingsTab>>;
   setView: React.Dispatch<React.SetStateAction<'chat' | 'settings'>>;
   setSideWidth: React.Dispatch<React.SetStateAction<number | null>>;
@@ -40,6 +42,7 @@ export function useAppLayout(opts: UseAppLayoutOpts) {
     collabPeerId,
     mobileSideOpen,
     deskOpen,
+    standaloneDeskOpen = false,
     viewRef,
     filterInputRef,
     closeAllOverlays,
@@ -51,6 +54,7 @@ export function useAppLayout(opts: UseAppLayoutOpts) {
     setConfirmOpts,
     setUnboxOpen,
     setDeskOpen,
+    onCloseStandaloneDesktop,
     setSettingsTab,
     setView,
     setSideWidth,
@@ -83,6 +87,7 @@ export function useAppLayout(opts: UseAppLayoutOpts) {
         if (confirmOpts) setConfirmOpts(null);
         else if (unboxOpen) setUnboxOpen(false);
         else if (createOpen || panelOpen || collabPeerId || mobileSideOpen) closeAllOverlays();
+        else if (standaloneDeskOpen) onCloseStandaloneDesktop?.();
         else if (deskOpen) setDeskOpen(false);
         else if (viewRef.current === 'settings') leaveSettings();
       }
@@ -110,6 +115,7 @@ export function useAppLayout(opts: UseAppLayoutOpts) {
         if (viewRef.current === 'settings') leaveSettings();
         else {
           closeAllOverlays();
+          onCloseStandaloneDesktop?.();
           setDeskOpen(false);
           setSettingsTab('general');
           setView('settings');
@@ -122,7 +128,7 @@ export function useAppLayout(opts: UseAppLayoutOpts) {
       mq.removeEventListener('change', onMq);
       document.removeEventListener('keydown', onKeyDown);
     };
-  }, [closeAllOverlays, collabPeerId, confirmOpts, createOpen, deskOpen, leaveSettings, loadSettings, loginOpen, mobileSideOpen, onOpenDesktop, panelOpen, toggleDesktopSidebar, unboxOpen]);
+  }, [closeAllOverlays, collabPeerId, confirmOpts, createOpen, deskOpen, leaveSettings, loadSettings, loginOpen, mobileSideOpen, onCloseStandaloneDesktop, onOpenDesktop, panelOpen, standaloneDeskOpen, toggleDesktopSidebar, unboxOpen]);
 
   const handleSideResizeStart = useCallback(
     (e: React.MouseEvent<HTMLDivElement>) => {
