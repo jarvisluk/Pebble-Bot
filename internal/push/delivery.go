@@ -160,8 +160,8 @@ func (m *Manager) handleSecrets(payload any) {
 			name = "Bot"
 		}
 		m.pushAlert(APSAlert{
-			Title: name + " is waiting for a secret",
-			Body:  "Open Pebble to enter credentials",
+			Title: name + " is waiting for input",
+			Body:  "Input required",
 		}, "active", "secret-"+item.BotID, "pebble://bot/"+url.PathEscape(item.BotID), item.BotID, "", "secret")
 	}
 

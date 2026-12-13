@@ -941,7 +941,7 @@ func secretReceiptFallbackLabel(status string) string {
 	case SecretStatusDeclined:
 		return "Declined"
 	case SecretStatusTakeoverRequested:
-		return "Switched to remote desktop"
+		return "Remote desktop"
 	case SecretStatusTimedOut:
 		return "Timed out"
 	default:
