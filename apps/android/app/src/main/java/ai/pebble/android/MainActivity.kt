@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.Intent
 import android.graphics.Color
 import android.os.Bundle
+import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -134,6 +135,21 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         intent.dataString?.let { handleDeepLink(it) }
+    }
+
+    override fun onKeyShortcut(keyCode: Int, event: KeyEvent): Boolean {
+        if (keyCode == KeyEvent.KEYCODE_D &&
+            (event.isCtrlPressed || event.isMetaPressed) &&
+            event.isShiftPressed &&
+            !event.isAltPressed &&
+            appStore.isConnected &&
+            appStore.activeServer != null &&
+            router.desktop == null
+        ) {
+            router.openQuickDesktop(appStore)
+            return true
+        }
+        return super.onKeyShortcut(keyCode, event)
     }
 
     private fun handleDeepLink(rawUrl: String) {

@@ -17,6 +17,7 @@ export interface UseAppLayoutOpts {
   closeAllOverlays: () => void;
   leaveSettings: () => void;
   loadSettings: (fresh?: boolean) => Promise<SettingsData>;
+  onOpenDesktop: () => void;
   setSideCollapsed: React.Dispatch<React.SetStateAction<boolean>>;
   setMobileSideOpen: React.Dispatch<React.SetStateAction<boolean>>;
   setConfirmOpts: React.Dispatch<React.SetStateAction<ConfirmOptions | null>>;
@@ -44,6 +45,7 @@ export function useAppLayout(opts: UseAppLayoutOpts) {
     closeAllOverlays,
     leaveSettings,
     loadSettings,
+    onOpenDesktop,
     setSideCollapsed,
     setMobileSideOpen,
     setConfirmOpts,
@@ -99,6 +101,10 @@ export function useAppLayout(opts: UseAppLayoutOpts) {
         e.preventDefault();
         if (viewRef.current !== 'settings') toggleDesktopSidebar();
       }
+      if ((e.metaKey || e.ctrlKey) && e.shiftKey && !e.altKey && e.key.toLowerCase() === 'd') {
+        e.preventDefault();
+        onOpenDesktop();
+      }
       if ((e.metaKey || e.ctrlKey) && e.key === ',') {
         e.preventDefault();
         if (viewRef.current === 'settings') leaveSettings();
@@ -116,7 +122,7 @@ export function useAppLayout(opts: UseAppLayoutOpts) {
       mq.removeEventListener('change', onMq);
       document.removeEventListener('keydown', onKeyDown);
     };
-  }, [closeAllOverlays, collabPeerId, confirmOpts, createOpen, deskOpen, leaveSettings, loadSettings, loginOpen, mobileSideOpen, panelOpen, toggleDesktopSidebar, unboxOpen]);
+  }, [closeAllOverlays, collabPeerId, confirmOpts, createOpen, deskOpen, leaveSettings, loadSettings, loginOpen, mobileSideOpen, onOpenDesktop, panelOpen, toggleDesktopSidebar, unboxOpen]);
 
   const handleSideResizeStart = useCallback(
     (e: React.MouseEvent<HTMLDivElement>) => {

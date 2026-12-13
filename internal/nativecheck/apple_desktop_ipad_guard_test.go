@@ -268,6 +268,9 @@ func checkAppleCommandsOnBothMacAndIPad(src string) []string {
 	if !strings.Contains(src, "CommandGroup(replacing: .appSettings)") {
 		violations = append(violations, "PebbleApp.swift: missing CommandGroup(replacing: .appSettings)")
 	}
+	if !strings.Contains(src, ".hubOpenDesktop") {
+		violations = append(violations, "PebbleApp.swift: HubAppCommands missing .hubOpenDesktop (Cmd+Shift+D)")
+	}
 	lines := strings.Split(src, "\n")
 	iosCommands := false
 	macCommands := false
@@ -336,6 +339,9 @@ func checkAppleCommandsOnBothMacAndIPad(src string) []string {
 		}
 		if !strings.Contains(rootSrc, ".hubNewBot") {
 			violations = append(violations, "PebbleApp.swift: RootView missing .onReceive for .hubNewBot (iPadOS Cmd+N)")
+		}
+		if !strings.Contains(rootSrc, ".hubOpenDesktop") {
+			violations = append(violations, "PebbleApp.swift: RootView missing .onReceive for .hubOpenDesktop (iPadOS Cmd+Shift+D)")
 		}
 	}
 	return violations

@@ -1128,6 +1128,7 @@ internal val enStrings: Map<String, String> = mapOf(
     "refreshFiles" to "Refresh",
     "refreshing" to "Refreshing",
     "remoteDesktop" to "Remote Desktop",
+    "remoteDesktopTitle" to "Remote Desktop (⌘⇧D)",
     "remoteDevicesTitle" to "Remote & Devices",
     "remoteDisableDesc" to "Phones and other devices will no longer be able to reach this device via the pairing link.",
     "remoteDisableTitle" to "Disable Remote Access?",

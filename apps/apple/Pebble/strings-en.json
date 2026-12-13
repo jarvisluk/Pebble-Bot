@@ -1141,6 +1141,7 @@
   "refreshFiles": "Refresh",
   "refreshing": "Refreshing",
   "remoteDesktop": "Remote Desktop",
+  "remoteDesktopTitle": "Remote Desktop (⌘⇧D)",
   "remoteDevicesTitle": "Remote & Devices",
   "remoteDisableDesc": "Phones and other devices will no longer be able to reach this device via the pairing link.",
   "remoteDisableTitle": "Disable Remote Access?",

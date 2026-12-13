@@ -199,7 +199,7 @@ export const ChatHeader: React.FC<ChatHeaderProps> = ({
               type="button"
               className={`ghost${deskOpen ? ' active' : ''}`}
               aria-label={t('remoteDesktop')}
-              title={t('remoteDesktop')}
+              title={t('remoteDesktopTitle')}
               onClick={onToggleDesktop}
             >
               <svg
