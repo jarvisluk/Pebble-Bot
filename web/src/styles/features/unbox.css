@@ -137,7 +137,7 @@
     background: var(--s2);
   }
   .q-opt.on {
-    background: var(--bot-accent-soft, var(--accent-soft));
+    background: color-mix(in srgb, var(--bot-accent) var(--bot-soft-mix), var(--bot-soft-base));
     border-color: var(--bot-accent, var(--accent));
   }
   .q-opt-lbl {

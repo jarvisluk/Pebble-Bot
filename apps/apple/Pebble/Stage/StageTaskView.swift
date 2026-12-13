@@ -647,24 +647,29 @@ struct StageTaskView: View {
                     bottomId: "__subchat_bottom__",
                     fallbackProxy: proxy
                 )
-                .hubOnScrollAwayFromBottom { zone in
-                    guard !isJumpingToLatest else { return }
-                    let next = ChatSearchLogic.nextAwayFromBottom(current: awayFromBottom, zone: zone)
-                    if next != awayFromBottom {
-                        withAnimation(reduceMotion ? .easeOut(duration: 0.12) : .easeOut(duration: 0.18)) {
-                            awayFromBottom = next
-                        }
-                    }
-                }
                 .hubChatScrollObserver(
                     onPinChanged: { pinned in
                         if !isJumpingToLatest {
                             isPinnedToBottom = pinned
+                            if pinned && awayFromBottom {
+                                withAnimation(reduceMotion ? .easeOut(duration: 0.12) : .easeOut(duration: 0.18)) {
+                                    awayFromBottom = false
+                                }
+                            }
                         }
                     },
                     onContentHeightChanged: {
                         if isPinnedToBottom && !isJumpingToLatest {
                             proxy.scrollTo("__subchat_bottom__", anchor: .bottom)
+                        }
+                    },
+                    onScrollZoneChanged: { zone in
+                        guard !isJumpingToLatest else { return }
+                        let next = ChatSearchLogic.nextAwayFromBottom(current: awayFromBottom, zone: zone)
+                        if next != awayFromBottom {
+                            withAnimation(reduceMotion ? .easeOut(duration: 0.12) : .easeOut(duration: 0.18)) {
+                                awayFromBottom = next
+                            }
                         }
                     },
                     onUserScrollStart: {

@@ -919,7 +919,7 @@
   gap: 8px;
 }
 .ripple-post.is-user {
-  background: var(--bot-accent-soft, var(--s1));
+  background: color-mix(in srgb, var(--bot-accent) var(--bot-soft-mix), var(--bot-soft-base));
 }
 .ripple-post.is-system {
   background: var(--s1);

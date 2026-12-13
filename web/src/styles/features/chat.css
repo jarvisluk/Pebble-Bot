@@ -7,7 +7,7 @@
 .msg.bot { align-items: flex-start; }
 .msg.me + .msg.bot, .msg.bot + .msg.me { margin-top: 6px; }
 .bubble { padding: 10px 16px; border-radius: var(--r-bubble); background: var(--card); max-width: min(80%, 540px); min-width: 0; }
-.msg.me .bubble { background: var(--bot-accent-soft); }
+.msg.me .bubble { background: color-mix(in srgb, var(--bot-accent) var(--bot-soft-mix), var(--bot-soft-base)); }
 .msg .label { display: flex; align-items: center; gap: 6px; font-size: var(--fs-xs); color: var(--mute); margin: 8px 16px 4px; }
 .msg .label .av { width: 16px; height: 16px; }
 .msg.peer .bubble { background: color-mix(in srgb, var(--bot-accent) var(--bot-collab-bg-mix), var(--card)); }
@@ -689,7 +689,7 @@
 .md sup { font-size: .74em; vertical-align: super; line-height: 0; }
 .md sub { font-size: .74em; vertical-align: sub; line-height: 0; }
 .md kbd { font-family: var(--mono); font-size: .82em; background: var(--s1); border: 1px solid var(--s3); border-radius: 5px; padding: 1px 5px; }
-.md mark { background: var(--bot-accent-soft); color: inherit; padding: 0 4px; border-radius: 4px; }
+.md mark { background: color-mix(in srgb, var(--bot-accent) var(--bot-soft-mix), var(--bot-soft-base)); color: inherit; padding: 0 4px; border-radius: 4px; }
 .md u { text-decoration: underline; text-underline-offset: 3px; }
 .md-details { background: var(--s1); border-radius: var(--r-row); padding: 8px 12px; }
 .md-details summary { cursor: pointer; font-weight: 600; font-size: var(--fs-sm); color: var(--text); list-style: none; display: flex; align-items: center; gap: 6px; }
@@ -1515,7 +1515,7 @@
 @media (hover: hover) { .jump-latest:hover { background: var(--s1); color: var(--text); } }
 .jump-latest.show:active { transform: scale(.93); }
 .jump-latest svg { width: 1.125rem; height: 1.125rem; }
-.jump-latest-badge { position: absolute; top: -8px; left: 50%; transform: translateX(-50%); min-width: 20px; height: 20px; padding: 0 6px; border-radius: 999px; display: grid; place-items: center; background: var(--lilac); color: var(--lilac-ink); font-size: var(--fs-xs); font-weight: 600; font-variant-numeric: tabular-nums; line-height: 1; }
+.jump-latest-badge { position: absolute; top: -8px; left: 50%; transform: translateX(-50%); min-width: 20px; height: 20px; padding: 0 6px; border-radius: 999px; display: grid; place-items: center; background: var(--danger); color: var(--on-accent-bad); font-size: var(--fs-xs); font-weight: 600; font-variant-numeric: tabular-nums; line-height: 1; }
 @media (max-width: 820px) {
   .chat-search { padding: 0 8px 8px; }
   .chat-search-results { left: 8px; right: 8px; }

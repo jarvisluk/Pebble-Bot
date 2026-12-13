@@ -237,6 +237,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           ) : (
             filteredBots.map((b) => {
               const count = unread[b.id] || 0;
+              const unreadDot = count > 0 ? <i className="unread-dot" role="img" aria-label={t('unreadMessages')} /> : null;
               const m = lastMessages[b.id];
               const tool = toolUse[b.id] || b.liveTurn?.lastTool || '';
               const hasTakeover = takeovers.some((item) => item.botId === b.id);
@@ -247,21 +248,21 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 previewNode = (
                   <div className="pv run">
                     <span>{t('takeoverWaitingBadge')}</span>
-                    {count > 0 && <i className="badge">{count}</i>}
+                    {unreadDot}
                   </div>
                 );
               } else if (hasApproval) {
                 previewNode = (
                   <div className="pv run">
                     <span>{t('approvalWaitingBadge')}</span>
-                    {count > 0 && <i className="badge">{count}</i>}
+                    {unreadDot}
                   </div>
                 );
               } else if (hasQuestion) {
                 previewNode = (
                   <div className="pv run">
                     <span>{t('questionWaitingBadge')}</span>
-                    {count > 0 && <i className="badge">{count}</i>}
+                    {unreadDot}
                   </div>
                 );
               } else if (b.compacting || b.busy) {
@@ -274,21 +275,21 @@ export const Sidebar: React.FC<SidebarProps> = ({
                           ? t('callingTool', { tool })
                           : t('processing')}
                     </span>
-                    {count > 0 && <i className="badge">{count}</i>}
+                    {unreadDot}
                   </div>
                 );
               } else if ((b.routineErrorCount || 0) > 0) {
                 previewNode = (
                   <div className="pv err">
                     <span>{t('rtBannerErrors', { n: b.routineErrorCount || 0 })}</span>
-                    {count > 0 && <i className="badge">{count}</i>}
+                    {unreadDot}
                   </div>
                 );
               } else if (!m) {
                 previewNode = (
                   <div className="pv empty">
                     <span>{b.description || t('noMessages')}</span>
-                    {count > 0 && <i className="badge">{count}</i>}
+                    {unreadDot}
                   </div>
                 );
               } else {
@@ -327,7 +328,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       {who}
                       {previewTxt}
                     </span>
-                    {count > 0 && <i className="badge">{count}</i>}
+                    {unreadDot}
                   </div>
                 );
               }

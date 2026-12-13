@@ -1611,6 +1611,7 @@ export const en: Record<string, string> = {
   ubViewDocs: 'View install docs',
   ubViewInstall: 'Install',
   unavailable: 'Unavailable',
+  unreadMessages: 'Unread messages',
   unreadState: 'Unknown',
   unsavedDesc: 'Your settings have unsaved changes. Save before leaving?',
   unsavedTitle: 'Unsaved Changes',

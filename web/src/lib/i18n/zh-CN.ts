@@ -1611,6 +1611,7 @@ export const zhCN: Record<string, string> = {
   ubViewDocs: '查看安装文档',
   ubViewInstall: '查看安装',
   unavailable: '不可用',
+  unreadMessages: '有未读消息',
   unreadState: '未读取',
   unsavedDesc: '当前设置尚未保存，离开前要保存吗？',
   unsavedTitle: '有未保存的更改',

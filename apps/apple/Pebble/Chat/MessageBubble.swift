@@ -198,7 +198,7 @@ struct MessageBubble: View {
                     ChatBubbleSurface(
                         alignment: .trailing,
                         inSidebar: inSidebar,
-                        fill: (inSidebar && p.dark) ? p.s2 : soft,
+                        fill: soft,
                         cornerRadius: radius,
                         hPad: hPad,
                         vPad: vPad
