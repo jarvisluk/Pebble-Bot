@@ -189,7 +189,7 @@ class DesktopStreamHub {
         val capH: Int
         synchronized(stateLock) {
             if (!activeIsV2 || !wsOpened || activePreset != "auto") return
-            val clampedW = if (activeIsCellular) minOf(width, 1280) else minOf(width, 2560)
+            val clampedW = if (activeIsCellular) minOf(width, 1920) else minOf(width, 2560)
             val clampedH = if (activeIsCellular) minOf(height, 1080) else minOf(height, 1600)
             val dw = kotlin.math.abs(clampedW - lastViewportSentW)
             val dh = kotlin.math.abs(clampedH - lastViewportSentH)
@@ -198,7 +198,7 @@ class DesktopStreamHub {
             lastViewportSentH = clampedH
             capW = clampedW
             capH = clampedH
-            presetToSend = if (legacyCellularLowApplied) "low" else activePreset
+            presetToSend = if (legacyCellularLowApplied) "medium" else activePreset
             sock = ws
         }
         sock?.send(
@@ -696,7 +696,7 @@ class DesktopStreamHub {
                                 "video_ready epoch=$epoch codec=$codecName preset=$presetName fps=$fps bitrate=${bitrate}kbps transport=$transport backend=$backend",
                             )
                             var shouldForceLegacyCellularLow = false
-                            var cellularCapW = 1280
+                            var cellularCapW = 1920
                             var cellularCapH = 1080
                             val epochChanged = synchronized(stateLock) {
                                 if (connGen != myGen) return@runCatching
@@ -712,11 +712,11 @@ class DesktopStreamHub {
                                     activePreset == "auto" &&
                                     !legacyCellularLowApplied &&
                                     transportLower != "cellular" &&
-                                    (presetLower == "medium" || presetLower == "high" || presetLower == "ultra")
+                                    (presetLower == "high" || presetLower == "ultra")
                                 ) {
                                     legacyCellularLowApplied = true
                                     shouldForceLegacyCellularLow = true
-                                    if (lastViewportSentW > 0) cellularCapW = minOf(lastViewportSentW, 1280)
+                                    if (lastViewportSentW > 0) cellularCapW = minOf(lastViewportSentW, 1920)
                                     if (lastViewportSentH > 0) cellularCapH = minOf(lastViewportSentH, 1080)
                                 }
                                 val changed = epoch >= 0 && currentStreamEpoch >= 0 && epoch != currentStreamEpoch
@@ -726,12 +726,12 @@ class DesktopStreamHub {
                             if (shouldForceLegacyCellularLow) {
                                 Log.i(
                                     DESKTOP_LOG_TAG,
-                                    "cellular fallback: requesting preset=low (${cellularCapW}x${cellularCapH}) for server transport=$transport preset=$presetName",
+                                    "cellular fallback: requesting preset=medium (${cellularCapW}x${cellularCapH}) for server transport=$transport preset=$presetName",
                                 )
                                 webSocket.send(
                                     JSONObject()
                                         .put("type", "profile")
-                                        .put("preset", "low")
+                                        .put("preset", "medium")
                                         .put("maxWidth", cellularCapW)
                                         .put("maxHeight", cellularCapH)
                                         .toString(),

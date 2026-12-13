@@ -106,7 +106,7 @@ private fun buildDesktopLadder(store: PebbleStore, target: String): List<Desktop
         supportsV1Hevc = store.supports("desktop.ws_hevc"),
         isLocalTarget = store.isLocalDesktopTarget(target),
         clientHwHevc = deviceSupportsHevcDecoder(),
-        supportsV2RemoteVideo = store.supports("desktop.v2_remote_video") && !DesktopV2Protocol.isNodeDesktopTarget(target),
+        supportsV2RemoteVideo = store.supports("desktop.v2_remote_video"),
     )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -642,7 +642,7 @@ fun DesktopScreen(
         val rawMax = maxOf(displayMetrics.widthPixels, displayMetrics.heightPixels).coerceIn(640, 2560)
         val rawMin = minOf(displayMetrics.widthPixels, displayMetrics.heightPixels).coerceIn(480, 1600)
         if (isCellularNet) {
-            val cap = minOf(rawMax, 1280)
+            val cap = minOf(rawMax, 1920)
             cap to minOf(rawMin, 1080)
         } else {
             minOf(rawMax, 2560) to minOf(rawMin, 1600)

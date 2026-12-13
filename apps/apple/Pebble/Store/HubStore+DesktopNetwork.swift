@@ -250,7 +250,7 @@ extension HubStore {
         if !cleanPreset.isEmpty {
             q.append(URLQueryItem(name: "preset", value: cleanPreset))
         }
-        let effW = maxWidth > 0 ? maxWidth : (isCell ? 1280 : 0)
+        let effW = maxWidth > 0 ? maxWidth : (isCell ? 1920 : 0)
         let effH = maxHeight > 0 ? maxHeight : (isCell ? 1080 : 0)
         if effW > 0 {
             q.append(URLQueryItem(name: "maxW", value: String(effW)))

@@ -35,7 +35,7 @@ final class DesktopStageCoordinator {
             supportsV1HEVC: hub.supports("desktop.ws_hevc"),
             isLocalTarget: hub.isLocalDesktopTarget(target),
             clientHWHEVC: platformSupportsHardwareHEVC,
-            supportsV2RemoteVideo: hub.supports("desktop.v2_remote_video") && !isNodeDesktopTarget(target)
+            supportsV2RemoteVideo: hub.supports("desktop.v2_remote_video")
         )
     }
 

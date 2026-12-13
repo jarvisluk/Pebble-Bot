@@ -1320,13 +1320,13 @@ final class H264StreamController {
                    activeRequestedPreset == "auto",
                    !legacyCellularLowApplied,
                    transportLower != "cellular",
-                   (presetLower == "medium" || presetLower == "high" || presetLower == "ultra"),
+                   (presetLower == "high" || presetLower == "ultra"),
                    let ws = task {
                     legacyCellularLowApplied = true
                     let profilePayload: [String: Any] = [
                         "type": "profile",
-                        "preset": "low",
-                        "maxWidth": 1280,
+                        "preset": "medium",
+                        "maxWidth": 1920,
                         "maxHeight": 1080,
                     ]
                     if let pdata = try? JSONSerialization.data(withJSONObject: profilePayload),

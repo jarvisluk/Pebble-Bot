@@ -15,7 +15,6 @@ import {
   FRAME_POLL_TIMEOUT_MS,
   buildTransportLadder,
   isLocalDesktopTarget,
-  isNodeDesktopTarget,
   type DesktopActiveCodec,
   type DesktopFSMTransition,
   type DesktopSessionSnapshot,
@@ -248,7 +247,7 @@ export function useDesktopStream(opts: UseDesktopStreamOpts) {
       selfHostId: caps.selfHostId,
       targets: targetsRef.current,
     });
-    const allowRemoteVideo = Boolean(caps.supportsV2RemoteVideo) && !isNodeDesktopTarget(targetRef.current);
+    const allowRemoteVideo = Boolean(caps.supportsV2RemoteVideo);
     const wantHevcProbe =
       (isLocal || (useV2 && allowRemoteVideo)) &&
       hasWebCodecs &&
