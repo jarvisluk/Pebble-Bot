@@ -122,6 +122,88 @@ enum DesktopFullscreenTests {
         expectEqual(t10.next.mode, .page, "iOS/iPadOS falls back to page fullscreen")
         expectEqual(t10.effect, .none, "iOS/iPadOS has no OS window fullscreen effect")
 
+        let l1 = DesktopFullscreenReducer.reduce(
+            state: s0,
+            action: .landscapeChanged(true),
+            supportsDisplay: false,
+            windowIsSystemFullscreen: false,
+            inCompactLandscape: true
+        )
+        expectEqual(l1.next.mode, .page, "compact landscape auto-enters page fullscreen")
+        expectEqual(l1.next.autoEnteredByLandscape, true, "tracks landscape auto-entered fullscreen")
+        expectEqual(l1.next.dismissedLandscapeAuto, false, "not dismissed on auto-enter")
+
+        let l2 = DesktopFullscreenReducer.reduce(
+            state: l1.next,
+            action: .landscapeChanged(false),
+            supportsDisplay: false,
+            windowIsSystemFullscreen: false,
+            inCompactLandscape: false
+        )
+        expectEqual(l2.next.mode, .none, "rotating back to portrait exits auto-entered fullscreen")
+        expectEqual(l2.next.autoEnteredByLandscape, false, "clears auto-entered flag")
+
+        let l3 = DesktopFullscreenReducer.reduce(
+            state: l1.next,
+            action: .togglePage,
+            supportsDisplay: false,
+            windowIsSystemFullscreen: false,
+            inCompactLandscape: true
+        )
+        expectEqual(l3.next.mode, .none, "manual exit in compact landscape exits fullscreen")
+        expectEqual(l3.next.dismissedLandscapeAuto, true, "remembers manual dismiss during current landscape stay")
+
+        let l4 = DesktopFullscreenReducer.reduce(
+            state: l3.next,
+            action: .landscapeChanged(true),
+            supportsDisplay: false,
+            windowIsSystemFullscreen: false,
+            inCompactLandscape: true
+        )
+        expectEqual(l4.next.mode, .none, "does not immediately re-enter fullscreen after manual exit in landscape")
+
+        let l5 = DesktopFullscreenReducer.reduce(
+            state: l4.next,
+            action: .landscapeChanged(false),
+            supportsDisplay: false,
+            windowIsSystemFullscreen: false,
+            inCompactLandscape: false
+        )
+        expectEqual(l5.next.dismissedLandscapeAuto, false, "returning to portrait resets landscape dismiss flag")
+
+        let l6 = DesktopFullscreenReducer.reduce(
+            state: l5.next,
+            action: .landscapeChanged(true),
+            supportsDisplay: false,
+            windowIsSystemFullscreen: false,
+            inCompactLandscape: true
+        )
+        expectEqual(l6.next.mode, .page, "re-entering landscape after portrait auto-enters fullscreen again")
+
+        let m1 = DesktopFullscreenReducer.reduce(
+            state: s0,
+            action: .togglePage,
+            supportsDisplay: false,
+            windowIsSystemFullscreen: false,
+            inCompactLandscape: false
+        )
+        let m2 = DesktopFullscreenReducer.reduce(
+            state: m1.next,
+            action: .landscapeChanged(true),
+            supportsDisplay: false,
+            windowIsSystemFullscreen: false,
+            inCompactLandscape: true
+        )
+        let m3 = DesktopFullscreenReducer.reduce(
+            state: m2.next,
+            action: .landscapeChanged(false),
+            supportsDisplay: false,
+            windowIsSystemFullscreen: false,
+            inCompactLandscape: false
+        )
+        expectEqual(m3.next.mode, .page, "manual fullscreen in portrait stays fullscreen after landscape round-trip")
+        expectEqual(m3.next.autoEnteredByLandscape, false, "manual fullscreen does not become auto-entered")
+
         if failed > 0 {
             fputs("DesktopFullscreenTests: \(passed) passed, \(failed) failed\n", stderr)
             exit(1)

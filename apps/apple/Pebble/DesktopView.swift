@@ -39,6 +39,8 @@ struct DesktopView: View {
     @State private var fsState = DesktopFullscreenState()
     @State private var windowFsCtrl = PlatformWindowFullscreenController()
     @State private var draftFocused = false
+    @State private var stageSafeSize: CGSize = .zero
+    @State private var stageSafeInsets: EdgeInsets = EdgeInsets()
 
     private var streamCtrl: H264StreamController {
         hub.desktopStream.controller
@@ -95,12 +97,17 @@ struct DesktopView: View {
         if let onClose { onClose() } else { dismiss() }
     }
 
+    private var isCompactLandscape: Bool {
+        hubIsCompactLandscape(compact: compact, size: stageSafeSize)
+    }
+
     private func applyFullscreen(_ action: DesktopFullscreenAction, animated: Bool = true) {
         let transition = DesktopFullscreenReducer.reduce(
             state: fsState,
             action: action,
             supportsDisplay: platformSupportsDisplayFullscreen,
-            windowIsSystemFullscreen: windowFsCtrl.currentWindowFullscreen
+            windowIsSystemFullscreen: windowFsCtrl.currentWindowFullscreen,
+            inCompactLandscape: isCompactLandscape
         )
         if animated {
             withAnimation(reduceMotion ? nil : Self.chatSidebarAnimation) {
@@ -159,11 +166,30 @@ struct DesktopView: View {
     var body: some View {
         let desktopFullscreen = isDesktopFullscreen
         NavigationStack {
-            GeometryReader { geo in
+            ZStack {
+                GeometryReader { safeGeo in
+                    Color.clear
+                        .onAppear {
+                            stageSafeSize = safeGeo.size
+                            stageSafeInsets = safeGeo.safeAreaInsets
+                        }
+                        .onChange(of: safeGeo.size) { _, next in
+                            stageSafeSize = next
+                        }
+                        .onChange(of: safeGeo.safeAreaInsets) { _, next in
+                            stageSafeInsets = next
+                        }
+                }
+                .ignoresSafeArea(.keyboard)
+                .allowsHitTesting(false)
+
                 HStack(spacing: 0) {
                     if !standalone && !desktopFullscreen && isWide && showChatSidebar {
+                        let sidebarWidth = stageSafeSize.width > 0
+                            ? min(340, max(260, stageSafeSize.width * 0.34))
+                            : 300
                         sidebarChatView(closable: false)
-                            .frame(width: min(340, max(260, geo.size.width * 0.34)))
+                            .frame(width: sidebarWidth)
                             .background(p.card, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
                             .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
                             .padding(.leading, 12)
@@ -209,8 +235,9 @@ struct DesktopView: View {
                     .padding(.trailing, (isWide && !desktopFullscreen) ? 12 : 0)
                     .padding(.vertical, (isWide && !desktopFullscreen) ? 12 : 0)
                 }
+                .clipped()
+                .ignoresSafeArea(.container, edges: desktopFullscreen ? .all : [])
             }
-            .clipped()
             .background((desktopFullscreen ? p.stage : p.page).ignoresSafeArea())
             .macSeamlessWindowToolbar()
             .navigationTitle(standalone && standaloneGridMode ? hub.t("stageAllScreens") : "")
@@ -258,6 +285,18 @@ struct DesktopView: View {
                 target = t
             }
             router.clearUnreadLatestStage(botId: resolvedBotId)
+            if isCompactLandscape && activeTab.kind == .desktop {
+                applyFullscreen(.landscapeChanged(true), animated: false)
+            }
+        }
+        .onChange(of: isCompactLandscape) { _, landscape in
+            guard !standalone else { return }
+            applyFullscreen(.landscapeChanged(landscape && activeTab.kind == .desktop))
+        }
+        .onChange(of: isDesktopFullscreen) { _, fs in
+            if fs && showChatSheet {
+                showChatSheet = false
+            }
         }
         .onChange(of: router.desktop?.botId) { _, nextId in
             guard !standalone else { return }
@@ -267,11 +306,17 @@ struct DesktopView: View {
         }
         .onChange(of: activeTab.id) { _, _ in
             guard !standalone else { return }
-            if activeTab.kind != .desktop && fsState.mode != .none {
-                applyFullscreen(.reset)
-            }
-            if activeTab.kind == .desktop, let t = activeTab.target, !t.isEmpty, target != t {
-                target = t
+            if activeTab.kind != .desktop {
+                if fsState.mode != .none || fsState.dismissedLandscapeAuto {
+                    applyFullscreen(.reset)
+                }
+            } else {
+                if let t = activeTab.target, !t.isEmpty, target != t {
+                    target = t
+                }
+                if isCompactLandscape {
+                    applyFullscreen(.landscapeChanged(true))
+                }
             }
         }
         .onChange(of: resolvedBotId) { _, nextBotId in
@@ -368,6 +413,7 @@ struct DesktopView: View {
                     streamCtrl: streamCtrl,
                     draftFocused: $draftFocused,
                     fullscreenMode: fsState.mode == .display ? .display : .page,
+                    fullscreenSafeInsets: isDesktopFullscreen ? stageSafeInsets : EdgeInsets(),
                     onTogglePageFullscreen: { closeView() },
                     onToggleDisplayFullscreen: { applyFullscreen(.toggleDisplay) },
                     standalone: true,
@@ -405,6 +451,7 @@ struct DesktopView: View {
                     streamCtrl: streamCtrl,
                     draftFocused: $draftFocused,
                     fullscreenMode: fsState.mode,
+                    fullscreenSafeInsets: isDesktopFullscreen ? stageSafeInsets : EdgeInsets(),
                     onTogglePageFullscreen: { applyFullscreen(.togglePage) },
                     onToggleDisplayFullscreen: { applyFullscreen(.toggleDisplay) }
                 )

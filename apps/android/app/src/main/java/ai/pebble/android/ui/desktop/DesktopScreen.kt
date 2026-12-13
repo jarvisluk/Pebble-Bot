@@ -80,6 +80,8 @@ import ai.pebble.android.data.StageKind
 import ai.pebble.android.data.errText
 import ai.pebble.android.ui.chat.ChatScreen
 import ai.pebble.android.ui.nav.PebbleRouter
+import ai.pebble.android.ui.nav.isCompactLandscapeViewport
+import ai.pebble.android.ui.nav.isWideStageViewport
 import ai.pebble.android.ui.theme.LocalPalette
 import ai.pebble.android.ui.theme.PebbleFont
 import ai.pebble.android.ui.theme.PebbleIcons
@@ -163,7 +165,7 @@ fun DesktopScreen(
     var showHiddenFiles by remember { mutableStateOf(false) }
     var filesRefreshSeq by remember { mutableIntStateOf(0) }
     var retrySeq by remember { mutableIntStateOf(0) }
-    var isFullscreen by remember { mutableStateOf(false) }
+    var fsState by remember { mutableStateOf(DesktopLandscapeFullscreenState()) }
 
     val initialLadder = remember { buildDesktopLadder(store, target) }
     var currentLadder by remember { mutableStateOf(initialLadder) }
@@ -238,8 +240,8 @@ fun DesktopScreen(
 
     LaunchedEffect(standalone, activeTab?.id, activeTab?.target) {
         if (standalone) return@LaunchedEffect
-        if (activeKind != StageKind.DESKTOP && isFullscreen) {
-            isFullscreen = false
+        if (activeKind != StageKind.DESKTOP && (fsState.isFullscreen || fsState.dismissedLandscapeAuto)) {
+            fsState = fsState.reset()
         }
         if (activeKind == StageKind.DESKTOP) {
             val tabTarget = activeTab?.target?.trim().orEmpty().ifEmpty { initialTarget.ifEmpty { "local" } }
@@ -671,20 +673,7 @@ fun DesktopScreen(
         .ifEmpty { legacyControlHolderName }
         .ifEmpty { desktopOwnerClientName }
 
-    val deskFullscreen = activeKind == StageKind.DESKTOP && (standalone || isFullscreen)
-
-    BackHandler(enabled = deskFullscreen || standalone) {
-        if (standalone) {
-            if (showText) {
-                lastKeyboardClosedMs = SystemClock.elapsedRealtime()
-                showText = false
-            } else {
-                onClose()
-            }
-        } else {
-            isFullscreen = false
-        }
-    }
+    val deskFullscreen = activeKind == StageKind.DESKTOP && (standalone || fsState.isFullscreen)
 
     val hostView = LocalView.current
     DisposableEffect(hostView, deskFullscreen) {
@@ -712,8 +701,37 @@ fun DesktopScreen(
             .fillMaxSize()
             .background(if (deskFullscreen) Color.Black else p.page),
     ) {
-        val isWide = maxWidth >= 840.dp
+        val isWide = isWideStageViewport(maxWidth.value, maxHeight.value)
+        val isCompactLandscape = isCompactLandscapeViewport(maxWidth.value, maxHeight.value)
         val showChatSidebar = if (isWide) showChatSidebarWide else showChatSidebarCompact
+
+        LaunchedEffect(standalone, isCompactLandscape, activeKind) {
+            if (standalone) return@LaunchedEffect
+            fsState = if (activeKind != StageKind.DESKTOP) {
+                fsState.reset()
+            } else {
+                fsState.onLandscapeChanged(isCompactLandscape)
+            }
+        }
+
+        LaunchedEffect(deskFullscreen) {
+            if (deskFullscreen && showChatSidebarCompact) {
+                showChatSidebarCompact = false
+            }
+        }
+
+        BackHandler(enabled = deskFullscreen || standalone) {
+            if (standalone) {
+                if (showText) {
+                    lastKeyboardClosedMs = SystemClock.elapsedRealtime()
+                    showText = false
+                } else {
+                    onClose()
+                }
+            } else {
+                fsState = fsState.onUserSetFullscreen(false, inCompactLandscape = isCompactLandscape)
+            }
+        }
 
         if (!standalone && !deskFullscreen && !isWide && showChatSidebarCompact) {
             ModalBottomSheet(
@@ -899,7 +917,7 @@ fun DesktopScreen(
                                     }
                                 }
                                 IconButton(
-                                    onClick = { isFullscreen = true },
+                                    onClick = { fsState = fsState.onUserSetFullscreen(true, inCompactLandscape = isCompactLandscape) },
                                 ) {
                                     Icon(
                                         painter = painterResource(PebbleIcons.OpenInFull),
@@ -1247,9 +1265,10 @@ fun DesktopScreen(
                                         }
                                     },
                                     onToggleInputMode = ::toggleInputMode,
-                                    onEnterFullscreen = { isFullscreen = true },
+                                    onEnterFullscreen = { fsState = fsState.onUserSetFullscreen(true, inCompactLandscape = isCompactLandscape) },
                                     onExitFullscreen = {
-                                        if (standalone) onClose() else isFullscreen = false
+                                        if (standalone) onClose()
+                                        else fsState = fsState.onUserSetFullscreen(false, inCompactLandscape = isCompactLandscape)
                                     },
                                     standalone = standalone,
                                     allTargets = targets,

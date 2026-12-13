@@ -2,10 +2,14 @@ package ai.pebble.android
 
 import ai.pebble.android.ui.desktop.DesktopControlMessage
 import ai.pebble.android.ui.desktop.DesktopDoubleTapTracker
+import ai.pebble.android.ui.desktop.DesktopLandscapeFullscreenState
 import ai.pebble.android.ui.desktop.DesktopStickyModifiers
 import ai.pebble.android.ui.desktop.DesktopViewportState
 import ai.pebble.android.ui.desktop.DesktopVirtualCursorState
 import ai.pebble.android.ui.desktop.parseControlTextMessage
+import ai.pebble.android.ui.nav.isCompactLandscapeViewport
+import ai.pebble.android.ui.nav.isCompactViewport
+import ai.pebble.android.ui.nav.isWideStageViewport
 import androidx.compose.ui.geometry.Offset
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -91,5 +95,69 @@ class DesktopInteractionTest {
         val ack2 = msg2 as? DesktopControlMessage.InputAck
         assertNotNull(ack2)
         assertNull(ack2?.editable)
+    }
+
+    @Test
+    fun viewportClampsAgainstFittedImageContentWithoutBlackVoid() {
+        val boxW = 912f
+        val boxH = 420f
+        val imgW = 1440f
+        val imgH = 900f
+
+        val partialZoom = DesktopViewportState(scale = 1.2f, offsetX = 200f, offsetY = 200f)
+            .clamped(boxW, boxH, imgW, imgH)
+        assertEquals(0f, partialZoom.offsetX, 0.01f)
+        assertEquals(42f, partialZoom.offsetY, 0.01f)
+
+        val fullEdgeZoom = DesktopViewportState(scale = 2.0f, offsetX = 999f, offsetY = -999f)
+            .clamped(boxW, boxH, imgW, imgH)
+        assertEquals(216f, fullEdgeZoom.offsetX, 0.01f)
+        assertEquals(-210f, fullEdgeZoom.offsetY, 0.01f)
+
+        val portraitFillZoom = DesktopViewportState(scale = 4.5f, offsetX = 999f, offsetY = 999f)
+            .clamped(420f, 912f, imgW, imgH)
+        assertEquals(4.5f, portraitFillZoom.scale, 0.001f)
+        assertEquals(735f, portraitFillZoom.offsetX, 0.1f)
+        assertEquals(134.625f, portraitFillZoom.offsetY, 0.1f)
+    }
+
+    @Test
+    fun landscapeAutoFullscreenRespectsManualOverrideAndDismiss() {
+        val s0 = DesktopLandscapeFullscreenState()
+        val s1 = s0.onLandscapeChanged(true)
+        assertTrue(s1.isFullscreen)
+        assertTrue(s1.autoEnteredByLandscape)
+
+        val s2 = s1.onLandscapeChanged(false)
+        assertFalse(s2.isFullscreen)
+        assertFalse(s2.autoEnteredByLandscape)
+
+        val dismissed = s1.onUserSetFullscreen(false, inCompactLandscape = true)
+        assertFalse(dismissed.isFullscreen)
+        assertTrue(dismissed.dismissedLandscapeAuto)
+        assertFalse(dismissed.onLandscapeChanged(true).isFullscreen)
+
+        val afterPortrait = dismissed.onLandscapeChanged(false)
+        assertFalse(afterPortrait.dismissedLandscapeAuto)
+        assertTrue(afterPortrait.onLandscapeChanged(true).isFullscreen)
+
+        val manual = s0.onUserSetFullscreen(true, inCompactLandscape = false)
+        assertTrue(manual.onLandscapeChanged(true).onLandscapeChanged(false).isFullscreen)
+    }
+
+    @Test
+    fun compactViewportKeepsPhoneLandscapeSingleColumnAndTabletsWide() {
+        assertTrue(isCompactViewport(412f, 915f))
+        assertTrue(isCompactViewport(915f, 412f))
+        assertFalse(isWideStageViewport(915f, 412f))
+        assertTrue(isCompactLandscapeViewport(915f, 412f))
+        assertFalse(isCompactLandscapeViewport(412f, 915f))
+
+        assertFalse(isCompactViewport(1280f, 676f))
+        assertTrue(isWideStageViewport(1280f, 676f))
+        assertFalse(isCompactLandscapeViewport(1280f, 676f))
+
+        assertFalse(isCompactViewport(834f, 1210f))
+        assertFalse(isCompactLandscapeViewport(834f, 1210f))
     }
 }

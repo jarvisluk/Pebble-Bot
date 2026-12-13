@@ -360,6 +360,7 @@ struct StageDesktopCanvas: View {
     var streamCtrl: H264StreamController
     @Binding var draftFocused: Bool
     var fullscreenMode: DesktopFullscreenMode = .none
+    var fullscreenSafeInsets: EdgeInsets = EdgeInsets()
     var onTogglePageFullscreen: (() -> Void)? = nil
     var onToggleDisplayFullscreen: (() -> Void)? = nil
     var standalone: Bool = false
@@ -470,134 +471,142 @@ struct StageDesktopCanvas: View {
     }
 
     var body: some View {
+        let hasTopBanner = hub.activeDesktopTarget.temporary || activeTakeover != nil || showAccessibilityBanner
         let canvas = VStack(spacing: 0) {
-            if hub.activeDesktopTarget.temporary {
-                let tempLabel = Text(hub.t("tempDesktopBanner", ["name": hub.activeDesktopTarget.name ?? hub.activeDesktopTarget.target]))
-                    .font(AppFont.font(.secondary, weight: .semibold))
-                    .foregroundStyle(p.stageText)
-                let switchBtn = Button(hub.t("switchBackLocal")) {
-                    feedbackCount += 1
-                    target = "local"
-                    Task { try? await hub.setActiveDesktopTarget("local") }
-                }
-                .buttonStyle(.bordered)
-                .controlSize(platformControlSize)
-                .tint(p.stageText)
+            if hasTopBanner {
+                VStack(spacing: 0) {
+                    if hub.activeDesktopTarget.temporary {
+                        let tempLabel = Text(hub.t("tempDesktopBanner", ["name": hub.activeDesktopTarget.name ?? hub.activeDesktopTarget.target]))
+                            .font(AppFont.font(.secondary, weight: .semibold))
+                            .foregroundStyle(p.stageText)
+                        let switchBtn = Button(hub.t("switchBackLocal")) {
+                            feedbackCount += 1
+                            target = "local"
+                            Task { try? await hub.setActiveDesktopTarget("local") }
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(platformControlSize)
+                        .tint(p.stageText)
 
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 10) {
-                        tempLabel.lineLimit(1)
-                        Spacer(minLength: 4)
-                        switchBtn
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 10) {
+                                tempLabel.lineLimit(1)
+                                Spacer(minLength: 4)
+                                switchBtn
+                            }
+                            VStack(alignment: .leading, spacing: 8) {
+                                tempLabel.lineLimit(3)
+                                switchBtn
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .padding(.horizontal, 12).padding(.vertical, 8)
+                        .background(p.stagePill, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .environment(\.colorScheme, .dark)
+                        .padding(.horizontal, 12)
+                        .padding(.top, 8)
                     }
-                    VStack(alignment: .leading, spacing: 8) {
-                        tempLabel.lineLimit(3)
-                        switchBtn
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .padding(.horizontal, 12).padding(.vertical, 8)
-                .background(p.stagePill, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .environment(\.colorScheme, .dark)
-                .padding(.horizontal, 12)
-                .padding(.top, 8)
-            }
-            if let to = activeTakeover {
-                let botLabel = (to.botName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                let title = botLabel.isEmpty ? hub.t("takeoverTitle") : "\(hub.t("takeoverTitle")) · \(botLabel)"
-                let reason = (to.reason ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                let isExpanded = takeoverExpanded && expandedTakeoverId == to.id
+                    if let to = activeTakeover {
+                        let botLabel = (to.botName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                        let title = botLabel.isEmpty ? hub.t("takeoverTitle") : "\(hub.t("takeoverTitle")) · \(botLabel)"
+                        let reason = (to.reason ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                        let isExpanded = takeoverExpanded && expandedTakeoverId == to.id
 
-                let resumeBtn = Button {
-                    guard !resolvingTakeover else { return }
-                    resolvingTakeover = true
-                    feedbackCount += 1
-                    Task {
-                        defer { resolvingTakeover = false }
-                        try? await hub.resolveTakeover(to.id)
-                    }
-                } label: {
-                    HubLoadingLabel(loading: resolvingTakeover) {
-                        Text(hub.t("doneResumeAI"))
-                    }
-                }
-                .buttonStyle(.borderedProminent)
-                .controlSize(platformControlSize)
-                .tint(p.stageText)
-                .hubProminentForeground(disabled: resolvingTakeover, activeForeground: p.stage)
-                .disabled(resolvingTakeover)
-
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack(alignment: .center, spacing: 10) {
-                        Button {
-                            guard !reason.isEmpty else { return }
-                            withAnimation(.easeOut(duration: 0.18)) {
-                                if expandedTakeoverId == to.id {
-                                    takeoverExpanded.toggle()
-                                } else {
-                                    expandedTakeoverId = to.id
-                                    takeoverExpanded = true
-                                }
+                        let resumeBtn = Button {
+                            guard !resolvingTakeover else { return }
+                            resolvingTakeover = true
+                            feedbackCount += 1
+                            Task {
+                                defer { resolvingTakeover = false }
+                                try? await hub.resolveTakeover(to.id)
                             }
                         } label: {
-                            HStack(alignment: .center, spacing: 6) {
-                                Image(systemName: "hand.raised.fill")
-                                    .font(AppFont.font(.secondary))
-                                    .foregroundStyle(p.busy)
-                                    .accessibilityHidden(true)
-                                Text(title)
-                                    .font(AppFont.font(.secondary, weight: .semibold))
-                                    .foregroundStyle(p.stageText)
-                                    .lineLimit(1)
-                                    .fixedSize(horizontal: true, vertical: false)
-                                if !isExpanded, !reason.isEmpty {
-                                    Text("·")
-                                        .font(AppFont.font(.secondary))
-                                        .foregroundStyle(p.stageMute)
-                                        .accessibilityHidden(true)
-                                    Text(reason)
-                                        .font(AppFont.font(.secondary))
-                                        .foregroundStyle(p.stageMute)
-                                        .lineLimit(1)
-                                        .truncationMode(.tail)
-                                }
-                                if !reason.isEmpty {
-                                    Image(systemName: "chevron.down")
-                                        .font(AppFont.font(.caption, weight: .semibold))
-                                        .foregroundStyle(p.stageMute)
-                                        .rotationEffect(.degrees(isExpanded ? 180 : 0))
-                                        .accessibilityHidden(true)
-                                }
+                            HubLoadingLabel(loading: resolvingTakeover) {
+                                Text(hub.t("doneResumeAI"))
                             }
-                            .frame(maxWidth: .infinity, minHeight: platformMinHitTarget, alignment: .leading)
-                            .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
-                        .help(reason.isEmpty ? title : reason)
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(platformControlSize)
+                        .tint(p.stageText)
+                        .hubProminentForeground(disabled: resolvingTakeover, activeForeground: p.stage)
+                        .disabled(resolvingTakeover)
 
-                        resumeBtn
-                            .fixedSize(horizontal: true, vertical: false)
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack(alignment: .center, spacing: 10) {
+                                Button {
+                                    guard !reason.isEmpty else { return }
+                                    withAnimation(.easeOut(duration: 0.18)) {
+                                        if expandedTakeoverId == to.id {
+                                            takeoverExpanded.toggle()
+                                        } else {
+                                            expandedTakeoverId = to.id
+                                            takeoverExpanded = true
+                                        }
+                                    }
+                                } label: {
+                                    HStack(alignment: .center, spacing: 6) {
+                                        Image(systemName: "hand.raised.fill")
+                                            .font(AppFont.font(.secondary))
+                                            .foregroundStyle(p.busy)
+                                            .accessibilityHidden(true)
+                                        Text(title)
+                                            .font(AppFont.font(.secondary, weight: .semibold))
+                                            .foregroundStyle(p.stageText)
+                                            .lineLimit(1)
+                                            .fixedSize(horizontal: true, vertical: false)
+                                        if !isExpanded, !reason.isEmpty {
+                                            Text("·")
+                                                .font(AppFont.font(.secondary))
+                                                .foregroundStyle(p.stageMute)
+                                                .accessibilityHidden(true)
+                                            Text(reason)
+                                                .font(AppFont.font(.secondary))
+                                                .foregroundStyle(p.stageMute)
+                                                .lineLimit(1)
+                                                .truncationMode(.tail)
+                                        }
+                                        if !reason.isEmpty {
+                                            Image(systemName: "chevron.down")
+                                                .font(AppFont.font(.caption, weight: .semibold))
+                                                .foregroundStyle(p.stageMute)
+                                                .rotationEffect(.degrees(isExpanded ? 180 : 0))
+                                                .accessibilityHidden(true)
+                                        }
+                                    }
+                                    .frame(maxWidth: .infinity, minHeight: platformMinHitTarget, alignment: .leading)
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .help(reason.isEmpty ? title : reason)
+
+                                resumeBtn
+                                    .fixedSize(horizontal: true, vertical: false)
+                            }
+                            if isExpanded, !reason.isEmpty {
+                                Text(reason)
+                                    .font(AppFont.font(.secondary))
+                                    .foregroundStyle(p.stageText)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .textSelection(.enabled)
+                                    .padding(.leading, 22)
+                            }
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(p.stagePill, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .environment(\.colorScheme, .dark)
+                        .padding(.horizontal, 12)
+                        .padding(.top, 8)
                     }
-                    if isExpanded, !reason.isEmpty {
-                        Text(reason)
-                            .font(AppFont.font(.secondary))
-                            .foregroundStyle(p.stageText)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .textSelection(.enabled)
-                            .padding(.leading, 22)
+                    if showAccessibilityBanner {
+                        accessibilityBanner
+                            .padding(.horizontal, 12)
+                            .padding(.top, 8)
                     }
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-                .background(p.stagePill, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .environment(\.colorScheme, .dark)
-                .padding(.horizontal, 12)
-                .padding(.top, 8)
-            }
-            if showAccessibilityBanner {
-                accessibilityBanner
-                    .padding(.horizontal, 12)
-                    .padding(.top, 8)
+                .padding(.top, fullscreenSafeInsets.top)
+                .padding(.leading, fullscreenSafeInsets.leading)
+                .padding(.trailing, fullscreenSafeInsets.trailing)
             }
 
             stageView
@@ -607,8 +616,10 @@ struct StageDesktopCanvas: View {
                 desktopTextBar
                     .environment(\.colorScheme, .dark)
                     .environment(\.palette, Palette(dark: true))
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
+                    .padding(.leading, 12 + fullscreenSafeInsets.leading)
+                    .padding(.trailing, 12 + fullscreenSafeInsets.trailing)
+                    .padding(.top, 8)
+                    .padding(.bottom, 8 + (draftFocused ? 0 : fullscreenSafeInsets.bottom))
             }
         }
         .background(p.stage)
@@ -862,6 +873,7 @@ struct StageDesktopCanvas: View {
                     isFramePolling: isPolling,
                     fallbackImage: coordinator.fallbackImage,
                     boxSize: geo.size,
+                    imageSize: currentImageSize(),
                     viewport: $viewport,
                     pointerMode: pointerMode,
                     virtualCursor: $virtualCursor,
@@ -899,9 +911,10 @@ struct StageDesktopCanvas: View {
                 if showCenterOverlay {
                     ScrollView(.vertical, showsIndicators: false) {
                         centerStateOverlay(for: state)
-                            .frame(maxWidth: .infinity, minHeight: geo.size.height)
+                            .frame(maxWidth: .infinity, minHeight: max(0, geo.size.height - fullscreenSafeInsets.top - fullscreenSafeInsets.bottom))
                     }
                     .scrollBounceBehavior(.basedOnSize)
+                    .padding(fullscreenSafeInsets)
                     .environment(\.colorScheme, .dark)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .allowsHitTesting(overlayHasCTA)
@@ -929,7 +942,8 @@ struct StageDesktopCanvas: View {
                         .padding(.horizontal, 14)
                         .padding(.vertical, 8)
                         .background(p.stagePill.opacity(0.92), in: Capsule())
-                        .padding(14)
+                        .padding(.horizontal, 14 + max(fullscreenSafeInsets.leading, fullscreenSafeInsets.trailing))
+                        .padding(.bottom, 14 + (showText ? 0 : fullscreenSafeInsets.bottom))
                     }
                     .environment(\.colorScheme, .dark)
                 } else if (!localHintText.isEmpty || !transientInputToastText.isEmpty) && (state == .streaming || state == .degradedPolling) {
@@ -942,9 +956,22 @@ struct StageDesktopCanvas: View {
                             .padding(.horizontal, 12)
                             .padding(.vertical, 6)
                             .background(p.stagePill.opacity(0.92), in: Capsule())
-                            .padding(10)
+                            .padding(.horizontal, 10 + max(fullscreenSafeInsets.leading, fullscreenSafeInsets.trailing))
+                            .padding(.bottom, 10 + (showText ? 0 : fullscreenSafeInsets.bottom))
                     }
                     .allowsHitTesting(false)
+                }
+            }
+            .onChange(of: geo.size) { oldSize, newSize in
+                guard newSize.width > 0, newSize.height > 0 else { return }
+                if oldSize.width > 0, oldSize.height > 0 {
+                    let wasLandscape = oldSize.width > oldSize.height
+                    let isLandscape = newSize.width > newSize.height
+                    if wasLandscape != isLandscape {
+                        viewport.reset()
+                    } else if viewport.isZoomed {
+                        viewport = viewport.clamped(boxSize: newSize, imageSize: currentImageSize())
+                    }
                 }
             }
             .overlay(alignment: .topLeading) {
@@ -970,7 +997,8 @@ struct StageDesktopCanvas: View {
                     .buttonStyle(.borderless)
                     .accessibilityLabel(hub.t("deskResetZoom"))
                     .help(hub.t("deskResetZoom"))
-                    .padding(12)
+                    .padding(.top, 12 + fullscreenSafeInsets.top)
+                    .padding(.leading, 12 + fullscreenSafeInsets.leading)
                     .environment(\.colorScheme, .dark)
                     .environment(\.palette, Palette(dark: true))
                 }
@@ -978,8 +1006,8 @@ struct StageDesktopCanvas: View {
             .overlay(alignment: .bottomTrailing) {
                 if fullscreenMode != .none {
                     fullscreenFloatingBar
-                        .padding(.horizontal, 16)
-                        .padding(.bottom, state == .reconnecting ? 72 : 16)
+                        .padding(.trailing, 16 + fullscreenSafeInsets.trailing)
+                        .padding(.bottom, (state == .reconnecting ? 72 : 16) + (showText ? 0 : fullscreenSafeInsets.bottom))
                 } else if platformIsTouch && !inWideStage && !inputReadOnly && !showText && !showCenterOverlay {
                     compactTouchFloatingBar
                         .padding(.horizontal, 14)

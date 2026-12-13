@@ -56,13 +56,19 @@ data class DesktopViewportState(
     val zoomPercentText: String
         get() = "${(scale * 100f).roundToInt()}%"
 
-    fun clamped(boxW: Float, boxH: Float): DesktopViewportState {
+    fun clamped(
+        boxW: Float,
+        boxH: Float,
+        imageW: Float = 0f,
+        imageH: Float = 0f,
+    ): DesktopViewportState {
         val s = scale.coerceIn(MIN_SCALE, MAX_SCALE)
         if (s <= 1.001f || boxW <= 0f || boxH <= 0f) {
             return DesktopViewportState()
         }
-        val maxX = maxOf(0f, boxW * (s - 1f) / 2f)
-        val maxY = maxOf(0f, boxH * (s - 1f) / 2f)
+        val (fittedW, fittedH) = fittedContentSize(boxW, boxH, imageW, imageH)
+        val maxX = maxOf(0f, (fittedW * s - boxW) / 2f)
+        val maxY = maxOf(0f, (fittedH * s - boxH) / 2f)
         return DesktopViewportState(
             scale = s,
             offsetX = offsetX.coerceIn(-maxX, maxX),
@@ -78,9 +84,11 @@ data class DesktopViewportState(
         panDy: Float,
         boxW: Float,
         boxH: Float,
+        imageW: Float = 0f,
+        imageH: Float = 0f,
     ): DesktopViewportState {
         if (!factor.isFinite() || factor <= 0f || boxW <= 0f || boxH <= 0f) {
-            return clamped(boxW, boxH)
+            return clamped(boxW, boxH, imageW, imageH)
         }
         val oldScale = maxOf(MIN_SCALE, scale)
         val nextScale = (oldScale * factor).coerceIn(MIN_SCALE, MAX_SCALE)
@@ -95,17 +103,29 @@ data class DesktopViewportState(
         val newAnchorY = anchorY + panDy
         val nextOffX = newAnchorX - cx - (contentX - cx) * nextScale
         val nextOffY = newAnchorY - cy - (contentY - cy) * nextScale
-        return DesktopViewportState(nextScale, nextOffX, nextOffY).clamped(boxW, boxH)
+        return DesktopViewportState(nextScale, nextOffX, nextOffY).clamped(boxW, boxH, imageW, imageH)
     }
 
-    fun applyingPan(dx: Float, dy: Float, boxW: Float, boxH: Float): DesktopViewportState {
+    fun applyingPan(
+        dx: Float,
+        dy: Float,
+        boxW: Float,
+        boxH: Float,
+        imageW: Float = 0f,
+        imageH: Float = 0f,
+    ): DesktopViewportState {
         if (!isZoomed) return DesktopViewportState()
-        return DesktopViewportState(scale, offsetX + dx, offsetY + dy).clamped(boxW, boxH)
+        return DesktopViewportState(scale, offsetX + dx, offsetY + dy).clamped(boxW, boxH, imageW, imageH)
     }
 
-    fun snappedAfterGesture(boxW: Float, boxH: Float): DesktopViewportState {
+    fun snappedAfterGesture(
+        boxW: Float,
+        boxH: Float,
+        imageW: Float = 0f,
+        imageH: Float = 0f,
+    ): DesktopViewportState {
         if (scale < SNAP_THRESHOLD) return DesktopViewportState()
-        return clamped(boxW, boxH)
+        return clamped(boxW, boxH, imageW, imageH)
     }
 
     fun viewportToContent(pos: Offset, boxW: Float, boxH: Float): Offset {
@@ -130,9 +150,62 @@ data class DesktopViewportState(
 
     companion object {
         const val MIN_SCALE = 1f
-        const val MAX_SCALE = 4f
+        const val MAX_SCALE = 6f
         const val SNAP_THRESHOLD = 1.03f
+
+        fun fittedContentSize(boxW: Float, boxH: Float, imageW: Float, imageH: Float): Pair<Float, Float> {
+            if (boxW <= 0f || boxH <= 0f) return 0f to 0f
+            if (imageW <= 0f || imageH <= 0f) return boxW to boxH
+            val fitScale = minOf(boxW / imageW, boxH / imageH)
+            return (imageW * fitScale) to (imageH * fitScale)
+        }
     }
+}
+
+data class DesktopLandscapeFullscreenState(
+    val isFullscreen: Boolean = false,
+    val autoEnteredByLandscape: Boolean = false,
+    val dismissedLandscapeAuto: Boolean = false,
+) {
+    fun onLandscapeChanged(isCompactLandscapeDesktop: Boolean): DesktopLandscapeFullscreenState {
+        if (isCompactLandscapeDesktop) {
+            return if (!isFullscreen && !dismissedLandscapeAuto) {
+                DesktopLandscapeFullscreenState(
+                    isFullscreen = true,
+                    autoEnteredByLandscape = true,
+                    dismissedLandscapeAuto = false,
+                )
+            } else {
+                this
+            }
+        }
+        return if (isFullscreen && autoEnteredByLandscape) {
+            DesktopLandscapeFullscreenState(
+                isFullscreen = false,
+                autoEnteredByLandscape = false,
+                dismissedLandscapeAuto = false,
+            )
+        } else {
+            copy(dismissedLandscapeAuto = false)
+        }
+    }
+
+    fun onUserSetFullscreen(wantFullscreen: Boolean, inCompactLandscape: Boolean): DesktopLandscapeFullscreenState =
+        if (wantFullscreen) {
+            DesktopLandscapeFullscreenState(
+                isFullscreen = true,
+                autoEnteredByLandscape = false,
+                dismissedLandscapeAuto = false,
+            )
+        } else {
+            DesktopLandscapeFullscreenState(
+                isFullscreen = false,
+                autoEnteredByLandscape = false,
+                dismissedLandscapeAuto = inCompactLandscape,
+            )
+        }
+
+    fun reset(): DesktopLandscapeFullscreenState = DesktopLandscapeFullscreenState()
 }
 
 data class DesktopVirtualCursorState(

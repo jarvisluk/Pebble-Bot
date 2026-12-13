@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -282,10 +283,12 @@ internal fun StageDesktopCanvas(
             .fillMaxSize()
             .background(stageBg),
     ) {
+        val fullscreenCutoutModifier = if (isFullscreen) Modifier.displayCutoutPadding() else Modifier
         if (store.activeDesktopTarget.temporary) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .then(fullscreenCutoutModifier)
                     .padding(horizontal = 12.dp, vertical = 4.dp)
                     .clip(RoundedCornerShape(12.dp))
                     .background(pillBg)
@@ -319,6 +322,7 @@ internal fun StageDesktopCanvas(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .then(fullscreenCutoutModifier)
                     .padding(horizontal = 12.dp, vertical = 4.dp)
                     .clip(RoundedCornerShape(12.dp))
                     .background(pillBg)
@@ -416,6 +420,24 @@ internal fun StageDesktopCanvas(
                 DesktopDoubleTapTracker(maxDistancePx = 28f * density.density)
             }
             val lastTrackpadTapMs = remember { mutableLongStateOf(-10_000L) }
+            var lastBoxSize by remember { mutableStateOf(0f to 0f) }
+
+            LaunchedEffect(boxW, boxH) {
+                if (boxW <= 0f || boxH <= 0f) return@LaunchedEffect
+                val (prevW, prevH) = lastBoxSize
+                lastBoxSize = boxW to boxH
+                if (prevW > 0f && prevH > 0f) {
+                    val wasLandscape = prevW > prevH
+                    val nowLandscape = boxW > boxH
+                    if (wasLandscape != nowLandscape) {
+                        viewport = DesktopViewportState()
+                    } else if (viewport.isZoomed) {
+                        val iw = (currentMeta?.imageWidth ?: 0.0).toFloat()
+                        val ih = (currentMeta?.imageHeight ?: 0.0).toFloat()
+                        viewport = viewport.clamped(boxW, boxH, iw, ih)
+                    }
+                }
+            }
 
             fun mapScreenPoint(pos: Offset, clamp: Boolean = false): MappedDesktopPoint? {
                 val contentPos = currentViewport.viewportToContent(pos, currentBoxW, currentBoxH)
@@ -625,6 +647,8 @@ internal fun StageDesktopCanvas(
                                                 if (distChange >= pinchThresholdPx) {
                                                     isPinchPan = true
                                                     val factor = dist / maxOf(1f, twoFingerLastDist)
+                                                    val iw = (currentMeta?.imageWidth ?: 0.0).toFloat()
+                                                    val ih = (currentMeta?.imageHeight ?: 0.0).toFloat()
                                                     viewport = currentViewport.applyingZoom(
                                                         factor = factor,
                                                         anchorX = twoFingerLastMid.x,
@@ -633,11 +657,15 @@ internal fun StageDesktopCanvas(
                                                         panDy = panDy,
                                                         boxW = currentBoxW,
                                                         boxH = currentBoxH,
+                                                        imageW = iw,
+                                                        imageH = ih,
                                                     )
                                                 } else if (totalPan >= twoFingerPanThresholdPx) {
                                                     if (currentViewport.isZoomed) {
                                                         isPinchPan = true
-                                                        viewport = currentViewport.applyingPan(panDx, panDy, currentBoxW, currentBoxH)
+                                                        val iw = (currentMeta?.imageWidth ?: 0.0).toFloat()
+                                                        val ih = (currentMeta?.imageHeight ?: 0.0).toFloat()
+                                                        viewport = currentViewport.applyingPan(panDx, panDy, currentBoxW, currentBoxH, iw, ih)
                                                     } else {
                                                         isTwoFingerScroll = true
                                                         emitWheel(panDx, panDy, mid)
@@ -645,6 +673,8 @@ internal fun StageDesktopCanvas(
                                                 }
                                             } else if (isPinchPan) {
                                                 val factor = dist / maxOf(1f, twoFingerLastDist)
+                                                val iw = (currentMeta?.imageWidth ?: 0.0).toFloat()
+                                                val ih = (currentMeta?.imageHeight ?: 0.0).toFloat()
                                                 viewport = currentViewport.applyingZoom(
                                                     factor = factor,
                                                     anchorX = twoFingerLastMid.x,
@@ -653,6 +683,8 @@ internal fun StageDesktopCanvas(
                                                     panDy = panDy,
                                                     boxW = currentBoxW,
                                                     boxH = currentBoxH,
+                                                    imageW = iw,
+                                                    imageH = ih,
                                                 )
                                             } else if (isTwoFingerScroll) {
                                                 if (abs(panDx) > 1.5f || abs(panDy) > 1.5f) {
@@ -743,7 +775,9 @@ internal fun StageDesktopCanvas(
                                     virtualCursor = currentCursor.copy(dragging = false)
                                 }
                                 if (isPinchPan) {
-                                    viewport = currentViewport.snappedAfterGesture(currentBoxW, currentBoxH)
+                                    val iw = (currentMeta?.imageWidth ?: 0.0).toFloat()
+                                    val ih = (currentMeta?.imageHeight ?: 0.0).toFloat()
+                                    viewport = currentViewport.snappedAfterGesture(currentBoxW, currentBoxH, iw, ih)
                                 }
                             }
 
@@ -859,6 +893,7 @@ internal fun StageDesktopCanvas(
                     Box(
                         modifier = Modifier
                             .align(Alignment.TopStart)
+                            .then(fullscreenCutoutModifier)
                             .padding(8.dp)
                             .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                             .clickable(role = Role.Button) {
@@ -1264,6 +1299,7 @@ internal fun StageDesktopCanvas(
                         shadowElevation = 6.dp,
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
+                            .displayCutoutPadding()
                             .padding(12.dp),
                     ) {
                         Row(
@@ -1468,6 +1504,7 @@ internal fun StageDesktopCanvas(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .then(fullscreenCutoutModifier)
                     .padding(top = 6.dp, bottom = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {

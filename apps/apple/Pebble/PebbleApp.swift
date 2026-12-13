@@ -1007,6 +1007,9 @@ struct RootView: View {
     @Environment(HubStore.self) private var hub
     @Environment(Router.self) private var router
     @Environment(\.horizontalSizeClass) private var hsc
+    #if os(iOS)
+    @Environment(\.verticalSizeClass) private var vsc
+    #endif
     @Environment(\.scenePhase) private var phase
     @Environment(\.hubWindowVisible) private var windowVisible
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -1029,7 +1032,10 @@ struct RootView: View {
         let compact = false
         let macStage = true
         #else
-        let compact = hsc == .compact
+        let compact = hubIsCompactSizeClass(
+            horizontalIsCompact: hsc == .compact,
+            verticalIsCompact: vsc == .compact
+        )
         let macStage = false
         #endif
         @Bindable var r = router
@@ -1143,6 +1149,7 @@ struct RootView: View {
                     }
                     .environment(\.palette, palette)
                     .environment(\.hubCompact, compact)
+                    .hubCompactHorizontalSizeClassOverride(compact, fallback: hsc)
                     .environment(\.hubWindowVisible, windowVisible)
                     .environment(router)
                     .environment(hub)
@@ -1165,6 +1172,7 @@ struct RootView: View {
         .dynamicTypeSize(...DynamicTypeSize.accessibility3)
         .environment(\.palette, palette)
         .environment(\.hubCompact, compact)
+        .hubCompactHorizontalSizeClassOverride(compact, fallback: hsc)
         .environment(\.colorScheme, resolvedScheme)
         .sheet(item: $r.sheet) { route in
             SheetHost(route: route)
@@ -1176,6 +1184,7 @@ struct RootView: View {
                 )
                 .environment(\.palette, palette)
                 .environment(\.hubCompact, compact)
+                .hubCompactHorizontalSizeClassOverride(compact, fallback: hsc)
                 .environment(\.hubWindowVisible, windowVisible)
                 .environment(router)
                 .environment(hub)
@@ -1200,6 +1209,7 @@ struct RootView: View {
             .deepLinkConfirmationAlerts(active: true)
             .environment(\.palette, palette)
             .environment(\.hubCompact, compact)
+            .hubCompactHorizontalSizeClassOverride(compact, fallback: hsc)
             .environment(\.hubWindowVisible, windowVisible)
             .environment(router)
             .environment(hub)

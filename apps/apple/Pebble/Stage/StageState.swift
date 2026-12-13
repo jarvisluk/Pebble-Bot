@@ -400,6 +400,7 @@ enum DesktopFullscreenAction: Equatable, Sendable {
     case togglePage
     case toggleDisplay
     case systemFullscreenChanged(Bool)
+    case landscapeChanged(Bool)
     case reset
 }
 
@@ -413,6 +414,8 @@ struct DesktopFullscreenState: Equatable, Sendable {
     var mode: DesktopFullscreenMode = .none
     var enteredSystemByStage: Bool = false
     var pendingModeAfterSystemExit: DesktopFullscreenMode? = nil
+    var autoEnteredByLandscape: Bool = false
+    var dismissedLandscapeAuto: Bool = false
 }
 
 struct DesktopFullscreenTransition: Equatable, Sendable {
@@ -425,7 +428,8 @@ enum DesktopFullscreenReducer {
         state: DesktopFullscreenState,
         action: DesktopFullscreenAction,
         supportsDisplay: Bool,
-        windowIsSystemFullscreen: Bool
+        windowIsSystemFullscreen: Bool,
+        inCompactLandscape: Bool = false
     ) -> DesktopFullscreenTransition {
         switch action {
         case .togglePage:
@@ -437,7 +441,10 @@ enum DesktopFullscreenReducer {
                 )
             case .page:
                 return DesktopFullscreenTransition(
-                    next: DesktopFullscreenState(mode: .none),
+                    next: DesktopFullscreenState(
+                        mode: .none,
+                        dismissedLandscapeAuto: inCompactLandscape
+                    ),
                     effect: .none
                 )
             case .display:
@@ -463,7 +470,8 @@ enum DesktopFullscreenReducer {
                     state: state,
                     action: .togglePage,
                     supportsDisplay: false,
-                    windowIsSystemFullscreen: windowIsSystemFullscreen
+                    windowIsSystemFullscreen: windowIsSystemFullscreen,
+                    inCompactLandscape: inCompactLandscape
                 )
             }
             if state.mode == .display {
@@ -483,6 +491,28 @@ enum DesktopFullscreenReducer {
                 next: DesktopFullscreenState(mode: .display, enteredSystemByStage: true),
                 effect: .enterSystemFullscreen
             )
+
+        case let .landscapeChanged(isCompactLandscapeDesktop):
+            if isCompactLandscapeDesktop {
+                if state.mode == .none && !state.dismissedLandscapeAuto {
+                    return DesktopFullscreenTransition(
+                        next: DesktopFullscreenState(
+                            mode: .page,
+                            autoEnteredByLandscape: true,
+                            dismissedLandscapeAuto: false
+                        ),
+                        effect: .none
+                    )
+                }
+                return DesktopFullscreenTransition(next: state, effect: .none)
+            }
+            var next = state
+            next.dismissedLandscapeAuto = false
+            if next.mode == .page && next.autoEnteredByLandscape {
+                next.mode = .none
+                next.autoEnteredByLandscape = false
+            }
+            return DesktopFullscreenTransition(next: next, effect: .none)
 
         case let .systemFullscreenChanged(isSystem):
             if !isSystem {

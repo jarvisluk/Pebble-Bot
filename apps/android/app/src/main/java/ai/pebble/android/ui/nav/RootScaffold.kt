@@ -792,6 +792,15 @@ internal fun dispatchConnectedDeepLink(
     }
 }
 
+internal fun isCompactViewport(widthDp: Float, heightDp: Float): Boolean =
+    widthDp < 600f || heightDp < 480f
+
+internal fun isWideStageViewport(widthDp: Float, heightDp: Float): Boolean =
+    widthDp >= 840f && heightDp >= 480f
+
+internal fun isCompactLandscapeViewport(widthDp: Float, heightDp: Float): Boolean =
+    heightDp > 0f && heightDp < 480f && widthDp > heightDp
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalComposeUiApi::class)
 @Composable
 fun RootScaffold(
@@ -855,7 +864,7 @@ fun RootScaffold(
             .semantics { testTagsAsResourceId = true }
             .background(p.page),
     ) {
-        val compact = maxWidth < 600.dp
+        val compact = isCompactViewport(maxWidth.value, maxHeight.value)
         SideEffect { router.isCompact = compact }
         val hasInspectorSpace = maxWidth >= 1000.dp
         val sidebarWidth = if (maxWidth >= 1000.dp) 280.dp else 260.dp
