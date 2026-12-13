@@ -1603,6 +1603,7 @@ internal val zhStrings: Map<String, String> = mapOf(
     "ubReopenBtn" to "重新打开引导",
     "unavailable" to "不可用",
     "unpinBot" to "取消置顶",
+    "unreadMessages" to "有未读消息",
     "unsavedDesc" to "当前设置尚未保存，离开前要保存吗？",
     "unsavedTitle" to "有未保存的更改",
     "updateApplyBtn" to "更新并重启",

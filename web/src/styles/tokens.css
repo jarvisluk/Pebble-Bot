@@ -14,7 +14,9 @@
   --sel: #e6e6eb;
   --bot-accent: var(--accent);
   --bot-accent-text: var(--accent-text);
-  --bot-accent-soft: color-mix(in srgb, var(--bot-accent) 14%, #ffffff);
+  --bot-soft-mix: 24%;
+  --bot-soft-base: #ffffff;
+  --bot-accent-soft: color-mix(in srgb, var(--bot-accent) var(--bot-soft-mix), var(--bot-soft-base));
   --bot-collab-bg-mix: 16%;
   --bot-collab-ink-mix: 62%;
   --bot-collab-ink-base: var(--text);
@@ -101,7 +103,9 @@
     --accent: #f3f1ee;
     --accent-text: #171717;
     --accent-soft: #2a2a2a;
-    --bot-accent-soft: #2a2a2a;
+    --bot-soft-mix: 34%;
+    --bot-soft-base: #141416;
+    --bot-accent-soft: color-mix(in srgb, var(--bot-accent) var(--bot-soft-mix), var(--bot-soft-base));
     --bot-collab-bg-mix: 28%;
     --bot-collab-ink-mix: 72%;
     --bot-collab-ink-base: #ffffff;
@@ -146,7 +150,9 @@ html[data-theme="dark"] {
   --accent: #f3f1ee;
   --accent-text: #171717;
   --accent-soft: #2a2a2a;
-  --bot-accent-soft: #2a2a2a;
+  --bot-soft-mix: 34%;
+  --bot-soft-base: #141416;
+  --bot-accent-soft: color-mix(in srgb, var(--bot-accent) var(--bot-soft-mix), var(--bot-soft-base));
   --bot-collab-bg-mix: 28%;
   --bot-collab-ink-mix: 72%;
   --bot-collab-ink-base: #ffffff;

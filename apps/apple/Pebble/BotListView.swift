@@ -267,7 +267,7 @@ struct BotListView: View {
                     } label: {
                         Label(hub.t(isUnread ? "markRead" : "markUnread"), systemImage: isUnread ? "envelope.open" : "envelope.badge")
                     }
-                    .tint(p.lilacInk)
+                    .tint(p.danger)
                 }
                 .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                     if hub.bots.count > 1 {
@@ -789,10 +789,11 @@ struct BotRow: View {
                         .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
                     Spacer(minLength: 4)
                     if unread > 0 {
-                        Text(unread > 99 ? "99+" : "\(unread)")
-                            .font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(p.lilacInk)
-                            .padding(.horizontal, 6).frame(minWidth: 20, minHeight: 18)
-                            .background(p.lilac, in: Capsule())
+                        Circle()
+                            .fill(p.danger)
+                            .frame(width: 8, height: 8)
+                            .padding(.trailing, 2)
+                            .accessibilityLabel(hub.t("unreadMessages"))
                     }
                 }
             }

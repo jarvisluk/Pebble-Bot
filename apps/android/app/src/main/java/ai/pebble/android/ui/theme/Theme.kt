@@ -162,7 +162,7 @@ data class PebblePalette(
         return BotAccent(
             accent = colorFromHex(hex),
             onAccent = contrastText(hex),
-            soft = colorFromHex(if (dark) "#2a2a2a" else mixHex(hex, "#ffffff", 0.14)),
+            soft = colorFromHex(if (dark) mixHex(hex, "#141416", 0.34) else mixHex(hex, "#ffffff", 0.24)),
             collabBg = colorFromHex(if (dark) mixHex(hex, "#171717", 0.28) else mixHex(hex, "#ffffff", 0.16)),
             collabInk = colorFromHex(if (dark) mixHex(hex, "#ffffff", 0.72) else mixHex(hex, "#171717", 0.62)),
         )

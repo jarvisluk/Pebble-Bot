@@ -1603,6 +1603,7 @@ internal val enStrings: Map<String, String> = mapOf(
     "ubReopenBtn" to "Reopen Wizard",
     "unavailable" to "Unavailable",
     "unpinBot" to "Unpin",
+    "unreadMessages" to "Unread messages",
     "unsavedDesc" to "Your settings have unsaved changes. Save before leaving?",
     "unsavedTitle" to "Unsaved Changes",
     "updateApplyBtn" to "Update & Restart",

@@ -697,11 +697,6 @@ struct ChatView: View {
                     bottomId: "bottom",
                     fallbackProxy: proxy
                 )
-                .hubOnScrollAwayFromBottom { zone in
-                    guard !isJumpingToLatest else { return }
-                    if zone == .far && isPinnedToBottom { return }
-                    setAwayFromBottom(ChatSearchLogic.nextAwayFromBottom(current: awayFromBottom, zone: zone))
-                }
                 .hubChatScrollObserver(
                     onPinChanged: { pinned in
                         if !isJumpingToLatest {
@@ -713,6 +708,10 @@ struct ChatView: View {
                         if isPinnedToBottom && !isJumpingToLatest {
                             requestScrollToBottom(proxy: proxy, animated: false, force: false)
                         }
+                    },
+                    onScrollZoneChanged: { zone in
+                        guard !isJumpingToLatest else { return }
+                        setAwayFromBottom(ChatSearchLogic.nextAwayFromBottom(current: awayFromBottom, zone: zone))
                     },
                     onUserScrollStart: {
                         if isJumpingToLatest {

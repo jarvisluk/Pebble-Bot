@@ -353,14 +353,17 @@ struct HubSheetScaffold<Content: View>: View {
 private struct HubChatScrollMetrics: Equatable {
     let isNearBottom: Bool
     let isCloseToBottom: Bool
+    let scrollZone: ChatSearchLogic.ScrollZone
     let contentHeightBucket: Int
     let containerWidthBucket: Int
+    let offsetBucket: Int
     let needsBottomSnap: Bool
 }
 
 private struct HubChatScrollObserverModifier: ViewModifier {
     var onPinChanged: (Bool) -> Void
     var onContentHeightChanged: () -> Void
+    var onScrollZoneChanged: ((ChatSearchLogic.ScrollZone) -> Void)? = nil
     var onUserScrollStart: (() -> Void)? = nil
     @State private var userScrolling = false
 
@@ -378,23 +381,39 @@ private struct HubChatScrollObserverModifier: ViewModifier {
                     let dist = max(0, geo.contentSize.height - visibleBottom)
                     let heightBucket = Int((geo.contentSize.height / 4.0).rounded())
                     let widthBucket = Int((geo.containerSize.width / 2.0).rounded())
+                    let offsetBucket = Int((geo.contentOffset.y / 4.0).rounded())
+                    let zone = ChatSearchLogic.scrollZone(distance: Double(dist), viewport: Double(geo.containerSize.height))
                     return HubChatScrollMetrics(
                         isNearBottom: dist <= 96,
                         isCloseToBottom: dist <= 40,
+                        scrollZone: zone,
                         contentHeightBucket: heightBucket,
                         containerWidthBucket: widthBucket,
+                        offsetBucket: offsetBucket,
                         needsBottomSnap: dist > 4
                     )
                 } action: { oldVal, newVal in
                     let resized = oldVal.containerWidthBucket != newVal.containerWidthBucket
-                    if userScrolling {
-                        if !newVal.isNearBottom {
-                            onPinChanged(false)
-                        } else if newVal.isCloseToBottom {
-                            onPinChanged(true)
+                    let pureGrowth = ChatSearchLogic.isPureContentGrowth(
+                        prevHeightBucket: oldVal.contentHeightBucket,
+                        nextHeightBucket: newVal.contentHeightBucket,
+                        prevOffsetBucket: oldVal.offsetBucket,
+                        nextOffsetBucket: newVal.offsetBucket,
+                        userScrolling: userScrolling
+                    )
+                    if pureGrowth {
+                        if !resized && newVal.needsBottomSnap {
+                            onContentHeightChanged()
                         }
+                        return
+                    }
+                    if !newVal.isNearBottom {
+                        onPinChanged(false)
                     } else if newVal.isCloseToBottom {
                         onPinChanged(true)
+                    }
+                    if newVal.scrollZone != oldVal.scrollZone || newVal.scrollZone == .far {
+                        onScrollZoneChanged?(newVal.scrollZone)
                     }
                     if !resized && oldVal.contentHeightBucket != newVal.contentHeightBucket && !userScrolling && newVal.needsBottomSnap {
                         onContentHeightChanged()
@@ -483,11 +502,13 @@ extension View {
     func hubChatScrollObserver(
         onPinChanged: @escaping (Bool) -> Void,
         onContentHeightChanged: @escaping () -> Void,
+        onScrollZoneChanged: ((ChatSearchLogic.ScrollZone) -> Void)? = nil,
         onUserScrollStart: (() -> Void)? = nil
     ) -> some View {
         modifier(HubChatScrollObserverModifier(
             onPinChanged: onPinChanged,
             onContentHeightChanged: onContentHeightChanged,
+            onScrollZoneChanged: onScrollZoneChanged,
             onUserScrollStart: onUserScrollStart
         ))
     }

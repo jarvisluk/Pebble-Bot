@@ -227,7 +227,7 @@
 .ac-opt.on,
 .ac-opt.on:hover:not(:disabled),
 .desk-chat-pane .ac-opt.on:hover:not(:disabled) {
-  background: var(--bot-accent-soft, var(--accent-soft));
+  background: color-mix(in srgb, var(--bot-accent) var(--bot-soft-mix), var(--bot-soft-base));
 }
 
 .ac-opt-radio {

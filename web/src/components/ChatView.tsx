@@ -305,11 +305,13 @@ export const ChatView: React.FC<ChatViewProps> = ({
     };
     sc.addEventListener('wheel', onInterrupt, { passive: true });
     sc.addEventListener('touchstart', onInterrupt, { passive: true });
+    sc.addEventListener('touchmove', onInterrupt, { passive: true });
     sc.addEventListener('pointerdown', onInterrupt, { passive: true });
     sc.addEventListener('scrollend', onScrollEnd, { passive: true });
     return () => {
       sc.removeEventListener('wheel', onInterrupt);
       sc.removeEventListener('touchstart', onInterrupt);
+      sc.removeEventListener('touchmove', onInterrupt);
       sc.removeEventListener('pointerdown', onInterrupt);
       sc.removeEventListener('scrollend', onScrollEnd);
       cancelJumpToBottom();
@@ -350,7 +352,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
       jumpSettleTimerRef.current = window.setTimeout(() => {
         jumpingToBottomRef.current = false;
         jumpSettleTimerRef.current = 0;
-      }, 900);
+        handleScrollContainer();
+      }, 650);
     } else if (typeof sc.scrollTo === 'function') {
       sc.scrollTo({ top: sc.scrollHeight, behavior: 'auto' });
     } else {
@@ -471,13 +474,13 @@ export const ChatView: React.FC<ChatViewProps> = ({
     }
     const composerH = composerWrapRef.current?.offsetHeight ?? 0;
     const visibleH = Math.max(160, sc.clientHeight - composerH);
-    const farThreshold = Math.max(200, visibleH * 0.55);
+    const farThreshold = Math.min(360, Math.max(200, visibleH * 0.45));
     if (dist > farThreshold) {
       if (!awayBaselineRef.current) {
         awayBaselineRef.current = new Set(messagesRef.current.map((m) => m.id));
         setAwayFromBottom(true);
       }
-    } else if (dist < 160 && awayBaselineRef.current) {
+    } else if (dist < 120 && awayBaselineRef.current) {
       awayBaselineRef.current = null;
       setAwayFromBottom(false);
     }

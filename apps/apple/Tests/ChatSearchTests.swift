@@ -88,18 +88,32 @@ enum ChatSearchTests {
         expectEqual(ChatSearchLogic.newMessageCount(baseline: nil, messages: later), 0, "no baseline means at bottom")
         expectEqual(ChatSearchLogic.newMessageCount(baseline: Set(later.map(\.id)), messages: later), 0, "nothing new")
 
-        // Away-from-bottom threshold and auto-follow.
-        expectEqual(ChatSearchLogic.isAwayFromBottom(distance: 200, viewport: 200), false, "small viewport uses 240 floor")
-        expectEqual(ChatSearchLogic.isAwayFromBottom(distance: 241, viewport: 200), true, "beyond floor is away")
-        expectEqual(ChatSearchLogic.isAwayFromBottom(distance: 700, viewport: 1000), false, "within 0.8 screen")
-        expectEqual(ChatSearchLogic.isAwayFromBottom(distance: 801, viewport: 1000), true, "beyond 0.8 screen")
-        expectEqual(ChatSearchLogic.scrollZone(distance: 100, viewport: 1000), .nearBottom, "under 160 is nearBottom")
-        expectEqual(ChatSearchLogic.scrollZone(distance: 200, viewport: 1000), .middle, "160..800 is middle")
-        expectEqual(ChatSearchLogic.scrollZone(distance: 801, viewport: 1000), .far, "above 800 is far")
+        expectEqual(ChatSearchLogic.isAwayFromBottom(distance: 190, viewport: 200), false, "small viewport uses 200 floor")
+        expectEqual(ChatSearchLogic.isAwayFromBottom(distance: 201, viewport: 200), true, "beyond floor is away")
+        expectEqual(ChatSearchLogic.isAwayFromBottom(distance: 350, viewport: 1000), false, "within 360 cap")
+        expectEqual(ChatSearchLogic.isAwayFromBottom(distance: 361, viewport: 1000), true, "beyond 360 cap")
+        expectEqual(ChatSearchLogic.scrollZone(distance: 100, viewport: 1000), .nearBottom, "under 120 is nearBottom")
+        expectEqual(ChatSearchLogic.scrollZone(distance: 200, viewport: 1000), .middle, "120..360 is middle")
+        expectEqual(ChatSearchLogic.scrollZone(distance: 361, viewport: 1000), .far, "above 360 is far")
         expectEqual(ChatSearchLogic.nextAwayFromBottom(current: false, zone: .middle), false, "middle keeps false")
         expectEqual(ChatSearchLogic.nextAwayFromBottom(current: false, zone: .far), true, "far enters away")
         expectEqual(ChatSearchLogic.nextAwayFromBottom(current: true, zone: .middle), true, "middle keeps true")
         expectEqual(ChatSearchLogic.nextAwayFromBottom(current: true, zone: .nearBottom), false, "nearBottom exits away")
+        expectEqual(
+            ChatSearchLogic.isPureContentGrowth(prevHeightBucket: 100, nextHeightBucket: 130, prevOffsetBucket: 80, nextOffsetBucket: 80, userScrolling: false),
+            true,
+            "streaming growth without upward scroll stays pinned"
+        )
+        expectEqual(
+            ChatSearchLogic.isPureContentGrowth(prevHeightBucket: 100, nextHeightBucket: 100, prevOffsetBucket: 80, nextOffsetBucket: 40, userScrolling: false),
+            false,
+            "upward wheel scroll without phase transition unpins immediately"
+        )
+        expectEqual(
+            ChatSearchLogic.isPureContentGrowth(prevHeightBucket: 100, nextHeightBucket: 130, prevOffsetBucket: 80, nextOffsetBucket: 50, userScrolling: false),
+            false,
+            "upward scroll during growth unpins immediately"
+        )
 
         print("ChatSearchTests: \(passed) passed, \(failed) failed")
         if failed > 0 {
