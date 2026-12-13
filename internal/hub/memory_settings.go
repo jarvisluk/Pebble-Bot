@@ -63,6 +63,7 @@ type MemoryConfigPatch struct {
 }
 
 func (h *Hub) MemoryConfig() RedactedMemoryConfig {
+	h.ReconcileMeshEmbeddingPolicy()
 	h.lanesMu.RLock()
 	m := h.cfg.Memory
 	cfgPath := h.cfg.ConfigPath
@@ -146,6 +147,25 @@ func (h *Hub) SetMemoryConfig(patch MemoryConfigPatch) error {
 		return err
 	}
 
+	var publishEmb *config.MemoryEmbedConfig
+	if patch.Embedding != nil {
+		prevPol := meshEmbeddingPolicyFromConfig(prevExpanded)
+		nextPol := meshEmbeddingPolicyFromConfig(nextExpanded)
+		clusterPatched := patch.Embedding.Enabled != nil ||
+			patch.Embedding.Provider != nil ||
+			patch.Embedding.LocalModel != nil ||
+			patch.Embedding.BaseURL != nil ||
+			patch.Embedding.Model != nil
+		if !meshEmbeddingPolicyFieldsEqual(prevPol, nextPol) || (clusterPatched && nextPol.UpdatedAt == "") {
+			if nextExpanded.Embedding == nil {
+				nextExpanded.Embedding = &config.MemoryEmbedConfig{}
+			}
+			nextExpanded.Embedding.UpdatedAt = nextMonotonicEmbedTimestamp(prevPol.UpdatedAt)
+			cp := *nextExpanded.Embedding
+			publishEmb = &cp
+		}
+	}
+
 	if h.cfg.ConfigPath != "" {
 		err := config.UpdateRaw(h.cfg, func(raw *config.HubConfig) error {
 			raw.Memory = mergeMemoryConfigOnDisk(raw.Memory, prevExpanded, nextExpanded, patch)
@@ -162,6 +182,9 @@ func (h *Hub) SetMemoryConfig(patch MemoryConfigPatch) error {
 	engineCfg := buildMemoryEngineConfig(nextExpanded, "")
 	h.lanesMu.Unlock()
 
+	if publishEmb != nil {
+		h.recordMeshEmbeddingPolicyToEventLog(publishEmb)
+	}
 	if memStore != nil {
 		memStore.UpdateConfig(engineCfg)
 		h.maybeKickMeshBackgroundEmbed()
@@ -319,6 +342,9 @@ func mergeMemoryConfigOnDisk(curDisk, prevExpanded, nextExpanded *config.MemoryC
 		}
 		if nextExpanded.Embedding.LocalModel != "" {
 			out.Embedding.LocalModel = nextExpanded.Embedding.LocalModel
+		}
+		if nextExpanded.Embedding.UpdatedAt != "" {
+			out.Embedding.UpdatedAt = nextExpanded.Embedding.UpdatedAt
 		}
 		if nextExpanded.Embedding.IdleTimeoutSec > 0 || (patch.Embedding != nil && patch.Embedding.IdleTimeoutSec != nil) {
 			out.Embedding.IdleTimeoutSec = nextExpanded.Embedding.IdleTimeoutSec

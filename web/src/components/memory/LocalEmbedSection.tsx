@@ -7,11 +7,12 @@ import type {
 } from '../../types';
 import { translate } from '../../lib/i18n';
 import {
-  allRemoteMeshEmbedPeers,
   calcInstallProgressPercent,
   formatInstallByteProgress,
   formatLocalModelSpecs,
-  isModelActiveViaMesh,
+  installedDeviceLabelsForModel,
+  isBuiltinModelSelected,
+  isSemanticReady,
   localEmbedStageKey,
   MAX_LOCAL_EMBED_IDLE_SEC,
   remoteMeshPeersForModel,
@@ -31,9 +32,9 @@ interface LocalEmbedSectionProps {
   lang: ResolvedLang;
   onIdleSecChange: (value: string) => void;
   onMirrorUrlChange: (value: string) => void;
-  onInstallModel: (modelId: string) => void;
+  onInstallModel: (modelId: string, activate: boolean) => void;
   onCancelInstall: () => void;
-  onUseModel: (model: LocalEmbedModelInfo, viaMesh?: boolean) => void;
+  onUseModel: (model: LocalEmbedModelInfo) => void;
   onUninstallModel: (model: LocalEmbedModelInfo) => void;
   onUnloadServer: () => void;
 }
@@ -70,70 +71,30 @@ export const LocalEmbedSection: React.FC<LocalEmbedSectionProps> = ({
   const stageKey = localEmbedStageKey(install?.stage);
   const stageText = stageKey ? t(stageKey) : install?.stage || '';
   const models = localEmbed?.models || [];
-  const remoteMeshPeers = allRemoteMeshEmbedPeers(semantic);
-  const remoteMeshNames = remoteMeshPeers.map((p) => p.name || p.peerId).join(', ');
   const busyOther =
     installingModelId !== null || switchingModelId !== null || uninstallingModelId !== null;
+  const canLocalInstall = Boolean(localEmbed?.supported || localEmbed?.runtimeInstalled);
+  const semanticReady = isSemanticReady(semantic);
 
   return (
     <div className="set-stack" id="sMemLocalPanel">
       <div className="hint">{t('memLocalHint')}</div>
 
-      {localEmbed && !localEmbed.supported && (
-        <div className="note" id="sMemLocalUnsupported">
-          {t('memLocalUnsupported')}
-        </div>
-      )}
-
-      {localEmbed ? (
-        <div className="mem-local-status">
-          <div className="row-inline-sm row-wrap">
-            <span
-              id="sMemLocalRuntimePill"
-              className={`mp${localEmbed.runtimeInstalled ? ' ok' : ''}`}
-            >
-              {localEmbed.runtimeInstalled
-                ? t('memLocalRuntimeReady')
-                : t('memLocalRuntimeMissing')}
-            </span>
-            <span
-              id="sMemLocalProcPill"
-              className={`mp${localEmbed.running ? ' ok' : ''}`}
-            >
-              {localEmbed.running ? t('memLocalProcRunning') : t('memLocalProcIdle')}
-            </span>
-            {remoteMeshNames && (
-              <span id="sMemMeshReadyPill" className="mp ok">
-                {t('memSemanticMeshReady', { peers: remoteMeshNames })}
-              </span>
-            )}
-          </div>
-          {localEmbed.running && (
-            <button
-              type="button"
-              id="sMemLocalUnload"
-              className="mp"
-              disabled={unloadingServer}
-              onClick={onUnloadServer}
-            >
-              {unloadingServer ? t('memLocalUnloading') : t('memLocalUnloadBtn')}
-            </button>
-          )}
-        </div>
-      ) : (
-        loading && <div className="hint">{t('loadingEllipsis')}</div>
-      )}
-
-      {models.length > 0 && (
+      {models.length > 0 ? (
         <div className="mem-local-models" id="sMemLocalModels">
           {models.map((m) => {
             const isDownloadingThis = Boolean(anyInstallActive && install?.modelId === m.id);
-            const isReady = Boolean(m.installed && localEmbed?.runtimeInstalled);
-            const isActive = Boolean(m.active);
-            const modelMeshPeers = remoteMeshPeersForModel(semantic, m.id);
-            const modelMeshNames = modelMeshPeers.map((p) => p.name || p.peerId).join(', ');
-            const isMeshActive = isModelActiveViaMesh(semantic, m.id, isReady);
-            const activeMeshPeer = semantic?.routePeerName || modelMeshPeers[0]?.name || '';
+            const isLocalReady = Boolean(m.installed && localEmbed?.runtimeInstalled);
+            const remotePeers = remoteMeshPeersForModel(semantic, m.id);
+            const hasAnyProvider = isLocalReady || remotePeers.length > 0;
+            const isSelected = isBuiltinModelSelected(semantic, m.id) || Boolean(m.active);
+            const installedLabels = installedDeviceLabelsForModel(
+              semantic,
+              m.id,
+              isLocalReady,
+              t('memEmbedThisDevice')
+            );
+            const routePeer = semantic?.routePeerName || remotePeers[0]?.name || '';
             const specs = formatLocalModelSpecs(m);
 
             return (
@@ -145,17 +106,22 @@ export const LocalEmbedSection: React.FC<LocalEmbedSectionProps> = ({
                       {m.recommended && (
                         <span className="mp">{t('memLocalRecommended')}</span>
                       )}
-                      {m.installed && !isActive && (
-                        <span className="mp">{t('memLocalInstalled')}</span>
-                      )}
-                      {isMeshActive && activeMeshPeer && (
+                      {isSelected && semanticReady && semantic?.routeIsLocal !== true && routePeer && (
                         <span className="mp ok">
-                          {t('memMeshActiveOn', { peer: activeMeshPeer })}
+                          {t('memEmbedActivePeer', { peer: routePeer })}
                         </span>
                       )}
-                      {modelMeshNames && !isMeshActive && (
+                      {isSelected && semanticReady && (semantic?.routeIsLocal === true || !routePeer) && (
+                        <span className="mp ok">{t('memEmbedActiveLocal')}</span>
+                      )}
+                      {isSelected && !semanticReady && (
+                        <span className="mp warn">{t('memEmbedActiveWaiting')}</span>
+                      )}
+                      {installedLabels.length > 0 && (
                         <span className="mp">
-                          {t('memMeshAvailableOn', { peers: modelMeshNames })}
+                          {t('memEmbedInstalledOn', {
+                            devices: installedLabels.join(', '),
+                          })}
                         </span>
                       )}
                     </div>
@@ -173,34 +139,47 @@ export const LocalEmbedSection: React.FC<LocalEmbedSectionProps> = ({
                       >
                         {cancellingInstall ? t('memLocalCancelling') : t('cancel')}
                       </button>
-                    ) : !isReady ? (
+                    ) : (
                       <>
-                        {modelMeshPeers.length > 0 && !isMeshActive && (
+                        {!isSelected && hasAnyProvider && (
                           <button
                             type="button"
-                            id={`sMemMeshUse_${m.id}`}
+                            id={`sMemLocalUse_${m.id}`}
                             className="mp go"
                             disabled={anyInstallActive || busyOther}
-                            onClick={() => onUseModel(m, true)}
+                            onClick={() => onUseModel(m)}
                           >
-                            {switchingModelId === m.id ? t('saving') : t('memMeshUseBtn')}
+                            {switchingModelId === m.id ? t('saving') : t('memEmbedEnableBtn')}
                           </button>
                         )}
-                        <button
-                          type="button"
-                          id={`sMemLocalInstall_${m.id}`}
-                          className={`mp${modelMeshPeers.length > 0 ? '' : ' go'}`}
-                          disabled={
-                            !localEmbed?.supported || anyInstallActive || busyOther
-                          }
-                          onClick={() => onInstallModel(m.id)}
-                        >
-                          {installingModelId === m.id
-                            ? t('memLocalStarting')
-                            : modelMeshPeers.length > 0
-                              ? t('memLocalInstallOnly')
-                              : t('memLocalInstallBtn')}
-                        </button>
+                        {!hasAnyProvider && (
+                          <button
+                            type="button"
+                            id={`sMemLocalInstall_${m.id}`}
+                            className="mp go"
+                            disabled={!canLocalInstall || anyInstallActive || busyOther}
+                            onClick={() => onInstallModel(m.id, true)}
+                          >
+                            {installingModelId === m.id
+                              ? t('memLocalStarting')
+                              : isSelected
+                                ? t('memEmbedDownloadLocal')
+                                : t('memLocalInstallBtn')}
+                          </button>
+                        )}
+                        {!isLocalReady && hasAnyProvider && (
+                          <button
+                            type="button"
+                            id={`sMemLocalInstall_${m.id}`}
+                            className="mp"
+                            disabled={!canLocalInstall || anyInstallActive || busyOther}
+                            onClick={() => onInstallModel(m.id, false)}
+                          >
+                            {installingModelId === m.id
+                              ? t('memLocalStarting')
+                              : t('memEmbedDownloadLocal')}
+                          </button>
+                        )}
                         {m.installed && (
                           <button
                             type="button"
@@ -211,47 +190,9 @@ export const LocalEmbedSection: React.FC<LocalEmbedSectionProps> = ({
                           >
                             {uninstallingModelId === m.id
                               ? t('memLocalUninstalling')
-                              : t('memLocalUninstallBtn')}
+                              : t('memEmbedRemoveLocal')}
                           </button>
                         )}
-                      </>
-                    ) : isActive ? (
-                      <>
-                        <span className="mp ok">{t('memLocalActive')}</span>
-                        <button
-                          type="button"
-                          id={`sMemLocalUninstall_${m.id}`}
-                          className="mp"
-                          disabled={anyInstallActive || busyOther}
-                          onClick={() => onUninstallModel(m)}
-                        >
-                          {uninstallingModelId === m.id
-                            ? t('memLocalUninstalling')
-                            : t('memLocalUninstallBtn')}
-                        </button>
-                      </>
-                    ) : (
-                      <>
-                        <button
-                          type="button"
-                          id={`sMemLocalUse_${m.id}`}
-                          className="mp go"
-                          disabled={anyInstallActive || busyOther}
-                          onClick={() => onUseModel(m, false)}
-                        >
-                          {switchingModelId === m.id ? t('saving') : t('memLocalUseBtn')}
-                        </button>
-                        <button
-                          type="button"
-                          id={`sMemLocalUninstall_${m.id}`}
-                          className="mp"
-                          disabled={anyInstallActive || busyOther}
-                          onClick={() => onUninstallModel(m)}
-                        >
-                          {uninstallingModelId === m.id
-                            ? t('memLocalUninstalling')
-                            : t('memLocalUninstallBtn')}
-                        </button>
                       </>
                     )}
                   </div>
@@ -281,6 +222,8 @@ export const LocalEmbedSection: React.FC<LocalEmbedSectionProps> = ({
             );
           })}
         </div>
+      ) : (
+        loading && <div className="hint">{t('loadingEllipsis')}</div>
       )}
 
       {install && !install.active && install.error && (
@@ -289,30 +232,75 @@ export const LocalEmbedSection: React.FC<LocalEmbedSectionProps> = ({
         </div>
       )}
 
-      <div className="two">
-        <div className="fld">
-          <label htmlFor="sMemLocalIdleSec">{t('memLocalIdleSecLbl')}</label>
-          <input
-            id="sMemLocalIdleSec"
-            type="number"
-            min={0}
-            max={MAX_LOCAL_EMBED_IDLE_SEC}
-            className="mono"
-            placeholder="300"
-            value={idleSec}
-            onChange={(e) => onIdleSecChange(e.target.value)}
-          />
+      <div className="mem-local-device-sec" id="sMemLocalDeviceSec">
+        <div className="mem-local-device-hd">
+          <span className="mem-local-device-title">{t('memEmbedDeviceSection')}</span>
+          <span className="hint">{t('memEmbedDeviceHint')}</span>
         </div>
-        <div className="fld">
-          <label htmlFor="sMemLocalMirrorUrl">{t('memLocalMirrorUrlLbl')}</label>
-          <input
-            id="sMemLocalMirrorUrl"
-            className="mono"
-            spellCheck={false}
-            placeholder={t('memLocalMirrorUrlPh')}
-            value={mirrorUrl}
-            onChange={(e) => onMirrorUrlChange(e.target.value)}
-          />
+
+        {localEmbed && !localEmbed.supported && (
+          <div className="note" id="sMemLocalUnsupported">
+            {t('memLocalUnsupported')}
+          </div>
+        )}
+
+        {localEmbed && (
+          <div className="mem-local-status">
+            <div className="row-inline-sm row-wrap">
+              <span
+                id="sMemLocalRuntimePill"
+                className={`mp${localEmbed.runtimeInstalled ? ' ok' : ''}`}
+              >
+                {localEmbed.runtimeInstalled
+                  ? t('memLocalRuntimeReady')
+                  : t('memLocalRuntimeMissing')}
+              </span>
+              <span
+                id="sMemLocalProcPill"
+                className={`mp${localEmbed.running ? ' ok' : ''}`}
+              >
+                {localEmbed.running ? t('memLocalProcRunning') : t('memLocalProcIdle')}
+              </span>
+            </div>
+            {localEmbed.running && (
+              <button
+                type="button"
+                id="sMemLocalUnload"
+                className="mp"
+                disabled={unloadingServer}
+                onClick={onUnloadServer}
+              >
+                {unloadingServer ? t('memLocalUnloading') : t('memLocalUnloadBtn')}
+              </button>
+            )}
+          </div>
+        )}
+
+        <div className="two">
+          <div className="fld">
+            <label htmlFor="sMemLocalIdleSec">{t('memLocalIdleSecLbl')}</label>
+            <input
+              id="sMemLocalIdleSec"
+              type="number"
+              min={0}
+              max={MAX_LOCAL_EMBED_IDLE_SEC}
+              className="mono"
+              placeholder="300"
+              value={idleSec}
+              onChange={(e) => onIdleSecChange(e.target.value)}
+            />
+          </div>
+          <div className="fld">
+            <label htmlFor="sMemLocalMirrorUrl">{t('memLocalMirrorUrlLbl')}</label>
+            <input
+              id="sMemLocalMirrorUrl"
+              className="mono"
+              spellCheck={false}
+              placeholder={t('memLocalMirrorUrlPh')}
+              value={mirrorUrl}
+              onChange={(e) => onMirrorUrlChange(e.target.value)}
+            />
+          </div>
         </div>
       </div>
     </div>

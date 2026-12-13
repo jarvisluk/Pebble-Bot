@@ -391,7 +391,16 @@ func (h *Hub) StartMesh() error {
 		return fmt.Errorf("start mesh node: %w", err)
 	}
 
-	ms, err := eventlog.NewMeshSync(mn, evLog, eventlog.WithGitPackAuthorizer(h.authorizeMeshGitPack))
+	ms, err := eventlog.NewMeshSync(
+		mn,
+		evLog,
+		eventlog.WithGitPackAuthorizer(h.authorizeMeshGitPack),
+		eventlog.WithEventSyncHook(func(_ mesh.PeerID, stats eventlog.ReconcileStats) {
+			if stats.Received > 0 {
+				h.ReconcileMeshEmbeddingPolicy()
+			}
+		}),
+	)
 	if err != nil {
 		_ = mn.Close()
 		if relay != nil {
@@ -458,6 +467,7 @@ func (h *Hub) StartMesh() error {
 	for _, fn := range hooks {
 		fn(mn)
 	}
+	h.ReconcileMeshEmbeddingPolicy()
 
 	addrStr := ""
 	if la := mn.LocalAddr(); la != nil {

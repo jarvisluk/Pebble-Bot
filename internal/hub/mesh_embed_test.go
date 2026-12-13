@@ -252,3 +252,128 @@ func TestHubMemoryStatusEnrichesMeshEmbedPeersAndRoute(t *testing.T) {
 		t.Fatalf("expected qwen3 routed to mac-mini, got id=%q name=%q", sem2.RoutePeerID, sem2.RoutePeerName)
 	}
 }
+
+func TestMeshEmbeddingPolicySyncsAcrossQUICPreservingLocalFields(t *testing.T) {
+	meshEnabled := true
+	hubA, _ := newTaskTestHub(t, &taskTestHarness{kind: "claude"}, func(cfg *config.HubConfig) {
+		cfg.Mesh = &config.MeshConfig{
+			Enabled:    &meshEnabled,
+			ListenAddr: "127.0.0.1:0",
+		}
+		cfg.Memory = &config.MemoryConfig{
+			Embedding: &config.MemoryEmbedConfig{
+				Enabled:        false,
+				Provider:       memory.EmbedProviderLocal,
+				IdleTimeoutSec: 900,
+				MirrorURL:      "https://mirror-a.example",
+			},
+		}
+	})
+	hubB, _ := newTaskTestHub(t, &taskTestHarness{kind: "claude"}, func(cfg *config.HubConfig) {
+		cfg.Mesh = &config.MeshConfig{
+			Enabled:    &meshEnabled,
+			ListenAddr: "127.0.0.1:0",
+		}
+		cfg.Memory = &config.MemoryConfig{
+			Embedding: &config.MemoryEmbedConfig{
+				Enabled:        false,
+				Provider:       memory.EmbedProviderLocal,
+				IdleTimeoutSec: 60,
+				MirrorURL:      "https://mirror-b.example",
+			},
+		}
+	})
+
+	mnA := hubA.MeshNode()
+	mnB := hubB.MeshNode()
+	msA := hubA.MeshSync()
+	if mnA == nil || mnB == nil || msA == nil {
+		t.Fatalf("expected both hubs to have mesh node and mesh sync")
+	}
+	mnA.AddPeer(mnB.PeerID(), mnB.LocalAddr().String())
+	mnB.AddPeer(mnA.PeerID(), mnA.LocalAddr().String())
+
+	enabled := true
+	provider := config.MemoryEmbedProviderLocal
+	model := "embeddinggemma-300m"
+	if err := hubA.SetMemoryConfig(MemoryConfigPatch{
+		Embedding: &MemoryEmbedConfigPatch{
+			Enabled:    &enabled,
+			Provider:   &provider,
+			LocalModel: &model,
+		},
+	}); err != nil {
+		t.Fatalf("hubA SetMemoryConfig: %v", err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if _, err := msA.SyncEventLog(ctx, mnB.PeerID()); err != nil {
+		t.Fatalf("SyncEventLog A -> B: %v", err)
+	}
+
+	gotB := hubB.MemoryConfig()
+	if !gotB.Embedding.Enabled || gotB.Embedding.Provider != config.MemoryEmbedProviderLocal || gotB.Embedding.LocalModel != "embeddinggemma-300m" {
+		t.Fatalf("expected hubB to adopt cluster embedding policy automatically, got %+v", gotB.Embedding)
+	}
+	if gotB.Embedding.IdleTimeoutSec != 60 || gotB.Embedding.MirrorURL != "https://mirror-b.example" {
+		t.Fatalf("expected hubB device-local fields preserved, got idle=%d mirror=%q", gotB.Embedding.IdleTimeoutSec, gotB.Embedding.MirrorURL)
+	}
+}
+
+func TestUninstallLocalEmbedKeepsGlobalEnabledWhenMeshPeerAvailable(t *testing.T) {
+	h, _ := newTaskTestHub(t, &taskTestHarness{kind: "claude"}, func(cfg *config.HubConfig) {
+		cfg.Memory = &config.MemoryConfig{
+			Embedding: &config.MemoryEmbedConfig{
+				Enabled:    true,
+				Provider:   memory.EmbedProviderLocal,
+				LocalModel: "embeddinggemma-300m",
+			},
+		}
+	})
+	h.SetLocalBatteryHook(func() bool { return false })
+
+	wsSrv := startTestNodeWSServer(t, h, nil)
+	agent := node.NewAgent(node.AgentOptions{
+		NodeID:         "predator",
+		Name:           "Predator",
+		BaseURL:        wsSrv.URL,
+		PriorityTier:   protocol.PeerPriorityPrimary,
+		PriorityWeight: 900,
+		Permissions:    []string{node.PermFiles},
+		Enabled:        true,
+		EmbedProvider:  &stubEmbedProvider{models: []string{"embeddinggemma-300m"}, warm: true, tag: 1},
+	})
+	defer agent.Close()
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if len(h.MeshEmbedCandidates(context.Background(), "embeddinggemma-300m")) > 0 {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+
+	if _, err := h.UninstallLocalEmbed("embeddinggemma-300m", false); err != nil {
+		t.Fatalf("UninstallLocalEmbed with mesh peer: %v", err)
+	}
+	if !h.MemoryConfig().Embedding.Enabled {
+		t.Fatalf("expected global semantic search to stay enabled when Predator still provides the model")
+	}
+
+	agent.Close()
+	deadline = time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if len(h.MeshEmbedCandidates(context.Background(), "embeddinggemma-300m")) == 0 {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+
+	if _, err := h.UninstallLocalEmbed("embeddinggemma-300m", false); err != nil {
+		t.Fatalf("UninstallLocalEmbed without mesh peer: %v", err)
+	}
+	if h.MemoryConfig().Embedding.Enabled {
+		t.Fatalf("expected global semantic search to disable when no device in the mesh has the model")
+	}
+}

@@ -111,25 +111,47 @@ export function remoteMeshPeersForModel(
   );
 }
 
-export function isModelActiveViaMesh(
+export function isSemanticWaiting(semantic?: MemorySemanticStatus | null): boolean {
+  return Boolean(semantic?.enabled && !isSemanticReady(semantic));
+}
+
+export function isBuiltinModelSelected(
+  semantic: MemorySemanticStatus | null | undefined,
+  modelId: string
+): boolean {
+  if (!semantic?.enabled) return false;
+  if ((semantic.provider || '').trim().toLowerCase() !== 'local') return false;
+  return (semantic.model || '').trim().toLowerCase() === modelId.trim().toLowerCase();
+}
+
+export function installedDeviceLabelsForModel(
   semantic: MemorySemanticStatus | null | undefined,
   modelId: string,
-  isLocalReady: boolean
-): boolean {
-  if (isLocalReady || !semantic?.enabled || !semantic.modelReady) return false;
-  if ((semantic.provider || '').toLowerCase() !== 'local') return false;
-  if (semantic.routeIsLocal) return false;
-  return (semantic.model || '').trim().toLowerCase() === modelId.trim().toLowerCase();
+  isLocalReady: boolean,
+  thisDeviceLabel: string
+): string[] {
+  const out: string[] = [];
+  if (isLocalReady && thisDeviceLabel) {
+    out.push(thisDeviceLabel);
+  }
+  for (const peer of remoteMeshPeersForModel(semantic, modelId)) {
+    const label = (peer.name || peer.peerId || '').trim();
+    if (label && !out.includes(label)) {
+      out.push(label);
+    }
+  }
+  return out;
 }
 
 export function formatSemanticBadgeLabel(
   semantic: MemorySemanticStatus | null | undefined,
   t: (k: string, vars?: Record<string, string | number>) => string
 ): string {
+  if (isSemanticWaiting(semantic)) return t('memSemanticWaiting');
   if (!isSemanticReady(semantic)) return t('memSemanticOff');
   if ((semantic?.provider || '').toLowerCase() === 'local') {
     if (semantic?.routePeerName && !semantic.routeIsLocal) {
-      return t('memSemanticOnMesh', { peer: semantic.routePeerName });
+      return t('memSemanticOnPeer', { peer: semantic.routePeerName });
     }
     if (semantic?.routeIsLocal) {
       return t('memSemanticOnLocal');

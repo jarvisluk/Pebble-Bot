@@ -278,6 +278,9 @@
 .mem-cfg-sec-hd { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
 .mem-cfg-sec-hd h3 { font-size: var(--fs-base); font-weight: 600; color: var(--text); }
 .mem-local-status { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.mem-local-device-sec { display: flex; flex-direction: column; gap: 10px; padding-top: 12px; border-top: 1px solid var(--s2); }
+.mem-local-device-hd { display: flex; flex-direction: column; gap: 2px; }
+.mem-local-device-title { font-size: var(--fs-sm); font-weight: 600; color: var(--text); }
 .mem-local-models { display: flex; flex-direction: column; }
 .mem-local-row { display: flex; flex-direction: column; gap: 8px; padding: 10px 0; min-width: 0; }
 .mem-local-row + .mem-local-row { border-top: 1px solid var(--s2); }

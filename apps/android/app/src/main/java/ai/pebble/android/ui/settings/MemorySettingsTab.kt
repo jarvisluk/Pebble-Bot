@@ -431,17 +431,17 @@ fun MemorySettingsTab(
             onEmbeddingBaseUrlChange = { cfgEmbBaseUrl = it; cfgTouched = true; onSaved("") },
             onEmbeddingModelChange = { cfgEmbModel = it; cfgTouched = true; onSaved("") },
             onEmbeddingApiKeyChange = { cfgEmbApiKey = it; cfgTouched = true; onSaved("") },
-            onInstallLocalModel = { modelId ->
+            onInstallLocalModel = { modelId, activate ->
                 runOp("mem:local:install:$modelId", "opFailed") {
                     store.installLocalEmbed(
                         modelId = modelId,
                         mirrorUrl = cfgEmbMirrorUrl.trim(),
-                        activate = true,
+                        activate = activate,
                     )
                     store.t("memLocalInstallStarted")
                 }
             },
-            onUseLocalModel = { modelId, viaMesh, modelName ->
+            onUseLocalModel = { modelId, modelName ->
                 runOp("mem:local:use:$modelId", "saveFailed") {
                     val embMap = mutableMapOf<String, Any?>(
                         "enabled" to true,
@@ -457,11 +457,7 @@ fun MemorySettingsTab(
                     cfgEmbLocalModel = modelId
                     if (!isConfigDirty()) cfgTouched = false
                     loadStatus()
-                    if (viaMesh) {
-                        store.t("memMeshActivated", mapOf("name" to modelName.ifBlank { modelId }))
-                    } else {
-                        store.t("memLocalActivated")
-                    }
+                    store.t("memEmbedEnabledToast", mapOf("name" to modelName.ifBlank { modelId }))
                 }
             },
             onCancelLocalInstall = {

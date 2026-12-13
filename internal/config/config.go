@@ -648,6 +648,7 @@ type MemoryEmbedConfig struct {
 	BaseURL        string `json:"baseUrl,omitempty"`
 	APIKey         string `json:"apiKey,omitempty"`
 	Model          string `json:"model,omitempty"`
+	UpdatedAt      string `json:"updatedAt,omitempty"`
 }
 
 type MemoryConfig struct {

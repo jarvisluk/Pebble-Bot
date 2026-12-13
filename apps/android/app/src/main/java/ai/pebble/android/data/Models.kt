@@ -558,6 +558,9 @@ data class MemorySemanticStatus(
     val isEffectiveReady: Boolean
         get() = active == true || (enabled == true && modelReady == true)
 
+    val isWaitingForProvider: Boolean
+        get() = enabled == true && !isEffectiveReady
+
     val remoteMeshPeers: List<MeshEmbedPeerInfo>
         get() = meshPeers.filter { !it.isLocal && it.models.isNotEmpty() }
 
@@ -567,10 +570,24 @@ data class MemorySemanticStatus(
         return remoteMeshPeers.filter { peer -> peer.models.any { it.trim().lowercase() == want } }
     }
 
-    fun isActiveViaMesh(modelId: String, localReady: Boolean): Boolean {
-        if (localReady || enabled != true || modelReady != true) return false
-        if (provider?.trim()?.lowercase() != "local" || routeIsLocal == true) return false
+    fun isBuiltinModelSelected(modelId: String): Boolean {
+        if (enabled != true) return false
+        if (provider?.trim()?.lowercase() != "local") return false
         return model?.trim()?.lowercase() == modelId.trim().lowercase()
+    }
+
+    fun installedDeviceLabels(modelId: String, localReady: Boolean, thisDeviceLabel: String): List<String> {
+        val out = mutableListOf<String>()
+        if (localReady && thisDeviceLabel.isNotBlank()) {
+            out.add(thisDeviceLabel)
+        }
+        for (peer in remotePeersForModel(modelId)) {
+            val label = peer.name.ifBlank { peer.peerId }.trim()
+            if (label.isNotEmpty() && label !in out) {
+                out.add(label)
+            }
+        }
+        return out
     }
 }
 

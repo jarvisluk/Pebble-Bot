@@ -16,8 +16,11 @@ import {
   DEFAULT_LOCAL_EMBED_IDLE_SEC,
   DEFAULT_LOCAL_EMBED_MODEL,
   formatSemanticBadgeLabel,
+  isBuiltinModelSelected,
   isSemanticReady,
+  isSemanticWaiting,
   MAX_LOCAL_EMBED_IDLE_SEC,
+  remoteMeshPeersForModel,
   resolveMemoryEmbedMode,
   type MemoryEmbedMode,
 } from '../../lib/localEmbed';
@@ -436,7 +439,7 @@ export const MemorySettingsCard: React.FC<MemorySettingsCardProps> = ({
   }, [saveConfigRef, resetConfigRef, saveConfig, resetDraft]);
 
   const handleInstallLocalModel = useCallback(
-    async (modelId: string) => {
+    async (modelId: string, activate: boolean) => {
       setInstallingModelId(modelId);
       setErr('');
       cancelRequestedRef.current = false;
@@ -445,11 +448,13 @@ export const MemorySettingsCard: React.FC<MemorySettingsCardProps> = ({
         const st = await installLocalEmbed({
           modelId,
           mirrorUrl: embedMirrorUrl.trim() || undefined,
-          activate: true,
+          activate,
         });
         if (!mountedRef.current) return;
-        setEmbedMode('local');
-        setEmbedLocalModel(modelId);
+        if (activate) {
+          setEmbedMode('local');
+          setEmbedLocalModel(modelId);
+        }
         if (lastLocalEmbedSeqRef.current === seqBefore) {
           applyLocalEmbedStatus(st);
         }
@@ -486,7 +491,7 @@ export const MemorySettingsCard: React.FC<MemorySettingsCardProps> = ({
   }, [applyLocalEmbedStatus]);
 
   const handleUseLocalModel = useCallback(
-    async (model: LocalEmbedModelInfo, viaMesh = false) => {
+    async (model: LocalEmbedModelInfo) => {
       setSwitchingModelId(model.id);
       setErr('');
       try {
@@ -506,11 +511,7 @@ export const MemorySettingsCard: React.FC<MemorySettingsCardProps> = ({
         onSettingsUpdated(next);
         setEmbedMode('local');
         setEmbedLocalModel(model.id);
-        onToast(
-          translate(lang, viaMesh ? 'memMeshActivated' : 'memLocalModelSwitched', {
-            name: model.name,
-          })
-        );
+        onToast(translate(lang, 'memEmbedEnabledToast', { name: model.name }));
         await onRefreshAll();
       } catch (e) {
         if (mountedRef.current && e instanceof Error && e.message !== 'unauthorized') {
@@ -531,7 +532,8 @@ export const MemorySettingsCard: React.FC<MemorySettingsCardProps> = ({
         const st = await uninstallLocalEmbed({ modelId: model.id });
         if (!mountedRef.current) return;
         applyLocalEmbedStatus(st);
-        if (model.active) {
+        const remotePeers = remoteMeshPeersForModel(memStatus?.semantic, model.id);
+        if (model.active && remotePeers.length === 0) {
           setEmbedMode('off');
         }
         onToast(translate(lang, 'memLocalUninstalled', { name: model.name }));
@@ -544,19 +546,24 @@ export const MemorySettingsCard: React.FC<MemorySettingsCardProps> = ({
         if (mountedRef.current) setUninstallingModelId(null);
       }
     },
-    [applyLocalEmbedStatus, lang, onRefreshAll, onReloadSettings, onToast]
+    [applyLocalEmbedStatus, lang, memStatus?.semantic, onRefreshAll, onReloadSettings, onToast]
   );
 
   const handleUninstallLocalModel = useCallback(
     (model: LocalEmbedModelInfo) => {
-      const desc = model.active
-        ? translate(lang, 'memLocalUninstallActiveDesc', { name: model.name })
-        : translate(lang, 'memLocalUninstallDesc', { name: model.name });
+      const isSelected = isBuiltinModelSelected(memStatus?.semantic, model.id) || Boolean(model.active);
+      const remotePeers = remoteMeshPeersForModel(memStatus?.semantic, model.id);
+      const peerNames = remotePeers.map((p) => p.name || p.peerId).join(', ');
+      const desc = isSelected
+        ? remotePeers.length > 0
+          ? translate(lang, 'memEmbedRemoveLocalKeepPeer', { name: model.name, peers: peerNames })
+          : translate(lang, 'memEmbedRemoveLocalTurnOff', { name: model.name })
+        : translate(lang, 'memEmbedRemoveLocalUnused', { name: model.name });
       if (onConfirm) {
         onConfirm({
           title: translate(lang, 'memLocalUninstallTitle'),
           text: desc,
-          okText: translate(lang, 'memLocalUninstallBtn'),
+          okText: translate(lang, 'memEmbedRemoveLocal'),
           okClass: 'bad',
           onOk: () => executeUninstallLocalModel(model),
         });
@@ -564,7 +571,7 @@ export const MemorySettingsCard: React.FC<MemorySettingsCardProps> = ({
         void executeUninstallLocalModel(model);
       }
     },
-    [executeUninstallLocalModel, lang, onConfirm]
+    [executeUninstallLocalModel, lang, memStatus?.semantic, onConfirm]
   );
 
   const handleUnloadLocalServer = useCallback(async () => {
@@ -654,7 +661,13 @@ export const MemorySettingsCard: React.FC<MemorySettingsCardProps> = ({
           {memStatus?.semantic && (
             <span
               id="sMemCfgSemanticBadge"
-              className={`mp${isSemanticReady(memStatus.semantic) ? ' ok' : ''}`}
+              className={`mp${
+                isSemanticReady(memStatus.semantic)
+                  ? ' ok'
+                  : isSemanticWaiting(memStatus.semantic)
+                    ? ' warn'
+                    : ''
+              }`}
             >
               {formatSemanticBadgeLabel(memStatus.semantic, t)}
             </span>
@@ -804,9 +817,9 @@ export const MemorySettingsCard: React.FC<MemorySettingsCardProps> = ({
               setEmbedMirrorUrl(val);
               setTouched(true);
             }}
-            onInstallModel={(id) => void handleInstallLocalModel(id)}
+            onInstallModel={(id, activate) => void handleInstallLocalModel(id, activate)}
             onCancelInstall={() => void handleCancelLocalInstall()}
-            onUseModel={(m, viaMesh) => void handleUseLocalModel(m, viaMesh)}
+            onUseModel={(m) => void handleUseLocalModel(m)}
             onUninstallModel={handleUninstallLocalModel}
             onUnloadServer={() => void handleUnloadLocalServer()}
           />
