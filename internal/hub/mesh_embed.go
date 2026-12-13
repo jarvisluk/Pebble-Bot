@@ -123,6 +123,43 @@ func (h *Hub) serveLocalMeshEmbed(ctx context.Context, model string, inputs []st
 	return h.memory.ServeLocalEmbed(ctx, model, inputs)
 }
 
+func (h *Hub) enrichSemanticMeshStatus(ctx context.Context, sem *memory.SemanticStatus) {
+	if h == nil || sem == nil {
+		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	peers := h.buildExecPlanePeers(ctx, "")
+	router := h.ExecPlane().Router()
+	allCands := router.SelectEmbeddingPeers(peers, "")
+	if len(allCands) > 0 {
+		out := make([]memory.MeshEmbedPeerInfo, 0, len(allCands))
+		for _, c := range allCands {
+			out = append(out, memory.MeshEmbedPeerInfo{
+				PeerID:  c.PeerID,
+				Name:    c.DisplayName(),
+				IsLocal: c.IsLocal,
+				Warm:    c.EmbeddingWarm,
+				Models:  append([]string(nil), c.EmbeddingModels...),
+			})
+		}
+		sem.MeshPeers = out
+	}
+	if sem.Enabled && strings.EqualFold(strings.TrimSpace(sem.Provider), memory.EmbedProviderLocal) {
+		modelID := strings.TrimSpace(sem.Model)
+		if modelID == "" {
+			modelID = memory.DefaultLocalEmbedModelID
+		}
+		if matched := router.SelectEmbeddingPeers(peers, modelID); len(matched) > 0 {
+			best := matched[0]
+			sem.RoutePeerID = best.PeerID
+			sem.RoutePeerName = best.DisplayName()
+			sem.RouteIsLocal = best.IsLocal
+		}
+	}
+}
+
 func (h *Hub) maybeKickMeshBackgroundEmbed() {
 	if h == nil || h.memory == nil || h.isClosed() {
 		return

@@ -2,6 +2,8 @@ import type {
   LocalEmbedInstallState,
   LocalEmbedModelInfo,
   MemoryEmbeddingConfig,
+  MemorySemanticStatus,
+  MeshEmbedPeerInfo,
 } from '../types';
 
 export type MemoryEmbedMode = 'off' | 'local' | 'custom';
@@ -86,4 +88,52 @@ export function localEmbedStageKey(stage?: string): string | null {
     default:
       return null;
   }
+}
+
+export function isSemanticReady(semantic?: MemorySemanticStatus | null): boolean {
+  return Boolean(semantic?.active || (semantic?.enabled && semantic?.modelReady));
+}
+
+export function allRemoteMeshEmbedPeers(semantic?: MemorySemanticStatus | null): MeshEmbedPeerInfo[] {
+  return (semantic?.meshPeers || []).filter(
+    (peer) => !peer.isLocal && Array.isArray(peer.models) && peer.models.length > 0
+  );
+}
+
+export function remoteMeshPeersForModel(
+  semantic: MemorySemanticStatus | null | undefined,
+  modelId: string
+): MeshEmbedPeerInfo[] {
+  const want = modelId.trim().toLowerCase();
+  if (!want) return [];
+  return allRemoteMeshEmbedPeers(semantic).filter((peer) =>
+    (peer.models || []).some((m) => m.trim().toLowerCase() === want)
+  );
+}
+
+export function isModelActiveViaMesh(
+  semantic: MemorySemanticStatus | null | undefined,
+  modelId: string,
+  isLocalReady: boolean
+): boolean {
+  if (isLocalReady || !semantic?.enabled || !semantic.modelReady) return false;
+  if ((semantic.provider || '').toLowerCase() !== 'local') return false;
+  if (semantic.routeIsLocal) return false;
+  return (semantic.model || '').trim().toLowerCase() === modelId.trim().toLowerCase();
+}
+
+export function formatSemanticBadgeLabel(
+  semantic: MemorySemanticStatus | null | undefined,
+  t: (k: string, vars?: Record<string, string | number>) => string
+): string {
+  if (!isSemanticReady(semantic)) return t('memSemanticOff');
+  if ((semantic?.provider || '').toLowerCase() === 'local') {
+    if (semantic?.routePeerName && !semantic.routeIsLocal) {
+      return t('memSemanticOnMesh', { peer: semantic.routePeerName });
+    }
+    if (semantic?.routeIsLocal) {
+      return t('memSemanticOnLocal');
+    }
+  }
+  return t('memSemanticOn');
 }

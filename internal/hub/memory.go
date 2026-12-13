@@ -257,7 +257,11 @@ func (h *Hub) MemorySearch(ctx context.Context, callerBotID string, opts memory.
 		opts.AllowedProjects = allowed
 	}
 	opts.ExcludedBotIDs = append(opts.ExcludedBotIDs, h.privateBotIDsExcept(callerBotID)...)
-	return h.memory.Search(ctx, opts)
+	res, err := h.memory.Search(ctx, opts)
+	if err == nil && res != nil && res.Semantic != nil {
+		h.enrichSemanticMeshStatus(ctx, res.Semantic)
+	}
+	return res, err
 }
 
 func (h *Hub) memoryItemOwner(ctx context.Context, id string) (botID, projectID string) {
@@ -479,6 +483,7 @@ func (h *Hub) MemoryStatus(ctx context.Context, callerBotID, botID string) (*Mem
 	if err != nil {
 		return nil, err
 	}
+	h.enrichSemanticMeshStatus(ctx, st.Semantic)
 	counts := st.Counts
 	recent := st.RecentDreams
 	if botID != "" {

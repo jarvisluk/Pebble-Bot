@@ -604,9 +604,10 @@ struct DevicesMatrixCard: View {
         let osArch = [peer.os ?? "", peer.arch ?? ""].filter { !$0.isEmpty }.joined(separator: "/")
         let ver = (peer.version?.isEmpty == false) ? "v\(peer.version!)" : ""
         let harnesses = (peer.harnesses ?? []).prefix(3).joined(separator: ", ")
+        let embed = (peer.embeddingModels?.isEmpty == false) ? hub.t("meshEmbeddingLabel") : ""
         let batt = peer.onBattery == true ? hub.t("meshBatteryBadge") : ""
         let rtt = (peer.rttMs ?? 0) > 0 ? "\(peer.rttMs!) ms" : ""
-        let parts = [osArch, ver, harnesses, batt, rtt].filter { !$0.isEmpty }
+        let parts = [osArch, ver, harnesses, embed, batt, rtt].filter { !$0.isEmpty }
         return parts.isEmpty ? (peer.online ? hub.t("online") : hub.t("offline")) : parts.joined(separator: " · ")
     }
 

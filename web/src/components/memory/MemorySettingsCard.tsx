@@ -484,7 +484,7 @@ export const MemorySettingsCard: React.FC<MemorySettingsCardProps> = ({
   }, [applyLocalEmbedStatus]);
 
   const handleUseLocalModel = useCallback(
-    async (model: LocalEmbedModelInfo) => {
+    async (model: LocalEmbedModelInfo, viaMesh = false) => {
       setSwitchingModelId(model.id);
       setErr('');
       try {
@@ -504,7 +504,11 @@ export const MemorySettingsCard: React.FC<MemorySettingsCardProps> = ({
         onSettingsUpdated(next);
         setEmbedMode('local');
         setEmbedLocalModel(model.id);
-        onToast(translate(lang, 'memLocalModelSwitched', { name: model.name }));
+        onToast(
+          translate(lang, viaMesh ? 'memMeshActivated' : 'memLocalModelSwitched', {
+            name: model.name,
+          })
+        );
         await onRefreshAll();
       } catch (e) {
         if (mountedRef.current && e instanceof Error && e.message !== 'unauthorized') {
@@ -772,6 +776,7 @@ export const MemorySettingsCard: React.FC<MemorySettingsCardProps> = ({
         {embedMode === 'local' && (
           <LocalEmbedSection
             localEmbed={localEmbed}
+            semantic={memStatus?.semantic ?? null}
             loading={localEmbedLoading}
             idleSec={embedIdleSec}
             mirrorUrl={embedMirrorUrl}
@@ -791,7 +796,7 @@ export const MemorySettingsCard: React.FC<MemorySettingsCardProps> = ({
             }}
             onInstallModel={(id) => void handleInstallLocalModel(id)}
             onCancelInstall={() => void handleCancelLocalInstall()}
-            onUseModel={(m) => void handleUseLocalModel(m)}
+            onUseModel={(m, viaMesh) => void handleUseLocalModel(m, viaMesh)}
             onUninstallModel={handleUninstallLocalModel}
             onUnloadServer={() => void handleUnloadLocalServer()}
           />

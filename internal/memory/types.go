@@ -162,17 +162,29 @@ type ConfigSummary struct {
 	SemanticHasKey   bool   `json:"semanticHasKey,omitempty"`
 }
 
+type MeshEmbedPeerInfo struct {
+	PeerID  string   `json:"peerId"`
+	Name    string   `json:"name"`
+	IsLocal bool     `json:"isLocal,omitempty"`
+	Warm    bool     `json:"warm,omitempty"`
+	Models  []string `json:"models,omitempty"`
+}
+
 type SemanticStatus struct {
-	Enabled        bool              `json:"enabled"`
-	Provider       string            `json:"provider,omitempty"`
-	ModelReady     bool              `json:"modelReady"`
-	IndexReady     bool              `json:"indexReady"`
-	Active         bool              `json:"active"`
-	Model          string            `json:"model,omitempty"`
-	EmbeddedChunks int               `json:"embeddedChunks,omitempty"`
-	TotalChunks    int               `json:"totalChunks,omitempty"`
-	Error          string            `json:"error,omitempty"`
-	Local          *LocalEmbedStatus `json:"local,omitempty"`
+	Enabled        bool                `json:"enabled"`
+	Provider       string              `json:"provider,omitempty"`
+	ModelReady     bool                `json:"modelReady"`
+	IndexReady     bool                `json:"indexReady"`
+	Active         bool                `json:"active"`
+	Model          string              `json:"model,omitempty"`
+	EmbeddedChunks int                 `json:"embeddedChunks,omitempty"`
+	TotalChunks    int                 `json:"totalChunks,omitempty"`
+	Error          string              `json:"error,omitempty"`
+	Local          *LocalEmbedStatus   `json:"local,omitempty"`
+	RoutePeerID    string              `json:"routePeerId,omitempty"`
+	RoutePeerName  string              `json:"routePeerName,omitempty"`
+	RouteIsLocal   bool                `json:"routeIsLocal,omitempty"`
+	MeshPeers      []MeshEmbedPeerInfo `json:"meshPeers,omitempty"`
 }
 
 type MagpieStatus struct {

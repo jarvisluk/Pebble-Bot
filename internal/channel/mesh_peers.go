@@ -45,6 +45,8 @@ type meshPeerView struct {
 	CanRemove           bool              `json:"canRemove,omitempty"`
 	Workspaces          []any             `json:"workspaces,omitempty"`
 	Harnesses           []string          `json:"harnesses,omitempty"`
+	EmbeddingModels     []string          `json:"embeddingModels,omitempty"`
+	EmbeddingWarm       bool              `json:"embeddingWarm,omitempty"`
 	Permissions         []string          `json:"permissions,omitempty"`
 	MaxPermissionMode   string            `json:"maxPermissionMode,omitempty"`
 	ActiveBots          []clusterBotBadge `json:"activeBots,omitempty"`
@@ -189,6 +191,8 @@ func (s *HTTPServer) buildMeshPeersView(
 			if len(view.Harnesses) == 0 {
 				view.Harnesses = localCap.ReadyHarnesses()
 			}
+			view.EmbeddingModels = append([]string(nil), localCap.EmbeddingModels...)
+			view.EmbeddingWarm = localCap.EmbeddingWarm
 			view.OnBattery = localCap.OnBattery
 			view.ActiveTaskCount = localCap.ActiveTasks
 		} else {
@@ -196,6 +200,12 @@ func (s *HTTPServer) buildMeshPeersView(
 			if cap, ok := capsByPeerID[key]; ok {
 				if len(view.Harnesses) == 0 {
 					view.Harnesses = cap.ReadyHarnesses()
+				}
+				if len(view.EmbeddingModels) == 0 {
+					view.EmbeddingModels = append([]string(nil), cap.EmbeddingModels...)
+				}
+				if cap.EmbeddingWarm {
+					view.EmbeddingWarm = true
 				}
 				if len(view.Workspaces) == 0 {
 					view.Workspaces = workspaceCapsToAny(cap.Workspaces)
@@ -223,6 +233,12 @@ func (s *HTTPServer) buildMeshPeersView(
 			name = id
 		}
 		hasDesk := hasPermission(n.Permissions, "desktop")
+		var embedModels []string
+		var embedWarm bool
+		if cap, ok := capsByPeerID[key]; ok {
+			embedModels = append([]string(nil), cap.EmbeddingModels...)
+			embedWarm = cap.EmbeddingWarm
+		}
 		peers = append(peers, meshPeerView{
 			ID:                id,
 			Name:              name,
@@ -248,6 +264,8 @@ func (s *HTTPServer) buildMeshPeersView(
 			CanRemove:         false,
 			Workspaces:        n.Workspaces,
 			Harnesses:         nodeHarnesses[n.ID],
+			EmbeddingModels:   embedModels,
+			EmbeddingWarm:     embedWarm,
 			Permissions:       n.Permissions,
 			MaxPermissionMode: n.MaxPermissionMode,
 			ActiveBots:        n.ActiveBots,
@@ -281,6 +299,8 @@ func (s *HTTPServer) buildMeshPeersView(
 			CanRemove:        false,
 			Workspaces:       workspaceCapsToAny(c.Workspaces),
 			Harnesses:        c.ReadyHarnesses(),
+			EmbeddingModels:  append([]string(nil), c.EmbeddingModels...),
+			EmbeddingWarm:    c.EmbeddingWarm,
 			Permissions:      permissionsForCap(c),
 			ActiveBots:       botsByDevice[id],
 		})

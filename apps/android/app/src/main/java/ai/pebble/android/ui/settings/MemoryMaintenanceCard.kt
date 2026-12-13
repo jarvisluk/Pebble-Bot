@@ -153,7 +153,7 @@ internal fun MemoryMaintenanceCard(
     onEmbeddingModelChange: (String) -> Unit,
     onEmbeddingApiKeyChange: (String) -> Unit,
     onInstallLocalModel: (String) -> Unit,
-    onUseLocalModel: (String) -> Unit,
+    onUseLocalModel: (String, Boolean, String) -> Unit,
     onCancelLocalInstall: () -> Unit,
     onUninstallLocalModel: (String) -> Unit,
     onStopLocalServer: () -> Unit,
@@ -236,9 +236,17 @@ internal fun MemoryMaintenanceCard(
                     bg = p.sage,
                     fg = p.sageInk,
                 )
-                val semOn = semantic?.active == true
+                val semOn = semantic?.isEffectiveReady == true
+                val semLabel = when {
+                    !semOn -> store.t("memFtsOnly")
+                    semantic.provider?.lowercase() == "local" && !semantic.routePeerName.isNullOrBlank() && semantic.routeIsLocal != true ->
+                        store.t("memSemanticOnMesh", mapOf("peer" to semantic.routePeerName))
+                    semantic.provider?.lowercase() == "local" && semantic.routeIsLocal == true ->
+                        store.t("memSemanticOnLocal")
+                    else -> store.t("memSemanticOn")
+                }
                 TagPill(
-                    text = store.t(if (semOn) "memSemanticOn" else "memFtsOnly"),
+                    text = semLabel,
                     bg = if (semOn) p.sage else p.s1,
                     fg = if (semOn) p.sageInk else p.text2,
                 )
@@ -442,6 +450,7 @@ internal fun MemoryMaintenanceCard(
                         "local" -> {
                             LocalEmbeddingContent(
                                 store = store,
+                                semantic = semantic,
                                 localStatus = localStatus,
                                 idleTimeoutSec = embeddingIdleTimeoutSec,
                                 mirrorUrl = embeddingMirrorUrl,
@@ -674,6 +683,7 @@ internal fun MemoryMaintenanceCard(
 @Composable
 private fun LocalEmbeddingContent(
     store: PebbleStore,
+    semantic: MemorySemanticStatus?,
     localStatus: LocalEmbedStatus?,
     idleTimeoutSec: String,
     mirrorUrl: String,
@@ -681,12 +691,14 @@ private fun LocalEmbeddingContent(
     onIdleTimeoutChange: (String) -> Unit,
     onMirrorUrlChange: (String) -> Unit,
     onInstallModel: (String) -> Unit,
-    onUseModel: (String) -> Unit,
+    onUseModel: (String, Boolean, String) -> Unit,
     onCancelInstall: () -> Unit,
     onRequestUninstall: (LocalEmbedModelInfo) -> Unit,
     onStopServer: () -> Unit,
 ) {
     val p = LocalPalette.current
+    val remotePeerNames = semantic?.remoteMeshPeers.orEmpty()
+        .joinToString(", ") { it.name.ifBlank { it.peerId } }
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text(
@@ -719,6 +731,14 @@ private fun LocalEmbeddingContent(
                     fg = if (localStatus.running) p.sageInk else p.text2,
                     modifier = Modifier.align(Alignment.CenterVertically),
                 )
+                if (remotePeerNames.isNotEmpty()) {
+                    TagPill(
+                        text = store.t("memSemanticMeshReady", mapOf("peers" to remotePeerNames)),
+                        bg = p.sage,
+                        fg = p.sageInk,
+                        modifier = Modifier.align(Alignment.CenterVertically),
+                    )
+                }
                 if (localStatus.running) {
                     OutlinedButton(
                         onClick = onStopServer,
@@ -752,6 +772,7 @@ private fun LocalEmbeddingContent(
             localStatus.models.forEach { model ->
                 LocalEmbedModelCard(
                     store = store,
+                    semantic = semantic,
                     model = model,
                     supported = localStatus.supported,
                     runtimeInstalled = localStatus.runtimeInstalled,
@@ -759,7 +780,7 @@ private fun LocalEmbeddingContent(
                     anyInstallActive = anyInstallActive,
                     busy = busy,
                     onInstall = { onInstallModel(model.id) },
-                    onUse = { onUseModel(model.id) },
+                    onUse = { viaMesh -> onUseModel(model.id, viaMesh, model.name) },
                     onCancel = onCancelInstall,
                     onRequestUninstall = { onRequestUninstall(model) },
                 )
@@ -815,6 +836,7 @@ private fun LocalEmbeddingContent(
 @Composable
 private fun LocalEmbedModelCard(
     store: PebbleStore,
+    semantic: MemorySemanticStatus?,
     model: LocalEmbedModelInfo,
     supported: Boolean,
     runtimeInstalled: Boolean,
@@ -822,7 +844,7 @@ private fun LocalEmbedModelCard(
     anyInstallActive: Boolean,
     busy: String,
     onInstall: () -> Unit,
-    onUse: () -> Unit,
+    onUse: (Boolean) -> Unit,
     onCancel: () -> Unit,
     onRequestUninstall: () -> Unit,
 ) {
@@ -831,6 +853,11 @@ private fun LocalEmbedModelCard(
     val specs = formatLocalEmbedModelSpecs(model)
     val canAct = busy.isEmpty() && !anyInstallActive
     val isReady = model.installed && runtimeInstalled
+    val meshPeers = semantic?.remotePeersForModel(model.id).orEmpty()
+    val meshPeerNames = meshPeers.joinToString(", ") { it.name.ifBlank { it.peerId } }
+    val isMeshActive = semantic?.isActiveViaMesh(model.id, isReady) == true
+    val activeMeshPeer = semantic?.routePeerName?.takeIf { it.isNotBlank() }
+        ?: meshPeers.firstOrNull()?.let { it.name.ifBlank { it.peerId } }.orEmpty()
 
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -850,7 +877,7 @@ private fun LocalEmbedModelCard(
                 fontWeight = FontWeight.SemiBold,
             )
 
-            if (model.recommended || model.installed || model.active) {
+            if (model.recommended || model.installed || model.active || isMeshActive || meshPeerNames.isNotEmpty()) {
                 FlowRow(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -875,6 +902,20 @@ private fun LocalEmbedModelCard(
                             text = store.t("memLocalActive"),
                             bg = p.sage,
                             fg = p.sageInk,
+                        )
+                    }
+                    if (isMeshActive && activeMeshPeer.isNotEmpty()) {
+                        TagPill(
+                            text = store.t("memMeshActiveOn", mapOf("peer" to activeMeshPeer)),
+                            bg = p.sage,
+                            fg = p.sageInk,
+                        )
+                    }
+                    if (meshPeerNames.isNotEmpty() && !isMeshActive) {
+                        TagPill(
+                            text = store.t("memMeshAvailableOn", mapOf("peers" to meshPeerNames)),
+                            bg = p.card,
+                            fg = p.text2,
                         )
                     }
                 }
@@ -946,18 +987,47 @@ private fun LocalEmbedModelCard(
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     if (!isReady) {
-                        Button(
-                            onClick = onInstall,
-                            enabled = canAct && (supported || runtimeInstalled),
-                            colors = ButtonDefaults.buttonColors(containerColor = p.accent, contentColor = p.onAccent),
-                        ) {
-                            LoadingContent(loading = busy == "mem:local:install:${model.id}", color = p.onAccent) {
-                                Text(store.t("memLocalInstallEnable"), fontSize = PebbleFont.secondary)
+                        if (meshPeers.isNotEmpty() && !isMeshActive) {
+                            Button(
+                                onClick = { onUse(true) },
+                                enabled = canAct,
+                                colors = ButtonDefaults.buttonColors(containerColor = p.accent, contentColor = p.onAccent),
+                            ) {
+                                LoadingContent(loading = busy == "mem:local:use:${model.id}", color = p.onAccent) {
+                                    Text(store.t("memMeshUseBtn"), fontSize = PebbleFont.secondary)
+                                }
+                            }
+                            OutlinedButton(
+                                onClick = onInstall,
+                                enabled = canAct && (supported || runtimeInstalled),
+                            ) {
+                                LoadingContent(loading = busy == "mem:local:install:${model.id}", color = p.accent) {
+                                    Text(store.t("memLocalInstallOnly"), color = p.text, fontSize = PebbleFont.secondary)
+                                }
+                            }
+                        } else if (meshPeers.isNotEmpty() && isMeshActive) {
+                            OutlinedButton(
+                                onClick = onInstall,
+                                enabled = canAct && (supported || runtimeInstalled),
+                            ) {
+                                LoadingContent(loading = busy == "mem:local:install:${model.id}", color = p.accent) {
+                                    Text(store.t("memLocalInstallOnly"), color = p.text, fontSize = PebbleFont.secondary)
+                                }
+                            }
+                        } else {
+                            Button(
+                                onClick = onInstall,
+                                enabled = canAct && (supported || runtimeInstalled),
+                                colors = ButtonDefaults.buttonColors(containerColor = p.accent, contentColor = p.onAccent),
+                            ) {
+                                LoadingContent(loading = busy == "mem:local:install:${model.id}", color = p.onAccent) {
+                                    Text(store.t("memLocalInstallEnable"), fontSize = PebbleFont.secondary)
+                                }
                             }
                         }
                     } else if (!model.active) {
                         OutlinedButton(
-                            onClick = onUse,
+                            onClick = { onUse(false) },
                             enabled = canAct,
                         ) {
                             LoadingContent(loading = busy == "mem:local:use:${model.id}", color = p.accent) {

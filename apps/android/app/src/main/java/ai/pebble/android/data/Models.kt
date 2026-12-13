@@ -508,6 +508,15 @@ data class LocalEmbedActionResp(
 )
 
 @Serializable
+data class MeshEmbedPeerInfo(
+    val peerId: String = "",
+    val name: String = "",
+    val isLocal: Boolean = false,
+    val warm: Boolean = false,
+    val models: List<String> = emptyList(),
+)
+
+@Serializable
 data class MemorySemanticStatus(
     val enabled: Boolean? = null,
     val provider: String? = null,
@@ -519,7 +528,29 @@ data class MemorySemanticStatus(
     val totalChunks: Int? = null,
     val error: String? = null,
     val local: LocalEmbedStatus? = null,
-)
+    val routePeerId: String? = null,
+    val routePeerName: String? = null,
+    val routeIsLocal: Boolean? = null,
+    val meshPeers: List<MeshEmbedPeerInfo> = emptyList(),
+) {
+    val isEffectiveReady: Boolean
+        get() = active == true || (enabled == true && modelReady == true)
+
+    val remoteMeshPeers: List<MeshEmbedPeerInfo>
+        get() = meshPeers.filter { !it.isLocal && it.models.isNotEmpty() }
+
+    fun remotePeersForModel(modelId: String): List<MeshEmbedPeerInfo> {
+        val want = modelId.trim().lowercase()
+        if (want.isEmpty()) return emptyList()
+        return remoteMeshPeers.filter { peer -> peer.models.any { it.trim().lowercase() == want } }
+    }
+
+    fun isActiveViaMesh(modelId: String, localReady: Boolean): Boolean {
+        if (localReady || enabled != true || modelReady != true) return false
+        if (provider?.trim()?.lowercase() != "local" || routeIsLocal == true) return false
+        return model?.trim()?.lowercase() == modelId.trim().lowercase()
+    }
+}
 
 @Serializable
 data class MemoryList(
@@ -1601,6 +1632,8 @@ data class MeshPeerItem(
     val canRemove: Boolean = false,
     val workspaces: List<NodeWorkspace>? = null,
     val harnesses: List<String>? = null,
+    val embeddingModels: List<String>? = null,
+    val embeddingWarm: Boolean? = null,
     val permissions: List<String>? = null,
     val maxPermissionMode: String? = null,
     val activeBots: List<ClusterBotBadge>? = null,

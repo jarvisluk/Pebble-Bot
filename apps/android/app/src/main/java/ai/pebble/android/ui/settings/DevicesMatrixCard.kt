@@ -820,9 +820,10 @@ private fun peerSubtitleText(
     val osArch = listOfNotNull(peer.os?.takeIf { it.isNotBlank() }, peer.arch?.takeIf { it.isNotBlank() }).joinToString("/")
     val ver = peer.version?.trim()?.takeIf { it.isNotEmpty() }?.let { "v$it" }.orEmpty()
     val harnesses = peer.harnesses.orEmpty().take(3).joinToString(", ")
+    val embed = if (peer.embeddingModels.orEmpty().isNotEmpty()) store.t("meshEmbeddingLabel") else ""
     val batt = if (peer.onBattery == true) store.t("meshBatteryBadge") else ""
     val rtt = peer.rttMs?.takeIf { it > 0 }?.let { "$it ms" }.orEmpty()
-    val parts = listOf(osArch, ver, harnesses, batt, rtt).filter { it.isNotBlank() }
+    val parts = listOf(osArch, ver, harnesses, embed, batt, rtt).filter { it.isNotBlank() }
     return if (parts.isNotEmpty()) parts.joinToString(" · ") else store.t(if (peer.online) "online" else "offline")
 }
 

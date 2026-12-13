@@ -163,12 +163,26 @@ struct PeerDetailSheet: View {
                 }
 
                 let harnesses = peer.harnesses ?? []
+                let embedModels = peer.embeddingModels ?? []
                 let workspaces = peer.workspaces ?? []
                 let bots = peer.activeBots ?? []
-                if !harnesses.isEmpty || !workspaces.isEmpty || !bots.isEmpty {
+                if !harnesses.isEmpty || !embedModels.isEmpty || !workspaces.isEmpty || !bots.isEmpty {
                     Section {
                         if !harnesses.isEmpty {
                             LabeledContent(hub.t("nodeHarnesses"), value: harnesses.joined(separator: ", "))
+                        }
+                        if !embedModels.isEmpty {
+                            LabeledContent(hub.t("meshEmbeddingLabel")) {
+                                FlowLayout(spacing: 6) {
+                                    ForEach(embedModels, id: \.self) { m in
+                                        Tag(
+                                            text: peer.embeddingWarm == true ? "\(m) · \(hub.t("meshEmbeddingWarm"))" : m,
+                                            bg: peer.embeddingWarm == true ? p.sage : p.s1,
+                                            fg: peer.embeddingWarm == true ? p.sageInk : p.text2
+                                        )
+                                    }
+                                }
+                            }
                         }
                         if !bots.isEmpty {
                             LabeledContent(

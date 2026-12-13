@@ -771,6 +771,14 @@ export interface LocalEmbedStatusEvent {
   status: LocalEmbedStatus;
 }
 
+export interface MeshEmbedPeerInfo {
+  peerId: string;
+  name: string;
+  isLocal?: boolean;
+  warm?: boolean;
+  models?: string[];
+}
+
 export interface MemorySemanticStatus {
   enabled?: boolean;
   provider?: MemoryEmbedProvider | string;
@@ -782,6 +790,10 @@ export interface MemorySemanticStatus {
   totalChunks?: number;
   error?: string;
   local?: LocalEmbedStatus;
+  routePeerId?: string;
+  routePeerName?: string;
+  routeIsLocal?: boolean;
+  meshPeers?: MeshEmbedPeerInfo[];
 }
 
 export interface MemoryResponse {
@@ -1495,6 +1507,8 @@ export interface MeshPeerView {
   canRemove?: boolean;
   workspaces?: NodeWorkspace[];
   harnesses?: string[];
+  embeddingModels?: string[];
+  embeddingWarm?: boolean;
   permissions?: string[];
   maxPermissionMode?: string;
   activeBots?: ClusterBotBadge[];
