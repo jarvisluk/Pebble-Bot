@@ -139,11 +139,11 @@ func newCacheTestHub(t *testing.T, harnessImpl harness.Harness, bots []config.Bo
 
 	var clockMu sync.Mutex
 	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
-	h.nowFunc = func() time.Time {
+	h.setNowFunc(func() time.Time {
 		clockMu.Lock()
 		defer clockMu.Unlock()
 		return now
-	}
+	})
 	t.Cleanup(func() { h.Close() })
 	return h, &now, &clockMu
 }

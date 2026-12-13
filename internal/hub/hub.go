@@ -333,7 +333,7 @@ type Hub struct {
 	probeJobs         map[string]CacheProbeJob
 	probeRuns         map[string]*activeHubProbe
 	probeOptsOverride func() cachewindow.ProbeOptions
-	nowFunc           func() time.Time
+	nowFunc           atomic.Pointer[func() time.Time]
 	turnRetryBackoff  atomic.Pointer[func(retryIdx int) time.Duration]
 }
 
