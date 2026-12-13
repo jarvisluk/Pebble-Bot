@@ -1354,6 +1354,7 @@ export const en: Record<string, string> = {
   tailcatTunnel: 'Tailcat Encrypted Tunnel',
   takeoverBanner: 'Human takeover ({bot} · {target}): {reason}',
   takeoverDoneNote: 'Completed manual step on remote desktop, please continue.',
+  takeoverTitle: 'Takeover',
   takeoverWaitingBadge: 'Takeover',
   taskCancelBtn: 'Cancel',
   taskCancelConfirmDesc: 'Stops the running child task immediately and cancels any pending approvals.',

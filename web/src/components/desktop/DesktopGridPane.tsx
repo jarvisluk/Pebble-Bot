@@ -276,9 +276,7 @@ export const DesktopGridPane: React.FC<DesktopGridPaneProps> = ({
 
               <div className="stage-tile-overlay">
                 <span className="stage-tile-label">
-                  {takeover ? (
-                    <span className="stage-tile-dot alert" />
-                  ) : isAi ? (
+                  {takeover || isAi ? (
                     <span className="stage-tile-dot busy" />
                   ) : null}
                   <span>{sc.name}</span>

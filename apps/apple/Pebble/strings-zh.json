@@ -1378,6 +1378,7 @@
   "takeoverBanner": "人工接管（{bot}）：{reason}",
   "takeoverInline": "人工接管：{reason}",
   "takeoverResolvedNote": "已在手机端完成人工操作，请继续执行。",
+  "takeoverTitle": "人工接管",
   "takeoverWaitingBadge": "待接管",
   "taskBinaryBadge": "二进制",
   "taskCancelBtn": "取消任务",

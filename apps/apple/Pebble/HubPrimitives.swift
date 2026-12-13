@@ -744,20 +744,22 @@ private struct HubProminentForegroundModifier: ViewModifier {
     @Environment(\.controlActiveState) private var controlActiveState
     #endif
     var disabled: Bool = false
+    var activeForeground: Color? = nil
 
     func body(content: Content) -> some View {
         let off = disabled || !isEnabled
+        let on = activeForeground ?? p.onAccent
         #if os(macOS)
-        let fg: Color = off ? p.mute : (controlActiveState == .inactive ? p.text : p.onAccent)
+        let fg: Color = off ? p.mute : (controlActiveState == .inactive ? p.text : on)
         #else
-        let fg: Color = off ? p.mute : p.onAccent
+        let fg: Color = off ? p.mute : on
         #endif
         content.foregroundStyle(fg)
     }
 }
 
 extension View {
-    func hubProminentForeground(disabled: Bool = false) -> some View {
-        modifier(HubProminentForegroundModifier(disabled: disabled))
+    func hubProminentForeground(disabled: Bool = false, activeForeground: Color? = nil) -> some View {
+        modifier(HubProminentForegroundModifier(disabled: disabled, activeForeground: activeForeground))
     }
 }

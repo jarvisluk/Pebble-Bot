@@ -1369,6 +1369,7 @@ internal val zhStrings: Map<String, String> = mapOf(
     "takeoverBanner" to "人工接管（{bot}）：{reason}",
     "takeoverInline" to "人工接管：{reason}",
     "takeoverResolvedNote" to "已在手机端完成人工操作，请继续执行。",
+    "takeoverTitle" to "人工接管",
     "takeoverWaitingBadge" to "待接管",
     "taskCancelBtn" to "取消任务",
     "taskCancelFailed" to "取消任务失败",

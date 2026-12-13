@@ -1,4 +1,4 @@
-import React, { useId } from 'react';
+import React, { useId, useState } from 'react';
 import type {
   ActiveDesktopTarget,
   BotStatus,
@@ -56,7 +56,15 @@ export const ChatHeader: React.FC<ChatHeaderProps> = ({
 }) => {
   const t = (k: string, vars?: Record<string, string | number>) => translate(lang, k, vars);
   const uid = useId();
+  const [expandedTakeoverId, setExpandedTakeoverId] = useState<string | null>(null);
   const firstTakeover = takeovers[0] || null;
+  const firstTakeoverBotLabel = (firstTakeover?.botName || '').trim();
+  const firstTakeoverTitle =
+    firstTakeoverBotLabel && firstTakeover?.botId !== activeBot?.id
+      ? `${t('takeoverTitle')} · ${firstTakeoverBotLabel}`
+      : t('takeoverTitle');
+  const firstTakeoverReason = (firstTakeover?.reason || '').trim();
+  const firstTakeoverExpanded = Boolean(firstTakeover && expandedTakeoverId === firstTakeover.id);
   const latestTitle = activeBot?.latestStage?.title || activeBot?.latestStage?.path || '';
   const stageLabel = latestTitle ? t('stageLatestTab', { title: latestTitle }) : t('stageOpenWorkspace');
 
@@ -228,32 +236,90 @@ export const ChatHeader: React.FC<ChatHeaderProps> = ({
     )}
 
     {firstTakeover && (
-      <div id={inDesktopSidebar ? `${uid}-takeoverBanner` : 'takeoverBanner'} className="to-banner">
-        <span id={inDesktopSidebar ? `${uid}-takeoverBannerText` : 'takeoverBannerText'} className="to-banner-txt">
-          {t('takeoverBanner', {
-            bot: firstTakeover.botName || firstTakeover.botId || 'Bot',
-            target: firstTakeover.target === 'local' ? t('localHost') : firstTakeover.target,
-            reason: firstTakeover.reason,
-          })}
-        </span>
-        <div className="to-banner-acts">
+      <div
+        id={inDesktopSidebar ? `${uid}-takeoverBanner` : 'takeoverBanner'}
+        className={`to-banner${firstTakeoverExpanded ? ' expanded' : ''}`}
+      >
+        <div className="to-banner-row">
           <button
             type="button"
-            id={inDesktopSidebar ? `${uid}-toBannerOpen` : 'toBannerOpen'}
-            className="btn"
-            onClick={() => onOpenDesktopTarget(firstTakeover.target || 'local')}
+            className="to-banner-trigger"
+            aria-expanded={firstTakeoverExpanded}
+            title={firstTakeoverReason || firstTakeoverTitle}
+            onClick={() => {
+              if (!firstTakeoverReason) return;
+              setExpandedTakeoverId((cur) => (cur === firstTakeover.id ? null : firstTakeover.id));
+            }}
           >
-            {t('openDesktop')}
+            <svg
+              className="to-banner-ico"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M18 11V6a2 2 0 0 0-4 0v4" />
+              <path d="M14 10V4a2 2 0 0 0-4 0v6" />
+              <path d="M10 10.5V6a2 2 0 0 0-4 0v8" />
+              <path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.9-5.7-2.8L3.4 14a2 2 0 0 1 3.1-2.5L6 12" />
+            </svg>
+            <span className="to-banner-title">{firstTakeoverTitle}</span>
+            {!firstTakeoverExpanded && firstTakeoverReason && (
+              <>
+                <span className="to-banner-sep" aria-hidden="true">·</span>
+                <span
+                  id={inDesktopSidebar ? `${uid}-takeoverBannerText` : 'takeoverBannerText'}
+                  className="to-banner-reason"
+                >
+                  {firstTakeoverReason}
+                </span>
+              </>
+            )}
+            {firstTakeoverReason && (
+              <svg
+                className="to-banner-chev"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2.2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M6 9l6 6 6-6" />
+              </svg>
+            )}
           </button>
-          <button
-            type="button"
-            id={inDesktopSidebar ? `${uid}-toBannerResolve` : 'toBannerResolve'}
-            className="btn go"
-            onClick={() => onResolveTakeover(firstTakeover)}
-          >
-            {t('resumeAI')}
-          </button>
+          <div className="to-banner-acts">
+            <button
+              type="button"
+              id={inDesktopSidebar ? `${uid}-toBannerOpen` : 'toBannerOpen'}
+              className="btn"
+              onClick={() => onOpenDesktopTarget(firstTakeover.target || 'local')}
+            >
+              {t('openDesktop')}
+            </button>
+            <button
+              type="button"
+              id={inDesktopSidebar ? `${uid}-toBannerResolve` : 'toBannerResolve'}
+              className="btn go"
+              onClick={() => onResolveTakeover(firstTakeover)}
+            >
+              {t('resumeAI')}
+            </button>
+          </div>
         </div>
+        {firstTakeoverExpanded && firstTakeoverReason && (
+          <div
+            id={inDesktopSidebar ? `${uid}-takeoverBannerText` : 'takeoverBannerText'}
+            className="to-banner-full"
+          >
+            {firstTakeoverReason}
+          </div>
+        )}
       </div>
     )}
     </>

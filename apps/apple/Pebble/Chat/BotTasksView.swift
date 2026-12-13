@@ -61,10 +61,8 @@ func taskStatusVisual(_ status: String, palette p: Palette) -> (fg: Color, bg: C
         return (p.sageInk, p.sage)
     case "queued", "waiting":
         return (p.text2, p.s1)
-    case "waiting_approval", "waiting_question", "paused_quota":
+    case "waiting_approval", "waiting_question", "waiting_takeover", "paused_quota":
         return (p.busyInk, p.busy.opacity(0.16))
-    case "waiting_takeover":
-        return (p.pinkInk, p.pink)
     case "completed":
         return (p.sageInk, p.sage)
     case "failed":

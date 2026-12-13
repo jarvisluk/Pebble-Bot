@@ -1693,6 +1693,12 @@ export const StageTaskPane: React.FC<StageTaskPaneProps> = ({
 
                   {task.status === 'waiting_takeover' && (
                     <div className="task-drawer-takeover">
+                      <div className="task-drawer-takeover-head">
+                        <span className="task-pill busy">{t('takeoverWaitingBadge')}</span>
+                        {matchingTakeover?.target && matchingTakeover.target !== 'local' && (
+                          <span className="task-drawer-takeover-target">{matchingTakeover.target}</span>
+                        )}
+                      </div>
                       <div className="task-drawer-takeover-msg">
                         {matchingTakeover?.reason || t('taskWaitingTakeoverHint')}
                       </div>

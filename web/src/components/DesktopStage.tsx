@@ -387,6 +387,13 @@ export const DesktopStage: React.FC<DesktopStageProps> = ({
   const firstOtherTarget = otherTargets[0] || null;
 
   const activeTakeover = takeovers.find((to) => to.target === target) || null;
+  const [expandedTakeoverId, setExpandedTakeoverId] = useState<string | null>(null);
+  const activeTakeoverBotLabel = (activeTakeover?.botName || '').trim();
+  const activeTakeoverTitle = activeTakeoverBotLabel
+    ? `${t('takeoverTitle')} · ${activeTakeoverBotLabel}`
+    : t('takeoverTitle');
+  const activeTakeoverReason = (activeTakeover?.reason || '').trim();
+  const activeTakeoverExpanded = Boolean(activeTakeover && expandedTakeoverId === activeTakeover.id);
   const effectiveRtt = rtt || control.controlRttMs;
   const effectiveRes =
     resLabel && resLabel !== '—'
@@ -845,18 +852,74 @@ export const DesktopStage: React.FC<DesktopStageProps> = ({
           )}
 
           {activeTakeover && (
-            <div id="deskAlert" className="d-pill top-alert takeover">
-              <span id="deskAlertText" className="text-wrap-word">
-                {t('deskAlertTakeover', { reason: activeTakeover.reason })}
-              </span>
-              <button
-                type="button"
-                id="deskAlertBtn"
-                className="btn go"
-                onClick={() => void onResolveTakeover(activeTakeover)}
-              >
-                {t('resumeAI')}
-              </button>
+            <div
+              id="deskAlert"
+              className={`d-pill top-alert takeover${activeTakeoverExpanded ? ' expanded' : ''}`}
+            >
+              <div className="d-takeover-row">
+                <button
+                  type="button"
+                  className="d-takeover-trigger"
+                  aria-expanded={activeTakeoverExpanded}
+                  title={activeTakeoverReason || activeTakeoverTitle}
+                  onClick={() => {
+                    if (!activeTakeoverReason) return;
+                    setExpandedTakeoverId((cur) => (cur === activeTakeover.id ? null : activeTakeover.id));
+                  }}
+                >
+                  <svg
+                    className="d-takeover-ico"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    aria-hidden="true"
+                  >
+                    <path d="M18 11V6a2 2 0 0 0-4 0v4" />
+                    <path d="M14 10V4a2 2 0 0 0-4 0v6" />
+                    <path d="M10 10.5V6a2 2 0 0 0-4 0v8" />
+                    <path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.9-5.7-2.8L3.4 14a2 2 0 0 1 3.1-2.5L6 12" />
+                  </svg>
+                  <span className="d-takeover-title">{activeTakeoverTitle}</span>
+                  {!activeTakeoverExpanded && activeTakeoverReason && (
+                    <>
+                      <span className="d-takeover-sep" aria-hidden="true">·</span>
+                      <span id="deskAlertText" className="d-takeover-reason">
+                        {activeTakeoverReason}
+                      </span>
+                    </>
+                  )}
+                  {activeTakeoverReason && (
+                    <svg
+                      className="d-takeover-chev"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2.2"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      aria-hidden="true"
+                    >
+                      <path d="M6 9l6 6 6-6" />
+                    </svg>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  id="deskAlertBtn"
+                  className="btn go"
+                  onClick={() => void onResolveTakeover(activeTakeover)}
+                >
+                  {t('resumeAI')}
+                </button>
+              </div>
+              {activeTakeoverExpanded && activeTakeoverReason && (
+                <div id="deskAlertText" className="d-takeover-full text-wrap-word">
+                  {activeTakeoverReason}
+                </div>
+              )}
             </div>
           )}
         </div>

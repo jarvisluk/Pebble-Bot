@@ -600,6 +600,7 @@ fun ChatScreen(
         ChatStatusBanners(
             store = store,
             pal = pal,
+            botId = botId,
             inDesktopSidebar = inDesktopSidebar,
             onOpenDesktop = onOpenDesktop,
         )

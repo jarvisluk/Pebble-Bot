@@ -77,8 +77,7 @@ internal fun taskDeviceLabel(deviceId: String?, nodes: List<NodeInfo>): String? 
 internal fun taskStatusColors(status: String, p: PebblePalette): Pair<Color, Color> = when (status) {
     "running" -> p.sageInk to p.sage
     "queued", "waiting" -> p.text2 to p.s1
-    "waiting_approval", "waiting_question", "paused_quota" -> p.busyInk to p.busy.copy(alpha = 0.16f)
-    "waiting_takeover" -> p.pinkInk to p.pink
+    "waiting_approval", "waiting_question", "waiting_takeover", "paused_quota" -> p.busyInk to p.busy.copy(alpha = 0.16f)
     "completed" -> p.sageInk to p.sage
     "failed" -> p.pinkInk to p.pink
     "cancelled" -> p.mute to p.s1
