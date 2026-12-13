@@ -861,6 +861,10 @@ class PebbleStore(context: Context) {
     suspend fun startHarnessLogin(harness: String) : SetupTaskStatus = startHarnessLoginImpl(harness)
     suspend fun getHarnessLoginStatus(harness: String) : SetupTaskStatus = getHarnessLoginStatusImpl(harness)
     suspend fun setDesktopWorker(harness: String, model: String) = setDesktopWorkerImpl(harness, model)
+    suspend fun updateDesktopSharing(
+        allowPeerView: Boolean? = null,
+        allowPeerControl: Boolean? = null,
+    ): SettingsData = updateDesktopSharingImpl(allowPeerView, allowPeerControl)
     suspend fun updateLocalNodePriority(priorityTier: String, priorityWeight: Int? = null): SettingsData =
         updateLocalNodePriorityImpl(priorityTier, priorityWeight)
     suspend fun refreshNodes() = refreshNodesImpl()
@@ -920,6 +924,14 @@ class PebbleStore(context: Context) {
     suspend fun joinCluster(req: ClusterJoinRequest): ClusterJoinResponse =
         joinClusterImpl(req)
     suspend fun reorderClusterHosts(hostIds: List<String>) = reorderClusterHostsImpl(hostIds)
+    suspend fun reorderMeshDevices(
+        deviceOrder: List<String>,
+        onDemandDevices: List<String>? = null,
+    ): MeshDeviceScheduleResp = reorderMeshDevicesImpl(deviceOrder, onDemandDevices)
+    suspend fun setPeerScheduleMode(
+        peerId: String,
+        scheduleMode: String,
+    ): MeshDeviceScheduleResp = setPeerScheduleModeImpl(peerId, scheduleMode)
     suspend fun removeClusterHost(hostId: String, confirmLocalAuth: Boolean) = removeClusterHostImpl(hostId, confirmLocalAuth)
     suspend fun syncClusterNow() = syncClusterNowImpl()
     suspend fun fetchSyncConflicts(diff: Boolean = true): List<SyncConflictDetail> = fetchSyncConflictsImpl(diff)

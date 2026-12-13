@@ -1,8 +1,6 @@
 package ai.pebble.android.ui.settings
 
-import android.content.Intent
 import android.graphics.BitmapFactory
-import android.net.Uri
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
@@ -19,7 +17,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -233,28 +230,6 @@ fun NetworkSettingsTab(
             onError = onError,
             onSaved = onSaved,
             onConfirm = onConfirm,
-        )
-        LocalNodePrioritySection(
-            store = store,
-            saving = busy == "node:localPriority",
-            onSelectTier = { tier ->
-                runOp("node:localPriority", "saveFailed") {
-                    store.updateLocalNodePriority(tier)
-                    store.t("settingsSaved")
-                }
-            },
-        )
-        PeerMeshStatusSection(
-            store = store,
-            mesh = store.meshStatus ?: store.settings?.mesh ?: store.clusterStatus?.mesh,
-            refreshing = busy == "mesh:refresh",
-            onRefresh = {
-                runOp("mesh:refresh", "opFailed") {
-                    store.refreshMeshStatus()
-                    null
-                }
-            },
-            onCopied = onSaved,
         )
     }
 
@@ -761,186 +736,6 @@ fun NetworkSettingsTab(
         }
     }
     SectionFooter(tsFooter)
-
-    SectionHeader(
-        title = store.t("connectedNodes"),
-        trailing = {
-            IconButton(
-                onClick = { scope.launch { loadAll() } },
-            ) {
-                Icon(painterResource(PebbleIcons.Refresh), contentDescription = store.t("refresh"), tint = p.accent, modifier = Modifier.size(18.dp))
-            }
-        },
-    )
-    SectionCard {
-        Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            if (store.nodes.isEmpty()) {
-                Text(store.t("noRemoteNodes"), color = p.text2, fontSize = PebbleFont.secondary)
-            } else {
-                val permLabels = mapOf(
-                    "files" to store.t("permFiles"),
-                    "exec" to store.t("permExec"),
-                    "desktop" to store.t("permDesktop"),
-                    "agent" to store.t("permAgent"),
-                )
-                store.nodes.forEachIndexed { idx, node ->
-                    if (idx > 0) CardDivider()
-                    val on = node.connected == true
-                    val outdated = store.serverInfo != null && node.isOutdated
-                    val perms = node.permissions.orEmpty()
-                    val harnesses = node.harnesses.orEmpty()
-                    val workspaces = node.workspaces.orEmpty()
-                    val activeCount = node.effectiveActiveTaskCount
-                    val nodePrioBusyKey = "node:prio:${node.id}"
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Text(
-                                text = node.name ?: node.id,
-                                color = p.text,
-                                fontSize = PebbleFont.cardTitle,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
-                            )
-                            TagPill(
-                                text = store.t(if (on) "online" else "offline"),
-                                bg = if (on) p.sage else p.s2,
-                                fg = if (on) p.sageInk else p.text2,
-                            )
-                        }
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            NodePriorityBadge(store = store, tier = node.priorityTier)
-                            if (activeCount > 0) {
-                                TagPill(store.t("nodeActiveTasks", mapOf("n" to activeCount)), p.sage, p.sageInk)
-                            }
-                            if (outdated) {
-                                TagPill(store.t("nodeOutdatedTag"), p.pink, p.pinkInk)
-                            }
-                        }
-                        val host = node.hostname?.takeIf { it.isNotEmpty() }?.let { " · $it" }.orEmpty()
-                        val rtt = node.rttMs?.takeIf { it > 0 }?.let { " · ${it}ms" }.orEmpty()
-                        Text("${node.os.orEmpty()}/${node.arch.orEmpty()}$host$rtt", color = p.text2, fontSize = PebbleFont.secondary, fontFamily = MonoFont)
-                        NodePriorityPickerRow(
-                            store = store,
-                            currentTier = node.priorityTier,
-                            enabled = store.isConnected && busy.isEmpty(),
-                            saving = busy == nodePrioBusyKey,
-                            onSelectTier = { tier ->
-                                runOp(nodePrioBusyKey, "saveFailed") {
-                                    store.updateNodePriority(node.id, tier)
-                                    store.t("settingsSaved")
-                                }
-                            },
-                        )
-                        store.permissionModeLabel(node.maxPermissionMode)?.let { modeLabel ->
-                            Text(store.t("nodeMaxPermMode", mapOf("mode" to modeLabel)), color = p.mute, fontSize = PebbleFont.caption)
-                        }
-                        if (outdated) {
-                            Text(store.t("nodeOutdatedHint"), color = p.mute, fontSize = PebbleFont.caption)
-                        }
-                        if (perms.isNotEmpty() || (on && "desktop" in perms)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                FlowRow(
-                                    modifier = Modifier.weight(1f),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    perms.forEach { perm ->
-                                        val isAgent = perm == "agent"
-                                        TagPill(
-                                            text = permLabels[perm] ?: perm,
-                                            bg = if (isAgent) p.lilac else p.s1,
-                                            fg = if (isAgent) p.lilacInk else p.text2,
-                                        )
-                                    }
-                                }
-                                if (on && "desktop" in perms) {
-                                    OutlinedButton(
-                                        onClick = { onOpenDesktop(node.id) },
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                    ) {
-                                        Text(store.t("openDesktop"), fontSize = PebbleFont.secondary, color = p.text)
-                                    }
-                                }
-                            }
-                        }
-                        if (harnesses.isNotEmpty()) {
-                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Text(store.t("nodeHarnesses"), color = p.mute, fontSize = PebbleFont.caption, fontWeight = FontWeight.Medium)
-                                FlowRow(
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    harnesses.forEach { h ->
-                                        val installed = h.installed == true
-                                        val ready = installed && h.authStatus == "ready"
-                                        val needsLogin = installed && h.authStatus == "needs_login"
-                                        val suffix = when {
-                                            !installed -> store.t("nodeNotInstalled")
-                                            ready -> store.t("nodeAuthReady")
-                                            needsLogin -> store.t("nodeAuthNeedsLogin")
-                                            else -> ""
-                                        }
-                                        val label = if (suffix.isEmpty()) h.title else "${h.title} · $suffix"
-                                        TagPill(
-                                            text = label,
-                                            bg = if (ready) p.sage else if (needsLogin) p.pink else p.s1,
-                                            fg = if (ready) p.sageInk else if (needsLogin) p.pinkInk else p.text2,
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                        if (workspaces.isNotEmpty()) {
-                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Text(store.t("nodeWorkspaces"), color = p.mute, fontSize = PebbleFont.caption, fontWeight = FontWeight.Medium)
-                                workspaces.forEach { ws ->
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    ) {
-                                        Text(
-                                            text = ws.name.ifEmpty { ws.id },
-                                            color = p.text,
-                                            fontSize = PebbleFont.caption,
-                                            fontWeight = FontWeight.SemiBold,
-                                        )
-                                        Text(
-                                            text = ws.path,
-                                            color = p.text2,
-                                            fontFamily = MonoFont,
-                                            fontSize = PebbleFont.caption,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f, fill = false),
-                                        )
-                                        if (ws.isGit == true) {
-                                            TagPill(ws.defaultBranch?.takeIf { it.isNotEmpty() } ?: "git", p.s1, p.text2)
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
 }
 
 @Composable

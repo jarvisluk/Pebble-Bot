@@ -5,10 +5,14 @@ import ai.pebble.android.data.BotTask
 import ai.pebble.android.data.BotUpdate
 import ai.pebble.android.data.ClusterStatus
 import ai.pebble.android.data.CreateBotRequest
+import ai.pebble.android.data.DesktopState
+import ai.pebble.android.data.DesktopTarget
 import ai.pebble.android.data.HarnessInfo
 import ai.pebble.android.data.HubJson
+import ai.pebble.android.data.MeshDeviceScheduleResp
 import ai.pebble.android.data.MeshStatus
 import ai.pebble.android.data.NodeInfo
+import ai.pebble.android.data.NodeWorkspace
 import ai.pebble.android.data.PermissionCapabilities
 import ai.pebble.android.data.SettingsData
 import ai.pebble.android.data.TaskPlacementView
@@ -363,5 +367,123 @@ class MeshAndRoutingTest {
         } finally {
             L.lang = prevLang
         }
+    }
+
+    @Test
+    fun decodesFlatMeshPeersScheduleAndDesktopSharingPayloads() {
+        val settings = HubJson.decodeFromString<SettingsData>(
+            """
+            {
+              "desktop": {
+                "allowPeerView": true,
+                "allowPeerControl": false
+              }
+            }
+            """.trimIndent(),
+        )
+        val desktop = requireNotNull(settings.desktop)
+        assertTrue(desktop.allowPeerView)
+        assertFalse(desktop.allowPeerControl)
+
+        val target = HubJson.decodeFromString<DesktopTarget>(
+            """
+            {
+              "id": "host:mac-mini",
+              "name": "Mac Mini",
+              "isSelf": false,
+              "allowPeerView": true,
+              "allowPeerControl": false
+            }
+            """.trimIndent(),
+        )
+        assertEquals(false, target.isSelf)
+        assertEquals(true, target.allowPeerView)
+        assertEquals(false, target.allowPeerControl)
+
+        val state = HubJson.decodeFromString<DesktopState>(
+            """
+            {
+              "target": "local",
+              "isSelf": true,
+              "allowPeerView": true,
+              "allowPeerControl": true
+            }
+            """.trimIndent(),
+        )
+        assertEquals(true, state.isSelf)
+        assertEquals(true, state.allowPeerView)
+        assertEquals(true, state.allowPeerControl)
+
+        val cluster = HubJson.decodeFromString<ClusterStatus>(
+            """
+            {
+              "selfHostId": "studio",
+              "activeHostId": "studio",
+              "deviceOrder": ["studio", "mini"],
+              "onDemandDevices": ["win"],
+              "deviceOrderUpdatedAt": "2026-12-13T10:00:00Z",
+              "peers": [
+                {
+                  "id": "studio",
+                  "name": "Mac Studio",
+                  "isSelf": true,
+                  "online": true,
+                  "scheduleMode": "auto",
+                  "scheduleRank": 1,
+                  "allowPeerView": true,
+                  "allowPeerControl": true,
+                  "desktopTarget": "local",
+                  "workspaces": [
+                    { "id": "repo-1" }
+                  ],
+                  "harnesses": ["codex"],
+                  "activeBots": [
+                    { "id": "bot-1", "name": "Dev Bot" }
+                  ]
+                },
+                {
+                  "id": "win",
+                  "name": "Windows PC",
+                  "isSelf": false,
+                  "online": true,
+                  "scheduleMode": "on_demand",
+                  "scheduleRank": 0,
+                  "allowPeerView": false,
+                  "allowPeerControl": false,
+                  "desktopTarget": "host:win",
+                  "canRemove": true
+                }
+              ]
+            }
+            """.trimIndent(),
+        )
+        assertEquals(listOf("studio", "mini"), cluster.deviceOrder)
+        assertEquals(listOf("win"), cluster.onDemandDevices)
+        assertEquals("2026-12-13T10:00:00Z", cluster.deviceOrderUpdatedAt)
+        val peers = cluster.peers
+        assertNotNull(peers)
+        assertEquals(2, peers!!.size)
+        assertTrue(peers[0].isSelf)
+        assertEquals("auto", peers[0].scheduleMode)
+        assertEquals(1, peers[0].scheduleRank)
+        assertEquals(listOf(NodeWorkspace(id = "repo-1")), peers[0].workspaces)
+        assertEquals("on_demand", peers[1].scheduleMode)
+        assertFalse(peers[1].allowPeerView)
+        assertTrue(peers[1].canRemove)
+
+        val schedResp = HubJson.decodeFromString<MeshDeviceScheduleResp>(
+            """
+            {
+              "deviceOrder": ["mini", "studio"],
+              "onDemandDevices": ["win"],
+              "updatedAt": "2026-12-13T10:05:00Z",
+              "peers": []
+            }
+            """.trimIndent(),
+        )
+        assertEquals(listOf("mini", "studio"), schedResp.deviceOrder)
+        assertEquals(listOf("win"), schedResp.onDemandDevices)
+        assertEquals("2026-12-13T10:05:00Z", schedResp.updatedAt)
+        assertEquals(0, schedResp.peers?.size)
     }
 }

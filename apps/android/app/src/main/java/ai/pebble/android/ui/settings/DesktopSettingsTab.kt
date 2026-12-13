@@ -34,6 +34,8 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import ai.pebble.android.data.DesktopPermissionItem
+import ai.pebble.android.data.DesktopTarget
+import ai.pebble.android.data.HubException
 import ai.pebble.android.data.PebbleStore
 import ai.pebble.android.data.errText
 import ai.pebble.android.ui.nav.PebbleRouter
@@ -42,9 +44,11 @@ import ai.pebble.android.ui.theme.LocalPalette
 import ai.pebble.android.ui.theme.PebbleDimens
 import ai.pebble.android.ui.theme.PebbleFont
 import ai.pebble.android.ui.theme.PebbleIcons
+import ai.pebble.android.ui.theme.PebbleSwitch
 import ai.pebble.android.ui.theme.SectionCard
 import ai.pebble.android.ui.theme.SectionFooter
 import ai.pebble.android.ui.theme.SectionHeader
+import ai.pebble.android.ui.theme.StatusTextBanner
 import ai.pebble.android.ui.theme.TagPill
 import kotlinx.coroutines.launch
 
@@ -65,6 +69,11 @@ fun DesktopSettingsTab(
     var deskPerms by remember { mutableStateOf<List<DesktopPermissionItem>>(emptyList()) }
     var deskPermsLoading by remember { mutableStateOf(false) }
     var permBusyId by remember { mutableStateOf("") }
+    var selectedIsSelf by remember { mutableStateOf(true) }
+    var allowPeerView by remember { mutableStateOf(true) }
+    var allowPeerControl by remember { mutableStateOf(true) }
+    var sharingBusy by remember { mutableStateOf(false) }
+    var permBannerMsg by remember { mutableStateOf("") }
 
     var deskHarness by remember { mutableStateOf("") }
     var deskModel by remember { mutableStateOf("") }
@@ -72,16 +81,30 @@ fun DesktopSettingsTab(
     var deskSaving by remember { mutableStateOf(false) }
     var loadingModelsFor by remember { mutableStateOf(setOf<String>()) }
 
+    fun targetDisplayLabel(tr: DesktopTarget): String {
+        val clean = tr.name?.trim().orEmpty()
+        if (tr.isSelf == true || tr.id == "local") {
+            return if (clean.isEmpty() || clean == store.t("localDesktopName") || clean == "This Device") {
+                store.t("localDesktopName")
+            } else {
+                store.t("desktopDeviceThisDevice", mapOf("name" to clean))
+            }
+        }
+        return clean.ifEmpty { tr.id }
+    }
+
     val nonVirtualTargets = remember(store.desktopTargets) {
         store.desktopTargets.filter { it.virtual != true }
+    }
+    val selectedTargetObj = remember(nonVirtualTargets, permTarget) {
+        nonVirtualTargets.firstOrNull { it.id == permTarget }
     }
     val targetOptions = remember(nonVirtualTargets, store.langRevision) {
         if (nonVirtualTargets.isEmpty()) {
             listOf("local" to store.t("localDesktopName"))
         } else {
             nonVirtualTargets.map { tr ->
-                val lbl = if (tr.id == "local") store.t("localDesktopName") else (tr.name?.takeIf { it.isNotEmpty() } ?: tr.id)
-                tr.id to lbl
+                tr.id to targetDisplayLabel(tr)
             }
         }
     }
@@ -108,10 +131,58 @@ fun DesktopSettingsTab(
         deskTouched && (deskHarness != s.desktopHarness.orEmpty() || deskModel.trim() != s.desktopModel.orEmpty().trim())
     }
 
-    suspend fun loadPerms(target: String = permTarget) {
+    suspend fun loadTargetDetails(target: String = permTarget) {
         deskPermsLoading = true
-        runCatching { store.fetchDesktopPermissions(target) }.getOrNull()?.items?.let { deskPerms = it }
-        deskPermsLoading = false
+        permBannerMsg = ""
+        try {
+            val st = store.fetchDesktopState(target)
+            selectedIsSelf = st.isSelf ?: (target == "local")
+            allowPeerView = st.allowPeerView ?: true
+            allowPeerControl = st.allowPeerControl ?: allowPeerView
+        } catch (e: HubException) {
+            if (e.code == "peer_view_disabled") {
+                selectedIsSelf = false
+                allowPeerView = false
+                allowPeerControl = false
+            }
+        } catch (_: Throwable) {}
+
+        try {
+            deskPerms = store.fetchDesktopPermissions(target).items.orEmpty()
+        } catch (e: HubException) {
+            deskPerms = emptyList()
+            permBannerMsg = if (e.code == "peer_view_disabled") {
+                store.t("desktopPeerViewDisabled")
+            } else {
+                e.message
+            }
+        } catch (e: Throwable) {
+            deskPerms = emptyList()
+            permBannerMsg = errText(e, store.t("opFailed"))
+        } finally {
+            deskPermsLoading = false
+        }
+    }
+
+    fun updateSharing(nextView: Boolean? = null, nextControl: Boolean? = null) {
+        if (sharingBusy || !store.isConnected) return
+        sharingBusy = true
+        onError("")
+        onSaved("")
+        scope.launch {
+            try {
+                val updated = store.updateDesktopSharing(allowPeerView = nextView, allowPeerControl = nextControl)
+                updated.desktop?.let { d ->
+                    allowPeerView = d.allowPeerView
+                    allowPeerControl = d.allowPeerControl
+                }
+                onSaved(store.t("desktopSharingSaved"))
+            } catch (e: Throwable) {
+                onError(errText(e, store.t("saveFailed")))
+            } finally {
+                sharingBusy = false
+            }
+        }
     }
 
     fun loadCands(harnessId: String, force: Boolean = false) {
@@ -165,7 +236,7 @@ fun DesktopSettingsTab(
                 permTarget = targetOptions.firstOrNull()?.first ?: "local"
             }
             syncWorker()
-            loadPerms(permTarget)
+            loadTargetDetails(permTarget)
         }
     }
 
@@ -189,7 +260,7 @@ fun DesktopSettingsTab(
         title = store.t("deskPermsTitle"),
         trailing = {
             IconButton(
-                onClick = { scope.launch { loadPerms(permTarget) } },
+                onClick = { scope.launch { loadTargetDetails(permTarget) } },
                 enabled = !deskPermsLoading,
             ) {
                 Icon(painterResource(PebbleIcons.Refresh), contentDescription = store.t("refresh"), tint = p.accent, modifier = Modifier.size(18.dp))
@@ -229,7 +300,7 @@ fun DesktopSettingsTab(
                                     targetMenuOpen = false
                                     if (id != permTarget) {
                                         permTarget = id
-                                        scope.launch { loadPerms(id) }
+                                        scope.launch { loadTargetDetails(id) }
                                     }
                                 },
                             )
@@ -237,6 +308,16 @@ fun DesktopSettingsTab(
                     }
                 }
                 CardDivider()
+            } else if (targetOptions.size == 1) {
+                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(store.t("deskPermTarget"), color = p.text2, fontSize = PebbleFont.secondary, modifier = Modifier.weight(1f))
+                    Text(targetOptions[0].second, color = p.text, fontSize = PebbleFont.secondary, fontWeight = FontWeight.Medium)
+                }
+                CardDivider()
+            }
+
+            if (permBannerMsg.isNotEmpty()) {
+                StatusTextBanner(text = permBannerMsg, error = true)
             }
 
             if (deskPerms.isEmpty()) {
@@ -346,6 +427,107 @@ fun DesktopSettingsTab(
         }
     }
     SectionFooter(store.t("deskPermsDesc"))
+
+    val isSelfTarget = selectedTargetObj?.isSelf ?: (permTarget == "local" && selectedIsSelf)
+    val curAllowView = if (isSelfTarget) {
+        store.settings?.desktop?.allowPeerView ?: allowPeerView
+    } else {
+        selectedTargetObj?.allowPeerView ?: allowPeerView
+    }
+    val curAllowControl = if (isSelfTarget) {
+        store.settings?.desktop?.allowPeerControl ?: allowPeerControl
+    } else {
+        selectedTargetObj?.allowPeerControl ?: allowPeerControl
+    }
+
+    SectionHeader(store.t("desktopSharingTitle"))
+    SectionCard {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            if (isSelfTarget) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = store.t("desktopAllowPeerView"),
+                        color = p.text,
+                        fontSize = PebbleFont.body,
+                        modifier = Modifier.weight(1f),
+                    )
+                    PebbleSwitch(
+                        checked = curAllowView,
+                        enabled = store.isConnected && !sharingBusy,
+                        onCheckedChange = { next ->
+                            updateSharing(nextView = next, nextControl = if (next) null else false)
+                        },
+                    )
+                }
+                CardDivider()
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = store.t("desktopAllowPeerControl"),
+                        color = p.text,
+                        fontSize = PebbleFont.body,
+                        modifier = Modifier.weight(1f),
+                    )
+                    PebbleSwitch(
+                        checked = curAllowControl,
+                        enabled = store.isConnected && !sharingBusy,
+                        onCheckedChange = { next ->
+                            updateSharing(nextView = if (next) true else null, nextControl = next)
+                        },
+                    )
+                }
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = store.t("desktopAllowPeerView"),
+                        color = p.text,
+                        fontSize = PebbleFont.body,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TagPill(
+                        text = store.t(if (curAllowView) "desktopSharingAllowed" else "desktopSharingBlocked"),
+                        bg = if (curAllowView) p.sage else p.s1,
+                        fg = if (curAllowView) p.sageInk else p.mute,
+                    )
+                }
+                CardDivider()
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = store.t("desktopAllowPeerControl"),
+                        color = p.text,
+                        fontSize = PebbleFont.body,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TagPill(
+                        text = store.t(if (curAllowControl) "desktopSharingAllowed" else "desktopSharingBlocked"),
+                        bg = if (curAllowControl) p.sage else p.s1,
+                        fg = if (curAllowControl) p.sageInk else p.mute,
+                    )
+                }
+            }
+        }
+    }
+    if (!isSelfTarget) {
+        SectionFooter(store.t("desktopSharingReadOnlyHint"))
+    }
 
     val defHarness = store.settings?.defaultHarness?.takeIf { it.isNotEmpty() } ?: (harnesses.firstOrNull()?.id.orEmpty())
     val orderedGlobal = orderedGlobalHarnesses(harnesses, defHarness, store.models)

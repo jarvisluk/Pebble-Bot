@@ -758,6 +758,29 @@ class ApiClient(
         return call("/api/nodes/${encodeURIComponent(nodeId)}", method = "PATCH", body = body)
     }
 
+    suspend fun updateDesktopSharing(allowPeerView: Boolean? = null, allowPeerControl: Boolean? = null): SettingsData {
+        val desktopBody = buildMap<String, Any?> {
+            allowPeerView?.let { put("allowPeerView", it) }
+            allowPeerControl?.let { put("allowPeerControl", it) }
+        }
+        return call("/api/settings", method = "PUT", body = mapOf("desktop" to desktopBody))
+    }
+
+    suspend fun reorderMeshDevices(deviceOrder: List<String>, onDemandDevices: List<String>? = null): MeshDeviceScheduleResp {
+        val body = buildMap<String, Any?> {
+            put("deviceOrder", deviceOrder)
+            onDemandDevices?.let { put("onDemandDevices", it) }
+        }
+        return call("/api/mesh/devices/order", method = "POST", body = body)
+    }
+
+    suspend fun setPeerScheduleMode(peerId: String, scheduleMode: String): MeshDeviceScheduleResp =
+        call(
+            "/api/mesh/devices/${encodeURIComponent(peerId)}/schedule",
+            method = "POST",
+            body = mapOf("scheduleMode" to scheduleMode),
+        )
+
 }
 
 class EventStream {
