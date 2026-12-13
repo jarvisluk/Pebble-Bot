@@ -158,7 +158,12 @@ internal fun ModelPickerSheet(
     val scope = rememberCoroutineScope()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val accent = accentColor ?: p.accent
-    val onAccent = if (accentColor != null) Color.White else p.onAccent
+    val onAccent = if (accentColor != null) {
+        val luminance = 0.2126f * accentColor.red + 0.7152f * accentColor.green + 0.0722f * accentColor.blue
+        if (luminance > 0.62f) p.eye else Color.White
+    } else {
+        p.onAccent
+    }
 
     val orderedHarnesses = remember(harnesses, initialHarness, store.settings?.harnesses) {
         buildList {

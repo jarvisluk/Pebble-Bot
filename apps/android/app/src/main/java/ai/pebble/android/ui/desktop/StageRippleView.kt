@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -524,7 +525,13 @@ internal fun StageRippleView(
                         inactiveContentColor = p.text2,
                     ),
                 ) {
-                    Text(label, fontSize = PebbleFont.secondary, fontWeight = FontWeight.Medium)
+                    Text(
+                        text = label,
+                        fontSize = PebbleFont.secondary,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
             }
         }
@@ -581,8 +588,8 @@ internal fun StageRippleView(
                                     onClick = { memberFilter = "" },
                                     label = { Text(store.t("rippleFilterAll"), fontSize = PebbleFont.caption) },
                                     colors = FilterChipDefaults.filterChipColors(
-                                        selectedContainerColor = pal.soft,
-                                        selectedLabelColor = pal.accent,
+                                        selectedContainerColor = pal.accent,
+                                        selectedLabelColor = pal.onAccent,
                                     ),
                                 )
                             }
@@ -592,8 +599,8 @@ internal fun StageRippleView(
                                     onClick = { memberFilter = alias },
                                     label = { Text("@$alias", fontSize = PebbleFont.caption) },
                                     colors = FilterChipDefaults.filterChipColors(
-                                        selectedContainerColor = pal.soft,
-                                        selectedLabelColor = pal.accent,
+                                        selectedContainerColor = pal.accent,
+                                        selectedLabelColor = pal.onAccent,
                                     ),
                                 )
                             }
@@ -1300,6 +1307,7 @@ internal fun StageRippleView(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .imePadding()
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = 20.dp)
                     .padding(bottom = 24.dp),
@@ -1334,7 +1342,7 @@ internal fun StageRippleView(
                             selected = addRole == k,
                             onClick = { addRole = k },
                             shape = SegmentedButtonDefaults.itemShape(index = idx, count = roles.size),
-                        ) { Text(label, fontSize = PebbleFont.caption) }
+                        ) { Text(label, fontSize = PebbleFont.caption, maxLines = 1, overflow = TextOverflow.Ellipsis) }
                     }
                 }
                 Text(store.t("rippleMemberIsolationLabel"), color = p.mute, fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold)
@@ -1348,7 +1356,7 @@ internal fun StageRippleView(
                             selected = addIsolation == k,
                             onClick = { addIsolation = k },
                             shape = SegmentedButtonDefaults.itemShape(index = idx, count = isos.size),
-                        ) { Text(label, fontSize = PebbleFont.caption) }
+                        ) { Text(label, fontSize = PebbleFont.caption, maxLines = 1, overflow = TextOverflow.Ellipsis) }
                     }
                 }
                 if (members.isNotEmpty()) {

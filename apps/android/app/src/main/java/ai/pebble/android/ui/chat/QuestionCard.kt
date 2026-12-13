@@ -155,7 +155,7 @@ fun QuestionCardView(
                 TagPill(
                     text = store.t("questionWaitingBadge"),
                     bg = p.s1,
-                    fg = p.busy,
+                    fg = p.busyInk,
                 )
             }
 

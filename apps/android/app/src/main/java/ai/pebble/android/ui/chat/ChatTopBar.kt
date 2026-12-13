@@ -318,7 +318,7 @@ internal fun ChatTopBar(
                             Icon(
                                 painter = painterResource(PebbleIcons.Warning),
                                 contentDescription = store.t("remoteDesktop"),
-                                tint = p.busy,
+                                tint = p.busyInk,
                             )
                         }
                     }
@@ -357,7 +357,7 @@ internal fun ChatTopBar(
                                     Icon(
                                         painter = painterResource(if (store.takeovers.isEmpty()) PebbleIcons.DesktopWindows else PebbleIcons.Warning),
                                         contentDescription = null,
-                                        tint = if (store.takeovers.isEmpty()) p.text2 else p.busy,
+                                        tint = if (store.takeovers.isEmpty()) p.text2 else p.busyInk,
                                     )
                                 },
                                 onClick = {
@@ -409,7 +409,7 @@ internal fun ChatTopBar(
                         Icon(
                             painter = painterResource(if (store.takeovers.isEmpty()) PebbleIcons.DesktopWindows else PebbleIcons.Warning),
                             contentDescription = store.t("remoteDesktop"),
-                            tint = if (store.takeovers.isEmpty()) p.text else p.busy,
+                            tint = if (store.takeovers.isEmpty()) p.text else p.busyInk,
                         )
                     }
                     if (onToggleDetail != null) {

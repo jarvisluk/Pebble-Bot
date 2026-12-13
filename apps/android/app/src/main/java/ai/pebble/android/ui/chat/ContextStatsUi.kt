@@ -70,7 +70,7 @@ internal fun contextFillBarColor(level: ContextFillLevel, p: PebblePalette): Col
 
 internal fun contextFillInkColor(level: ContextFillLevel, p: PebblePalette): Color = when (level) {
     ContextFillLevel.HIGH -> p.pinkInk
-    ContextFillLevel.WARN -> lerp(p.busy, p.text, if (p.dark) 0f else 0.28f)
+    ContextFillLevel.WARN -> p.busyInk
     ContextFillLevel.NORMAL -> p.text2
 }
 

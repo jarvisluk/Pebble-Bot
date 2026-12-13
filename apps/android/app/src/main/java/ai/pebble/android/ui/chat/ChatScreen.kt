@@ -529,6 +529,7 @@ fun ChatScreen(
                     store = store,
                     botId = botId,
                     peerId = peerId,
+                    inSheet = true,
                     onClose = {
                         scope.launch {
                             runCatching { collabSheetState.hide() }

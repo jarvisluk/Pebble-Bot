@@ -445,7 +445,7 @@ internal fun ProjectDetailView(
                                 modifier = Modifier.weight(1f),
                             )
                             if (mount.dirty) {
-                                TagPill(store.t("projectBadgeDirty"), p.s1, p.busy)
+                                TagPill(store.t("projectBadgeDirty"), p.s1, p.busyInk)
                             }
                             if (!mount.syncEnabled) {
                                 TagPill(store.t("projectMountSyncPaused"), p.s2, p.text2)

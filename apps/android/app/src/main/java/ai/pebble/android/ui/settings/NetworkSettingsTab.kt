@@ -198,8 +198,8 @@ fun NetworkSettingsTab(
     }
 
     val hostColor = when (store.connState) {
-        ConnState.CONNECTED -> if (store.online) p.sageInk else p.busy
-        ConnState.CONNECTING -> p.busy
+        ConnState.CONNECTED -> if (store.online) p.sageInk else p.busyInk
+        ConnState.CONNECTING -> p.busyInk
         ConnState.UNAUTHORIZED, ConnState.ERROR -> p.danger
         ConnState.IDLE -> p.mute
     }
@@ -341,7 +341,7 @@ fun NetworkSettingsTab(
     val envRef = store.tailcat?.tokenEnvRef.orEmpty()
     val tcStatusPair = when (tcState) {
         "ready" -> store.t("tailcatReady") to p.sageInk
-        "connecting" -> store.t("tailcatConnecting") to p.busy
+        "connecting" -> store.t("tailcatConnecting") to p.busyInk
         "disabled" -> store.t("tailcatDisabled") to p.text2
         "error" -> (store.tailcat?.error?.takeIf { it.isNotEmpty() } ?: store.t("tailcatErr")) to p.danger
         else -> store.t("tailcatUnknown") to p.text2
@@ -442,16 +442,16 @@ fun NetworkSettingsTab(
             if (hasTok) {
                 CardDivider()
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(
+                    FlowRow(
                         modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         Text(
                             text = store.t(if (envRef.isEmpty()) "accessTokenReusable" else "accessTokenEnv"),
                             color = p.text,
                             fontSize = PebbleFont.body,
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier.fillMaxWidth(),
                         )
                         if (envRef.isEmpty()) {
                             OutlinedButton(
@@ -535,8 +535,8 @@ fun NetworkSettingsTab(
     val authEnv = store.hostTailscale?.authKeyEnvRef.orEmpty()
     val tsStatusPair = when (tsState) {
         "running" -> (store.hostTailscale?.tailnet ?: store.t("tailcatReady")) to p.sageInk
-        "starting" -> store.t("tsBinding") to p.busy
-        "needs_login" -> store.t("tsNeedsLogin") to p.busy
+        "starting" -> store.t("tsBinding") to p.busyInk
+        "needs_login" -> store.t("tsNeedsLogin") to p.busyInk
         "disabled" -> store.t("tailcatDisabled") to p.text2
         "error" -> (store.hostTailscale?.error?.takeIf { it.isNotEmpty() } ?: store.t("tailcatErr")) to p.danger
         else -> store.t("tailcatUnknown") to p.text2

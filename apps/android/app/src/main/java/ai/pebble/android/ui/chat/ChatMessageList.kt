@@ -497,7 +497,7 @@ internal fun ChatMessageList(
                         } else {
                             store.t("processing")
                         },
-                        color = p.busy,
+                        color = p.busyInk,
                         fontSize = PebbleFont.body,
                     )
                 }
@@ -611,7 +611,7 @@ internal fun ChatMessageList(
                     )
                     Text(
                         text = store.t("ctxCompactingStatus"),
-                        color = p.busy,
+                        color = p.busyInk,
                         fontSize = PebbleFont.body,
                     )
                 }
@@ -686,7 +686,7 @@ internal fun ChatMessageList(
                         } else {
                             store.t("processing")
                         },
-                        color = p.busy,
+                        color = p.busyInk,
                         fontSize = PebbleFont.body,
                     )
                 }

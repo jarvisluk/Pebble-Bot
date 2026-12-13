@@ -25,6 +25,9 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -36,6 +39,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -92,6 +96,7 @@ private fun isValidPairingQr(code: String): Boolean {
         lower.startsWith("https://")
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun QrScannerBox(
     onCode: (String) -> Unit,
@@ -417,7 +422,10 @@ fun QrScannerBox(
                     textAlign = TextAlign.Center,
                 )
                 Spacer(Modifier.height(14.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     Button(
                         onClick = { permLauncher.launch(Manifest.permission.CAMERA) },
                         colors = ButtonDefaults.buttonColors(containerColor = p.card, contentColor = p.text),
@@ -444,16 +452,17 @@ private fun ScannerPillButton(
     label: String,
     onClick: () -> Unit,
 ) {
-    Surface(
-        color = Color.Black.copy(alpha = 0.65f),
+    FilledTonalButton(
+        onClick = onClick,
         shape = CircleShape,
-        modifier = Modifier
-            .border(1.dp, Color.White.copy(alpha = 0.22f), CircleShape)
-            .clip(CircleShape)
-            .clickable(onClick = onClick),
+        colors = ButtonDefaults.filledTonalButtonColors(
+            containerColor = Color.Black.copy(alpha = 0.65f),
+            contentColor = Color.White,
+        ),
+        border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
+        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {

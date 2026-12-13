@@ -933,7 +933,7 @@ private fun BotListRow(
     val hasQuestion = store.questions.any { it.botId == bot.id }
     val previewColor = when {
         hasTakeover -> p.danger
-        hasApproval || hasQuestion || bot.isBusy -> p.busy
+        hasApproval || hasQuestion || bot.isBusy -> p.busyInk
         bot.routineErrorCount > 0 -> p.danger
         lastMsg != null -> p.text2
         else -> p.mute

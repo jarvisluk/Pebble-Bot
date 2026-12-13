@@ -487,10 +487,12 @@ internal fun BoxScope.ChatComposer(
                                 Box(
                                     modifier = Modifier
                                         .align(Alignment.TopEnd)
-                                        .size(28.dp)
+                                        .size(48.dp)
                                         .clickable(
                                             interactionSource = remember { MutableInteractionSource() },
                                             indication = null,
+                                            role = androidx.compose.ui.semantics.Role.Button,
+                                            onClickLabel = store.t("removeBtn"),
                                         ) { onRemoveAttachment(att.id) },
                                     contentAlignment = Alignment.TopEnd,
                                 ) {

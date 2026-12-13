@@ -1018,6 +1018,7 @@ fun RootScaffold(
                             botId = selId,
                             desktopStream = router.desktopStream,
                             showClose = true,
+                            inSheet = true,
                             onClose = closeDetailSheet,
                             onOpenDesktop = { router.openDesktop(it) },
                             onOpenAllScreens = {
@@ -1046,6 +1047,7 @@ fun RootScaffold(
                         store = store,
                         isGate = false,
                         startScan = sheet.scan,
+                        inSheet = true,
                         onClose = {
                             scope.launch {
                                 runCatching { connectSheetState.hide() }
@@ -1064,6 +1066,7 @@ fun RootScaffold(
                 ) {
                     CreateBotSheet(
                         store = store,
+                        inSheet = true,
                         onClose = {
                             scope.launch {
                                 runCatching { createSheetState.hide() }
@@ -1091,6 +1094,7 @@ fun RootScaffold(
                         BotInfoSheet(
                             store = store,
                             botId = sheet.botId,
+                            inSheet = true,
                             onClose = {
                                 scope.launch {
                                     runCatching { infoSheetState.hide() }

@@ -1452,7 +1452,7 @@ internal fun ProjectHistoryDiffSheet(
                             selected = activeTab == idx,
                             onClick = { activeTab = idx },
                             shape = SegmentedButtonDefaults.itemShape(idx, tabs.size),
-                            label = { Text(lbl, fontSize = PebbleFont.secondary, maxLines = 1) },
+                            label = { Text(lbl, fontSize = PebbleFont.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         )
                     }
                 }

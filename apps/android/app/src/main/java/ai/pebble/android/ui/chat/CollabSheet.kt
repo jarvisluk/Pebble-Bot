@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -47,6 +48,7 @@ fun CollabSheetView(
     store: PebbleStore,
     botId: String,
     peerId: String,
+    inSheet: Boolean = false,
     onClose: () -> Unit,
 ) {
     val p = LocalPalette.current
@@ -91,6 +93,7 @@ fun CollabSheetView(
         topBar = {
             TopAppBar(
                 scrollBehavior = scrollBehavior,
+                windowInsets = if (inSheet) WindowInsets(0) else TopAppBarDefaults.windowInsets,
                 colors = pebbleTopAppBarColors(containerColor = p.page, scrolledContainerColor = p.card),
                 navigationIcon = {
                     IconButton(onClick = onClose) {

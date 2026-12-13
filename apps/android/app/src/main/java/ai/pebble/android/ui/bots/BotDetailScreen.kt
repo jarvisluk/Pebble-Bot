@@ -13,7 +13,9 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -118,6 +120,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import ai.pebble.android.ui.theme.PebbleIcons
 
 
@@ -128,6 +134,7 @@ fun BotDetailScreen(
     botId: String,
     desktopStream: DesktopStreamHub = remember { DesktopStreamHub() },
     showClose: Boolean = true,
+    inSheet: Boolean = false,
     onClose: () -> Unit,
     onOpenDesktop: (String) -> Unit,
     onOpenAllScreens: (() -> Unit)? = null,
@@ -290,6 +297,7 @@ fun BotDetailScreen(
         topBar = {
             TopAppBar(
                 scrollBehavior = scrollBehavior,
+                windowInsets = if (inSheet) WindowInsets(0) else TopAppBarDefaults.windowInsets,
                 colors = pebbleTopAppBarColors(containerColor = p.page, scrolledContainerColor = p.card),
                 navigationIcon = {
                     if (showClose) {
@@ -308,9 +316,9 @@ fun BotDetailScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
+                .consumeWindowInsets(innerPadding)
                 .imePadding()
                 .verticalScroll(rememberScrollState())
-                .navigationBarsPadding()
                 .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -364,7 +372,7 @@ fun BotDetailScreen(
                     liveGridState != "offline" &&
                     liveGridState != "frozen" &&
                     liveGridState != "stopped"
-                val cardSurface = if (p.dark) Color(0xFF1C1C1E) else p.s1
+                val cardSurface = p.formCard
                 val cardBorder = if (p.dark) Color.White.copy(alpha = 0.12f) else Color.Black.copy(alpha = 0.08f)
                 val previewRatio = 16f / 10f
                 Box(
@@ -374,6 +382,10 @@ fun BotDetailScreen(
                         .clip(PebbleDimens.cardShape)
                         .background(if (hasPreview) Color.Black else cardSurface)
                         .border(0.5.dp, cardBorder, PebbleDimens.cardShape)
+                        .semantics {
+                            contentDescription = store.t("remoteDesktop")
+                            role = Role.Button
+                        }
                         .clickable { onOpenDesktop(previewTarget) },
                 ) {
                     if (hasPreview) {

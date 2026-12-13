@@ -398,7 +398,7 @@ internal fun RoutineEditorSheet(
                             mode = m
                             if (m == RoutineMode.WEBHOOK) webhookTrigger = true
                         },
-                        label = { Text(lbl, fontSize = PebbleFont.secondary, maxLines = 1) },
+                        label = { Text(lbl, fontSize = PebbleFont.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         colors = FilterChipDefaults.filterChipColors(
                             containerColor = p.s1,
                             labelColor = p.text2,
@@ -548,7 +548,7 @@ internal fun RoutineEditorSheet(
                         selected = delivery == key,
                         onClick = { delivery = key },
                         shape = SegmentedButtonDefaults.itemShape(idx, delivs.size),
-                        label = { Text(lbl, fontSize = PebbleFont.secondary, maxLines = 1) },
+                        label = { Text(lbl, fontSize = PebbleFont.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     )
                 }
             }
@@ -566,7 +566,7 @@ internal fun RoutineEditorSheet(
                             selected = permMode == key,
                             onClick = { permMode = key },
                             shape = SegmentedButtonDefaults.itemShape(idx, rtPerms.size),
-                            label = { Text(lbl, fontSize = PebbleFont.secondary, maxLines = 1) },
+                            label = { Text(lbl, fontSize = PebbleFont.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         )
                     }
                 }

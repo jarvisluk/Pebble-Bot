@@ -8,6 +8,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -115,6 +117,7 @@ internal fun mapDesktopCanvasPoint(
     return pt.x to pt.y
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun StageDesktopCanvas(
     store: PebbleStore,
@@ -173,9 +176,9 @@ internal fun StageDesktopCanvas(
 ) {
     val p = LocalPalette.current
     val stageBg = Color.Black
-    val pillBg = Color(0xFF1F1D1B)
-    val pillText = Color(0xFFF3F1EE)
-    val pillMute = Color(0xFFA6A09A)
+    val pillBg = p.stagePill
+    val pillText = p.stageText
+    val pillMute = p.stageMute
 
     Column(
         modifier = modifier
@@ -217,18 +220,18 @@ internal fun StageDesktopCanvas(
                     .fillMaxWidth()
                     .padding(horizontal = 12.dp, vertical = 4.dp)
                     .clip(RoundedCornerShape(12.dp))
-                    .background(Color(0xFF2C1616))
+                    .background(p.stageDangerBg)
                     .padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Icon(painterResource(PebbleIcons.PanTool), contentDescription = null, tint = Color(0xFFFF6961), modifier = Modifier.size(16.dp))
+                Icon(painterResource(PebbleIcons.PanTool), contentDescription = null, tint = p.stageDangerInk, modifier = Modifier.size(16.dp))
                 Text(
                     text = store.t(
                         "takeoverBanner",
                         mapOf("bot" to (activeTakeover.botName ?: activeTakeover.botId ?: "Bot"), "reason" to activeTakeover.reason.orEmpty()),
                     ),
-                    color = Color(0xFFFF6961),
+                    color = p.stageDangerInk,
                     fontSize = PebbleFont.body,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
@@ -618,9 +621,9 @@ internal fun StageDesktopCanvas(
                                     fontSize = PebbleFont.secondary,
                                     textAlign = TextAlign.Center,
                                 )
-                                Row(
+                                FlowRow(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
                                     Button(
                                         onClick = { onOpenPermissionSettings("screen_recording") },
@@ -675,9 +678,9 @@ internal fun StageDesktopCanvas(
                                     fontSize = PebbleFont.body,
                                     textAlign = TextAlign.Center,
                                 )
-                                Row(
+                                FlowRow(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
                                     Button(
                                         onClick = onRetryConnect,
@@ -764,9 +767,9 @@ internal fun StageDesktopCanvas(
                                 }
                             }
                             if (accessibilityDenied) {
-                                Row(
+                                FlowRow(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
                                     FilledTonalButton(
                                         onClick = { onOpenPermissionSettings("accessibility") },

@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.heightIn
@@ -740,17 +741,19 @@ fun DesktopScreen(
                                 }
                             }
                             StageKind.DESKTOP -> {
-                                IconButton(
-                                    onClick = {
-                                        streaming = !streaming
-                                    },
-                                ) {
-                                    Icon(
-                                        painter = painterResource(if (streaming) PebbleIcons.Pause else PebbleIcons.PlayArrow),
-                                        contentDescription = store.t(if (streaming) "pause" else "resume"),
-                                        tint = p.text,
-                                        modifier = Modifier.size(20.dp),
-                                    )
+                                if (isWide) {
+                                    IconButton(
+                                        onClick = {
+                                            streaming = !streaming
+                                        },
+                                    ) {
+                                        Icon(
+                                            painter = painterResource(if (streaming) PebbleIcons.Pause else PebbleIcons.PlayArrow),
+                                            contentDescription = store.t(if (streaming) "pause" else "resume"),
+                                            tint = p.text,
+                                            modifier = Modifier.size(20.dp),
+                                        )
+                                    }
                                 }
                                 Box {
                                     IconButton(onClick = { keyMenuOpen = true }) {
@@ -900,8 +903,8 @@ fun DesktopScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding)
-                    .imePadding()
-                    .then(if (deskFullscreen) Modifier else Modifier.navigationBarsPadding()),
+                    .consumeWindowInsets(innerPadding)
+                    .imePadding(),
             ) {
                 AnimatedVisibility(
                     visible = !deskFullscreen && isWide && showChatSidebarWide && resolvedBotId != null,
