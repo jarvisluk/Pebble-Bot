@@ -13,6 +13,7 @@ extension HubStore {
         connError = ""
         serverInfo = nil
         clusterActiveHostId = ""
+        desktopClientSameHost = nil
         unsupportedCaps = []
         dismissedCompatProto = 0
         updateStatus = nil
@@ -243,6 +244,7 @@ extension HubStore {
             if let d: TargetsResp = try? await self.callAPI("/api/desktop/targets"), seq == self.connSeq {
                 self.desktopTargets = d.targets ?? []
                 if let activeHost = d.clusterActiveHostId { self.clusterActiveHostId = activeHost }
+                if let same = d.clientSameHost { self.desktopClientSameHost = same }
                 if let at = d.activeTarget { self.activeDesktopTarget = at }
             }
         }
@@ -434,7 +436,7 @@ extension HubStore {
             taskTools = [:]; taskStreamText = [:]; taskUnsequencedToolTick = [:]; taskFetchedMaxSeq = [:]
             cacheWindowProfiles = []; activeCacheProbes = []; contextStats = nil
             projects = []; projectStatuses = [:]; projectsLoading = false; projectsSyncingIds = []; projectsSyncingAll = false
-            serverInfo = nil; unsupportedCaps = []; dismissedCompatProto = 0
+            serverInfo = nil; desktopClientSameHost = nil; unsupportedCaps = []; dismissedCompatProto = 0
             connState = .idle
             connError = ""
         }
@@ -469,6 +471,7 @@ extension HubStore {
         desktopStream.clearFallbackCache()
         managedMode = true
         managedIsRemote = isRemote
+        desktopClientSameHost = nil
         online = false
         usingStandby = false
         isTailcat = false
@@ -584,6 +587,7 @@ extension HubStore {
         meshStatus = nil
         serverInfo = nil
         clusterActiveHostId = ""
+        desktopClientSameHost = nil
         unsupportedCaps = []
         dismissedCompatProto = 0
         updateStatus = nil

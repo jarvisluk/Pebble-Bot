@@ -253,9 +253,7 @@ func (s *HTTPServer) handleDesktopTargets(w http.ResponseWriter, r *http.Request
 			localEntry["installable"] = true
 		}
 	}
-	if localSelfControl {
-		localEntry["selfControl"] = true
-	}
+	localEntry["selfControl"] = localSelfControl
 	targets := []map[string]any{localEntry}
 	seenTargets := map[string]bool{"local": true, localCanonical: true}
 	remoteNodes := make(map[string]node.NodeInfo)
@@ -303,6 +301,7 @@ func (s *HTTPServer) handleDesktopTargets(w http.ResponseWriter, r *http.Request
 				"hostId":      selfHostID,
 				"slot":        slot.Slot,
 				"virtual":     true,
+				"selfControl": false,
 				"supported":   true,
 				"powerState":  string(slot.PowerState),
 				"boundBotIds": boundByCanonical[canonSlot],
@@ -336,9 +335,7 @@ func (s *HTTPServer) handleDesktopTargets(w http.ResponseWriter, r *http.Request
 			"virtualScreens":   localVirtualList,
 		},
 	}
-	if localSelfControl {
-		machines[0]["selfControl"] = true
-	}
+	machines[0]["selfControl"] = localSelfControl
 
 	s.fleetObsMu.Lock()
 	peerObsSnap := make(map[string]cluster.PeerObservation, len(s.fleetPeerObs))
@@ -384,9 +381,7 @@ func (s *HTTPServer) handleDesktopTargets(w http.ResponseWriter, r *http.Request
 			"allowPeerView":    peerAllowView,
 			"allowPeerControl": peerAllowControl,
 			"screen":           coord.ScreenState(peerTarget),
-		}
-		if peerSelfControl {
-			entry["selfControl"] = true
+			"selfControl":      peerSelfControl,
 		}
 		targets = append(targets, entry)
 		peerMachine := map[string]any{
@@ -407,9 +402,7 @@ func (s *HTTPServer) handleDesktopTargets(w http.ResponseWriter, r *http.Request
 			"boundBotIds":      boundByCanonical[peerTarget],
 			"screen":           coord.ScreenState(peerTarget),
 			"virtualScreens":   []map[string]any{},
-		}
-		if peerSelfControl {
-			peerMachine["selfControl"] = true
+			"selfControl":      peerSelfControl,
 		}
 		machines = append(machines, peerMachine)
 	}
@@ -448,9 +441,7 @@ func (s *HTTPServer) handleDesktopTargets(w http.ResponseWriter, r *http.Request
 			"virtualSupported": n.HasCapability(protocol.CapNodeVirtualSlots),
 			"protocolVersion":  n.ProtocolVersion,
 			"screen":           coord.ScreenState(n.ID),
-		}
-		if nodeSelfControl {
-			entry["selfControl"] = true
+			"selfControl":      nodeSelfControl,
 		}
 		if n.IsOutdated() {
 			entry["outdated"] = true
@@ -475,9 +466,7 @@ func (s *HTTPServer) handleDesktopTargets(w http.ResponseWriter, r *http.Request
 			"boundBotIds":     boundByCanonical[canonNode],
 			"screen":          coord.ScreenState(n.ID),
 			"virtualScreens":  []map[string]any{},
-		}
-		if nodeSelfControl {
-			nodeMachine["selfControl"] = true
+			"selfControl":     nodeSelfControl,
 		}
 		machines = append(machines, nodeMachine)
 	}
@@ -507,6 +496,7 @@ func (s *HTTPServer) handleDesktopTargets(w http.ResponseWriter, r *http.Request
 						"hostId":      selfHostID,
 						"slot":        spec.VirtualSlot,
 						"virtual":     true,
+						"selfControl": false,
 						"supported":   true,
 						"boundBotIds": boundByCanonical[canonSlot],
 						"screen":      coord.ScreenState(s.normalizeCoordTarget(spec.Raw)),
@@ -527,6 +517,7 @@ func (s *HTTPServer) handleDesktopTargets(w http.ResponseWriter, r *http.Request
 						"os":          n.OS,
 						"arch":        n.Arch,
 						"virtual":     true,
+						"selfControl": false,
 						"supported":   true,
 						"boundBotIds": boundByCanonical[canonSlot],
 						"screen":      coord.ScreenState(s.normalizeCoordTarget(spec.Raw)),
@@ -552,9 +543,7 @@ func (s *HTTPServer) handleDesktopTargets(w http.ResponseWriter, r *http.Request
 		"activeTarget":        activeTarget,
 		"viewerFocus":         coord.ViewerFocus(r.URL.Query().Get("botId")),
 		"takeovers":           coord.ListTakeovers(),
-	}
-	if isSameMachineInteractiveClient(r) {
-		resp["clientSameHost"] = true
+		"clientSameHost":      s.isSameHostInteractiveClient(r),
 	}
 	writeJSON(w, http.StatusOK, resp)
 }

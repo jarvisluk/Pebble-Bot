@@ -96,6 +96,7 @@ final class HubStore {
     var approvals: [PendingApproval] = []
     var desktopTargets: [DesktopTarget] = []
     var clusterActiveHostId: String = ""
+    var desktopClientSameHost: Bool? = nil
     var activeDesktopTarget = ActiveDesktopTarget(target: "local", name: nil, temporary: false, expiresAt: nil)
     var usingStandby = false
     var managedMode = false
@@ -257,6 +258,10 @@ final class HubStore {
         )
     }
 
+    var effectiveClientSameHost: Bool? {
+        desktopClientSameHost ?? serverInfo?.clientSameHost
+    }
+
     func isSelfControlDesktopTarget(_ target: String) -> Bool {
         let descriptors = desktopTargets.map {
             DesktopTargetDescriptor(
@@ -274,8 +279,9 @@ final class HubStore {
             selfHostId: serverInfo?.hostId ?? "",
             clusterActiveHostId: clusterActiveHostId,
             canHostLocalDesktop: platformCanHostLocalDesktop,
-            clientSameHost: serverInfo?.clientSameHost,
+            clientSameHost: effectiveClientSameHost,
             managedLocal: managedMode && !managedIsRemote,
+            managedRemote: managedMode && managedIsRemote,
             baseURL: baseURL,
             localClientHostId: ident.hostId,
             localClientNodeId: ident.nodeId

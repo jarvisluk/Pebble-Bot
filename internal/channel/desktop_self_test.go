@@ -13,6 +13,7 @@ import (
 	"github.com/coder/websocket"
 
 	"bot-hub/internal/desktop"
+	"bot-hub/internal/tunnel"
 )
 
 func testDesktopPlatformForGOOS() string {
@@ -117,6 +118,24 @@ func TestIsSameMachineInteractiveClientClassification(t *testing.T) {
 		"User-Agent":      testSameOSBrowserUserAgent(),
 	})) {
 		t.Fatalf("remote public IP browser must not be classified as same-machine")
+	}
+
+	tsReq := newReq("127.0.0.1:54321", map[string]string{
+		"X-Pebble-Client":    "apple",
+		headerClientPlatform: testDesktopPlatformForGOOS(),
+	})
+	tsReq = tsReq.WithContext(context.WithValue(tsReq.Context(), viaTailscaleKey, true))
+	if isSameMachineInteractiveClient(tsReq) {
+		t.Fatalf("tailscale tunneled request must not be classified as same-machine direct IP")
+	}
+
+	meshReq := newReq("127.0.0.1:54321", map[string]string{
+		"X-Pebble-Client":    "apple",
+		headerClientPlatform: testDesktopPlatformForGOOS(),
+	})
+	meshReq = meshReq.WithContext(tunnel.WithPeerMeta(meshReq.Context(), tunnel.PeerMeta{Scheme: "mesh"}))
+	if isSameMachineInteractiveClient(meshReq) {
+		t.Fatalf("mesh tunneled request must not be classified as same-machine direct IP")
 	}
 }
 
@@ -268,6 +287,51 @@ func TestSelfControlGuardAcrossDesktopEndpoints(t *testing.T) {
 	}
 	if srv.isSelfControlTarget(remoteNodeReq, "local") {
 		t.Fatalf("remote client viewing hub local desktop must not be flagged as selfControl")
+	}
+
+	loopbackOtherHostHeaders := http.Header{
+		"Authorization":      []string{"Bearer v2-static-tok"},
+		"X-Pebble-Client":    []string{"apple"},
+		headerClientPlatform: []string{testDesktopPlatformForGOOS()},
+		headerClientHostID:   []string{"other-macbook-host"},
+		headerClientNodeID:   []string{"node-other-macbook"},
+		"User-Agent":         []string{"Pebble/1.0"},
+	}
+	resp, otherMeta := doJSON(http.MethodGet, "/api/meta", "", loopbackOtherHostHeaders)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("/api/meta other-host = %d %+v, want 200", resp.StatusCode, otherMeta)
+	}
+	if val, ok := otherMeta["clientSameHost"].(bool); !ok || val {
+		t.Fatalf("/api/meta other-host must explicitly return clientSameHost=false, got %#v", otherMeta["clientSameHost"])
+	}
+	resp, otherTargets := doJSON(http.MethodGet, "/api/desktop/targets", "", loopbackOtherHostHeaders)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("/api/desktop/targets other-host = %d %+v, want 200", resp.StatusCode, otherTargets)
+	}
+	if val, ok := otherTargets["clientSameHost"].(bool); !ok || val {
+		t.Fatalf("/api/desktop/targets other-host must explicitly return clientSameHost=false, got %#v", otherTargets["clientSameHost"])
+	}
+	rawOtherTargets, _ := otherTargets["targets"].([]any)
+	foundLocalExplicitFalse := false
+	for _, item := range rawOtherTargets {
+		m, _ := item.(map[string]any)
+		if m["id"] == "local" {
+			if sc, ok := m["selfControl"].(bool); ok && !sc {
+				foundLocalExplicitFalse = true
+			}
+		}
+	}
+	if !foundLocalExplicitFalse {
+		t.Fatalf("expected local target to carry explicit selfControl=false for remote host: %+v", otherTargets["targets"])
+	}
+	rawOtherMachines, _ := otherTargets["machines"].([]any)
+	if len(rawOtherMachines) == 0 {
+		t.Fatalf("expected at least 1 machine in /api/desktop/targets")
+	}
+	if m0, _ := rawOtherMachines[0].(map[string]any); m0 != nil {
+		if sc, ok := m0["selfControl"].(bool); !ok || sc {
+			t.Fatalf("expected local machine to carry explicit selfControl=false for remote host, got %#v", m0["selfControl"])
+		}
 	}
 
 	if inputCalls != 0 {
