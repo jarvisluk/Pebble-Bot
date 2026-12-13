@@ -180,8 +180,11 @@ func (s *HTTPServer) recordDiscoveredPeerMesh(p config.SyncPeerConfig, rawPeerID
 	}
 	addrs := collectConcretePeerAddrs(p.URL, listenAddrs, meshLink)
 	if s.hub != nil {
-		if mn := s.hub.MeshNode(); mn != nil && len(addrs) > 0 {
+		if mn := s.hub.MeshNode(); mn != nil && len(addrs) > 0 && pid != mn.PeerID() {
 			mn.AddPeer(pid, addrs...)
+		}
+		if strings.TrimSpace(p.ID) != "" {
+			s.hub.RegisterDeviceMeshPeer(p.ID, pid, addrs...)
 		}
 	}
 	key := strings.ToLower(strings.TrimSpace(p.ID))

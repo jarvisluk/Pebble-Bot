@@ -304,6 +304,8 @@ func (a *Agent) buildHelloPayload(ctx context.Context) WSHelloPayload {
 	activeIDs := a.activeTaskIDs()
 	a.mu.Lock()
 	updSt := a.updateState
+	meshPeerID := a.meshPeerID
+	meshListenAddrs := append([]string(nil), a.meshListenAddrs...)
 	a.mu.Unlock()
 	target := a.nodeInstallTarget()
 	ver := strings.TrimSpace(a.versionOverride)
@@ -333,6 +335,8 @@ func (a *Agent) buildHelloPayload(ctx context.Context) WSHelloPayload {
 		Workspaces:          workspaces,
 		MaxPermissionMode:   a.snapshotMaxPermissionMode(),
 		ActiveTaskIDs:       activeIDs,
+		MeshPeerID:          meshPeerID,
+		MeshListenAddrs:     meshListenAddrs,
 	}
 }
 

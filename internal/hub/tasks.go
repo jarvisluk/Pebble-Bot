@@ -470,17 +470,20 @@ func (h *Hub) SpawnTask(ctx context.Context, req TaskSpawnRequest) (*state.BotTa
 	// If ModeSplitGitSync selected a Brain peer that does not have the synced project
 	// mounted yet, fall back cleanly to ModeSplitRemoteShell when Hands supports shell.
 	if decision.Mode == execplane.ModeSplitGitSync && rawProjectID != "" && !h.peerHasProjectMount(decision.BrainPeerID, rawProjectID) {
-		handsHasShell := false
-		if decision.HandsIsLocal {
-			handsHasShell = true
-		} else if h.nodes != nil {
-			if hi, ok := h.nodes.Get(decision.HandsPeerID); ok && hi.ToPeerCapability().HasShell {
+		canFetchViaMesh := decision.BrainIsLocal && h.MeshSync() != nil && h.HasRemoteMeshPeer(decision.HandsPeerID) && !req.RequireTargetEnv
+		if !canFetchViaMesh {
+			handsHasShell := false
+			if decision.HandsIsLocal {
 				handsHasShell = true
+			} else if h.nodes != nil {
+				if hi, ok := h.nodes.Get(decision.HandsPeerID); ok && hi.ToPeerCapability().HasShell {
+					handsHasShell = true
+				}
 			}
-		}
-		if handsHasShell {
-			decision.Mode = execplane.ModeSplitRemoteShell
-			decision.Reason += " (project not mounted on brain peer; downgraded split to pinned remote shell)"
+			if handsHasShell {
+				decision.Mode = execplane.ModeSplitRemoteShell
+				decision.Reason += " (project not mounted on brain peer; downgraded split to pinned remote shell)"
+			}
 		}
 	}
 
@@ -529,10 +532,12 @@ func (h *Hub) SpawnTask(ctx context.Context, req TaskSpawnRequest) (*state.BotTa
 	explicitWorkdir := strings.TrimSpace(req.Workdir) != ""
 	workdir := strings.TrimSpace(req.Workdir)
 	resolvedProjectID := strings.TrimSpace(req.ProjectID)
+	var (
+		splitSnapshotUsed bool
+		splitBaseRef      string
+	)
 	switch decision.Mode {
 	case execplane.ModeSplitRemoteShell:
-		// Files and runtime environment live on HandsPeerID; keep Brain workspace isolated
-		// so Brain cannot accidentally mutate files on its own local disk.
 		req.WorkspaceID = ""
 		workdir = ""
 		explicitWorkdir = false
@@ -546,11 +551,19 @@ func (h *Hub) SpawnTask(ctx context.Context, req TaskSpawnRequest) (*state.BotTa
 			explicitWorkdir = false
 		}
 	case execplane.ModeSplitGitSync:
-		// Resolve the synced project mount on the selected Brain peer rather than Hands.
 		req.WorkspaceID = ""
 		workdir = ""
 		explicitWorkdir = false
-		if resolvedProjectID != "" {
+		if !remote {
+			if snapDir, snap, ok, snapErr := h.prepareSplitGitSyncSnapshot(ctx, placementRec, resolvedProjectID); ok {
+				workdir = snapDir
+				splitBaseRef = snap.CommitSHA
+				splitSnapshotUsed = true
+			} else if snapErr != nil {
+				log.Printf("[execplane] split git snapshot fetch failed project=%s hands=%s err=%v", resolvedProjectID, placementRec.TargetDeviceID, snapErr)
+			}
+		}
+		if !splitSnapshotUsed && resolvedProjectID != "" {
 			resolvedWSID, resolvedWorkdir, projErr := h.prepareTaskProjectContext(ctx, resolvedProjectID, req.FromRef, deviceID, "", "")
 			if projErr != nil {
 				return nil, projErr
@@ -568,9 +581,14 @@ func (h *Hub) SpawnTask(ctx context.Context, req TaskSpawnRequest) (*state.BotTa
 			workdir = resolvedWorkdir
 		}
 	}
+	cleanupSplitSnapshot := func() {
+		if splitSnapshotUsed && workdir != "" {
+			_ = os.RemoveAll(workdir)
+		}
+	}
 	isComputerUseReq := strings.EqualFold(strings.TrimSpace(req.MCPRole), "computer_use") || kind == state.TaskKindDesktop
 	hasTargetRepoRef := rawProjectID != "" || rawWorkspaceID != "" || explicitWorkdir
-	autoWorktree := kind == state.TaskKindWorker && !isComputerUseReq && decision.Mode != execplane.ModeSplitRemoteShell && isolation == "" && replyToBotID == "" && hasTargetRepoRef
+	autoWorktree := !splitSnapshotUsed && kind == state.TaskKindWorker && !isComputerUseReq && decision.Mode != execplane.ModeSplitRemoteShell && isolation == "" && replyToBotID == "" && hasTargetRepoRef
 	if !remote {
 		if workdir == "" {
 			workdir = bot.Workspace
@@ -579,6 +597,7 @@ func (h *Hub) SpawnTask(ctx context.Context, req TaskSpawnRequest) (*state.BotTa
 		}
 		if callerBotID != "" && explicitWorkdir {
 			if err := h.checkPrivateBotWorkdirAccess(callerBotID, workdir); err != nil {
+				cleanupSplitSnapshot()
 				return nil, err
 			}
 		}
@@ -607,8 +626,10 @@ func (h *Hub) SpawnTask(ctx context.Context, req TaskSpawnRequest) (*state.BotTa
 			continue
 		}
 		if _, found, err := h.store.GetBotTask(depID); err != nil {
+			cleanupSplitSnapshot()
 			return nil, err
 		} else if !found {
+			cleanupSplitSnapshot()
 			return nil, fmt.Errorf("dependency task %q not found: %w", depID, state.ErrTaskNotFound)
 		}
 		seenDeps[depID] = true
@@ -644,11 +665,13 @@ func (h *Hub) SpawnTask(ctx context.Context, req TaskSpawnRequest) (*state.BotTa
 			hop = parentHop + 1
 		}
 		if hop > MaxBotHopDepth {
+			cleanupSplitSnapshot()
 			return nil, fmt.Errorf("task spawn hop depth limit (%d) exceeded", MaxBotHopDepth)
 		}
 	}
 
 	if !h.tryAddTask() {
+		cleanupSplitSnapshot()
 		return nil, ErrHubClosed
 	}
 
@@ -667,6 +690,7 @@ func (h *Hub) SpawnTask(ctx context.Context, req TaskSpawnRequest) (*state.BotTa
 		WorkspaceID:    strings.TrimSpace(req.WorkspaceID),
 		ProjectID:      resolvedProjectID,
 		Isolation:      isolation,
+		BaseRef:        splitBaseRef,
 		RippleID:       strings.TrimSpace(req.RippleID),
 		Alias:          strings.TrimSpace(req.Alias),
 		Role:           strings.TrimSpace(req.Role),
@@ -685,6 +709,7 @@ func (h *Hub) SpawnTask(ctx context.Context, req TaskSpawnRequest) (*state.BotTa
 	})
 	if err != nil {
 		h.tasksMu.Unlock()
+		cleanupSplitSnapshot()
 		h.taskWg.Done()
 		return nil, err
 	}
@@ -719,6 +744,7 @@ func (h *Hub) SpawnTask(ctx context.Context, req TaskSpawnRequest) (*state.BotTa
 		h.notifyTaskWaiters(task.ID)
 		h.notifyDrainState()
 		h.taskWg.Done()
+		cleanupSplitSnapshot()
 		return nil, err
 	}
 
@@ -732,6 +758,7 @@ func (h *Hub) SpawnTask(ctx context.Context, req TaskSpawnRequest) (*state.BotTa
 		h.tasksMu.Unlock()
 
 		h.cleanupTaskIsolation(ctx, task)
+		cleanupSplitSnapshot()
 		_ = h.store.UpdateBotTaskWorktree(task.ID, "", "", "", "")
 		close(run.done)
 		h.notifyTaskWaiters(task.ID)

@@ -97,6 +97,8 @@ type WSHelloPayload struct {
 	Workspaces          []NodeWorkspace   `json:"workspaces,omitempty"`
 	MaxPermissionMode   string            `json:"maxPermissionMode,omitempty"`
 	ActiveTaskIDs       []string          `json:"activeTaskIds,omitempty"`
+	MeshPeerID          string            `json:"meshPeerId,omitempty"`
+	MeshListenAddrs     []string          `json:"meshListenAddrs,omitempty"`
 }
 
 type WSHelloAckPayload struct {
@@ -855,7 +857,9 @@ func (r *Registry) registerWSNode(hello WSHelloPayload, wsc *wsConn, auth NodeAu
 		!slices.Equal(e.info.Capabilities, caps) ||
 		!slices.Equal(e.info.Permissions, perms) ||
 		!equalNodeHarnesses(e.info.Harnesses, hello.Harnesses) ||
-		!equalNodeWorkspaces(e.info.Workspaces, hello.Workspaces)
+		!equalNodeWorkspaces(e.info.Workspaces, hello.Workspaces) ||
+		e.info.MeshPeerID != strings.TrimSpace(hello.MeshPeerID) ||
+		!slices.Equal(e.info.MeshListenAddrs, hello.MeshListenAddrs)
 
 	e.reportedActiveTasks = reportedActive
 	e.info = NodeInfo{
@@ -884,6 +888,8 @@ func (r *Registry) registerWSNode(hello WSHelloPayload, wsc *wsConn, auth NodeAu
 		Workspaces:          cloneNodeWorkspaces(hello.Workspaces),
 		MaxPermissionMode:   maxPerm,
 		ActiveTaskIDs:       append([]string(nil), hello.ActiveTaskIDs...),
+		MeshPeerID:          strings.TrimSpace(hello.MeshPeerID),
+		MeshListenAddrs:     append([]string(nil), hello.MeshListenAddrs...),
 	}
 	e.connected = true
 	e.lastSeen = now

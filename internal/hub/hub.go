@@ -6,6 +6,7 @@ import (
 	"bot-hub/internal/desktop"
 	"bot-hub/internal/durable"
 	"bot-hub/internal/eventlog"
+	"bot-hub/internal/execplane"
 	"bot-hub/internal/harness"
 	"bot-hub/internal/memory"
 	"bot-hub/internal/mesh"
@@ -349,12 +350,14 @@ type Hub struct {
 	meshIdentity   *mesh.Identity
 	meshManifest   *mesh.ClusterManifest
 	meshRevokedFn  func(mesh.PeerID) bool
-	meshNode       *mesh.Node
-	meshSync       *eventlog.MeshSync
-	meshSSH        *mesh.SSHServer
-	meshRelay      mesh.RelayTransport
-	meshReadyHooks []func(*mesh.Node)
-	meshErr        string
+	meshNode        *mesh.Node
+	meshSync        *eventlog.MeshSync
+	meshSSH         *mesh.SSHServer
+	meshTurnSrv     *execplane.MeshTurnServer
+	meshRelay       mesh.RelayTransport
+	meshDevicePeers map[string]mesh.PeerID
+	meshReadyHooks  []func(*mesh.Node)
+	meshErr         string
 }
 
 func New(cfg *config.HubConfig, store *state.Store, messages *state.MessageStore, reg *harness.Registry) *Hub {

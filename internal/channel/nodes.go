@@ -15,6 +15,8 @@ import (
 
 	"github.com/coder/websocket"
 
+	"bot-hub/internal/execplane"
+	"bot-hub/internal/hub"
 	"bot-hub/internal/node"
 	"bot-hub/internal/project"
 	"bot-hub/internal/protocol"
@@ -470,6 +472,57 @@ func (s *HTTPServer) handleNodeCall(w http.ResponseWriter, r *http.Request) {
 			} else if isScoped {
 				writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid exec args"})
 				return
+			}
+		}
+	}
+	if action == "exec" && s.hub != nil && s.hub.MeshNode() != nil {
+		var execArgs struct {
+			Command             string            `json:"command"`
+			Cwd                 string            `json:"cwd"`
+			Workdir             string            `json:"workdir"`
+			Env                 map[string]string `json:"env"`
+			DesktopSlot         string            `json:"desktopSlot"`
+			BrowserProfileBotID string            `json:"browserProfileBotId"`
+		}
+		if json.Unmarshal(callArgs, &execArgs) == nil &&
+			strings.TrimSpace(execArgs.DesktopSlot) == "" &&
+			strings.TrimSpace(execArgs.BrowserProfileBotID) == "" {
+			effNodeID := strings.TrimSpace(nodeID)
+			if effNodeID == "" {
+				if sole, ok := s.resolveTargetNodeInfo(""); ok {
+					effNodeID = strings.TrimSpace(sole.ID)
+				}
+			}
+			if effNodeID != "" && s.hub.HasRemoteMeshPeer(effNodeID) {
+				cwd := strings.TrimSpace(execArgs.Cwd)
+				if cwd == "" {
+					cwd = strings.TrimSpace(execArgs.Workdir)
+				}
+				sr, shellErr := s.hub.RunRemoteShell(r.Context(), effNodeID, execplane.ShellRequest{
+					Command:    execArgs.Command,
+					Cwd:        cwd,
+					Env:        execArgs.Env,
+					TimeoutSec: req.TimeoutSec,
+				})
+				if shellErr == nil && sr != nil {
+					writeJSON(w, http.StatusOK, &node.Result{
+						NodeID:   effNodeID,
+						OK:       sr.OK,
+						Output:   sr.Output,
+						ExitCode: sr.ExitCode,
+						Error:    sr.Error,
+					})
+					return
+				}
+				if errors.Is(shellErr, hub.ErrMeshPolicyDenied) {
+					writeJSON(w, http.StatusForbidden, map[string]any{"error": shellErr.Error()})
+					return
+				}
+				info, hasWSNode := s.nodes().Get(effNodeID)
+				if !hasWSNode || !info.Connected {
+					writeJSON(w, http.StatusBadRequest, map[string]any{"error": shellErr.Error()})
+					return
+				}
 			}
 		}
 	}

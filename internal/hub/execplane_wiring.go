@@ -37,6 +37,8 @@ type hubExecPlaneState struct {
 	registry           *execplane.Registry
 	remoteBridge       *node.RegistryBridge
 	remoteExecs        map[string]*execplane.RemoteNodeExecutor
+	meshRemoteExecs    map[string]*execplane.MeshRemoteExecutor
+	meshDeviceCaps     map[string]execplane.PeerCapability
 	taskPlacements     map[string]taskPlacementRecord
 	taskPlacementOrder []string
 	localHarnessProbe  func(ctx context.Context) []execplane.HarnessCap
@@ -45,8 +47,10 @@ type hubExecPlaneState struct {
 
 func newHubExecPlaneState() *hubExecPlaneState {
 	return &hubExecPlaneState{
-		remoteExecs:    make(map[string]*execplane.RemoteNodeExecutor),
-		taskPlacements: make(map[string]taskPlacementRecord),
+		remoteExecs:     make(map[string]*execplane.RemoteNodeExecutor),
+		meshRemoteExecs: make(map[string]*execplane.MeshRemoteExecutor),
+		meshDeviceCaps:  make(map[string]execplane.PeerCapability),
+		taskPlacements:  make(map[string]taskPlacementRecord),
 	}
 }
 
@@ -71,6 +75,8 @@ func (h *Hub) closeExecPlane() {
 	st.registry = nil
 	st.remoteBridge = nil
 	clear(st.remoteExecs)
+	clear(st.meshRemoteExecs)
+	clear(st.meshDeviceCaps)
 	clear(st.taskPlacements)
 	st.taskPlacementOrder = nil
 	st.mu.Unlock()
@@ -152,12 +158,22 @@ func (h *Hub) evictRemoteExecutorTask(nodeID, taskID string) {
 	st := h.execPlaneState()
 	st.mu.Lock()
 	if strings.TrimSpace(nodeID) != "" {
-		if ex, ok := st.remoteExecs[strings.TrimSpace(nodeID)]; ok {
+		trimmed := strings.TrimSpace(nodeID)
+		if ex, ok := st.remoteExecs[trimmed]; ok {
 			ex.EvictTask(taskID)
+		}
+		prefix := trimmed + ":"
+		for k, mx := range st.meshRemoteExecs {
+			if strings.HasPrefix(k, prefix) {
+				mx.EvictTask(taskID)
+			}
 		}
 	} else {
 		for _, ex := range st.remoteExecs {
 			ex.EvictTask(taskID)
+		}
+		for _, mx := range st.meshRemoteExecs {
+			mx.EvictTask(taskID)
 		}
 	}
 	st.mu.Unlock()
@@ -321,25 +337,27 @@ func (h *Hub) inspectLocalPeerCapability(ctx context.Context) execplane.PeerCapa
 
 func (h *Hub) buildExecPlanePeers(ctx context.Context, requestedHarness string) []execplane.PeerCapability {
 	peers := []execplane.PeerCapability{h.inspectLocalPeerCapability(ctx)}
-	if h.nodes == nil {
-		return peers
-	}
+	seen := map[string]bool{"local": true}
 	want := strings.TrimSpace(requestedHarness)
-	for _, info := range h.nodes.List() {
-		cap := info.ToPeerCapability()
-		// Preserve backward compatibility with legacy WS test doubles that connect with
-		// PermAgent but never report probed harness capabilities.
-		if cap.Online && cap.HasAgent && len(info.Harnesses) == 0 && !info.HarnessesProbed && want != "" {
-			cap.Harnesses = []execplane.HarnessCap{
-				{
-					Kind:       want,
-					Installed:  true,
-					AuthStatus: "ready",
-				},
+	if h.nodes != nil {
+		for _, info := range h.nodes.List() {
+			cap := info.ToPeerCapability()
+			if cap.Online && cap.HasAgent && len(info.Harnesses) == 0 && !info.HarnessesProbed && want != "" {
+				cap.Harnesses = []execplane.HarnessCap{
+					{
+						Kind:       want,
+						Installed:  true,
+						AuthStatus: "ready",
+					},
+				}
+			}
+			peers = append(peers, cap)
+			if id := strings.TrimSpace(cap.PeerID); id != "" {
+				seen[strings.ToLower(id)] = true
 			}
 		}
-		peers = append(peers, cap)
 	}
+	peers = append(peers, h.snapshotMeshOnlyPeerCapabilities(seen, want)...)
 	return peers
 }
 
