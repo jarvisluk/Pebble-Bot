@@ -1129,9 +1129,8 @@ func (s *HTTPServer) serverInfo() protocol.ServerInfo {
 
 func (s *HTTPServer) serverInfoForRequest(r *http.Request) protocol.ServerInfo {
 	info := s.serverInfo()
-	if isSameMachineInteractiveClient(r) {
-		info.ClientSameHost = true
-	}
+	same := s.isSameHostInteractiveClient(r)
+	info.ClientSameHost = &same
 	return info
 }
 

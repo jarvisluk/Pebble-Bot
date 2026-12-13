@@ -247,14 +247,15 @@ private fun DesktopGridTile(
     }
     val dotColor = remember(target, liveState, takeover, botAccentHex, p) {
         when {
-            takeover != null || isOffline || isPermDenied -> p.danger
+            takeover != null -> p.busy
+            isOffline || isPermDenied -> p.danger
             isSleeping -> p.stageMute
             !botAccentHex.isNullOrBlank() -> colorFromHex(botAccentHex)
             target.screen?.owner == "ai" -> p.sageInk
             else -> p.stageText.copy(alpha = 0.72f)
         }
     }
-    val borderColor = if (takeover != null) p.danger else Color.Transparent
+    val borderColor = Color.Transparent
 
     Box(
         modifier = modifier

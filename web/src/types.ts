@@ -1423,6 +1423,7 @@ export interface MeshPeerView {
   id: string;
   name: string;
   isSelf: boolean;
+  isClientDevice?: boolean;
   online: boolean;
   os?: string;
   arch?: string;

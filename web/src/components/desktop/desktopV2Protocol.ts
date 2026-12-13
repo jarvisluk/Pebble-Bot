@@ -549,8 +549,9 @@ export function isSelfControlDesktopTarget(
   if (isVirtualDesktopTarget(trimmed)) {
     return false;
   }
+  const lookup = trimmed || 'local';
   const match = ctx?.targets?.find(
-    (item) => item.id === trimmed || (item.canonicalId && item.canonicalId === trimmed)
+    (item) => item.id === lookup || (item.canonicalId && item.canonicalId === lookup)
   );
   if (match?.virtual) {
     return false;
@@ -579,9 +580,10 @@ export function isLocalDesktopTarget(
   ctx?: LocalTargetContext
 ): boolean {
   const trimmed = (target || '').trim();
+  const lookup = trimmed || 'local';
   if (ctx?.targets && ctx.targets.length > 0) {
     const match = ctx.targets.find(
-      (item) => item.id === trimmed || (item.canonicalId && item.canonicalId === trimmed)
+      (item) => item.id === lookup || (item.canonicalId && item.canonicalId === lookup)
     );
     if (match && typeof match.local === 'boolean') {
       return match.local;

@@ -22,6 +22,7 @@ import { DevicesMatrixCard } from './DevicesMatrixCard';
 interface NetworkTabProps {
   active: boolean;
   settings?: SettingsData | null;
+  clientSameHost?: boolean;
   clusterRefreshSeq?: number;
   nodesFromEvents: NodeInfo[] | null;
   lang: ResolvedLang;
@@ -35,6 +36,7 @@ interface NetworkTabProps {
 export const NetworkTab: React.FC<NetworkTabProps> = ({
   active,
   settings,
+  clientSameHost,
   clusterRefreshSeq = 0,
   nodesFromEvents,
   lang,
@@ -316,6 +318,7 @@ export const NetworkTab: React.FC<NetworkTabProps> = ({
       <DevicesMatrixCard
         active={active}
         mesh={meshStatus}
+        clientSameHost={clientSameHost}
         refreshSeq={clusterRefreshSeq + localClusterRefresh}
         lang={lang}
         onToast={onToast}

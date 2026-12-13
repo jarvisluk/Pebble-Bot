@@ -1,6 +1,6 @@
 .panel-hd { height: var(--bar); flex: none; display: flex; align-items: center; justify-content: space-between; padding-left: 8px; margin-right: -4px; }
 .panel-hd h3 { font-size: var(--fs-md); font-weight: 700; }
-.panel .ghost.active { background: var(--bot-accent-soft); color: var(--bot-accent); }
+.panel .ghost.active { background: color-mix(in srgb, var(--bot-accent) var(--bot-soft-mix), var(--bot-soft-base)); color: var(--bot-accent); }
 .panel .mp.go { background: var(--bot-accent); color: var(--bot-accent-text); }
 .panel .mp.go:hover { background: var(--bot-accent); color: var(--bot-accent-text); filter: brightness(1.06); }
 .panel .btn.go { background: var(--bot-accent); color: var(--bot-accent-text); }

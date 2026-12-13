@@ -135,6 +135,7 @@ interface StageShellProps {
   handleInterrupt: () => Promise<void>;
   onInspectTask: (taskId: string) => void;
   onInspectRipple: (rippleId: string) => void;
+  onCloseRipple?: (rippleId: string) => void | Promise<void>;
   onOpenPermissions: () => void;
   showToast: (msg: string) => void;
 }
@@ -215,6 +216,7 @@ export const StageShell: React.FC<StageShellProps> = ({
   handleInterrupt,
   onInspectTask,
   onInspectRipple,
+  onCloseRipple,
   onOpenPermissions,
   showToast,
 }) => {
@@ -447,6 +449,7 @@ export const StageShell: React.FC<StageShellProps> = ({
             onOpenDetail={() => {}}
             onInspectTask={onInspectTask}
             onInspectRipple={onInspectRipple}
+            onCloseRipple={onCloseRipple}
             onOpenCollab={(peerId) => {
               setCollabPeerId(peerId);
             }}

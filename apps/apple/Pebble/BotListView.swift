@@ -232,9 +232,9 @@ struct BotListView: View {
         }
         if let to = hub.takeovers.first {
             takeoverCard(to)
-                .padding(12)
+                .padding(10)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(p.pink.opacity(0.65), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .background(p.s1, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                 .listRowInsets(EdgeInsets(top: 2, leading: 12, bottom: 6, trailing: 12))
                 .listRowBackground(Color.clear)
                 .listRowSeparator(.hidden)
@@ -267,7 +267,7 @@ struct BotListView: View {
                     } label: {
                         Label(hub.t(isUnread ? "markRead" : "markUnread"), systemImage: isUnread ? "envelope.open" : "envelope.badge")
                     }
-                    .tint(p.lilacInk)
+                    .tint(p.danger)
                 }
                 .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                     if hub.bots.count > 1 {
@@ -435,13 +435,6 @@ struct BotListView: View {
                 .background(p.pink, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                 .padding(.bottom, 4)
         }
-        if let to = hub.takeovers.first {
-            takeoverCard(to)
-                .padding(12)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(p.pink.opacity(0.65), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .padding(.bottom, 4)
-        }
         ForEach(orderedBots, id: \.1.id) { idx, bot in
             let pinned = pinnedIds.contains(bot.id)
             let tree = visibleSubBotsForSidebar(
@@ -589,33 +582,81 @@ struct BotListView: View {
                         ? (tree.tasksByRipple[rp.id] ?? [])
                         : (rp.members ?? [])
                     let rpSelected = activeRippleId == rp.id
-                    Button {
-                        router.openRipple(botId: bot.id, ripple: rp)
-                    } label: {
-                        HStack(spacing: 8) {
-                            let rippleBox = min(rippleIconSize, 32)
-                            Image(systemName: StageStateOps.symbolName(for: .ripple))
-                                .font(AppFont.font(.caption, weight: .semibold))
-                                .foregroundStyle(p.text2)
-                                .frame(width: rippleBox, height: rippleBox)
-                                .background(p.s1, in: Circle())
-                            Text(rp.displayTitle)
-                                .font(AppFont.font(.secondary, weight: .semibold))
-                                .foregroundStyle(p.text)
-                                .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
-                            Spacer(minLength: 4)
-                            Text("\(rp.activeCount ?? 0)/\(members.count)")
-                                .font(AppFont.font(.caption, design: .monospaced))
-                                .foregroundStyle(p.mute)
-                        }
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 5)
-                        .frame(minHeight: platformMinHitTarget)
-                    }
-                    .buttonStyle(HubListRowButtonStyle(selected: !compact && rpSelected, cornerRadius: 10))
+                    let isIdle = tree.idleRippleIds.contains(rp.id)
+                    if isIdle {
+                        HStack(spacing: 6) {
+                            Button {
+                                router.openRipple(botId: bot.id, ripple: rp)
+                            } label: {
+                                HStack(spacing: 8) {
+                                    let rippleBox = min(rippleIconSize, 32)
+                                    Image(systemName: StageStateOps.symbolName(for: .ripple))
+                                        .font(AppFont.font(.caption, weight: .semibold))
+                                        .foregroundStyle(p.mute)
+                                        .frame(width: rippleBox, height: rippleBox)
+                                        .background(p.s1, in: Circle())
+                                    VStack(alignment: .leading, spacing: 1) {
+                                        Text(rp.displayTitle)
+                                            .font(AppFont.font(.secondary, weight: .semibold))
+                                            .foregroundStyle(p.text2)
+                                            .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+                                        Text(
+                                            members.isEmpty
+                                                ? hub.t("subBotIdleBadge")
+                                                : "\(hub.t("subBotIdleBadge")) · \(hub.t("subBotIdleMembersHint", ["n": "\(members.count)"]))"
+                                        )
+                                        .font(AppFont.font(.caption))
+                                        .foregroundStyle(p.mute)
+                                        .lineLimit(1)
+                                    }
+                                    Spacer(minLength: 4)
+                                }
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 5)
+                                .frame(minHeight: platformMinHitTarget)
+                            }
+                            .buttonStyle(HubListRowButtonStyle(selected: !compact && rpSelected, cornerRadius: 10))
 
-                    ForEach(members) { tk in
-                        subBotTreeRow(bot: bot, task: tk, selected: activeTaskId == tk.id)
+                            Button {
+                                Task {
+                                    _ = try? await hub.updateRipple(rp.id, status: "completed", cleanupWorktrees: true)
+                                }
+                            } label: {
+                                Text(hub.t("subBotEndAction"))
+                                    .font(AppFont.font(.caption, weight: .semibold))
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(platformControlSize)
+                        }
+                    } else {
+                        Button {
+                            router.openRipple(botId: bot.id, ripple: rp)
+                        } label: {
+                            HStack(spacing: 8) {
+                                let rippleBox = min(rippleIconSize, 32)
+                                Image(systemName: StageStateOps.symbolName(for: .ripple))
+                                    .font(AppFont.font(.caption, weight: .semibold))
+                                    .foregroundStyle(p.text2)
+                                    .frame(width: rippleBox, height: rippleBox)
+                                    .background(p.s1, in: Circle())
+                                Text(rp.displayTitle)
+                                    .font(AppFont.font(.secondary, weight: .semibold))
+                                    .foregroundStyle(p.text)
+                                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+                                Spacer(minLength: 4)
+                                Text("\(rp.activeCount ?? 0)/\(members.count)")
+                                    .font(AppFont.font(.caption, design: .monospaced))
+                                    .foregroundStyle(p.mute)
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 5)
+                            .frame(minHeight: platformMinHitTarget)
+                        }
+                        .buttonStyle(HubListRowButtonStyle(selected: !compact && rpSelected, cornerRadius: 10))
+
+                        ForEach(members) { tk in
+                            subBotTreeRow(bot: bot, task: tk, selected: activeTaskId == tk.id)
+                        }
                     }
                 }
 
@@ -681,20 +722,38 @@ struct BotListView: View {
     }
 
     private func takeoverCard(_ to: TakeoverRequest) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Label(hub.t("takeoverBanner", ["bot": to.botName ?? to.botId ?? "Bot", "reason": to.reason ?? ""]), systemImage: "hand.raised.fill")
-                .font(AppFont.font(.body)).foregroundStyle(p.pinkInk)
-            FlowLayout(spacing: 8) {
-                Button(hub.t("desktopShort")) { router.openDesktop(to.target ?? "local") }
-                    .buttonStyle(.bordered)
-                Button(hub.t("resumeAI")) { Task { try? await hub.resolveTakeover(to.id) } }
-                    .buttonStyle(.borderedProminent)
-                    .tint(p.accent)
-                    .hubProminentForeground()
+        let botLabel = (to.botName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let title = botLabel.isEmpty ? hub.t("takeoverTitle") : "\(hub.t("takeoverTitle")) · \(botLabel)"
+        let reason = (to.reason ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return HStack(alignment: .center, spacing: 8) {
+            Image(systemName: "hand.raised.fill")
+                .font(AppFont.font(.secondary))
+                .foregroundStyle(p.busyInk)
+                .accessibilityHidden(true)
+            HStack(spacing: 4) {
+                Text(title)
+                    .font(AppFont.font(.secondary, weight: .semibold))
+                    .foregroundStyle(p.text)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                if !reason.isEmpty {
+                    Text("·")
+                        .font(AppFont.font(.secondary))
+                        .foregroundStyle(p.mute)
+                        .accessibilityHidden(true)
+                    Text(reason)
+                        .font(AppFont.font(.secondary))
+                        .foregroundStyle(p.text2)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
             }
-            .controlSize(platformControlSize)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            Button(hub.t("handleAction")) { router.openDesktop(to.target ?? "local") }
+                .buttonStyle(.bordered)
+                .controlSize(platformControlSize)
         }
-        .padding(.vertical, 4)
+        .padding(.vertical, 2)
     }
 }
 
@@ -713,7 +772,7 @@ struct BotRow: View {
         let unread = hub.unread[bot.id] ?? 0
         let (sub, subColor): (String, Color) = {
             if hub.takeovers.contains(where: { $0.botId == bot.id }) {
-                return (hub.t("takeoverWaitingBadge"), p.danger)
+                return (hub.t("takeoverWaitingBadge"), p.busyInk)
             }
             if hub.approvals.contains(where: { $0.botId == bot.id }) {
                 return (hub.t("approvalWaitingBadge"), p.busyInk)
@@ -789,10 +848,11 @@ struct BotRow: View {
                         .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
                     Spacer(minLength: 4)
                     if unread > 0 {
-                        Text(unread > 99 ? "99+" : "\(unread)")
-                            .font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(p.lilacInk)
-                            .padding(.horizontal, 6).frame(minWidth: 20, minHeight: 18)
-                            .background(p.lilac, in: Capsule())
+                        Circle()
+                            .fill(p.danger)
+                            .frame(width: 8, height: 8)
+                            .padding(.trailing, 2)
+                            .accessibilityLabel(hub.t("unreadMessages"))
                     }
                 }
             }

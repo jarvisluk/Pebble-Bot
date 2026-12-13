@@ -42,6 +42,8 @@ struct ChatView: View {
     @State private var scrollEdgeCmd: HubScrollEdgeCommand? = nil
     @State private var isJumpingToLatest = false
     @State private var jumpSettleTask: Task<Void, Never>? = nil
+    @State private var takeoverExpanded = false
+    @State private var expandedTakeoverId: String? = nil
 
     private struct SearchJump: Equatable {
         let seq: Int
@@ -345,30 +347,36 @@ struct ChatView: View {
                     .hubSharedBackgroundHidden()
                     ToolbarItemGroup(placement: .hubTrailing) {
                         let hasUnread = router.hasUnreadLatestStage(botId)
+                        let subSummary = subBotHeaderSummary(hub.tasks[botId] ?? [])
                         let latestTitle = (bot?.latestStage?.title ?? bot?.latestStage?.path ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                        let stageLabel = latestTitle.isEmpty ? hub.t("stageOpenWorkspace") : hub.t("stageLatestTab", ["title": latestTitle])
+                        let baseStageLabel = latestTitle.isEmpty ? hub.t("stageOpenWorkspace") : hub.t("stageLatestTab", ["title": latestTitle])
+                        let stageLabel = subSummary.blockedCount > 0
+                            ? "\(baseStageLabel) · \(hub.t("subBotBlockedCount", ["n": "\(subSummary.blockedCount)"]))"
+                            : (subSummary.runningCount > 0
+                                ? "\(baseStageLabel) · \(hub.t("subBotRunningCount", ["n": "\(subSummary.runningCount)"]))"
+                                : baseStageLabel)
                         if compact {
                             if !hub.takeovers.isEmpty {
                                 Button {
                                     openBotDesktop()
                                 } label: {
-                                    Label(hub.t("remoteDesktop"), systemImage: "exclamationmark.triangle")
+                                    ZStack(alignment: .topTrailing) {
+                                        Label(hub.t("remoteDesktop"), systemImage: "display")
+                                            .labelStyle(.iconOnly)
+                                        Circle()
+                                            .fill(p.busy)
+                                            .frame(width: 7, height: 7)
+                                            .offset(x: 2, y: -2)
+                                    }
                                 }
                                 .help(hub.t("remoteDesktop"))
+                                .accessibilityLabel(hub.t("remoteDesktop"))
+                                .accessibilityValue(hub.t("takeoverWaitingBadge"))
                             } else {
                                 Button {
                                     router.openLatestStage(botId: botId, latestStage: bot?.latestStage)
                                 } label: {
-                                    ZStack(alignment: .topTrailing) {
-                                        Label(stageLabel, systemImage: "macwindow")
-                                            .labelStyle(.iconOnly)
-                                        if hasUnread {
-                                            Circle()
-                                                .fill(p.busy)
-                                                .frame(width: 7, height: 7)
-                                                .offset(x: 2, y: -2)
-                                        }
-                                    }
+                                    stageToolbarLabel(stageLabel: stageLabel, hasUnread: hasUnread, summary: subSummary)
                                 }
                                 .help(stageLabel)
                                 .accessibilityLabel(stageLabel)
@@ -418,16 +426,7 @@ struct ChatView: View {
                             Button {
                                 router.openLatestStage(botId: botId, latestStage: bot?.latestStage)
                             } label: {
-                                ZStack(alignment: .topTrailing) {
-                                    Label(stageLabel, systemImage: "macwindow")
-                                        .labelStyle(.iconOnly)
-                                    if hasUnread {
-                                        Circle()
-                                            .fill(p.busy)
-                                            .frame(width: 7, height: 7)
-                                            .offset(x: 2, y: -2)
-                                    }
-                                }
+                                stageToolbarLabel(stageLabel: stageLabel, hasUnread: hasUnread, summary: subSummary)
                             }
                             .help(stageLabel)
                             .accessibilityLabel(stageLabel)
@@ -435,9 +434,20 @@ struct ChatView: View {
                             Button {
                                 openBotDesktop()
                             } label: {
-                                Label(hub.t("remoteDesktop"), systemImage: hub.takeovers.isEmpty ? "display" : "exclamationmark.triangle")
+                                ZStack(alignment: .topTrailing) {
+                                    Label(hub.t("remoteDesktop"), systemImage: "display")
+                                        .labelStyle(.iconOnly)
+                                    if !hub.takeovers.isEmpty {
+                                        Circle()
+                                            .fill(p.busy)
+                                            .frame(width: 7, height: 7)
+                                            .offset(x: 2, y: -2)
+                                    }
+                                }
                             }
                             .help(hub.t("remoteDesktop"))
+                            .accessibilityLabel(hub.t("remoteDesktop"))
+                            .accessibilityValue(hub.takeovers.isEmpty ? "" : hub.t("takeoverWaitingBadge"))
                             Button {
                                 toggleDetailPanel()
                             } label: {
@@ -488,19 +498,94 @@ struct ChatView: View {
                     }
                 }
                 if let to = takeover {
-                    bannerRow(
-                        label: Label(hub.t("takeoverInline", ["reason": to.reason ?? ""]), systemImage: "hand.raised.fill")
-                            .font(AppFont.font(.body)).foregroundStyle(p.pinkInk)
-                    ) {
-                        Button(hub.t("handleAction")) { router.openDesktop(to.target ?? "local") }
-                            .buttonStyle(.bordered)
-                        Button(hub.t("resumeShort")) { Task { try? await hub.resolveTakeover(to.id) } }
-                            .buttonStyle(.borderedProminent).tint(pal.accent).foregroundStyle(pal.text)
-                    }
+                    takeoverBannerRow(to, pal: pal)
                 }
                 Rectangle().fill(p.s2).frame(height: 0.5)
             }
         }
+    }
+
+    @ViewBuilder
+    private func takeoverBannerRow(_ to: TakeoverRequest, pal: (accent: Color, text: Color, soft: Color)) -> some View {
+        let botLabel = (to.botName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let showBotSuffix = !botLabel.isEmpty && to.botId != botId
+        let title = showBotSuffix ? "\(hub.t("takeoverTitle")) · \(botLabel)" : hub.t("takeoverTitle")
+        let reason = (to.reason ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let isExpanded = takeoverExpanded && expandedTakeoverId == to.id
+
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .center, spacing: 8) {
+                Button {
+                    guard !reason.isEmpty else { return }
+                    withAnimation(.easeOut(duration: 0.18)) {
+                        if expandedTakeoverId == to.id {
+                            takeoverExpanded.toggle()
+                        } else {
+                            expandedTakeoverId = to.id
+                            takeoverExpanded = true
+                        }
+                    }
+                } label: {
+                    HStack(alignment: .center, spacing: 6) {
+                        Image(systemName: "hand.raised.fill")
+                            .font(AppFont.font(.secondary))
+                            .foregroundStyle(p.busyInk)
+                            .accessibilityHidden(true)
+                        Text(title)
+                            .font(AppFont.font(.secondary, weight: .semibold))
+                            .foregroundStyle(p.text)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                        if !isExpanded, !reason.isEmpty {
+                            Text("·")
+                                .font(AppFont.font(.secondary))
+                                .foregroundStyle(p.mute)
+                                .accessibilityHidden(true)
+                            Text(reason)
+                                .font(AppFont.font(.secondary))
+                                .foregroundStyle(p.text2)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                        }
+                        if !reason.isEmpty {
+                            Image(systemName: "chevron.down")
+                                .font(AppFont.font(.caption, weight: .semibold))
+                                .foregroundStyle(p.mute)
+                                .rotationEffect(.degrees(isExpanded ? 180 : 0))
+                                .accessibilityHidden(true)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, minHeight: platformMinHitTarget, alignment: .leading)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(reason.isEmpty ? title : reason)
+
+                HStack(spacing: 6) {
+                    Button(hub.t("handleAction")) { router.openDesktop(to.target ?? "local") }
+                        .buttonStyle(.bordered)
+                    Button(hub.t("resumeShort")) { Task { try? await hub.resolveTakeover(to.id) } }
+                        .buttonStyle(.borderedProminent)
+                        .tint(pal.accent)
+                        .hubProminentForeground(activeForeground: pal.text)
+                }
+                .fixedSize(horizontal: true, vertical: false)
+            }
+            .controlSize(platformControlSize)
+
+            if isExpanded, !reason.isEmpty {
+                Text(reason)
+                    .font(AppFont.font(.secondary))
+                    .foregroundStyle(p.text2)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+                    .padding(.leading, 22)
+                    .padding(.bottom, 2)
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 6)
+        .background(p.card)
     }
 
     private func bannerRow<L: View, A: View>(label: L, @ViewBuilder actions: () -> A) -> some View {
@@ -616,6 +701,7 @@ struct ChatView: View {
                         .frame(maxWidth: .infinity, minHeight: max(0, geo.size.height - 96))
                         .padding(.horizontal, 24)
                 }
+                .hubChatTopScrollEdge(fadeColor: composerFade)
                 .scrollDismissesKeyboard(.interactively)
             }
             .hubFloatingComposerBar(fadeColor: composerFade) {
@@ -661,6 +747,16 @@ struct ChatView: View {
                         ForEach(afterRows) { row in
                             timelineRowView(row, pal: pal)
                         }
+                        ForEach(trailingLiveStandaloneTasks) { tk in
+                            HStack {
+                                SubBotTimelineCard(
+                                    botId: botId,
+                                    task: tk,
+                                    inSidebar: inDesktopSidebar
+                                )
+                                Spacer(minLength: 0)
+                            }
+                        }
                         ForEach(botApprovals) { apr in
                             ApprovalCardView(approval: apr, pal: pal)
                         }
@@ -697,11 +793,6 @@ struct ChatView: View {
                     bottomId: "bottom",
                     fallbackProxy: proxy
                 )
-                .hubOnScrollAwayFromBottom { zone in
-                    guard !isJumpingToLatest else { return }
-                    if zone == .far && isPinnedToBottom { return }
-                    setAwayFromBottom(ChatSearchLogic.nextAwayFromBottom(current: awayFromBottom, zone: zone))
-                }
                 .hubChatScrollObserver(
                     onPinChanged: { pinned in
                         if !isJumpingToLatest {
@@ -713,6 +804,10 @@ struct ChatView: View {
                         if isPinnedToBottom && !isJumpingToLatest {
                             requestScrollToBottom(proxy: proxy, animated: false, force: false)
                         }
+                    },
+                    onScrollZoneChanged: { zone in
+                        guard !isJumpingToLatest else { return }
+                        setAwayFromBottom(ChatSearchLogic.nextAwayFromBottom(current: awayFromBottom, zone: zone))
                     },
                     onUserScrollStart: {
                         if isJumpingToLatest {
@@ -829,7 +924,14 @@ struct ChatView: View {
                 case let .collab(_, peerId, items, _):
                     CollabPillRow(botId: botId, peerId: peerId, items: items)
                 case let .message(m):
-                    MessageBubble(msg: m, soft: pal.soft, botId: botId, inSidebar: inDesktopSidebar, onPreviewMedia: { previewMedia = $0 })
+                    MessageBubble(
+                        msg: m,
+                        soft: pal.soft,
+                        botId: botId,
+                        inSidebar: inDesktopSidebar,
+                        suppressedTaskFooterIds: stageTaskIds,
+                        onPreviewMedia: { previewMedia = $0 }
+                    )
                 }
             }
             .padding(.top, row.switchedSide ? 6 : 0)
@@ -841,6 +943,65 @@ struct ChatView: View {
                         .padding(.vertical, -3)
                         .opacity(flashVisible ? 1 : 0)
                         .allowsHitTesting(false)
+                }
+            }
+        }
+    }
+
+    private var stageTaskIds: Set<String> {
+        var ids: Set<String> = []
+        for m in list {
+            if m.role == "stage", let ref = m.stage, ref.resolvedKind == .task, let tid = ref.taskId, !tid.isEmpty {
+                ids.insert(tid)
+            }
+        }
+        return ids
+    }
+
+    private var trailingLiveStandaloneTasks: [BotTask] {
+        let existing = stageTaskIds
+        return (hub.tasks[botId] ?? []).filter { tk in
+            (tk.rippleId ?? "").isEmpty && isSubBotLive(tk.status) && !existing.contains(tk.id)
+        }
+    }
+
+    @ViewBuilder
+    private func stageToolbarLabel(
+        stageLabel: String,
+        hasUnread: Bool,
+        summary: SubBotHeaderSummary
+    ) -> some View {
+        if summary.blockedCount > 0 {
+            HStack(spacing: 4) {
+                Image(systemName: "macwindow")
+                Circle()
+                    .fill(p.busy)
+                    .frame(width: 6, height: 6)
+                Text(hub.t("subBotBlockedCount", ["n": "\(summary.blockedCount)"]))
+                    .font(AppFont.font(.caption, weight: .semibold))
+                    .foregroundStyle(p.busyInk)
+                    .monospacedDigit()
+            }
+        } else if summary.runningCount > 0 {
+            HStack(spacing: 4) {
+                Image(systemName: "macwindow")
+                Circle()
+                    .fill(p.sageInk)
+                    .frame(width: 6, height: 6)
+                Text("\(summary.runningCount)")
+                    .font(AppFont.font(.caption, weight: .semibold))
+                    .foregroundStyle(p.text)
+                    .monospacedDigit()
+            }
+        } else {
+            ZStack(alignment: .topTrailing) {
+                Label(stageLabel, systemImage: "macwindow")
+                    .labelStyle(.iconOnly)
+                if hasUnread {
+                    Circle()
+                        .fill(p.busy)
+                        .frame(width: 7, height: 7)
+                        .offset(x: 2, y: -2)
                 }
             }
         }

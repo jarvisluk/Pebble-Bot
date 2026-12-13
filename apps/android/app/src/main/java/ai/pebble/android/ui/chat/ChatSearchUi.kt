@@ -331,7 +331,7 @@ private fun JumpToLatestFab(
         modifier = Modifier.padding(top = 6.dp, end = 6.dp),
         badge = {
             if (count > 0) {
-                Badge(containerColor = p.lilac, contentColor = p.lilacInk) {
+                Badge(containerColor = p.danger, contentColor = Color.White) {
                     Text(jumpBadgeLabel(count), fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold)
                 }
             }

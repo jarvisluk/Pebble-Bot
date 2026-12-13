@@ -193,7 +193,8 @@ fun ChatScreen(
         HashMap<String, Int>(timelineEntries.size * 2).apply { timelineEntries.forEachIndexed { i, e -> put(e.id, i) } }
     }
     val lastEntryIndex = timelineEntries.lastIndex
-    val entriesBelow by remember(listState, entryIndexByKey, lastEntryIndex, composerHeightPx) {
+    val jumpPxThreshold = with(density) { 200.dp.toPx() }.toInt()
+    val entriesBelow by remember(listState, entryIndexByKey, lastEntryIndex, composerHeightPx, jumpPxThreshold) {
         derivedStateOf {
             val layout = listState.layoutInfo
             val base = entriesBelowViewport(
@@ -201,15 +202,15 @@ fun ChatScreen(
                 entryIndexByKey = entryIndexByKey,
                 lastEntryIndex = lastEntryIndex,
             )
-            if (base > 0) {
+            if (base >= 2) {
                 base
             } else {
                 val lastVis = layout.visibleItemsInfo.lastOrNull()
                 val visibleEnd = layout.viewportEndOffset - composerHeightPx
-                if (lastVis != null && listState.canScrollForward && (lastVis.offset + lastVis.size) - visibleEnd > 320) {
-                    2
+                if (lastVis != null && listState.canScrollForward && (lastVis.offset + lastVis.size) - visibleEnd > jumpPxThreshold) {
+                    maxOf(base, 2)
                 } else {
-                    0
+                    base
                 }
             }
         }
@@ -600,6 +601,7 @@ fun ChatScreen(
         ChatStatusBanners(
             store = store,
             pal = pal,
+            botId = botId,
             inDesktopSidebar = inDesktopSidebar,
             onOpenDesktop = onOpenDesktop,
         )

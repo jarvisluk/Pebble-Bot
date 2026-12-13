@@ -450,12 +450,82 @@ enum DesktopV2ConformanceTests {
                 selfHostId: "mac-mini",
                 canHostLocalDesktop: true,
                 managedLocal: false,
+                managedRemote: true,
                 baseURL: "http://100.64.0.2:3789",
                 localClientHostId: "macbook-pro",
                 localClientNodeId: "node-macbook"
             ),
             false,
             "macOS remote mode targeting remote hub local screen is not selfControl"
+        )
+        expectEqual(
+            DesktopTargetResolver.isSelfControl(
+                target: "local",
+                selfHostId: "predator",
+                canHostLocalDesktop: true,
+                clientSameHost: nil,
+                managedLocal: false,
+                managedRemote: true,
+                baseURL: "http://127.0.0.1:3790",
+                localClientHostId: "macbook-pro",
+                localClientNodeId: "node-macbook"
+            ),
+            false,
+            "macOS remote proxy (127.0.0.1:3790) targeting remote hub local screen must not be selfControl"
+        )
+        expectEqual(
+            DesktopTargetResolver.isSelfControl(
+                target: "local",
+                selfHostId: "",
+                canHostLocalDesktop: true,
+                clientSameHost: nil,
+                managedLocal: false,
+                managedRemote: true,
+                baseURL: "http://127.0.0.1:3790"
+            ),
+            false,
+            "macOS managedRemote with loopback proxy URL and no hostId metadata must not be selfControl"
+        )
+        expectEqual(
+            DesktopTargetResolver.isSelfControl(
+                target: "local",
+                selfHostId: "mac-mini",
+                canHostLocalDesktop: true,
+                clientSameHost: nil,
+                managedLocal: false,
+                managedRemote: false,
+                baseURL: "http://127.0.0.1:3789",
+                localClientHostId: "macbook-pro"
+            ),
+            false,
+            "macOS SSH tunnel to different host must not be selfControl when hostIds differ"
+        )
+        expectTrue(
+            DesktopTargetResolver.isSelfControl(
+                target: "local",
+                selfHostId: "macbook-pro",
+                canHostLocalDesktop: true,
+                clientSameHost: nil,
+                managedLocal: false,
+                managedRemote: true,
+                baseURL: "http://127.0.0.1:3790",
+                localClientHostId: "macbook-pro"
+            ),
+            "macOS remote mode pointing back at own hostId is still selfControl"
+        )
+        expectEqual(
+            DesktopTargetResolver.isSelfControl(
+                target: "",
+                targets: [DesktopTargetDescriptor(id: "local", canonicalId: "host:predator", local: true, selfControl: false)],
+                selfHostId: "predator",
+                canHostLocalDesktop: true,
+                clientSameHost: nil,
+                managedLocal: false,
+                managedRemote: false,
+                baseURL: "http://127.0.0.1:3790"
+            ),
+            false,
+            "empty target matches local descriptor explicit selfControl=false"
         )
     }
 

@@ -374,10 +374,16 @@ struct StageDesktopCanvas: View {
     @State private var serverFlaggedSelfControl = false
     @State private var showViewOnlyAlert = false
     @State private var resolvingTakeover = false
+    @State private var takeoverExpanded = false
+    @State private var expandedTakeoverId: String? = nil
     @State private var feedbackCount = 0
 
+    private var controlClientSelfControlForTarget: Bool {
+        controlClient.isRunningForTarget == target && controlClient.selfControl
+    }
+
     private var effectiveSelfControl: Bool {
-        isSelfControl || serverFlaggedSelfControl || controlClient.selfControl
+        isSelfControl || serverFlaggedSelfControl || controlClientSelfControlForTarget
             || coordinator.fsm.lastErrorCode == "self_control_blocked"
     }
 
@@ -484,12 +490,11 @@ struct StageDesktopCanvas: View {
                 .padding(.top, 8)
             }
             if let to = activeTakeover {
-                let takeoverLabel = Label(
-                    hub.t("takeoverBanner", ["bot": to.botName ?? to.botId ?? "Bot", "reason": to.reason ?? ""]),
-                    systemImage: "hand.raised.fill"
-                )
-                .font(AppFont.font(.body))
-                .foregroundStyle(p.pinkInk)
+                let botLabel = (to.botName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let title = botLabel.isEmpty ? hub.t("takeoverTitle") : "\(hub.t("takeoverTitle")) · \(botLabel)"
+                let reason = (to.reason ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let isExpanded = takeoverExpanded && expandedTakeoverId == to.id
+
                 let resumeBtn = Button {
                     guard !resolvingTakeover else { return }
                     resolvingTakeover = true
@@ -505,24 +510,74 @@ struct StageDesktopCanvas: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(platformControlSize)
-                .tint(p.accent)
-                .hubProminentForeground(disabled: resolvingTakeover)
+                .tint(p.stageText)
+                .hubProminentForeground(disabled: resolvingTakeover, activeForeground: p.stage)
                 .disabled(resolvingTakeover)
 
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 10) {
-                        takeoverLabel.lineLimit(2)
-                        Spacer(minLength: 4)
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(alignment: .center, spacing: 10) {
+                        Button {
+                            guard !reason.isEmpty else { return }
+                            withAnimation(.easeOut(duration: 0.18)) {
+                                if expandedTakeoverId == to.id {
+                                    takeoverExpanded.toggle()
+                                } else {
+                                    expandedTakeoverId = to.id
+                                    takeoverExpanded = true
+                                }
+                            }
+                        } label: {
+                            HStack(alignment: .center, spacing: 6) {
+                                Image(systemName: "hand.raised.fill")
+                                    .font(AppFont.font(.secondary))
+                                    .foregroundStyle(p.busy)
+                                    .accessibilityHidden(true)
+                                Text(title)
+                                    .font(AppFont.font(.secondary, weight: .semibold))
+                                    .foregroundStyle(p.stageText)
+                                    .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
+                                if !isExpanded, !reason.isEmpty {
+                                    Text("·")
+                                        .font(AppFont.font(.secondary))
+                                        .foregroundStyle(p.stageMute)
+                                        .accessibilityHidden(true)
+                                    Text(reason)
+                                        .font(AppFont.font(.secondary))
+                                        .foregroundStyle(p.stageMute)
+                                        .lineLimit(1)
+                                        .truncationMode(.tail)
+                                }
+                                if !reason.isEmpty {
+                                    Image(systemName: "chevron.down")
+                                        .font(AppFont.font(.caption, weight: .semibold))
+                                        .foregroundStyle(p.stageMute)
+                                        .rotationEffect(.degrees(isExpanded ? 180 : 0))
+                                        .accessibilityHidden(true)
+                                }
+                            }
+                            .frame(maxWidth: .infinity, minHeight: platformMinHitTarget, alignment: .leading)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .help(reason.isEmpty ? title : reason)
+
                         resumeBtn
+                            .fixedSize(horizontal: true, vertical: false)
                     }
-                    VStack(alignment: .leading, spacing: 8) {
-                        takeoverLabel.lineLimit(4)
-                        resumeBtn
+                    if isExpanded, !reason.isEmpty {
+                        Text(reason)
+                            .font(AppFont.font(.secondary))
+                            .foregroundStyle(p.stageText)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .textSelection(.enabled)
+                            .padding(.leading, 22)
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .padding(10)
-                .background(p.pink, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(p.stagePill, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .environment(\.colorScheme, .dark)
                 .padding(.horizontal, 12)
                 .padding(.top, 8)
             }
@@ -582,7 +637,7 @@ struct StageDesktopCanvas: View {
             syncBoundState()
         }
         .onChange(of: controlClient.selfControl) { _, sc in
-            if sc {
+            if sc && controlClient.isRunningForTarget == target {
                 serverFlaggedSelfControl = true
             }
         }

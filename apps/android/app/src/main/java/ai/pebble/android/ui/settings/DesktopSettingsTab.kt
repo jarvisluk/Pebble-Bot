@@ -84,15 +84,15 @@ fun DesktopSettingsTab(
     var loadingModelsFor by remember { mutableStateOf(setOf<String>()) }
 
     fun targetDisplayLabel(tr: DesktopTarget): String {
-        val clean = tr.name?.trim().orEmpty()
-        if (tr.isSelf == true || tr.id == "local") {
-            return if (clean.isEmpty() || clean == store.t("localDesktopName") || clean == "This Device") {
-                store.t("localDesktopName")
+        val base = store.desktopTargetDisplayName(tr)
+        if (tr.selfControl == true) {
+            return if (base == store.t("localDesktopName")) {
+                base
             } else {
-                store.t("desktopDeviceThisDevice", mapOf("name" to clean))
+                store.t("desktopDeviceThisDevice", mapOf("name" to base))
             }
         }
-        return clean.ifEmpty { tr.id }
+        return base
     }
 
     val nonVirtualTargets = remember(store.desktopTargets) {

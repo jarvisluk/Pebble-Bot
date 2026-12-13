@@ -919,7 +919,7 @@ export const StageTaskPane: React.FC<StageTaskPaneProps> = ({
       return;
     }
     stickToBottomRef.current = dist < 96;
-    setShowScrollBottom((prev) => (prev ? dist > 120 : dist > Math.max(200, sc.clientHeight * 0.5)));
+    setShowScrollBottom((prev) => (prev ? dist > 120 : dist > Math.min(360, Math.max(200, sc.clientHeight * 0.45))));
   }, []);
 
   const handleJumpToBottom = useCallback(() => {
@@ -1791,6 +1791,12 @@ export const StageTaskPane: React.FC<StageTaskPaneProps> = ({
 
                   {task.status === 'waiting_takeover' && (
                     <div className="task-drawer-takeover">
+                      <div className="task-drawer-takeover-head">
+                        <span className="task-pill busy">{t('takeoverWaitingBadge')}</span>
+                        {matchingTakeover?.target && matchingTakeover.target !== 'local' && (
+                          <span className="task-drawer-takeover-target">{matchingTakeover.target}</span>
+                        )}
+                      </div>
                       <div className="task-drawer-takeover-msg">
                         {matchingTakeover?.reason || t('taskWaitingTakeoverHint')}
                       </div>

@@ -242,7 +242,21 @@ internal fun ChatMessageList(
     onLayoutSettled: () -> Unit = {},
 ) {
     val p = LocalPalette.current
-    val messagesIsEmpty = isEmptyMessages
+    val stageTaskIds = remember(timelineEntries) {
+        buildSet {
+            for (e in timelineEntries) {
+                val m = (e as? TimelineEntry.Message)?.msg ?: continue
+                val st = m.stage ?: continue
+                if (m.role == "stage" && st.resolvedKind == ai.pebble.android.data.StageKind.TASK && !st.taskId.isNullOrBlank()) {
+                    add(st.taskId)
+                }
+            }
+        }
+    }
+    val trailingLiveTasks = store.tasks[botId].orEmpty().filter { tk ->
+        tk.rippleId.isNullOrBlank() && isSubBotLive(tk.status) && tk.id !in stageTaskIds
+    }
+    val messagesIsEmpty = isEmptyMessages && trailingLiveTasks.isEmpty()
     val highlightColor = p.sel
     fun Modifier.searchFlash(entryId: String): Modifier =
         if (entryId != highlightEntryId) this else drawBehind {
@@ -448,6 +462,7 @@ internal fun ChatMessageList(
                             onPreviewMedia = onPreviewMedia,
                             botId = botId,
                             inSidebar = inDesktopSidebar,
+                            suppressedTaskFooterIds = stageTaskIds,
                             onOpenStageRef = onOpenStageRef,
                         )
                     }
@@ -583,6 +598,7 @@ internal fun ChatMessageList(
                                 onPreviewMedia = onPreviewMedia,
                                 botId = botId,
                                 inSidebar = inDesktopSidebar,
+                                suppressedTaskFooterIds = stageTaskIds,
                                 onOpenStageRef = onOpenStageRef,
                             )
                         }
@@ -688,6 +704,23 @@ internal fun ChatMessageList(
                         },
                         color = p.busyInk,
                         fontSize = PebbleFont.body,
+                    )
+                }
+            }
+        }
+
+        trailingLiveTasks.forEach { tk ->
+            item(key = "live_task_${tk.id}") {
+                Box(
+                    modifier = Modifier.widthIn(max = ChatThreadMaxWidth).fillMaxWidth(),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    SubBotTimelineCard(
+                        store = store,
+                        botId = botId,
+                        task = tk,
+                        inSidebar = inDesktopSidebar,
+                        onOpenStageRef = onOpenStageRef,
                     )
                 }
             }

@@ -36,6 +36,12 @@ var (
 	reThemePebbleColor        = regexp.MustCompile(`let\s+pebbleColor\s*=\s*"(#[0-9a-fA-F]{6})"`)
 	reThemeBotColors          = regexp.MustCompile(`botColors\s*(?::\s*\[String\])?\s*=\s*\[([^\]]+)\]`)
 	reHexLiteral              = regexp.MustCompile(`"(#[0-9a-fA-F]{6})"`)
+	reHStackStarter           = regexp.MustCompile(`\bHStack(?:\s*\(|\s*\{)`)
+	reSelectedListRowStyle    = regexp.MustCompile(`HubListRowButtonStyle\s*\([^)]*selected\s*:\s*[^,)\s]+`)
+	reOuterSelectionFillBg    = regexp.MustCompile(`\.background\s*\([\s\S]*?RoundedRectangle[\s\S]*?\.fill\s*\(`)
+	reTimerIntervalCall       = regexp.MustCompile(`Text\s*\(\s*timerInterval\s*:`)
+	reDistantFuture           = regexp.MustCompile(`\.distantFuture\b`)
+	reFixedSizeCall           = regexp.MustCompile(`\.fixedSize\s*\(`)
 )
 
 var appleSmallControlExemptFiles = map[string]bool{
@@ -212,6 +218,46 @@ func checkAppleNoBorderedLabelHubTouchTarget(rel, src string) []string {
 		}
 		if bordered {
 			violations = append(violations, fmt.Sprintf("%s:%d: .hubTouchTarget() inside .bordered/.borderedProminent button label inflates iOS 26 bordered capsule (remove from label)", rel, hitLine+1))
+		}
+	}
+	return violations
+}
+
+func checkAppleNoNestedSelectionListRowStyle(rel, src string) []string {
+	if isApplePlatformOrShellFile(rel) || rel == "apps/apple/Pebble/HubPrimitives.swift" {
+		return nil
+	}
+	lines := stripCommentsLineByLine(src)
+	var violations []string
+	for i, line := range lines {
+		if !reHStackStarter.MatchString(line) || !strings.Contains(line, "{") {
+			continue
+		}
+		end := braceBlockEnd(lines, i)
+		if end == -1 || end-i > 80 {
+			continue
+		}
+		body := linesRange(lines, i, 0, end-i)
+		if !reSelectedListRowStyle.MatchString(body) {
+			continue
+		}
+		tailEnd := end
+		parenDepth := 0
+		for k := end + 1; k < len(lines) && k <= end+16; k++ {
+			tr := strings.TrimSpace(lines[k])
+			if parenDepth > 0 || tr == "" || strings.HasPrefix(tr, ".") || strings.HasPrefix(tr, ")") {
+				tailEnd = k
+				parenDepth += strings.Count(tr, "(") - strings.Count(tr, ")")
+				if parenDepth < 0 {
+					parenDepth = 0
+				}
+				continue
+			}
+			break
+		}
+		chain := linesRange(lines, end, 0, tailEnd-end)
+		if reOuterSelectionFillBg.MatchString(chain) {
+			violations = append(violations, fmt.Sprintf("%s:%d: HStack with RoundedRectangle background nests HubListRowButtonStyle(selected:), causing double-layered selection pill", rel, i+1))
 		}
 	}
 	return violations
@@ -606,6 +652,23 @@ func TestAppleNoBorderedLabelHubTouchTarget(t *testing.T) {
 	}
 }
 
+func TestAppleNoNestedSelectionListRowStyle(t *testing.T) {
+	t.Parallel()
+	root := repoRoot(t)
+	var all []string
+	for _, abs := range walkSourceFiles(t, root, "apps/apple/Pebble", ".swift") {
+		raw, err := os.ReadFile(abs)
+		if err != nil {
+			t.Fatalf("read %s: %v", abs, err)
+		}
+		rel, _ := filepath.Rel(root, abs)
+		all = append(all, checkAppleNoNestedSelectionListRowStyle(filepath.ToSlash(rel), string(raw))...)
+	}
+	if len(all) > 0 {
+		t.Fatalf("nested selection HubListRowButtonStyle violations:\n%s", strings.Join(all, "\n"))
+	}
+}
+
 func TestAppleNoHardcodedPaletteHex(t *testing.T) {
 	t.Parallel()
 	root := repoRoot(t)
@@ -637,6 +700,40 @@ func TestAndroidNoShrunkenIconButtons(t *testing.T) {
 	}
 	if len(all) > 0 {
 		t.Fatalf("Android Material 3 IconButton violations:\n%s", strings.Join(all, "\n"))
+	}
+}
+
+func checkLiveActivityTimerLayout(rel, src string) []string {
+	lines := stripCommentsLineByLine(src)
+	var violations []string
+	for i, line := range lines {
+		if !reTimerIntervalCall.MatchString(line) {
+			continue
+		}
+		if reDistantFuture.MatchString(line) {
+			violations = append(violations, fmt.Sprintf("%s:%d: unbounded Date.distantFuture in Live Activity Text(timerInterval:) (use a bounded range instead): %s", rel, i+1, strings.TrimSpace(line)))
+		}
+		if hasPatternInWindow(lines, i, 0, 8, reFixedSizeCall) {
+			violations = append(violations, fmt.Sprintf("%s:%d: .fixedSize() applied to or wrapping Live Activity Text(timerInterval:) breaks WidgetKit Lock Screen rendering: %s", rel, i+1, strings.TrimSpace(line)))
+		}
+	}
+	return violations
+}
+
+func TestLiveActivityTimerNoFixedSizeOrDistantFuture(t *testing.T) {
+	t.Parallel()
+	root := repoRoot(t)
+	var all []string
+	for _, abs := range walkSourceFiles(t, root, "apps/apple/PebbleLiveActivity", ".swift") {
+		raw, err := os.ReadFile(abs)
+		if err != nil {
+			t.Fatalf("read %s: %v", abs, err)
+		}
+		rel, _ := filepath.Rel(root, abs)
+		all = append(all, checkLiveActivityTimerLayout(filepath.ToSlash(rel), string(raw))...)
+	}
+	if len(all) > 0 {
+		t.Fatalf("Live Activity timer layout violations:\n%s", strings.Join(all, "\n"))
 	}
 }
 
@@ -699,6 +796,12 @@ func TestIOSHIGMatchersCatchRegressions(t *testing.T) {
 	if got := checkAppleNoBorderedLabelHubTouchTarget("apps/apple/Pebble/ChatView.swift", "Button {\n} label: {\n  Image(systemName: \"xmark\").hubTouchTarget()\n}\n.buttonStyle(.plain)"); len(got) != 0 {
 		t.Fatalf("expected plain icon button hubTouchTarget pass, got %v", got)
 	}
+	if got := checkAppleNoNestedSelectionListRowStyle("apps/apple/Pebble/Stage/StageTabBar.swift", "HStack(spacing: 0) {\n  Button { } label: { Text(\"Tab\") }\n  .buttonStyle(HubListRowButtonStyle(selected: active, cornerRadius: 10))\n}\n.background(\n  RoundedRectangle(cornerRadius: 10).fill(active ? p.s1 : Color.clear)\n)"); len(got) != 1 {
+		t.Fatalf("expected nested selection list row style catch, got %v", got)
+	}
+	if got := checkAppleNoNestedSelectionListRowStyle("apps/apple/Pebble/Stage/StageTabBar.swift", "HStack(spacing: 0) {\n  Button { } label: { Text(\"Tab\") }\n  .buttonStyle(StageTabTriggerButtonStyle())\n}\n.background(\n  RoundedRectangle(cornerRadius: 10).fill(active ? p.s1 : Color.clear)\n)"); len(got) != 0 {
+		t.Fatalf("expected single-layer tab background pass, got %v", got)
+	}
 	if got := checkAppleNoHardcodedPaletteHex("apps/apple/Pebble/Settings/Foo.swift", "Color(hex: \"#1c1c1e\")"); len(got) != 1 {
 		t.Fatalf("expected hardcoded palette hex catch, got %v", got)
 	}
@@ -710,5 +813,11 @@ func TestIOSHIGMatchersCatchRegressions(t *testing.T) {
 	}
 	if got := checkAndroidNoShrunkenIconButtons("apps/android/app/src/main/java/ai/pebble/android/ui/Foo.kt", "IconButton(onClick = {}, modifier = Modifier.size(48.dp)) { Icon(...) }"); len(got) != 0 {
 		t.Fatalf("expected 48dp IconButton pass, got %v", got)
+	}
+	if got := checkLiveActivityTimerLayout("apps/apple/PebbleLiveActivity/Foo.swift", "HStack {\n  Text(timerInterval: start...Date.distantFuture, countsDown: false)\n}\n.fixedSize()"); len(got) != 2 {
+		t.Fatalf("expected distantFuture + fixedSize catches, got %v", got)
+	}
+	if got := checkLiveActivityTimerLayout("apps/apple/PebbleLiveActivity/Foo.swift", "HStack {\n  Text(timerInterval: model.timerRange, countsDown: false)\n    .frame(maxWidth: 64, alignment: .trailing)\n}"); len(got) != 0 {
+		t.Fatalf("expected bounded Live Activity timer pass, got %v", got)
 	}
 }

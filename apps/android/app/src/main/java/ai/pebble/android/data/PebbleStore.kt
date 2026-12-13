@@ -149,8 +149,6 @@ class PebbleStore(context: Context) {
         internal set
     val routines = mutableStateMapOf<String, List<RoutineItem>>()
     val tasks = mutableStateMapOf<String, List<BotTask>>()
-    var dismissedStripTaskIds by mutableStateOf<Set<String>>(emptySet())
-        internal set
     val taskEvents = mutableStateMapOf<String, List<BotTaskEvent>>()
     internal val taskFetchedSeq = mutableMapOf<String, Long>()
     val taskTools = mutableStateMapOf<String, String>()
@@ -226,6 +224,14 @@ class PebbleStore(context: Context) {
             selfHostId = effectiveSelfHostId,
             targets = desktopTargets,
         )
+
+    fun desktopTargetDisplayName(target: DesktopTarget): String {
+        val raw = target.name?.trim().orEmpty()
+        if (raw.isNotEmpty() && raw != "This Device") {
+            return raw
+        }
+        return if (target.id == "local") t("localDesktopName") else target.id
+    }
 
     companion object {
         fun isSemVerNewer(candidate: String, current: String): Boolean = isSemVerNewerImpl(candidate, current)

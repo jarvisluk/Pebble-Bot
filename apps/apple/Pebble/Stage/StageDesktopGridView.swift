@@ -210,9 +210,7 @@ struct StageDesktopGridView: View {
                     HStack(spacing: 8) {
                         HStack(spacing: 6) {
                             let dot = min(dotSize, 10)
-                            if takeover != nil {
-                                Circle().fill(p.danger).frame(width: dot, height: dot).accessibilityHidden(true)
-                            } else if isAi {
+                            if takeover != nil || isAi {
                                 Circle().fill(p.busy).frame(width: dot, height: dot).accessibilityHidden(true)
                             }
                             Text(sc.name)

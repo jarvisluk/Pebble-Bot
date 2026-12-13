@@ -96,6 +96,7 @@ final class HubStore {
     var approvals: [PendingApproval] = []
     var desktopTargets: [DesktopTarget] = []
     var clusterActiveHostId: String = ""
+    var desktopClientSameHost: Bool? = nil
     var activeDesktopTarget = ActiveDesktopTarget(target: "local", name: nil, temporary: false, expiresAt: nil)
     var usingStandby = false
     var managedMode = false
@@ -107,7 +108,6 @@ final class HubStore {
     var dismissedUpdateVersion = ""
     var routines: [String: [RoutineItem]] = [:]
     var tasks: [String: [BotTask]] = [:]
-    var dismissedStripTaskIds: Set<String> = []
     var taskEvents: [String: [BotTaskEvent]] = [:]
     var taskTools: [String: String] = [:]
     var taskStreamText: [String: String] = [:]
@@ -257,6 +257,38 @@ final class HubStore {
         )
     }
 
+    var effectiveClientSameHost: Bool? {
+        desktopClientSameHost ?? serverInfo?.clientSameHost
+    }
+
+    func desktopTargetDisplayName(_ target: DesktopTarget) -> String {
+        let raw = (target.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !raw.isEmpty && raw != "This Device" {
+            return raw
+        }
+        return target.id == "local" ? t("localDesktopName") : target.id
+    }
+
+    func isThisDevicePeer(_ peer: MeshPeerItem) -> Bool {
+        if let explicit = peer.isClientDevice {
+            return explicit
+        }
+        guard platformCanHostLocalDesktop else {
+            return false
+        }
+        let ident = PlatformDesktopIdentityStore.shared.snapshot()
+        if !ident.hostId.isEmpty, peer.id.caseInsensitiveCompare(ident.hostId) == .orderedSame {
+            return true
+        }
+        if !ident.nodeId.isEmpty, peer.id.caseInsensitiveCompare(ident.nodeId) == .orderedSame {
+            return true
+        }
+        if peer.isSelf {
+            return effectiveClientSameHost ?? (managedMode ? !managedIsRemote : DesktopTargetResolver.isLoopbackURL(baseURL))
+        }
+        return false
+    }
+
     func isSelfControlDesktopTarget(_ target: String) -> Bool {
         let descriptors = desktopTargets.map {
             DesktopTargetDescriptor(
@@ -274,8 +306,9 @@ final class HubStore {
             selfHostId: serverInfo?.hostId ?? "",
             clusterActiveHostId: clusterActiveHostId,
             canHostLocalDesktop: platformCanHostLocalDesktop,
-            clientSameHost: serverInfo?.clientSameHost,
+            clientSameHost: effectiveClientSameHost,
             managedLocal: managedMode && !managedIsRemote,
+            managedRemote: managedMode && managedIsRemote,
             baseURL: baseURL,
             localClientHostId: ident.hostId,
             localClientNodeId: ident.nodeId

@@ -573,10 +573,7 @@ private struct MacSeamlessTitlebarBridge: NSViewRepresentable {
 
 private struct MacSeamlessWindowToolbarModifier: ViewModifier {
     func body(content: Content) -> some View {
-        if #available(macOS 26.0, *) {
-            content
-                .background(MacSeamlessTitlebarBridge())
-        } else if #available(macOS 15.0, *) {
+        if #available(macOS 15.0, *) {
             content
                 .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
                 .background(MacSeamlessTitlebarBridge())
@@ -591,8 +588,17 @@ private struct MacTopScrollFadeModifier: ViewModifier {
     var fadeColor: Color
     @State private var topInset: CGFloat = 0
 
+    @ViewBuilder
+    private func edgeHidden(_ content: Content) -> some View {
+        if #available(macOS 26.0, *) {
+            content.scrollEdgeEffectHidden(true, for: .top)
+        } else {
+            content
+        }
+    }
+
     func body(content: Content) -> some View {
-        content
+        edgeHidden(content)
             .background {
                 GeometryReader { geo in
                     Color.clear
@@ -607,15 +613,15 @@ private struct MacTopScrollFadeModifier: ViewModifier {
                     LinearGradient(
                         stops: [
                             .init(color: fadeColor, location: 0),
-                            .init(color: fadeColor.opacity(0.92), location: 0.30),
-                            .init(color: fadeColor.opacity(0.62), location: 0.56),
-                            .init(color: fadeColor.opacity(0.28), location: 0.78),
+                            .init(color: fadeColor.opacity(0.95), location: 0.34),
+                            .init(color: fadeColor.opacity(0.68), location: 0.60),
+                            .init(color: fadeColor.opacity(0.28), location: 0.82),
                             .init(color: fadeColor.opacity(0), location: 1),
                         ],
                         startPoint: .top,
                         endPoint: .bottom
                     )
-                    .frame(height: topInset + 14)
+                    .frame(height: topInset + 22)
                     .ignoresSafeArea(edges: .top)
                     .allowsHitTesting(false)
                 }
@@ -1723,22 +1729,6 @@ extension View {
             self.defaultScrollAnchor(.bottom)
         }
     }
-
-    /// 回报滚动位置分区（`.nearBottom` / `.middle` / `.far`），带滞回防抖动；iOS 17 / macOS 14 无滚动几何 API 时不触发。
-    @ViewBuilder
-    func hubOnScrollAwayFromBottom(_ action: @escaping (ChatSearchLogic.ScrollZone) -> Void) -> some View {
-        if #available(iOS 18.0, macOS 15.0, *) {
-            self.onScrollGeometryChange(for: ChatSearchLogic.ScrollZone.self) { g in
-                // contentOffset.y 贴底时 = contentSize + insets.bottom - containerSize
-                let distance = g.contentSize.height + g.contentInsets.bottom - g.containerSize.height - g.contentOffset.y
-                return ChatSearchLogic.scrollZone(distance: Double(distance), viewport: Double(g.containerSize.height))
-            } action: { _, zone in
-                action(zone)
-            }
-        } else {
-            self
-        }
-    }
 }
 
 /// 收起软键盘但保留当前搜索状态（macOS 无软键盘，不改变焦点）。
@@ -1834,7 +1824,10 @@ func platformOpenDesktopPrivacySettings(permission: String, hub: HubStore, targe
         _ = try? await hub.requestDesktopPermission(target: target, permission: permission, openSettings: true)
     }
     #if os(macOS)
-    if hub.isLocalDesktopTarget(target) {
+    let isThisMac = hub.isLocalDesktopTarget(target)
+        && (hub.effectiveClientSameHost
+            ?? (hub.managedMode ? !hub.managedIsRemote : DesktopTargetResolver.isLoopbackURL(hub.baseURL)))
+    if isThisMac {
         let pane: String
         switch permission {
         case "accessibility":

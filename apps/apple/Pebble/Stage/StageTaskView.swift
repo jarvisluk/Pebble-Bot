@@ -647,24 +647,29 @@ struct StageTaskView: View {
                     bottomId: "__subchat_bottom__",
                     fallbackProxy: proxy
                 )
-                .hubOnScrollAwayFromBottom { zone in
-                    guard !isJumpingToLatest else { return }
-                    let next = ChatSearchLogic.nextAwayFromBottom(current: awayFromBottom, zone: zone)
-                    if next != awayFromBottom {
-                        withAnimation(reduceMotion ? .easeOut(duration: 0.12) : .easeOut(duration: 0.18)) {
-                            awayFromBottom = next
-                        }
-                    }
-                }
                 .hubChatScrollObserver(
                     onPinChanged: { pinned in
                         if !isJumpingToLatest {
                             isPinnedToBottom = pinned
+                            if pinned && awayFromBottom {
+                                withAnimation(reduceMotion ? .easeOut(duration: 0.12) : .easeOut(duration: 0.18)) {
+                                    awayFromBottom = false
+                                }
+                            }
                         }
                     },
                     onContentHeightChanged: {
                         if isPinnedToBottom && !isJumpingToLatest {
                             proxy.scrollTo("__subchat_bottom__", anchor: .bottom)
+                        }
+                    },
+                    onScrollZoneChanged: { zone in
+                        guard !isJumpingToLatest else { return }
+                        let next = ChatSearchLogic.nextAwayFromBottom(current: awayFromBottom, zone: zone)
+                        if next != awayFromBottom {
+                            withAnimation(reduceMotion ? .easeOut(duration: 0.12) : .easeOut(duration: 0.18)) {
+                                awayFromBottom = next
+                            }
                         }
                     },
                     onUserScrollStart: {
@@ -839,10 +844,33 @@ struct StageTaskView: View {
     }
 
     private func takeoverActionCard(_ to: TakeoverRequest) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Label(to.reason ?? hub.t("taskWaitingTakeoverTitle"), systemImage: "hand.raised.fill")
-                .font(AppFont.font(.body, weight: .medium))
-                .foregroundStyle(p.pinkInk)
+        let reasonText = (to.reason ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let targetText = (to.target ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Text(hub.t("takeoverWaitingBadge"))
+                    .font(AppFont.font(.caption, weight: .semibold))
+                    .foregroundStyle(p.busyInk)
+                    .fixedSize()
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(p.busy.opacity(0.16), in: Capsule())
+                if !targetText.isEmpty && targetText != "local" {
+                    Text(targetText)
+                        .font(AppFont.font(.caption))
+                        .foregroundStyle(p.mute)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 4)
+                Image(systemName: "hand.raised.fill")
+                    .font(AppFont.font(.secondary))
+                    .foregroundStyle(p.busyInk)
+                    .accessibilityHidden(true)
+            }
+            Text(reasonText.isEmpty ? hub.t("taskWaitingTakeoverTitle") : reasonText)
+                .font(AppFont.font(.body))
+                .foregroundStyle(p.text)
+                .fixedSize(horizontal: false, vertical: true)
             FlowLayout(spacing: 8) {
                 Button(hub.t("taskOpenTakeover")) {
                     feedbackCount += 1
@@ -870,7 +898,11 @@ struct StageTaskView: View {
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(p.pink, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .background(p.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(p.s2, lineWidth: 0.5)
+        )
     }
 
     @ViewBuilder

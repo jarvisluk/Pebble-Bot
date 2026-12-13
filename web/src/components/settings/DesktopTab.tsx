@@ -12,9 +12,13 @@ import { harnessSelectionLabel, installedHarnesses as getInstalledHarnesses } fr
 import { translate } from '../../lib/i18n';
 import { ModelPickerField } from '../ModelPickerField';
 
+import { isSelfControlDesktopTarget } from '../desktop/desktopV2Protocol';
+
 interface DesktopTabProps {
   active: boolean;
   settings: SettingsData | null;
+  selfHostId?: string;
+  clientSameHost?: boolean;
   models: Record<string, string[]>;
   modelNames?: Record<string, Record<string, string>>;
   lang: ResolvedLang;
@@ -31,6 +35,8 @@ interface DesktopTabProps {
 export const DesktopTab: React.FC<DesktopTabProps> = ({
   active,
   settings,
+  selfHostId,
+  clientSameHost,
   models,
   modelNames = {},
   lang,
@@ -280,14 +286,21 @@ export const DesktopTab: React.FC<DesktopTabProps> = ({
   const nonVirtualTargets = permTargets.filter((tr) => !tr.virtual);
   const selectedTargetObj = nonVirtualTargets.find((tr) => tr.id === permTarget);
   const targetLabel = (tr: DesktopTarget) => {
-    if (tr.isSelf || tr.id === 'local') {
-      const n = (tr.name || '').trim();
-      if (!n || n === t('localDesktopName') || n === 'This Device') {
-        return t('localDesktopName');
+    const n = (tr.name || '').trim();
+    const base =
+      n && n !== 'This Device' ? n : tr.id === 'local' ? t('localDesktopName') : tr.id;
+    const isThisDevice = isSelfControlDesktopTarget(tr.id, {
+      selfHostId,
+      clientSameHost,
+      targets: permTargets,
+    });
+    if (isThisDevice) {
+      if (base === t('localDesktopName')) {
+        return base;
       }
-      return t('desktopDeviceThisDevice', { name: n });
+      return t('desktopDeviceThisDevice', { name: base });
     }
-    return tr.name || tr.id;
+    return base;
   };
   const selectedIsSelf = selectedTargetObj?.isSelf ?? (permTarget === 'local' && targetSharing.isSelf);
   const allowPeerView = selectedIsSelf

@@ -773,7 +773,7 @@ private fun PeerRowBody(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false),
                 )
-                if (peer.isSelf) {
+                if (peer.isClientDevice == true) {
                     TagPill(store.t("meshThisDeviceBadge"), p.s2, p.text)
                 }
             }
