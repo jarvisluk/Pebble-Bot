@@ -25,6 +25,28 @@ extension SettingsContextTab {
         Section {
             contextStatsKpiGrid(stats)
 
+            if let diags = stats?.diagnostics, !diags.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(diags) { diag in
+                        let bg: Color = diag.severity == "warn"
+                            ? p.busy.opacity(p.dark ? 0.22 : 0.14)
+                            : diag.severity == "ok" ? p.sage : p.s1
+                        let fg: Color = diag.severity == "warn"
+                            ? p.busyInk
+                            : diag.severity == "ok" ? p.sageInk : p.text2
+                        Text(contextDiagnosticMessage(diag, hub: hub))
+                            .font(AppFont.font(.caption))
+                            .foregroundStyle(fg)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 8)
+                            .background(bg, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+                }
+                .padding(.vertical, 2)
+            }
+
             VStack(alignment: .leading, spacing: 10) {
                 Text(hub.t("ctxStatsRecentTitle"))
                     .font(AppFont.font(.secondary, weight: .semibold))
@@ -89,6 +111,20 @@ extension SettingsContextTab {
             return "0"
         }()
         let hasSaved = (stats?.totalSavedTokens ?? 0) > 0
+        let warmActions = stats?.warmActionCount ?? 0
+        let warmLate = stats?.warmTooLateCount ?? 0
+        let warmHitValue: String = warmActions > 0 ? formatHitRatePercent(stats?.warmHitRate) : "—"
+        let missedCold = stats?.missedColdTurns ?? 0
+        let missedColdValue: String = {
+            guard let stats else { return "—" }
+            return missedCold > 0 ? "\(missedCold) (\(formatCompactTokens(stats.missedColdTokens)))" : "0"
+        }()
+        let premature = stats?.prematureRotationCount ?? 0
+        let prematureValue = stats.map { "\($0.prematureRotationCount)" } ?? "—"
+        let recallValue: String = {
+            guard let stats, stats.rotationCount > 0 else { return "—" }
+            return formatHitRatePercent(stats.postRotationRecallRate)
+        }()
 
         LazyVGrid(columns: cols, spacing: 8) {
             kpiCard(
@@ -114,6 +150,30 @@ extension SettingsContextTab {
                 value: savedTokensValue,
                 sublabel: nil,
                 valueColor: hasSaved ? p.sageInk : p.text
+            )
+            kpiCard(
+                label: hub.t("ctxStatsKpiWarmHit"),
+                value: warmHitValue,
+                sublabel: warmLate > 0 ? "\(warmLate) \(hub.t("ctxRotWarmLate"))" : nil,
+                valueColor: warmLate > 0 ? p.busyInk : p.text
+            )
+            kpiCard(
+                label: hub.t("ctxStatsKpiMissedCold"),
+                value: missedColdValue,
+                sublabel: nil,
+                valueColor: missedCold >= 2 ? p.busyInk : p.text
+            )
+            kpiCard(
+                label: hub.t("ctxStatsKpiPremature"),
+                value: prematureValue,
+                sublabel: nil,
+                valueColor: premature > 0 ? p.busyInk : p.text
+            )
+            kpiCard(
+                label: hub.t("ctxStatsKpiPostRecall"),
+                value: recallValue,
+                sublabel: nil,
+                valueColor: p.text
             )
         }
         .padding(.vertical, 2)
@@ -183,6 +243,19 @@ extension SettingsContextTab {
                         bg: p.sage,
                         fg: p.sageInk
                     )
+                }
+                if let warmHit = rot.warmHit {
+                    Tag(
+                        text: hub.t(warmHit ? "ctxRotWarmHit" : "ctxRotWarmLate"),
+                        bg: warmHit ? p.sage : p.busy.opacity(p.dark ? 0.22 : 0.14),
+                        fg: warmHit ? p.sageInk : p.busyInk
+                    )
+                }
+                if rot.recalledAfter {
+                    Tag(text: hub.t("ctxRotRecalled"), bg: p.s1, fg: p.text2)
+                }
+                if let src = contextTTLSourceLabel(rot.ttlSource, hub: hub) {
+                    Tag(text: src, bg: p.s1, fg: p.mute)
                 }
             }
 

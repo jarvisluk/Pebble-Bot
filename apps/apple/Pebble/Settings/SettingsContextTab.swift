@@ -11,6 +11,7 @@ struct SettingsContextTab: View {
     @Binding var confirm: ConfirmItem?
 
     @State private var scAutoRotate = false
+    @State private var scWarmBloatRotate = false
     @State private var scShowContextStats = false
     @State private var scRecentMessages = "16"
     @State private var scMinRotateTokens = "24000"
@@ -39,6 +40,10 @@ struct SettingsContextTab: View {
 
     private var baseScAutoRotate: Bool {
         hub.settings?.sessionContext?.autoRotate ?? false
+    }
+
+    private var baseScWarmBloatRotate: Bool {
+        hub.settings?.sessionContext?.warmBloatRotate ?? false
     }
 
     private var baseScShowContextStats: Bool {
@@ -127,6 +132,7 @@ struct SettingsContextTab: View {
     private var dirty: Bool {
         guard hub.settings != nil, scTouched else { return false }
         return scAutoRotate != baseScAutoRotate
+            || scWarmBloatRotate != baseScWarmBloatRotate
             || scShowContextStats != baseScShowContextStats
             || scRecentMessages.trimmingCharacters(in: .whitespacesAndNewlines) != "\(baseScRecentMessages)"
             || scMinRotateTokens.trimmingCharacters(in: .whitespacesAndNewlines) != "\(baseScMinRotateTokens)"
@@ -310,6 +316,8 @@ struct SettingsContextTab: View {
         Section {
             Toggle(hub.t("sessionContextAutoRotate"), isOn: scBinding($scAutoRotate))
                 .tint(p.sageInk)
+            Toggle(hub.t("ctxWarmBloatRotateLabel"), isOn: scBinding($scWarmBloatRotate))
+                .tint(p.sageInk)
             Toggle(hub.t("sessionContextShowStats"), isOn: scBinding($scShowContextStats))
                 .tint(p.sageInk)
 
@@ -375,6 +383,7 @@ struct SettingsContextTab: View {
         guard hub.settings != nil else { return }
         if !scTouched {
             scAutoRotate = baseScAutoRotate
+            scWarmBloatRotate = baseScWarmBloatRotate
             scShowContextStats = baseScShowContextStats
             scRecentMessages = "\(baseScRecentMessages)"
             scMinRotateTokens = "\(baseScMinRotateTokens)"
@@ -443,6 +452,7 @@ struct SettingsContextTab: View {
         }
         let payload: [String: Any] = [
             "autoRotate": scAutoRotate,
+            "warmBloatRotate": scWarmBloatRotate,
             "showContextStats": scShowContextStats,
             "recentMessages": min(100, rm),
             "minRotateTokens": mt,

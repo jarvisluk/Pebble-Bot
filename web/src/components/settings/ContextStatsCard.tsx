@@ -1,11 +1,17 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import type { ContextRotationRecord, ContextStatsSummary, ResolvedLang } from '../../types';
+import type {
+  ContextRotationDiagnostic,
+  ContextRotationRecord,
+  ContextStatsSummary,
+  ResolvedLang,
+} from '../../types';
 import { fetchContextStats } from '../../lib/api';
 import {
   clampPercent,
   formatDurationSec,
   formatTokenCount,
   rotationReasonKey,
+  ttlSourceKey,
 } from '../../lib/contextStats';
 import { translate } from '../../lib/i18n';
 import { formatShortTime } from '../../lib/theme';
@@ -61,6 +67,28 @@ export const ContextStatsCard: React.FC<ContextStatsCardProps> = ({ active, lang
     return reason || t('ctxRotCleanStart');
   };
 
+  const formatDiagnostic = (d: ContextRotationDiagnostic): string => {
+    const pct = clampPercent(d.rate) ?? 0;
+    const count = d.count ?? 0;
+    const tokens = formatTokenCount(d.tokens);
+    switch (d.code) {
+      case 'warm_too_late':
+        return t('ctxDiagWarmTooLate', { count, pct });
+      case 'premature_rotations':
+        return t('ctxDiagPremature', { count });
+      case 'missed_cold_turns':
+        return t('ctxDiagMissedCold', { count, tokens });
+      case 'negative_savings':
+        return t('ctxDiagNegativeSavings', { count });
+      case 'high_recall_after_rotate':
+        return t('ctxDiagHighRecall', { count, pct });
+      case 'healthy':
+        return t('ctxDiagHealthy');
+      default:
+        return d.code;
+    }
+  };
+
   const hitPct =
     stats && stats.cacheEvalCount > 0 ? clampPercent(stats.totalCacheHitRate) : null;
   const kpiHitRate = hitPct !== null ? `${hitPct}%` : '—';
@@ -76,6 +104,25 @@ export const ContextStatsCard: React.FC<ContextStatsCardProps> = ({ active, lang
         ? `-${formatTokenCount(Math.abs(stats.totalSavedTokens))}`
         : '0'
     : '—';
+
+  const warmActions = stats?.warmActionCount ?? 0;
+  const warmLate = stats?.warmTooLateCount ?? 0;
+  const warmHitPct = warmActions > 0 ? clampPercent(stats?.warmHitRate) : null;
+  const kpiWarmHit = warmHitPct !== null ? `${warmHitPct}%` : '—';
+  const missedCold = stats?.missedColdTurns ?? 0;
+  const kpiMissedCold = stats
+    ? missedCold > 0
+      ? `${missedCold} (${formatTokenCount(stats.missedColdTokens)})`
+      : '0'
+    : '—';
+  const prematureCount = stats?.prematureRotationCount ?? 0;
+  const kpiPremature = stats ? String(prematureCount) : '—';
+  const recallPct =
+    stats && stats.rotationCount > 0 ? clampPercent(stats.postRotationRecallRate) : null;
+  const kpiPostRecall = recallPct !== null ? `${recallPct}%` : '—';
+  const diagnostics: ContextRotationDiagnostic[] = Array.isArray(stats?.diagnostics)
+    ? stats.diagnostics
+    : [];
 
   const rotations: ContextRotationRecord[] = Array.isArray(stats?.recentRotations)
     ? stats.recentRotations
@@ -114,7 +161,33 @@ export const ContextStatsCard: React.FC<ContextStatsCardProps> = ({ active, lang
           <b className="ctx-kpi-val">{kpiSaved}</b>
           <span className="ctx-kpi-lbl">{t('ctxStatsKpiSaved')}</span>
         </div>
+        <div className="ctx-kpi">
+          <b className={`ctx-kpi-val${warmLate > 0 ? ' is-warn' : ''}`}>{kpiWarmHit}</b>
+          <span className="ctx-kpi-lbl">{t('ctxStatsKpiWarmHit')}</span>
+        </div>
+        <div className="ctx-kpi">
+          <b className={`ctx-kpi-val${missedCold >= 2 ? ' is-warn' : ''}`}>{kpiMissedCold}</b>
+          <span className="ctx-kpi-lbl">{t('ctxStatsKpiMissedCold')}</span>
+        </div>
+        <div className="ctx-kpi">
+          <b className={`ctx-kpi-val${prematureCount > 0 ? ' is-warn' : ''}`}>{kpiPremature}</b>
+          <span className="ctx-kpi-lbl">{t('ctxStatsKpiPremature')}</span>
+        </div>
+        <div className="ctx-kpi">
+          <b className="ctx-kpi-val">{kpiPostRecall}</b>
+          <span className="ctx-kpi-lbl">{t('ctxStatsKpiPostRecall')}</span>
+        </div>
       </div>
+
+      {diagnostics.length > 0 && (
+        <div className="ctx-diag-list">
+          {diagnostics.map((d) => (
+            <div key={d.code} className={`ctx-diag-item is-${d.severity}`}>
+              {formatDiagnostic(d)}
+            </div>
+          ))}
+        </div>
+      )}
 
       <div className="set-subsec-hd">
         <h3>{t('ctxStatsRecentTitle')}</h3>
@@ -137,12 +210,17 @@ export const ContextStatsCard: React.FC<ContextStatsCardProps> = ({ active, lang
               : `${fromText} → ${hasAfter ? formatTokenCount(r.actualFirstTurnContextTokens) : `~${formatTokenCount(r.estSeedTokens)}`}`;
             const modelMeta = [r.harness, r.model].filter(Boolean).join(' · ');
             const timeText = formatShortTime(r.createdAt, lang);
+            const srcKey = ttlSourceKey(r.ttlSource);
             return (
               <div key={r.id} className="ctx-rot-item">
                 <div className="ctx-rot-top">
                   <div className="ctx-rot-id-group">
                     <span className="ctx-rot-bot">{r.botId}</span>
                     <span className="mp">{reasonLabel(r.reason)}</span>
+                    {r.warmHit === true && <span className="mp ok">{t('ctxRotWarmHit')}</span>}
+                    {r.warmHit === false && <span className="mp warn">{t('ctxRotWarmLate')}</span>}
+                    {r.recalledAfter && <span className="mp">{t('ctxRotRecalled')}</span>}
+                    {srcKey && <span className="mp">{t(srcKey)}</span>}
                   </div>
                   <div className="ctx-rot-nums">
                     <span className="ctx-rot-tokens">{tokenRangeText}</span>

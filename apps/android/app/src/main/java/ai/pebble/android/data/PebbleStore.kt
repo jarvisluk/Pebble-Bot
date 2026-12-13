@@ -836,6 +836,7 @@ class PebbleStore(context: Context) {
     ) = saveModelsSettingsImpl(changed, defaultHarness, defaultPermissionMode, defaultModel, defaultModelsPatch, sessionContext, botUpdates)
     suspend fun saveSessionContext(
         autoRotate: Boolean,
+        warmBloatRotate: Boolean = false,
         recentMessages: Int,
         minRotateTokens: Int,
         seedMaxChars: Int,
@@ -847,6 +848,7 @@ class PebbleStore(context: Context) {
         autoCompactHarnesses: List<String> = listOf("agy"),
     ) = saveSessionContextImpl(
         autoRotate = autoRotate,
+        warmBloatRotate = warmBloatRotate,
         recentMessages = recentMessages,
         minRotateTokens = minRotateTokens,
         seedMaxChars = seedMaxChars,

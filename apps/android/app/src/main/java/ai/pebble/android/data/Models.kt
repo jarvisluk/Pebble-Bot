@@ -40,10 +40,12 @@ data class ServerInfo(
 @Serializable
 data class SessionContextConfig(
     val autoRotate: Boolean? = null,
+    val warmBloatRotate: Boolean? = null,
     val recentMessages: Int? = null,
     val minRotateTokens: Int? = null,
     val seedMaxChars: Int? = null,
     val fallbackTtlSec: Int? = null,
+    val harnessDefaultTtlSec: Map<String, Int>? = null,
     val showContextStats: Boolean? = null,
     val contextWindowTokens: Int? = null,
     val autoCompact: Boolean? = null,
@@ -64,6 +66,7 @@ data class SessionRecord(
     val lastCacheTouchAt: String? = null,
     val provider: String? = null,
     val effectiveTtlSec: Int? = null,
+    val effectiveTtlSource: String? = null,
 )
 
 @Serializable
@@ -76,6 +79,7 @@ data class ContextRotationRecord(
     val provider: String = "",
     val model: String = "",
     val reason: String = "",
+    val ttlSource: String = "",
     val idleSec: Int = 0,
     val effectiveTtlSec: Int = 0,
     val hitProb: Double = 0.0,
@@ -86,8 +90,19 @@ data class ContextRotationRecord(
     val estSeedTokens: Int = 0,
     val actualFirstTurnContextTokens: Int = 0,
     val savedTokens: Int = 0,
+    val warmHit: Boolean? = null,
+    val recalledAfter: Boolean = false,
     val createdAt: String = "",
     val completedAt: String = "",
+)
+
+@Serializable
+data class ContextRotationDiagnostic(
+    val code: String = "",
+    val severity: String = "info",
+    val count: Int = 0,
+    val rate: Double = 0.0,
+    val tokens: Int = 0,
 )
 
 @Serializable
@@ -101,6 +116,17 @@ data class ContextStatsSummary(
     val completedRotationCount: Int = 0,
     val avgFirstTurnContextTokens: Int = 0,
     val totalSavedTokens: Int = 0,
+    val effectiveSavingsRatio: Double = 0.0,
+    val missedColdTurns: Int = 0,
+    val missedColdTokens: Int = 0,
+    val prematureRotationCount: Int = 0,
+    val warmActionCount: Int = 0,
+    val warmTooLateCount: Int = 0,
+    val warmHitRate: Double = 0.0,
+    val postRotationRecallCount: Int = 0,
+    val postRotationRecallRate: Double = 0.0,
+    val negativeSavingsCount: Int = 0,
+    val diagnostics: List<ContextRotationDiagnostic> = emptyList(),
     val recentRotations: List<ContextRotationRecord> = emptyList(),
 )
 

@@ -106,7 +106,7 @@ func formatContextDurationSec(_ sec: Int) -> String {
 func contextRotationReasonLabel(_ reason: String, hub: HubStore) -> String {
     let clean = reason.trimmingCharacters(in: .whitespacesAndNewlines)
     switch clean {
-    case "cache_expired", "cost_optimal_uncertain_zone", "manual", "auto_compact":
+    case "cache_expired", "cost_optimal_uncertain_zone", "manual", "auto_compact", "warm_bloat_cost", "warm_window_limit":
         return hub.t("ctxRotationReason_\(clean)")
     case "cost_saving":
         return hub.t("ctxRotationReason_cost_optimal_uncertain_zone")
@@ -114,6 +114,41 @@ func contextRotationReasonLabel(_ reason: String, hub: HubStore) -> String {
         return hub.t("ctxRotationCleanStart")
     default:
         return clean.replacingOccurrences(of: "_", with: " ")
+    }
+}
+
+@MainActor
+func contextTTLSourceLabel(_ source: String?, hub: HubStore) -> String? {
+    guard let raw = source?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
+    switch raw {
+    case "response_1h": return hub.t("ctxTtlSourceResponse1h")
+    case "manual": return hub.t("ctxTtlSourceManual")
+    case "probed": return hub.t("ctxTtlSourceProbed")
+    case "learned": return hub.t("ctxTtlSourceLearned")
+    case "prior": return hub.t("ctxTtlSourcePrior")
+    case "fallback": return hub.t("ctxTtlSourceFallback")
+    default: return nil
+    }
+}
+
+@MainActor
+func contextDiagnosticMessage(_ diag: ContextRotationDiagnostic, hub: HubStore) -> String {
+    let pct = Int((max(0.0, min(1.0, diag.rate)) * 100.0).rounded())
+    switch diag.code {
+    case "warm_too_late":
+        return hub.t("ctxDiagWarmTooLate", ["count": diag.count, "pct": pct])
+    case "premature_rotations":
+        return hub.t("ctxDiagPremature", ["count": diag.count])
+    case "missed_cold_turns":
+        return hub.t("ctxDiagMissedCold", ["count": diag.count, "tokens": formatCompactTokens(diag.tokens)])
+    case "negative_savings":
+        return hub.t("ctxDiagNegativeSavings", ["count": diag.count])
+    case "high_recall_after_rotate":
+        return hub.t("ctxDiagHighRecall", ["count": diag.count, "pct": pct])
+    case "healthy":
+        return hub.t("ctxDiagHealthy")
+    default:
+        return diag.code
     }
 }
 

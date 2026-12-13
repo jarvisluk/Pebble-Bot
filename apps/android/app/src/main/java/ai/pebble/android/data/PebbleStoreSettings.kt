@@ -102,6 +102,7 @@ internal suspend fun PebbleStore.saveModelsSettingsImpl(
 
 internal suspend fun PebbleStore.saveSessionContextImpl(
     autoRotate: Boolean,
+    warmBloatRotate: Boolean = false,
     recentMessages: Int,
     minRotateTokens: Int,
     seedMaxChars: Int,
@@ -123,6 +124,7 @@ internal suspend fun PebbleStore.saveSessionContextImpl(
         body = mapOf(
             "sessionContext" to mapOf(
                 "autoRotate" to autoRotate,
+                "warmBloatRotate" to warmBloatRotate,
                 "recentMessages" to recentMessages.coerceIn(0, 100),
                 "minRotateTokens" to minRotateTokens.coerceAtLeast(0),
                 "seedMaxChars" to seedMaxChars.coerceAtLeast(0),
