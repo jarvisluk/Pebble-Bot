@@ -265,15 +265,7 @@ struct DesktopView: View {
                 return
             }
             while !Task.isCancelled {
-                ForEach(stageState.tabs.filter { $0.kind == .terminal }) { termTab in
-                if let termId = termTab.terminalId ?? (termTab.id.hasPrefix("terminal:") ? String(termTab.id.dropFirst(9)) : nil), !termId.isEmpty {
-                    StageTerminalView(terminalId: termId, isActive: activeTab.id == termTab.id)
-                        .opacity(activeTab.id == termTab.id ? 1 : 0)
-                        .allowsHitTesting(activeTab.id == termTab.id)
-                }
-            }
-
-            if activeTab.kind == .desktopGrid {
+                if activeTab.kind == .desktopGrid {
                     await hub.reportViewerFocus(
                         clientId: viewerClientId,
                         botId: resolvedBotId,

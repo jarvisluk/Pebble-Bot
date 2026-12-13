@@ -206,10 +206,11 @@ private func makeTerminalWebView(controller: TerminalSurfaceController) -> WKWeb
     let ucc = WKUserContentController()
     ucc.add(TerminalScriptProxy(target: controller), name: "pebbleTerm")
     config.userContentController = ucc
-    let webView = WKWebView(frame: .zero, configuration: config)
+    let webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 640, height: 420), configuration: config)
     controller.attach(webView: webView)
-    if let url = Bundle.main.url(forResource: "terminal-embed", withExtension: "html") {
-        webView.loadFileURL(url, allowingReadAccessTo: url.deletingLastPathComponent())
+    if let url = Bundle.main.url(forResource: "terminal-embed", withExtension: "html"),
+       let html = try? String(contentsOf: url, encoding: .utf8) {
+        webView.loadHTMLString(html, baseURL: nil)
     }
     return webView
 }
@@ -219,9 +220,7 @@ struct TerminalSurfaceView: NSViewRepresentable {
     var controller: TerminalSurfaceController
 
     func makeNSView(context: Context) -> WKWebView {
-        let view = makeTerminalWebView(controller: controller)
-        view.setValue(false, forKey: "drawsBackground")
-        return view
+        makeTerminalWebView(controller: controller)
     }
 
     func updateNSView(_ nsView: WKWebView, context: Context) {}

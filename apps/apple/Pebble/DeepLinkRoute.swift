@@ -423,7 +423,7 @@ struct DeepLinkRoute: Equatable, Sendable {
             return nil
         }
         switch trimmed {
-        case "task", "ripple", "file", "files", "desktop", "new":
+        case "task", "ripple", "file", "files", "desktop", "terminal", "new":
             return trimmed
         default:
             return nil

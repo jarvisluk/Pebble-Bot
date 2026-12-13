@@ -82,7 +82,7 @@ html, body {{
   var fit = new FitAddon.FitAddon();
   term.loadAddon(fit);
   term.open(host);
-  fit.fit();
+  try {{ fit.fit(); }} catch (e) {{}}
 
   term.onData(function(data) {{
     emit({{ type: 'input', data: data }});
@@ -123,6 +123,7 @@ html, body {{
     }}
   }};
 
+  requestAnimationFrame(syncSize);
   emit({{ type: 'ready', cols: term.cols, rows: term.rows }});
 }})();
 </script>
