@@ -329,14 +329,18 @@ func (h *Hub) executeRemoteBotTaskTurn(
 		}
 	}
 
-	turnCtx := ctx
+	turnCtx, pauseGroup := harness.WithTurnTimeoutPauseGroup(ctx)
 	var turnCancel context.CancelFunc
 	if req.TimeoutSec > 0 && (permMode == config.PermissionModeAuto || task.Kind == state.TaskKindRoutine) {
-		turnCtx, turnCancel = context.WithTimeout(ctx, time.Duration(req.TimeoutSec)*time.Second)
+		turnCtx, turnCancel = harness.NewPausableTimeout(turnCtx, time.Duration(req.TimeoutSec)*time.Second)
 	} else {
-		turnCtx, turnCancel = context.WithCancel(ctx)
+		turnCtx, turnCancel = context.WithCancel(turnCtx)
 	}
 	defer turnCancel()
+	if run := h.lookupTaskRun(task.ID); run != nil {
+		run.setActivePauseGroup(pauseGroup)
+		defer run.setActivePauseGroup(nil)
+	}
 
 	isComputerUse := strings.EqualFold(strings.TrimSpace(req.MCPRole), "computer_use") ||
 		strings.EqualFold(strings.TrimSpace(extraEnv["PEBBLE_MCP_ROLE"]), "computer_use")
@@ -475,10 +479,12 @@ func (h *Hub) executeRemoteBotTaskTurn(
 			}
 		},
 		OnPermission: func(pCtx context.Context, pReq harness.PermissionRequest) (harness.PermissionResponse, error) {
+			defer harness.PauseTurnTimeout(turnCtx)()
 			bCfg, pMode := bridge.snapshotBot()
 			return h.RequestApprovalForTask(pCtx, bCfg, task.ID, brainNodeID, pMode, pReq)
 		},
 		OnQuestion: func(qCtx context.Context, qReq harness.QuestionRequest) (harness.QuestionResponse, error) {
+			defer harness.PauseTurnTimeout(turnCtx)()
 			bCfg, _ := bridge.snapshotBot()
 			return h.AskQuestionForTask(qCtx, bCfg, task.ID, brainNodeID, qReq)
 		},

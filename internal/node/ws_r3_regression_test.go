@@ -722,3 +722,106 @@ func TestPromptResponsesRetainedDuringGraceAndFlushedOnReconnect(t *testing.T) {
 		t.Fatal("expected registryPendingPromptStore entry cleaned up after reconnect flush")
 	}
 }
+
+func TestRemoteAgentApprovalAndQuestionPauseTurnTimeout(t *testing.T) {
+	t.Parallel()
+	reg := NewRegistry(nil)
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/nodes/ws", func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
+		if err != nil {
+			return
+		}
+		reg.ServeWS(r.Context(), conn)
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	fake := &fakeRemoteHarness{
+		kind: "opencode",
+		fn: func(ctx context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+			pResp, err := opts.OnPermission(ctx, harness.PermissionRequest{
+				ID:       "apr-pause",
+				ToolName: "bash",
+				Summary:  "run step",
+			})
+			if err != nil {
+				return nil, err
+			}
+			qResp, err := opts.OnQuestion(ctx, harness.QuestionRequest{
+				ID:    "q-pause",
+				Title: "Confirm",
+			})
+			if err != nil {
+				return nil, err
+			}
+			ans, _ := qResp.Answers["k"].(string)
+			return &harness.TurnResult{
+				BotID: opts.Bot.ID,
+				Text:  pResp.Decision + ":" + ans,
+			}, nil
+		},
+	}
+	hreg := harness.NewRegistry()
+	hreg.Register(fake)
+
+	agent := NewAgent(AgentOptions{
+		NodeID:          "pause-timeout-node",
+		BaseURL:         srv.URL,
+		Permissions:     []string{PermAgent},
+		Enabled:         true,
+		HarnessRegistry: hreg,
+	})
+	defer agent.Close()
+
+	waitForNodeCondition(t, 5*time.Second, func() bool {
+		info, ok := reg.Get("pause-timeout-node")
+		return ok && info.Connected
+	}, "pause-timeout-node connected")
+
+	doneCh := make(chan AgentEvent, 1)
+	if err := reg.StartAgentTask(context.Background(), "pause-timeout-node", AgentStartRequest{
+		TaskID:         "tsk-pause-timeout",
+		BotID:          "coder",
+		Harness:        "opencode",
+		PermissionMode: config.PermissionModeAuto,
+		TimeoutSec:     1,
+		Prompt:         "wait past 1s",
+	}, AgentTaskCallbacks{
+		OnEvent: func(evt AgentEvent) {
+			if evt.Type == AgentEventDone || evt.Type == AgentEventError {
+				select {
+				case doneCh <- evt:
+				default:
+				}
+			}
+		},
+		OnApproval: func(ctx context.Context, _ AgentApprovalRequest) (harness.PermissionResponse, error) {
+			select {
+			case <-time.After(650 * time.Millisecond):
+				return harness.PermissionResponse{Decision: "allow_once", OptionID: "allow_once"}, nil
+			case <-ctx.Done():
+				return harness.PermissionResponse{Decision: "cancelled"}, ctx.Err()
+			}
+		},
+		OnQuestion: func(ctx context.Context, _ AgentQuestionRequest) (harness.QuestionResponse, error) {
+			select {
+			case <-time.After(650 * time.Millisecond):
+				return harness.QuestionResponse{Answers: map[string]any{"k": "ok"}}, nil
+			case <-ctx.Done():
+				return harness.QuestionResponse{Cancelled: true}, ctx.Err()
+			}
+		},
+	}); err != nil {
+		t.Fatalf("StartAgentTask: %v", err)
+	}
+
+	select {
+	case ev := <-doneCh:
+		if ev.Type != AgentEventDone || ev.Text != "allow_once:ok" {
+			t.Fatalf("expected done allow_once:ok after >1.3s paused waits, got %+v", ev)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for paused remote turn")
+	}
+}

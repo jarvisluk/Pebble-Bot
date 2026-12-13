@@ -1,0 +1,416 @@
+package harness
+
+import (
+	"context"
+	"sync"
+	"time"
+)
+
+type pauseGroupCtxKey struct{}
+
+type pausableDeadlineCtxKey struct{}
+
+type TurnTimeoutPauseGroup struct {
+	parent       *TurnTimeoutPauseGroup
+	parentDL     *pausableDeadline
+	opMu         sync.Mutex
+	mu           sync.Mutex
+	paused       int
+	entries      map[*pausableDeadline]struct{}
+	parentResume func()
+}
+
+func NewTurnTimeoutPauseGroup() *TurnTimeoutPauseGroup {
+	return &TurnTimeoutPauseGroup{
+		entries: make(map[*pausableDeadline]struct{}),
+	}
+}
+
+func WithTurnTimeoutPauseGroup(ctx context.Context) (context.Context, *TurnTimeoutPauseGroup) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	parentGroup, _ := ctx.Value(pauseGroupCtxKey{}).(*TurnTimeoutPauseGroup)
+	parentDL, _ := ctx.Value(pausableDeadlineCtxKey{}).(*pausableDeadline)
+	g := &TurnTimeoutPauseGroup{
+		parent:   parentGroup,
+		parentDL: parentDL,
+		entries:  make(map[*pausableDeadline]struct{}),
+	}
+	return context.WithValue(ctx, pauseGroupCtxKey{}, g), g
+}
+
+func (g *TurnTimeoutPauseGroup) register(d *pausableDeadline) {
+	if g == nil || d == nil {
+		return
+	}
+	g.opMu.Lock()
+	defer g.opMu.Unlock()
+
+	g.mu.Lock()
+	if g.entries == nil {
+		g.entries = make(map[*pausableDeadline]struct{})
+	}
+	g.entries[d] = struct{}{}
+	isPaused := g.paused > 0
+	g.mu.Unlock()
+
+	if isPaused {
+		d.pause()
+	}
+}
+
+func (g *TurnTimeoutPauseGroup) unregister(d *pausableDeadline) {
+	if g == nil || d == nil {
+		return
+	}
+	g.mu.Lock()
+	delete(g.entries, d)
+	g.mu.Unlock()
+}
+
+func (g *TurnTimeoutPauseGroup) snapshot() []*pausableDeadline {
+	if len(g.entries) == 0 {
+		return nil
+	}
+	out := make([]*pausableDeadline, 0, len(g.entries))
+	for d := range g.entries {
+		out = append(out, d)
+	}
+	return out
+}
+
+func (g *TurnTimeoutPauseGroup) pauseAncestors() func() {
+	if g == nil {
+		return nil
+	}
+	if g.parent != nil {
+		return g.parent.Pause()
+	}
+	if g.parentDL == nil {
+		return nil
+	}
+	var paused []*pausableDeadline
+	for d := g.parentDL; d != nil; d = d.parent {
+		d.pause()
+		paused = append(paused, d)
+	}
+	if len(paused) == 0 {
+		return nil
+	}
+	return func() {
+		for i := len(paused) - 1; i >= 0; i-- {
+			paused[i].resume()
+		}
+	}
+}
+
+func (g *TurnTimeoutPauseGroup) Pause() func() {
+	if g == nil {
+		return func() {}
+	}
+	g.opMu.Lock()
+	g.mu.Lock()
+	g.paused++
+	first := g.paused == 1
+	var snap []*pausableDeadline
+	if first {
+		snap = g.snapshot()
+	}
+	g.mu.Unlock()
+	for _, d := range snap {
+		d.pause()
+	}
+	if first {
+		g.parentResume = g.pauseAncestors()
+	}
+	g.opMu.Unlock()
+
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			g.opMu.Lock()
+			defer g.opMu.Unlock()
+
+			g.mu.Lock()
+			if g.paused == 0 {
+				g.mu.Unlock()
+				return
+			}
+			g.paused--
+			last := g.paused == 0
+			var snap []*pausableDeadline
+			var parentResume func()
+			if last {
+				snap = g.snapshot()
+				parentResume = g.parentResume
+				g.parentResume = nil
+			}
+			g.mu.Unlock()
+
+			for _, d := range snap {
+				d.resume()
+			}
+			if parentResume != nil {
+				parentResume()
+			}
+		})
+	}
+}
+
+type pausableDeadline struct {
+	context.Context
+	group      *TurnTimeoutPauseGroup
+	parent     *pausableDeadline
+	done       chan struct{}
+	stopParent func() bool
+
+	mu         sync.Mutex
+	remaining  time.Duration
+	startedAt  time.Time
+	timer      *time.Timer
+	timerGen   uint64
+	paused     int
+	doneClosed bool
+	err        error
+}
+
+func NewPausableTimeout(parent context.Context, budget time.Duration) (context.Context, context.CancelFunc) {
+	if parent == nil {
+		parent = context.Background()
+	}
+	if budget <= 0 {
+		return context.WithCancel(parent)
+	}
+	if err := parent.Err(); err != nil {
+		done := make(chan struct{})
+		close(done)
+		return &pausableDeadline{
+			Context:    parent,
+			done:       done,
+			doneClosed: true,
+			err:        err,
+		}, func() {}
+	}
+
+	group, _ := parent.Value(pauseGroupCtxKey{}).(*TurnTimeoutPauseGroup)
+	parentDL, _ := parent.Value(pausableDeadlineCtxKey{}).(*pausableDeadline)
+	d := &pausableDeadline{
+		Context:   parent,
+		group:     group,
+		parent:    parentDL,
+		done:      make(chan struct{}),
+		remaining: budget,
+	}
+
+	if group != nil {
+		group.register(d)
+	}
+
+	d.mu.Lock()
+	if !d.doneClosed && d.paused == 0 && d.timer == nil {
+		d.startedAt = time.Now()
+		d.timerGen++
+		gen := d.timerGen
+		d.timer = time.AfterFunc(d.remaining, func() {
+			d.onTimerFire(gen)
+		})
+	}
+	d.mu.Unlock()
+
+	stopParent := context.AfterFunc(parent, func() {
+		d.finish(parent.Err())
+	})
+	d.mu.Lock()
+	if d.doneClosed {
+		d.mu.Unlock()
+		stopParent()
+	} else {
+		d.stopParent = stopParent
+		d.mu.Unlock()
+	}
+
+	return d, func() {
+		d.finish(context.Canceled)
+	}
+}
+
+func (d *pausableDeadline) Deadline() (time.Time, bool) {
+	d.mu.Lock()
+	paused := d.paused > 0
+	startedAt := d.startedAt
+	remaining := d.remaining
+	d.mu.Unlock()
+
+	pdl, pOK := d.Context.Deadline()
+	if paused {
+		if pOK {
+			return pdl, true
+		}
+		return time.Time{}, false
+	}
+	var dl time.Time
+	if startedAt.IsZero() {
+		dl = time.Now().Add(remaining)
+	} else {
+		dl = startedAt.Add(remaining)
+	}
+	if pOK && pdl.Before(dl) {
+		return pdl, true
+	}
+	return dl, true
+}
+
+func (d *pausableDeadline) Done() <-chan struct{} {
+	return d.done
+}
+
+func (d *pausableDeadline) Err() error {
+	d.mu.Lock()
+	err := d.err
+	d.mu.Unlock()
+	return err
+}
+
+func (d *pausableDeadline) Value(key any) any {
+	if key == (pausableDeadlineCtxKey{}) {
+		return d
+	}
+	return d.Context.Value(key)
+}
+
+func (d *pausableDeadline) onTimerFire(gen uint64) {
+	d.mu.Lock()
+	if d.doneClosed || d.paused > 0 || d.timerGen != gen {
+		d.mu.Unlock()
+		return
+	}
+	changed := d.finishLocked(context.DeadlineExceeded)
+	stopParent := d.stopParent
+	d.stopParent = nil
+	d.mu.Unlock()
+
+	if changed && stopParent != nil {
+		stopParent()
+	}
+	if changed && d.group != nil {
+		d.group.unregister(d)
+	}
+}
+
+func (d *pausableDeadline) finishLocked(err error) bool {
+	if d.doneClosed {
+		return false
+	}
+	if err == nil {
+		err = context.Canceled
+	}
+	d.doneClosed = true
+	d.err = err
+	d.timerGen++
+	if d.timer != nil {
+		d.timer.Stop()
+		d.timer = nil
+	}
+	close(d.done)
+	return true
+}
+
+func (d *pausableDeadline) finish(err error) {
+	d.mu.Lock()
+	changed := d.finishLocked(err)
+	stopParent := d.stopParent
+	d.stopParent = nil
+	d.mu.Unlock()
+
+	if changed && stopParent != nil {
+		stopParent()
+	}
+	if changed && d.group != nil {
+		d.group.unregister(d)
+	}
+}
+
+func (d *pausableDeadline) pause() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.doneClosed {
+		return
+	}
+	d.paused++
+	if d.paused != 1 {
+		return
+	}
+	d.timerGen++
+	if d.timer != nil {
+		d.timer.Stop()
+		d.timer = nil
+	}
+	if !d.startedAt.IsZero() {
+		if elapsed := time.Since(d.startedAt); elapsed > 0 {
+			d.remaining -= elapsed
+		}
+		d.startedAt = time.Time{}
+	}
+	if d.remaining < 0 {
+		d.remaining = 0
+	}
+}
+
+func (d *pausableDeadline) resume() {
+	d.mu.Lock()
+	if d.doneClosed || d.paused == 0 {
+		d.mu.Unlock()
+		return
+	}
+	d.paused--
+	if d.paused != 0 {
+		d.mu.Unlock()
+		return
+	}
+	if d.remaining <= 0 {
+		changed := d.finishLocked(context.DeadlineExceeded)
+		stopParent := d.stopParent
+		d.stopParent = nil
+		d.mu.Unlock()
+		if changed && stopParent != nil {
+			stopParent()
+		}
+		if changed && d.group != nil {
+			d.group.unregister(d)
+		}
+		return
+	}
+	d.startedAt = time.Now()
+	d.timerGen++
+	gen := d.timerGen
+	d.timer = time.AfterFunc(d.remaining, func() {
+		d.onTimerFire(gen)
+	})
+	d.mu.Unlock()
+}
+
+func PauseTurnTimeout(ctx context.Context) func() {
+	if ctx == nil {
+		return func() {}
+	}
+	if g, _ := ctx.Value(pauseGroupCtxKey{}).(*TurnTimeoutPauseGroup); g != nil {
+		return g.Pause()
+	}
+	var paused []*pausableDeadline
+	for d, _ := ctx.Value(pausableDeadlineCtxKey{}).(*pausableDeadline); d != nil; d = d.parent {
+		d.pause()
+		paused = append(paused, d)
+	}
+	if len(paused) == 0 {
+		return func() {}
+	}
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			for i := len(paused) - 1; i >= 0; i-- {
+				paused[i].resume()
+			}
+		})
+	}
+}

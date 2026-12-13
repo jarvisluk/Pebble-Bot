@@ -697,7 +697,7 @@ func toolDefinitions() []map[string]any {
 		},
 		{
 			"name":        "request_takeover",
-			"description": "Pause automation and request a human to handle an interactive step (such as QR login, 2FA/OTP code, CAPTCHA, or payment confirmation) via the live Remote Desktop view. Blocks until the user clicks 'Done & Resume AI'.",
+			"description": "Pause automation and request a human to handle an interactive step (such as QR login, 2FA/OTP code, CAPTCHA, or payment confirmation) via the live Remote Desktop view. Registers the takeover request immediately and resumes execution automatically once the user clicks 'Done & Resume AI' — stop calling further tools and end your turn right after calling this.",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -1536,6 +1536,7 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 			Reason: args.Reason,
 			NodeID: args.NodeID,
 			App:    args.App,
+			Async:  true,
 		})
 		if err != nil {
 			return err.Error(), true

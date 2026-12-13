@@ -3,6 +3,7 @@ package hub
 import (
 	"bot-hub/internal/cachewindow"
 	"bot-hub/internal/config"
+	"bot-hub/internal/desktop"
 	"bot-hub/internal/execplane"
 	"bot-hub/internal/harness"
 	"bot-hub/internal/project"
@@ -124,10 +125,12 @@ type activeTaskRun struct {
 	cancelled  bool
 	finishing  bool
 	followUps  []taskFollowUp
-	liveText   string
-	liveTools  []string
-	req        TaskSpawnRequest
-	finishOnce sync.Once
+	liveText         string
+	liveTools        []string
+	req              TaskSpawnRequest
+	finishOnce       sync.Once
+	activePauseGroup *harness.TurnTimeoutPauseGroup
+	pendingTakeover  *desktop.TakeoverHandle
 }
 
 func (r *activeTaskRun) setLiveState(text string, tools []string) {
@@ -2462,6 +2465,9 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 		h.taskWg.Done()
 	}()
 	defer func() {
+		if run.takePendingTakeover() != nil && h.desktop != nil {
+			h.desktop.CancelTakeoversByTask(task.ID)
+		}
 		h.tasksMu.Lock()
 		if cur, ok := h.taskRuns[task.ID]; ok && cur == run {
 			delete(h.taskRuns, task.ID)
@@ -2775,6 +2781,9 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 		}
 		dbCancelled := hasLatestAfter && latestAfter.Status == state.TaskStatusCancelled
 		if run.isCancelled() || errors.Is(taskCtx.Err(), context.Canceled) || dbCancelled {
+			if run.takePendingTakeover() != nil && h.desktop != nil {
+				h.desktop.CancelTakeoversByTask(task.ID)
+			}
 			if hasLatestAfter {
 				mergeExternalTaskFields(&task, latestAfter)
 			}
@@ -2822,6 +2831,9 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 		}
 
 		if err != nil {
+			if run.takePendingTakeover() != nil && h.desktop != nil {
+				h.desktop.CancelTakeoversByTask(task.ID)
+			}
 			droppedMem := run.markFinishing()
 			if len(claimed) > 0 && h.store != nil {
 				_, _ = h.store.ReleaseInFlightDeliveries(state.DeliveryTargetTask, task.ID, dispatchSeq)
@@ -2895,6 +2907,9 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 		if deliveredRippleSeq > task.LastReadSeq {
 			task.LastReadSeq = deliveredRippleSeq
 		}
+		if run.hasPendingTakeover() {
+			task.Status = state.TaskStatusWaitingTakeover
+		}
 		updated, uErr = h.store.UpdateBotTaskFenced(task, dispatchSeq)
 		h.tasksMu.Unlock()
 		if uErr != nil || !updated {
@@ -2922,6 +2937,38 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 		}
 		if res != nil && task.RippleID != "" {
 			h.maybeAutoPostRippleWorkerOutput(task, res.Text, turnStartedAt, turnStartBoardSeq)
+		}
+
+		if pending := run.takePendingTakeover(); pending != nil {
+			note, target, reason, resumed := h.waitTaskTakeoverResume(taskCtx, run, &task, pending)
+			if !resumed {
+				_ = run.markFinishing()
+				h.tasksMu.Lock()
+				latestCancel, hasLatestCancel, _ := h.store.GetBotTask(task.ID)
+				if hasLatestCancel && latestCancel.DispatchSeq != dispatchSeq {
+					h.tasksMu.Unlock()
+					return
+				}
+				if hasLatestCancel && latestCancel.Status == state.TaskStatusCancelled {
+					if h.store != nil {
+						_, _ = h.store.MarkDeliveriesDead(state.DeliveryTargetTask, task.ID)
+					}
+					h.tasksMu.Unlock()
+					durableRun.finishCancelled("task cancelled")
+					h.removeRemoteBridge(task.ID)
+					run.invokeOnFinished(latestCancel)
+					return
+				}
+				h.tasksMu.Unlock()
+				durableRun.finishCancelled("task cancelled")
+				h.finalizeTaskCancelled(&task, run, req, dispatchSeq)
+				return
+			}
+			prompt = buildTaskTakeoverResumePrompt(task, target, reason, note)
+			turnAttachments = nil
+			turnFollowUp = true
+			useMailbox = false
+			continue
 		}
 
 		h.tasksMu.Lock()
@@ -3525,23 +3572,29 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 
 	var onQuestion func(context.Context, harness.QuestionRequest) (harness.QuestionResponse, error)
 	var onPermission func(context.Context, harness.PermissionRequest) (harness.PermissionResponse, error)
+	turnCtx, pauseGroup := harness.WithTurnTimeoutPauseGroup(ctx)
+	var turnCancel context.CancelFunc
+	if req.TimeoutSec > 0 && (permMode == config.PermissionModeAuto || task.Kind == state.TaskKindRoutine) {
+		turnCtx, turnCancel = harness.NewPausableTimeout(turnCtx, time.Duration(req.TimeoutSec)*time.Second)
+	} else {
+		turnCtx, turnCancel = context.WithCancel(turnCtx)
+	}
+	defer turnCancel()
+	if run := h.lookupTaskRun(task.ID); run != nil {
+		run.setActivePauseGroup(pauseGroup)
+		defer run.setActivePauseGroup(nil)
+	}
+
 	if task.Kind != state.TaskKindRoutine {
 		onQuestion = func(qCtx context.Context, qReq harness.QuestionRequest) (harness.QuestionResponse, error) {
+			defer harness.PauseTurnTimeout(turnCtx)()
 			return h.AskQuestionForTask(qCtx, bot, task.ID, task.DeviceID, qReq)
 		}
 		onPermission = func(pCtx context.Context, pReq harness.PermissionRequest) (harness.PermissionResponse, error) {
+			defer harness.PauseTurnTimeout(turnCtx)()
 			return h.RequestApprovalForTask(pCtx, bot, task.ID, task.DeviceID, permMode, pReq)
 		}
 	}
-
-	turnCtx := ctx
-	var turnCancel context.CancelFunc
-	if req.TimeoutSec > 0 && (permMode == config.PermissionModeAuto || task.Kind == state.TaskKindRoutine) {
-		turnCtx, turnCancel = context.WithTimeout(ctx, time.Duration(req.TimeoutSec)*time.Second)
-	} else {
-		turnCtx, turnCancel = context.WithCancel(ctx)
-	}
-	defer turnCancel()
 
 	var (
 		res                    *harness.TurnResult

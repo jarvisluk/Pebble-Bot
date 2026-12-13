@@ -274,6 +274,7 @@ func (s *HTTPServer) handleDesktopTakeoverRequest(w http.ResponseWriter, r *http
 		Reason     string `json:"reason"`
 		App        string `json:"app"`
 		TimeoutSec int    `json:"timeoutSec"`
+		Async      bool   `json:"async"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<14)).Decode(&body); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
@@ -287,12 +288,6 @@ func (s *HTTPServer) handleDesktopTakeoverRequest(w http.ResponseWriter, r *http
 			body.TaskID = p.TaskID
 		}
 	}
-	timeout := time.Duration(body.TimeoutSec) * time.Second
-	if timeout <= 0 {
-		timeout = 10 * time.Minute
-	}
-	ctx, cancel := context.WithTimeout(r.Context(), timeout)
-	defer cancel()
 
 	botName := body.BotID
 	if s.hub != nil && body.BotID != "" {
@@ -303,11 +298,46 @@ func (s *HTTPServer) handleDesktopTakeoverRequest(w http.ResponseWriter, r *http
 			}
 		}
 	}
-	if s.hub != nil && strings.TrimSpace(body.TaskID) != "" {
-		s.hub.NotifyTaskTakeoverStarted(body.TaskID, body.Target)
-		defer s.hub.NotifyTaskTakeoverEnded(body.TaskID)
-	}
 	coordTarget := s.normalizeCoordTarget(desktop.NormalizeTarget(body.Target))
+
+	if body.Async && body.TimeoutSec <= 0 && s.hub != nil {
+		if tid := strings.TrimSpace(body.TaskID); tid != "" {
+			if handle, ok := s.hub.BeginTaskTakeover(tid, coordTarget, body.BotID, botName, body.Reason, body.App, body.DeviceID); ok {
+				writeJSON(w, http.StatusOK, map[string]any{
+					"ok":         true,
+					"async":      true,
+					"takeoverId": handle.ID,
+					"note":       "Takeover requested on " + coordTarget + ". Stop calling tools and end this turn now; this task will stay paused in waiting_takeover and automatically resume as soon as the user clicks 'Done & Resume AI'.",
+				})
+				return
+			}
+		} else if bid := strings.TrimSpace(body.BotID); bid != "" {
+			if handle, ok := s.hub.BeginBotTakeover(bid, coordTarget, botName, body.Reason, body.App, body.DeviceID); ok {
+				writeJSON(w, http.StatusOK, map[string]any{
+					"ok":         true,
+					"async":      true,
+					"takeoverId": handle.ID,
+					"note":       "Takeover requested on " + coordTarget + ". Stop calling tools and end this turn now; you will automatically be resumed as soon as the user clicks 'Done & Resume AI'.",
+				})
+				return
+			}
+		}
+	}
+
+	ctx := r.Context()
+	if body.TimeoutSec > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, time.Duration(body.TimeoutSec)*time.Second)
+		defer cancel()
+	}
+
+	if s.hub != nil {
+		defer s.hub.PauseTurnTimeoutForTakeover(body.TaskID, body.BotID)()
+		if strings.TrimSpace(body.TaskID) != "" {
+			s.hub.NotifyTaskTakeoverStarted(body.TaskID, body.Target)
+			defer s.hub.NotifyTaskTakeoverEnded(body.TaskID)
+		}
+	}
 	note, err := s.desktopCoord().RequestTakeoverWithTask(ctx, coordTarget, body.BotID, botName, body.Reason, body.App, body.TaskID, body.DeviceID)
 	if err != nil {
 		writeJSON(w, http.StatusRequestTimeout, map[string]any{"error": err.Error()})

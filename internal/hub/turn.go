@@ -98,8 +98,9 @@ type botLane struct {
 	pendingCompactBeforeTok int
 	pendingCompactRecord    state.ContextRotationRecord
 
-	cancelMu sync.Mutex
-	cancel   context.CancelCauseFunc
+	cancelMu         sync.Mutex
+	cancel           context.CancelCauseFunc
+	activePauseGroup *harness.TurnTimeoutPauseGroup
 
 	projCtxMu       sync.Mutex
 	projCtxKey      string
@@ -1665,13 +1666,27 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 		var toolOrder []string
 		toolCounts := make(map[string]int)
 
+		turnCtx, pauseGroup := harness.WithTurnTimeoutPauseGroup(ctx)
+		lane.cancelMu.Lock()
+		lane.activePauseGroup = pauseGroup
+		lane.cancelMu.Unlock()
+		clearPauseGroup := func() {
+			lane.cancelMu.Lock()
+			if lane.activePauseGroup == pauseGroup {
+				lane.activePauseGroup = nil
+			}
+			lane.cancelMu.Unlock()
+		}
+
 		var onQuestion func(context.Context, harness.QuestionRequest) (harness.QuestionResponse, error)
 		var onPermission func(context.Context, harness.PermissionRequest) (harness.PermissionResponse, error)
 		if isInteractiveQuestionSource(opts) {
 			onQuestion = func(qCtx context.Context, req harness.QuestionRequest) (harness.QuestionResponse, error) {
+				defer harness.PauseTurnTimeout(turnCtx)()
 				return h.AskQuestion(qCtx, bot, req)
 			}
 			onPermission = func(pCtx context.Context, req harness.PermissionRequest) (harness.PermissionResponse, error) {
+				defer harness.PauseTurnTimeout(turnCtx)()
 				return h.RequestApproval(pCtx, bot, bot.EffectivePermissionMode(), req)
 			}
 		}
@@ -1690,7 +1705,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			h.emitStatus(lane)
 		}
 
-		res, err := runner.RunTurn(ctx, harness.RunOptions{
+		res, err := runner.RunTurn(turnCtx, harness.RunOptions{
 			Bot:                      bot,
 			Prompt:                   effectivePrompt,
 			Attachments:              attachments,
@@ -1734,6 +1749,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 				}
 			},
 		})
+		clearPauseGroup()
 
 		lane.turnMu.Lock()
 		lane.activeSessionID = ""

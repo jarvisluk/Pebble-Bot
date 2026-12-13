@@ -693,7 +693,7 @@ func (h *Hub) RunDesktopTaskResult(ctx context.Context, req DesktopTaskRequest) 
 			"- Operate ONLY on the visible desktop using `agent-desktop` (GUI apps via accessibility-tree `snapshot` + `@ref`) or `agent-browser` (visible browser: `--auto-connect --pin-tab` in attach/auto mode, or `--headed` when isolated/takeover needed; never launch headless browsers). On remote targets, run commands via `node_exec`.",
 			"- Save tokens: prefer compact snapshots (`agent-desktop snapshot`, `agent-browser snapshot -i -c`) over full-page HTML or repeated full-resolution screenshots; only take a screenshot when visual layout verification is actually needed.",
 			"- Inspect the current UI state before clicking/typing; verify the final state after acting.",
-			"- If login/QR/2FA/CAPTCHA/payment confirmation is required, call `request_takeover(reason=...)` and wait for the human to finish.",
+			"- If login/QR/2FA/CAPTCHA/payment confirmation is required, call `request_takeover(reason=...)` and then immediately stop calling tools and end this turn; the task will remain paused and automatically resume once the user clicks 'Done & Resume AI'.",
 			"- Never call `desktop_task` recursively. Only `node_exec`, `node_file`, and `request_takeover` are permitted in this worker.",
 			"- Return a concise factual summary of what was done and observed.",
 			"",

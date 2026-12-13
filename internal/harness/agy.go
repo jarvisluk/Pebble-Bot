@@ -395,7 +395,7 @@ func writeAgyWorkspaceFiles(workspace string, opts RunOptions) error {
 		return nil
 	}
 	agentsDir := filepath.Join(workspace, ".agents")
-	if err := upsertMCPConfig(filepath.Join(agentsDir, "mcp_config.json"), opts); err != nil {
+	if err := upsertMCPConfigWithTimeout(filepath.Join(agentsDir, "mcp_config.json"), opts, -1); err != nil {
 		return err
 	}
 

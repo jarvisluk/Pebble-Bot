@@ -429,7 +429,7 @@ done
 		!strings.Contains(lines[0], "TOK=pbl_s_codex_secret|") ||
 		!strings.Contains(lines[0], "AUTH=yes|HOOKS=no|MEM=no|SKILLS=yes|") ||
 		!strings.Contains(lines[0], "mcp_servers.pebble.env_vars=[\"PEBBLE_API_TOKEN\"]") ||
-		strings.Contains(lines[0], "ARGS=app-server --stdio -c mcp_servers.pebble.command=\"/usr/local/bin/pebble\" -c mcp_servers.pebble.args=[\"mcp\", \"--bot-id\", \"cx-1\"] -c mcp_servers.pebble.env_vars=[\"PEBBLE_API_TOKEN\"]") == false ||
+		strings.Contains(lines[0], "ARGS=app-server --stdio -c mcp_servers.pebble.command=\"/usr/local/bin/pebble\" -c mcp_servers.pebble.args=[\"mcp\", \"--bot-id\", \"cx-1\"] -c mcp_servers.pebble.tool_timeout_sec=3600 -c mcp_servers.pebble.env_vars=[\"PEBBLE_API_TOKEN\"]") == false ||
 		strings.Contains(strings.Split(lines[0], "|TOK=")[0], "pbl_s_codex_secret") ||
 		!strings.Contains(lines[0], "[model_providers.custom]") ||
 		!strings.Contains(lines[0], "[mcp_servers.user_tool]") ||

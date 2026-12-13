@@ -112,9 +112,20 @@ type TakeoverRequest struct {
 	CreatedAt    string `json:"createdAt"`
 }
 
+type TakeoverResult struct {
+	Note     string
+	Replaced bool
+}
+
+type TakeoverHandle struct {
+	ID       string
+	Req      TakeoverRequest
+	ResultCh <-chan TakeoverResult
+}
+
 type takeoverWaiter struct {
 	req    TakeoverRequest
-	doneCh chan string
+	doneCh chan TakeoverResult
 }
 
 type aiLease struct {
@@ -659,7 +670,7 @@ func (c *Coordinator) RequestTakeoverWithTask(ctx context.Context, target, botID
 	return c.RequestTakeoverWithOrigin(ctx, target, botID, botName, reason, app, taskID, deviceID, "")
 }
 
-func (c *Coordinator) RequestTakeoverWithOrigin(ctx context.Context, target, botID, botName, reason, app, taskID, deviceID, originHostID string) (string, error) {
+func (c *Coordinator) StartTakeover(target, botID, botName, reason, app, taskID, deviceID, originHostID string) *TakeoverHandle {
 	t := NormalizeTarget(target)
 	reason = strings.TrimSpace(reason)
 	if reason == "" {
@@ -682,7 +693,7 @@ func (c *Coordinator) RequestTakeoverWithOrigin(ctx context.Context, target, bot
 			App:          app,
 			CreatedAt:    time.Now().UTC().Format(time.RFC3339Nano),
 		},
-		doneCh: make(chan string, 1),
+		doneCh: make(chan TakeoverResult, 1),
 	}
 
 	c.mu.Lock()
@@ -692,7 +703,7 @@ func (c *Coordinator) RequestTakeoverWithOrigin(ctx context.Context, target, bot
 		if sameTask || sameUntaggedBot {
 			delete(c.takeovers, oldID)
 			select {
-			case oldW.doneCh <- "replaced by newer takeover request":
+			case oldW.doneCh <- TakeoverResult{Note: "replaced by newer takeover request", Replaced: true}:
 			default:
 			}
 		}
@@ -709,14 +720,27 @@ func (c *Coordinator) RequestTakeoverWithOrigin(ctx context.Context, target, bot
 		go c.onTakeoverChange(list)
 	}
 
+	return &TakeoverHandle{
+		ID:       id,
+		Req:      w.req,
+		ResultCh: w.doneCh,
+	}
+}
+
+func (c *Coordinator) RequestTakeoverWithOrigin(ctx context.Context, target, botID, botName, reason, app, taskID, deviceID, originHostID string) (string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	h := c.StartTakeover(target, botID, botName, reason, app, taskID, deviceID, originHostID)
+
 	select {
-	case note, ok := <-w.doneCh:
+	case res, ok := <-h.ResultCh:
 		if !ok {
 			return "", context.Canceled
 		}
-		return note, nil
+		return res.Note, nil
 	case <-ctx.Done():
-		c.removeTakeover(id)
+		c.removeTakeover(h.ID)
 		return "", ctx.Err()
 	}
 }
@@ -756,7 +780,7 @@ func (c *Coordinator) ResolveTakeover(idOrBotID, note string) bool {
 	}
 	for _, w := range resolved {
 		select {
-		case w.doneCh <- note:
+		case w.doneCh <- TakeoverResult{Note: note}:
 		default:
 		}
 	}

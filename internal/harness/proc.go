@@ -323,6 +323,10 @@ func readImageAttachments(atts []Attachment) []imageAttachment {
 var mcpConfigMu sync.Mutex
 
 func upsertMCPConfig(path string, opts RunOptions) error {
+	return upsertMCPConfigWithTimeout(path, opts, 0)
+}
+
+func upsertMCPConfigWithTimeout(path string, opts RunOptions, timeoutSeconds int) error {
 	if len(opts.MCPCommand) == 0 {
 		return nil
 	}
@@ -347,6 +351,9 @@ func upsertMCPConfig(path string, opts RunOptions) error {
 	}
 	if len(opts.MCPEnv) > 0 {
 		server["env"] = opts.MCPEnv
+	}
+	if timeoutSeconds != 0 {
+		server["timeoutSeconds"] = timeoutSeconds
 	}
 	servers[config.MCPServerName] = server
 	doc["mcpServers"] = servers
