@@ -278,6 +278,50 @@ data class MessageMedia(
 }
 
 @Serializable
+data class ChatCardField(
+    val label: String,
+    val value: String,
+    val mono: Boolean? = null,
+)
+
+@Serializable
+data class ChatCardOption(
+    val id: String,
+    val label: String,
+    val description: String? = null,
+    val badge: String? = null,
+)
+
+@Serializable
+data class ChatCardAction(
+    val id: String,
+    val label: String,
+    val style: String? = null,
+    val kind: String? = null,
+)
+
+@Serializable
+data class ChatCard(
+    val id: String,
+    val kind: String? = null,
+    val badge: String? = null,
+    val title: String,
+    val description: String? = null,
+    val fields: List<ChatCardField>? = null,
+    val options: List<ChatCardOption>? = null,
+    val selectedOption: String? = null,
+    val actions: List<ChatCardAction>? = null,
+    val status: String,
+    val resolvedActionId: String? = null,
+    val resolvedLabel: String? = null,
+    val resultSummary: String? = null,
+    val errorText: String? = null,
+    val resolvedAt: String? = null,
+    val wakeOnResolve: Boolean? = null,
+    val continuePrompt: String? = null,
+)
+
+@Serializable
 data class ChatMessage(
     val id: String,
     val botId: String? = null,
@@ -289,6 +333,7 @@ data class ChatMessage(
     val text: String? = null,
     val media: List<MessageMedia>? = null,
     val stage: StageRef? = null,
+    val card: ChatCard? = null,
     val createdAt: String? = null,
     val tools: List<String>? = null,
     val durationMs: Double? = null,
@@ -1173,6 +1218,7 @@ data class HistorySearchResp(
 @Serializable data class TakeoversResp(val ok: Boolean? = null, val items: List<TakeoverRequest>? = null)
 @Serializable data class QuestionsResp(val ok: Boolean? = null, val items: List<PendingQuestion>? = null)
 @Serializable data class ApprovalsResp(val ok: Boolean? = null, val items: List<PendingApproval>? = null)
+@Serializable data class CardRespondResp(val message: ChatMessage? = null, val resultSummary: String? = null, val wokeBot: Boolean? = null)
 @Serializable data class RoutinesResp(val routines: List<RoutineItem>? = null)
 @Serializable data class RunsResp(val runs: List<RoutineRun>? = null)
 @Serializable data class TasksResp(val tasks: List<BotTask>? = null)

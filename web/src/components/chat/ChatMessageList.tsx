@@ -20,6 +20,7 @@ import { botColor, countToolCalls, formatClockTime, formatDurationMs, formatStam
 import { formatToolSummary } from '../../lib/toolSummary';
 import { findLiveTurnInsertIndex } from '../../lib/chatTimeline';
 import { ApprovalCard } from '../ApprovalCard';
+import { ActionCard } from '../ActionCard';
 import { BotAvatar } from '../BotAvatar';
 import { QuestionCard } from '../QuestionCard';
 import { StageJumpCard } from '../stage/StageJumpCard';
@@ -62,6 +63,7 @@ interface ChatMessageListProps {
     optionId?: string,
     reason?: string
   ) => Promise<void>;
+  onRespondCard?: (cardId: string, actionId: string, selectedOption?: string) => Promise<void>;
   onReplyQuestion: (id: string, answers: Record<string, unknown>, cancelled: boolean) => Promise<void>;
   jumpRequest?: { id: string; seq: number } | null;
   searchQuery?: string;
@@ -87,6 +89,7 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
   onOpenStageRef,
   onPreviewImage,
   onReplyApproval,
+  onRespondCard,
   onReplyQuestion,
   jumpRequest,
   searchQuery = '',
@@ -704,6 +707,12 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
                       lang={lang}
                       onOpen={(ref) => onOpenStageRef?.(ref)}
                     />
+                  </div>
+                );
+              } else if (m.role === 'card' && m.card) {
+                body = (
+                  <div className={`msg bot ac-card-row${fresh}`}>
+                    <ActionCard card={m.card} lang={lang} onRespond={onRespondCard} />
                   </div>
                 );
               } else if (m.from === 'error') {

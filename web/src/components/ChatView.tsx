@@ -94,6 +94,7 @@ interface ChatViewProps {
     optionId?: string,
     reason?: string
   ) => Promise<void>;
+  onRespondCard?: (cardId: string, actionId: string, selectedOption?: string) => Promise<void>;
   onReplyQuestion: (id: string, answers: Record<string, unknown>, cancelled: boolean) => Promise<void>;
   onChangePermissionMode?: (botId: string, mode: PermissionMode) => Promise<void>;
   onLoadModels?: (harness: string, force?: boolean) => Promise<string[]>;
@@ -152,6 +153,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   onSwitchBackLocal,
   onResolveTakeover,
   onReplyApproval,
+  onRespondCard,
   onReplyQuestion,
   onChangePermissionMode,
   onLoadModels,
@@ -891,6 +893,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             onOpenStageRef={onOpenStageRef}
             onPreviewImage={setPreviewImg}
             onReplyApproval={onReplyApproval}
+            onRespondCard={onRespondCard}
             onReplyQuestion={onReplyQuestion}
             jumpRequest={jumpRequest}
             searchQuery={searchOpen ? searchQuery : ''}

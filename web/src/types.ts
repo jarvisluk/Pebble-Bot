@@ -255,17 +255,62 @@ export interface MessageMedia {
   size?: number;
 }
 
+export interface ChatCardField {
+  label: string;
+  value: string;
+  mono?: boolean;
+}
+
+export interface ChatCardOption {
+  id: string;
+  label: string;
+  description?: string;
+  badge?: string;
+  payload?: Record<string, unknown>;
+}
+
+export interface ChatCardAction {
+  id: string;
+  label: string;
+  style?: 'primary' | 'secondary' | 'danger' | string;
+  kind?: 'confirm' | 'dismiss' | 'set_desktop_worker' | 'update_bot_model' | 'set_default_models' | string;
+  payload?: Record<string, unknown>;
+}
+
+export type ChatCardStatus = 'pending' | 'confirmed' | 'dismissed' | 'failed';
+
+export interface ChatCard {
+  id: string;
+  kind?: 'confirm' | 'choice' | 'config' | 'info' | string;
+  badge?: string;
+  title: string;
+  description?: string;
+  fields?: ChatCardField[];
+  options?: ChatCardOption[];
+  selectedOption?: string;
+  actions?: ChatCardAction[];
+  status: ChatCardStatus | string;
+  resolvedActionId?: string;
+  resolvedLabel?: string;
+  resultSummary?: string;
+  errorText?: string;
+  resolvedAt?: string;
+  wakeOnResolve?: boolean;
+  continuePrompt?: string;
+}
+
 export interface ChatMessage {
   id: string;
   botId: string;
   sessionId?: string;
   turn?: number;
-  role: 'user' | 'assistant' | 'agent_reply' | 'bot_out' | 'bot_in' | 'stage' | 'system' | 'context_rotation' | string;
+  role: 'user' | 'assistant' | 'agent_reply' | 'bot_out' | 'bot_in' | 'stage' | 'card' | 'system' | 'context_rotation' | string;
   from?: string;
   to?: string;
   text: string;
   media?: MessageMedia[];
   stage?: StageRef;
+  card?: ChatCard;
   createdAt: string;
   tools?: string[];
   durationMs?: number;

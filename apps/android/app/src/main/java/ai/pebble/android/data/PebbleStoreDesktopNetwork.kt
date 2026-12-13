@@ -428,6 +428,22 @@ internal suspend fun PebbleStore.replyApprovalImpl(id: String, decision: String,
     approvals = r.items.orEmpty()
 }
 
+internal suspend fun PebbleStore.respondCardImpl(cardId: String, actionId: String, selectedOption: String? = null) {
+    val body = mutableMapOf<String, Any?>("actionId" to actionId)
+    if (!selectedOption.isNullOrEmpty()) body["selectedOption"] = selectedOption
+    val r = api.call<CardRespondResp>(
+        "/api/cards/${encodeURIComponent(cardId)}/respond",
+        method = "POST",
+        body = body,
+    )
+    val updated = r.message
+    val bid = updated?.botId
+    if (updated != null && !bid.isNullOrEmpty()) {
+        updateIncoming(bid, updated)
+    }
+    runCatching { refreshBots() }
+}
+
 internal suspend fun PebbleStore.listWorkspaceFilesImpl(
     botId: String,
     path: String = "",

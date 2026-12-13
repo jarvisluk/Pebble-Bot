@@ -154,6 +154,35 @@ export function useHubActions(opts: UseHubActionsOpts) {
     }
   };
 
+  const handleRespondCard = useCallback(
+    async (cardId: string, actionId: string, selectedOption?: string): Promise<void> => {
+      try {
+        const res = await api<{ message?: ChatMessage }>(`/api/cards/${encodeURIComponent(cardId)}/respond`, {
+          method: 'POST',
+          body: { actionId, selectedOption },
+        });
+        if (res.message?.botId) {
+          const updated = res.message;
+          setMsgsMap((prev) => {
+            const list = prev[updated.botId];
+            if (!list) return prev;
+            return {
+              ...prev,
+              [updated.botId]: list.map((m) => (m.id === updated.id ? updated : m)),
+            };
+          });
+        }
+        void loadBots();
+      } catch (e) {
+        if (e instanceof Error && e.message !== 'unauthorized') {
+          showToast(e.message);
+        }
+        throw e;
+      }
+    },
+    [loadBots, setMsgsMap, showToast]
+  );
+
   const handleUpdateBotRuntime = async (
     botId: string,
     patch: {
@@ -268,6 +297,7 @@ export function useHubActions(opts: UseHubActionsOpts) {
     openPanel,
     handleResolveTakeover,
     handleReplyApproval,
+    handleRespondCard,
     handleUpdateBotRuntime,
     handleChangePermissionMode,
     handleReplyQuestion,

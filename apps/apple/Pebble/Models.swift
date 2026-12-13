@@ -474,6 +474,46 @@ struct MessageMedia: Codable, Identifiable, Hashable {
     }
 }
 
+struct ChatCardField: Codable, Hashable {
+    var label: String
+    var value: String
+    var mono: Bool?
+}
+
+struct ChatCardOption: Codable, Identifiable, Hashable {
+    var id: String
+    var label: String
+    var description: String?
+    var badge: String?
+}
+
+struct ChatCardAction: Codable, Identifiable, Hashable {
+    var id: String
+    var label: String
+    var style: String?
+    var kind: String?
+}
+
+struct ChatCard: Codable, Identifiable, Hashable {
+    var id: String
+    var kind: String?
+    var badge: String?
+    var title: String
+    var description: String?
+    var fields: [ChatCardField]?
+    var options: [ChatCardOption]?
+    var selectedOption: String?
+    var actions: [ChatCardAction]?
+    var status: String
+    var resolvedActionId: String?
+    var resolvedLabel: String?
+    var resultSummary: String?
+    var errorText: String?
+    var resolvedAt: String?
+    var wakeOnResolve: Bool?
+    var continuePrompt: String?
+}
+
 struct ChatMessage: Codable, Identifiable, Hashable {
     var id: String
     var botId: String?
@@ -485,6 +525,7 @@ struct ChatMessage: Codable, Identifiable, Hashable {
     var text: String?
     var media: [MessageMedia]?
     var stage: StageRef?
+    var card: ChatCard? = nil
     var createdAt: String?
     var tools: [String]?
     var durationMs: Double?

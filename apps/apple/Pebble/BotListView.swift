@@ -736,6 +736,9 @@ struct BotRow: View {
                 return (hub.t("rtBannerErrors", ["n": bot.failingRoutineCount]), p.danger)
             }
             if let m = lastMsg {
+                if m.role == "card", let card = m.card {
+                    return ("\(hub.t("cardPreviewPrefix"))\(card.title)".trimmingCharacters(in: .whitespacesAndNewlines), p.text2)
+                }
                 if m.role == "stage", let st = m.stage {
                     let lbl = (st.title ?? st.path ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                     return (lbl.isEmpty ? st.kind : lbl, p.text2)
