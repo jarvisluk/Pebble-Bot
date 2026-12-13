@@ -18,7 +18,7 @@ const (
 	DefaultWeightOnDemand   = protocol.DefaultWeightOnDemand
 	DefaultWeightClientOnly = protocol.DefaultWeightClientOnly
 
-	DefaultBatteryPenalty = 10
+	DefaultBatteryPenalty = 0
 )
 
 const (

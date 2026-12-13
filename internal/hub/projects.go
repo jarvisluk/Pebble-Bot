@@ -263,7 +263,7 @@ func (h *Hub) localProjectNodeName() string {
 	if host, err := os.Hostname(); err == nil && strings.TrimSpace(host) != "" {
 		return strings.TrimSpace(host)
 	}
-	return "Local Host"
+	return "This Device"
 }
 
 func (h *Hub) isLocalNodeTarget(nodeID string) bool {

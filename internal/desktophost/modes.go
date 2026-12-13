@@ -573,7 +573,7 @@ func (h *Host) FailoverToLocal() {
 		h.opMu.Unlock()
 		return
 	}
-	h.setStatus("Syncing data from primary host and switching to local failover…")
+	h.setStatus("Syncing data from remote peer and switching to local failover…")
 	if err := EnsureConfig(h.dir); err != nil {
 		h.opMu.Unlock()
 		h.setStatus("Failed to initialize local config: " + err.Error())
@@ -627,7 +627,7 @@ func (h *Host) FailbackToRemote() {
 		h.opMu.Unlock()
 		return
 	}
-	h.setStatus("Syncing local changes back to primary host…")
+	h.setStatus("Syncing local changes back to remote peer…")
 	cfg, _, err := config.Load(h.dir, "")
 	if err != nil {
 		h.opMu.Unlock()
@@ -648,7 +648,7 @@ func (h *Host) FailbackToRemote() {
 		cancel()
 		_ = store.Close()
 		h.opMu.Unlock()
-		h.setStatus("Failed to reach primary host; staying in local mode: " + err.Error())
+		h.setStatus("Failed to reach remote peer; staying in local mode: " + err.Error())
 		return
 	}
 	_, pushErr := svc.PushToPeer(ctx, cli, peerBase, peerTok)

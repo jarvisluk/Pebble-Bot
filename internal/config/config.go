@@ -932,10 +932,13 @@ func (s *SessionContextConfig) Merge(override *SessionContextConfig) *SessionCon
 }
 
 type MeshConfig struct {
-	Enabled    *bool  `json:"enabled,omitempty"`
-	ListenAddr string `json:"listenAddr,omitempty"`
-	RelayAddr  string `json:"relayAddr,omitempty"`
-	RelayToken string `json:"relayToken,omitempty"`
+	Enabled              *bool    `json:"enabled,omitempty"`
+	ListenAddr           string   `json:"listenAddr,omitempty"`
+	RelayAddr            string   `json:"relayAddr,omitempty"`
+	RelayToken           string   `json:"relayToken,omitempty"`
+	DeviceOrder          []string `json:"deviceOrder,omitempty"`
+	OnDemandDevices      []string `json:"onDemandDevices,omitempty"`
+	DeviceOrderUpdatedAt string   `json:"deviceOrderUpdatedAt,omitempty"`
 }
 
 func (m *MeshConfig) IsEnabled() bool {
@@ -963,6 +966,24 @@ func (m *MeshConfig) EffectiveRelayToken() string {
 		return ""
 	}
 	return strings.TrimSpace(m.RelayToken)
+}
+
+func CloneMeshConfig(m *MeshConfig) *MeshConfig {
+	if m == nil {
+		return nil
+	}
+	cp := *m
+	if m.Enabled != nil {
+		v := *m.Enabled
+		cp.Enabled = &v
+	}
+	if m.DeviceOrder != nil {
+		cp.DeviceOrder = append([]string(nil), m.DeviceOrder...)
+	}
+	if m.OnDemandDevices != nil {
+		cp.OnDemandDevices = append([]string(nil), m.OnDemandDevices...)
+	}
+	return &cp
 }
 
 type HubConfig struct {

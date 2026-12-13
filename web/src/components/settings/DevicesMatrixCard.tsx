@@ -1,24 +1,22 @@
-import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type {
-  ClusterHostView,
-  ClusterNodeView,
   ClusterStatus,
   ConfirmOptions,
-  PriorityTier,
+  MeshPeerView,
+  MeshStatus,
   ResolvedLang,
   SyncConflictDetail,
 } from '../../types';
-import { api, applyUpdate, patchNodePriority } from '../../lib/api';
-import { translate } from '../../lib/i18n';
-import { isMacShell, postMacShellLocalNode } from '../../lib/macShell';
 import {
-  PRIORITY_TIERS,
-  normalizePriorityTier,
-  priorityTierDescKey,
-  priorityTierLabelKey,
-} from '../../lib/nodePriority';
+  api,
+  applyUpdate,
+  reorderMeshDevices,
+  setPeerScheduleMode,
+} from '../../lib/api';
+import { translate } from '../../lib/i18n';
 import { ClusterJoinModal } from './ClusterJoinModal';
+import { PeerDetailDrawer } from './PeerDetailDrawer';
 
 function isSemVerNewer(candidate?: string, current?: string): boolean {
   const parse = (raw?: string): [number, number, number, string[]] | null => {
@@ -70,77 +68,117 @@ function isSemVerNewer(candidate?: string, current?: string): boolean {
   return a[3].length > b[3].length;
 }
 
-function isActiveUpdateState(state?: string): boolean {
-  return (
-    state === 'downloading' ||
-    state === 'verifying' ||
-    state === 'waiting_idle' ||
-    state === 'draining' ||
-    state === 'restarting'
-  );
+function deriveFallbackPeers(status: ClusterStatus): MeshPeerView[] {
+  const out: MeshPeerView[] = [];
+  const seen = new Set<string>();
+  let rank = 1;
+  for (const h of status.hosts) {
+    seen.add(h.hostId.toLowerCase());
+    const tier = (h.priorityTier || '').toLowerCase();
+    const mode = tier === 'on_demand' ? 'on_demand' : tier === 'client_only' ? 'client_only' : 'auto';
+    out.push({
+      id: h.hostId,
+      name: h.name || h.hostId,
+      isSelf: h.isSelf,
+      online: h.online,
+      os: h.os,
+      arch: h.arch,
+      version: h.version,
+      commit: h.commit,
+      installKind: h.installKind,
+      minPeerVersion: h.minPeerVersion,
+      updateState: h.updateState,
+      selfBundleSupported: h.selfBundleSupported,
+      compatStatus: h.compatStatus,
+      compatReason: h.compatReason,
+      requiredVersion: h.requiredVersion,
+      scheduleMode: mode,
+      scheduleRank: mode === 'auto' ? rank++ : 0,
+      priorityTier: h.priorityTier,
+      priorityWeight: h.priorityWeight,
+      allowPeerView: h.allowPeerView,
+      allowPeerControl: h.allowPeerControl,
+      desktopTarget: h.isSelf ? 'local' : `host:${h.hostId}`,
+      sourceKind: 'host',
+      canRemove: !h.isSelf,
+      activeBots: h.activeBots,
+      lastSyncAt: h.lastSyncAt,
+    });
+  }
+  for (const n of status.nodes) {
+    if (seen.has(n.id.toLowerCase())) continue;
+    seen.add(n.id.toLowerCase());
+    const tier = (n.priorityTier || '').toLowerCase();
+    const mode = tier === 'on_demand' ? 'on_demand' : tier === 'client_only' ? 'client_only' : 'auto';
+    const hasDesk = (n.permissions || []).includes('desktop');
+    out.push({
+      id: n.id,
+      name: n.name || n.id,
+      isSelf: false,
+      online: Boolean(n.online),
+      os: n.os,
+      arch: n.arch,
+      version: n.version,
+      installKind: n.installKind,
+      updateState: n.updateState,
+      compatStatus: n.compatStatus,
+      compatReason: n.compatReason,
+      requiredVersion: n.requiredVersion,
+      scheduleMode: mode,
+      scheduleRank: mode === 'auto' ? rank++ : 0,
+      priorityTier: n.priorityTier,
+      priorityWeight: n.priorityWeight,
+      onBattery: n.onBattery,
+      activeTaskCount: n.activeTaskCount,
+      rttMs: n.rttMs,
+      allowPeerView: hasDesk,
+      allowPeerControl: hasDesk,
+      desktopTarget: n.id,
+      sourceKind: 'node',
+      canRemove: false,
+      workspaces: n.workspaces,
+      permissions: n.permissions,
+      maxPermissionMode: n.maxPermissionMode,
+      activeBots: n.activeBots,
+    });
+  }
+  return out;
 }
 
 interface DevicesMatrixCardProps {
   active: boolean;
+  mesh?: MeshStatus | null;
   refreshSeq?: number;
   lang: ResolvedLang;
   onToast: (msg: string) => void;
   onConfirm: (opts: ConfirmOptions) => void;
   onOpenDesktopTarget: (target: string) => void;
   onClusterJoined?: () => Promise<void> | void;
-  onNodePriorityChanged?: () => void;
+  onScheduleChanged?: () => void;
 }
-
-interface CurveSpec {
-  id: string;
-  d: string;
-  active: boolean;
-  offline: boolean;
-  color?: string;
-}
-
-type SelectedDeviceKey =
-  | { kind: 'host'; id: string }
-  | { kind: 'node'; id: string };
-
-type ResolvedSelectedDevice =
-  | { kind: 'host'; host: ClusterHostView }
-  | { kind: 'node'; node: ClusterNodeView };
 
 export const DevicesMatrixCard: React.FC<DevicesMatrixCardProps> = ({
   active,
+  mesh,
   refreshSeq = 0,
   lang,
   onToast,
   onConfirm,
   onOpenDesktopTarget,
   onClusterJoined,
-  onNodePriorityChanged,
+  onScheduleChanged,
 }) => {
   const t = (k: string, vars?: Record<string, string | number>) => translate(lang, k, vars);
 
   const [status, setStatus] = useState<ClusterStatus | null>(null);
+  const [loading, setLoading] = useState(true);
   const [conflicts, setConflicts] = useState<SyncConflictDetail[]>([]);
-  const [selectedKey, setSelectedKey] = useState<SelectedDeviceKey | null>(null);
+  const [selectedPeerId, setSelectedPeerId] = useState<string | null>(null);
   const [conflictOpen, setConflictOpen] = useState(false);
   const [joinOpen, setJoinOpen] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [curves, setCurves] = useState<CurveSpec[]>([]);
-  const [svgSize, setSvgSize] = useState({ w: 0, h: 0 });
-
-  const stageRef = useRef<HTMLDivElement>(null);
-  const hostRefs = useRef<Record<string, HTMLElement | null>>({});
-  const nodeRefs = useRef<Record<string, HTMLElement | null>>({});
-
-  const selected: ResolvedSelectedDevice | null = (() => {
-    if (!selectedKey || !status) return null;
-    if (selectedKey.kind === 'host') {
-      const host = status.hosts.find((h) => h.hostId === selectedKey.id);
-      return host ? { kind: 'host', host } : null;
-    }
-    const node = status.nodes.find((n) => n.id === selectedKey.id);
-    return node ? { kind: 'node', node } : null;
-  })();
+  const [dragPeerId, setDragPeerId] = useState<string | null>(null);
+  const [dragOverPeerId, setDragOverPeerId] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
     try {
@@ -150,7 +188,10 @@ export const DevicesMatrixCard: React.FC<DevicesMatrixCardProps> = ({
       ]);
       setStatus(cl);
       setConflicts(cf.items || cl.conflicts || []);
-    } catch {}
+    } catch {
+    } finally {
+      setLoading(false);
+    }
   }, []);
 
   useEffect(() => {
@@ -174,11 +215,17 @@ export const DevicesMatrixCard: React.FC<DevicesMatrixCardProps> = ({
     void refresh();
   }, [active, refreshSeq, refresh]);
 
+  const resolvedPeers: MeshPeerView[] = status ? (status.peers && status.peers.length > 0 ? status.peers : deriveFallbackPeers(status)) : [];
+  const autoPeers = resolvedPeers.filter((p) => p.scheduleMode === 'auto');
+  const onDemandPeers = resolvedPeers.filter((p) => p.scheduleMode === 'on_demand');
+  const clientOnlyPeers = resolvedPeers.filter((p) => p.scheduleMode === 'client_only');
+  const selectedPeer = selectedPeerId ? resolvedPeers.find((p) => p.id === selectedPeerId) ?? null : null;
+
   useEffect(() => {
-    if (selectedKey && status && !selected) {
-      setSelectedKey(null);
+    if (selectedPeerId && status && !selectedPeer) {
+      setSelectedPeerId(null);
     }
-  }, [selectedKey, status, selected]);
+  }, [selectedPeerId, status, selectedPeer]);
 
   useEffect(() => {
     if (conflictOpen && conflicts.every((c) => c.status === 'resolved')) {
@@ -187,103 +234,84 @@ export const DevicesMatrixCard: React.FC<DevicesMatrixCardProps> = ({
   }, [conflictOpen, conflicts]);
 
   useEffect(() => {
-    if (!selected && !conflictOpen) return;
+    if (!selectedPeer && !conflictOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         if (document.querySelector('.dlg-wrap.open')) return;
         e.stopPropagation();
-        setSelectedKey(null);
+        setSelectedPeerId(null);
         setConflictOpen(false);
       }
     };
     document.addEventListener('keydown', onKeyDown, true);
     return () => document.removeEventListener('keydown', onKeyDown, true);
-  }, [selected, conflictOpen]);
+  }, [selectedPeer, conflictOpen]);
 
-  const openSelected = useCallback((device: SelectedDeviceKey) => {
-    setConflictOpen(false);
-    setSelectedKey(device);
-  }, []);
+  const applyAutoOrder = async (nextAutoIds: string[]) => {
+    if (!status || busy) return;
+    const prevStatus = status;
+    const onDemandIds = onDemandPeers.map((p) => p.id);
+    const peerById = new Map(resolvedPeers.map((p) => [p.id, p]));
+    const nextAutoPeers = nextAutoIds
+      .map((id, i) => {
+        const cur = peerById.get(id);
+        return cur ? { ...cur, scheduleMode: 'auto', scheduleRank: i + 1 } : null;
+      })
+      .filter((p): p is MeshPeerView => p !== null);
 
-  const openConflicts = useCallback(() => {
-    setSelectedKey(null);
-    setConflictOpen(true);
-  }, []);
-
-  const recomputeCurves = useCallback(() => {
-    const wrap = stageRef.current;
-    if (!wrap || !status) {
-      setCurves([]);
-      return;
+    setStatus({
+      ...status,
+      deviceOrder: nextAutoIds,
+      onDemandDevices: onDemandIds,
+      peers: [...nextAutoPeers, ...onDemandPeers, ...clientOnlyPeers],
+    });
+    setBusy(true);
+    try {
+      await reorderMeshDevices(nextAutoIds, onDemandIds);
+      await refresh();
+      onScheduleChanged?.();
+      onToast(t('meshOrderSaved'));
+    } catch (err) {
+      setStatus(prevStatus);
+      if (err instanceof Error && err.message !== 'unauthorized') {
+        onToast(err.message);
+      }
+    } finally {
+      setBusy(false);
     }
-    const wr = wrap.getBoundingClientRect();
-    if (wr.width < 10 || wr.height < 10) return;
-    setSvgSize({ w: wr.width, h: wr.height });
+  };
 
-    const activeHost =
-      status.hosts.find((h) => h.hostId === status.activeHostId) || status.hosts[0];
-    if (!activeHost) {
-      setCurves([]);
-      return;
-    }
-    const srcEl = hostRefs.current[activeHost.hostId];
-    if (!srcEl) {
-      setCurves([]);
-      return;
-    }
-    const sr = srcEl.getBoundingClientRect();
-    const x0 = sr.right - wr.left;
-    const y0 = sr.top - wr.top + sr.height / 2;
-
-    const next: CurveSpec[] = [];
-    for (const node of status.nodes || []) {
-      const dstEl = nodeRefs.current[node.id];
-      if (!dstEl) continue;
-      const dr = dstEl.getBoundingClientRect();
-      const x1 = dr.left - wr.left;
-      const y1 = dr.top - wr.top + dr.height / 2;
-      if (x1 <= x0 + 8) continue;
-      const k = Math.max(24, (x1 - x0) * 0.45);
-      const d = `M ${x0.toFixed(1)} ${y0.toFixed(1)} C ${(x0 + k).toFixed(1)} ${y0.toFixed(1)}, ${(x1 - k).toFixed(1)} ${y1.toFixed(1)}, ${x1.toFixed(1)} ${y1.toFixed(1)}`;
-      const activeBot = node.activeBots?.[0];
-      next.push({
-        id: node.id,
-        d,
-        active: Boolean(activeBot),
-        offline: !node.online,
-        color: activeBot?.color,
-      });
-    }
-    setCurves(next);
-  }, [status]);
-
-  useLayoutEffect(() => {
-    recomputeCurves();
-  }, [recomputeCurves]);
-
-  useEffect(() => {
-    const wrap = stageRef.current;
-    if (!wrap || typeof ResizeObserver === 'undefined') return;
-    const ro = new ResizeObserver(() => recomputeCurves());
-    ro.observe(wrap);
-    return () => ro.disconnect();
-  }, [recomputeCurves]);
-
-  const moveHost = async (hostId: string, dir: -1 | 1) => {
-    if (!status) return;
-    const ids = status.hosts.map((h) => h.hostId);
-    const idx = ids.indexOf(hostId);
+  const moveAutoPeer = (peerId: string, dir: -1 | 1) => {
+    const ids = autoPeers.map((p) => p.id);
+    const idx = ids.indexOf(peerId);
     const nextIdx = idx + dir;
     if (idx < 0 || nextIdx < 0 || nextIdx >= ids.length) return;
     [ids[idx], ids[nextIdx]] = [ids[nextIdx], ids[idx]];
+    void applyAutoOrder(ids);
+  };
+
+  const handleDropOnPeer = (targetPeerId: string) => {
+    const fromId = dragPeerId;
+    setDragPeerId(null);
+    setDragOverPeerId(null);
+    if (!fromId || fromId === targetPeerId) return;
+    const ids = autoPeers.map((p) => p.id);
+    const fromIdx = ids.indexOf(fromId);
+    const toIdx = ids.indexOf(targetPeerId);
+    if (fromIdx < 0 || toIdx < 0 || fromIdx === toIdx) return;
+    const [moved] = ids.splice(fromIdx, 1);
+    ids.splice(toIdx, 0, moved);
+    void applyAutoOrder(ids);
+  };
+
+  const changeScheduleMode = async (peerId: string, mode: 'auto' | 'on_demand') => {
+    if (busy) return;
     setBusy(true);
     try {
-      await api('/api/cluster/hosts/reorder', {
-        method: 'POST',
-        body: { hostIds: ids },
-      });
+      await setPeerScheduleMode(peerId, mode);
       await refresh();
-      onToast(t('devicesReordered'));
+      onScheduleChanged?.();
+      onToast(t('saved'));
     } catch (err) {
       if (err instanceof Error && err.message !== 'unauthorized') {
         onToast(err.message);
@@ -293,9 +321,9 @@ export const DevicesMatrixCard: React.FC<DevicesMatrixCardProps> = ({
     }
   };
 
-  const removeHost = (host: ClusterHostView) => {
+  const removePeer = (peer: MeshPeerView) => {
     onConfirm({
-      title: t('devicesRemoveHostConfirmTitle', { name: host.name }),
+      title: t('devicesRemoveHostConfirmTitle', { name: peer.name }),
       text: t('devicesRemoveHostConfirmDesc'),
       okText: t('devicesRemoveHost'),
       okClass: 'bad',
@@ -304,10 +332,11 @@ export const DevicesMatrixCard: React.FC<DevicesMatrixCardProps> = ({
         try {
           await api('/api/cluster/hosts/remove', {
             method: 'POST',
-            body: { hostId: host.hostId, confirmLocalAuth: true },
+            body: { hostId: peer.id, confirmLocalAuth: true },
           });
-          setSelectedKey(null);
+          setSelectedPeerId(null);
           await refresh();
+          onScheduleChanged?.();
           onToast(t('devicesRemoved'));
         } catch (err) {
           if (err instanceof Error && err.message !== 'unauthorized') {
@@ -356,36 +385,14 @@ export const DevicesMatrixCard: React.FC<DevicesMatrixCardProps> = ({
     }
   };
 
-  const updateDevicePriority = async (targetId: string, nextTier: PriorityTier, isLocalHost = false) => {
+  const pullUpdateFromPeer = async (peer: MeshPeerView) => {
     setBusy(true);
     try {
-      await patchNodePriority(targetId, { priorityTier: nextTier });
-      if (isLocalHost && isMacShell()) {
-        void postMacShellLocalNode({
-          priorityTier: nextTier,
-          localNodePriorityTier: nextTier,
-        });
-      }
-      await refresh();
-      onNodePriorityChanged?.();
-      onToast(t('saved'));
-    } catch (err) {
-      if (err instanceof Error && err.message !== 'unauthorized') {
-        onToast(err.message);
-      }
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const pullUpdateFromHost = async (host: ClusterHostView) => {
-    setBusy(true);
-    try {
-      await applyUpdate({ fromPeer: host.hostId });
+      await applyUpdate({ fromPeer: peer.id });
       onToast(
         t('devicesPullUpdateStarted', {
-          version: host.version || '',
-          host: host.name || host.hostId,
+          version: peer.version || '',
+          host: peer.name || peer.id,
         })
       );
       await refresh();
@@ -398,63 +405,116 @@ export const DevicesMatrixCard: React.FC<DevicesMatrixCardProps> = ({
     }
   };
 
-  if (!status) return null;
+  if (!status) {
+    if (!loading) return null;
+    return (
+      <div className="card loading" aria-busy="true">
+        <div className="card-h">
+          <div className="card-t">{t('meshDevicesTitle')}</div>
+        </div>
+      </div>
+    );
+  }
 
-  const activeHostObj =
-    status.hosts.find((h) => h.hostId === status.activeHostId) || status.hosts[0];
-  const selfHostObj = status.hosts.find((h) => h.isSelf);
-  const selfVersion = status.version || selfHostObj?.version || '';
-  const selfCanUpdate = Boolean(selfHostObj?.selfBundleSupported);
-  const hasPeers = status.hosts.length > 1;
+  const meshInfo = status.mesh || mesh;
+  const selfPeer = resolvedPeers.find((p) => p.isSelf);
+  const selfVersion = status.version || selfPeer?.version || '';
+  const selfCanUpdate = Boolean(selfPeer?.selfBundleSupported);
+  const onlineCount = resolvedPeers.filter((p) => p.online).length;
   const unresolvedCount = conflicts.filter((c) => c.status !== 'resolved').length;
-  const incompatibleCount =
-    status.hosts.filter((h) => h.compatStatus === 'incompatible').length +
-    status.nodes.filter((n) => n.compatStatus === 'incompatible').length;
+  const incompatibleCount = resolvedPeers.filter((p) => p.compatStatus === 'incompatible').length;
   const showStateBanner = Boolean(status.offline || unresolvedCount > 0 || incompatibleCount > 0);
+  const activeHostObj = status.hosts.find((h) => h.hostId === status.activeHostId) || status.hosts[0];
 
-  const compatSummaryText = (
-    compatStatus?: string,
-    compatReason?: string,
-    requiredVersion?: string
-  ): string => {
-    if (compatStatus === 'incompatible') {
-      const min = requiredVersion || status.minPeerVersion || '';
-      return compatReason === 'local_version_too_old'
+  const compatSummaryText = (peer: MeshPeerView): string => {
+    if (peer.compatStatus === 'incompatible') {
+      const min =
+        peer.requiredVersion ||
+        (peer.sourceKind === 'node' ? status.minNodeVersion : status.minPeerVersion) ||
+        '';
+      return peer.compatReason === 'local_version_too_old'
         ? t('devicesCompatIncompatibleLocal', { min })
         : t('devicesCompatIncompatiblePeer', { min });
     }
-    if (compatStatus === 'outdated') {
+    if (peer.compatStatus === 'outdated') {
       return t('devicesCompatOutdated');
     }
     return '';
   };
 
+  const peerSubtitle = (peer: MeshPeerView): string => {
+    const compat = compatSummaryText(peer);
+    if (compat) return compat;
+    const osArch = peer.os && peer.arch ? `${peer.os}/${peer.arch}` : peer.os || '';
+    const ver = peer.version ? `v${peer.version}` : '';
+    const harnesses = (peer.harnesses || []).slice(0, 3).join(', ');
+    const rtt = (peer.rttMs ?? 0) > 0 ? `${peer.rttMs} ms` : '';
+    const batt = peer.onBattery ? t('meshBatteryBadge') : '';
+    return [osArch, ver, harnesses, batt, rtt].filter(Boolean).join(' · ') || (peer.online ? t('online') : t('offline'));
+  };
+
+  const summaryStatus = meshInfo?.enabled
+    ? t('meshEncryptedLabel')
+    : status.offline
+      ? t('devicesRunningOffline')
+      : t('online');
+
   return (
     <>
       <section className="set-card dev-matrix-card" id="devicesMatrixCard">
         <div className="set-card-hd">
-          <h2>{t('devicesCardTitle')}</h2>
-          <div className="row-inline-sm">
+          <div>
+            <h2>{t('meshDevicesTitle')}</h2>
+          </div>
+          <div className="row-inline-sm row-wrap">
             <button
               type="button"
               id="clusterJoinBtn"
-              className="mp"
+              className="mp go"
               disabled={busy}
               onClick={() => setJoinOpen(true)}
             >
               {t('clusterJoinBtn')}
             </button>
-            {hasPeers && (
+            <button
+              type="button"
+              className="mp"
+              disabled={busy}
+              onClick={() => void syncNow()}
+            >
+              {t('devicesSyncNow')}
+            </button>
+            {unresolvedCount > 0 && (
               <button
                 type="button"
-                className="mp"
-                disabled={busy}
-                onClick={() => void syncNow()}
+                className="mp bad"
+                onClick={() => setConflictOpen(true)}
               >
-                {t('devicesSyncNow')}
+                {t('devicesConflictBanner', { n: unresolvedCount })}
               </button>
             )}
           </div>
+        </div>
+
+        <div className="mesh-summary-strip">
+          <span className={`dev-state-dot${meshInfo?.enabled ? '' : status.offline ? ' bad' : ''}`} />
+          <span className="mesh-summary-text">
+            {t('meshSummaryStrip', {
+              online: onlineCount,
+              total: resolvedPeers.length,
+              status: summaryStatus,
+            })}
+          </span>
+          {meshInfo?.enabled && meshInfo.peerId && (
+            <span className="node-tag-mono" title={meshInfo.peerId}>
+              {meshInfo.peerId.slice(0, 12)}
+            </span>
+          )}
+          {meshInfo && typeof meshInfo.eventLogCount === 'number' && meshInfo.eventLogCount > 0 && (
+            <span className="mp">
+              {t('networkMeshEventLogSync')}: {meshInfo.eventLogCount}
+            </span>
+          )}
         </div>
 
         {showStateBanner && (
@@ -473,12 +533,12 @@ export const DevicesMatrixCard: React.FC<DevicesMatrixCardProps> = ({
             )}
             {unresolvedCount > 0 && (
               <div className="dev-state-row">
-                <span className="dev-state-dot busy" />
+                <span className="dev-state-dot bad" />
                 <span>{t('devicesConflictBanner', { n: unresolvedCount })}</span>
                 <button
                   type="button"
                   className="mp"
-                  onClick={openConflicts}
+                  onClick={() => setConflictOpen(true)}
                 >
                   {t('devicesViewConflict')}
                 </button>
@@ -487,170 +547,159 @@ export const DevicesMatrixCard: React.FC<DevicesMatrixCardProps> = ({
           </div>
         )}
 
-        <div className="dev-matrix-stage" ref={stageRef}>
-          {svgSize.w > 0 && curves.length > 0 && (
-            <svg
-              className="dev-matrix-svg"
-              width={svgSize.w}
-              height={svgSize.h}
-              viewBox={`0 0 ${svgSize.w} ${svgSize.h}`}
-              aria-hidden="true"
-            >
-              {curves.map((c) => (
-                <path
-                  key={c.id}
-                  d={c.d}
-                  className={`dev-matrix-curve${c.active ? ' active' : ''}${c.offline ? ' offline' : ''}`}
-                  stroke={c.active && c.color ? c.color : undefined}
-                />
-              ))}
-            </svg>
-          )}
-
-          <div className="dev-matrix-col">
-            <div className="dev-matrix-col-hd">{t('devicesBotHosts')}</div>
-            <div className="dev-matrix-list">
-              {status.hosts.map((host, idx) => {
-                const isActive = host.hostId === status.activeHostId;
-                const isSel = selected?.kind === 'host' && selected.host.hostId === host.hostId;
-                const baseRoleText = !host.online
-                  ? t('devicesOfflineHost')
-                  : isActive
-                    ? t('devicesActiveHost')
-                    : t('devicesStandbyHost');
-                const verTag = host.version ? `v${host.version}` : '';
-                const hostCompatText = compatSummaryText(
-                  host.compatStatus,
-                  host.compatReason,
-                  host.requiredVersion
-                );
-                const prioTag = host.priorityTier ? t(priorityTierLabelKey(host.priorityTier)) : '';
-                const subText =
-                  host.compatStatus === 'incompatible'
-                    ? [verTag, hostCompatText].filter(Boolean).join(' · ')
-                    : isActiveUpdateState(host.updateState)
-                      ? [verTag, t('devicesUpdatingState')].filter(Boolean).join(' · ')
-                      : [baseRoleText, prioTag, verTag, host.compatStatus === 'outdated' ? hostCompatText : '']
-                          .filter(Boolean)
-                          .join(' · ');
+        <div className="mesh-group">
+          <div className="mesh-group-hd">
+            <span className="dev-matrix-col-hd">{t('meshAutoScheduleGroup')}</span>
+            <span className="set-card-desc">{t('meshDevicesHint')}</span>
+          </div>
+          <div className="mesh-dev-list" role="list">
+            {autoPeers.length === 0 ? (
+              <div className="dev-matrix-empty">{t('noRemoteNodes')}</div>
+            ) : (
+              autoPeers.map((peer, idx) => {
+                const isSelected = selectedPeerId === peer.id;
+                const isDragging = dragPeerId === peer.id;
+                const isDropTarget = dragOverPeerId === peer.id && dragPeerId !== peer.id;
+                const isBadCompat = peer.compatStatus === 'incompatible';
                 return (
                   <div
-                    key={host.hostId}
-                    ref={(el) => {
-                      hostRefs.current[host.hostId] = el;
+                    key={peer.id}
+                    role="listitem"
+                    draggable={!busy && autoPeers.length > 1}
+                    onDragStart={(e) => {
+                      setDragPeerId(peer.id);
+                      e.dataTransfer.effectAllowed = 'move';
+                      e.dataTransfer.setData('text/plain', peer.id);
                     }}
-                    className={`dev-chip${isActive ? ' active' : ''}${!host.online ? ' offline' : ''}${isSel ? ' selected' : ''}`}
+                    onDragOver={(e) => {
+                      if (!dragPeerId || dragPeerId === peer.id) return;
+                      e.preventDefault();
+                      e.dataTransfer.dropEffect = 'move';
+                      if (dragOverPeerId !== peer.id) setDragOverPeerId(peer.id);
+                    }}
+                    onDragLeave={() => {
+                      if (dragOverPeerId === peer.id) setDragOverPeerId(null);
+                    }}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      handleDropOnPeer(peer.id);
+                    }}
+                    onDragEnd={() => {
+                      setDragPeerId(null);
+                      setDragOverPeerId(null);
+                    }}
+                    className={`mesh-dev-row${peer.online ? ' active' : ' offline'}${isSelected ? ' selected' : ''}${isDragging ? ' dragging' : ''}${isDropTarget ? ' drop-over' : ''}`}
+                  >
+                    <span className="mesh-drag-handle" aria-hidden="true">
+                      <svg viewBox="0 0 10 16" fill="currentColor" width="10" height="16">
+                        <circle cx="2.5" cy="3" r="1.3" />
+                        <circle cx="7.5" cy="3" r="1.3" />
+                        <circle cx="2.5" cy="8" r="1.3" />
+                        <circle cx="7.5" cy="8" r="1.3" />
+                        <circle cx="2.5" cy="13" r="1.3" />
+                        <circle cx="7.5" cy="13" r="1.3" />
+                      </svg>
+                    </span>
+                    <span className="mesh-rank-pill">#{idx + 1}</span>
+                    <button
+                      type="button"
+                      className="mesh-dev-main"
+                      onClick={() => setSelectedPeerId(peer.id)}
+                    >
+                      <span className={`mesh-status-dot${peer.online ? ' on' : ''}`} />
+                      <div className="dev-chip-txt">
+                        <div className="mesh-dev-title-row">
+                          <span className="dev-chip-name">{peer.name}</span>
+                          {peer.isSelf && (
+                            <span className="mp pin-pill">{t('meshThisDeviceBadge')}</span>
+                          )}
+                        </div>
+                        <span className={`dev-chip-sub${isBadCompat ? ' bad' : ''}`}>
+                          {peerSubtitle(peer)}
+                        </span>
+                      </div>
+                      <div className="mesh-dev-right">
+                        {(peer.activeBots || []).slice(0, 2).map((b) => (
+                          <span key={b.id} className="mp">
+                            {b.name}
+                          </span>
+                        ))}
+                        {!peer.online && <span className="mp">{t('offline')}</span>}
+                        <span className="mesh-row-chevron" aria-hidden="true">
+                          ›
+                        </span>
+                      </div>
+                    </button>
+                  </div>
+                );
+              })
+            )}
+          </div>
+        </div>
+
+        {onDemandPeers.length > 0 && (
+          <div className="mesh-group">
+            <div className="mesh-group-hd">
+              <span className="dev-matrix-col-hd">{t('meshOnDemandGroup')}</span>
+              <span className="set-card-desc">{t('meshOnDemandHint')}</span>
+            </div>
+            <div className="mesh-dev-list" role="list">
+              {onDemandPeers.map((peer) => {
+                const isSelected = selectedPeerId === peer.id;
+                return (
+                  <div
+                    key={peer.id}
+                    role="listitem"
+                    className={`mesh-dev-row on-demand${peer.online ? '' : ' offline'}${isSelected ? ' selected' : ''}`}
                   >
                     <button
                       type="button"
-                      className="dev-chip-main"
-                      onClick={() => openSelected({ kind: 'host', id: host.hostId })}
+                      className="mesh-dev-main"
+                      onClick={() => setSelectedPeerId(peer.id)}
                     >
-                      <span className="dev-chip-rank">#{host.rank}</span>
-                      <span className="dev-chip-txt">
-                        <span className="dev-chip-name">{host.name}</span>
-                        <span className={`dev-chip-sub${host.compatStatus === 'incompatible' ? ' bad' : ''}`}>{subText}</span>
-                      </span>
-                      {isActive && <span className="dev-chip-port" aria-hidden="true" />}
+                      <span className={`mesh-status-dot${peer.online ? ' on' : ''}`} />
+                      <div className="dev-chip-txt">
+                        <div className="mesh-dev-title-row">
+                          <span className="dev-chip-name">{peer.name}</span>
+                          {peer.isSelf && (
+                            <span className="mp pin-pill">{t('meshThisDeviceBadge')}</span>
+                          )}
+                          <span className="mp">{t('meshScheduleOnDemand')}</span>
+                        </div>
+                        <span className="dev-chip-sub">{peerSubtitle(peer)}</span>
+                      </div>
                     </button>
-                    {status.hosts.length > 1 && (
-                      <span className="dev-chip-reorder">
-                        <button
-                          type="button"
-                          className="dev-reorder-btn"
-                          disabled={busy || idx === 0}
-                          title={t('devicesMoveUp')}
-                          aria-label={t('devicesMoveUp')}
-                          onClick={() => void moveHost(host.hostId, -1)}
-                        >
-                          ↑
-                        </button>
-                        <button
-                          type="button"
-                          className="dev-reorder-btn"
-                          disabled={busy || idx === status.hosts.length - 1}
-                          title={t('devicesMoveDown')}
-                          aria-label={t('devicesMoveDown')}
-                          onClick={() => void moveHost(host.hostId, 1)}
-                        >
-                          ↓
-                        </button>
-                      </span>
-                    )}
+                    <div className="mesh-dev-right">
+                      <button
+                        type="button"
+                        className="mp"
+                        disabled={busy}
+                        onClick={() => void changeScheduleMode(peer.id, 'auto')}
+                      >
+                        {t('meshMoveToAuto')}
+                      </button>
+                    </div>
                   </div>
                 );
               })}
             </div>
           </div>
+        )}
 
-          <div className="dev-matrix-col">
-            <div className="dev-matrix-col-hd">{t('devicesOtherNodes')}</div>
-            <div className="dev-matrix-list">
-              {status.nodes.length === 0 ? (
-                <div className="dev-matrix-empty">{t('devicesNoOtherNodes')}</div>
-              ) : (
-                status.nodes.map((node) => {
-                  const isSel = selected?.kind === 'node' && selected.node.id === node.id;
-                  const verTag = node.version ? `v${node.version}` : '';
-                  const prioTag = node.priorityTier ? t(priorityTierLabelKey(node.priorityTier)) : '';
-                  const taskTag =
-                    typeof node.activeTaskCount === 'number' && node.activeTaskCount > 0
-                      ? t('nodeActiveTasks', { n: node.activeTaskCount })
-                      : '';
-                  const rttTag = typeof node.rttMs === 'number' && node.rttMs > 0 ? `${node.rttMs} ms` : '';
-                  const nodeSub = !node.online
-                    ? t('devicesOfflineHost')
-                    : node.compatStatus === 'incompatible'
-                      ? [
-                          verTag,
-                          t('devicesCompatIncompatiblePeer', {
-                            min: node.requiredVersion || status.minNodeVersion || '',
-                          }),
-                        ]
-                          .filter(Boolean)
-                          .join(' · ')
-                      : isActiveUpdateState(node.updateState)
-                        ? [verTag, t('devicesUpdatingState')].filter(Boolean).join(' · ')
-                        : [
-                            [node.os, node.arch].filter(Boolean).join(' · ') || t('nodeConnected'),
-                            prioTag,
-                            taskTag,
-                            rttTag,
-                            verTag,
-                            node.compatStatus === 'outdated' ? t('devicesCompatOutdated') : '',
-                          ]
-                            .filter(Boolean)
-                            .join(' · ');
-                  return (
-                    <div
-                      key={node.id}
-                      ref={(el) => {
-                        nodeRefs.current[node.id] = el;
-                      }}
-                      className={`dev-chip${!node.online ? ' offline' : ''}${isSel ? ' selected' : ''}`}
-                    >
-                      <button
-                        type="button"
-                        className="dev-chip-main"
-                        onClick={() => openSelected({ kind: 'node', id: node.id })}
-                      >
-                        <span className="dev-chip-txt">
-                          <span className="dev-chip-name">{node.name || node.id}</span>
-                          <span className={`dev-chip-sub${node.compatStatus === 'incompatible' ? ' bad' : ''}`}>{nodeSub}</span>
-                        </span>
-                      </button>
-                    </div>
-                  );
-                })
-              )}
-            </div>
-          </div>
-        </div>
-
-        {status.mobileClients.length > 0 && (
+        {(clientOnlyPeers.length > 0 || status.mobileClients.length > 0) && (
           <div className="dev-mobile-bar">
-            <span className="dev-mobile-lbl">{t('devicesMobileEntries')}</span>
+            <span className="dev-mobile-lbl">{t('meshMobileCompanions')}</span>
             <div className="dev-mobile-pills">
+              {clientOnlyPeers.map((peer) => (
+                <button
+                  key={peer.id}
+                  type="button"
+                  className={`mp${peer.online ? ' ok' : ''}`}
+                  onClick={() => setSelectedPeerId(peer.id)}
+                >
+                  {peer.name} · {t('meshScheduleClientOnly')}
+                </button>
+              ))}
               {status.mobileClients.map((m) => (
                 <span key={m.deviceId} className="mp">
                   {m.name}
@@ -666,327 +715,100 @@ export const DevicesMatrixCard: React.FC<DevicesMatrixCardProps> = ({
         )}
       </section>
 
-      {(selected || conflictOpen) &&
+      <PeerDetailDrawer
+        peer={selectedPeer}
+        autoIndex={selectedPeer ? autoPeers.findIndex((p) => p.id === selectedPeer.id) : -1}
+        autoTotal={autoPeers.length}
+        selfVersion={selfVersion}
+        selfCanUpdate={selfCanUpdate}
+        minPeerVersion={status.minPeerVersion}
+        minNodeVersion={status.minNodeVersion}
+        busy={busy}
+        lang={lang}
+        onClose={() => setSelectedPeerId(null)}
+        onMoveAutoPeer={moveAutoPeer}
+        onChangeScheduleMode={(id, mode) => void changeScheduleMode(id, mode)}
+        onOpenDesktopTarget={onOpenDesktopTarget}
+        onPullUpdate={(peer) => void pullUpdateFromPeer(peer)}
+        onRemovePeer={removePeer}
+        isNewerVersion={isSemVerNewer}
+      />
+
+      {conflictOpen &&
         createPortal(
           <>
-            <div
-              className="shade open"
-              onClick={() => {
-                setSelectedKey(null);
-                setConflictOpen(false);
-              }}
-            />
-
-            {selected && (
-              <aside className="panel dev-drawer open" role="dialog" aria-modal="true" aria-label={t('devicesDetailTitle')}>
-                <div className="panel-hd">
-                  <h3>{selected.kind === 'host' ? selected.host.name : selected.node.name || selected.node.id}</h3>
-                  <button
-                    type="button"
-                    className="ghost"
-                    aria-label={t('close')}
-                    onClick={() => setSelectedKey(null)}
-                  >
-                    ×
-                  </button>
-                </div>
-                <div className="panel-b dev-drawer-body">
-                  {selected.kind === 'host' ? (
-                    <>
-                      <div className="dev-drawer-sec">
-                        <div className="dev-drawer-lbl">{t('devicesRoleAndPriority')}</div>
-                        <div className="dev-drawer-val">
-                          {t('devicesPriorityRank', { rank: selected.host.rank })} ·{' '}
-                          {!selected.host.online
-                            ? t('devicesOfflineHost')
-                            : selected.host.hostId === status.activeHostId
-                              ? t('devicesActiveHost')
-                              : t('devicesStandbyHost')}
-                        </div>
-                      </div>
-                      {(selected.host.isSelf || selected.host.priorityTier) && (
-                        <div className="dev-drawer-sec">
-                          <div className="dev-drawer-lbl">{t('nodePriorityLabel')}</div>
-                          {selected.host.isSelf ? (
-                            <div className="fld">
-                              <select
-                                aria-label={t('nodePriorityLabel')}
-                                value={normalizePriorityTier(selected.host.priorityTier)}
-                                disabled={busy}
-                                onChange={(e) =>
-                                  void updateDevicePriority(
-                                    'local',
-                                    e.target.value as PriorityTier,
-                                    true
-                                  )
-                                }
-                              >
-                                {PRIORITY_TIERS.map((opt) => (
-                                  <option key={opt} value={opt}>
-                                    {t(priorityTierLabelKey(opt))}
-                                  </option>
-                                ))}
-                              </select>
-                              <div className="set-card-desc mt-4">
-                                {t(priorityTierDescKey(selected.host.priorityTier))}
-                              </div>
-                            </div>
-                          ) : (
-                            <>
-                              <div className="dev-drawer-val">
-                                {t(priorityTierLabelKey(selected.host.priorityTier))}
-                              </div>
-                              <div className="set-card-desc">
-                                {t(priorityTierDescKey(selected.host.priorityTier))}
-                              </div>
-                            </>
-                          )}
-                        </div>
-                      )}
-                      {(selected.host.version || selected.host.compatStatus === 'incompatible' || isActiveUpdateState(selected.host.updateState)) && (
-                        <div className="dev-drawer-sec">
-                          <div className="dev-drawer-lbl">{t('devicesVersion')}</div>
-                          <div className="dev-drawer-val">
-                            {[
-                              selected.host.version ? `v${selected.host.version}` : '',
-                              isActiveUpdateState(selected.host.updateState)
-                                ? t('devicesUpdatingState')
-                                : compatSummaryText(
-                                    selected.host.compatStatus,
-                                    selected.host.compatReason,
-                                    selected.host.requiredVersion
-                                  ),
-                            ]
-                              .filter(Boolean)
-                              .join(' · ') || '—'}
-                          </div>
-                        </div>
-                      )}
-                      <div className="dev-drawer-sec">
-                        <div className="dev-drawer-lbl">{t('devicesPeerControl')}</div>
-                        <div className="dev-drawer-val">
-                          {selected.host.allowPeerControl ? t('enabled') : t('disabled')}
-                        </div>
-                      </div>
-                      <div className="dev-drawer-acts">
-                        <button
-                          type="button"
-                          className="btn go"
-                          onClick={() => {
-                            const target = selected.host.isSelf ? 'local' : `host:${selected.host.hostId}`;
-                            setSelectedKey(null);
-                            onOpenDesktopTarget(target);
-                          }}
-                        >
-                          {t('devicesOpenDesktop')}
-                        </button>
-                        {!selected.host.isSelf &&
-                          selected.host.online &&
-                          selfCanUpdate &&
-                          selected.host.version &&
-                          isSemVerNewer(selected.host.version, selfVersion) && (
+            <div className="shade open" onClick={() => setConflictOpen(false)} />
+            <aside
+              className="panel dev-drawer open"
+              role="dialog"
+              aria-modal="true"
+              aria-label={t('devicesConflictTitle')}
+            >
+              <div className="panel-hd">
+                <h3>{t('devicesConflictTitle')}</h3>
+                <button
+                  type="button"
+                  className="ghost"
+                  aria-label={t('close')}
+                  onClick={() => setConflictOpen(false)}
+                >
+                  ×
+                </button>
+              </div>
+              <div className="panel-b dev-drawer-body">
+                {conflicts
+                  .filter((c) => c.status !== 'resolved')
+                  .map((c) => (
+                    <div key={c.conflictId} className="dev-conflict-item">
+                      <div className="dev-conflict-path">{c.path}</div>
+                      <div className="dev-conflict-cards">
+                        <div className="dev-conflict-ver">
+                          <div className="dev-conflict-ver-hd">
+                            <span>{t('devicesConflictLocal')}</span>
                             <button
                               type="button"
-                              className="btn"
+                              className="mp"
                               disabled={busy}
-                              onClick={() => void pullUpdateFromHost(selected.host)}
+                              onClick={() => void resolveConflict(c.conflictId, 'keep_local')}
                             >
-                              {t('devicesPullUpdateFromPeer', { version: selected.host.version })}
+                              {t('devicesKeepLocal')}
                             </button>
-                          )}
-                        {!selected.host.isSelf && (
-                          <button
-                            type="button"
-                            className="btn bad"
-                            disabled={busy}
-                            onClick={() => removeHost(selected.host)}
-                          >
-                            {t('devicesRemoveHost')}
-                          </button>
-                        )}
-                      </div>
-                    </>
-                  ) : (
-                    <>
-                      {(selected.node.version || selected.node.compatStatus === 'incompatible' || isActiveUpdateState(selected.node.updateState)) && (
-                        <div className="dev-drawer-sec">
-                          <div className="dev-drawer-lbl">{t('devicesVersion')}</div>
-                          <div className="dev-drawer-val">
-                            {[
-                              selected.node.version ? `v${selected.node.version}` : '',
-                              isActiveUpdateState(selected.node.updateState)
-                                ? t('devicesUpdatingState')
-                                : selected.node.compatStatus === 'incompatible'
-                                  ? t('devicesCompatIncompatiblePeer', {
-                                      min: selected.node.requiredVersion || status.minNodeVersion || '',
-                                    })
-                                  : selected.node.compatStatus === 'outdated'
-                                    ? t('devicesCompatOutdated')
-                                    : '',
-                            ]
-                              .filter(Boolean)
-                              .join(' · ') || '—'}
                           </div>
+                          <pre className="dev-conflict-pre">{c.localPreview || '—'}</pre>
                         </div>
-                      )}
-                      <div className="dev-drawer-sec">
-                        <div className="dev-drawer-lbl">{t('nodePriorityLabel')}</div>
-                        <div className="fld">
-                          <select
-                            aria-label={t('nodePriorityLabel')}
-                            value={normalizePriorityTier(selected.node.priorityTier)}
-                            disabled={busy}
-                            onChange={(e) =>
-                              void updateDevicePriority(
-                                selected.node.id,
-                                e.target.value as PriorityTier
-                              )
-                            }
-                          >
-                            {PRIORITY_TIERS.map((opt) => (
-                              <option key={opt} value={opt}>
-                                {t(priorityTierLabelKey(opt))}
-                              </option>
-                            ))}
-                          </select>
-                          <div className="set-card-desc mt-4">
-                            {t(priorityTierDescKey(selected.node.priorityTier))}
-                          </div>
-                        </div>
-                      </div>
-                      {((selected.node.activeTaskCount || 0) > 0 ||
-                        (selected.node.rttMs || 0) > 0 ||
-                        selected.node.onBattery) && (
-                        <div className="dev-drawer-pills">
-                          {(selected.node.activeTaskCount || 0) > 0 && (
-                            <span className="mp ok">
-                              {t('nodeActiveTasks', { n: selected.node.activeTaskCount || 0 })}
+                        <div className="dev-conflict-ver">
+                          <div className="dev-conflict-ver-hd">
+                            <span>
+                              {t('devicesConflictRemote', { host: c.remoteHost || 'peer' })}
                             </span>
-                          )}
-                          {(selected.node.rttMs || 0) > 0 && (
-                            <span className="node-tag-mono">{selected.node.rttMs} ms</span>
-                          )}
-                          {selected.node.onBattery && (
-                            <span className="node-tag-mono node-battery-tag" aria-hidden="true">
-                              <svg viewBox="0 0 20 12" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-                                <rect x="1" y="2" width="15" height="8" rx="1.5" />
-                                <path d="M18 4.5v3" />
-                                <rect x="3.5" y="4.5" width="6" height="3" fill="currentColor" stroke="none" />
-                              </svg>
-                            </span>
-                          )}
-                        </div>
-                      )}
-                      <div className="dev-drawer-sec">
-                        <div className="dev-drawer-lbl">{t('devicesPermissions')}</div>
-                        <div className="dev-drawer-pills">
-                          {(selected.node.permissions || []).map((p) => (
-                            <span key={p} className="mp">
-                              {p}
-                            </span>
-                          ))}
-                        </div>
-                      </div>
-                      {selected.node.workspaces && selected.node.workspaces.length > 0 && (
-                        <div className="dev-drawer-sec">
-                          <div className="dev-drawer-lbl">{t('devicesWorkspaces')}</div>
-                          {selected.node.workspaces.map((ws) => (
-                            <div key={ws.id} className="dev-drawer-val">
-                              {ws.name} ({ws.path})
-                            </div>
-                          ))}
-                        </div>
-                      )}
-                      {selected.node.online &&
-                        selected.node.compatStatus !== 'incompatible' &&
-                        (selected.node.permissions || []).includes('desktop') && (
-                          <div className="dev-drawer-acts">
                             <button
                               type="button"
-                              className="btn go"
-                              onClick={() => {
-                                const target = selected.node.id;
-                                setSelectedKey(null);
-                                onOpenDesktopTarget(target);
-                              }}
+                              className="mp"
+                              disabled={busy}
+                              onClick={() => void resolveConflict(c.conflictId, 'keep_conflict')}
                             >
-                              {t('devicesOpenDesktop')}
+                              {t('devicesKeepConflict')}
                             </button>
                           </div>
-                        )}
-                    </>
-                  )}
-                </div>
-              </aside>
-            )}
-
-            {conflictOpen && (
-              <aside className="panel dev-drawer open" role="dialog" aria-modal="true" aria-label={t('devicesConflictTitle')}>
-                <div className="panel-hd">
-                  <h3>{t('devicesConflictTitle')}</h3>
-                  <button
-                    type="button"
-                    className="ghost"
-                    aria-label={t('close')}
-                    onClick={() => setConflictOpen(false)}
-                  >
-                    ×
-                  </button>
-                </div>
-                <div className="panel-b dev-drawer-body">
-                  {conflicts
-                    .filter((c) => c.status !== 'resolved')
-                    .map((c) => (
-                      <div key={c.conflictId} className="dev-conflict-item">
-                        <div className="dev-conflict-path">{c.path}</div>
-                        <div className="dev-conflict-cards">
-                          <div className="dev-conflict-ver">
-                            <div className="dev-conflict-ver-hd">
-                              <span>{t('devicesConflictLocal')}</span>
-                              <button
-                                type="button"
-                                className="mp"
-                                disabled={busy}
-                                onClick={() => void resolveConflict(c.conflictId, 'keep_local')}
-                              >
-                                {t('devicesKeepLocal')}
-                              </button>
-                            </div>
-                            <pre className="dev-conflict-pre">{c.localPreview || '—'}</pre>
-                          </div>
-                          <div className="dev-conflict-ver">
-                            <div className="dev-conflict-ver-hd">
-                              <span>
-                                {t('devicesConflictRemote', { host: c.remoteHost || 'peer' })}
-                              </span>
-                              <button
-                                type="button"
-                                className="mp"
-                                disabled={busy}
-                                onClick={() => void resolveConflict(c.conflictId, 'keep_conflict')}
-                              >
-                                {t('devicesKeepConflict')}
-                              </button>
-                            </div>
-                            <pre className="dev-conflict-pre">{c.conflictPreview || '—'}</pre>
-                          </div>
+                          <pre className="dev-conflict-pre">{c.conflictPreview || '—'}</pre>
                         </div>
-                        <button
-                          type="button"
-                          className="btn"
-                          disabled={busy}
-                          onClick={() => void resolveConflict(c.conflictId, 'keep_both')}
-                        >
-                          {t('devicesKeepBoth')}
-                        </button>
                       </div>
-                    ))}
-                </div>
-              </aside>
-            )}
+                      <button
+                        type="button"
+                        className="btn"
+                        disabled={busy}
+                        onClick={() => void resolveConflict(c.conflictId, 'keep_both')}
+                      >
+                        {t('devicesKeepBoth')}
+                      </button>
+                    </div>
+                  ))}
+              </div>
+            </aside>
           </>,
           document.body
         )}
+
       <ClusterJoinModal
         open={joinOpen}
         lang={lang}
@@ -994,6 +816,7 @@ export const DevicesMatrixCard: React.FC<DevicesMatrixCardProps> = ({
         onToast={onToast}
         onJoined={async () => {
           await refresh();
+          onScheduleChanged?.();
           await onClusterJoined?.();
         }}
       />

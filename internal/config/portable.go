@@ -76,13 +76,20 @@ type PortableMemoryConfig struct {
 	Embedding               *MemoryEmbedConfig `json:"embedding,omitempty"`
 }
 
+type PortableMeshSchedule struct {
+	DeviceOrder     []string `json:"deviceOrder,omitempty"`
+	OnDemandDevices []string `json:"onDemandDevices,omitempty"`
+	UpdatedAt       string   `json:"updatedAt,omitempty"`
+}
+
 type PortableBundle struct {
-	Version    int                     `json:"version"`
-	UpdatedAt  string                  `json:"updatedAt"`
-	SourceHost string                  `json:"sourceHost,omitempty"`
-	Memory     *PortableMemoryConfig   `json:"memory,omitempty"`
-	Projects   []project.ProjectConfig `json:"projects,omitempty"`
-	Bots       []PortableBotConfig     `json:"bots"`
+	Version      int                     `json:"version"`
+	UpdatedAt    string                  `json:"updatedAt"`
+	SourceHost   string                  `json:"sourceHost,omitempty"`
+	Memory       *PortableMemoryConfig   `json:"memory,omitempty"`
+	MeshSchedule *PortableMeshSchedule   `json:"meshSchedule,omitempty"`
+	Projects     []project.ProjectConfig `json:"projects,omitempty"`
+	Bots         []PortableBotConfig     `json:"bots"`
 }
 
 func SanitizePortableSchedules(in []ScheduleConfig) []ScheduleConfig {
@@ -201,12 +208,13 @@ func ExportPortableWithOptions(cfg *HubConfig, sourceHost string, opts PortableE
 	}
 
 	out := PortableBundle{
-		Version:    1,
-		UpdatedAt:  nowStr,
-		SourceHost: host,
-		Memory:     exportPortableMemory(cfg.Memory),
-		Projects:   exportPortableProjects(cfg.Projects),
-		Bots:       make([]PortableBotConfig, 0, len(cfg.Bots)),
+		Version:      1,
+		UpdatedAt:    nowStr,
+		SourceHost:   host,
+		Memory:       exportPortableMemory(cfg.Memory),
+		MeshSchedule: exportPortableMeshSchedule(cfg.Mesh),
+		Projects:     exportPortableProjects(cfg.Projects),
+		Bots:         make([]PortableBotConfig, 0, len(cfg.Bots)),
 	}
 	activeBots := make(map[string]bool, len(cfg.Bots))
 	for _, b := range cfg.Bots {
@@ -296,6 +304,94 @@ func ExportPortableWithOptions(cfg *HubConfig, sourceHost string, opts PortableE
 	}
 
 	return out
+}
+
+func sanitizeScheduleDeviceIDs(in []string) []string {
+	if len(in) == 0 {
+		return nil
+	}
+	seen := make(map[string]bool, len(in))
+	out := make([]string, 0, len(in))
+	for _, raw := range in {
+		id := strings.TrimSpace(raw)
+		if id == "" {
+			continue
+		}
+		key := strings.ToLower(id)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, id)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func stringSlicesEqual(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func exportPortableMeshSchedule(m *MeshConfig) *PortableMeshSchedule {
+	if m == nil {
+		return nil
+	}
+	order := sanitizeScheduleDeviceIDs(m.DeviceOrder)
+	onDemand := sanitizeScheduleDeviceIDs(m.OnDemandDevices)
+	updatedAt := strings.TrimSpace(m.DeviceOrderUpdatedAt)
+	if len(order) == 0 && len(onDemand) == 0 && updatedAt == "" {
+		return nil
+	}
+	return &PortableMeshSchedule{
+		DeviceOrder:     order,
+		OnDemandDevices: onDemand,
+		UpdatedAt:       updatedAt,
+	}
+}
+
+func applyPortableMeshSchedule(dst *MeshConfig, src *PortableMeshSchedule) (*MeshConfig, bool) {
+	if src == nil {
+		return dst, false
+	}
+	inOrder := sanitizeScheduleDeviceIDs(src.DeviceOrder)
+	inOnDemand := sanitizeScheduleDeviceIDs(src.OnDemandDevices)
+	inUpdated := strings.TrimSpace(src.UpdatedAt)
+	if len(inOrder) == 0 && len(inOnDemand) == 0 && inUpdated == "" {
+		return dst, false
+	}
+	var curOrder, curOnDemand []string
+	var curUpdated string
+	if dst != nil {
+		curOrder = sanitizeScheduleDeviceIDs(dst.DeviceOrder)
+		curOnDemand = sanitizeScheduleDeviceIDs(dst.OnDemandDevices)
+		curUpdated = strings.TrimSpace(dst.DeviceOrderUpdatedAt)
+	}
+	if curUpdated != "" {
+		if !isRemoteStrictlyNewer(curUpdated, inUpdated) {
+			return dst, false
+		}
+	} else if (len(curOrder) > 0 || len(curOnDemand) > 0) && inUpdated == "" {
+		return dst, false
+	}
+	next := CloneMeshConfig(dst)
+	if next == nil {
+		next = &MeshConfig{}
+	}
+	changed := !stringSlicesEqual(curOrder, inOrder) || !stringSlicesEqual(curOnDemand, inOnDemand) || curUpdated != inUpdated
+	next.DeviceOrder = inOrder
+	next.OnDemandDevices = inOnDemand
+	next.DeviceOrderUpdatedAt = inUpdated
+	return next, changed
 }
 
 func exportPortableMemory(m *MemoryConfig) *PortableMemoryConfig {
@@ -604,6 +700,13 @@ func ApplyPortableWithOptions(cfg *HubConfig, bundle PortableBundle, opts Portab
 		}
 	}
 
+	if bundle.MeshSchedule != nil {
+		if nextMesh, meshChanged := applyPortableMeshSchedule(cfg.Mesh, bundle.MeshSchedule); meshChanged {
+			cfg.Mesh = nextMesh
+			res.Changed = true
+		}
+	}
+
 	if len(bundle.Projects) > 0 {
 		nextProjs, projChanged, collisions := mergePortableProjectsWithOptions(cfg.Projects, bundle.Projects, opts.SkipProjects)
 		res.ProjectCollisions = collisions
@@ -621,6 +724,11 @@ func ApplyPortableWithOptions(cfg *HubConfig, bundle PortableBundle, opts Portab
 		if bundle.Memory != nil {
 			if nextMem, _ := applyPortableMemory(raw.Memory, bundle.Memory); nextMem != nil {
 				raw.Memory = nextMem
+			}
+		}
+		if bundle.MeshSchedule != nil {
+			if nextMesh, meshChanged := applyPortableMeshSchedule(raw.Mesh, bundle.MeshSchedule); meshChanged {
+				raw.Mesh = nextMesh
 			}
 		}
 		if len(bundle.Projects) > 0 {

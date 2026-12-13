@@ -329,6 +329,11 @@ export interface MeshStatus {
   error?: string;
 }
 
+export interface DesktopSharingSettings {
+  allowPeerView: boolean;
+  allowPeerControl: boolean;
+}
+
 export interface SettingsData {
   onboarding?: {
     completed?: boolean;
@@ -345,6 +350,7 @@ export interface SettingsData {
   desktopModel?: string;
   canResetDesktopMode?: boolean;
   node?: NodeSettings;
+  desktop?: DesktopSharingSettings;
   mesh?: MeshStatus;
   harnesses: HarnessInfo[];
 }
@@ -827,12 +833,15 @@ export interface DesktopTarget {
   canonicalId?: string;
   name: string;
   local?: boolean;
+  isSelf?: boolean;
   selfControl?: boolean;
   hostId?: string;
   slot?: string;
   supported?: boolean;
   virtual?: boolean;
   virtualSupported?: boolean;
+  allowPeerView?: boolean;
+  allowPeerControl?: boolean;
   protocolVersion?: number;
   outdated?: boolean;
   powerState?: 'running' | 'frozen' | 'stopped' | string;
@@ -1317,6 +1326,44 @@ export interface SyncConflictDetail {
   conflictMtime?: string;
 }
 
+export type MeshScheduleMode = 'auto' | 'on_demand' | 'client_only';
+
+export interface MeshPeerView {
+  id: string;
+  name: string;
+  isSelf: boolean;
+  online: boolean;
+  os?: string;
+  arch?: string;
+  version?: string;
+  commit?: string;
+  installKind?: string;
+  minPeerVersion?: string;
+  updateState?: string;
+  selfBundleSupported?: boolean;
+  compatStatus?: string;
+  compatReason?: string;
+  requiredVersion?: string;
+  scheduleMode: MeshScheduleMode | string;
+  scheduleRank: number;
+  priorityTier?: PriorityTier | string;
+  priorityWeight?: number;
+  onBattery?: boolean;
+  activeTaskCount?: number;
+  rttMs?: number;
+  allowPeerView: boolean;
+  allowPeerControl: boolean;
+  desktopTarget?: string;
+  sourceKind?: 'host' | 'node' | 'mesh' | string;
+  canRemove?: boolean;
+  workspaces?: NodeWorkspace[];
+  harnesses?: string[];
+  permissions?: string[];
+  maxPermissionMode?: string;
+  activeBots?: ClusterBotBadge[];
+  lastSyncAt?: string;
+}
+
 export interface ClusterStatus {
   selfHostId: string;
   activeHostId: string;
@@ -1328,6 +1375,10 @@ export interface ClusterStatus {
   offline?: boolean;
   hosts: ClusterHostView[];
   nodes: ClusterNodeView[];
+  peers?: MeshPeerView[];
+  deviceOrder?: string[];
+  onDemandDevices?: string[];
+  deviceOrderUpdatedAt?: string;
   mobileClients: ClusterMobileView[];
   conflicts: SyncConflictDetail[];
   mesh?: MeshStatus;

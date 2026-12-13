@@ -308,6 +308,24 @@ internal suspend fun PebbleStore.reorderClusterHostsImpl(hostIds: List<String>) 
     api.rawText("/api/cluster/hosts/reorder", method = "POST", body = mapOf("hostIds" to hostIds))
 }
 
+internal suspend fun PebbleStore.reorderMeshDevicesImpl(
+    deviceOrder: List<String>,
+    onDemandDevices: List<String>? = null,
+): MeshDeviceScheduleResp {
+    val resp = api.reorderMeshDevices(deviceOrder, onDemandDevices)
+    runCatching { fetchClusterStatus() }
+    return resp
+}
+
+internal suspend fun PebbleStore.setPeerScheduleModeImpl(
+    peerId: String,
+    scheduleMode: String,
+): MeshDeviceScheduleResp {
+    val resp = api.setPeerScheduleMode(peerId, scheduleMode)
+    runCatching { fetchClusterStatus() }
+    return resp
+}
+
 internal suspend fun PebbleStore.removeClusterHostImpl(hostId: String, confirmLocalAuth: Boolean) {
     api.rawText(
         "/api/cluster/hosts/remove",

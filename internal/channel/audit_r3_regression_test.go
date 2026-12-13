@@ -270,14 +270,26 @@ func TestDesktopHandlersCanonicalLocalHostAndPeerRejection(t *testing.T) {
 		path   string
 		body   string
 	}{
-		{http.MethodGet, "/api/desktop/permissions?target=host:other-mac", ""},
-		{http.MethodPost, "/api/desktop/permissions/request", `{"target":"host:other-mac","permission":"screen_recording"}`},
 		{http.MethodPost, "/api/desktop/setup", `{"target":"host:other-mac"}`},
 		{http.MethodPost, "/api/desktop/power", `{"target":"host:other-mac","action":"wake"}`},
 	} {
 		rec := doReq(tc.method, tc.path, tc.body)
 		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "peer host") {
 			t.Fatalf("%s %s = %d (%s), want 400 peer host rejection", tc.method, tc.path, rec.Code, rec.Body.String())
+		}
+	}
+
+	for _, tc := range []struct {
+		method string
+		path   string
+		body   string
+	}{
+		{http.MethodGet, "/api/desktop/permissions?target=host:other-mac", ""},
+		{http.MethodPost, "/api/desktop/permissions/request", `{"target":"host:other-mac","permission":"screen_recording"}`},
+	} {
+		rec := doReq(tc.method, tc.path, tc.body)
+		if rec.Code < 400 {
+			t.Fatalf("%s %s = %d (%s), expected proxy error for unreachable peer host", tc.method, tc.path, rec.Code, rec.Body.String())
 		}
 	}
 

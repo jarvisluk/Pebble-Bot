@@ -358,6 +358,21 @@ extension HubStore {
         _ = try await rawAPI("/api/cluster/hosts/reorder", method: "POST", body: ["hostIds": hostIds])
     }
 
+    @discardableResult
+    func reorderMeshDevices(_ deviceOrder: [String], onDemandDevices: [String]? = nil) async throws -> MeshDeviceScheduleResp {
+        var body: [String: Any] = ["deviceOrder": deviceOrder]
+        if let onDemandDevices {
+            body["onDemandDevices"] = onDemandDevices
+        }
+        return try await callAPI("/api/mesh/devices/order", method: "POST", body: body)
+    }
+
+    @discardableResult
+    func setPeerScheduleMode(_ peerId: String, mode: String) async throws -> MeshDeviceScheduleResp {
+        let encoded = enc(peerId)
+        return try await callAPI("/api/mesh/devices/\(encoded)/schedule", method: "POST", body: ["mode": mode])
+    }
+
     func removeClusterHost(_ hostId: String, confirmLocalAuth: Bool) async throws {
         _ = try await rawAPI("/api/cluster/hosts/remove", method: "POST",
                              body: ["hostId": hostId, "confirmLocalAuth": confirmLocalAuth])

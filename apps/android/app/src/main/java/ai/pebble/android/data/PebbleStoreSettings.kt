@@ -241,6 +241,17 @@ internal suspend fun PebbleStore.setDesktopWorkerImpl(harness: String, model: St
     )
 }
 
+internal suspend fun PebbleStore.updateDesktopSharingImpl(
+    allowPeerView: Boolean? = null,
+    allowPeerControl: Boolean? = null,
+): SettingsData {
+    val updated = api.updateDesktopSharing(allowPeerView, allowPeerControl)
+    settings = updated
+    updated.mesh?.let { meshStatus = it }
+    runCatching { refreshDesktopTargets() }
+    return updated
+}
+
 internal suspend fun PebbleStore.updateLocalNodePriorityImpl(
     priorityTier: String,
     priorityWeight: Int? = null,

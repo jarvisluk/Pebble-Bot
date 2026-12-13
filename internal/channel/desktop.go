@@ -1,6 +1,7 @@
 package channel
 
 import (
+	"bot-hub/internal/cluster"
 	"bot-hub/internal/desktop"
 	"bot-hub/internal/hub"
 	"bot-hub/internal/node"
@@ -163,7 +164,7 @@ func synthesizePermissionsFromStatus(target string, st desktop.HostStatus, fallb
 		items = append(items, desktop.PermissionItem{
 			ID:              "screen_recording",
 			Name:            "Screen Recording",
-			Description:     "Capture the host desktop screen for live remote desktop preview.",
+			Description:     "Capture this device's desktop screen for live remote desktop preview.",
 			Status:          sr,
 			CanOpenSettings: plat == "darwin",
 		})
@@ -215,23 +216,28 @@ func (s *HTTPServer) handleDesktopTargets(w http.ResponseWriter, r *http.Request
 		backend = localSt.Backend
 	}
 	localVirtualSupported := pool.VirtualSupported()
-	localHostName := "Host Desktop"
+	localHostName := "This Device"
 	if hn, err := os.Hostname(); err == nil && strings.TrimSpace(hn) != "" {
 		localHostName = strings.TrimSpace(hn)
 	} else if selfHostID != "" && selfHostID != "pebble" {
 		localHostName = selfHostID
 	}
+	localAllowView := s.peerDesktopViewAllowed()
+	localAllowControl := s.peerDesktopControlAllowed()
 	localEntry := map[string]any{
 		"id":               "local",
 		"canonicalId":      localCanonical,
-		"name":             "Host Desktop",
+		"name":             localHostName,
 		"local":            true,
+		"isSelf":           true,
 		"hostId":           selfHostID,
 		"os":               runtime.GOOS,
 		"arch":             runtime.GOARCH,
 		"supported":        localSt == nil || localSt.Supported,
 		"backend":          backend,
 		"virtualSupported": localVirtualSupported,
+		"allowPeerView":    localAllowView,
+		"allowPeerControl": localAllowControl,
 		"screen":           coord.ScreenState("local"),
 	}
 	localSelfControl := s.isSelfControlTarget(r, "local")
@@ -318,18 +324,28 @@ func (s *HTTPServer) handleDesktopTargets(w http.ResponseWriter, r *http.Request
 			"os":              runtime.GOOS,
 			"arch":            runtime.GOARCH,
 			"online":          true,
-			"powerState":      localPower,
-			"capabilities":    localCaps,
-			"primaryTargetId": "local",
-			"canonicalId":     localCanonical,
-			"boundBotIds":     boundByCanonical[localCanonical],
-			"screen":          coord.ScreenState("local"),
-			"virtualScreens":  localVirtualList,
+			"powerState":       localPower,
+			"capabilities":     localCaps,
+			"primaryTargetId":  "local",
+			"canonicalId":      localCanonical,
+			"isSelf":           true,
+			"allowPeerView":    localAllowView,
+			"allowPeerControl": localAllowControl,
+			"boundBotIds":      boundByCanonical[localCanonical],
+			"screen":           coord.ScreenState("local"),
+			"virtualScreens":   localVirtualList,
 		},
 	}
 	if localSelfControl {
 		machines[0]["selfControl"] = true
 	}
+
+	s.fleetObsMu.Lock()
+	peerObsSnap := make(map[string]cluster.PeerObservation, len(s.fleetPeerObs))
+	for k, v := range s.fleetPeerObs {
+		peerObsSnap[k] = v
+	}
+	s.fleetObsMu.Unlock()
 
 	peerHostIDs := make(map[string]bool)
 	for _, peer := range s.configuredPeerHosts() {
@@ -342,6 +358,15 @@ func (s *HTTPServer) handleDesktopTargets(w http.ResponseWriter, r *http.Request
 		if peerName == "" {
 			peerName = peer.ID
 		}
+		obs := peerObsSnap[peer.ID]
+		peerAllowView := true
+		if obs.AllowPeerView != nil {
+			peerAllowView = *obs.AllowPeerView
+		}
+		peerAllowControl := peerAllowView
+		if obs.AllowPeerControl != nil {
+			peerAllowControl = *obs.AllowPeerControl
+		}
 		seenTargets[peerTarget] = true
 		peerSelfControl := s.isSelfControlTarget(r, peerTarget)
 		entry := map[string]any{
@@ -349,12 +374,15 @@ func (s *HTTPServer) handleDesktopTargets(w http.ResponseWriter, r *http.Request
 			"canonicalId":      peerTarget,
 			"name":             peerName,
 			"local":            false,
+			"isSelf":           false,
 			"peer":             true,
 			"hostId":           peer.ID,
 			"priority":         peer.Priority,
 			"roleState":        "standby",
 			"supported":        true,
 			"virtualSupported": false,
+			"allowPeerView":    peerAllowView,
+			"allowPeerControl": peerAllowControl,
 			"screen":           coord.ScreenState(peerTarget),
 		}
 		if peerSelfControl {
@@ -362,20 +390,23 @@ func (s *HTTPServer) handleDesktopTargets(w http.ResponseWriter, r *http.Request
 		}
 		targets = append(targets, entry)
 		peerMachine := map[string]any{
-			"machineId":       peerTarget,
-			"kind":            "host",
-			"hostId":          peer.ID,
-			"priority":        peer.Priority,
-			"roleState":       "standby",
-			"name":            peerName,
-			"online":          true,
-			"powerState":      "awake",
-			"capabilities":    []string{"grid_thumb", "peer_relay"},
-			"primaryTargetId": peerTarget,
-			"canonicalId":     peerTarget,
-			"boundBotIds":     boundByCanonical[peerTarget],
-			"screen":          coord.ScreenState(peerTarget),
-			"virtualScreens":  []map[string]any{},
+			"machineId":        peerTarget,
+			"kind":             "host",
+			"hostId":           peer.ID,
+			"priority":         peer.Priority,
+			"roleState":        "standby",
+			"name":             peerName,
+			"online":           true,
+			"powerState":       "awake",
+			"capabilities":     []string{"grid_thumb", "peer_relay"},
+			"primaryTargetId":  peerTarget,
+			"canonicalId":      peerTarget,
+			"isSelf":           false,
+			"allowPeerView":    peerAllowView,
+			"allowPeerControl": peerAllowControl,
+			"boundBotIds":      boundByCanonical[peerTarget],
+			"screen":           coord.ScreenState(peerTarget),
+			"virtualScreens":   []map[string]any{},
 		}
 		if peerSelfControl {
 			peerMachine["selfControl"] = true
@@ -651,7 +682,13 @@ func (s *HTTPServer) handleDesktopState(w http.ResponseWriter, r *http.Request) 
 	var st desktop.HostStatus
 	var err error
 	selfHostID := s.selfHostID()
+	isSelf := false
+	allowPeerView := true
+	allowPeerControl := true
 	if spec.IsLocalFor(selfHostID) {
+		isSelf = true
+		allowPeerView = s.peerDesktopViewAllowed()
+		allowPeerControl = s.peerDesktopControlAllowed()
 		var eng *desktop.Engine
 		eng, err = s.localDeskPool().ForSlot(spec.VirtualSlot)
 		if err == nil {
@@ -663,7 +700,9 @@ func (s *HTTPServer) handleDesktopState(w http.ResponseWriter, r *http.Request) 
 		}
 	} else if spec.IsPeerHost(selfHostID) {
 		var peerResp struct {
-			Status desktop.HostStatus `json:"status"`
+			Status           desktop.HostStatus `json:"status"`
+			AllowPeerView    *bool              `json:"allowPeerView"`
+			AllowPeerControl *bool              `json:"allowPeerControl"`
 		}
 		q := ""
 		if spec.VirtualSlot != "" {
@@ -672,6 +711,14 @@ func (s *HTTPServer) handleDesktopState(w http.ResponseWriter, r *http.Request) 
 		err = s.callPeerDesktopJSON(ctx, spec.HostID, http.MethodGet, "/api/peer/desktop/state"+q, nil, &peerResp)
 		if err == nil {
 			st = peerResp.Status
+			if peerResp.AllowPeerView != nil {
+				allowPeerView = *peerResp.AllowPeerView
+			}
+			if peerResp.AllowPeerControl != nil {
+				allowPeerControl = *peerResp.AllowPeerControl
+			} else {
+				allowPeerControl = allowPeerView
+			}
 		}
 	} else {
 		if status, msg, reqCap, ok := s.checkRemoteDesktopCapability(spec.NodeID, spec.VirtualSlot, ""); !ok {
@@ -681,19 +728,36 @@ func (s *HTTPServer) handleDesktopState(w http.ResponseWriter, r *http.Request) 
 		err = s.callRemoteDesktop(ctx, spec.NodeID, "desktop_status", withSlotArg(map[string]any{}, spec.VirtualSlot), 6*time.Second, &st)
 	}
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{
-			"error":     err.Error(),
-			"target":    target,
-			"screen":    coord.ScreenState(coordTarget),
-			"takeovers": coord.ListTakeovers(),
-		})
+		errPayload := map[string]any{
+			"error":            err.Error(),
+			"target":           target,
+			"isSelf":           isSelf,
+			"allowPeerView":    allowPeerView,
+			"allowPeerControl": allowPeerControl,
+			"screen":           coord.ScreenState(coordTarget),
+			"takeovers":        coord.ListTakeovers(),
+		}
+		var pe *peerHTTPError
+		if errors.As(err, &pe) {
+			if pe.Code != "" {
+				errPayload["code"] = pe.Code
+			}
+			if pe.Code == "peer_view_disabled" {
+				errPayload["allowPeerView"] = false
+				errPayload["allowPeerControl"] = false
+			}
+		}
+		writeJSON(w, http.StatusBadRequest, errPayload)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"target":    target,
-		"status":    st,
-		"screen":    coord.ScreenState(coordTarget),
-		"takeovers": coord.ListTakeovers(),
+		"target":           target,
+		"isSelf":           isSelf,
+		"allowPeerView":    allowPeerView,
+		"allowPeerControl": allowPeerControl,
+		"status":           st,
+		"screen":           coord.ScreenState(coordTarget),
+		"takeovers":        coord.ListTakeovers(),
 	})
 }
 
@@ -720,8 +784,23 @@ func (s *HTTPServer) handleDesktopPermissions(w http.ResponseWriter, r *http.Req
 			resp = *lp
 		}
 	} else if spec.IsPeerHost(selfHostID) {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "desktop permissions inspection is not supported for remote peer hosts"})
-		return
+		q := ""
+		if spec.VirtualSlot != "" {
+			q = "?slot=" + url.QueryEscape(spec.VirtualSlot)
+		}
+		if err := s.callPeerDesktopJSON(ctx, spec.HostID, http.MethodGet, "/api/peer/desktop/permissions"+q, nil, &resp); err != nil {
+			var pe *peerHTTPError
+			if errors.As(err, &pe) {
+				status := pe.Status
+				if status < 400 {
+					status = http.StatusBadGateway
+				}
+				writeJSON(w, status, map[string]any{"error": pe.Error(), "code": pe.Code})
+				return
+			}
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
 	} else {
 		if status, msg, reqCap, ok := s.checkRemoteDesktopCapability(spec.NodeID, spec.VirtualSlot, ""); !ok {
 			writeNodeUpgradeErr(w, status, msg, reqCap)
@@ -778,8 +857,26 @@ func (s *HTTPServer) handleDesktopPermissionRequest(w http.ResponseWriter, r *ht
 			res = *rp
 		}
 	} else if spec.IsPeerHost(selfHostID) {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "desktop permission requests are not supported for remote peer hosts"})
-		return
+		reqBody := map[string]any{
+			"permission":   body.Permission,
+			"openSettings": body.OpenSettings,
+		}
+		if spec.VirtualSlot != "" {
+			reqBody["slot"] = spec.VirtualSlot
+		}
+		if err := s.callPeerDesktopJSON(ctx, spec.HostID, http.MethodPost, "/api/peer/desktop/permissions/request", reqBody, &res); err != nil {
+			var pe *peerHTTPError
+			if errors.As(err, &pe) {
+				status := pe.Status
+				if status < 400 {
+					status = http.StatusBadGateway
+				}
+				writeJSON(w, status, map[string]any{"error": pe.Error(), "code": pe.Code})
+				return
+			}
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
 	} else {
 		if status, msg, reqCap, ok := s.checkRemoteDesktopCapability(spec.NodeID, spec.VirtualSlot, protocol.CapNodeDesktopPermissions); !ok {
 			writeNodeUpgradeErr(w, status, msg, reqCap)

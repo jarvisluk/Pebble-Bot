@@ -435,3 +435,79 @@ func (h *Hub) SetSessionContextConfig(patch *config.SessionContextConfig) error 
 	}
 	return nil
 }
+
+type DesktopSharingSettings struct {
+	AllowPeerView    bool `json:"allowPeerView"`
+	AllowPeerControl bool `json:"allowPeerControl"`
+}
+
+func (h *Hub) DesktopSharingSnapshot() DesktopSharingSettings {
+	if h == nil || h.cfg == nil {
+		return DesktopSharingSettings{AllowPeerView: true, AllowPeerControl: true}
+	}
+	h.lanesMu.RLock()
+	dc := h.cfg.Desktop
+	h.lanesMu.RUnlock()
+	return DesktopSharingSettings{
+		AllowPeerView:    dc.ShouldAllowPeerView(),
+		AllowPeerControl: dc.ShouldAllowPeerControl(),
+	}
+}
+
+func (h *Hub) SetDesktopSharing(allowPeerView, allowPeerControl *bool) (DesktopSharingSettings, error) {
+	if allowPeerView == nil && allowPeerControl == nil {
+		return h.DesktopSharingSnapshot(), nil
+	}
+	if h == nil || h.cfg == nil {
+		return DesktopSharingSettings{}, errors.New("hub unavailable")
+	}
+
+	h.lanesMu.Lock()
+	nextView := h.cfg.Desktop.ShouldAllowPeerView()
+	nextControl := h.cfg.Desktop.ShouldAllowPeerControl()
+	if allowPeerView != nil && !*allowPeerView {
+		nextView = false
+		nextControl = false
+	} else {
+		if allowPeerView != nil {
+			nextView = *allowPeerView
+		}
+		if allowPeerControl != nil {
+			nextControl = *allowPeerControl
+			if nextControl {
+				nextView = true
+			}
+		}
+		if !nextView {
+			nextControl = false
+		}
+	}
+
+	if h.cfg.ConfigPath != "" {
+		if err := config.UpdateRaw(h.cfg, func(raw *config.HubConfig) error {
+			v := nextView
+			c := nextControl
+			raw.Desktop.AllowPeerView = &v
+			raw.Desktop.AllowPeerControl = &c
+			return nil
+		}); err != nil {
+			h.lanesMu.Unlock()
+			return DesktopSharingSettings{}, fmt.Errorf("save config: %w", err)
+		}
+	}
+	v := nextView
+	c := nextControl
+	h.cfg.Desktop.AllowPeerView = &v
+	h.cfg.Desktop.AllowPeerControl = &c
+	h.lanesMu.Unlock()
+
+	h.BroadcastEvent("cluster_status", "", map[string]any{
+		"selfHostId":       h.HostID(),
+		"allowPeerView":    nextView,
+		"allowPeerControl": nextControl,
+	})
+	return DesktopSharingSettings{
+		AllowPeerView:    nextView,
+		AllowPeerControl: nextControl,
+	}, nil
+}

@@ -583,9 +583,16 @@ data class MeshStatus(
 )
 
 @Serializable
+data class DesktopSharingSettings(
+    val allowPeerView: Boolean = true,
+    val allowPeerControl: Boolean = true,
+)
+
+@Serializable
 data class SettingsData(
     val desktopHarness: String? = null,
     val desktopModel: String? = null,
+    val desktop: DesktopSharingSettings? = null,
     val defaultHarness: String? = null,
     val defaultPermissionMode: String? = null,
     val defaultModel: String? = null,
@@ -717,8 +724,8 @@ data class NodeHarnessInfo(
 @Serializable
 data class NodeWorkspace(
     val id: String,
-    val name: String,
-    val path: String,
+    val name: String = "",
+    val path: String = "",
     val isGit: Boolean? = null,
     val defaultBranch: String? = null,
     val projectId: String? = null,
@@ -795,8 +802,10 @@ data class TakeoverRequest(
 @Serializable
 data class DesktopTarget(
     val id: String,
+    val canonicalId: String? = null,
     val name: String? = null,
     val local: Boolean? = null,
+    val isSelf: Boolean? = null,
     val selfControl: Boolean? = null,
     val hostId: String? = null,
     val slot: String? = null,
@@ -809,6 +818,8 @@ data class DesktopTarget(
     val outdated: Boolean? = null,
     val powerState: String? = null,
     val backend: String? = null,
+    val allowPeerView: Boolean? = null,
+    val allowPeerControl: Boolean? = null,
     val screen: ScreenState? = null,
 ) {
     val displayName: String get() = name?.takeIf { it.isNotBlank() } ?: id
@@ -835,6 +846,10 @@ data class DesktopStatus(
 
 @Serializable
 data class DesktopState(
+    val target: String? = null,
+    val isSelf: Boolean? = null,
+    val allowPeerView: Boolean? = null,
+    val allowPeerControl: Boolean? = null,
     val screen: ScreenState? = null,
     val takeovers: List<TakeoverRequest>? = null,
     val status: DesktopStatus? = null,
@@ -1424,6 +1439,51 @@ data class SyncConflictDetail(
 data class SyncConflictsResp(val items: List<SyncConflictDetail>? = null)
 
 @Serializable
+data class MeshPeerItem(
+    val id: String,
+    val name: String,
+    val isSelf: Boolean = false,
+    val online: Boolean = false,
+    val os: String? = null,
+    val arch: String? = null,
+    val version: String? = null,
+    val commit: String? = null,
+    val installKind: String? = null,
+    val minPeerVersion: String? = null,
+    val updateState: String? = null,
+    val selfBundleSupported: Boolean? = null,
+    val compatStatus: String? = null,
+    val compatReason: String? = null,
+    val requiredVersion: String? = null,
+    val scheduleMode: String = "auto",
+    val scheduleRank: Int = 0,
+    val priorityTier: String? = null,
+    val priorityWeight: Int? = null,
+    val onBattery: Boolean? = null,
+    val activeTaskCount: Int? = null,
+    val rttMs: Int? = null,
+    val allowPeerView: Boolean = true,
+    val allowPeerControl: Boolean = true,
+    val desktopTarget: String? = null,
+    val sourceKind: String? = null,
+    val canRemove: Boolean = false,
+    val workspaces: List<NodeWorkspace>? = null,
+    val harnesses: List<String>? = null,
+    val permissions: List<String>? = null,
+    val maxPermissionMode: String? = null,
+    val activeBots: List<ClusterBotBadge>? = null,
+    val lastSyncAt: String? = null,
+)
+
+@Serializable
+data class MeshDeviceScheduleResp(
+    val deviceOrder: List<String> = emptyList(),
+    val onDemandDevices: List<String> = emptyList(),
+    val updatedAt: String? = null,
+    val peers: List<MeshPeerItem>? = null,
+)
+
+@Serializable
 data class ClusterStatus(
     val selfHostId: String = "",
     val activeHostId: String = "",
@@ -1435,6 +1495,10 @@ data class ClusterStatus(
     val offline: Boolean? = null,
     val hosts: List<ClusterHostView> = emptyList(),
     val nodes: List<ClusterNodeView> = emptyList(),
+    val peers: List<MeshPeerItem>? = null,
+    val deviceOrder: List<String>? = null,
+    val onDemandDevices: List<String>? = null,
+    val deviceOrderUpdatedAt: String? = null,
     val mobileClients: List<ClusterMobileView> = emptyList(),
     val conflicts: List<SyncConflictDetail>? = null,
     val lastMergeSummary: String? = null,

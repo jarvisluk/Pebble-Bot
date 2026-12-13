@@ -1437,3 +1437,73 @@ func (s *HTTPServer) handlePeerDesktopInput(w http.ResponseWriter, r *http.Reque
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
+
+func (s *HTTPServer) handlePeerDesktopPermissions(w http.ResponseWriter, r *http.Request) {
+	if !s.peerDesktopViewAllowed() {
+		writeJSON(w, http.StatusForbidden, map[string]any{
+			"error": "peer screen viewing is disabled on this host",
+			"code":  "peer_view_disabled",
+		})
+		return
+	}
+	slot := strings.TrimSpace(r.URL.Query().Get("slot"))
+	ctx, cancel := context.WithTimeout(r.Context(), 6*time.Second)
+	defer cancel()
+	eng, err := s.localDeskPool().ForSlot(slot)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	lp, err := eng.Permissions(ctx)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	var resp desktop.PermissionsResponse
+	if lp != nil {
+		resp = *lp
+	}
+	if resp.Items == nil {
+		resp.Items = []desktop.PermissionItem{}
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *HTTPServer) handlePeerDesktopPermissionRequest(w http.ResponseWriter, r *http.Request) {
+	if !s.peerDesktopControlAllowed() {
+		writeJSON(w, http.StatusForbidden, map[string]any{
+			"error": "peer desktop control is disabled on this host",
+			"code":  "peer_control_disabled",
+		})
+		return
+	}
+	var body struct {
+		Slot         string `json:"slot"`
+		Permission   string `json:"permission"`
+		OpenSettings bool   `json:"openSettings"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&body); err != nil || strings.TrimSpace(body.Permission) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "permission is required"})
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+	eng, err := s.localDeskPool().ForSlot(body.Slot)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	rp, err := eng.RequestPermission(ctx, body.Permission, body.OpenSettings)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	var res desktop.PermissionRequestResult
+	if rp != nil {
+		res = *rp
+	}
+	if res.Items == nil {
+		res.Items = []desktop.PermissionItem{}
+	}
+	writeJSON(w, http.StatusOK, res)
+}

@@ -54,6 +54,9 @@ type clusterHostView struct {
 	AllowPeerControl    bool              `json:"allowPeerControl"`
 	PriorityTier        string            `json:"priorityTier,omitempty"`
 	PriorityWeight      int               `json:"priorityWeight,omitempty"`
+	OnBattery           bool              `json:"onBattery,omitempty"`
+	ActiveTaskCount     int               `json:"activeTaskCount,omitempty"`
+	Harnesses           []string          `json:"harnesses,omitempty"`
 	ActiveBots          []clusterBotBadge `json:"activeBots,omitempty"`
 }
 
@@ -148,6 +151,13 @@ type peerProbeResult struct {
 	meshListenAddrs     []string
 	meshRelayAddr       string
 	meshLink            string
+	allowPeerView       *bool
+	allowPeerControl    *bool
+	priorityTier        string
+	priorityWeight      int
+	onBattery           bool
+	activeTaskCount     int
+	harnesses           []string
 }
 
 func (s *HTTPServer) probePeerClusterStatus(ctx context.Context, p config.SyncPeerConfig) peerProbeResult {
@@ -184,18 +194,36 @@ func (s *HTTPServer) probePeerClusterStatus(ctx context.Context, p config.SyncPe
 		Version        string            `json:"version"`
 		MinPeerVersion string            `json:"minPeerVersion"`
 		Hosts          []struct {
-			HostID              string `json:"hostId"`
-			OS                  string `json:"os"`
-			Arch                string `json:"arch"`
-			Version             string `json:"version"`
-			Commit              string `json:"commit"`
-			InstallKind         string `json:"installKind"`
-			MinPeerVersion      string `json:"minPeerVersion"`
-			UpdateState         string `json:"updateState"`
-			SelfBundleSupported bool   `json:"selfBundleSupported"`
-			IsSelf              bool   `json:"isSelf"`
-			Online              bool   `json:"online"`
+			HostID              string   `json:"hostId"`
+			OS                  string   `json:"os"`
+			Arch                string   `json:"arch"`
+			Version             string   `json:"version"`
+			Commit              string   `json:"commit"`
+			InstallKind         string   `json:"installKind"`
+			MinPeerVersion      string   `json:"minPeerVersion"`
+			UpdateState         string   `json:"updateState"`
+			SelfBundleSupported bool     `json:"selfBundleSupported"`
+			IsSelf              bool     `json:"isSelf"`
+			Online              bool     `json:"online"`
+			AllowPeerView       *bool    `json:"allowPeerView"`
+			AllowPeerControl    *bool    `json:"allowPeerControl"`
+			PriorityTier        string   `json:"priorityTier"`
+			PriorityWeight      int      `json:"priorityWeight"`
+			OnBattery           bool     `json:"onBattery"`
+			ActiveTaskCount     int      `json:"activeTaskCount"`
+			Harnesses           []string `json:"harnesses"`
 		} `json:"hosts"`
+		Peers []struct {
+			ID               string   `json:"id"`
+			IsSelf           bool     `json:"isSelf"`
+			AllowPeerView    *bool    `json:"allowPeerView"`
+			AllowPeerControl *bool    `json:"allowPeerControl"`
+			PriorityTier     string   `json:"priorityTier"`
+			PriorityWeight   int      `json:"priorityWeight"`
+			OnBattery        bool     `json:"onBattery"`
+			ActiveTaskCount  int      `json:"activeTaskCount"`
+			Harnesses        []string `json:"harnesses"`
+		} `json:"peers"`
 		Mesh struct {
 			Enabled     bool     `json:"enabled"`
 			PeerID      string   `json:"peerId"`
@@ -249,6 +277,54 @@ func (s *HTTPServer) probePeerClusterStatus(ctx context.Context, p config.SyncPe
 			if h.SelfBundleSupported {
 				res.selfBundleSupported = true
 			}
+			if h.AllowPeerView != nil {
+				v := *h.AllowPeerView
+				res.allowPeerView = &v
+			}
+			if h.AllowPeerControl != nil {
+				c := *h.AllowPeerControl
+				res.allowPeerControl = &c
+			}
+			if h.PriorityTier != "" {
+				res.priorityTier = strings.TrimSpace(h.PriorityTier)
+			}
+			if h.PriorityWeight > 0 {
+				res.priorityWeight = h.PriorityWeight
+			}
+			res.onBattery = h.OnBattery
+			res.activeTaskCount = h.ActiveTaskCount
+			if len(h.Harnesses) > 0 {
+				res.harnesses = append([]string(nil), h.Harnesses...)
+			}
+		}
+	}
+	for _, peer := range payload.Peers {
+		pid := strings.TrimSpace(peer.ID)
+		if !(peer.IsSelf || (payload.SelfHostID != "" && pid == strings.TrimSpace(payload.SelfHostID)) || pid == p.ID) {
+			continue
+		}
+		if res.allowPeerView == nil && peer.AllowPeerView != nil {
+			v := *peer.AllowPeerView
+			res.allowPeerView = &v
+		}
+		if res.allowPeerControl == nil && peer.AllowPeerControl != nil {
+			c := *peer.AllowPeerControl
+			res.allowPeerControl = &c
+		}
+		if res.priorityTier == "" && peer.PriorityTier != "" {
+			res.priorityTier = strings.TrimSpace(peer.PriorityTier)
+		}
+		if res.priorityWeight == 0 && peer.PriorityWeight > 0 {
+			res.priorityWeight = peer.PriorityWeight
+		}
+		if len(res.harnesses) == 0 && len(peer.Harnesses) > 0 {
+			res.harnesses = append([]string(nil), peer.Harnesses...)
+		}
+		if !res.onBattery {
+			res.onBattery = peer.OnBattery
+		}
+		if res.activeTaskCount == 0 {
+			res.activeTaskCount = peer.ActiveTaskCount
 		}
 	}
 	if !res.activeHostOnline && activeID != "" && activeID == p.ID && role == cluster.RoleActive {
@@ -321,6 +397,13 @@ func (s *HTTPServer) evaluateFleetOwnership(ctx context.Context) {
 			MinPeerVersion:      pr.minPeerVersion,
 			UpdateState:         pr.updateState,
 			SelfBundleSupported: pr.selfBundleSupported,
+			AllowPeerView:       pr.allowPeerView,
+			AllowPeerControl:    pr.allowPeerControl,
+			PriorityTier:        pr.priorityTier,
+			PriorityWeight:      pr.priorityWeight,
+			OnBattery:           pr.onBattery,
+			ActiveTaskCount:     pr.activeTaskCount,
+			Harnesses:           append([]string(nil), pr.harnesses...),
 		}
 		if pr.online {
 			obs.LastSeenAt = now
@@ -341,6 +424,11 @@ func (s *HTTPServer) evaluateFleetOwnership(ctx context.Context) {
 			obs.CompatReason = prev.CompatReason
 			obs.RequiredVersion = prev.RequiredVersion
 			obs.Incompatible = prev.Incompatible
+			obs.AllowPeerView = prev.AllowPeerView
+			obs.AllowPeerControl = prev.AllowPeerControl
+			obs.PriorityTier = prev.PriorityTier
+			obs.PriorityWeight = prev.PriorityWeight
+			obs.Harnesses = append([]string(nil), prev.Harnesses...)
 		}
 		nextObs[p.ID] = obs
 		obsSlice = append(obsSlice, obs)
@@ -490,6 +578,8 @@ func (s *HTTPServer) handleClusterStatus(w http.ResponseWriter, r *http.Request)
 		selfNodeSettings.PriorityWeight = ns.PriorityWeight
 	}
 
+	localCap, capsByPeerID, extraMeshCaps := s.collectPeerCapsForStatus(r.Context())
+
 	hosts := []clusterHostView{
 		{
 			HostID:              selfHostID,
@@ -512,6 +602,9 @@ func (s *HTTPServer) handleClusterStatus(w http.ResponseWriter, r *http.Request)
 			AllowPeerControl:    s.peerDesktopControlAllowed(),
 			PriorityTier:        selfNodeSettings.PriorityTier,
 			PriorityWeight:      selfNodeSettings.PriorityWeight,
+			OnBattery:           localCap.OnBattery,
+			ActiveTaskCount:     localCap.ActiveTasks,
+			Harnesses:           localCap.ReadyHarnesses(),
 			ActiveBots:          botsByDevice[selfHostID],
 		},
 	}
@@ -538,6 +631,14 @@ func (s *HTTPServer) handleClusterStatus(w http.ResponseWriter, r *http.Request)
 			pState = cluster.RoleActive
 		}
 		obs := peerObsSnap[p.ID]
+		peerAllowView := true
+		if obs.AllowPeerView != nil {
+			peerAllowView = *obs.AllowPeerView
+		}
+		peerAllowControl := peerAllowView
+		if obs.AllowPeerControl != nil {
+			peerAllowControl = *obs.AllowPeerControl
+		}
 		hosts = append(hosts, clusterHostView{
 			HostID:              p.ID,
 			Name:                label,
@@ -557,8 +658,13 @@ func (s *HTTPServer) handleClusterStatus(w http.ResponseWriter, r *http.Request)
 			RoleState:           pState,
 			Online:              obs.Online,
 			LastSyncAt:          lastSyncAt,
-			AllowPeerView:       true,
-			AllowPeerControl:    true,
+			AllowPeerView:       peerAllowView,
+			AllowPeerControl:    peerAllowControl,
+			PriorityTier:        obs.PriorityTier,
+			PriorityWeight:      obs.PriorityWeight,
+			OnBattery:           obs.OnBattery,
+			ActiveTaskCount:     obs.ActiveTaskCount,
+			Harnesses:           append([]string(nil), obs.Harnesses...),
 			ActiveBots:          botsByDevice["host:"+p.ID],
 		})
 	}
@@ -638,23 +744,37 @@ func (s *HTTPServer) handleClusterStatus(w http.ResponseWriter, r *http.Request)
 		conflicts = []state.SyncConflict{}
 	}
 
+	meshPeers, schedSnap := s.buildMeshPeersView(selfHostID, hosts, nodesOut, localCap, capsByPeerID, extraMeshCaps, botsByDevice)
+	deviceOrder := schedSnap.DeviceOrder
+	if deviceOrder == nil {
+		deviceOrder = []string{}
+	}
+	onDemandDevices := schedSnap.OnDemandDevices
+	if onDemandDevices == nil {
+		onDemandDevices = []string{}
+	}
+
 	writeJSON(w, http.StatusOK, map[string]any{
-		"selfHostId":       selfHostID,
-		"activeHostId":     activeHostID,
-		"roleState":        roleState,
-		"version":          selfVersion,
-		"minPeerVersion":   protocol.MinPeerVersion,
-		"minNodeVersion":   protocol.MinNodeVersion,
-		"minClientVersion": protocol.MinClientVersion,
-		"offline":          roleState == cluster.RoleOfflineLocal,
-		"hosts":            hosts,
-		"nodes":            nodesOut,
-		"mobileClients":    mobiles,
-		"conflicts":        conflicts,
-		"lastSync":         syncSt.LastSync,
-		"lastMergeSummary": lastMergeSummary,
-		"lastMergedAt":     lastMergedAt,
-		"mesh":             s.meshStatus(),
+		"selfHostId":           selfHostID,
+		"activeHostId":         activeHostID,
+		"roleState":            roleState,
+		"version":              selfVersion,
+		"minPeerVersion":       protocol.MinPeerVersion,
+		"minNodeVersion":       protocol.MinNodeVersion,
+		"minClientVersion":     protocol.MinClientVersion,
+		"offline":              roleState == cluster.RoleOfflineLocal,
+		"hosts":                hosts,
+		"nodes":                nodesOut,
+		"peers":                meshPeers,
+		"deviceOrder":          deviceOrder,
+		"onDemandDevices":      onDemandDevices,
+		"deviceOrderUpdatedAt": schedSnap.UpdatedAt,
+		"mobileClients":        mobiles,
+		"conflicts":            conflicts,
+		"lastSync":             syncSt.LastSync,
+		"lastMergeSummary":     lastMergeSummary,
+		"lastMergedAt":         lastMergedAt,
+		"mesh":                 s.meshStatus(),
 	})
 }
 

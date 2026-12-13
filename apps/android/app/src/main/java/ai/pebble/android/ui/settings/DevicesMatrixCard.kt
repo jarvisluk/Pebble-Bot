@@ -4,65 +4,63 @@ import android.app.KeyguardManager
 import android.content.Context
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.AssistChipDefaults
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.PathEffect
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import ai.pebble.android.data.ClusterHostView
+import androidx.compose.ui.zIndex
 import ai.pebble.android.data.ClusterStatus
-import ai.pebble.android.data.NodeInfo
+import ai.pebble.android.data.MeshPeerItem
 import ai.pebble.android.data.PebbleStore
 import ai.pebble.android.data.SyncConflictDetail
 import ai.pebble.android.data.errText
@@ -76,7 +74,6 @@ import ai.pebble.android.ui.theme.PebbleIcons
 import ai.pebble.android.ui.theme.SectionCard
 import ai.pebble.android.ui.theme.SectionHeader
 import ai.pebble.android.ui.theme.TagPill
-import ai.pebble.android.ui.theme.colorFromHex
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -90,14 +87,19 @@ fun DevicesMatrixCard(
 ) {
     val p = LocalPalette.current
     val context = LocalContext.current
+    val density = LocalDensity.current
     val scope = rememberCoroutineScope()
 
-    var selectedHost by remember { mutableStateOf<ClusterHostView?>(null) }
-    var selectedNode by remember { mutableStateOf<NodeInfo?>(null) }
+    var selectedPeerId by remember { mutableStateOf<String?>(null) }
     var showConflicts by remember { mutableStateOf(false) }
     var showJoinWizard by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
+    var autoOrderOverride by remember { mutableStateOf<List<MeshPeerItem>?>(null) }
+    var draggedPeerId by remember { mutableStateOf<String?>(null) }
+    var dragOffsetY by remember { mutableFloatStateOf(0f) }
+    val rowHeights = remember { mutableStateMapOf<String, Int>() }
     var pendingAuthAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+    val rowGapPx = with(density) { 8.dp.roundToPx() }
 
     val keyguardLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult(),
@@ -113,7 +115,7 @@ fun DevicesMatrixCard(
         val km = context.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
         @Suppress("DEPRECATION")
         val intent = if (km != null && km.isDeviceSecure) {
-            km.createConfirmDeviceCredentialIntent(store.t("devicesCardTitle"), reason)
+            km.createConfirmDeviceCredentialIntent(store.t("meshDevicesTitle"), reason)
         } else {
             null
         }
@@ -133,46 +135,111 @@ fun DevicesMatrixCard(
     }
 
     val cluster: ClusterStatus? = store.clusterStatus
-    val activeHostId = cluster?.activeHostId.orEmpty()
-    val hosts: List<ClusterHostView> = remember(cluster, store.activeServer, store.online) {
-        val raw = cluster?.hosts.orEmpty()
-        if (raw.isNotEmpty()) {
-            raw.sortedBy { it.priority }
-        } else {
-            listOf(
-                ClusterHostView(
-                    hostId = cluster?.selfHostId?.takeIf { it.isNotBlank() } ?: "local",
-                    name = store.activeServer?.label ?: store.t("localDesktopName"),
-                    priority = 1,
-                    rank = 1,
-                    isSelf = true,
-                    roleState = "active",
-                    online = store.online,
-                )
-            )
+    val peers = remember(cluster, store.activeServer, store.online, store.nodes, store.langRevision) {
+        resolveMeshPeers(cluster, store)
+    }
+    val baseAutoPeers = remember(peers) { peers.filter { it.scheduleMode == "auto" } }
+    val autoPeers = remember(baseAutoPeers, autoOrderOverride) {
+        val override = autoOrderOverride ?: return@remember baseAutoPeers
+        val byId = baseAutoPeers.associateBy { it.id }
+        val ordered = override.mapNotNull { byId[it.id] }
+        val seen = ordered.map { it.id }.toSet()
+        ordered + baseAutoPeers.filter { it.id !in seen }
+    }
+    val onDemandPeers = remember(peers) { peers.filter { it.scheduleMode == "on_demand" } }
+    val clientOnlyPeers = remember(peers) { peers.filter { it.scheduleMode == "client_only" } }
+    val latestBaseAutoPeers by rememberUpdatedState(baseAutoPeers)
+    val latestAutoPeers by rememberUpdatedState(autoPeers)
+    val latestOnDemandPeers by rememberUpdatedState(onDemandPeers)
+
+    val conflictCount = maxOf(cluster?.conflicts?.count { it.status == "unresolved" } ?: 0, store.syncConflicts.size)
+    val incompatibleCount = peers.count { it.compatStatus == "incompatible" }
+    val offlineMode = cluster?.offline == true || cluster?.roleState == "offline_local"
+    val selfPeer = peers.firstOrNull { it.isSelf }
+    val selfVersion = cluster?.version?.takeIf { it.isNotBlank() } ?: selfPeer?.version.orEmpty()
+    val selfCanUpdate = selfPeer?.selfBundleSupported ?: (store.updateStatus?.selfUpdateSupported == true)
+
+    fun submitAutoOrder(ids: List<String>, onDemandIds: List<String>) {
+        if (busy) return
+        busy = true
+        onError("")
+        onSaved("")
+        scope.launch {
+            try {
+                store.reorderMeshDevices(ids, onDemandDevices = onDemandIds)
+                autoOrderOverride = null
+                onSaved(store.t("meshOrderSaved"))
+            } catch (e: Throwable) {
+                autoOrderOverride = null
+                onError(errText(e, store.t("saveFailed")))
+            } finally {
+                busy = false
+            }
         }
     }
-    val nodes = store.nodes
-    val conflictCount = maxOf(cluster?.conflicts?.count { it.status == "unresolved" } ?: 0, store.syncConflicts.size)
-    val incompatibleCount = hosts.count { it.compatStatus == "incompatible" } + nodes.count { it.compatStatus == "incompatible" }
-    val offlineMode = cluster?.offline == true || cluster?.roleState == "offline_local"
-    val selfHost = hosts.firstOrNull { it.isSelf }
-    val selfVersion = cluster?.version?.takeIf { it.isNotBlank() } ?: selfHost?.version.orEmpty()
-    val selfCanUpdate = selfHost?.selfBundleSupported ?: (store.updateStatus?.selfUpdateSupported == true)
 
-    val activeTaskNodeIds = remember(store.tasks) {
-        store.tasks.values.flatten()
-            .filter { it.isActive && !it.deviceId.isNullOrBlank() && it.deviceId != "local" }
-            .mapNotNull { it.deviceId }
-            .toSet()
+    fun moveAutoPeer(peerId: String, delta: Int) {
+        val ids = autoPeers.map { it.id }.toMutableList()
+        val idx = ids.indexOf(peerId)
+        val next = idx + delta
+        if (idx < 0 || next !in ids.indices) return
+        val moved = ids.removeAt(idx)
+        ids.add(next, moved)
+        submitAutoOrder(ids, onDemandPeers.map { it.id })
     }
-    val activeBotAccentHex = remember(store.bots, store.tasks) {
-        val activeBotId = store.tasks.values.flatten().firstOrNull { it.isActive }?.botId
-        store.bots.firstOrNull { it.id == activeBotId }?.color
+
+    fun changeScheduleMode(peerId: String, mode: String) {
+        if (busy) return
+        busy = true
+        onError("")
+        onSaved("")
+        scope.launch {
+            try {
+                store.setPeerScheduleMode(peerId, mode)
+                autoOrderOverride = null
+                onSaved(store.t("settingsSaved"))
+            } catch (e: Throwable) {
+                onError(errText(e, store.t("saveFailed")))
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    fun handleDragDelta(peerId: String, dy: Float) {
+        dragOffsetY += dy
+        val list = (autoOrderOverride ?: latestAutoPeers).toMutableList()
+        while (true) {
+            val curIdx = list.indexOfFirst { it.id == peerId }
+            if (curIdx < 0) break
+            if (dragOffsetY > 0f && curIdx < list.lastIndex) {
+                val nextId = list[curIdx + 1].id
+                val step = ((rowHeights[nextId] ?: 160).coerceAtLeast(96) + rowGapPx).toFloat()
+                if (dragOffsetY > step * 0.55f) {
+                    val moved = list.removeAt(curIdx)
+                    list.add(curIdx + 1, moved)
+                    autoOrderOverride = list.toList()
+                    dragOffsetY -= step
+                    continue
+                }
+            }
+            if (dragOffsetY < 0f && curIdx > 0) {
+                val prevId = list[curIdx - 1].id
+                val step = ((rowHeights[prevId] ?: 160).coerceAtLeast(96) + rowGapPx).toFloat()
+                if (dragOffsetY < -step * 0.55f) {
+                    val moved = list.removeAt(curIdx)
+                    list.add(curIdx - 1, moved)
+                    autoOrderOverride = list.toList()
+                    dragOffsetY += step
+                    continue
+                }
+            }
+            break
+        }
     }
 
     SectionHeader(
-        title = store.t("devicesCardTitle"),
+        title = store.t("meshDevicesTitle"),
         trailing = {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 if (conflictCount > 0) {
@@ -196,6 +263,7 @@ fun DevicesMatrixCard(
                     )
                 }
                 IconButton(
+                    enabled = !busy,
                     onClick = {
                         if (busy) return@IconButton
                         busy = true
@@ -226,6 +294,62 @@ fun DevicesMatrixCard(
             modifier = Modifier.padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            val meshInfo = cluster?.mesh ?: store.meshStatus ?: store.settings?.mesh
+            val onlineCount = peers.count { it.online }
+            val meshStatusText = when {
+                meshInfo?.enabled == true -> store.t("meshEncryptedLabel")
+                offlineMode -> store.t("devicesRunningOffline")
+                else -> store.t("online")
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(p.s1)
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(
+                            when {
+                                meshInfo?.enabled == true -> p.sageInk
+                                offlineMode -> p.danger
+                                else -> p.mute
+                            },
+                        ),
+                )
+                Text(
+                    text = store.t(
+                        "meshSummaryStrip",
+                        mapOf(
+                            "online" to onlineCount,
+                            "total" to peers.size,
+                            "status" to meshStatusText,
+                        ),
+                    ),
+                    color = p.text,
+                    fontSize = PebbleFont.caption,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                meshInfo?.peerId?.trim()?.takeIf { it.isNotEmpty() }?.let { pid ->
+                    Text(
+                        text = pid.take(8),
+                        color = p.mute,
+                        fontSize = PebbleFont.caption,
+                        fontFamily = MonoFont,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+
             if (offlineMode) {
                 Row(
                     modifier = Modifier
@@ -265,181 +389,195 @@ fun DevicesMatrixCard(
                 }
             }
 
-            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-                val wide = maxWidth >= 520.dp
-                if (wide) {
-                    val rowCount = maxOf(hosts.size, maxOf(nodes.size, 1))
-                    val rowHeightDp = 56.dp
-                    val rowGapDp = 8.dp
-                    val canvasHeight = rowHeightDp * rowCount + rowGapDp * maxOf(0, rowCount - 1)
-                    val activeHostIndex = hosts.indexOfFirst { isHostActive(it, activeHostId) }.let { if (it >= 0) it else 0 }
-                    val accentColor = activeBotAccentHex?.let { colorFromHex(it) } ?: p.text
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.Top,
-                    ) {
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(rowGapDp),
-                        ) {
-                            Text(
-                                text = store.t("devicesBotHosts"),
-                                color = p.mute,
-                                fontSize = PebbleFont.caption,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                            hosts.forEachIndexed { idx, h ->
-                                HostMatrixPill(
-                                    store = store,
-                                    host = h,
-                                    rank = idx + 1,
-                                    isActive = isHostActive(h, activeHostId),
-                                    canMoveUp = idx > 0,
-                                    canMoveDown = idx < hosts.lastIndex,
-                                    onMove = { delta ->
-                                        val ids = hosts.map { it.hostId }.toMutableList()
-                                        val targetIdx = idx + delta
-                                        if (targetIdx in ids.indices) {
-                                            val moved = ids.removeAt(idx)
-                                            ids.add(targetIdx, moved)
-                                            scope.launch {
-                                                runCatching {
-                                                    store.reorderClusterHosts(ids)
-                                                    store.refreshClusterStatus()
-                                                }.onFailure { onError(errText(it, store.t("opFailed"))) }
-                                            }
-                                        }
-                                    },
-                                    onClick = { selectedHost = h },
-                                )
-                            }
-                        }
-
-                        Box(
-                            modifier = Modifier
-                                .width(52.dp)
-                                .padding(top = 22.dp)
-                                .height(canvasHeight),
-                        ) {
-                            val idleStroke = p.s3
-                            val activeStroke = accentColor
-                            Canvas(modifier = Modifier.fillMaxSize()) {
-                                val stepPx = (rowHeightDp + rowGapDp).toPx()
-                                val halfRowPx = rowHeightDp.toPx() / 2f
-                                val startY = activeHostIndex * stepPx + halfRowPx
-                                val x0 = 0f
-                                val x1 = size.width
-                                val k = (x1 - x0) * 0.48f
-                                val dash = PathEffect.dashPathEffect(floatArrayOf(10f, 8f), 0f)
-
-                                nodes.forEachIndexed { nIdx, node ->
-                                    val endY = nIdx * stepPx + halfRowPx
-                                    val isTaskLink = node.id in activeTaskNodeIds
-                                    val path = Path().apply {
-                                        moveTo(x0, startY)
-                                        cubicTo(x0 + k, startY, x1 - k, endY, x1, endY)
-                                    }
-                                    drawPath(
-                                        path = path,
-                                        color = if (isTaskLink) activeStroke else idleStroke,
-                                        style = Stroke(
-                                            width = if (isTaskLink) 3.5f else 2f,
-                                            cap = StrokeCap.Round,
-                                            pathEffect = if (node.connected == true) null else dash,
-                                        ),
-                                    )
-                                }
-                            }
-                        }
-
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(rowGapDp),
-                        ) {
-                            Text(
-                                text = store.t("devicesOtherNodes"),
-                                color = p.mute,
-                                fontSize = PebbleFont.caption,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                            if (nodes.isEmpty()) {
-                                Box(
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = store.t("meshAutoScheduleGroup"),
+                    color = p.mute,
+                    fontSize = PebbleFont.caption,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    text = store.t("meshDevicesHint"),
+                    color = p.mute,
+                    fontSize = PebbleFont.caption,
+                )
+                if (autoPeers.isEmpty()) {
+                    Text(
+                        text = store.t("noRemoteNodes"),
+                        color = p.mute,
+                        fontSize = PebbleFont.secondary,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(PebbleDimens.rowShape)
+                            .background(p.s1)
+                            .padding(12.dp),
+                    )
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        autoPeers.forEachIndexed { idx, peer ->
+                            key(peer.id) {
+                                val isDragging = draggedPeerId == peer.id
+                                val shape = RoundedCornerShape(12.dp)
+                                Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .clip(PebbleDimens.rowShape)
-                                        .background(p.s1)
-                                        .padding(12.dp),
+                                        .onSizeChanged { rowHeights[peer.id] = it.height }
+                                        .zIndex(if (isDragging) 1f else 0f)
+                                        .graphicsLayer {
+                                            translationY = if (isDragging) dragOffsetY else 0f
+                                            alpha = if (isDragging) 0.92f else 1f
+                                        }
+                                        .clip(shape)
+                                        .background(if (peer.isSelf) p.s1 else p.page)
+                                        .border(0.5.dp, if (isDragging) p.accent else if (peer.isSelf) p.s3 else p.s2, shape),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .pointerInput(peer.id, autoPeers.size, busy) {
+                                                if (autoPeers.size <= 1 || busy) return@pointerInput
+                                                detectDragGestures(
+                                                    onDragStart = {
+                                                        draggedPeerId = peer.id
+                                                        dragOffsetY = 0f
+                                                        if (autoOrderOverride == null) {
+                                                            autoOrderOverride = latestAutoPeers
+                                                        }
+                                                    },
+                                                    onDragEnd = {
+                                                        val finalIds = autoOrderOverride?.map { it.id }
+                                                        val currentIds = latestBaseAutoPeers.map { it.id }
+                                                        draggedPeerId = null
+                                                        dragOffsetY = 0f
+                                                        if (finalIds != null && finalIds != currentIds) {
+                                                            submitAutoOrder(finalIds, latestOnDemandPeers.map { it.id })
+                                                        } else {
+                                                            autoOrderOverride = null
+                                                        }
+                                                    },
+                                                    onDragCancel = {
+                                                        draggedPeerId = null
+                                                        dragOffsetY = 0f
+                                                        autoOrderOverride = null
+                                                    },
+                                                    onDrag = { change, dragAmount ->
+                                                        change.consume()
+                                                        handleDragDelta(peer.id, dragAmount.y)
+                                                    },
+                                                )
+                                            },
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(
+                                            painter = painterResource(PebbleIcons.SwapVert),
+                                            contentDescription = store.t("meshDevicesTitle"),
+                                            tint = p.mute,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
+
+                                    Row(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 48.dp)
+                                            .clickable { selectedPeerId = peer.id }
+                                            .padding(end = 10.dp, top = 8.dp, bottom = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        TagPill("#${idx + 1}", p.s2, if (peer.online) p.text else p.mute)
+                                        PeerRowBody(store = store, cluster = cluster, peer = peer, modifier = Modifier.weight(1f))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (onDemandPeers.isNotEmpty()) {
+                CardDivider()
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = store.t("meshOnDemandGroup"),
+                        color = p.mute,
+                        fontSize = PebbleFont.caption,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text = store.t("meshOnDemandHint"),
+                        color = p.mute,
+                        fontSize = PebbleFont.caption,
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        onDemandPeers.forEach { peer ->
+                            val shape = RoundedCornerShape(12.dp)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .clip(shape)
+                                        .background(p.page)
+                                        .border(0.5.dp, p.s2, shape)
+                                        .clickable { selectedPeerId = peer.id }
+                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    PeerRowBody(store = store, cluster = cluster, peer = peer, modifier = Modifier.weight(1f))
+                                }
+                                OutlinedButton(
+                                    enabled = !busy,
+                                    onClick = { changeScheduleMode(peer.id, "auto") },
+                                    modifier = Modifier.heightIn(min = 48.dp),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                                 ) {
                                     Text(
-                                        text = store.t("devicesNoOtherNodes"),
-                                        color = p.mute,
+                                        text = store.t("meshMoveToAuto"),
+                                        color = p.text,
                                         fontSize = PebbleFont.caption,
-                                    )
-                                }
-                            } else {
-                                nodes.forEach { n ->
-                                    NodeMatrixPill(
-                                        store = store,
-                                        node = n,
-                                        hasActiveTask = n.id in activeTaskNodeIds,
-                                        onClick = { selectedNode = n },
                                     )
                                 }
                             }
                         }
                     }
-                } else {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text(
-                            text = store.t("devicesBotHosts"),
-                            color = p.mute,
-                            fontSize = PebbleFont.caption,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        hosts.forEachIndexed { idx, h ->
-                            HostMatrixPill(
-                                store = store,
-                                host = h,
-                                rank = idx + 1,
-                                isActive = isHostActive(h, activeHostId),
-                                canMoveUp = idx > 0,
-                                canMoveDown = idx < hosts.lastIndex,
-                                onMove = { delta ->
-                                    val ids = hosts.map { it.hostId }.toMutableList()
-                                    val targetIdx = idx + delta
-                                    if (targetIdx in ids.indices) {
-                                        val moved = ids.removeAt(idx)
-                                        ids.add(targetIdx, moved)
-                                        scope.launch {
-                                            runCatching {
-                                                store.reorderClusterHosts(ids)
-                                                store.refreshClusterStatus()
-                                            }.onFailure { onError(errText(it, store.t("opFailed"))) }
-                                        }
-                                    }
-                                },
-                                onClick = { selectedHost = h },
-                            )
-                        }
+                }
+            }
 
-                        if (nodes.isNotEmpty()) {
-                            CardDivider()
+            if (clientOnlyPeers.isNotEmpty() || cluster?.mobileClients.orEmpty().isNotEmpty()) {
+                CardDivider()
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = store.t("meshMobileCompanions"),
+                        color = p.mute,
+                        fontSize = PebbleFont.caption,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.align(Alignment.CenterVertically),
+                    )
+                    clientOnlyPeers.forEach { peer ->
+                        OutlinedButton(
+                            onClick = { selectedPeerId = peer.id },
+                            modifier = Modifier.heightIn(min = 48.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        ) {
                             Text(
-                                text = store.t("devicesOtherNodes"),
-                                color = p.mute,
+                                text = "${peer.name.ifBlank { peer.id }} · ${store.t("meshScheduleClientOnly")}",
+                                color = if (peer.online) p.sageInk else p.mute,
                                 fontSize = PebbleFont.caption,
-                                fontWeight = FontWeight.SemiBold,
                             )
-                            nodes.forEach { n ->
-                                NodeMatrixPill(
-                                    store = store,
-                                    node = n,
-                                    hasActiveTask = n.id in activeTaskNodeIds,
-                                    onClick = { selectedNode = n },
-                                )
-                            }
                         }
+                    }
+                    cluster?.mobileClients.orEmpty().forEach { m ->
+                        TagPill(m.name, p.s1, p.text2)
                     }
                 }
             }
@@ -450,14 +588,6 @@ fun DevicesMatrixCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Icon(painterResource(PebbleIcons.Devices), contentDescription = null, tint = p.mute, modifier = Modifier.size(16.dp))
-                Text(
-                    text = store.t("devicesMobileEntries"),
-                    color = p.text2,
-                    fontSize = PebbleFont.caption,
-                    fontWeight = FontWeight.Medium,
-                    modifier = Modifier.weight(1f),
-                )
                 val tsOn = store.hostTailscale?.state == "running"
                 val tcOn = store.tailcat?.state == "ready"
                 val routeText = when {
@@ -466,14 +596,7 @@ fun DevicesMatrixCard(
                     else -> store.t("httpLan")
                 }
                 TagPill(routeText, p.s1, p.text2)
-            }
-
-            CardDivider()
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
+                Spacer(Modifier.weight(1f))
                 FilledTonalButton(
                     onClick = { showJoinWizard = true },
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
@@ -490,266 +613,65 @@ fun DevicesMatrixCard(
         }
     }
 
-    selectedHost?.let { host ->
-        val active = isHostActive(host, activeHostId)
-        val hostTier = host.priorityTier?.takeIf { it.isNotBlank() }
-            ?: if (host.isSelf) store.settings?.node?.priorityTier else null
-        ModalBottomSheet(
-            onDismissRequest = { selectedHost = null },
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            containerColor = p.card,
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = host.name.ifBlank { host.hostId },
-                        color = p.text,
-                        fontSize = PebbleFont.title,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                    if (!hostTier.isNullOrBlank() || host.isSelf) {
-                        NodePriorityBadge(store = store, tier = hostTier)
+    val liveSelectedPeer = selectedPeerId?.let { targetId -> peers.firstOrNull { it.id == targetId } }
+    if (liveSelectedPeer != null) {
+        val autoIdx = autoPeers.indexOfFirst { it.id == liveSelectedPeer.id }
+        PeerDetailSheet(
+            store = store,
+            peer = liveSelectedPeer,
+            autoIndex = autoIdx,
+            autoTotal = autoPeers.size,
+            selfVersion = selfVersion,
+            selfCanUpdate = selfCanUpdate,
+            minPeerVersion = cluster?.minPeerVersion,
+            minNodeVersion = cluster?.minNodeVersion,
+            busy = busy,
+            onDismiss = { selectedPeerId = null },
+            onMoveAutoPeer = { id, delta -> moveAutoPeer(id, delta) },
+            onChangeScheduleMode = { id, mode -> changeScheduleMode(id, mode) },
+            onOpenDesktop = { target -> onOpenDesktop(target) },
+            onPullUpdate = { targetPeer ->
+                val peerVer = targetPeer.version?.trim().orEmpty()
+                busy = true
+                scope.launch {
+                    store.applyUpdate(fromPeer = targetPeer.id)
+                    val st = store.updateStatus
+                    if (st?.state == "error") {
+                        onError(st.error?.takeIf { it.isNotBlank() } ?: store.t("updateErrApply"))
+                    } else {
+                        onSaved(
+                            store.t(
+                                "devicesPullUpdateStarted",
+                                mapOf("version" to peerVer, "host" to targetPeer.name.ifBlank { targetPeer.id }),
+                            ),
+                        )
+                        runCatching { store.refreshClusterStatus() }
                     }
-                    TagPill("#${host.rank}", p.s1, p.text2)
-                    TagPill(
-                        text = if (!host.online) store.t("devicesOfflineHost") else if (active) store.t("devicesActiveHost") else store.t("devicesStandbyHost"),
-                        bg = if (active && host.online) p.sage else p.s1,
-                        fg = if (active && host.online) p.sageInk else p.text2,
-                    )
+                    busy = false
                 }
-
-                val meta = listOfNotNull(host.os?.takeIf { it.isNotBlank() }, host.arch?.takeIf { it.isNotBlank() }).joinToString("/")
-                if (meta.isNotEmpty()) {
-                    Text(meta, color = p.text2, fontSize = PebbleFont.secondary, fontFamily = MonoFont)
-                }
-
-                val verTag = host.version?.takeIf { it.isNotBlank() }?.let { "v$it" }.orEmpty()
-                val hostExtra = when {
-                    isActiveUpdateState(host.updateState) -> store.t("devicesUpdatingState")
-                    host.compatStatus == "incompatible" -> {
-                        val minVer = host.requiredVersion?.takeIf { it.isNotBlank() } ?: cluster?.minPeerVersion.orEmpty()
-                        if (host.compatReason == "local_version_too_old") {
-                            store.t("devicesCompatIncompatibleLocal", mapOf("min" to minVer))
-                        } else {
-                            store.t("devicesCompatIncompatiblePeer", mapOf("min" to minVer))
-                        }
-                    }
-                    host.compatStatus == "outdated" -> store.t("devicesCompatOutdated")
-                    else -> ""
-                }
-                val verLine = listOf(verTag, hostExtra).filter { it.isNotBlank() }.joinToString(" · ")
-                if (verLine.isNotEmpty()) {
-                    Text(
-                        text = "${store.t("devicesVersion")}: $verLine",
-                        color = if (host.compatStatus == "incompatible") p.danger else p.text2,
-                        fontSize = PebbleFont.secondary,
-                    )
-                }
-
-                if (host.isSelf) {
-                    CardDivider()
-                    NodePriorityPickerRow(
-                        store = store,
-                        currentTier = hostTier,
-                        enabled = store.isConnected && !busy,
-                        saving = busy,
-                        onSelectTier = { tier ->
-                            busy = true
+            },
+            onRemovePeer = { targetPeer ->
+                val hid = targetPeer.id
+                val hostLabel = targetPeer.name.ifBlank { targetPeer.id }
+                onConfirm(
+                    ConfirmItem(
+                        title = store.t("devicesRemoveHostConfirmTitle", mapOf("name" to hostLabel)),
+                        message = store.t("devicesRemoveHostConfirmDesc"),
+                    ) {
+                        requireLocalAuthThen(store.t("devicesRemoveAuthReason")) {
                             scope.launch {
                                 runCatching {
-                                    store.updateLocalNodePriority(tier)
-                                    val refreshed = store.clusterStatus?.hosts?.firstOrNull { it.hostId == host.hostId }
-                                    selectedHost = refreshed ?: host.copy(priorityTier = tier)
-                                    onSaved(store.t("settingsSaved"))
-                                }.onFailure { onError(errText(it, store.t("saveFailed"))) }
-                                busy = false
+                                    store.removeClusterHost(hid, confirmLocalAuth = true)
+                                    store.refreshClusterStatus()
+                                    selectedPeerId = null
+                                    onSaved(store.t("devicesRemoved"))
+                                }.onFailure { onError(errText(it, store.t("opFailed"))) }
                             }
-                        },
-                    )
-                }
-
-                val peerVer = host.version?.trim().orEmpty()
-                val canPullFromPeer = !host.isSelf &&
-                    host.online &&
-                    selfCanUpdate &&
-                    peerVer.isNotEmpty() &&
-                    selfVersion.isNotEmpty() &&
-                    PebbleStore.isSemVerNewer(peerVer, selfVersion)
-
-                val targetId = if (host.isSelf) "local" else "host:${host.hostId}"
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Button(
-                        onClick = {
-                            selectedHost = null
-                            onOpenDesktop(targetId)
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = p.accent, contentColor = p.onAccent),
-                    ) {
-                        Text(store.t("devicesOpenDesktop"), fontSize = PebbleFont.secondary)
-                    }
-                    if (canPullFromPeer) {
-                        OutlinedButton(
-                            enabled = !busy,
-                            onClick = {
-                                busy = true
-                                scope.launch {
-                                    store.applyUpdate(fromPeer = host.hostId)
-                                    val st = store.updateStatus
-                                    if (st?.state == "error") {
-                                        onError(st.error?.takeIf { it.isNotBlank() } ?: store.t("updateErrApply"))
-                                    } else {
-                                        onSaved(
-                                            store.t(
-                                                "devicesPullUpdateStarted",
-                                                mapOf("version" to peerVer, "host" to host.name.ifBlank { host.hostId }),
-                                            ),
-                                        )
-                                        runCatching { store.refreshClusterStatus() }
-                                    }
-                                    busy = false
-                                }
-                            },
-                        ) {
-                            Text(
-                                text = store.t("devicesPullUpdateFromPeer", mapOf("version" to peerVer)),
-                                color = p.text,
-                                fontSize = PebbleFont.secondary,
-                            )
-                        }
-                    }
-                    if (!host.isSelf && hosts.size > 1) {
-                        OutlinedButton(
-                            onClick = {
-                                val hid = host.hostId
-                                val hostLabel = host.name.ifBlank { host.hostId }
-                                onConfirm(
-                                    ConfirmItem(
-                                        title = store.t("devicesRemoveHostConfirmTitle", mapOf("name" to hostLabel)),
-                                        message = store.t("devicesRemoveHostConfirmDesc"),
-                                    ) {
-                                        requireLocalAuthThen(store.t("devicesRemoveAuthReason")) {
-                                            scope.launch {
-                                                runCatching {
-                                                    store.removeClusterHost(hid, confirmLocalAuth = true)
-                                                    store.refreshClusterStatus()
-                                                    selectedHost = null
-                                                    onSaved(store.t("devicesRemoved"))
-                                                }.onFailure { onError(errText(it, store.t("opFailed"))) }
-                                            }
-                                        }
-                                    },
-                                )
-                            },
-                        ) {
-                            Text(store.t("devicesRemoveHost"), color = p.danger, fontSize = PebbleFont.secondary)
-                        }
-                    }
-                }
-                Spacer(Modifier.height(16.dp))
-            }
-        }
-    }
-
-    selectedNode?.let { node ->
-        ModalBottomSheet(
-            onDismissRequest = { selectedNode = null },
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            containerColor = p.card,
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = node.name ?: node.id,
-                        color = p.text,
-                        fontSize = PebbleFont.title,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                    NodePriorityBadge(store = store, tier = node.priorityTier)
-                    val on = node.connected == true
-                    TagPill(
-                        text = store.t(if (on) "online" else "offline"),
-                        bg = if (on) p.sage else p.s2,
-                        fg = if (on) p.sageInk else p.text2,
-                    )
-                }
-                val rttSuffix = node.rttMs?.takeIf { it > 0 }?.let { " · ${it}ms" }.orEmpty()
-                Text(
-                    text = "${node.os.orEmpty()}/${node.arch.orEmpty()}$rttSuffix",
-                    color = p.text2,
-                    fontSize = PebbleFont.secondary,
-                    fontFamily = MonoFont,
-                )
-                val nodeVerTag = node.version?.takeIf { it.isNotBlank() }?.let { "v$it" }.orEmpty()
-                val nodeExtra = when {
-                    isActiveUpdateState(node.updateState) -> store.t("devicesUpdatingState")
-                    node.compatStatus == "incompatible" -> {
-                        val minVer = node.requiredVersion?.takeIf { it.isNotBlank() } ?: cluster?.minNodeVersion.orEmpty()
-                        store.t("devicesCompatIncompatiblePeer", mapOf("min" to minVer))
-                    }
-                    node.compatStatus == "outdated" -> store.t("devicesCompatOutdated")
-                    else -> ""
-                }
-                val nodeVerLine = listOf(nodeVerTag, nodeExtra).filter { it.isNotBlank() }.joinToString(" · ")
-                if (nodeVerLine.isNotEmpty()) {
-                    Text(
-                        text = "${store.t("devicesVersion")}: $nodeVerLine",
-                        color = if (node.compatStatus == "incompatible") p.danger else p.text2,
-                        fontSize = PebbleFont.secondary,
-                    )
-                }
-                CardDivider()
-                NodePriorityPickerRow(
-                    store = store,
-                    currentTier = node.priorityTier,
-                    enabled = store.isConnected && !busy,
-                    saving = busy,
-                    onSelectTier = { tier ->
-                        busy = true
-                        scope.launch {
-                            runCatching {
-                                val updated = store.updateNodePriority(node.id, tier)
-                                selectedNode = updated
-                                    ?: store.nodes.firstOrNull { it.id == node.id }
-                                    ?: node.copy(priorityTier = tier)
-                                onSaved(store.t("settingsSaved"))
-                            }.onFailure { onError(errText(it, store.t("saveFailed"))) }
-                            busy = false
                         }
                     },
                 )
-                if (node.connected == true && node.compatStatus != "incompatible" && node.permissions.orEmpty().contains("desktop")) {
-                    Button(
-                        onClick = {
-                            selectedNode = null
-                            onOpenDesktop("node:${node.id}")
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = p.accent, contentColor = p.onAccent),
-                    ) {
-                        Text(store.t("devicesOpenDesktop"), fontSize = PebbleFont.secondary)
-                    }
-                }
-                Spacer(Modifier.height(16.dp))
-            }
-        }
+            },
+        )
     }
 
     if (showConflicts) {
@@ -814,12 +736,7 @@ fun DevicesMatrixCard(
     }
 }
 
-private fun isHostActive(host: ClusterHostView, activeHostId: String): Boolean {
-    if (activeHostId.isNotBlank()) return host.hostId == activeHostId
-    return host.roleState == "active" || host.roleState == "standalone" || host.roleState == "offline_local"
-}
-
-private fun isActiveUpdateState(state: String?): Boolean =
+internal fun isActiveUpdateState(state: String?): Boolean =
     state == "downloading" ||
         state == "verifying" ||
         state == "waiting_idle" ||
@@ -827,26 +744,15 @@ private fun isActiveUpdateState(state: String?): Boolean =
         state == "restarting"
 
 @Composable
-private fun HostMatrixPill(
+private fun PeerRowBody(
     store: PebbleStore,
-    host: ClusterHostView,
-    rank: Int,
-    isActive: Boolean,
-    canMoveUp: Boolean,
-    canMoveDown: Boolean,
-    onMove: (Int) -> Unit,
-    onClick: () -> Unit,
+    cluster: ClusterStatus?,
+    peer: MeshPeerItem,
+    modifier: Modifier = Modifier,
 ) {
     val p = LocalPalette.current
-    val shape = RoundedCornerShape(12.dp)
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(shape)
-            .background(if (isActive) p.s1 else p.page)
-            .border(0.5.dp, if (isActive) p.s3 else p.s2, shape)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 8.dp),
+        modifier = modifier,
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -854,143 +760,179 @@ private fun HostMatrixPill(
             modifier = Modifier
                 .size(8.dp)
                 .clip(CircleShape)
-                .background(if (host.online) (if (isActive) p.sageInk else p.text2) else p.mute),
+                .background(if (peer.online) p.sageInk else p.s2),
         )
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
-                    text = "#$rank",
-                    color = p.mute,
-                    fontSize = PebbleFont.caption,
-                    fontFamily = MonoFont,
-                )
-                Text(
-                    text = host.name.ifBlank { host.hostId },
+                    text = peer.name.ifBlank { peer.id },
                     color = p.text,
                     fontSize = PebbleFont.body,
-                    fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Normal,
+                    fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
                 )
-            }
-            val baseRole = if (!host.online) store.t("devicesOfflineHost") else if (isActive) store.t("devicesActiveHost") else store.t("devicesStandbyHost")
-            val hostTierLabel = (host.priorityTier?.takeIf { it.isNotBlank() }
-                ?: if (host.isSelf) store.settings?.node?.priorityTier else null)
-                ?.let { nodePriorityTierText(it, store::t) }
-                .orEmpty()
-            val verTag = host.version?.takeIf { it.isNotBlank() }?.let { "v$it" }.orEmpty()
-            val subLine = when {
-                host.compatStatus == "incompatible" -> {
-                    val minVer = host.requiredVersion.orEmpty()
-                    val msg = if (host.compatReason == "local_version_too_old") {
-                        store.t("devicesCompatIncompatibleLocal", mapOf("min" to minVer))
-                    } else {
-                        store.t("devicesCompatIncompatiblePeer", mapOf("min" to minVer))
-                    }
-                    listOf(verTag, msg).filter { it.isNotBlank() }.joinToString(" · ")
+                if (peer.isSelf) {
+                    TagPill(store.t("meshThisDeviceBadge"), p.s2, p.text)
                 }
-                isActiveUpdateState(host.updateState) -> listOf(verTag, store.t("devicesUpdatingState")).filter { it.isNotBlank() }.joinToString(" · ")
-                else -> listOf(
-                    baseRole,
-                    hostTierLabel,
-                    verTag,
-                    if (host.compatStatus == "outdated") store.t("devicesCompatOutdated") else "",
-                ).filter { it.isNotBlank() }.joinToString(" · ")
             }
             Text(
-                text = subLine,
-                color = when {
-                    host.compatStatus == "incompatible" -> p.danger
-                    isActive && host.online -> p.sageInk
-                    else -> p.mute
-                },
+                text = peerSubtitleText(store, cluster, peer),
+                color = if (peer.compatStatus == "incompatible") p.danger else p.mute,
                 fontSize = PebbleFont.caption,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        if (canMoveUp || canMoveDown) {
-            Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                if (canMoveUp) {
-                    IconButton(onClick = { onMove(-1) }) {
-                        Icon(painterResource(PebbleIcons.ArrowUpward), contentDescription = store.t("moveUp"), tint = p.text2, modifier = Modifier.size(16.dp))
-                    }
-                }
-                if (canMoveDown) {
-                    IconButton(onClick = { onMove(1) }) {
-                        Icon(painterResource(PebbleIcons.ArrowDownward), contentDescription = store.t("moveDown"), tint = p.text2, modifier = Modifier.size(16.dp))
-                    }
-                }
-            }
+        val bots = peer.activeBots.orEmpty()
+        if (bots.isNotEmpty()) {
+            TagPill(bots[0].name?.takeIf { it.isNotBlank() } ?: bots[0].id, p.sage, p.sageInk)
+        } else if (!peer.online) {
+            TagPill(store.t("offline"), p.s1, p.mute)
         }
+        Icon(
+            painter = painterResource(PebbleIcons.ChevronRight),
+            contentDescription = null,
+            tint = p.mute,
+            modifier = Modifier.size(16.dp),
+        )
     }
 }
 
-@Composable
-private fun NodeMatrixPill(
+private fun peerSubtitleText(
     store: PebbleStore,
-    node: NodeInfo,
-    hasActiveTask: Boolean,
-    onClick: () -> Unit,
-) {
-    val p = LocalPalette.current
-    val shape = RoundedCornerShape(12.dp)
-    val on = node.connected == true
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(shape)
-            .background(p.page)
-            .border(0.5.dp, p.s2, shape)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Box(
-            modifier = Modifier
-                .size(8.dp)
-                .clip(CircleShape)
-                .background(if (on) p.sageInk else p.mute),
-        )
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-            Text(
-                text = node.name ?: node.id,
-                color = p.text,
-                fontSize = PebbleFont.body,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            val verTag = node.version?.takeIf { it.isNotBlank() }?.let { "v$it" }.orEmpty()
-            val nodeTierLabel = node.priorityTier?.takeIf { it.isNotBlank() }?.let { nodePriorityTierText(it, store::t) }.orEmpty()
-            val nodeSub = when {
-                !on -> listOf(store.t("offline"), nodeTierLabel).filter { it.isNotBlank() }.joinToString(" · ")
-                node.compatStatus == "incompatible" -> listOf(
-                    verTag,
-                    store.t("devicesCompatIncompatiblePeer", mapOf("min" to node.requiredVersion.orEmpty())),
-                ).filter { it.isNotBlank() }.joinToString(" · ")
-                isActiveUpdateState(node.updateState) -> listOf(verTag, store.t("devicesUpdatingState")).filter { it.isNotBlank() }.joinToString(" · ")
-                else -> listOf(
-                    if (hasActiveTask) store.t("taskStatus_running") else store.t("online"),
-                    nodeTierLabel,
-                    verTag,
-                    if (node.compatStatus == "outdated") store.t("devicesCompatOutdated") else "",
-                ).filter { it.isNotBlank() }.joinToString(" · ")
-            }
-            Text(
-                text = nodeSub,
-                color = when {
-                    node.compatStatus == "incompatible" -> p.danger
-                    hasActiveTask -> p.sageInk
-                    else -> p.mute
-                },
-                fontSize = PebbleFont.caption,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+    cluster: ClusterStatus?,
+    peer: MeshPeerItem,
+): String {
+    if (peer.compatStatus == "incompatible") {
+        val min = peer.requiredVersion?.takeIf { it.isNotBlank() }
+            ?: if (peer.sourceKind == "node") cluster?.minNodeVersion.orEmpty() else cluster?.minPeerVersion.orEmpty()
+        return if (peer.compatReason == "local_version_too_old") {
+            store.t("devicesCompatIncompatibleLocal", mapOf("min" to min))
+        } else {
+            store.t("devicesCompatIncompatiblePeer", mapOf("min" to min))
         }
     }
+    if (peer.compatStatus == "outdated") {
+        return store.t("devicesCompatOutdated")
+    }
+    val osArch = listOfNotNull(peer.os?.takeIf { it.isNotBlank() }, peer.arch?.takeIf { it.isNotBlank() }).joinToString("/")
+    val ver = peer.version?.trim()?.takeIf { it.isNotEmpty() }?.let { "v$it" }.orEmpty()
+    val harnesses = peer.harnesses.orEmpty().take(3).joinToString(", ")
+    val batt = if (peer.onBattery == true) store.t("meshBatteryBadge") else ""
+    val rtt = peer.rttMs?.takeIf { it > 0 }?.let { "$it ms" }.orEmpty()
+    val parts = listOf(osArch, ver, harnesses, batt, rtt).filter { it.isNotBlank() }
+    return if (parts.isNotEmpty()) parts.joinToString(" · ") else store.t(if (peer.online) "online" else "offline")
+}
+
+private fun resolveMeshPeers(cluster: ClusterStatus?, store: PebbleStore): List<MeshPeerItem> {
+    val direct = cluster?.peers.orEmpty()
+    if (direct.isNotEmpty()) {
+        return direct
+    }
+    val out = mutableListOf<MeshPeerItem>()
+    val seen = mutableSetOf<String>()
+    var rank = 1
+
+    val rawHosts = cluster?.hosts.orEmpty()
+    val hosts = if (rawHosts.isNotEmpty()) {
+        rawHosts
+    } else {
+        listOf(
+            ai.pebble.android.data.ClusterHostView(
+                hostId = cluster?.selfHostId?.takeIf { it.isNotBlank() } ?: "local",
+                name = store.activeServer?.label?.takeIf { it.isNotBlank() } ?: store.t("localDesktopName"),
+                priority = 1,
+                rank = 1,
+                isSelf = true,
+                roleState = "active",
+                online = store.online,
+            ),
+        )
+    }
+    for (h in hosts) {
+        val cleanId = h.hostId.trim()
+        if (cleanId.isEmpty() || !seen.add(cleanId.lowercase())) continue
+        val tier = h.priorityTier?.trim()?.lowercase().orEmpty()
+        val mode = when (tier) {
+            "on_demand" -> "on_demand"
+            "client_only" -> "client_only"
+            else -> "auto"
+        }
+        out += MeshPeerItem(
+            id = cleanId,
+            name = h.name.ifBlank { cleanId },
+            isSelf = h.isSelf,
+            online = h.online,
+            os = h.os,
+            arch = h.arch,
+            version = h.version,
+            commit = h.commit,
+            installKind = h.installKind,
+            minPeerVersion = h.minPeerVersion,
+            updateState = h.updateState,
+            selfBundleSupported = h.selfBundleSupported,
+            compatStatus = h.compatStatus,
+            compatReason = h.compatReason,
+            requiredVersion = h.requiredVersion,
+            scheduleMode = mode,
+            scheduleRank = if (mode == "auto") rank else 0,
+            priorityTier = h.priorityTier,
+            priorityWeight = h.priorityWeight,
+            allowPeerView = h.allowPeerView,
+            allowPeerControl = h.allowPeerControl,
+            desktopTarget = if (h.isSelf) "local" else "host:$cleanId",
+            sourceKind = "host",
+            canRemove = !h.isSelf,
+            activeBots = h.activeBots,
+            lastSyncAt = h.lastSyncAt,
+        )
+        if (mode == "auto") rank += 1
+    }
+    for (n in cluster?.nodes.orEmpty()) {
+        val cleanId = n.id.trim()
+        if (cleanId.isEmpty() || !seen.add(cleanId.lowercase())) continue
+        val tier = n.priorityTier?.trim()?.lowercase().orEmpty()
+        val mode = when (tier) {
+            "on_demand" -> "on_demand"
+            "client_only" -> "client_only"
+            else -> "auto"
+        }
+        val hasDesk = n.permissions.orEmpty().contains("desktop")
+        out += MeshPeerItem(
+            id = cleanId,
+            name = n.displayName,
+            isSelf = false,
+            online = n.online,
+            os = n.os,
+            arch = n.arch,
+            version = n.version,
+            installKind = n.installKind,
+            updateState = n.updateState,
+            compatStatus = n.compatStatus,
+            compatReason = n.compatReason,
+            requiredVersion = n.requiredVersion,
+            scheduleMode = mode,
+            scheduleRank = if (mode == "auto") rank else 0,
+            priorityTier = n.priorityTier,
+            priorityWeight = n.priorityWeight,
+            onBattery = n.onBattery,
+            activeTaskCount = n.activeTaskCount,
+            rttMs = n.rttMs,
+            allowPeerView = hasDesk,
+            allowPeerControl = hasDesk,
+            desktopTarget = cleanId,
+            sourceKind = "node",
+            canRemove = false,
+            workspaces = n.workspaces,
+            permissions = n.permissions,
+            maxPermissionMode = n.maxPermissionMode,
+            activeBots = n.activeBots,
+        )
+        if (mode == "auto") rank += 1
+    }
+    return out
 }
 
 @OptIn(ExperimentalLayoutApi::class)
