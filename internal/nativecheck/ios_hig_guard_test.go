@@ -39,6 +39,9 @@ var (
 	reHStackStarter           = regexp.MustCompile(`\bHStack(?:\s*\(|\s*\{)`)
 	reSelectedListRowStyle    = regexp.MustCompile(`HubListRowButtonStyle\s*\([^)]*selected\s*:\s*[^,)\s]+`)
 	reOuterSelectionFillBg    = regexp.MustCompile(`\.background\s*\([\s\S]*?RoundedRectangle[\s\S]*?\.fill\s*\(`)
+	reTimerIntervalCall       = regexp.MustCompile(`Text\s*\(\s*timerInterval\s*:`)
+	reDistantFuture           = regexp.MustCompile(`\.distantFuture\b`)
+	reFixedSizeCall           = regexp.MustCompile(`\.fixedSize\s*\(`)
 )
 
 var appleSmallControlExemptFiles = map[string]bool{
@@ -700,6 +703,40 @@ func TestAndroidNoShrunkenIconButtons(t *testing.T) {
 	}
 }
 
+func checkLiveActivityTimerLayout(rel, src string) []string {
+	lines := stripCommentsLineByLine(src)
+	var violations []string
+	for i, line := range lines {
+		if !reTimerIntervalCall.MatchString(line) {
+			continue
+		}
+		if reDistantFuture.MatchString(line) {
+			violations = append(violations, fmt.Sprintf("%s:%d: unbounded Date.distantFuture in Live Activity Text(timerInterval:) (use a bounded range instead): %s", rel, i+1, strings.TrimSpace(line)))
+		}
+		if hasPatternInWindow(lines, i, 0, 8, reFixedSizeCall) {
+			violations = append(violations, fmt.Sprintf("%s:%d: .fixedSize() applied to or wrapping Live Activity Text(timerInterval:) breaks WidgetKit Lock Screen rendering: %s", rel, i+1, strings.TrimSpace(line)))
+		}
+	}
+	return violations
+}
+
+func TestLiveActivityTimerNoFixedSizeOrDistantFuture(t *testing.T) {
+	t.Parallel()
+	root := repoRoot(t)
+	var all []string
+	for _, abs := range walkSourceFiles(t, root, "apps/apple/PebbleLiveActivity", ".swift") {
+		raw, err := os.ReadFile(abs)
+		if err != nil {
+			t.Fatalf("read %s: %v", abs, err)
+		}
+		rel, _ := filepath.Rel(root, abs)
+		all = append(all, checkLiveActivityTimerLayout(filepath.ToSlash(rel), string(raw))...)
+	}
+	if len(all) > 0 {
+		t.Fatalf("Live Activity timer layout violations:\n%s", strings.Join(all, "\n"))
+	}
+}
+
 func TestApplePaletteWCAGContrast(t *testing.T) {
 	t.Parallel()
 	root := repoRoot(t)
@@ -776,5 +813,11 @@ func TestIOSHIGMatchersCatchRegressions(t *testing.T) {
 	}
 	if got := checkAndroidNoShrunkenIconButtons("apps/android/app/src/main/java/ai/pebble/android/ui/Foo.kt", "IconButton(onClick = {}, modifier = Modifier.size(48.dp)) { Icon(...) }"); len(got) != 0 {
 		t.Fatalf("expected 48dp IconButton pass, got %v", got)
+	}
+	if got := checkLiveActivityTimerLayout("apps/apple/PebbleLiveActivity/Foo.swift", "HStack {\n  Text(timerInterval: start...Date.distantFuture, countsDown: false)\n}\n.fixedSize()"); len(got) != 2 {
+		t.Fatalf("expected distantFuture + fixedSize catches, got %v", got)
+	}
+	if got := checkLiveActivityTimerLayout("apps/apple/PebbleLiveActivity/Foo.swift", "HStack {\n  Text(timerInterval: model.timerRange, countsDown: false)\n    .frame(maxWidth: 64, alignment: .trailing)\n}"); len(got) != 0 {
+		t.Fatalf("expected bounded Live Activity timer pass, got %v", got)
 	}
 }
