@@ -345,8 +345,14 @@ struct ChatView: View {
                     .hubSharedBackgroundHidden()
                     ToolbarItemGroup(placement: .hubTrailing) {
                         let hasUnread = router.hasUnreadLatestStage(botId)
+                        let subSummary = subBotHeaderSummary(hub.tasks[botId] ?? [])
                         let latestTitle = (bot?.latestStage?.title ?? bot?.latestStage?.path ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                        let stageLabel = latestTitle.isEmpty ? hub.t("stageOpenWorkspace") : hub.t("stageLatestTab", ["title": latestTitle])
+                        let baseStageLabel = latestTitle.isEmpty ? hub.t("stageOpenWorkspace") : hub.t("stageLatestTab", ["title": latestTitle])
+                        let stageLabel = subSummary.blockedCount > 0
+                            ? "\(baseStageLabel) · \(hub.t("subBotBlockedCount", ["n": "\(subSummary.blockedCount)"]))"
+                            : (subSummary.runningCount > 0
+                                ? "\(baseStageLabel) · \(hub.t("subBotRunningCount", ["n": "\(subSummary.runningCount)"]))"
+                                : baseStageLabel)
                         if compact {
                             if !hub.takeovers.isEmpty {
                                 Button {
@@ -359,16 +365,7 @@ struct ChatView: View {
                                 Button {
                                     router.openLatestStage(botId: botId, latestStage: bot?.latestStage)
                                 } label: {
-                                    ZStack(alignment: .topTrailing) {
-                                        Label(stageLabel, systemImage: "macwindow")
-                                            .labelStyle(.iconOnly)
-                                        if hasUnread {
-                                            Circle()
-                                                .fill(p.busy)
-                                                .frame(width: 7, height: 7)
-                                                .offset(x: 2, y: -2)
-                                        }
-                                    }
+                                    stageToolbarLabel(stageLabel: stageLabel, hasUnread: hasUnread, summary: subSummary)
                                 }
                                 .help(stageLabel)
                                 .accessibilityLabel(stageLabel)
@@ -418,16 +415,7 @@ struct ChatView: View {
                             Button {
                                 router.openLatestStage(botId: botId, latestStage: bot?.latestStage)
                             } label: {
-                                ZStack(alignment: .topTrailing) {
-                                    Label(stageLabel, systemImage: "macwindow")
-                                        .labelStyle(.iconOnly)
-                                    if hasUnread {
-                                        Circle()
-                                            .fill(p.busy)
-                                            .frame(width: 7, height: 7)
-                                            .offset(x: 2, y: -2)
-                                    }
-                                }
+                                stageToolbarLabel(stageLabel: stageLabel, hasUnread: hasUnread, summary: subSummary)
                             }
                             .help(stageLabel)
                             .accessibilityLabel(stageLabel)
@@ -660,6 +648,16 @@ struct ChatView: View {
                         ForEach(afterRows) { row in
                             timelineRowView(row, pal: pal)
                         }
+                        ForEach(trailingLiveStandaloneTasks) { tk in
+                            HStack {
+                                SubBotTimelineCard(
+                                    botId: botId,
+                                    task: tk,
+                                    inSidebar: inDesktopSidebar
+                                )
+                                Spacer(minLength: 0)
+                            }
+                        }
                         ForEach(botApprovals) { apr in
                             ApprovalCardView(approval: apr, pal: pal)
                         }
@@ -828,7 +826,14 @@ struct ChatView: View {
                 case let .collab(_, peerId, items, _):
                     CollabPillRow(botId: botId, peerId: peerId, items: items)
                 case let .message(m):
-                    MessageBubble(msg: m, soft: pal.soft, botId: botId, inSidebar: inDesktopSidebar, onPreviewMedia: { previewMedia = $0 })
+                    MessageBubble(
+                        msg: m,
+                        soft: pal.soft,
+                        botId: botId,
+                        inSidebar: inDesktopSidebar,
+                        suppressedTaskFooterIds: stageTaskIds,
+                        onPreviewMedia: { previewMedia = $0 }
+                    )
                 }
             }
             .padding(.top, row.switchedSide ? 6 : 0)
@@ -840,6 +845,65 @@ struct ChatView: View {
                         .padding(.vertical, -3)
                         .opacity(flashVisible ? 1 : 0)
                         .allowsHitTesting(false)
+                }
+            }
+        }
+    }
+
+    private var stageTaskIds: Set<String> {
+        var ids: Set<String> = []
+        for m in list {
+            if m.role == "stage", let ref = m.stage, ref.resolvedKind == .task, let tid = ref.taskId, !tid.isEmpty {
+                ids.insert(tid)
+            }
+        }
+        return ids
+    }
+
+    private var trailingLiveStandaloneTasks: [BotTask] {
+        let existing = stageTaskIds
+        return (hub.tasks[botId] ?? []).filter { tk in
+            (tk.rippleId ?? "").isEmpty && isSubBotLive(tk.status) && !existing.contains(tk.id)
+        }
+    }
+
+    @ViewBuilder
+    private func stageToolbarLabel(
+        stageLabel: String,
+        hasUnread: Bool,
+        summary: SubBotHeaderSummary
+    ) -> some View {
+        if summary.blockedCount > 0 {
+            HStack(spacing: 4) {
+                Image(systemName: "macwindow")
+                Circle()
+                    .fill(p.busy)
+                    .frame(width: 6, height: 6)
+                Text(hub.t("subBotBlockedCount", ["n": "\(summary.blockedCount)"]))
+                    .font(AppFont.font(.caption, weight: .semibold))
+                    .foregroundStyle(p.busyInk)
+                    .monospacedDigit()
+            }
+        } else if summary.runningCount > 0 {
+            HStack(spacing: 4) {
+                Image(systemName: "macwindow")
+                Circle()
+                    .fill(p.sageInk)
+                    .frame(width: 6, height: 6)
+                Text("\(summary.runningCount)")
+                    .font(AppFont.font(.caption, weight: .semibold))
+                    .foregroundStyle(p.text)
+                    .monospacedDigit()
+            }
+        } else {
+            ZStack(alignment: .topTrailing) {
+                Label(stageLabel, systemImage: "macwindow")
+                    .labelStyle(.iconOnly)
+                if hasUnread {
+                    Circle()
+                        .fill(p.busy)
+                        .frame(width: 7, height: 7)
+                        .offset(x: 2, y: -2)
                 }
             }
         }

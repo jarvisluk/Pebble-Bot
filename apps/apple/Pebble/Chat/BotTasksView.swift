@@ -136,8 +136,66 @@ func isSubBotRunning(_ status: String) -> Bool {
     status == "running" || status == "queued"
 }
 
+func isSubBotBlocked(_ status: String) -> Bool {
+    status == "waiting_approval" || status == "waiting_question" || status == "waiting_takeover" || status == "paused_quota"
+}
+
+func isSubBotLive(_ status: String) -> Bool {
+    isSubBotRunning(status) || isSubBotBlocked(status)
+}
+
+private func blockedSubBotPriority(_ status: String) -> Int {
+    switch status {
+    case "waiting_takeover": return 0
+    case "waiting_approval": return 1
+    case "waiting_question": return 2
+    case "paused_quota": return 3
+    default: return 4
+    }
+}
+
+func blockedTasksForDock(_ tasks: [BotTask]) -> [BotTask] {
+    tasks
+        .filter { isSubBotBlocked($0.status) }
+        .sorted { a, b in
+            let pa = blockedSubBotPriority(a.status)
+            let pb = blockedSubBotPriority(b.status)
+            if pa != pb { return pa < pb }
+            return (a.startedAt ?? a.createdAt ?? "") > (b.startedAt ?? b.createdAt ?? "")
+        }
+}
+
+struct SubBotHeaderSummary {
+    let runningCount: Int
+    let blockedCount: Int
+    var totalLiveCount: Int { runningCount + blockedCount }
+}
+
+func subBotHeaderSummary(_ tasks: [BotTask]) -> SubBotHeaderSummary {
+    var running = 0
+    var blocked = 0
+    for tk in tasks {
+        if isSubBotBlocked(tk.status) {
+            blocked += 1
+        } else if isSubBotRunning(tk.status) {
+            running += 1
+        }
+    }
+    return SubBotHeaderSummary(runningCount: running, blockedCount: blocked)
+}
+
+func isRippleIdle(_ ripple: Ripple, tasks: [BotTask]) -> Bool {
+    guard ripple.isActive else { return false }
+    let linked = tasks.filter { $0.rippleId == ripple.id }
+    let members = linked.isEmpty ? (ripple.members ?? []) : linked
+    if members.contains(where: { isSubBotLive($0.status) }) { return false }
+    if linked.isEmpty && (ripple.activeCount ?? 0) > 0 { return false }
+    return true
+}
+
 struct SidebarSubBotTree {
     let activeRipples: [Ripple]
+    let idleRippleIds: Set<String>
     let tasksByRipple: [String: [BotTask]]
     let standalone: [BotTask]
 
@@ -145,8 +203,9 @@ struct SidebarSubBotTree {
 
     var totalSubCount: Int {
         standalone.count + activeRipples.reduce(0) { sum, rp in
-            let cnt = tasksByRipple[rp.id]?.count ?? rp.members?.count ?? 0
-            return sum + cnt
+            if idleRippleIds.contains(rp.id) { return sum + 1 }
+            let cnt = tasksByRipple[rp.id]?.count ?? rp.members?.count ?? 1
+            return sum + max(cnt, 1)
         }
     }
 }
@@ -159,9 +218,9 @@ func visibleSubBotsForSidebar(tasks: [BotTask], ripples: [Ripple]) -> SidebarSub
 
     func rank(_ status: String) -> Int {
         switch status {
-        case "running", "queued": return 0
-        case "waiting_approval", "waiting_question", "waiting_takeover": return 1
-        case "paused_quota": return 2
+        case "waiting_takeover", "waiting_approval", "waiting_question": return 0
+        case "paused_quota": return 1
+        case "running", "queued": return 2
         case "waiting": return 3
         default: return 4
         }
@@ -179,298 +238,376 @@ func visibleSubBotsForSidebar(tasks: [BotTask], ripples: [Ripple]) -> SidebarSub
     for tk in tasks {
         if let rid = tk.rippleId, activeRippleIds.contains(rid) {
             tasksByRipple[rid, default: []].append(tk)
-        } else if tk.isActive {
+        } else if isSubBotLive(tk.status) {
             standalone.append(tk)
         }
     }
-    for key in tasksByRipple.keys {
-        tasksByRipple[key] = sortList(tasksByRipple[key] ?? [])
+    var idleRippleIds: Set<String> = []
+    for rp in activeRipples {
+        if let list = tasksByRipple[rp.id] {
+            tasksByRipple[rp.id] = sortList(list)
+        }
+        if isRippleIdle(rp, tasks: tasks) {
+            idleRippleIds.insert(rp.id)
+        }
     }
     return SidebarSubBotTree(
         activeRipples: activeRipples,
+        idleRippleIds: idleRippleIds,
         tasksByRipple: tasksByRipple,
         standalone: sortList(standalone)
     )
-}
-
-private let recentTerminalStripWindowSeconds: TimeInterval = 15 * 60
-
-private func parseTaskTimestamp(_ raw: String?) -> Date? {
-    guard let s = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty else { return nil }
-    let f1 = ISO8601DateFormatter()
-    f1.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-    if let d = f1.date(from: s) { return d }
-    let f2 = ISO8601DateFormatter()
-    f2.formatOptions = [.withInternetDateTime]
-    return f2.date(from: s)
-}
-
-private func isRecentTerminalForStrip(_ task: BotTask, now: Date) -> Bool {
-    guard !task.isActive else { return false }
-    if task.status == "failed" { return true }
-    guard task.status == "completed" || task.status == "cancelled" else { return false }
-    guard let ts = parseTaskTimestamp(task.finishedAt ?? task.startedAt ?? task.createdAt) else {
-        return false
-    }
-    return now.timeIntervalSince(ts) <= recentTerminalStripWindowSeconds
-}
-
-private func stripTasks(
-    from allTasks: [BotTask],
-    activeRippleIds: Set<String>,
-    dismissed: Set<String>,
-    now: Date = Date()
-) -> [BotTask] {
-    let candidates = allTasks.filter { tk in
-        guard !activeRippleIds.contains(tk.rippleId ?? "") else { return false }
-        if tk.isActive { return true }
-        if dismissed.contains(tk.id) { return false }
-        return isRecentTerminalForStrip(tk, now: now)
-    }
-    let sorted = candidates.sorted { a, b in
-        if a.isActive != b.isActive { return a.isActive && !b.isActive }
-        return (a.finishedAt ?? a.createdAt ?? "") > (b.finishedAt ?? b.createdAt ?? "")
-    }
-    return Array(sorted.prefix(6))
 }
 
 struct BotChatTaskStrip: View {
     @Environment(HubStore.self) private var hub
     @Environment(\.palette) private var p
     @Environment(\.hubCompact) private var compact
-    @State private var stripWidth: CGFloat = 0
 
     var botId: String
     var pal: (accent: Color, text: Color, soft: Color)
     var onSelectTask: (BotTask) -> Void
     var onSelectRipple: (Ripple) -> Void
 
-    private var activeRipples: [Ripple] {
-        (hub.ripples[botId] ?? []).filter(\.isActive)
-    }
-
-    private var activeRippleIds: Set<String> {
-        Set(activeRipples.map(\.id))
-    }
-
-    private var items: [BotTask] {
-        stripTasks(
-            from: hub.tasks[botId] ?? [],
-            activeRippleIds: activeRippleIds,
-            dismissed: hub.dismissedStripTaskIds
-        )
-    }
-
-    private var maxCapsuleWidth: CGFloat {
-        let hPad = ChatThreadMetrics.horizontalPadding(compact: compact, inSidebar: false)
-        let fallback: CGFloat = compact ? 320 : 440
-        guard stripWidth > hPad * 2 + 80 else { return fallback }
-        let available = stripWidth - hPad * 2
-        return compact ? available : min(available, 460)
+    private var blockedItems: [BotTask] {
+        blockedTasksForDock(hub.tasks[botId] ?? [])
     }
 
     var body: some View {
-        if !activeRipples.isEmpty || !items.isEmpty {
+        if let top = blockedItems.first {
             let hPad = ChatThreadMetrics.horizontalPadding(compact: compact, inSidebar: false)
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    ForEach(activeRipples) { r in
-                        rippleCapsule(r)
-                    }
-                    ForEach(items) { task in
-                        taskCapsule(task)
-                    }
-                }
-                .padding(.horizontal, hPad)
-                .padding(.top, 4)
-                .padding(.bottom, 2)
-            }
-            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { stripWidth = $0 }
-            .frame(maxWidth: ChatThreadMetrics.maxContentWidth + hPad * 2)
-            .frame(maxWidth: .infinity)
-        }
-    }
+            let topLabel = subBotLabel(top)
+            let statusLabel = taskStatusText(top.status, hub: hub)
+            let summaryText = blockedItems.count == 1
+                ? hub.t("subBotNeedAttentionSingle", ["name": topLabel, "status": statusLabel])
+                : hub.t("subBotNeedAttentionMulti", ["n": "\(blockedItems.count)", "name": topLabel])
 
-    private func rippleCapsule(_ r: Ripple) -> some View {
-        let vis = rippleStatusVisual(r.status, palette: p)
-        let members = (hub.tasks[botId] ?? []).filter { $0.rippleId == r.id }
-        let total = max(members.count, r.members?.count ?? 0)
-        let running = members.filter { $0.status == "running" }.count
-
-        return Button {
-            onSelectRipple(r)
-        } label: {
-            HStack(spacing: 6) {
-                Image(systemName: StageStateOps.symbolName(for: .ripple))
-                    .font(AppFont.font(.caption, weight: .semibold))
-                    .foregroundStyle(pal.accent)
-
-                Text(r.displayTitle)
-                    .font(AppFont.font(.caption, weight: .semibold))
-                    .foregroundStyle(p.text)
+            HStack(spacing: 8) {
+                Circle()
+                    .fill(p.busy)
+                    .frame(width: 7, height: 7)
+                BotAvatar(
+                    id: subBotAvatarSeed(top),
+                    size: 18,
+                    color: parentBotColorHex(top.botId.isEmpty ? botId : top.botId, bots: hub.bots),
+                    busy: false,
+                    subBot: true
+                )
+                Text(summaryText)
+                    .font(AppFont.font(.secondary, weight: .semibold))
+                    .foregroundStyle(p.busyInk)
                     .lineLimit(1)
                     .truncationMode(.tail)
-                    .layoutPriority(1)
-
-                if total > 0 {
-                    Text(running > 0 ? "\(running)/\(total)" : "\(total)")
-                        .font(AppFont.font(.caption, design: .monospaced))
-                        .foregroundStyle(p.text2)
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
-                        .layoutPriority(2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Button {
+                    onSelectTask(top)
+                } label: {
+                    Text(hub.t("subBotHandleAction"))
+                        .font(AppFont.font(.caption, weight: .semibold))
                 }
-
-                Text(rippleStatusText(r.status, hub: hub))
-                    .font(AppFont.font(.caption, weight: .semibold))
-                    .foregroundStyle(vis.fg)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(vis.bg, in: Capsule())
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
-                    .layoutPriority(3)
+                .buttonStyle(.borderedProminent)
+                .tint(p.accent)
+                .hubProminentForeground()
+                .controlSize(platformControlSize)
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .frame(maxWidth: maxCapsuleWidth, alignment: .leading)
-            .background(p.card, in: Capsule())
-            .overlay(Capsule().stroke(pal.accent.opacity(0.45), lineWidth: 0.75))
-            .hubCompactPillHitTarget()
+            .padding(.horizontal, 12)
+            .padding(.vertical, 7)
+            .background(p.busy.opacity(p.dark ? 0.16 : 0.12), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .stroke(p.busy.opacity(0.42), lineWidth: 0.75)
+            )
+            .padding(.horizontal, hPad)
+            .padding(.top, 4)
+            .padding(.bottom, 4)
+            .frame(maxWidth: ChatThreadMetrics.maxContentWidth + hPad * 2)
+            .frame(maxWidth: .infinity)
+            .accessibilityIdentifier("chat.taskBlockerDock")
         }
-        .buttonStyle(PressStyle())
-        .accessibilityLabel("\(r.displayTitle), \(total > 0 ? (running > 0 ? "\(running)/\(total), " : "\(total), ") : "")\(rippleStatusText(r.status, hub: hub))")
+    }
+}
+
+struct SubBotTimelineCard: View {
+    @Environment(HubStore.self) private var hub
+    @Environment(Router.self) private var router
+    @Environment(\.palette) private var p
+
+    var botId: String
+    var stageRef: StageRef? = nil
+    var task: BotTask? = nil
+    var inSidebar: Bool = false
+
+    @State private var closingRipple = false
+
+    private var botTasks: [BotTask] { hub.tasks[botId] ?? [] }
+    private var botRipples: [Ripple] { hub.ripples[botId] ?? [] }
+
+    var body: some View {
+        let isRippleKind = stageRef?.resolvedKind == .ripple
+        if isRippleKind {
+            rippleBody
+        } else {
+            taskBody
+        }
     }
 
-    private func taskCapsule(_ task: BotTask) -> some View {
-        let vis = taskStatusVisual(task.status, palette: p)
-        let deviceLabel = taskDeviceLabel(task.deviceId, nodes: hub.nodes)
-        let routing = taskRoutingDisplay(for: task.placement, nodes: hub.nodes, hub: hub)
-        let activeTool = task.status == "running" ? (hub.taskTools[task.id] ?? "") : ""
-        let harness = (task.harness ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let isTerminal = !task.isActive
-        let strokeColor: Color = (task.isWaiting || task.status == "failed" || task.status == "completed")
-            ? vis.fg.opacity(0.42)
-            : p.s2
+    @ViewBuilder
+    private var rippleBody: some View {
+        let rippleId = stageRef?.rippleId ?? ""
+        let liveRipple = botRipples.first(where: { $0.id == rippleId })
+        let linkedMembers = rippleId.isEmpty ? [] : botTasks.filter { $0.rippleId == rippleId }
+        let members = linkedMembers.isEmpty ? (liveRipple?.members ?? []) : linkedMembers
+        let title = (liveRipple?.displayTitle.isEmpty == false ? liveRipple!.displayTitle : nil)
+            ?? (stageRef?.title?.isEmpty == false ? stageRef!.title! : nil)
+            ?? (rippleId.isEmpty ? hub.t("stageRippleTab") : rippleId)
+        let status = liveRipple?.status ?? "active"
+        let active = liveRipple?.isActive ?? true
+        let idle = liveRipple.map { isRippleIdle($0, tasks: botTasks) } ?? false
+        let runningMembers = members.filter { isSubBotRunning($0.status) }
+        let blockedMembers = members.filter { isSubBotBlocked($0.status) }
 
-        return HStack(spacing: 4) {
+        let pill: (text: String, fg: Color, bg: Color, isWarn: Bool, isSettled: Bool) = {
+            if !active {
+                let vis = rippleStatusVisual(status, palette: p)
+                return (rippleStatusText(status, hub: hub), vis.fg, vis.bg, false, true)
+            }
+            if !blockedMembers.isEmpty {
+                return (hub.t("subBotBlockedCount", ["n": "\(blockedMembers.count)"]), p.busyInk, p.busy.opacity(0.16), true, false)
+            }
+            if !runningMembers.isEmpty {
+                return (hub.t("subBotRunningCount", ["n": "\(runningMembers.count)"]), p.sageInk, p.sage, false, false)
+            }
+            if idle {
+                return (hub.t("subBotIdleBadge"), p.text2, p.s1, false, true)
+            }
+            let vis = rippleStatusVisual(status, palette: p)
+            return (rippleStatusText(status, hub: hub), vis.fg, vis.bg, false, false)
+        }()
+
+        let detailLine: String = {
+            if let first = blockedMembers.first {
+                return "\(subBotLabel(first)) · \(taskStatusText(first.status, hub: hub))"
+            }
+            if !runningMembers.isEmpty {
+                return runningMembers.prefix(2).map { m in
+                    let tool = hub.taskTools[m.id] ?? ""
+                    return tool.isEmpty ? subBotLabel(m) : "\(subBotLabel(m)) · \(tool)"
+                }.joined(separator: " · ")
+            }
+            if idle && !members.isEmpty {
+                return hub.t("subBotIdleMembersHint", ["n": "\(members.count)"])
+            }
+            if !members.isEmpty {
+                return hub.t("subBotCountBadge", ["n": "\(members.count)"])
+            }
+            return stageRef?.subtitle ?? ""
+        }()
+
+        let avatarMembers = Array((runningMembers.isEmpty ? members : runningMembers).prefix(3))
+        let cardBg: Color = pill.isWarn
+            ? p.busy.opacity(p.dark ? 0.14 : 0.10)
+            : (pill.isSettled ? (inSidebar ? p.s2 : p.s1) : p.card)
+        let strokeColor: Color = pill.isWarn
+            ? p.busy.opacity(0.45)
+            : (pill.isSettled ? Color.clear : p.s2)
+        let colorHex = parentBotColorHex(botId, bots: hub.bots)
+
+        HStack(spacing: 8) {
             Button {
-                if isTerminal {
-                    hub.dismissedStripTaskIds.insert(task.id)
+                if let liveRipple {
+                    router.openRipple(botId: botId, ripple: liveRipple)
+                } else if let ref = stageRef {
+                    router.openStage(botId: botId, ref: ref)
                 }
-                onSelectTask(task)
             } label: {
-                HStack(spacing: 6) {
-                    BotAvatar(
-                        id: subBotAvatarSeed(task),
-                        size: 16,
-                        color: parentBotColorHex(task.botId.isEmpty ? botId : task.botId, bots: hub.bots),
-                        busy: isSubBotRunning(task.status),
-                        subBot: true
-                    )
+                HStack(spacing: 10) {
+                    if !avatarMembers.isEmpty {
+                        HStack(spacing: 2) {
+                            ForEach(avatarMembers) { m in
+                                BotAvatar(
+                                    id: subBotAvatarSeed(m),
+                                    size: 20,
+                                    color: colorHex,
+                                    busy: isSubBotRunning(m.status),
+                                    subBot: true
+                                )
+                            }
+                        }
+                    } else {
+                        Image(systemName: StageStateOps.symbolName(for: .ripple))
+                            .font(AppFont.font(.secondary, weight: .semibold))
+                            .foregroundStyle(p.text2)
+                            .frame(width: 28, height: 28)
+                            .background(p.s1, in: Circle())
+                    }
 
-                    Text(subBotLabel(task))
-                        .font(AppFont.font(.caption, weight: .semibold))
-                        .foregroundStyle(p.text)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                        .layoutPriority(1)
-
-                    if let routing {
-                        Text(routing.modeLabel)
-                            .font(AppFont.font(.caption, weight: .medium))
-                            .foregroundStyle(routing.isRemote ? p.lilacInk : p.text2)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(routing.isRemote ? p.lilac : p.s1, in: Capsule())
-                            .lineLimit(1)
-                            .fixedSize(horizontal: true, vertical: false)
-                            .layoutPriority(2)
-                        if let summary = routing.summary {
-                            Text(summary)
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 6) {
+                            Text(title)
+                                .font(AppFont.font(.secondary, weight: .semibold))
+                                .foregroundStyle(p.text)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                            Text(pill.text)
+                                .font(AppFont.font(.caption, weight: .semibold))
+                                .foregroundStyle(pill.fg)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(pill.bg, in: Capsule())
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
+                        if !detailLine.isEmpty {
+                            Text(detailLine)
                                 .font(AppFont.font(.caption))
                                 .foregroundStyle(p.text2)
                                 .lineLimit(1)
                                 .truncationMode(.tail)
-                                .layoutPriority(0)
-                        } else if let deviceLabel {
-                            Text(deviceLabel)
-                                .font(AppFont.font(.caption, weight: .medium))
-                                .foregroundStyle(p.lilacInk)
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 2)
-                                .background(p.lilac, in: Capsule())
-                                .lineLimit(1)
-                                .truncationMode(.tail)
-                                .layoutPriority(1)
                         }
-                    } else if let deviceLabel {
-                        Text(deviceLabel)
-                            .font(AppFont.font(.caption, weight: .medium))
-                            .foregroundStyle(p.lilacInk)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(p.lilac, in: Capsule())
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                            .layoutPriority(1)
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
 
-                    if !harness.isEmpty {
-                        Text(harness)
-                            .font(AppFont.font(.caption, design: .monospaced))
-                            .foregroundStyle(p.text2)
-                            .lineLimit(1)
-                            .fixedSize(horizontal: true, vertical: false)
-                            .layoutPriority(2)
-                    }
-
-                    if !activeTool.isEmpty {
-                        Text(activeTool)
-                            .font(AppFont.font(.caption, design: .monospaced))
-                            .foregroundStyle(pal.accent)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                            .layoutPriority(0)
-                    }
-
-                    Text(taskStatusText(task.status, hub: hub))
-                        .font(AppFont.font(.caption, weight: .semibold))
-                        .foregroundStyle(vis.fg)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(vis.bg, in: Capsule())
-                        .lineLimit(1)
+                    if !(idle && !rippleId.isEmpty) {
+                        HStack(spacing: 2) {
+                            Text(blockedMembers.isEmpty ? hub.t("stageOpenAction") : hub.t("subBotHandleAction"))
+                            Image(systemName: "chevron.right")
+                        }
+                        .font(AppFont.font(.caption, weight: .medium))
+                        .foregroundStyle(p.text2)
                         .fixedSize(horizontal: true, vertical: false)
-                        .layoutPriority(3)
+                    }
                 }
                 .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .frame(maxWidth: isTerminal ? max(160, maxCapsuleWidth - 48) : maxCapsuleWidth, alignment: .leading)
-                .background(p.card, in: Capsule())
-                .overlay(Capsule().stroke(strokeColor, lineWidth: 0.75))
-                .hubCompactPillHitTarget()
+                .padding(.vertical, 8)
+                .frame(minHeight: platformMinHitTarget)
+                .contentShape(Rectangle())
             }
             .buttonStyle(PressStyle())
-            .accessibilityLabel("\(subBotLabel(task)), \(taskStatusText(task.status, hub: hub))")
 
-            if isTerminal {
+            if idle && !rippleId.isEmpty {
                 Button {
-                    hub.dismissedStripTaskIds.insert(task.id)
+                    guard !closingRipple else { return }
+                    closingRipple = true
+                    Task {
+                        defer { closingRipple = false }
+                        _ = try? await hub.updateRipple(rippleId, status: "completed", cleanupWorktrees: true)
+                    }
                 } label: {
-                    Image(systemName: "xmark")
+                    Text(hub.t("subBotEndAction"))
                         .font(AppFont.font(.caption, weight: .semibold))
-                        .foregroundStyle(p.text2)
-                        .padding(6)
-                        .background(p.card, in: Circle())
-                        .overlay(Circle().stroke(p.s2, lineWidth: 0.75))
-                        .hubTouchTarget()
                 }
-                .buttonStyle(PressStyle())
-                .accessibilityLabel(hub.t("close"))
-                .help(hub.t("close"))
+                .buttonStyle(.bordered)
+                .controlSize(platformControlSize)
+                .disabled(closingRipple)
+                .padding(.trailing, 8)
             }
         }
+        .frame(maxWidth: inSidebar ? .infinity : 460, alignment: .leading)
+        .background(cardBg, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .stroke(strokeColor, lineWidth: 0.75)
+        )
+        .accessibilityIdentifier("chat.subBotCard.ripple")
+    }
+
+    @ViewBuilder
+    private var taskBody: some View {
+        let taskId = task?.id ?? stageRef?.taskId ?? ""
+        let liveTask = task ?? botTasks.first(where: { $0.id == taskId })
+        let status = liveTask?.status ?? stageRef?.subtitle ?? "completed"
+        let running = isSubBotRunning(status)
+        let blocked = isSubBotBlocked(status)
+        let terminal = liveTask.map { !$0.isActive } ?? (status == "completed" || status == "failed" || status == "cancelled")
+        let vis = taskStatusVisual(status, palette: p)
+        let title = liveTask.map(subBotLabel)
+            ?? (stageRef?.title?.isEmpty == false ? stageRef!.title! : nil)
+            ?? (taskId.isEmpty ? hub.t("stageTaskTab") : taskId)
+        let liveTool = (running && !taskId.isEmpty) ? (hub.taskTools[taskId] ?? "") : ""
+        let dur = formatDurationMs(liveTask?.durationMs)
+
+        let metaLine: String = {
+            if !liveTool.isEmpty { return liveTool }
+            if status == "failed", let err = liveTask?.error?.trimmingCharacters(in: .whitespacesAndNewlines), !err.isEmpty {
+                return err
+            }
+            return [
+                (liveTask?.harness ?? "").isEmpty ? nil : liveTask?.harness,
+                dur.isEmpty ? nil : dur,
+            ].compactMap { $0 }.joined(separator: " · ")
+        }()
+
+        let cardBg: Color = blocked
+            ? p.busy.opacity(p.dark ? 0.14 : 0.10)
+            : (terminal && status != "failed" ? (inSidebar ? p.s2 : p.s1) : p.card)
+        let strokeColor: Color = blocked
+            ? p.busy.opacity(0.45)
+            : (status == "failed" ? p.pinkInk.opacity(0.42) : (terminal ? Color.clear : p.s2))
+        let actionLabel = blocked
+            ? hub.t("subBotHandleAction")
+            : (status == "failed" ? hub.t("subBotViewLogs") : hub.t("stageOpenAction"))
+
+        Button {
+            if let liveTask {
+                router.openTask(botId: botId, task: liveTask)
+            } else if let ref = stageRef {
+                router.openStage(botId: botId, ref: ref)
+            }
+        } label: {
+            HStack(spacing: 10) {
+                BotAvatar(
+                    id: liveTask.map(subBotAvatarSeed) ?? "\(botId):\(taskId)",
+                    size: 22,
+                    color: parentBotColorHex(botId, bots: hub.bots),
+                    busy: running,
+                    subBot: true
+                )
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        Text(title)
+                            .font(AppFont.font(.secondary, weight: .semibold))
+                            .foregroundStyle(p.text)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                        Text(taskStatusText(status, hub: hub))
+                            .font(AppFont.font(.caption, weight: .semibold))
+                            .foregroundStyle(vis.fg)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(vis.bg, in: Capsule())
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                    if !metaLine.isEmpty {
+                        Text(metaLine)
+                            .font(AppFont.font(.caption, design: !liveTool.isEmpty ? .monospaced : .default))
+                            .foregroundStyle(p.text2)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                HStack(spacing: 2) {
+                    Text(actionLabel)
+                    Image(systemName: "chevron.right")
+                }
+                .font(AppFont.font(.caption, weight: .medium))
+                .foregroundStyle(p.text2)
+                .fixedSize(horizontal: true, vertical: false)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .frame(maxWidth: inSidebar ? .infinity : 460, minHeight: platformMinHitTarget, alignment: .leading)
+            .background(cardBg, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .stroke(strokeColor, lineWidth: 0.75)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PressStyle())
+        .accessibilityIdentifier("chat.subBotCard.task")
     }
 }
 

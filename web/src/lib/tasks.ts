@@ -50,37 +50,81 @@ export function taskElapsedMs(task: BotTask, nowMs = Date.now()): number {
   return Math.max(0, nowMs - start);
 }
 
-const RECENT_TERMINAL_STRIP_WINDOW_MS = 15 * 60 * 1000;
-
-export function activeTasksForStrip(tasks: BotTask[], limit = 6): BotTask[] {
-  return tasks.filter((task) => isTaskActive(task.status)).slice(0, limit);
+export function isSubBotBlocked(status?: string): boolean {
+  return (
+    status === 'waiting_approval' ||
+    status === 'waiting_question' ||
+    status === 'waiting_takeover' ||
+    status === 'paused_quota'
+  );
 }
 
-export function stripTasksWithRecent(
-  tasks: BotTask[],
-  dismissed: ReadonlySet<string> = new Set(),
-  limit = 6,
-  nowMs = Date.now()
-): BotTask[] {
-  const candidates = tasks.filter((task) => {
-    if (isTaskActive(task.status)) return true;
-    if (dismissed.has(task.id)) return false;
-    if (task.status === 'failed') return true;
-    if (task.status !== 'completed' && task.status !== 'cancelled') return false;
-    const raw = task.finishedAt || task.startedAt || task.createdAt || '';
-    const ts = raw ? Date.parse(raw) : NaN;
-    return !Number.isNaN(ts) && nowMs - ts <= RECENT_TERMINAL_STRIP_WINDOW_MS;
-  });
-  return candidates
+export function isSubBotRunning(status?: string): boolean {
+  return status === 'running' || status === 'queued';
+}
+
+export function isSubBotLive(status?: string): boolean {
+  return isSubBotRunning(status) || isSubBotBlocked(status);
+}
+
+function blockedPriority(status?: string): number {
+  switch (status) {
+    case 'waiting_takeover':
+      return 0;
+    case 'waiting_approval':
+      return 1;
+    case 'waiting_question':
+      return 2;
+    case 'paused_quota':
+      return 3;
+    default:
+      return 4;
+  }
+}
+
+export function blockedTasksForDock(tasks: BotTask[]): BotTask[] {
+  return tasks
+    .filter((task) => isSubBotBlocked(task.status))
     .sort((a, b) => {
-      const aAct = isTaskActive(a.status) ? 1 : 0;
-      const bAct = isTaskActive(b.status) ? 1 : 0;
-      if (aAct !== bAct) return bAct - aAct;
-      const aTs = a.finishedAt || a.createdAt || '';
-      const bTs = b.finishedAt || b.createdAt || '';
-      return bTs.localeCompare(aTs);
-    })
-    .slice(0, limit);
+      const pa = blockedPriority(a.status);
+      const pb = blockedPriority(b.status);
+      if (pa !== pb) return pa - pb;
+      const ta = Date.parse(a.startedAt || a.createdAt || '') || 0;
+      const tb = Date.parse(b.startedAt || b.createdAt || '') || 0;
+      return tb - ta;
+    });
+}
+
+export interface SubBotHeaderSummary {
+  runningCount: number;
+  blockedCount: number;
+  totalLiveCount: number;
+}
+
+export function subBotHeaderSummary(tasks: BotTask[]): SubBotHeaderSummary {
+  let runningCount = 0;
+  let blockedCount = 0;
+  for (const tk of tasks) {
+    if (isSubBotBlocked(tk.status)) {
+      blockedCount += 1;
+    } else if (isSubBotRunning(tk.status)) {
+      runningCount += 1;
+    }
+  }
+  return {
+    runningCount,
+    blockedCount,
+    totalLiveCount: runningCount + blockedCount,
+  };
+}
+
+export function isRippleIdle(ripple: Ripple, tasks: BotTask[]): boolean {
+  if (!isRippleActive(ripple.status)) return false;
+  const linked = tasks.filter((tk) => tk.rippleId === ripple.id);
+  const members = linked.length > 0 ? linked : ripple.members || [];
+  if (members.some((m) => isSubBotLive(m.status))) return false;
+  if (linked.length === 0 && (ripple.activeCount || 0) > 0) return false;
+  return true;
 }
 
 export function tasksForStageLauncher(tasks: BotTask[], limit = 8): BotTask[] {
@@ -216,22 +260,23 @@ export function subBotLabel(task: BotTask): string {
   return taskDisplayTitle(task);
 }
 
-export function isSubBotRunning(status?: string): boolean {
-  return status === 'running' || status === 'queued';
-}
-
 export function visibleSubBotsForSidebar(
   tasks: BotTask[],
   ripples: Ripple[]
-): { activeRipples: Ripple[]; tasksByRipple: Record<string, BotTask[]>; standalone: BotTask[] } {
+): {
+  activeRipples: Ripple[];
+  idleRippleIds: Set<string>;
+  tasksByRipple: Record<string, BotTask[]>;
+  standalone: BotTask[];
+} {
   const activeRipples = ripples.filter((r) => isRippleActive(r.status));
   const activeRippleIds = new Set(activeRipples.map((r) => r.id));
   const tasksByRipple: Record<string, BotTask[]> = {};
   const standalone: BotTask[] = [];
   const rank = (s?: string): number => {
-    if (s === 'running' || s === 'queued') return 0;
-    if (s === 'waiting_approval' || s === 'waiting_question' || s === 'waiting_takeover') return 1;
-    if (s === 'paused_quota') return 2;
+    if (s === 'waiting_takeover' || s === 'waiting_approval' || s === 'waiting_question') return 0;
+    if (s === 'paused_quota') return 1;
+    if (s === 'running' || s === 'queued') return 2;
     if (s === 'waiting') return 3;
     return 4;
   };
@@ -247,15 +292,17 @@ export function visibleSubBotsForSidebar(
     if (tk.rippleId && activeRippleIds.has(tk.rippleId)) {
       if (!tasksByRipple[tk.rippleId]) tasksByRipple[tk.rippleId] = [];
       tasksByRipple[tk.rippleId].push(tk);
-    } else if (isTaskActive(tk.status)) {
+    } else if (isSubBotLive(tk.status)) {
       standalone.push(tk);
     }
   }
-  for (const rid of Object.keys(tasksByRipple)) {
-    sortTasks(tasksByRipple[rid]);
+  const idleRippleIds = new Set<string>();
+  for (const rp of activeRipples) {
+    if (tasksByRipple[rp.id]) sortTasks(tasksByRipple[rp.id]);
+    if (isRippleIdle(rp, tasks)) idleRippleIds.add(rp.id);
   }
   sortTasks(standalone);
-  return { activeRipples, tasksByRipple, standalone };
+  return { activeRipples, idleRippleIds, tasksByRipple, standalone };
 }
 
 export function upsertRippleList(list: Ripple[], ripple: Ripple): Ripple[] {
