@@ -990,6 +990,36 @@ func TestMeshRound1ProductionWiringNotDeadCode(t *testing.T) {
 	}
 }
 
+func TestMeshRound2ProductionWiringNotDeadCode(t *testing.T) {
+	t.Parallel()
+	root := repoRoot(t)
+
+	requiredCalls := []struct {
+		rel    string
+		symbol string
+	}{
+		{rel: "internal/hub/mesh_runtime.go", symbol: "NewMeshTurnServer"},
+		{rel: "internal/execplane/mesh_executor.go", symbol: "DialSSH"},
+		{rel: "internal/hub/mesh_exec.go", symbol: "FetchGitSnapshotToDir"},
+		{rel: "internal/channel/desktop_peer_mesh.go", symbol: "StartVideoStream"},
+		{rel: "internal/channel/desktop_peer_mesh.go", symbol: "SendInputEvent"},
+		{rel: "internal/channel/desktop_peer_mesh.go", symbol: "SendVideoPLI"},
+	}
+	for _, req := range requiredCalls {
+		raw, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(req.rel)))
+		if err != nil {
+			t.Fatalf("read %s: %v", req.rel, err)
+		}
+		called, err := fileCallsSymbol(req.rel, string(raw), req.symbol)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !called {
+			t.Errorf("%s must call %s in production code", req.rel, req.symbol)
+		}
+	}
+}
+
 // ---------------------------------------------------------------------------
 // Matcher self-tests
 // ---------------------------------------------------------------------------

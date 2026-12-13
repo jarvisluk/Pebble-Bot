@@ -232,7 +232,10 @@ func (h *Hub) RunRemoteShell(ctx context.Context, deviceID string, req execplane
 					strings.Contains(lower, "unauthorized") ||
 					strings.Contains(lower, "permission") ||
 					strings.Contains(lower, "revoked") ||
-					strings.Contains(lower, "client_only") {
+					strings.Contains(lower, "client_only") ||
+					strings.Contains(lower, "mesh ssh handshake") ||
+					strings.Contains(lower, "ssh: command ") ||
+					strings.Contains(lower, "ssh: rejected") {
 					return nil, fmt.Errorf("%w: %v", ErrMeshPolicyDenied, err)
 				}
 				return res, err

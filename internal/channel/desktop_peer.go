@@ -1298,11 +1298,23 @@ func (s *HTTPServer) handlePeerDesktopState(w http.ResponseWriter, r *http.Reque
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	if hooks := s.v2LocalHooks; hooks != nil && hooks.displayMetrics != nil && st != nil {
+		m := hooks.displayMetrics(ctx, slot)
+		st.LogicalX = m.LogicalX
+		st.LogicalY = m.LogicalY
+		st.LogicalWidth = m.LogicalWidth
+		st.LogicalHeight = m.LogicalHeight
+	}
+	respPayload := map[string]any{
 		"status":           st,
 		"allowPeerView":    s.peerDesktopViewAllowed(),
 		"allowPeerControl": s.peerDesktopControlAllowed(),
-	})
+	}
+	if bridge := s.DesktopMeshBridge(); bridge != nil {
+		respPayload["meshEnabled"] = true
+		respPayload["meshDisplaySlot"] = bridge.ResolveOrAssignDisplaySlot(slot)
+	}
+	writeJSON(w, http.StatusOK, respPayload)
 }
 
 func (s *HTTPServer) handlePeerDesktopFrame(w http.ResponseWriter, r *http.Request) {

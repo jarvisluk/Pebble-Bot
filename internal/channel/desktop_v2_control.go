@@ -1149,6 +1149,9 @@ func (s *HTTPServer) servePeerDesktopV2ControlWS(
 	spec desktop.TargetSpec,
 	clientID string,
 ) {
+	if s.tryServePeerDesktopV2ControlOverMesh(ctx, conn, target, canonicalTarget, spec, clientID) {
+		return
+	}
 	endpoint := "/api/peer/desktop/v2/control/ws"
 	if spec.VirtualSlot != "" {
 		endpoint += "?slot=" + url.QueryEscape(spec.VirtualSlot)

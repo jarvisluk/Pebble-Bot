@@ -1007,6 +1007,9 @@ func (s *HTTPServer) servePeerDesktopV2VideoWS(
 	reqMaxH int,
 	transportClass desktop.TransportClass,
 ) {
+	if s.tryServePeerDesktopV2VideoOverMesh(parentCtx, conn, target, spec, rawCodec, reqPreset, transportClass) {
+		return
+	}
 	q := url.Values{}
 	if spec.VirtualSlot != "" {
 		q.Set("slot", spec.VirtualSlot)
