@@ -741,6 +741,7 @@ struct ChatView: View {
                 }
                 .hubChatTopScrollEdge(fadeColor: composerFade)
                 .scrollDismissesKeyboard(.interactively)
+                .hubDismissKeyboardOnTap()
             }
             .hubFloatingComposerBar(fadeColor: composerFade) {
                 bottomComposerDock(pal)
@@ -824,6 +825,7 @@ struct ChatView: View {
                 .hubChatScrollAnchor()
                 .hubChatTopScrollEdge(fadeColor: composerFade)
                 .scrollDismissesKeyboard(.interactively)
+                .hubDismissKeyboardOnTap()
                 .hubSmoothScrollToBottom(
                     trigger: jumpToBottomSeq,
                     edgeCommand: scrollEdgeCmd,

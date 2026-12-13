@@ -663,6 +663,7 @@ struct StageTaskView: View {
                 }
                 .hubChatScrollAnchor()
                 .scrollDismissesKeyboard(.interactively)
+                .hubDismissKeyboardOnTap()
                 .hubSmoothScrollToBottom(
                     trigger: jumpToBottomSeq,
                     reduceMotion: reduceMotion,

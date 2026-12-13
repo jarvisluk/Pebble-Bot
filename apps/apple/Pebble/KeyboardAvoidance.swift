@@ -139,4 +139,17 @@ extension View {
         self
         #endif
     }
+
+    @ViewBuilder
+    func hubDismissKeyboardOnTap() -> some View {
+        #if os(iOS)
+        self
+            .contentShape(Rectangle())
+            .onTapGesture {
+                hubDismissKeyboard()
+            }
+        #else
+        self
+        #endif
+    }
 }

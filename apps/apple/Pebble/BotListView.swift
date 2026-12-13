@@ -180,6 +180,7 @@ struct BotListView: View {
                 .padding(.bottom, 8)
             }
             .scrollDismissesKeyboard(.interactively)
+            .hubDismissKeyboardOnTap()
             .refreshable {
                 if hub.isConnected { try? await hub.refreshBots() } else { await hub.reconnect() }
             }

@@ -409,6 +409,7 @@ struct StageRippleView: View {
             .frame(maxWidth: .infinity)
         }
         .scrollDismissesKeyboard(.interactively)
+        .hubDismissKeyboardOnTap()
         .hubFloatingComposerBar(fadeColor: pageBg) {
             if live {
                 HStack(alignment: .bottom, spacing: 8) {

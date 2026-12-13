@@ -994,6 +994,15 @@ struct RootView: View {
                 .id(pres.id)
                 .transition(.opacity)
             } else {
+                let selectedBotId: String? = (!router.inSettings)
+                    ? router.selected.flatMap { id in hub.bots.contains(where: { $0.id == id }) ? id : nil }
+                    : nil
+                let inspectorPresented = Binding<Bool>(
+                    get: { selectedBotId != nil && router.detailOpen },
+                    set: { next in
+                        router.detailOpen = selectedBotId != nil ? next : false
+                    }
+                )
                 NavigationSplitView(preferredCompactColumn: $r.preferredColumn) {
                     Group {
                         if router.inSettings && !compact {
@@ -1009,7 +1018,7 @@ struct RootView: View {
                         Group {
                             if router.inSettings && !compact {
                                 SettingsView(tab: router.settingsTab ?? .general)
-                            } else if let id = router.selected, hub.bots.contains(where: { $0.id == id }) {
+                            } else if let id = selectedBotId {
                                 ChatView(botId: id)
                                     .id(id)
                                     .transition(.opacity)
@@ -1031,6 +1040,7 @@ struct RootView: View {
                                 )
                                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                                 .background(palette.page.ignoresSafeArea())
+                                .hubDismissKeyboardOnTap()
                                 .navigationTitle("")
                                 .inlineNavTitle()
                             }
@@ -1039,10 +1049,10 @@ struct RootView: View {
                     }
                     .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: router.selected)
                 }
-                .hubSplitInspector(isPresented: $r.detailOpen) {
+                .hubSplitInspector(isPresented: inspectorPresented) {
                     Group {
-                        if let id = router.selected, hub.bots.contains(where: { $0.id == id }) {
-                            BotDetailView(botId: id, isPresented: $r.detailOpen)
+                        if let id = selectedBotId {
+                            BotDetailView(botId: id, isPresented: inspectorPresented)
                                 .id(id)
                         } else {
                             Color.clear
@@ -1068,6 +1078,11 @@ struct RootView: View {
                     .font(AppFont.font(.body))
                     .dynamicTypeSize(...DynamicTypeSize.accessibility3)
                     .environment(\.colorScheme, resolvedScheme)
+                }
+                .onChange(of: selectedBotId) { _, id in
+                    if id == nil && router.detailOpen {
+                        router.detailOpen = false
+                    }
                 }
             }
         }
