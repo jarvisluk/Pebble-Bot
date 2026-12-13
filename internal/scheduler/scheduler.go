@@ -854,17 +854,14 @@ func (s *Scheduler) executeReserved(ctx context.Context, botID string, sched con
 	}
 
 	finished := s.currentTime()
-	runStartedAt := state.NormalizeTimestampUTC(finishedTask.StartedAt)
-	if runStartedAt == "" {
-		runStartedAt = started.UTC().Format(state.FixedWidthUTCFormat)
-	}
-	runFinishedAt := state.NormalizeTimestampUTC(finishedTask.FinishedAt)
-	if runFinishedAt == "" {
-		runFinishedAt = finished.UTC().Format(state.FixedWidthUTCFormat)
-	}
+	runStartedAt := started.UTC().Format(state.FixedWidthUTCFormat)
+	runFinishedAt := finished.UTC().Format(state.FixedWidthUTCFormat)
 	durMs := finishedTask.DurationMs
 	if durMs <= 0 {
 		durMs = finished.Sub(started).Milliseconds()
+	}
+	if durMs < 0 {
+		durMs = 0
 	}
 
 	run := state.RoutineRun{
@@ -938,7 +935,7 @@ func (s *Scheduler) executeReserved(ctx context.Context, botID string, sched con
 			run.Delivery = config.RoutineDeliveryReceipt
 			run.InjectedAt = ""
 		} else {
-			run.InjectedAt = time.Now().UTC().Format(time.RFC3339)
+			run.InjectedAt = s.currentTime().UTC().Format(time.RFC3339)
 		}
 	}
 

@@ -271,9 +271,22 @@ func (r *hubProbeRunner) releaseSession(runner harness.Harness, meta *probeRunMe
 	}
 }
 
+func (h *Hub) setNowFunc(fn func() time.Time) {
+	if h == nil {
+		return
+	}
+	if fn == nil {
+		h.nowFunc.Store(nil)
+		return
+	}
+	h.nowFunc.Store(&fn)
+}
+
 func (h *Hub) now() time.Time {
-	if h != nil && h.nowFunc != nil {
-		return h.nowFunc()
+	if h != nil {
+		if fn := h.nowFunc.Load(); fn != nil && *fn != nil {
+			return (*fn)()
+		}
 	}
 	return time.Now()
 }

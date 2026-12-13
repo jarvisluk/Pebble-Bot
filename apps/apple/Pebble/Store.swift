@@ -139,6 +139,8 @@ final class HubStore {
     @ObservationIgnored var messageUpdateSeq: Int = 0
     @ObservationIgnored var messageUpdatedVer: [String: Int] = [:]
     @ObservationIgnored var sseGen: Int = 0
+    @ObservationIgnored var resyncInFlight = false
+    @ObservationIgnored var resyncPending = false
     @ObservationIgnored var persistCacheTasks: [String: Task<Void, Never>] = [:]
     #if os(iOS)
     @ObservationIgnored private var lastCachedNotificationProfiles: [PebbleNotificationBotProfile] = []

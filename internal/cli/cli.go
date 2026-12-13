@@ -165,7 +165,7 @@ func usageText() string {
   pebble settings <get|models|set> [flags]                       Read or update global Pebble settings and list available models
   pebble session  <list|recall|rotate|search> [flags]            Inspect, recall, rotate, or search bot sessions
   pebble cache    <list|probe|cancel|delete> [flags]             Inspect or manually probe prompt cache TTL windows
-  pebble routine  <list|upsert|delete|run> [flags]               Manage and trigger scheduled routines
+  pebble routine  <list|create|upsert|update|delete|run> [flags] Manage and trigger scheduled routines
   pebble task     <list|get|spawn|read|send|cancel|approve|diff|rollback|land|update> [flags] Manage durable background bot tasks
   pebble ripple   <start|list|status|add|post|read|diff|model|land|retire|close|pause|resume> [flags] Coordinate parallel named sub-sessions over a shared board
   pebble worktree <list|prune|remove> [flags]                    Inspect and garbage-collect isolated task/Ripple worktrees

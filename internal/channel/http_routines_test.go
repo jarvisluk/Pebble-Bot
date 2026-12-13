@@ -669,3 +669,137 @@ func TestRoutineHTTPHarnessAndModel(t *testing.T) {
 		t.Fatalf("expected historical lastRun to preserve harness/model, got %+v", cleared.LastRun)
 	}
 }
+
+func TestCrossBotRoutineMutationAuthMatrix(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	wsAlpha := filepath.Join(dir, "ws-alpha")
+	wsBeta := filepath.Join(dir, "ws-beta")
+	wsSecret := filepath.Join(dir, "ws-secret")
+	enabledTrue := true
+	cfg := &config.HubConfig{
+		ProjectRoot: dir,
+		SharedDir:   filepath.Join(dir, "shared"),
+		StateFile:   filepath.Join(dir, "hub.db"),
+		HTTP:        config.HTTPConfig{Host: "127.0.0.1", APIToken: "master-tok"},
+		Bots: []config.BotConfig{
+			{ID: "alpha", Name: "Alpha", Harness: "opencode", Workspace: wsAlpha},
+			{
+				ID:        "beta",
+				Name:      "Beta",
+				Harness:   "opencode",
+				Workspace: wsBeta,
+				Schedules: []config.ScheduleConfig{
+					{ID: "beta-watch", Name: "Beta Watch", EveryMinutes: 30, Prompt: "check beta", Enabled: &enabledTrue},
+				},
+			},
+			{
+				ID:              "secret",
+				Name:            "Secret",
+				Harness:         "opencode",
+				Workspace:       wsSecret,
+				PrivateSessions: true,
+				Schedules: []config.ScheduleConfig{
+					{ID: "secret-watch", Name: "Secret Watch", EveryMinutes: 30, Prompt: "check secret", Enabled: &enabledTrue},
+				},
+			},
+		},
+	}
+	reg := harness.NewRegistry()
+	reg.Register(routineEchoHarness{})
+	st, err := state.NewStore(filepath.Join(dir, "hub.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	h := hub.New(cfg, st, nil, reg)
+	defer h.Close()
+
+	sched := scheduler.New(h)
+	srv := NewHTTPServer(h, cfg.HTTP)
+	srv.SetScheduler(sched)
+	defer srv.Shutdown(t.Context())
+	mux := srv.srv.Handler
+
+	doReq := func(method, path, token, body string) *httptest.ResponseRecorder {
+		var bodyReader *bytes.Reader
+		if body != "" {
+			bodyReader = bytes.NewReader([]byte(body))
+		} else {
+			bodyReader = bytes.NewReader(nil)
+		}
+		req := httptest.NewRequest(method, path, bodyReader)
+		req.Host = "127.0.0.1:3789"
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		return rec
+	}
+
+	coordTok := h.IssueScopedToken(hub.ScopedTokenClaims{BotID: "alpha"})
+	defer h.RevokeScopedToken(coordTok)
+	taskTok := h.IssueScopedToken(hub.ScopedTokenClaims{BotID: "alpha", TaskID: "tsk_sub_1"})
+	defer h.RevokeScopedToken(taskTok)
+	cuTok := h.IssueScopedToken(hub.ScopedTokenClaims{BotID: "alpha", TaskID: "tsk_cu_1", Role: "computer_use", DeviceID: "local"})
+	defer h.RevokeScopedToken(cuTok)
+
+	if rec := doReq(http.MethodPost, "/api/bots/beta/routines", coordTok, `{"id":"beta-created","name":"Beta Created","everyMinutes":15,"prompt":"run beta"}`); rec.Code != http.StatusCreated {
+		t.Fatalf("coordinator POST /api/bots/beta/routines = %d %s, want 201", rec.Code, rec.Body.String())
+	}
+	if rec := doReq(http.MethodPatch, "/api/bots/beta/routines/beta-created", coordTok, `{"name":"Beta Renamed"}`); rec.Code != http.StatusOK {
+		t.Fatalf("coordinator PATCH /api/bots/beta/routines/beta-created = %d %s, want 200", rec.Code, rec.Body.String())
+	} else {
+		var dto routineDTO
+		if err := json.Unmarshal(rec.Body.Bytes(), &dto); err != nil || dto.Name != "Beta Renamed" {
+			t.Fatalf("expected renamed routine Beta Renamed, got err=%v body=%s", err, rec.Body.String())
+		}
+	}
+	if rec := doReq(http.MethodPost, "/api/bots/beta/routines/beta-created/run?async=1", coordTok, `{}`); rec.Code != http.StatusAccepted {
+		t.Fatalf("coordinator POST /api/bots/beta/routines/beta-created/run?async=1 = %d %s, want 202", rec.Code, rec.Body.String())
+	}
+	if rec := doReq(http.MethodDelete, "/api/bots/beta/routines/beta-created", coordTok, ""); rec.Code != http.StatusOK {
+		t.Fatalf("coordinator DELETE /api/bots/beta/routines/beta-created = %d %s, want 200", rec.Code, rec.Body.String())
+	}
+
+	for _, tc := range []struct{ method, path, body string }{
+		{http.MethodPost, "/api/bots/secret/routines", `{"name":"Blocked","everyMinutes":15,"prompt":"no"}`},
+		{http.MethodPatch, "/api/bots/secret/routines/secret-watch", `{"name":"Renamed"}`},
+		{http.MethodPost, "/api/bots/secret/routines/secret-watch/run?async=1", `{}`},
+		{http.MethodDelete, "/api/bots/secret/routines/secret-watch", ""},
+	} {
+		if rec := doReq(tc.method, tc.path, coordTok, tc.body); rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "private") {
+			t.Fatalf("coordinator %s %s on private bot = %d %s, want 403 private", tc.method, tc.path, rec.Code, rec.Body.String())
+		}
+	}
+
+	for _, tc := range []struct{ method, path, body string }{
+		{http.MethodPost, "/api/bots/beta/routines", `{"name":"Sub Blocked","everyMinutes":15,"prompt":"no"}`},
+		{http.MethodPatch, "/api/bots/beta/routines/beta-watch", `{"name":"Sub Renamed"}`},
+		{http.MethodPost, "/api/bots/beta/routines/beta-watch/run?async=1", `{}`},
+		{http.MethodDelete, "/api/bots/beta/routines/beta-watch", ""},
+	} {
+		if rec := doReq(tc.method, tc.path, taskTok, tc.body); rec.Code != http.StatusForbidden {
+			t.Fatalf("sub-task %s %s on teammate bot = %d %s, want 403", tc.method, tc.path, rec.Code, rec.Body.String())
+		}
+	}
+
+	if rec := doReq(http.MethodPost, "/api/bots/alpha/routines", taskTok, `{"id":"alpha-sub","name":"Alpha Self","everyMinutes":20,"prompt":"self"}`); rec.Code != http.StatusCreated {
+		t.Fatalf("sub-task POST own /api/bots/alpha/routines = %d %s, want 201", rec.Code, rec.Body.String())
+	}
+
+	for _, tc := range []struct{ method, path, body string }{
+		{http.MethodPost, "/api/bots/alpha/routines", `{"name":"CU","everyMinutes":10,"prompt":"no"}`},
+		{http.MethodPost, "/api/bots/beta/routines", `{"name":"CU","everyMinutes":10,"prompt":"no"}`},
+		{http.MethodPatch, "/api/bots/beta/routines/beta-watch", `{"name":"CU"}`},
+		{http.MethodDelete, "/api/bots/beta/routines/beta-watch", ""},
+	} {
+		if rec := doReq(tc.method, tc.path, cuTok, tc.body); rec.Code != http.StatusForbidden {
+			t.Fatalf("computer_use %s %s = %d %s, want 403", tc.method, tc.path, rec.Code, rec.Body.String())
+		}
+	}
+}
