@@ -752,6 +752,7 @@ func pickLastPreviewMessage(from list: [ChatMessage]) -> ChatMessage? {
 func findLiveTurnInsertIndex(
     count: Int,
     messageAt: (Int) -> ChatMessage?,
+    collabMessageAt: ((Int) -> ChatMessage?)? = nil,
     live: LiveTurn?,
     isBusy: Bool,
     queuedCount: Int,
@@ -762,44 +763,63 @@ func findLiveTurnInsertIndex(
     if let live, let liveTurnNum = live.turn, liveTurnNum > 0 {
         let targetSession = live.sessionId ?? ""
         func matchesSession(_ m: ChatMessage) -> Bool {
+            targetSession.isEmpty || (m.sessionId ?? "") == targetSession
+        }
+        func matchesSessionOrEmpty(_ m: ChatMessage) -> Bool {
             targetSession.isEmpty || (m.sessionId ?? "").isEmpty || (m.sessionId ?? "") == targetSession
         }
+        func hasEarlierCurrentTurnEntry(before beforeIdx: Int) -> Bool {
+            var i = beforeIdx - 1
+            while i >= 0 {
+                if let pm = messageAt(i) {
+                    guard pm.role == "user" || pm.role == "assistant" || pm.role == "stage" || pm.role == "card" else {
+                        return false
+                    }
+                    guard matchesSessionOrEmpty(pm) else { return false }
+                    let pmTurn = pm.turn ?? 0
+                    if pmTurn == liveTurnNum { return true }
+                    if pm.role == "user" && (pmTurn > liveTurnNum || pmTurn == 0) {
+                        i -= 1
+                        continue
+                    }
+                    return false
+                }
+                if let collabFirst = collabMessageAt?(i) {
+                    return matchesSession(collabFirst) && (collabFirst.turn ?? 0) == liveTurnNum
+                }
+                return false
+            }
+            return false
+        }
         let startedDate = live.startedDate
+        var remainingQueued = queued
         var idx = count
         while idx > 0 {
             guard let m = messageAt(idx - 1) else { break }
+            let mTurn = m.turn ?? 0
             if (m.role == "assistant" || m.role == "stage" || m.role == "card"),
-               (m.turn ?? 0) == liveTurnNum,
-               (targetSession.isEmpty || (m.sessionId ?? "") == targetSession) {
+               mTurn == liveTurnNum,
+               matchesSession(m) {
                 idx -= 1
                 continue
             }
-            if m.role == "user", matchesSession(m) {
-                let mTurn = m.turn ?? 0
-                if mTurn > liveTurnNum {
+            if m.role == "user" {
+                if mTurn > liveTurnNum && matchesSession(m) {
                     idx -= 1
+                    if remainingQueued > 0 { remainingQueued -= 1 }
                     continue
                 }
-                var hasEarlierSameTurn = false
-                if idx > 1 {
-                    for prevIdx in 0..<(idx - 1) {
-                        if let pm = messageAt(prevIdx),
-                           matchesSession(pm),
-                           (pm.turn ?? 0) == liveTurnNum,
-                           (pm.role == "user" || pm.role == "assistant" || pm.role == "stage" || pm.role == "card") {
-                            hasEarlierSameTurn = true
-                            break
-                        }
+                if (mTurn == 0 || mTurn == liveTurnNum) && matchesSessionOrEmpty(m) {
+                    let afterLiveStart: Bool = {
+                        guard let startedDate, let msgDate = parseISO(m.createdAt) else { return false }
+                        return msgDate.timeIntervalSince(startedDate) > 0.1
+                    }()
+                    let queuedByCount = remainingQueued > 0 && hasEarlierCurrentTurnEntry(before: idx - 1)
+                    if queuedByCount || afterLiveStart {
+                        idx -= 1
+                        if remainingQueued > 0 { remainingQueued -= 1 }
+                        continue
                     }
-                }
-                if mTurn == liveTurnNum && hasEarlierSameTurn {
-                    idx -= 1
-                    continue
-                }
-                if queued > 0, let startedDate, let msgDate = parseISO(m.createdAt),
-                   msgDate.timeIntervalSince(startedDate) > 0.1 {
-                    idx -= 1
-                    continue
                 }
             }
             break

@@ -146,24 +146,39 @@ internal fun findLiveTurnInsertIndex(
     var remainingQueued = queuedCount.coerceAtLeast(0)
     if (!hasTurn && remainingQueued == 0 && liveStartedAtMs <= 0L) return entries.size
 
+    fun sameSessionStrict(msg: ChatMessage): Boolean =
+        targetSession.isEmpty() || msg.sessionId.orEmpty() == targetSession
+
     fun sameSession(msg: ChatMessage): Boolean =
         targetSession.isEmpty() || msg.sessionId.isNullOrEmpty() || msg.sessionId == targetSession
 
     fun isAfterLiveStart(msg: ChatMessage): Boolean {
         if (liveStartedAtMs <= 0L) return false
         val inst = parseIsoInstant(msg.createdAt) ?: return false
-        return inst.toEpochMilli() > liveStartedAtMs
+        return inst.toEpochMilli() - liveStartedAtMs > 100L
     }
 
-    fun hasEarlierSameTurnUser(beforeExclusive: Int): Boolean {
+    fun hasEarlierCurrentTurnEntry(beforeExclusive: Int): Boolean {
         for (i in (beforeExclusive - 1) downTo 0) {
-            val prev = entries[i] as? TimelineEntry.Message ?: continue
-            val m = prev.msg
-            if (m.role == "user" && sameSession(m)) {
-                if (!hasTurn || (m.turn ?: 0) == turn) return true
-                if ((m.turn ?: 0) in 1 until turn!!) return false
-            } else if (!hasTurn && (m.role == "assistant" || m.role == "agent_reply")) {
-                return false
+            when (val prev = entries[i]) {
+                is TimelineEntry.Collab -> {
+                    val first = prev.items.firstOrNull() ?: continue
+                    return hasTurn && sameSessionStrict(first) && (first.turn ?: 0) == turn
+                }
+                is TimelineEntry.Message -> {
+                    val m = prev.msg
+                    if (m.role != "user" && m.role != "assistant" && m.role != "stage" && m.role != "card") {
+                        return false
+                    }
+                    if (!sameSession(m)) return false
+                    if (!hasTurn) {
+                        return m.role == "user"
+                    }
+                    val mTurn = m.turn ?: 0
+                    if (mTurn == turn) return true
+                    if (m.role == "user" && (mTurn > turn!! || mTurn == 0)) continue
+                    return false
+                }
             }
         }
         return false
@@ -176,17 +191,17 @@ internal fun findLiveTurnInsertIndex(
         val msgTurn = msg.turn ?: 0
         when (msg.role) {
             "assistant", "stage", "card" -> {
-                if (hasTurn && msgTurn == turn && sameSession(msg)) {
+                if (hasTurn && msgTurn == turn && sameSessionStrict(msg)) {
                     idx -= 1
                 } else {
                     break
                 }
             }
             "user" -> {
-                val strictlyFutureTurn = hasTurn && msgTurn > turn!! && sameSession(msg)
+                val strictlyFutureTurn = hasTurn && msgTurn > turn!! && sameSessionStrict(msg)
                 val matchesTurnOrNewer = !hasTurn || msgTurn == 0 || msgTurn >= turn!!
                 val queuedByTime = sameSession(msg) && matchesTurnOrNewer && isAfterLiveStart(msg)
-                val queuedByCount = remainingQueued > 0 && sameSession(msg) && matchesTurnOrNewer && hasEarlierSameTurnUser(idx - 1)
+                val queuedByCount = remainingQueued > 0 && sameSession(msg) && matchesTurnOrNewer && hasEarlierCurrentTurnEntry(idx - 1)
                 if (strictlyFutureTurn || queuedByTime || queuedByCount) {
                     idx -= 1
                     if (remainingQueued > 0) remainingQueued -= 1

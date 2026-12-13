@@ -424,6 +424,34 @@ class P15FeaturesTest {
             TimelineEntry.Message(ChatMessage(id = "uq1", role = "user", sessionId = "s1", turn = 3, createdAt = "2026-12-12T10:00:03.000Z")),
         )
         assertEquals(2, findLiveTurnInsertIndex(routinePlusQueued, "s1", 3, queuedCount = 1, liveStartedAtMs = liveStartMs))
+
+        val afterInterrupted = listOf(
+            TimelineEntry.Message(ChatMessage(id = "u_fail", role = "user", sessionId = "s1", turn = 3, createdAt = "2026-12-12T09:01:00.000Z")),
+            TimelineEntry.Message(ChatMessage(id = "err1", role = "system", from = "error", sessionId = "s1", turn = 3, createdAt = "2026-12-12T09:02:00.000Z")),
+            TimelineEntry.Message(ChatMessage(id = "u_retry", role = "user", sessionId = "s1", turn = 3, createdAt = "2026-12-12T10:00:00.000Z")),
+        )
+        assertEquals(3, findLiveTurnInsertIndex(afterInterrupted, "s1", 3, queuedCount = 0, liveStartedAtMs = liveStartMs))
+        assertEquals(3, findLiveTurnInsertIndex(afterInterrupted, "s1", 3, queuedCount = 1, liveStartedAtMs = liveStartMs))
+        assertEquals(
+            3,
+            findLiveTurnInsertIndex(
+                afterInterrupted + TimelineEntry.Message(ChatMessage(id = "a_retry", role = "assistant", sessionId = "s1", turn = 3, createdAt = "2026-12-12T10:00:02.000Z")),
+                "s1",
+                3,
+                queuedCount = 1,
+                liveStartedAtMs = liveStartMs,
+            ),
+        )
+        assertEquals(
+            3,
+            findLiveTurnInsertIndex(
+                afterInterrupted + TimelineEntry.Message(ChatMessage(id = "uq1", role = "user", sessionId = "s1", turn = 3, createdAt = "2026-12-12T10:00:03.000Z")),
+                "s1",
+                3,
+                queuedCount = 1,
+                liveStartedAtMs = liveStartMs,
+            ),
+        )
     }
 
     @Test

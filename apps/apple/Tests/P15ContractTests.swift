@@ -285,9 +285,9 @@ enum P15ContractTests {
 
     private static func testLiveTurnInsertIndexWithQueuedMessages() {
         let tStart: Int64 = 1_765_000_000_000
-        let tsBefore = "2025-12-06T04:26:39.000Z"
-        let tsAfter1 = "2025-12-06T04:26:42.000Z"
-        let tsAfter2 = "2025-12-06T04:26:45.000Z"
+        let tsBefore = "2025-12-06T05:46:39.000Z"
+        let tsAfter1 = "2025-12-06T05:46:42.000Z"
+        let tsAfter2 = "2025-12-06T05:46:45.000Z"
         let live1 = LiveTurn(turnId: "s1:1:\(tStart)", sessionId: "s1", turn: 1, startedAt: tStart)
 
         // 1. Normal turn with no queued messages
@@ -348,6 +348,61 @@ enum P15ContractTests {
             ], live: nil, isBusy: true, queued: 1),
             1,
             "live==nil busy fallback keeps card above queued bubble"
+        )
+
+        let afterInterrupted = [
+            msg("u_fail", role: "user", turn: 1, ts: "2025-12-06T04:01:00.000Z"),
+            msg("err1", role: "system", turn: 1, ts: "2025-12-06T04:02:00.000Z"),
+            msg("u_retry", role: "user", turn: 1, ts: tsBefore),
+        ]
+        expectEqual(
+            anchor(afterInterrupted, live: live1, queued: 0),
+            3,
+            "after interrupted turn, live card stays below retry prompt when queued=0"
+        )
+        expectEqual(
+            anchor(afterInterrupted, live: live1, queued: 1),
+            3,
+            "after interrupted turn, non-user queued job does not pull live card above retry prompt"
+        )
+        expectEqual(
+            anchor(afterInterrupted + [msg("a_retry", role: "assistant", turn: 1, ts: tsAfter1)], live: live1, queued: 0),
+            3,
+            "after interrupted turn + mid-turn assistant, live card stays between retry prompt and assistant"
+        )
+        expectEqual(
+            anchor(afterInterrupted + [msg("uq1", role: "user", turn: 1, ts: tsAfter1)], live: live1, queued: 1),
+            3,
+            "after interrupted turn + queued user follow-up, live card stays between retry prompt and queued follow-up"
+        )
+
+        expectEqual(
+            anchor([
+                msg("u1", role: "user", turn: 1, ts: "2025-12-06T04:01:00.000Z"),
+                msg("u2", role: "user", turn: 1, ts: tsBefore),
+            ], live: live1, queued: 0),
+            2,
+            "same-turn retry without system divider stays below latest user prompt when queued=0"
+        )
+
+        expectEqual(
+            anchor([
+                msg("u1", role: "user", turn: 1, ts: tsBefore),
+                msg("uq1", role: "user", turn: 1, ts: tsAfter1),
+            ], live: live1, queued: 0),
+            1,
+            "SSE race: queued user bubble created after live start anchors below live card even when queued=0"
+        )
+
+        let live2 = LiveTurn(turnId: "s1:2:\(tStart)", sessionId: "s1", turn: 2, startedAt: tStart)
+        expectEqual(
+            anchor([
+                msg("u1", role: "user", turn: 1, ts: "2025-12-06T04:01:00.000Z"),
+                msg("a1", role: "assistant", turn: 1, ts: "2025-12-06T04:02:00.000Z"),
+                msg("uq1", role: "user", turn: 2, ts: tsAfter1),
+            ], live: live2, queued: 1),
+            2,
+            "routine wakeup + queued user message after start anchors live card above queued bubble"
         )
     }
 

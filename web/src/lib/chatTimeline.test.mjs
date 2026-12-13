@@ -83,11 +83,39 @@ test('findLiveTurnInsertIndex never jumps above Turn N prompt when queued job is
   assert.equal(findLiveTurnInsertIndex(nonUserQueued, 's1', 3, 1), 3);
 
   const afterFailedAttempt = [
-    { kind: 'msg', msg: { id: 'u_fail', botId: 'b1', role: 'user', sessionId: 's1', turn: 3, text: 'failed', createdAt: '' } },
-    { kind: 'msg', msg: { id: 'err1', botId: 'b1', role: 'system', from: 'error', sessionId: 's1', turn: 3, text: 'err', createdAt: '' } },
-    { kind: 'msg', msg: { id: 'u1', botId: 'b1', role: 'user', sessionId: 's1', turn: 3, text: 'retry', createdAt: '' } },
+    { kind: 'msg', msg: { id: 'u_fail', botId: 'b1', role: 'user', sessionId: 's1', turn: 3, text: 'failed', createdAt: '2026-12-12T09:01:00.000Z' } },
+    { kind: 'msg', msg: { id: 'err1', botId: 'b1', role: 'system', from: 'error', sessionId: 's1', turn: 3, text: 'err', createdAt: '2026-12-12T09:02:00.000Z' } },
+    { kind: 'msg', msg: { id: 'u1', botId: 'b1', role: 'user', sessionId: 's1', turn: 3, text: 'retry', createdAt: '2026-12-12T10:00:00.000Z' } },
   ];
-  assert.equal(findLiveTurnInsertIndex(afterFailedAttempt, 's1', 3, 1), 3);
+  const liveStartMs = Date.parse('2026-12-12T10:00:00.500Z');
+  assert.equal(findLiveTurnInsertIndex(afterFailedAttempt, 's1', 3, 0, liveStartMs), 3);
+  assert.equal(findLiveTurnInsertIndex(afterFailedAttempt, 's1', 3, 1, liveStartMs), 3);
+  assert.equal(
+    findLiveTurnInsertIndex(
+      [
+        ...afterFailedAttempt,
+        { kind: 'msg', msg: { id: 'uq1', botId: 'b1', role: 'user', sessionId: 's1', turn: 3, text: 'queued', createdAt: '2026-12-12T10:00:03.000Z' } },
+      ],
+      's1',
+      3,
+      1,
+      liveStartMs
+    ),
+    3
+  );
+
+  const sseRace = [
+    { kind: 'msg', msg: { id: 'u1', botId: 'b1', role: 'user', sessionId: 's1', turn: 3, text: 'active', createdAt: '2026-12-12T10:00:00.000Z' } },
+    { kind: 'msg', msg: { id: 'uq1', botId: 'b1', role: 'user', sessionId: 's1', turn: 3, text: 'queued', createdAt: '2026-12-12T10:00:02.000Z' } },
+  ];
+  assert.equal(findLiveTurnInsertIndex(sseRace, 's1', 3, 0, liveStartMs), 1);
+
+  const routinePlusQueued = [
+    { kind: 'msg', msg: { id: 'u2', botId: 'b1', role: 'user', sessionId: 's1', turn: 2, text: 'prev', createdAt: '2026-12-12T09:55:00.000Z' } },
+    { kind: 'msg', msg: { id: 'a2', botId: 'b1', role: 'assistant', sessionId: 's1', turn: 2, text: 'done', createdAt: '2026-12-12T09:56:00.000Z' } },
+    { kind: 'msg', msg: { id: 'uq1', botId: 'b1', role: 'user', sessionId: 's1', turn: 3, text: 'queued', createdAt: '2026-12-12T10:00:03.000Z' } },
+  ];
+  assert.equal(findLiveTurnInsertIndex(routinePlusQueued, 's1', 3, 1, liveStartMs), 2);
 
   const differentSessionTail = [
     { kind: 'msg', msg: { id: 'u1', botId: 'b1', role: 'user', sessionId: 's1', turn: 3, text: 's1', createdAt: '' } },

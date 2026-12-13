@@ -114,6 +114,10 @@ struct ChatView: View {
                 if case let .message(m) = entries[idx] { return m }
                 return nil
             },
+            collabMessageAt: { idx in
+                if case let .collab(_, _, items, _) = entries[idx] { return items.first }
+                return nil
+            },
             live: hub.liveTurns[botId],
             isBusy: (bot?.isBusy ?? false) || departingInterim != nil,
             queuedCount: bot?.queued ?? 0,

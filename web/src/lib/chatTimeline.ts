@@ -30,7 +30,8 @@ export function findLiveTurnInsertIndex(
   entries: Array<{ kind: string; msg?: ChatMessage; items?: ChatMessage[] }>,
   sessionId?: string,
   turn?: number,
-  queuedCount = 0
+  queuedCount = 0,
+  liveStartedAtMs = 0
 ): number {
   if (!turn || turn <= 0) return entries.length;
   const targetSession = sessionId ?? '';
@@ -38,6 +39,11 @@ export function findLiveTurnInsertIndex(
     !targetSession || (msg.sessionId ?? '') === targetSession;
   const matchesSessionOrEmpty = (msg: ChatMessage): boolean =>
     !targetSession || !msg.sessionId || msg.sessionId === targetSession;
+  const isAfterLiveStart = (msg: ChatMessage): boolean => {
+    if (!liveStartedAtMs || liveStartedAtMs <= 0 || !msg.createdAt) return false;
+    const msgMs = Date.parse(msg.createdAt);
+    return Number.isFinite(msgMs) && msgMs - liveStartedAtMs > 100;
+  };
 
   const hasEarlierCurrentTurnEntry = (beforeIdx: number): boolean => {
     for (let i = beforeIdx - 1; i >= 0; i -= 1) {
@@ -87,15 +93,13 @@ export function findLiveTurnInsertIndex(
         if (remainingQueued > 0) remainingQueued -= 1;
         continue;
       }
-      if (
-        remainingQueued > 0 &&
-        matchesSessionOrEmpty(msg) &&
-        (msgTurn === 0 || msgTurn === turn) &&
-        hasEarlierCurrentTurnEntry(idx - 1)
-      ) {
-        idx -= 1;
-        remainingQueued -= 1;
-        continue;
+      if (matchesSessionOrEmpty(msg) && (msgTurn === 0 || msgTurn === turn)) {
+        const queuedByCount = remainingQueued > 0 && hasEarlierCurrentTurnEntry(idx - 1);
+        if (queuedByCount || isAfterLiveStart(msg)) {
+          idx -= 1;
+          if (remainingQueued > 0) remainingQueued -= 1;
+          continue;
+        }
       }
     }
 
