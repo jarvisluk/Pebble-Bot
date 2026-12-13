@@ -54,12 +54,20 @@ func (s *HTTPServer) syncService() *syncer.Syncer {
 	return s.syncSvc
 }
 
+type syncStatusWithMesh struct {
+	syncer.SyncStatus
+	MeshSync *MeshSyncSnapshot `json:"meshSync,omitempty"`
+}
+
 func (s *HTTPServer) handleSyncStatus(w http.ResponseWriter, _ *http.Request) {
 	if s.hub == nil || s.hub.Config() == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
 		return
 	}
-	writeJSON(w, http.StatusOK, s.syncService().Status())
+	writeJSON(w, http.StatusOK, syncStatusWithMesh{
+		SyncStatus: s.syncService().Status(),
+		MeshSync:   s.meshSyncSnapshot(),
+	})
 }
 
 func (s *HTTPServer) handleSyncPortableGet(w http.ResponseWriter, r *http.Request) {
@@ -474,7 +482,9 @@ func (s *HTTPServer) handleSyncPeer(w http.ResponseWriter, r *http.Request, pull
 	}
 
 	cli := &http.Client{Timeout: 30 * time.Second}
+	var rawMeshLink string
 	if strings.HasPrefix(strings.ToLower(peerURL), "mesh://") {
+		rawMeshLink = peerURL
 		dcli, dbase, dtok, cleanup, err := s.dialPeerHTTP(r.Context(), config.SyncPeerConfig{
 			ID:    "mesh-peer",
 			URL:   peerURL,
@@ -541,6 +551,20 @@ func (s *HTTPServer) handleSyncPeer(w http.ResponseWriter, r *http.Request, pull
 		cli.Transport = stripAuthTransport{base: cli.Transport}
 	}
 
+	var meshSyncRes MeshSyncPeerResult
+	if rawMeshLink != "" && s.hub.MeshSync() != nil {
+		cleanLink, _ := tunnel.ExtractTokenFromLink(rawMeshLink)
+		cleanLink = strings.TrimRight(strings.TrimSpace(cleanLink), "/")
+		if pid, addr, perr := tunnel.ParseMeshLink(cleanLink); perr == nil && pid != nil && !pid.IsZero() {
+			if addr != "" && s.hub.MeshNode() != nil {
+				s.hub.MeshNode().AddPeer(*pid, addr)
+			}
+			if mres, merr := s.syncPeerViaMesh(r.Context(), "mesh-peer", *pid); merr == nil {
+				meshSyncRes = mres
+			}
+		}
+	}
+
 	svc := s.syncService()
 	var (
 		summary syncer.SyncSummary
@@ -555,6 +579,8 @@ func (s *HTTPServer) handleSyncPeer(w http.ResponseWriter, r *http.Request, pull
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
 		return
 	}
+	summary.MessagesSynced += meshSyncRes.ReplayedMessages
+	summary.FilesSynced += meshSyncRes.MediaBlobsMaterialized
 	writeJSON(w, http.StatusOK, summary)
 }
 

@@ -128,6 +128,11 @@ func (h *Hub) rebuildDurableEngineLocked() {
 		}
 	}
 	h.durableStepLog = stepLog
+	if h.store != nil && h.durableEventLog != nil {
+		h.eventLogBridge = state.NewEventLogBridge(h.store, h.durableEventLog, h.HostID())
+	} else {
+		h.eventLogBridge = nil
+	}
 	h.durableEngine = durable.NewEngine(stepLog, durable.EngineOptions{
 		OwnerPeer:         h.durableOwnerPeerIDLocked(),
 		LeaseTTL:          durable.DefaultLeaseTTL,
@@ -208,7 +213,6 @@ func (h *Hub) OpenEventLog(dbPath string, privKey ed25519.PrivateKey, opts ...ev
 	return evLog, nil
 }
 
-// EventLog returns the currently attached *eventlog.Log, if any.
 func (h *Hub) EventLog() *eventlog.Log {
 	if h == nil {
 		return nil
@@ -216,6 +220,15 @@ func (h *Hub) EventLog() *eventlog.Log {
 	h.durableMu.Lock()
 	defer h.durableMu.Unlock()
 	return h.durableEventLog
+}
+
+func (h *Hub) EventLogBridge() *state.EventLogBridge {
+	if h == nil {
+		return nil
+	}
+	h.durableMu.Lock()
+	defer h.durableMu.Unlock()
+	return h.eventLogBridge
 }
 
 // GetDurableTaskSnapshot replays and returns the durable TaskSnapshot for taskID.
@@ -264,6 +277,7 @@ func (h *Hub) closeDurable() {
 	h.durableEngine = nil
 	h.durableStepDB = nil
 	h.durableEventLog = nil
+	h.eventLogBridge = nil
 	h.durableOwnsLog = false
 	h.durableMu.Unlock()
 

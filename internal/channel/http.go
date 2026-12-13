@@ -109,6 +109,10 @@ type HTTPServer struct {
 	meshBridgeClosed bool
 	meshBridge       *DesktopMeshBridge
 
+	peerMeshMu        sync.Mutex
+	peerMeshEndpoints map[string]peerMeshEndpoint
+	lastMeshSync      *MeshSyncSnapshot
+
 	startedAt         time.Time
 	healthNowFn       func() time.Time
 	healthHarnessesFn func(context.Context) []hub.HarnessInfo
@@ -407,6 +411,7 @@ func NewHTTPServer(h *hub.Hub, cfg config.HTTPConfig) *HTTPServer {
 	mux.HandleFunc("POST /api/tailscale", s.handleSetTailscale)
 	mux.HandleFunc("GET /api/tailscale/qr.png", s.handleTailscaleQR)
 	mux.HandleFunc("GET /api/mesh/status", s.handleMeshStatus)
+	mux.HandleFunc("POST /api/mesh/sync", s.handleMeshSync)
 
 	mux.HandleFunc("GET /api/nodes", s.handleNodes)
 	mux.HandleFunc("PATCH /api/nodes/{id}", s.handlePatchNode)

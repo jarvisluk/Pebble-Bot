@@ -8,8 +8,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -23,10 +25,33 @@ const (
 	// EventKindTaskEvent is the canonical eventlog kind for durable task lifecycle events.
 	EventKindTaskEvent = "task.event"
 
-	eventLogDBFilename  = "eventlog.db"
-	eventLogKeyFilename = "eventlog-peer.key"
-	taskEventMetaPrefix = "eventlog_task_ev:"
+	EventKindMediaBlob = "media.blob"
+
+	eventLogDBFilename    = "eventlog.db"
+	eventLogKeyFilename   = "eventlog-peer.key"
+	taskEventMetaPrefix   = "eventlog_task_ev:"
+	mediaBlobMetaPrefix   = "eventlog_media_blob:"
+	maxEventLogMediaBytes = 50 << 20
 )
+
+var validEventLogMediaIDRe = regexp.MustCompile(`^med_[0-9]+_[a-f0-9]+(\.[a-z0-9]{1,12})?$`)
+
+func IsSafeMediaBlobID(id string) bool {
+	if id == "" || strings.TrimSpace(id) != id {
+		return false
+	}
+	if strings.ContainsAny(id, `/\`) || strings.Contains(id, "..") {
+		return false
+	}
+	if filepath.Base(id) != id {
+		return false
+	}
+	return validEventLogMediaIDRe.MatchString(id)
+}
+
+func MediaStreamID(mediaID string) string {
+	return "media:" + strings.TrimSpace(mediaID)
+}
 
 // MessageStreamID returns the canonical eventlog stream ID for a bot's message timeline.
 func MessageStreamID(botID string) string {
@@ -82,6 +107,18 @@ type EventLogBridge struct {
 	store      *Store
 	log        *eventlog.Log
 	originHost string
+}
+
+func NewEventLogBridge(store *Store, log *eventlog.Log, originHost string) *EventLogBridge {
+	host := strings.TrimSpace(originHost)
+	if host == "" && store != nil {
+		host = store.GetOrCreateHostID("")
+	}
+	return &EventLogBridge{
+		store:      store,
+		log:        log,
+		originHost: host,
+	}
 }
 
 // OpenEventLog opens (or creates) an *eventlog.Log co-located in the Store's state
@@ -637,4 +674,243 @@ func marshalTaskEventPayloadWithOrigin(payload any, originHost string) string {
 		return string(b)
 	}
 	return "{}"
+}
+
+type MediaBlobRecord struct {
+	MediaID    string `json:"mediaId"`
+	BlobHash   string `json:"blobHash"`
+	MimeType   string `json:"mimeType,omitempty"`
+	Size       int64  `json:"size,omitempty"`
+	OriginHost string `json:"originHost,omitempty"`
+}
+
+type ReplayMediaBlobsResult struct {
+	EventsRead   int
+	Materialized int
+	Fetched      int
+	Skipped      int
+	Failed       int
+	LastHLC      eventlog.HLC
+}
+
+func (b *EventLogBridge) RecordMediaBlob(ctx context.Context, mediaDir string, m MessageMedia) (eventlog.Event, bool, error) {
+	if b == nil || b.store == nil || b.log == nil {
+		return eventlog.Event{}, false, errors.New("eventlog bridge unavailable")
+	}
+	dir := strings.TrimSpace(mediaDir)
+	if dir == "" {
+		return eventlog.Event{}, false, errors.New("mediaDir is required")
+	}
+	if !IsSafeMediaBlobID(m.ID) {
+		return eventlog.Event{}, false, fmt.Errorf("unsafe media id %q", m.ID)
+	}
+
+	target := filepath.Join(dir, m.ID)
+	info, err := os.Lstat(target)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return eventlog.Event{}, false, nil
+		}
+		return eventlog.Event{}, false, err
+	}
+	if info.Mode()&os.ModeSymlink != 0 || info.IsDir() || !info.Mode().IsRegular() {
+		return eventlog.Event{}, false, fmt.Errorf("unsafe media file %q", m.ID)
+	}
+	if info.Size() > maxEventLogMediaBytes {
+		return eventlog.Event{}, false, nil
+	}
+
+	f, err := os.Open(target)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return eventlog.Event{}, false, nil
+		}
+		return eventlog.Event{}, false, err
+	}
+	ref, err := b.log.PutBlob(ctx, strings.TrimSpace(m.MimeType), f)
+	_ = f.Close()
+	if err != nil {
+		return eventlog.Event{}, false, err
+	}
+
+	hashHex := ref.Hex()
+	if strings.EqualFold(strings.TrimSpace(b.store.GetMeta(mediaBlobMetaPrefix+m.ID)), hashHex) {
+		return eventlog.Event{}, false, nil
+	}
+
+	rec := MediaBlobRecord{
+		MediaID:    m.ID,
+		BlobHash:   hashHex,
+		MimeType:   strings.TrimSpace(m.MimeType),
+		Size:       ref.Size,
+		OriginHost: b.originHost,
+	}
+	if rec.MimeType == "" {
+		rec.MimeType = ref.Mime
+	}
+	recJSON, err := json.Marshal(rec)
+	if err != nil {
+		return eventlog.Event{}, false, fmt.Errorf("marshal media blob record: %w", err)
+	}
+	payload, err := eventlog.EncodeEntityPayload(eventlog.EntityPayload{
+		EntityID:   m.ID,
+		OriginHost: b.originHost,
+		Data:       recJSON,
+	})
+	if err != nil {
+		return eventlog.Event{}, false, fmt.Errorf("encode media blob payload: %w", err)
+	}
+	ev, err := b.log.AppendLocal(ctx, MediaStreamID(m.ID), EventKindMediaBlob, payload)
+	if err != nil {
+		return eventlog.Event{}, false, err
+	}
+	_ = b.store.SetMeta(mediaBlobMetaPrefix+m.ID, hashHex)
+	return ev, true, nil
+}
+
+func (b *EventLogBridge) ReplayMediaBlobs(
+	ctx context.Context,
+	mediaDir string,
+	afterHLC eventlog.HLC,
+	limit int,
+	fetchFn func(ctx context.Context, hash [32]byte) error,
+) (ReplayMediaBlobsResult, error) {
+	if b == nil || b.log == nil {
+		return ReplayMediaBlobsResult{}, errors.New("eventlog bridge unavailable")
+	}
+	dir := strings.TrimSpace(mediaDir)
+	if dir == "" {
+		return ReplayMediaBlobsResult{}, errors.New("mediaDir is required")
+	}
+	events, err := b.log.QueryAll(ctx, afterHLC, limit)
+	if err != nil {
+		return ReplayMediaBlobsResult{}, err
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return ReplayMediaBlobsResult{}, err
+	}
+
+	var (
+		res        ReplayMediaBlobsResult
+		hadFailure bool
+	)
+	for _, ev := range events {
+		if ctx.Err() != nil {
+			return res, ctx.Err()
+		}
+		if ev.Kind != EventKindMediaBlob {
+			if !hadFailure {
+				res.LastHLC = ev.HLC
+			}
+			continue
+		}
+		res.EventsRead++
+
+		ep, err := eventlog.DecodeEntityPayload(ev.Payload)
+		if err != nil {
+			res.Skipped++
+			if !hadFailure {
+				res.LastHLC = ev.HLC
+			}
+			continue
+		}
+		var rec MediaBlobRecord
+		if err := json.Unmarshal(ep.Data, &rec); err != nil {
+			res.Skipped++
+			if !hadFailure {
+				res.LastHLC = ev.HLC
+			}
+			continue
+		}
+		if strings.TrimSpace(rec.MediaID) == "" {
+			rec.MediaID = strings.TrimSpace(ep.EntityID)
+		}
+		if !IsSafeMediaBlobID(rec.MediaID) {
+			res.Skipped++
+			if !hadFailure {
+				res.LastHLC = ev.HLC
+			}
+			continue
+		}
+		hash, err := eventlog.ParseBlobHash(rec.BlobHash)
+		if err != nil {
+			res.Skipped++
+			if !hadFailure {
+				res.LastHLC = ev.HLC
+			}
+			continue
+		}
+
+		target := filepath.Join(dir, rec.MediaID)
+		if info, lerr := os.Lstat(target); lerr == nil {
+			_ = info
+			res.Skipped++
+			if !hadFailure {
+				res.LastHLC = ev.HLC
+			}
+			continue
+		} else if !os.IsNotExist(lerr) {
+			res.Failed++
+			hadFailure = true
+			continue
+		}
+
+		rc, _, err := b.log.GetBlob(ctx, hash)
+		if errors.Is(err, eventlog.ErrBlobNotFound) && fetchFn != nil {
+			if ferr := fetchFn(ctx, hash); ferr == nil {
+				res.Fetched++
+				rc, _, err = b.log.GetBlob(ctx, hash)
+			} else {
+				err = ferr
+			}
+		}
+		if err != nil {
+			res.Failed++
+			hadFailure = true
+			continue
+		}
+
+		writeErr := writeMediaBlobAtomic(dir, target, rc)
+		_ = rc.Close()
+		if writeErr != nil {
+			res.Failed++
+			hadFailure = true
+			continue
+		}
+		res.Materialized++
+		if !hadFailure {
+			res.LastHLC = ev.HLC
+		}
+	}
+	return res, nil
+}
+
+func writeMediaBlobAtomic(dir, target string, src io.Reader) error {
+	tmpFile, err := os.CreateTemp(dir, ".media-*")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmpFile.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if _, err := io.Copy(tmpFile, src); err != nil {
+		_ = tmpFile.Close()
+		return err
+	}
+	if err := tmpFile.Chmod(0o644); err != nil {
+		_ = tmpFile.Close()
+		return err
+	}
+	if err := tmpFile.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, target); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
 }

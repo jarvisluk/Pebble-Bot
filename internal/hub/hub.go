@@ -337,6 +337,7 @@ type Hub struct {
 	durableClosed   bool
 	durableStepDB   *durable.SQLiteStepStore
 	durableEventLog *eventlog.Log
+	eventLogBridge  *state.EventLogBridge
 	durableOwnsLog  bool
 	durableStepLog  durable.StepLog
 	durableEngine   *durable.Engine
