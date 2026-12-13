@@ -151,9 +151,11 @@ struct SettingsDesktopTab: View {
                             Spacer()
                             Tag(text: stLabel, bg: bg, fg: fg)
                         }
-                        Text(permText("deskPermDesc_\(item.id)", item.description))
-                            .font(AppFont.font(.secondary))
-                            .foregroundStyle(.secondary)
+                        if item.status != "granted" {
+                            Text(permText("deskPermDesc_\(item.id)", item.description))
+                                .font(AppFont.font(.secondary))
+                                .foregroundStyle(.secondary)
+                        }
                         if (item.canPrompt == true && item.status != "granted") || item.canOpenSettings == true {
                             FlowLayout(spacing: 8) {
                                 if item.canPrompt == true && item.status != "granted" {
@@ -193,8 +195,6 @@ struct SettingsDesktopTab: View {
                 .help(hub.t("refresh"))
                 .disabled(deskPermsLoading)
             }
-        } footer: {
-            Text(hub.t("deskPermsDesc"))
         }
     }
 

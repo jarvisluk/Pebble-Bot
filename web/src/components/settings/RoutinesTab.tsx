@@ -2,10 +2,9 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { BotStatus, ConfirmOptions, ResolvedLang, RoutineItem, RoutineRun, SettingsData } from '../../types';
 import { api, fetchAllRoutines } from '../../lib/api';
-import { normalizePermissionMode } from '../../lib/composerModel';
 import { harnessDisplayLabel } from '../../lib/harnesses';
 import { translate } from '../../lib/i18n';
-import { formatDurationMs, formatStamp, plainPreviewText } from '../../lib/theme';
+import { formatDurationMs, formatStamp } from '../../lib/theme';
 import { BotAvatar } from '../BotAvatar';
 import { RoutineModelFields } from '../RoutineModelFields';
 
@@ -681,21 +680,6 @@ export const RoutinesTab: React.FC<RoutinesTabProps> = ({
                 </>
               )}
             </h2>
-            <p className="set-card-desc mt-4">{t('rtAllSubtitle')}</p>
-            {counts.total > 0 && (
-              <div className="rt-set-summary">
-                <span className="mp">{t('rtEnabledCount', { n: counts.enabled })}</span>
-                {counts.errors > 0 && (
-                  <button
-                    type="button"
-                    className="mp bad"
-                    onClick={() => setStatusFilter(statusFilter === 'error' ? 'all' : 'error')}
-                  >
-                    {t('rtErrorCount', { n: counts.errors })}
-                  </button>
-                )}
-              </div>
-            )}
           </div>
           <div className="prj-hd-acts">
             <button
@@ -810,12 +794,6 @@ export const RoutinesTab: React.FC<RoutinesTabProps> = ({
                 ]
                   .filter(Boolean)
                   .join(' · ');
-                const delivLbl =
-                  rt.mainDelivery === 'notify'
-                    ? t('rtDeliveryNotify')
-                    : rt.mainDelivery === 'none'
-                      ? t('rtDeliveryNone')
-                      : t('rtDeliveryReceipt');
                 const nextTxt =
                   rt.enabled && rt.nextRunAt
                     ? t('rtNextAt', {
@@ -831,44 +809,21 @@ export const RoutinesTab: React.FC<RoutinesTabProps> = ({
                           });
                         })(),
                       })
-                    : rt.enabled
-                      ? ''
-                      : t('rtDisabled');
-                const lastTxt = rt.lastRun
-                  ? `${t('rtLastRun', { time: formatStamp(rt.lastRun.finishedAt || rt.lastRun.startedAt, lang) })} · ${(rt.lastRun.durationMs / 1000).toFixed(1)}s`
-                  : '';
-                const watchExit = rt.watchState?.lastExitCode ?? 0;
-                const watchTxt =
-                  rt.watchCommand?.trim() && rt.watchState?.lastCheckedAt
-                    ? `${t('rtLastChecked', { time: formatStamp(rt.watchState.lastCheckedAt, lang) })} · ${
-                        watchExit === 0 ? t('rtWatchNoChange') : t('rtWatchFailed', { code: watchExit })
-                      }`
                     : '';
-                const meta = [
-                  trig,
-                  rt.timezone?.trim() || '',
-                  rt.watchCommand?.trim() ? t('rtWatchTag') : '',
-                  delivLbl,
-                  rt.permissionMode
-                    ? (() => {
-                        const mode = normalizePermissionMode(rt.permissionMode);
-                        return mode ? t(`permMode_${mode}`) : rt.permissionMode;
-                      })()
-                    : '',
-                  rt.webhookUrl ? t('rtWebhookPushTag') : '',
-                  rt.harness ? harnessDisplayLabel(rt.harness, settings) : '',
-                  rt.model,
-                  watchTxt,
-                  nextTxt,
-                  lastTxt,
-                ]
-                  .filter(Boolean)
-                  .join(' · ');
+                const lastTxt =
+                  !nextTxt && rt.lastRun
+                    ? t('rtLastRun', { time: formatStamp(rt.lastRun.finishedAt || rt.lastRun.startedAt, lang) })
+                    : '';
+                const watchExit = rt.watchState?.lastExitCode ?? 0;
+                const watchFailTxt =
+                  rt.watchCommand?.trim() && watchExit !== 0
+                    ? `${t('rtWatchTag')} · ${t('rtWatchFailed', { code: watchExit })}`
+                    : '';
+                const meta = [trig, nextTxt || lastTxt].filter(Boolean).join(' · ');
 
                 const runsOpen = expandedRunsKey === rowKey;
                 const runsList = runsByKey[rowKey] || [];
-                const lastErr = (rt.lastRun?.error || '').trim();
-                const lastOut = plainPreviewText((rt.lastRun?.output || '').trim(), lang);
+                const lastErr = (rt.lastRun?.error || '').trim() || watchFailTxt;
 
                 return (
                   <div key={rowKey} className="set-row-block">
@@ -978,13 +933,8 @@ export const RoutinesTab: React.FC<RoutinesTabProps> = ({
                         </button>
                       </div>
                     </div>
-                    {meta && <div className="mem-time">{meta}</div>}
-                    {lastErr ? (
-                      <div className="rt-set-err">{lastErr}</div>
-                    ) : lastOut ? (
-                      <div className="mem-time">{lastOut}</div>
-                    ) : null}
-                    {rt.prompt && <div className="mem-txt">{rt.prompt}</div>}
+                    {meta && <div className="mem-time rt-meta-line">{meta}</div>}
+                    {lastErr && <div className="rt-set-err">{lastErr}</div>}
                     {runsOpen && (
                       <div className="rt-set-runs">
                         {runsErr && <div className="msg-err">{runsErr}</div>}

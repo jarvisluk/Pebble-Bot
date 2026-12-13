@@ -453,11 +453,7 @@ export const DevicesMatrixCard: React.FC<DevicesMatrixCardProps> = ({
     if (compat) return compat;
     const osArch = peer.os && peer.arch ? `${peer.os}/${peer.arch}` : peer.os || '';
     const ver = peer.version ? `v${peer.version}` : '';
-    const harnesses = (peer.harnesses || []).slice(0, 3).join(', ');
-    const embed = (peer.embeddingModels || []).length > 0 ? t('meshEmbeddingLabel') : '';
-    const rtt = (peer.rttMs ?? 0) > 0 ? `${peer.rttMs} ms` : '';
-    const batt = peer.onBattery ? t('meshBatteryBadge') : '';
-    return [osArch, ver, harnesses, embed, batt, rtt].filter(Boolean).join(' · ') || (peer.online ? t('online') : t('offline'));
+    return [osArch, ver].filter(Boolean).join(' · ') || (peer.online ? t('online') : t('offline'));
   };
 
   const summaryStatus = meshInfo?.enabled
@@ -557,7 +553,6 @@ export const DevicesMatrixCard: React.FC<DevicesMatrixCardProps> = ({
         <div className="mesh-group">
           <div className="mesh-group-hd">
             <span className="dev-matrix-col-hd">{t('meshAutoScheduleGroup')}</span>
-            <span className="set-card-desc">{t('meshDevicesHint')}</span>
           </div>
           <div className="mesh-dev-list" role="list">
             {autoPeers.length === 0 ? (
@@ -648,7 +643,6 @@ export const DevicesMatrixCard: React.FC<DevicesMatrixCardProps> = ({
           <div className="mesh-group">
             <div className="mesh-group-hd">
               <span className="dev-matrix-col-hd">{t('meshOnDemandGroup')}</span>
-              <span className="set-card-desc">{t('meshOnDemandHint')}</span>
             </div>
             <div className="mesh-dev-list" role="list">
               {onDemandPeers.map((peer) => {

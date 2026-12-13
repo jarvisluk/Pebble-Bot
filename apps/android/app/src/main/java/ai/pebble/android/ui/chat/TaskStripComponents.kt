@@ -53,7 +53,6 @@ import ai.pebble.android.data.StageRef
 import ai.pebble.android.data.errText
 import ai.pebble.android.data.formatDurationMs
 import ai.pebble.android.data.formatShortTime
-import ai.pebble.android.data.plainPreview
 import ai.pebble.android.ui.theme.BotAccent
 import ai.pebble.android.ui.theme.BotAvatar
 import ai.pebble.android.ui.theme.CardDivider
@@ -67,7 +66,6 @@ import ai.pebble.android.ui.theme.SectionCard
 import ai.pebble.android.ui.theme.SectionHeader
 import ai.pebble.android.ui.theme.TagPill
 import kotlinx.coroutines.launch
-import java.util.Locale
 
 internal enum class TaskFilterKind { ALL, WORKER, ROUTINE, DESKTOP }
 
@@ -733,18 +731,14 @@ internal fun BotTasksBlock(
                 filtered.forEachIndexed { idx, task ->
                     if (idx > 0) CardDivider()
                     val (fg, bg) = taskStatusColors(task.status, p)
-                    val routing = formatTaskRouting(task.placement, task.deviceId, store.nodes, store::t)
                     val deviceLabel = taskDeviceLabel(task.deviceId, store.nodes)
                     val activeTool = if (task.status == "running") store.taskTools[task.id].orEmpty() else ""
                     val dur = formatDurationMs(task.durationMs)
                     val stamp = formatShortTime(task.startedAt ?: task.createdAt)
                     val meta = listOfNotNull(
                         taskKindText(task.kind, store),
-                        routing?.summary?.takeIf { it != routing.badgeText },
-                        task.harness?.takeIf { it.isNotEmpty() },
-                        task.model?.takeIf { it.isNotEmpty() },
+                        deviceLabel,
                         dur.ifEmpty { null },
-                        task.costUsd?.takeIf { it > 0 }?.let { String.format(Locale.US, "$%.4f", it) },
                         stamp.ifEmpty { null },
                     ).joinToString(" · ")
 
@@ -754,7 +748,7 @@ internal fun BotTasksBlock(
                             .clip(PebbleDimens.rowShape)
                             .clickable { onSelectTask(task) }
                             .padding(vertical = 2.dp),
-                        verticalArrangement = Arrangement.spacedBy(5.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -770,11 +764,6 @@ internal fun BotTasksBlock(
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f),
                             )
-                            if (routing != null) {
-                                CompactRoutingBadge(routing)
-                            } else if (deviceLabel != null) {
-                                TagPill(deviceLabel, p.lilac, p.lilacInk)
-                            }
                             TagPill(taskStatusText(task.status, store), bg, fg)
                         }
                         if (meta.isNotEmpty()) {
@@ -792,13 +781,7 @@ internal fun BotTasksBlock(
                                 )
                             }
                             !task.error.isNullOrEmpty() -> {
-                                Text(task.error, color = p.danger, fontSize = PebbleFont.secondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                            }
-                            !task.output.isNullOrBlank() -> {
-                                Text(plainPreview(task.output.trim()), color = p.text2, fontSize = PebbleFont.secondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                            }
-                            task.prompt.isNotEmpty() -> {
-                                Text(task.prompt, color = p.mute, fontSize = PebbleFont.secondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                Text(task.error, color = p.danger, fontSize = PebbleFont.caption, maxLines = 2, overflow = TextOverflow.Ellipsis)
                             }
                         }
                     }

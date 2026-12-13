@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -49,12 +48,10 @@ import androidx.compose.ui.unit.dp
 import ai.pebble.android.data.PebbleStore
 import ai.pebble.android.data.RoutineItem
 import ai.pebble.android.data.errText
-import ai.pebble.android.data.formatDurationMs
 import ai.pebble.android.data.formatShortTime
-import ai.pebble.android.data.plainPreview
 import ai.pebble.android.ui.bots.RoutineEditorSheet
 import ai.pebble.android.ui.bots.RoutineRunsHistorySheet
-import ai.pebble.android.ui.bots.formatRoutineMeta
+import ai.pebble.android.ui.bots.formatRoutineTrigger
 import ai.pebble.android.ui.nav.PebbleRouter
 import ai.pebble.android.ui.theme.BotAvatar
 import ai.pebble.android.ui.theme.CardDivider
@@ -145,7 +142,6 @@ fun RoutinesSettingsTab(
     }
 
     val totalCount = allEntries.size
-    val enabledCount = allEntries.count { it.routine.enabled == true }
     val errorCount = allEntries.count { isRoutineFailing(it.routine) }
 
     val q = query.trim().lowercase()
@@ -317,32 +313,6 @@ fun RoutinesSettingsTab(
                         fontSize = PebbleFont.caption,
                         fontWeight = FontWeight.Medium,
                     )
-                }
-            }
-
-            Text(
-                text = store.t("rtAllSubtitle"),
-                color = p.text2,
-                fontSize = PebbleFont.secondary,
-            )
-
-            if (totalCount > 0) {
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    TagPill(
-                        text = store.t("rtEnabledCount", mapOf("n" to enabledCount)),
-                        bg = p.s1,
-                        fg = p.text2,
-                    )
-                    if (errorCount > 0) {
-                        TagPill(
-                            text = store.t("rtErrorCount", mapOf("n" to errorCount)),
-                            bg = p.pink,
-                            fg = p.pinkInk,
-                        )
-                    }
                 }
             }
 
@@ -555,26 +525,23 @@ fun RoutinesSettingsTab(
                             rt.lastRun?.status == "error" -> store.t("rtStatusError")
                             else -> ""
                         }
-                        val meta = formatRoutineMeta(rt, store::t, harnessDisplayLabel(rt.harness, store))
+                        val trig = formatRoutineTrigger(rt, store::t)
                         val hasWatch = !rt.watchCommand?.trim().isNullOrEmpty()
-                        val watchChecked = if (hasWatch) formatShortTime(rt.watchState?.lastCheckedAt) else ""
                         val watchExit = rt.watchState?.lastExitCode ?: 0
-                        val lastRunStamp = formatShortTime(rt.lastRun?.finishedAt ?: rt.lastRun?.startedAt)
-                        val lastRunDur = formatDurationMs(rt.lastRun?.durationMs)
                         val nextStamp = if (rt.enabled == true) formatShortTime(rt.nextRunAt) else ""
-                        val activityLine = listOfNotNull(
-                            watchChecked.takeIf { it.isNotEmpty() }?.let { ts ->
-                                val stateText = if (watchExit == 0) store.t("rtWatchNoChange") else store.t("rtWatchFailed", mapOf("code" to watchExit))
-                                "${store.t("rtLastChecked", mapOf("time" to ts))} · $stateText"
-                            },
-                            lastRunStamp.takeIf { it.isNotEmpty() }?.let { ts ->
-                                val base = store.t("rtLastRun", mapOf("time" to ts))
-                                if (lastRunDur.isNotEmpty()) "$base · $lastRunDur" else base
-                            },
-                            nextStamp.takeIf { it.isNotEmpty() }?.let { store.t("rtNextAt", mapOf("time" to it)) },
+                        val lastRunStamp = formatShortTime(rt.lastRun?.finishedAt ?: rt.lastRun?.startedAt)
+                        val timeSummary = when {
+                            nextStamp.isNotEmpty() -> store.t("rtNextAt", mapOf("time" to nextStamp))
+                            lastRunStamp.isNotEmpty() -> store.t("rtLastRun", mapOf("time" to lastRunStamp))
+                            else -> ""
+                        }
+                        val meta = listOfNotNull(
+                            trig.ifEmpty { null },
+                            timeSummary.ifEmpty { null },
                         ).joinToString(" · ")
                         val lastErr = rt.lastRun?.error?.trim().orEmpty()
-                        val lastOut = plainPreview(rt.lastRun?.output?.trim().orEmpty())
+                        val watchErr = if (hasWatch && watchExit != 0) store.t("rtWatchFailed", mapOf("code" to watchExit)) else ""
+                        val errLine = lastErr.ifEmpty { watchErr }
                         var menuOpen by remember(group.botId, rt.id) { mutableStateOf(false) }
 
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -617,14 +584,11 @@ fun RoutinesSettingsTab(
                                         }
                                     }
                                     if (meta.isNotEmpty()) {
-                                        Text(meta, color = p.text2, fontSize = PebbleFont.secondary)
-                                    }
-                                    if (activityLine.isNotEmpty()) {
                                         Text(
-                                            text = activityLine,
-                                            color = if (watchExit != 0) p.danger else p.text2,
+                                            text = meta,
+                                            color = p.text2,
                                             fontSize = PebbleFont.caption,
-                                            maxLines = 2,
+                                            maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                         )
                                     }
@@ -641,32 +605,11 @@ fun RoutinesSettingsTab(
                                 )
                             }
 
-                            if (lastErr.isNotEmpty()) {
-                                SelectionContainer {
-                                    Text(
-                                        text = lastErr,
-                                        color = p.danger,
-                                        fontSize = PebbleFont.caption,
-                                        maxLines = 3,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                            } else if (lastOut.isNotEmpty()) {
+                            if (errLine.isNotEmpty()) {
                                 Text(
-                                    text = lastOut,
-                                    color = p.text2,
+                                    text = errLine,
+                                    color = p.danger,
                                     fontSize = PebbleFont.caption,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-
-                            val promptText = rt.prompt.orEmpty()
-                            if (promptText.isNotEmpty()) {
-                                Text(
-                                    text = promptText,
-                                    color = p.text2,
-                                    fontSize = PebbleFont.secondary,
                                     maxLines = 2,
                                     overflow = TextOverflow.Ellipsis,
                                 )

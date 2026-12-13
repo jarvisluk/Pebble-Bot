@@ -360,7 +360,6 @@ export const DesktopTab: React.FC<DesktopTabProps> = ({
             </button>
           </div>
         </div>
-        <p className="set-card-desc">{t('deskPermsDesc')}</p>
         <div id="sDeskPermsList" className="stack6">
           {deskPerms.map((perm) => {
             const statusLabel =
@@ -382,7 +381,7 @@ export const DesktopTab: React.FC<DesktopTabProps> = ({
                     <span className="nm">{permName}</span>
                     <span className={`mp${statusClass}`}>{statusLabel}</span>
                   </div>
-                  <div className="meta">{permDesc}</div>
+                  {perm.status !== 'granted' && <div className="meta">{permDesc}</div>}
                 </div>
                 <div className="desk-perm-acts">
                   {perm.canPrompt && perm.status !== 'granted' && (
@@ -538,7 +537,6 @@ export const DesktopTab: React.FC<DesktopTabProps> = ({
           />
         </div>
         <div className="desk-worker-foot">
-          <p className="set-card-desc">{t('deskWorkerDesc')}</p>
           <button
             type="button"
             id="sDeskWorkerSave"

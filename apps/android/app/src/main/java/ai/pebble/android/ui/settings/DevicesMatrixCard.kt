@@ -396,11 +396,6 @@ fun DevicesMatrixCard(
                     fontSize = PebbleFont.caption,
                     fontWeight = FontWeight.SemiBold,
                 )
-                Text(
-                    text = store.t("meshDevicesHint"),
-                    color = p.mute,
-                    fontSize = PebbleFont.caption,
-                )
                 if (autoPeers.isEmpty()) {
                     Text(
                         text = store.t("noRemoteNodes"),
@@ -504,11 +499,6 @@ fun DevicesMatrixCard(
                         color = p.mute,
                         fontSize = PebbleFont.caption,
                         fontWeight = FontWeight.SemiBold,
-                    )
-                    Text(
-                        text = store.t("meshOnDemandHint"),
-                        color = p.mute,
-                        fontSize = PebbleFont.caption,
                     )
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         onDemandPeers.forEach { peer ->
@@ -819,11 +809,7 @@ private fun peerSubtitleText(
     }
     val osArch = listOfNotNull(peer.os?.takeIf { it.isNotBlank() }, peer.arch?.takeIf { it.isNotBlank() }).joinToString("/")
     val ver = peer.version?.trim()?.takeIf { it.isNotEmpty() }?.let { "v$it" }.orEmpty()
-    val harnesses = peer.harnesses.orEmpty().take(3).joinToString(", ")
-    val embed = if (peer.embeddingModels.orEmpty().isNotEmpty()) store.t("meshEmbeddingLabel") else ""
-    val batt = if (peer.onBattery == true) store.t("meshBatteryBadge") else ""
-    val rtt = peer.rttMs?.takeIf { it > 0 }?.let { "$it ms" }.orEmpty()
-    val parts = listOf(osArch, ver, harnesses, embed, batt, rtt).filter { it.isNotBlank() }
+    val parts = listOf(osArch, ver).filter { it.isNotBlank() }
     return if (parts.isNotEmpty()) parts.joinToString(" · ") else store.t(if (peer.online) "online" else "offline")
 }
 

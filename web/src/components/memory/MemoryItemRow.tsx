@@ -34,6 +34,7 @@ export const MemoryItemRow: React.FC<MemoryItemRowProps> = ({
   const t = (k: string, vars?: Record<string, string | number>) => translate(lang, k, vars);
 
   const [busy, setBusy] = useState(false);
+  const [expanded, setExpanded] = useState(false);
   const [editing, setEditing] = useState(false);
   const [editTitle, setEditTitle] = useState('');
   const [editKind, setEditKind] = useState('fact');
@@ -137,12 +138,13 @@ export const MemoryItemRow: React.FC<MemoryItemRowProps> = ({
                   : t('memScopeProject')}
             </span>
           )}
-          {visibleTags.map((tg) => (
-            <span key={tg} className="mp">
-              #{tg}
-            </span>
-          ))}
-          {stamp && <span className="mem-time">{stamp}</span>}
+          {expanded &&
+            visibleTags.map((tg) => (
+              <span key={tg} className="mp">
+                #{tg}
+              </span>
+            ))}
+          {expanded && stamp && <span className="mem-time">{stamp}</span>}
         </div>
         <div className="mem-acts">
           {isCandidate && (
@@ -302,7 +304,7 @@ export const MemoryItemRow: React.FC<MemoryItemRowProps> = ({
           </div>
           {editErr && <div className="msg-err">{editErr}</div>}
         </div>
-      ) : (
+      ) : expanded ? (
         <>
           {item.title && <div className="mem-title">{item.title}</div>}
           <div className="mem-txt">{item.text || item.snippet || ''}</div>
@@ -314,7 +316,24 @@ export const MemoryItemRow: React.FC<MemoryItemRowProps> = ({
               ))}
             </div>
           )}
+          <button
+            type="button"
+            className="link-btn mem-collapse-btn"
+            onClick={() => setExpanded(false)}
+          >
+            {t('collapse')}
+          </button>
         </>
+      ) : (
+        <button
+          type="button"
+          className="mem-preview-btn"
+          aria-expanded={false}
+          onClick={() => setExpanded(true)}
+        >
+          {item.title && <span className="mem-title mem-clamp-1">{item.title}</span>}
+          <span className="mem-txt mem-clamp-2">{item.text || item.snippet || ''}</span>
+        </button>
       )}
     </div>
   );

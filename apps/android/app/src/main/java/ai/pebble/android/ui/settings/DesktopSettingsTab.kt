@@ -389,7 +389,9 @@ fun DesktopSettingsTab(
                             Text(permName, color = p.text, fontSize = PebbleFont.body, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                             TagPill(stLabel, bg, fg)
                         }
-                        Text(permDesc, color = p.text2, fontSize = PebbleFont.secondary)
+                        if (item.status != "granted" && permDesc.isNotBlank()) {
+                            Text(permDesc, color = p.text2, fontSize = PebbleFont.secondary)
+                        }
                         if ((item.canPrompt == true && item.status != "granted") || item.canOpenSettings == true) {
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 if (item.canPrompt == true && item.status != "granted") {
@@ -463,7 +465,6 @@ fun DesktopSettingsTab(
             }
         }
     }
-    SectionFooter(store.t("deskPermsDesc"))
 
     val isSelfTarget = selectedTargetObj?.isSelf ?: (permTarget == "local" && selectedIsSelf)
     val curAllowView = if (isSelfTarget) {

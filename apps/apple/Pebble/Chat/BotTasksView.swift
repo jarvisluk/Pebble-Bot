@@ -729,56 +729,33 @@ struct BotTasksSection: View {
     private func taskRow(_ task: BotTask) -> some View {
         let vis = taskStatusVisual(task.status, palette: p)
         let deviceLabel = taskDeviceLabel(task.deviceId, nodes: hub.nodes)
-        let routing = taskRoutingDisplay(for: task.placement, nodes: hub.nodes, hub: hub)
         let activeTool = task.status == "running" ? (hub.taskTools[task.id] ?? "") : ""
         let dur = formatDurationMs(task.durationMs)
         let stamp = formatShortTime(task.startedAt ?? task.createdAt)
         let meta = [
             taskKindText(task.kind, hub: hub),
-            (task.harness ?? "").isEmpty ? nil : task.harness,
-            (task.model ?? "").isEmpty ? nil : task.model,
+            deviceLabel,
             dur.isEmpty ? nil : dur,
-            (task.costUsd ?? 0) > 0 ? String(format: "$%.4f", task.costUsd!) : nil,
             stamp.isEmpty ? nil : stamp,
         ].compactMap { $0 }.joined(separator: " · ")
 
         return Button {
             onSelectTask(task)
         } label: {
-            VStack(alignment: .leading, spacing: 5) {
+            VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 6) {
                     Text(task.displayTitle)
                         .font(AppFont.font(.body, weight: .semibold))
                         .foregroundStyle(p.text)
-                        .lineLimit(2)
-                    Spacer(minLength: 4)
-                    FlowLayout(spacing: 4) {
-                        if let routing {
-                            if !routing.isSplit, let deviceLabel {
-                                Tag(text: deviceLabel, bg: p.lilac, fg: p.lilacInk)
-                            }
-                            Tag(
-                                text: routing.modeLabel,
-                                bg: routing.isRemote ? p.lilac : p.s1,
-                                fg: routing.isRemote ? p.lilacInk : p.text2
-                            )
-                        } else if let deviceLabel {
-                            Tag(text: deviceLabel, bg: p.lilac, fg: p.lilacInk)
-                        }
-                        Tag(text: taskStatusText(task.status, hub: hub), bg: vis.bg, fg: vis.fg)
-                    }
-                }
-                if let summary = routing?.summary {
-                    Text(summary)
-                        .font(AppFont.font(.caption))
-                        .foregroundStyle(p.text2)
                         .lineLimit(1)
+                    Spacer(minLength: 4)
+                    Tag(text: taskStatusText(task.status, hub: hub), bg: vis.bg, fg: vis.fg)
                 }
                 if !meta.isEmpty {
                     Text(meta)
                         .font(AppFont.font(.caption))
                         .foregroundStyle(.secondary)
-                        .lineLimit(2)
+                        .lineLimit(1)
                 }
                 if !activeTool.isEmpty {
                     Text(hub.t("callingTool", ["tool": activeTool]))
@@ -787,18 +764,8 @@ struct BotTasksSection: View {
                         .lineLimit(1)
                 } else if let e = task.error, !e.isEmpty {
                     Text(e)
-                        .font(AppFont.font(.secondary))
+                        .font(AppFont.font(.caption))
                         .foregroundStyle(p.danger)
-                        .lineLimit(2)
-                } else if let out = task.output?.trimmingCharacters(in: .whitespacesAndNewlines), !out.isEmpty {
-                    Text(plainPreview(out))
-                        .font(AppFont.font(.secondary))
-                        .foregroundStyle(p.text2)
-                        .lineLimit(2)
-                } else if !task.prompt.isEmpty {
-                    Text(task.prompt)
-                        .font(AppFont.font(.secondary))
-                        .foregroundStyle(.secondary)
                         .lineLimit(2)
                 }
             }

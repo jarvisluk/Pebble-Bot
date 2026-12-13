@@ -1,10 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import type { ConfirmOptions, ResolvedLang, RoutineItem, RoutineRun, SettingsData } from '../../types';
 import { api } from '../../lib/api';
-import { normalizePermissionMode } from '../../lib/composerModel';
 import { harnessDisplayLabel } from '../../lib/harnesses';
 import { translate } from '../../lib/i18n';
-import { formatDurationMs, formatStamp, plainPreviewText } from '../../lib/theme';
+import { formatDurationMs, formatStamp } from '../../lib/theme';
 import { RoutineModelFields } from '../RoutineModelFields';
 
 type RoutineTriggerMode = 'interval' | 'daily' | 'cron' | 'once' | 'webhook';
@@ -552,12 +551,6 @@ export const BotRoutinesSection: React.FC<BotRoutinesSectionProps> = ({
           ]
             .filter(Boolean)
             .join(' · ');
-          const delivLbl =
-            rt.mainDelivery === 'notify'
-              ? t('rtDeliveryNotify')
-              : rt.mainDelivery === 'none'
-                ? t('rtDeliveryNone')
-                : t('rtDeliveryReceipt');
           const nextTxt =
             rt.enabled && rt.nextRunAt
               ? t('rtNextAt', {
@@ -573,158 +566,129 @@ export const BotRoutinesSection: React.FC<BotRoutinesSectionProps> = ({
                     });
                   })(),
                 })
-              : rt.enabled
-                ? ''
-                : t('rtDisabled');
-          const lastTxt = rt.lastRun
-            ? `${t('rtLastRun', { time: formatStamp(rt.lastRun.finishedAt || rt.lastRun.startedAt, lang) })} · ${(rt.lastRun.durationMs / 1000).toFixed(1)}s`
-            : '';
-          const watchExit = rt.watchState?.lastExitCode ?? 0;
-          const watchTxt =
-            rt.watchCommand?.trim() && rt.watchState?.lastCheckedAt
-              ? `${t('rtLastChecked', { time: formatStamp(rt.watchState.lastCheckedAt, lang) })} · ${
-                  watchExit === 0 ? t('rtWatchNoChange') : t('rtWatchFailed', { code: watchExit })
-                }`
               : '';
-          const meta = [
-            trig,
-            rt.timezone?.trim() || '',
-            rt.watchCommand?.trim() ? t('rtWatchTag') : '',
-            delivLbl,
-            rt.permissionMode
-              ? (() => {
-                  const mode = normalizePermissionMode(rt.permissionMode);
-                  return mode ? t(`permMode_${mode}`) : rt.permissionMode;
-                })()
-              : '',
-            rt.webhookUrl ? t('rtWebhookPushTag') : '',
-            rt.harness ? harnessDisplayLabel(rt.harness, settings) : '',
-            rt.model,
-            watchTxt,
-            nextTxt,
-            lastTxt,
-          ]
-            .filter(Boolean)
-            .join(' · ');
+          const lastTxt =
+            !nextTxt && rt.lastRun
+              ? t('rtLastRun', { time: formatStamp(rt.lastRun.finishedAt || rt.lastRun.startedAt, lang) })
+              : '';
+          const watchExit = rt.watchState?.lastExitCode ?? 0;
+          const watchFailTxt =
+            rt.watchCommand?.trim() && watchExit !== 0
+              ? `${t('rtWatchTag')} · ${t('rtWatchFailed', { code: watchExit })}`
+              : '';
+          const meta = [trig, nextTxt || lastTxt].filter(Boolean).join(' · ');
           const runsOpen = expandedRunsId === rt.id;
           const runsList = runsByRoutine[rt.id] || [];
-          const lastErr = (rt.lastRun?.error || '').trim();
-          const lastOut = plainPreviewText((rt.lastRun?.output || '').trim(), lang);
+          const lastErr = (rt.lastRun?.error || '').trim() || watchFailTxt;
 
           return (
             <div key={rt.id} className="mem-row">
-              <div className="mem-top">
-                <div className="mem-meta">
-                  <span className="rt-title">{rt.name}</span>
-                  {rt.running ? (
-                    <span className="mp ok">{t('rtStatusRunning')}</span>
-                  ) : rt.lastRun?.status === 'ok' ? (
-                    <span className="mp ok">{t('rtStatusOk')}</span>
-                  ) : rt.lastRun?.status === 'silent' ? (
-                    <span className="mp">{t('rtStatusSilent')}</span>
-                  ) : rt.lastRun?.status === 'error' ? (
-                    <span className="mp bad">{t('rtStatusError')}</span>
-                  ) : null}
-                </div>
-                <div className="prov-acts">
-                  <button
-                    type="button"
-                    className="mp"
-                    onClick={async () => {
-                      setRtErr('');
-                      try {
-                        await api(`/api/bots/${encodeURIComponent(botId)}/routines/${encodeURIComponent(rt.id)}`, {
-                          method: 'PATCH',
-                          body: { enabled: !rt.enabled },
-                        });
-                        await loadRoutines(botId);
-                      } catch (e) {
-                        if (e instanceof Error && e.message !== 'unauthorized') setRtErr(e.message);
-                      }
-                    }}
-                  >
-                    {rt.enabled ? t('rtDisableBtn') : t('rtEnableBtn')}
-                  </button>
-                  <button
-                    type="button"
-                    className="mp"
-                    disabled={rt.running}
-                    onClick={async () => {
-                      setRtErr('');
-                      try {
-                        await api(
-                          `/api/bots/${encodeURIComponent(botId)}/routines/${encodeURIComponent(rt.id)}/run?async=1`,
-                          { method: 'POST' }
-                        );
-                        onToast(t('rtTriggered', { name: rt.name }));
-                        await loadRoutines(botId);
-                      } catch (e) {
-                        if (e instanceof Error && e.message !== 'unauthorized') setRtErr(e.message);
-                      }
-                    }}
-                  >
-                    {rt.running ? t('rtRunningBtn') : t('rtRunBtn')}
-                  </button>
-                  <button
-                    type="button"
-                    className={`mp${runsOpen ? ' on' : ''}`}
-                    onClick={() => {
-                      if (runsOpen) {
-                        setExpandedRunsId('');
-                      } else {
-                        setExpandedRunsId(rt.id);
-                        void loadRoutineRuns(botId, rt.id);
-                      }
-                    }}
-                  >
-                    {runsOpen ? t('rtRunsHide') : t('rtRunsBtn')}
-                  </button>
-                  <button type="button" className="mp" onClick={() => openRoutineForm(rt)}>
-                    {t('rtEditBtn')}
-                  </button>
-                  {rt.webhookTrigger && rt.webhookPath && (
-                    <button
-                      type="button"
-                      className="mp"
-                      onClick={() => {
-                        const fullUrl = `${window.location.origin}${rt.webhookPath}`;
-                        void navigator.clipboard?.writeText(fullUrl).then(() => onToast(t('rtWebhookCopied')));
-                      }}
-                    >
-                      {t('rtCopyWebhook')}
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    className="mp bad"
-                    onClick={() => {
-                      onConfirm({
-                        title: t('rtDeleteTitle', { name: rt.name }),
-                        text: t('rtDeleteDesc'),
-                        okText: t('delBtn'),
-                        okClass: 'bad',
-                        onOk: async () => {
-                          await api(
-                            `/api/bots/${encodeURIComponent(botId)}/routines/${encodeURIComponent(rt.id)}`,
-                            { method: 'DELETE' }
-                          );
-                          onToast(t('rtDeleted'));
-                          await loadRoutines(botId);
-                        },
-                      });
-                    }}
-                  >
-                    {t('delBtn')}
-                  </button>
-                </div>
+              <div className="mem-meta">
+                <span className="rt-title">{rt.name}</span>
+                {rt.running ? (
+                  <span className="mp ok">{t('rtStatusRunning')}</span>
+                ) : rt.lastRun?.status === 'ok' ? (
+                  <span className="mp ok">{t('rtStatusOk')}</span>
+                ) : rt.lastRun?.status === 'silent' ? (
+                  <span className="mp">{t('rtStatusSilent')}</span>
+                ) : rt.lastRun?.status === 'error' ? (
+                  <span className="mp bad">{t('rtStatusError')}</span>
+                ) : null}
+                {!rt.enabled && <span className="mp">{t('rtDisabled')}</span>}
               </div>
-              <div className="mem-time">{meta}</div>
-              {lastErr ? (
-                <div className="msg-err mt-4">{lastErr}</div>
-              ) : lastOut ? (
-                <div className="mem-time mt-4">{lastOut}</div>
-              ) : null}
-              <div className="mem-txt">{rt.prompt}</div>
+              {meta && <div className="mem-time rt-meta-line">{meta}</div>}
+              {lastErr && <div className="rt-set-err">{lastErr}</div>}
+              <div className="prov-acts mt-6">
+                <button
+                  type="button"
+                  className="mp"
+                  onClick={async () => {
+                    setRtErr('');
+                    try {
+                      await api(`/api/bots/${encodeURIComponent(botId)}/routines/${encodeURIComponent(rt.id)}`, {
+                        method: 'PATCH',
+                        body: { enabled: !rt.enabled },
+                      });
+                      await loadRoutines(botId);
+                    } catch (e) {
+                      if (e instanceof Error && e.message !== 'unauthorized') setRtErr(e.message);
+                    }
+                  }}
+                >
+                  {rt.enabled ? t('rtDisableBtn') : t('rtEnableBtn')}
+                </button>
+                <button
+                  type="button"
+                  className="mp"
+                  disabled={rt.running}
+                  onClick={async () => {
+                    setRtErr('');
+                    try {
+                      await api(
+                        `/api/bots/${encodeURIComponent(botId)}/routines/${encodeURIComponent(rt.id)}/run?async=1`,
+                        { method: 'POST' }
+                      );
+                      onToast(t('rtTriggered', { name: rt.name }));
+                      await loadRoutines(botId);
+                    } catch (e) {
+                      if (e instanceof Error && e.message !== 'unauthorized') setRtErr(e.message);
+                    }
+                  }}
+                >
+                  {rt.running ? t('rtRunningBtn') : t('rtRunBtn')}
+                </button>
+                <button
+                  type="button"
+                  className={`mp${runsOpen ? ' on' : ''}`}
+                  onClick={() => {
+                    if (runsOpen) {
+                      setExpandedRunsId('');
+                    } else {
+                      setExpandedRunsId(rt.id);
+                      void loadRoutineRuns(botId, rt.id);
+                    }
+                  }}
+                >
+                  {runsOpen ? t('rtRunsHide') : t('rtRunsBtn')}
+                </button>
+                <button type="button" className="mp" onClick={() => openRoutineForm(rt)}>
+                  {t('rtEditBtn')}
+                </button>
+                {rt.webhookTrigger && rt.webhookPath && (
+                  <button
+                    type="button"
+                    className="mp"
+                    onClick={() => {
+                      const fullUrl = `${window.location.origin}${rt.webhookPath}`;
+                      void navigator.clipboard?.writeText(fullUrl).then(() => onToast(t('rtWebhookCopied')));
+                    }}
+                  >
+                    {t('rtCopyWebhook')}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="mp bad"
+                  onClick={() => {
+                    onConfirm({
+                      title: t('rtDeleteTitle', { name: rt.name }),
+                      text: t('rtDeleteDesc'),
+                      okText: t('delBtn'),
+                      okClass: 'bad',
+                      onOk: async () => {
+                        await api(
+                          `/api/bots/${encodeURIComponent(botId)}/routines/${encodeURIComponent(rt.id)}`,
+                          { method: 'DELETE' }
+                        );
+                        onToast(t('rtDeleted'));
+                        await loadRoutines(botId);
+                      },
+                    });
+                  }}
+                >
+                  {t('delBtn')}
+                </button>
+              </div>
               {runsOpen && (
                 <div className="stack6 mt-6">
                   {runsErr && <div className="msg-err">{runsErr}</div>}

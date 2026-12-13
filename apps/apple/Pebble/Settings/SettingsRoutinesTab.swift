@@ -230,20 +230,6 @@ struct SettingsRoutinesTab: View {
                     }
                 }
 
-                Text(hub.t("rtAllSubtitle"))
-                    .font(AppFont.font(.secondary))
-                    .foregroundStyle(p.text2)
-                    .fixedSize(horizontal: false, vertical: true)
-
-                if totalCount > 0 {
-                    FlowLayout(spacing: 6) {
-                        Tag(text: hub.t("rtEnabledCount", ["n": enabledCount]), bg: p.s1, fg: p.text2)
-                        if errorCount > 0 {
-                            Tag(text: hub.t("rtErrorCount", ["n": errorCount]), bg: p.pink, fg: p.pinkInk)
-                        }
-                    }
-                }
-
                 FlowLayout(spacing: 8) {
                     Button {
                         let initialBot = !botFilter.isEmpty ? botFilter : (hub.bots.first?.id ?? "")
@@ -368,7 +354,6 @@ struct SettingsRoutinesTab: View {
         let dailyAt = (rt.dailyAt ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let cronExpr = (rt.cron ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let runAt = (rt.runAt ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let timezone = (rt.timezone ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let hasWatch = !(rt.watchCommand ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         let trig = [
             (rt.everyMinutes ?? 0) > 0 ? hub.t("rtEveryShort", ["n": rt.everyMinutes!]) : "",
@@ -377,38 +362,22 @@ struct SettingsRoutinesTab: View {
             runAt.isEmpty ? "" : hub.t("rtRunAtShort", ["time": runAt]),
             rt.webhookTrigger == true ? hub.t("rtWebhookTag") : "",
         ].filter { !$0.isEmpty }.joined(separator: " · ")
-        let deliv = rt.mainDelivery == "notify" ? hub.t("rtDeliveryNotify") : rt.mainDelivery == "none" ? hub.t("rtDeliveryNone") : hub.t("rtDeliveryReceipt")
         let running = rt.running ?? false
         let status = running ? hub.t("rtStatusRunning") : statusText(rt.lastRun?.status)
-        let rtPermLabel = rt.permissionMode == "auto" ? hub.t("permMode_auto") : rt.permissionMode == "plan" ? hub.t("permMode_plan") : ""
-        let meta = [
-            trig,
-            timezone,
-            hasWatch ? hub.t("rtWatchTag") : "",
-            deliv,
-            rtPermLabel,
-            (rt.webhookUrl ?? "").isEmpty ? "" : hub.t("rtWebhookPushTag"),
-            harnessDisplayLabel(rt.harness, from: hub),
-            rt.model ?? "",
-        ].filter { !$0.isEmpty }.joined(separator: " · ")
 
         let nextStamp = (rt.enabled ?? false) ? formatShortTime(rt.nextRunAt) : ""
-        let lastRunStamp = formatShortTime(rt.lastRun?.finishedAt ?? rt.lastRun?.startedAt)
-        let lastRunDur = formatDurationMs(rt.lastRun?.durationMs)
-        let watchCheckedStamp = hasWatch ? formatShortTime(rt.watchState?.lastCheckedAt) : ""
-        let watchExit = rt.watchState?.lastExitCode ?? 0
-        let activityLine = [
-            watchCheckedStamp.isEmpty
-                ? ""
-                : "\(hub.t("rtLastChecked", ["time": watchCheckedStamp])) · \(watchExit == 0 ? hub.t("rtWatchNoChange") : hub.t("rtWatchFailed", ["code": watchExit]))",
-            lastRunStamp.isEmpty
-                ? ""
-                : (lastRunDur.isEmpty ? hub.t("rtLastRun", ["time": lastRunStamp]) : "\(hub.t("rtLastRun", ["time": lastRunStamp])) · \(lastRunDur)"),
-            nextStamp.isEmpty ? "" : hub.t("rtNextAt", ["time": nextStamp]),
-        ].filter { !$0.isEmpty }.joined(separator: " · ")
+        let lastRunStamp = nextStamp.isEmpty ? formatShortTime(rt.lastRun?.finishedAt ?? rt.lastRun?.startedAt) : ""
+        let timingText = !nextStamp.isEmpty
+            ? hub.t("rtNextAt", ["time": nextStamp])
+            : (!lastRunStamp.isEmpty ? hub.t("rtLastRun", ["time": lastRunStamp]) : "")
+        let meta = [trig, timingText].filter { !$0.isEmpty }.joined(separator: " · ")
 
-        let lastErr = (rt.lastRun?.error ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let lastOut = plainPreview((rt.lastRun?.output ?? "").trimmingCharacters(in: .whitespacesAndNewlines))
+        let watchExit = rt.watchState?.lastExitCode ?? 0
+        let watchFailText = (hasWatch && watchExit != 0)
+            ? "\(hub.t("rtWatchTag")) · \(hub.t("rtWatchFailed", ["code": watchExit]))"
+            : ""
+        let rawErr = (rt.lastRun?.error ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let lastErr = rawErr.isEmpty ? watchFailText : rawErr
 
         let statusTags = Group {
             if !status.isEmpty {
@@ -475,31 +444,14 @@ struct SettingsRoutinesTab: View {
                 Text(meta)
                     .font(AppFont.font(.caption))
                     .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            if !activityLine.isEmpty {
-                Text(activityLine)
-                    .font(AppFont.font(.caption))
-                    .foregroundStyle(watchExit != 0 ? p.danger : p.text2)
-                    .lineLimit(2)
+                    .lineLimit(1)
             }
             if !lastErr.isEmpty {
                 Text(lastErr)
                     .font(AppFont.font(.caption))
                     .foregroundStyle(p.danger)
-                    .lineLimit(3)
+                    .lineLimit(2)
                     .textSelection(.enabled)
-            } else if !lastOut.isEmpty {
-                Text(lastOut)
-                    .font(AppFont.font(.caption))
-                    .foregroundStyle(p.text2)
-                    .lineLimit(2)
-            }
-            if let prompt = rt.prompt, !prompt.isEmpty {
-                Text(prompt)
-                    .font(AppFont.font(.secondary))
-                    .foregroundStyle(p.text2)
-                    .lineLimit(2)
             }
 
             FlowLayout(spacing: 8) {

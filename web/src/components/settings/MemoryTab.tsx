@@ -303,7 +303,6 @@ export const MemoryTab: React.FC<MemoryTabProps> = ({
         <div className="set-card-hd">
           <div>
             <h2>{t('pebbleMemTitle')}</h2>
-            <span className="set-card-desc">{t('pebbleMemDesc')}</span>
           </div>
           <div className="mem-card-hd-acts">
             {isSemanticReady(semanticInfo) && (

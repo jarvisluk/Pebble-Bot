@@ -3,6 +3,7 @@ package ai.pebble.android.ui.settings
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -16,9 +17,13 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -241,6 +246,14 @@ fun MemoryItemCardRow(
     val p = LocalPalette.current
     val statusVal = item.status.orEmpty().lowercase()
     val bodyText = item.text?.takeIf { it.isNotBlank() } ?: item.snippet.orEmpty()
+    val displayTags = item.tags.orEmpty().filterNot { it.startsWith("bot:") }
+    var expanded by remember(item.id) { mutableStateOf(false) }
+    var menuOpen by remember(item.id) { mutableStateOf(false) }
+
+    val hasMenuActions = onTogglePin != null ||
+        onEdit != null ||
+        (statusVal != "archived" && statusVal != "candidate" && onArchive != null) ||
+        onDelete != null
 
     Column(
         modifier = Modifier
@@ -248,147 +261,235 @@ fun MemoryItemCardRow(
             .padding(vertical = 6.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        FlowRow(
+        Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            Text(
-                text = localizedMemoryKind(item.kind, store),
-                color = p.sageInk,
-                fontSize = PebbleFont.secondary,
-                fontWeight = FontWeight.SemiBold,
-            )
-            if (item.pin == true) {
-                Surface(color = p.s1, shape = CircleShape) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(3.dp),
-                    ) {
-                        Icon(
-                            painter = painterResource(PebbleIcons.PushPin),
-                            contentDescription = null,
-                            tint = accent,
-                            modifier = Modifier.size(12.dp),
-                        )
-                        Text(
-                            text = store.t("memPinnedTag"),
-                            color = accent,
-                            fontSize = PebbleFont.caption,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                    }
-                }
-            }
-            if (statusVal.isNotEmpty() && statusVal != "active") {
-                val (bg, fg) = when (statusVal) {
-                    "candidate" -> p.lilac to p.lilacInk
-                    else -> p.s1 to p.mute
-                }
-                TagPill(
-                    text = localizedMemoryStatus(statusVal, store),
-                    bg = bg,
-                    fg = fg,
+            FlowRow(
+                modifier = Modifier.weight(1f),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    text = localizedMemoryKind(item.kind, store),
+                    color = p.sageInk,
+                    fontSize = PebbleFont.secondary,
+                    fontWeight = FontWeight.SemiBold,
                 )
-            }
-            if (showScope && !item.scope.isNullOrBlank()) {
-                val scopeLabel = when {
-                    item.scope == "global" || item.scope == "everywhere" -> store.t("memScopeGlobal")
-                    !item.botId.isNullOrBlank() -> "@${item.botId}"
-                    else -> store.t("memScopeBot")
-                }
-                Text(scopeLabel, color = p.mute, fontSize = PebbleFont.caption, fontFamily = MonoFont)
-            }
-            if (showTags) {
-                item.tags.orEmpty().filterNot { it.startsWith("bot:") }.forEach { tag ->
-                    Text("#$tag", color = p.mute, fontSize = PebbleFont.caption)
-                }
-            }
-        }
-
-        if (!item.title.isNullOrBlank()) {
-            Text(
-                text = item.title,
-                color = p.text,
-                fontSize = PebbleFont.body,
-                fontWeight = FontWeight.SemiBold,
-            )
-        }
-
-        if (bodyText.isNotBlank()) {
-            SelectionContainer {
-                Text(bodyText, color = p.text, fontSize = PebbleFont.body)
-            }
-        }
-
-        if (!item.why.isNullOrBlank()) {
-            Text(
-                text = store.t("memWhyPrefix", mapOf("why" to item.why)),
-                color = p.text2,
-                fontSize = PebbleFont.secondary,
-            )
-        }
-
-        val metaParts = buildList {
-            if (!item.validFrom.isNullOrBlank()) add(store.t("memValidFrom", mapOf("date" to item.validFrom)))
-            if (!item.validUntil.isNullOrBlank()) add(store.t("memValidUntil", mapOf("date" to item.validUntil)))
-            if (!item.supersededBy.isNullOrBlank()) add(store.t("memSupersededBy", mapOf("id" to item.supersededBy)))
-            if (!item.sourceAuthor.isNullOrBlank()) add(item.sourceAuthor)
-        }
-        if (metaParts.isNotEmpty()) {
-            Text(
-                text = metaParts.joinToString(" · "),
-                color = p.mute,
-                fontSize = PebbleFont.caption,
-            )
-        }
-
-        FlowRow(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
-        ) {
-            val compactPad = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
-            if (statusVal == "candidate") {
-                if (onApprove != null) {
-                    TextButton(onClick = onApprove, enabled = !busy, contentPadding = compactPad) {
-                        Text(store.t("memApproveAction"), color = p.sageInk, fontSize = PebbleFont.secondary, fontWeight = FontWeight.SemiBold)
+                if (item.pin == true) {
+                    Surface(color = p.s1, shape = CircleShape) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        ) {
+                            Icon(
+                                painter = painterResource(PebbleIcons.PushPin),
+                                contentDescription = null,
+                                tint = accent,
+                                modifier = Modifier.size(12.dp),
+                            )
+                            Text(
+                                text = store.t("memPinnedTag"),
+                                color = accent,
+                                fontSize = PebbleFont.caption,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
                     }
                 }
-                if (onDismiss != null) {
-                    TextButton(onClick = onDismiss, enabled = !busy, contentPadding = compactPad) {
-                        Text(store.t("memDismissAction"), color = p.danger, fontSize = PebbleFont.secondary)
+                if (statusVal.isNotEmpty() && statusVal != "active") {
+                    val (bg, fg) = when (statusVal) {
+                        "candidate" -> p.lilac to p.lilacInk
+                        else -> p.s1 to p.mute
+                    }
+                    TagPill(
+                        text = localizedMemoryStatus(statusVal, store),
+                        bg = bg,
+                        fg = fg,
+                    )
+                }
+                if (showScope && !item.scope.isNullOrBlank()) {
+                    val scopeLabel = when {
+                        item.scope == "global" || item.scope == "everywhere" -> store.t("memScopeGlobal")
+                        !item.botId.isNullOrBlank() -> "@${item.botId}"
+                        else -> store.t("memScopeBot")
+                    }
+                    Text(scopeLabel, color = p.mute, fontSize = PebbleFont.caption, fontFamily = MonoFont)
+                }
+            }
+
+            if (hasMenuActions) {
+                Box {
+                    IconButton(onClick = { menuOpen = true }, enabled = !busy) {
+                        Icon(
+                            painter = painterResource(PebbleIcons.MoreVert),
+                            contentDescription = store.t("moreActions"),
+                            tint = p.text2,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = menuOpen,
+                        onDismissRequest = { menuOpen = false },
+                        containerColor = p.card,
+                    ) {
+                        if (onTogglePin != null) {
+                            DropdownMenuItem(
+                                text = { Text(store.t(if (item.pin == true) "memUnpinAction" else "memPinAction"), color = p.text) },
+                                onClick = {
+                                    menuOpen = false
+                                    onTogglePin()
+                                },
+                            )
+                        }
+                        if (onEdit != null) {
+                            DropdownMenuItem(
+                                text = { Text(store.t("edit"), color = p.text) },
+                                onClick = {
+                                    menuOpen = false
+                                    onEdit()
+                                },
+                            )
+                        }
+                        if (statusVal != "archived" && statusVal != "candidate" && onArchive != null) {
+                            DropdownMenuItem(
+                                text = { Text(store.t("memArchiveAction"), color = p.text) },
+                                onClick = {
+                                    menuOpen = false
+                                    onArchive()
+                                },
+                            )
+                        }
+                        if (onDelete != null) {
+                            if (onTogglePin != null || onEdit != null || (statusVal != "archived" && statusVal != "candidate" && onArchive != null)) {
+                                HorizontalDivider(color = p.s2)
+                            }
+                            DropdownMenuItem(
+                                text = { Text(store.t("delete"), color = p.danger) },
+                                onClick = {
+                                    menuOpen = false
+                                    onDelete()
+                                },
+                            )
+                        }
                     }
                 }
             }
-            if (statusVal == "archived" && onRestore != null) {
-                TextButton(onClick = onRestore, enabled = !busy, contentPadding = compactPad) {
-                    Text(store.t("memRestoreAction"), color = accent, fontSize = PebbleFont.secondary, fontWeight = FontWeight.Medium)
-                }
-            }
-            if (onTogglePin != null) {
-                TextButton(onClick = onTogglePin, enabled = !busy, contentPadding = compactPad) {
+        }
+
+        if (!expanded) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(PebbleDimens.rowShape)
+                    .clickable { expanded = true }
+                    .padding(vertical = 2.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                if (!item.title.isNullOrBlank()) {
                     Text(
-                        text = store.t(if (item.pin == true) "memUnpinAction" else "memPinAction"),
-                        color = if (item.pin == true) accent else p.text2,
-                        fontSize = PebbleFont.secondary,
+                        text = item.title,
+                        color = p.text,
+                        fontSize = PebbleFont.body,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (bodyText.isNotBlank()) {
+                    Text(
+                        text = bodyText,
+                        color = p.text,
+                        fontSize = PebbleFont.body,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
-            if (onEdit != null) {
-                TextButton(onClick = onEdit, enabled = !busy, contentPadding = compactPad) {
-                    Text(store.t("edit"), color = p.text2, fontSize = PebbleFont.secondary)
+        } else {
+            if (!item.title.isNullOrBlank()) {
+                Text(
+                    text = item.title,
+                    color = p.text,
+                    fontSize = PebbleFont.body,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+
+            if (bodyText.isNotBlank()) {
+                SelectionContainer {
+                    Text(bodyText, color = p.text, fontSize = PebbleFont.body)
                 }
             }
-            if (statusVal != "archived" && statusVal != "candidate" && onArchive != null) {
-                TextButton(onClick = onArchive, enabled = !busy, contentPadding = compactPad) {
-                    Text(store.t("memArchiveAction"), color = p.text2, fontSize = PebbleFont.secondary)
+
+            if (!item.why.isNullOrBlank()) {
+                Text(
+                    text = store.t("memWhyPrefix", mapOf("why" to item.why)),
+                    color = p.text2,
+                    fontSize = PebbleFont.secondary,
+                )
+            }
+
+            val metaParts = buildList {
+                if (!item.validFrom.isNullOrBlank()) add(store.t("memValidFrom", mapOf("date" to item.validFrom)))
+                if (!item.validUntil.isNullOrBlank()) add(store.t("memValidUntil", mapOf("date" to item.validUntil)))
+                if (!item.supersededBy.isNullOrBlank()) add(store.t("memSupersededBy", mapOf("id" to item.supersededBy)))
+                if (!item.sourceAuthor.isNullOrBlank()) add(item.sourceAuthor)
+            }
+            if (metaParts.isNotEmpty()) {
+                Text(
+                    text = metaParts.joinToString(" · "),
+                    color = p.mute,
+                    fontSize = PebbleFont.caption,
+                )
+            }
+
+            if (showTags && displayTags.isNotEmpty()) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    displayTags.forEach { tag ->
+                        Text("#$tag", color = p.mute, fontSize = PebbleFont.caption)
+                    }
                 }
             }
-            if (onDelete != null) {
-                TextButton(onClick = onDelete, enabled = !busy, contentPadding = compactPad) {
-                    Text(store.t("delete"), color = p.danger, fontSize = PebbleFont.secondary)
+
+            TextButton(
+                onClick = { expanded = false },
+                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
+            ) {
+                Text(store.t("collapse"), color = p.mute, fontSize = PebbleFont.caption)
+            }
+        }
+
+        val showPrimaryActions = (statusVal == "candidate" && (onApprove != null || onDismiss != null)) ||
+            (statusVal == "archived" && onRestore != null)
+        if (showPrimaryActions) {
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                val compactPad = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                if (statusVal == "candidate") {
+                    if (onApprove != null) {
+                        TextButton(onClick = onApprove, enabled = !busy, contentPadding = compactPad) {
+                            Text(store.t("memApproveAction"), color = p.sageInk, fontSize = PebbleFont.secondary, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                    if (onDismiss != null) {
+                        TextButton(onClick = onDismiss, enabled = !busy, contentPadding = compactPad) {
+                            Text(store.t("memDismissAction"), color = p.danger, fontSize = PebbleFont.secondary)
+                        }
+                    }
+                }
+                if (statusVal == "archived" && onRestore != null) {
+                    TextButton(onClick = onRestore, enabled = !busy, contentPadding = compactPad) {
+                        Text(store.t("memRestoreAction"), color = accent, fontSize = PebbleFont.secondary, fontWeight = FontWeight.Medium)
+                    }
                 }
             }
         }

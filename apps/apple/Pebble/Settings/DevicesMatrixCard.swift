@@ -242,9 +242,6 @@ struct DevicesMatrixCard: View {
             Text(hub.t("meshAutoScheduleGroup"))
                 .font(AppFont.font(.caption, weight: .semibold))
                 .foregroundStyle(p.mute)
-            Text(hub.t("meshDevicesHint"))
-                .font(AppFont.font(.caption))
-                .foregroundStyle(p.mute)
 
             if autoPeers.isEmpty {
                 Text(hub.t("noRemoteNodes"))
@@ -326,9 +323,6 @@ struct DevicesMatrixCard: View {
         VStack(alignment: .leading, spacing: 6) {
             Text(hub.t("meshOnDemandGroup"))
                 .font(AppFont.font(.caption, weight: .semibold))
-                .foregroundStyle(p.mute)
-            Text(hub.t("meshOnDemandHint"))
-                .font(AppFont.font(.caption))
                 .foregroundStyle(p.mute)
 
             VStack(alignment: .leading, spacing: 6) {
@@ -603,11 +597,7 @@ struct DevicesMatrixCard: View {
         }
         let osArch = [peer.os ?? "", peer.arch ?? ""].filter { !$0.isEmpty }.joined(separator: "/")
         let ver = (peer.version?.isEmpty == false) ? "v\(peer.version!)" : ""
-        let harnesses = (peer.harnesses ?? []).prefix(3).joined(separator: ", ")
-        let embed = (peer.embeddingModels?.isEmpty == false) ? hub.t("meshEmbeddingLabel") : ""
-        let batt = peer.onBattery == true ? hub.t("meshBatteryBadge") : ""
-        let rtt = (peer.rttMs ?? 0) > 0 ? "\(peer.rttMs!) ms" : ""
-        let parts = [osArch, ver, harnesses, embed, batt, rtt].filter { !$0.isEmpty }
+        let parts = [osArch, ver].filter { !$0.isEmpty }
         return parts.isEmpty ? (peer.online ? hub.t("online") : hub.t("offline")) : parts.joined(separator: " · ")
     }
 
