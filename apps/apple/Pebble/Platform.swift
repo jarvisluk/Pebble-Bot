@@ -516,8 +516,10 @@ private final class MacSeamlessTitlebarView: NSView {
         appliedWindow = window
         DispatchQueue.main.async { [weak window] in
             guard let window else { return }
-            if !window.titlebarAppearsTransparent {
-                window.titlebarAppearsTransparent = true
+            if #unavailable(macOS 26.0) {
+                if !window.titlebarAppearsTransparent {
+                    window.titlebarAppearsTransparent = true
+                }
             }
             if window.titlebarSeparatorStyle != .none {
                 window.titlebarSeparatorStyle = .none
@@ -538,7 +540,10 @@ private struct MacSeamlessTitlebarBridge: NSViewRepresentable {
 
 private struct MacSeamlessWindowToolbarModifier: ViewModifier {
     func body(content: Content) -> some View {
-        if #available(macOS 15.0, *) {
+        if #available(macOS 26.0, *) {
+            content
+                .background(MacSeamlessTitlebarBridge())
+        } else if #available(macOS 15.0, *) {
             content
                 .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
                 .background(MacSeamlessTitlebarBridge())
