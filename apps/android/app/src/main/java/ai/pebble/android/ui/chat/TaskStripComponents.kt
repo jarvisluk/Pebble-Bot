@@ -255,6 +255,7 @@ fun BotChatTaskStrip(
         }
         items(items, key = { it.id }) { task ->
             val (fg, bg) = taskStatusColors(task.status, p)
+            val routing = formatTaskRouting(task.placement, task.deviceId, store.nodes, store::t)
             val deviceLabel = taskDeviceLabel(task.deviceId, store.nodes)
             val activeTool = if (task.status == "running") store.taskTools[task.id].orEmpty() else ""
             val harness = task.harness.orEmpty().trim()
@@ -289,7 +290,28 @@ fun BotChatTaskStrip(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.widthIn(max = 160.dp),
                     )
-                    if (deviceLabel != null) {
+                    if (routing != null) {
+                        CompactRoutingBadge(routing)
+                        if (routing.isSplit) {
+                            Text(
+                                text = routing.summary,
+                                color = p.text2,
+                                fontSize = PebbleFont.caption,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.widthIn(max = 180.dp),
+                            )
+                        } else if (routing.mode == "remote_same_peer" && routing.targetDeviceLabel.isNotEmpty()) {
+                            Text(
+                                text = routing.targetDeviceLabel,
+                                color = p.text2,
+                                fontSize = PebbleFont.caption,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.widthIn(max = 120.dp),
+                            )
+                        }
+                    } else if (deviceLabel != null) {
                         Surface(color = p.lilac, shape = CircleShape) {
                             Text(
                                 text = deviceLabel,
@@ -410,12 +432,14 @@ internal fun BotTasksBlock(
                 filtered.forEachIndexed { idx, task ->
                     if (idx > 0) CardDivider()
                     val (fg, bg) = taskStatusColors(task.status, p)
+                    val routing = formatTaskRouting(task.placement, task.deviceId, store.nodes, store::t)
                     val deviceLabel = taskDeviceLabel(task.deviceId, store.nodes)
                     val activeTool = if (task.status == "running") store.taskTools[task.id].orEmpty() else ""
                     val dur = formatDurationMs(task.durationMs)
                     val stamp = formatShortTime(task.startedAt ?: task.createdAt)
                     val meta = listOfNotNull(
                         taskKindText(task.kind, store),
+                        routing?.summary?.takeIf { it != routing.badgeText },
                         task.harness?.takeIf { it.isNotEmpty() },
                         task.model?.takeIf { it.isNotEmpty() },
                         dur.ifEmpty { null },
@@ -445,7 +469,9 @@ internal fun BotTasksBlock(
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f),
                             )
-                            if (deviceLabel != null) {
+                            if (routing != null) {
+                                CompactRoutingBadge(routing)
+                            } else if (deviceLabel != null) {
                                 TagPill(deviceLabel, p.lilac, p.lilacInk)
                             }
                             TagPill(taskStatusText(task.status, store), bg, fg)

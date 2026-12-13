@@ -15,6 +15,7 @@ struct CreateBotView: View {
     @State private var harnessTouched = false
     @State private var permMode = "auto"
     @State private var permModeTouched = false
+    @State private var workspaceSandbox = false
     @State private var model = ""
     @State private var instructions = ""
     @State private var restrictProjects = false
@@ -78,6 +79,9 @@ struct CreateBotView: View {
                                 harness = next
                                 harnessTouched = true
                                 model = ""
+                                if hub.harnessInfo(next) != nil && !hub.supportsNativeSandbox(for: next) {
+                                    workspaceSandbox = false
+                                }
                             }
                         ),
                         options: harnesses.map { ($0.id, $0.title) },
@@ -116,6 +120,19 @@ struct CreateBotView: View {
                             .font(AppFont.font(.caption))
                             .foregroundStyle(p.mute)
                     }
+                }
+                let supportsSandbox = hub.supportsNativeSandbox(for: harness)
+                VStack(alignment: .leading, spacing: 3) {
+                    Toggle(hub.t("botWorkspaceSandbox"), isOn: Binding(
+                        get: { supportsSandbox && workspaceSandbox },
+                        set: { workspaceSandbox = $0 }
+                    ))
+                    .tint(p.accent)
+                    .disabled(!supportsSandbox)
+                    Text(hub.t(supportsSandbox ? "botWorkspaceSandboxHint" : "botWorkspaceSandboxUnsupported"))
+                        .font(AppFont.font(.caption))
+                        .foregroundStyle(p.mute)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 HubFormField(label: hub.t("modelOptional")) {
                     ModelFieldRow(
@@ -171,6 +188,9 @@ struct CreateBotView: View {
             }
             .task(id: harness) {
                 permMode = hub.clampPermissionMode(permMode, harnessId: harness)
+                if hub.harnessInfo(harness) != nil && !hub.supportsNativeSandbox(for: harness) {
+                    workspaceSandbox = false
+                }
             }
     }
 
@@ -188,6 +208,7 @@ struct CreateBotView: View {
         }
         var body: [String: Any] = ["id": id, "name": n, "harness": harness]
         body["permissionMode"] = hub.clampPermissionMode(permMode, harnessId: harness)
+        body["workspaceSandbox"] = hub.supportsNativeSandbox(for: harness) && workspaceSandbox
         let d = desc.trimmingCharacters(in: .whitespaces), m = model.trimmingCharacters(in: .whitespaces)
         let ins = instructions.trimmingCharacters(in: .whitespacesAndNewlines)
         if !d.isEmpty { body["description"] = d }

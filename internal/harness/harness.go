@@ -171,15 +171,19 @@ type PlanProgress struct {
 }
 
 type RunOptions struct {
-	Bot                      config.BotConfig
-	Prompt                   string
-	Attachments              []Attachment
-	SessionID                string
-	Ephemeral                bool
-	NoPool                   bool
-	ProbeMode                bool
-	TextOnly                 bool
-	SkipWorkspaceWrites      bool
+	Bot                 config.BotConfig
+	Prompt              string
+	Attachments         []Attachment
+	SessionID           string
+	Ephemeral           bool
+	NoPool              bool
+	ProbeMode           bool
+	TextOnly            bool
+	SkipWorkspaceWrites bool
+	// WorkspaceSandbox opts into the harness CLI's native OS workspace sandbox
+	// (e.g. Codex workspace-write Seatbelt/Landlock, Claude Code native sandbox)
+	// instead of unrestricted filesystem access in auto mode.
+	WorkspaceSandbox         bool
 	PermissionMode           string
 	PlatformInstructionsPath string
 	// ConfigWorkspace optionally holds the bot's home workspace when Bot.Workspace
@@ -220,9 +224,10 @@ func (o RunOptions) isComputerUseRole() bool {
 }
 
 type PermissionCapabilities struct {
-	Modes               []string `json:"modes"`
-	InteractiveApproval bool     `json:"interactiveApproval"`
-	SupportsAllowAlways bool     `json:"supportsAllowAlways"`
+	Modes                 []string `json:"modes"`
+	InteractiveApproval   bool     `json:"interactiveApproval"`
+	SupportsAllowAlways   bool     `json:"supportsAllowAlways"`
+	SupportsNativeSandbox bool     `json:"supportsNativeSandbox,omitempty"`
 }
 
 type CompactCapable interface {
@@ -861,16 +866,17 @@ func NewDefaultRegistry(cfg *config.HubConfig) *Registry {
 	if cfg != nil {
 		ocURL = cfg.OpenCodeServerURL
 	}
+	stateRoot := resolveHarnessStateRoot(cfg)
 	r.Register(NewOpenCodeHarnessWithDB(ocURL, resolveOpenCodeDBPath(cfg)))
 	r.Register(NewCodeBuddyHarness())
-	r.Register(NewQoderHarness())
-	r.Register(NewCodexHarness())
+	r.Register(NewQoderHarnessWithStateDir(filepath.Join(stateRoot, "qoder")))
+	r.Register(NewCodexHarnessWithStateDir(filepath.Join(stateRoot, "codex")))
 	r.Register(NewClaudeHarness())
 	r.Register(NewGrokHarness())
 	r.Register(NewTraeHarness())
-	r.Register(NewPiHarness())
+	r.Register(NewPiHarnessWithStateDir(filepath.Join(stateRoot, "pi")))
 	r.Register(NewDshHarness())
-	r.Register(NewAgyHarness())
+	r.Register(NewAgyHarnessWithStateDir(filepath.Join(stateRoot, "agy")))
 	return r
 }
 

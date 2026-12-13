@@ -120,6 +120,9 @@ struct SettingsRoutinesTab: View {
                     rt.cron ?? "",
                     rt.dailyAt ?? "",
                     rt.watchCommand ?? "",
+                    rt.harness ?? "",
+                    harnessDisplayLabel(rt.harness, from: hub),
+                    rt.model ?? "",
                     rt.lastRun?.error ?? "",
                 ]
                 .joined(separator: " ")
@@ -180,6 +183,9 @@ struct SettingsRoutinesTab: View {
         }
         .task(id: "\(hub.isConnected)|\(hub.activeServerId ?? "")|\(hub.authToken)|\(hub.bots.count)") {
             guard hub.isConnected else { return }
+            if hub.settings == nil {
+                _ = try? await hub.loadSettings()
+            }
             await reloadAll(silent: totalCount > 0)
         }
         .sheet(item: $editTarget) { target in
@@ -382,6 +388,7 @@ struct SettingsRoutinesTab: View {
             deliv,
             rtPermLabel,
             (rt.webhookUrl ?? "").isEmpty ? "" : hub.t("rtWebhookPushTag"),
+            harnessDisplayLabel(rt.harness, from: hub),
             rt.model ?? "",
         ].filter { !$0.isEmpty }.joined(separator: " · ")
 

@@ -76,16 +76,19 @@ const (
 )
 
 type botRunState struct {
-	BotID       string
-	BotName     string
-	StartedAt   time.Time
-	StepCount   int
-	LastTool    string
-	RecentTools []string
-	LastPushAt  time.Time
-	Queued      int
-	MainBusy    bool
-	Busy        bool
+	BotID             string
+	BotName           string
+	StartedAt         time.Time
+	StepCount         int
+	LastTool          string
+	ActiveCloneTaskID string
+	LastCloneTool     string
+	LastReplyPreview  string
+	RecentTools       []string
+	LastPushAt        time.Time
+	Queued            int
+	MainBusy          bool
+	Busy              bool
 }
 
 const maxRecentTools = 5
@@ -125,23 +128,37 @@ type Manager struct {
 	store  *state.Store
 	sender Sender
 
-	mu                 sync.Mutex
-	botRuns            map[string]*botRunState
-	activeClones       map[string]map[string]*activeCloneInfo
-	activeTakeover     map[string]string
-	knownQuestions     map[string]bool
-	knownApprovals     map[string]bool
-	activeApprovalBots map[string]bool
-	botNames           map[string]string
-	nowFunc            func() time.Time
-	botProfiles        map[string]BotProfile
-	botLookup          BotLookupFunc
-	eventCh            chan rawEvent
-	stopCh             chan struct{}
-	stopOnce           sync.Once
-	ctx                context.Context
-	cancel             context.CancelFunc
-	wg                 sync.WaitGroup
+	mu                    sync.Mutex
+	botRuns               map[string]*botRunState
+	activeClones          map[string]map[string]*activeCloneInfo
+	activeTakeover        map[string]string
+	knownQuestions        map[string]bool
+	knownApprovals        map[string]bool
+	activeApprovalBots    map[string]bool
+	approvalSummary       map[string]string
+	botNames              map[string]string
+	nowFunc               func() time.Time
+	botProfiles           map[string]BotProfile
+	botLookup             BotLookupFunc
+	botActivityAlive      bool
+	lastBotPushAt         time.Time
+	lastStartSentAt       map[string]time.Time
+	startDebounceDelay    time.Duration
+	idleEndDelay          time.Duration
+	startTimer            *time.Timer
+	startTimerGen         uint64
+	pendingStart          bool
+	endTimer              *time.Timer
+	endTimerGen           uint64
+	pendingCompleted      *LiveActivityContentState
+	pendingCompletedAttrs *LiveActivityAttributes
+	eventCh               chan rawEvent
+	timerCh               chan func()
+	stopCh                chan struct{}
+	stopOnce              sync.Once
+	ctx                   context.Context
+	cancel                context.CancelFunc
+	wg                    sync.WaitGroup
 }
 
 type rawEvent struct {
@@ -206,9 +223,14 @@ func NewManagerWithSender(store *state.Store, sender Sender) *Manager {
 		knownQuestions:     make(map[string]bool),
 		knownApprovals:     make(map[string]bool),
 		activeApprovalBots: make(map[string]bool),
+		approvalSummary:    make(map[string]string),
 		botNames:           make(map[string]string),
 		botProfiles:        make(map[string]BotProfile),
+		lastStartSentAt:    make(map[string]time.Time),
+		startDebounceDelay: defaultStartDebounceDelay,
+		idleEndDelay:       defaultIdleEndDelay,
 		eventCh:            make(chan rawEvent, eventQueueSize),
+		timerCh:            make(chan func(), 32),
 		stopCh:             make(chan struct{}),
 		ctx:                ctx,
 		cancel:             cancel,
@@ -281,6 +303,10 @@ func (m *Manager) Close() {
 		return
 	}
 	m.stopOnce.Do(func() {
+		m.mu.Lock()
+		m.cancelStartTimerLocked()
+		m.cancelEndTimerLocked()
+		m.mu.Unlock()
 		if m.cancel != nil {
 			m.cancel()
 		}
@@ -334,6 +360,13 @@ func (m *Manager) worker() {
 				return
 			}
 			m.processEvent(evt)
+		case fn := <-m.timerCh:
+			if m.ctx.Err() != nil {
+				return
+			}
+			if fn != nil {
+				fn()
+			}
 		}
 	}
 }
@@ -490,11 +523,29 @@ func (m *Manager) handleBotDeleted(botID string, payload any) {
 		return
 	}
 	m.mu.Lock()
+	var wasBusy bool
+	var name string
+	var startedAt time.Time
+	var steps int
+	if run := m.botRuns[botID]; run != nil && run.Busy {
+		wasBusy = true
+		name = run.BotName
+		startedAt = run.StartedAt
+		steps = run.StepCount
+	}
+	if name == "" {
+		name = m.botNames[botID]
+	}
 	delete(m.botNames, botID)
 	delete(m.botProfiles, botID)
 	delete(m.botRuns, botID)
 	delete(m.activeClones, botID)
+	delete(m.activeApprovalBots, botID)
+	delete(m.approvalSummary, botID)
 	m.mu.Unlock()
+	if wasBusy {
+		m.syncUnifiedBotActivity(false, botID, name, startedAt, steps, "")
+	}
 }
 
 func (m *Manager) handleBotStatus(botID string, payload any) {
@@ -558,13 +609,7 @@ func (m *Manager) handleBotStatus(botID string, payload any) {
 			}
 			m.botRuns[botID] = run
 			m.mu.Unlock()
-			m.pushBotActivity("bot:"+botID, botID, name, "start", LiveActivityContentState{
-				Phase:       "running",
-				StatusText:  "Thinking…",
-				StepCount:   0,
-				StartedAt:   float64(now.UnixMilli()) / 1000.0,
-				QueuedCount: queued,
-			}, "")
+			m.syncUnifiedBotActivity(true, "", "", time.Time{}, 0, "")
 			return
 		}
 		wasMainBusy := run.MainBusy
@@ -572,38 +617,19 @@ func (m *Manager) handleBotStatus(botID string, payload any) {
 		queuedChanged := run.Queued != queued
 		run.Queued = queued
 		run.MainBusy = true
+		if !wasMainBusy {
+			run.LastTool = ""
+		}
 		inApproval := m.activeApprovalBots[botID]
-		startedAt := run.StartedAt
-		steps := run.StepCount
-		lastTool := run.LastTool
-		recentTools := cloneStrings(run.RecentTools)
 		if !wasMainBusy && !inApproval {
 			run.LastPushAt = now
 			m.mu.Unlock()
-			m.pushBotActivity("bot:"+botID, botID, name, "update", LiveActivityContentState{
-				Phase:       "running",
-				StatusText:  "Thinking…",
-				StepCount:   steps,
-				StartedAt:   float64(startedAt.UnixMilli()) / 1000.0,
-				QueuedCount: queued,
-				RecentTools: recentTools,
-			}, "")
+			m.syncUnifiedBotActivity(false, "", "", time.Time{}, 0, "")
 			return
 		}
 		m.mu.Unlock()
 		if queuedChanged && !inApproval {
-			statusText := "Thinking…"
-			if lastTool != "" {
-				statusText = fmt.Sprintf("Running %s", lastTool)
-			}
-			m.pushBotActivity("bot:"+botID, botID, name, "update", LiveActivityContentState{
-				Phase:       "running",
-				StatusText:  statusText,
-				StepCount:   steps,
-				StartedAt:   float64(startedAt.UnixMilli()) / 1000.0,
-				QueuedCount: queued,
-				RecentTools: recentTools,
-			}, "")
+			m.syncUnifiedBotActivity(false, "", "", time.Time{}, 0, "")
 		}
 		return
 	}
@@ -612,20 +638,13 @@ func (m *Manager) handleBotStatus(botID string, payload any) {
 		wasMainBusy := run.MainBusy
 		run.BotName = name
 		run.MainBusy = false
+		run.LastTool = ""
 		clones := m.activeClones[botID]
 		if len(clones) > 0 {
 			if wasMainBusy && !m.activeApprovalBots[botID] {
-				statusText := formatActiveClonesStatus(clones, "", "")
 				run.LastPushAt = now
-				startedAt := run.StartedAt
-				steps := run.StepCount
 				m.mu.Unlock()
-				m.pushBotActivity("bot:"+botID, botID, name, "update", LiveActivityContentState{
-					Phase:      "running",
-					StatusText: statusText,
-					StepCount:  steps,
-					StartedAt:  float64(startedAt.UnixMilli()) / 1000.0,
-				}, "")
+				m.syncUnifiedBotActivity(false, "", "", time.Time{}, 0, "")
 				return
 			}
 			m.mu.Unlock()
@@ -634,16 +653,14 @@ func (m *Manager) handleBotStatus(botID string, payload any) {
 		run.Busy = false
 		run.Queued = 0
 		run.RecentTools = nil
+		run.ActiveCloneTaskID = ""
+		run.LastCloneTool = ""
 		startedAt := run.StartedAt
 		steps := run.StepCount
+		replyPreview := run.LastReplyPreview
+		run.LastReplyPreview = ""
 		m.mu.Unlock()
-		m.pushBotActivity("bot:"+botID, botID, name, "end", LiveActivityContentState{
-			Phase:      "completed",
-			StatusText: "Completed",
-			StepCount:  steps,
-			StartedAt:  float64(startedAt.UnixMilli()) / 1000.0,
-			Summary:    "Task completed",
-		}, "")
+		m.syncUnifiedBotActivity(false, botID, name, startedAt, steps, replyPreview)
 		return
 	}
 	m.mu.Unlock()
@@ -715,7 +732,6 @@ func (m *Manager) handleTaskLifecycle(evtType, botID string, payload any) {
 
 		run, exists := m.botRuns[botID]
 		if !exists || !run.Busy {
-			statusText := formatActiveClonesStatus(clones, "", "")
 			run = &botRunState{
 				BotID:      botID,
 				BotName:    name,
@@ -727,26 +743,13 @@ func (m *Manager) handleTaskLifecycle(evtType, botID string, payload any) {
 			}
 			m.botRuns[botID] = run
 			m.mu.Unlock()
-			m.pushBotActivity("bot:"+botID, botID, name, "start", LiveActivityContentState{
-				Phase:      "running",
-				StatusText: statusText,
-				StepCount:  0,
-				StartedAt:  float64(now.UnixMilli()) / 1000.0,
-			}, "")
+			m.syncUnifiedBotActivity(true, "", "", time.Time{}, 0, "")
 			return
 		}
 		if !run.MainBusy && newCount != prevCount && !m.activeApprovalBots[botID] {
-			statusText := formatActiveClonesStatus(clones, "", "")
 			run.LastPushAt = now
-			startedAt := run.StartedAt
-			steps := run.StepCount
 			m.mu.Unlock()
-			m.pushBotActivity("bot:"+botID, botID, name, "update", LiveActivityContentState{
-				Phase:      "running",
-				StatusText: statusText,
-				StepCount:  steps,
-				StartedAt:  float64(startedAt.UnixMilli()) / 1000.0,
-			}, "")
+			m.syncUnifiedBotActivity(false, "", "", time.Time{}, 0, "")
 			return
 		}
 		m.mu.Unlock()
@@ -772,34 +775,28 @@ func (m *Manager) handleTaskLifecycle(evtType, botID string, payload any) {
 		m.mu.Unlock()
 		return
 	}
+	if run.ActiveCloneTaskID == taskID {
+		run.ActiveCloneTaskID = ""
+		run.LastCloneTool = ""
+	}
 	if remaining == 0 {
 		run.Busy = false
 		run.Queued = 0
 		run.RecentTools = nil
+		run.ActiveCloneTaskID = ""
+		run.LastCloneTool = ""
 		startedAt := run.StartedAt
 		steps := run.StepCount
+		replyPreview := run.LastReplyPreview
+		run.LastReplyPreview = ""
 		m.mu.Unlock()
-		m.pushBotActivity("bot:"+botID, botID, name, "end", LiveActivityContentState{
-			Phase:      "completed",
-			StatusText: "Completed",
-			StepCount:  steps,
-			StartedAt:  float64(startedAt.UnixMilli()) / 1000.0,
-			Summary:    "Task completed",
-		}, "")
+		m.syncUnifiedBotActivity(false, botID, name, startedAt, steps, replyPreview)
 		return
 	}
 	if !m.activeApprovalBots[botID] {
-		statusText := formatActiveClonesStatus(clones, "", "")
 		run.LastPushAt = now
-		startedAt := run.StartedAt
-		steps := run.StepCount
 		m.mu.Unlock()
-		m.pushBotActivity("bot:"+botID, botID, name, "update", LiveActivityContentState{
-			Phase:      "running",
-			StatusText: statusText,
-			StepCount:  steps,
-			StartedAt:  float64(startedAt.UnixMilli()) / 1000.0,
-		}, "")
+		m.syncUnifiedBotActivity(false, "", "", time.Time{}, 0, "")
 		return
 	}
 	m.mu.Unlock()
@@ -869,29 +866,21 @@ func (m *Manager) handleTaskToolUse(botID string, payload any) {
 	}
 	run.StepCount++
 	run.LastTool = toolName
+	run.ActiveCloneTaskID = taskID
+	run.LastCloneTool = toolName
 	run.RecentTools = appendRecentTool(run.RecentTools, toolName)
 	if run.MainBusy || m.activeApprovalBots[botID] {
 		m.mu.Unlock()
 		return
 	}
-	if now.Sub(run.LastPushAt) < toolThrottleInterval {
+	if now.Sub(m.lastBotPushAt) < toolThrottleInterval || now.Sub(run.LastPushAt) < toolThrottleInterval {
 		m.mu.Unlock()
 		return
 	}
 	run.LastPushAt = now
-	startedAt := run.StartedAt
-	steps := run.StepCount
-	recentTools := cloneStrings(run.RecentTools)
-	statusText := formatActiveClonesStatus(clones, taskID, toolName)
 	m.mu.Unlock()
 
-	m.pushBotActivity("bot:"+botID, botID, name, "update", LiveActivityContentState{
-		Phase:       "running",
-		StatusText:  statusText,
-		StepCount:   steps,
-		StartedAt:   float64(startedAt.UnixMilli()) / 1000.0,
-		RecentTools: recentTools,
-	}, "")
+	m.syncUnifiedBotActivity(false, "", "", time.Time{}, 0, "")
 }
 
 func (m *Manager) handleToolUse(botID string, payload any) {
@@ -935,25 +924,18 @@ func (m *Manager) handleToolUse(botID string, payload any) {
 	run.StepCount++
 	run.LastTool = toolName
 	run.RecentTools = appendRecentTool(run.RecentTools, toolName)
-	if now.Sub(run.LastPushAt) < toolThrottleInterval {
+	if m.activeApprovalBots[botID] {
+		m.mu.Unlock()
+		return
+	}
+	if now.Sub(m.lastBotPushAt) < toolThrottleInterval || now.Sub(run.LastPushAt) < toolThrottleInterval {
 		m.mu.Unlock()
 		return
 	}
 	run.LastPushAt = now
-	startedAt := run.StartedAt
-	steps := run.StepCount
-	queued := run.Queued
-	recentTools := cloneStrings(run.RecentTools)
 	m.mu.Unlock()
 
-	m.pushBotActivity("bot:"+botID, botID, name, "update", LiveActivityContentState{
-		Phase:       "running",
-		StatusText:  fmt.Sprintf("Running %s", toolName),
-		StepCount:   steps,
-		StartedAt:   float64(startedAt.UnixMilli()) / 1000.0,
-		QueuedCount: queued,
-		RecentTools: recentTools,
-	}, "")
+	m.syncUnifiedBotActivity(false, "", "", time.Time{}, 0, "")
 }
 
 func (m *Manager) handleMessage(botID string, payload any) {
@@ -974,11 +956,15 @@ func (m *Manager) handleMessage(botID string, payload any) {
 	}
 
 	now := m.now()
+	preview := compactPreview(msg.Text, 120)
 	m.mu.Lock()
 	run := m.botRuns[botID]
 	var dur time.Duration
 	if run != nil {
 		dur = now.Sub(run.StartedAt)
+		if preview != "" {
+			run.LastReplyPreview = compactPreview(preview, 90)
+		}
 	}
 	m.mu.Unlock()
 	name := m.resolveBotProfile(botID, "").Name
@@ -991,7 +977,6 @@ func (m *Manager) handleMessage(botID string, payload any) {
 	if dur < alertMinRunDuration && !isAutomatedReceipt {
 		return
 	}
-	preview := compactPreview(msg.Text, 120)
 	if preview == "" {
 		preview = "New reply"
 	}

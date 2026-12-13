@@ -38,6 +38,7 @@ type RoutinePatch struct {
 	WatchCommand       *string `json:"watchCommand,omitempty"`
 	WatchTimeoutSec    *int    `json:"watchTimeoutSec,omitempty"`
 	Prompt             *string `json:"prompt,omitempty"`
+	Harness            *string `json:"harness,omitempty"`
 	Model              *string `json:"model,omitempty"`
 	MainDelivery       *string `json:"mainDelivery,omitempty"`
 	PermissionMode     *string `json:"permissionMode,omitempty"`
@@ -67,10 +68,11 @@ func (h *Hub) RunIsolated(ctx context.Context, botID, prompt string, opts Isolat
 
 	if hk := strings.TrimSpace(opts.Harness); hk != "" && hk != bot.Harness {
 		bot.Harness = hk
-		if strings.TrimSpace(opts.Model) == "" && bot.ModelInherited {
+		if strings.TrimSpace(opts.Model) == "" {
 			h.lanesMu.RLock()
 			bot.Model = h.cfg.DefaultModelFor(bot.Harness)
 			h.lanesMu.RUnlock()
+			bot.ModelInherited = true
 		}
 	}
 	if m := strings.TrimSpace(opts.Model); m != "" {
@@ -212,6 +214,7 @@ func (h *Hub) RunIsolated(ctx context.Context, botID, prompt string, opts Isolat
 		NoPool:                   true,
 		TextOnly:                 isTextOnly,
 		SkipWorkspaceWrites:      isTextOnly || isComputerUse,
+		WorkspaceSandbox:         bot.WorkspaceSandbox,
 		PermissionMode:           permMode,
 		PlatformInstructionsPath: platPath,
 		MCPCommand:               mcpCmd,
@@ -375,6 +378,9 @@ func (h *Hub) UpdateRoutine(botID, routineID string, patch RoutinePatch) (config
 	if patch.Prompt != nil {
 		base.Prompt = strings.TrimSpace(*patch.Prompt)
 	}
+	if patch.Harness != nil {
+		base.Harness = strings.TrimSpace(*patch.Harness)
+	}
 	if patch.Model != nil {
 		base.Model = strings.TrimSpace(*patch.Model)
 	}
@@ -395,6 +401,11 @@ func (h *Hub) saveRoutine(botID string, raw config.ScheduleConfig, targetID stri
 	clean := cleanScheduleInput(raw)
 	if err := clean.Validate(); err != nil {
 		return config.ScheduleConfig{}, err
+	}
+	if clean.Harness != "" && h.registry != nil {
+		if _, err := h.registry.Get(clean.Harness); err != nil {
+			return config.ScheduleConfig{}, err
+		}
 	}
 
 	h.lanesMu.Lock()
@@ -619,6 +630,7 @@ func cleanScheduleInput(raw config.ScheduleConfig) config.ScheduleConfig {
 	raw.WebhookURL = strings.TrimSpace(raw.WebhookURL)
 	raw.WatchCommand = strings.TrimSpace(raw.WatchCommand)
 	raw.Prompt = strings.TrimSpace(raw.Prompt)
+	raw.Harness = strings.TrimSpace(raw.Harness)
 	raw.Model = strings.TrimSpace(raw.Model)
 	raw.MainDelivery = raw.EffectiveMainDelivery()
 	if rpm, err := config.NormalizeRoutinePermissionMode(raw.PermissionMode); err == nil {
@@ -642,6 +654,18 @@ func preserveRoutineEnvRefs(next, curDisk, curExpanded config.ScheduleConfig) co
 		next.WebhookURL = curDisk.WebhookURL
 	}
 	return next
+}
+
+func (h *Hub) DefaultModelForHarness(harnessKey string) string {
+	if h == nil {
+		return ""
+	}
+	h.lanesMu.RLock()
+	defer h.lanesMu.RUnlock()
+	if h.cfg == nil {
+		return ""
+	}
+	return h.cfg.DefaultModelFor(strings.TrimSpace(harnessKey))
 }
 
 func (h *Hub) RecordRoutineRun(run state.RoutineRun) (state.RoutineRun, error) {

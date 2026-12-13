@@ -114,6 +114,8 @@ import ai.pebble.android.ui.chat.rememberChatDropTarget
 import ai.pebble.android.ui.chat.removeImageTokenFromDraft
 import ai.pebble.android.data.LiveTurnStep
 import ai.pebble.android.data.LiveTurn
+import ai.pebble.android.ui.chat.CompactRoutingBadge
+import ai.pebble.android.ui.chat.formatTaskRouting
 import ai.pebble.android.ui.chat.subBotAvatarSeed
 import ai.pebble.android.ui.chat.subBotLabel
 import ai.pebble.android.ui.chat.taskDeviceLabel
@@ -713,6 +715,7 @@ internal fun StageTaskView(
                     }
 
                     if (task != null) {
+                        val routing = formatTaskRouting(task.placement, task.deviceId, store.nodes, store::t)
                         val dev = taskDeviceLabel(task.deviceId, store.nodes)
                         val subtitle = if (liveTool.isNotEmpty()) {
                             store.t("taskRunningTool", mapOf("tool" to liveTool))
@@ -720,17 +723,28 @@ internal fun StageTaskView(
                             listOfNotNull(
                                 task.role?.takeIf { it.isNotEmpty() } ?: taskKindText(task.kind, store),
                                 task.model?.takeIf { it.isNotEmpty() } ?: task.harness?.takeIf { it.isNotEmpty() },
-                                dev,
+                                routing?.summary?.takeIf { it != routing.badgeText } ?: if (routing == null) dev else null,
                             ).joinToString(" · ")
                         }
-                        if (subtitle.isNotEmpty()) {
-                            Text(
-                                text = subtitle,
-                                color = if (liveTool.isNotEmpty()) p.busyInk else p.mute,
-                                fontSize = PebbleFont.caption,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                        if (routing != null || subtitle.isNotEmpty()) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                if (routing != null) {
+                                    CompactRoutingBadge(routing)
+                                }
+                                if (subtitle.isNotEmpty()) {
+                                    Text(
+                                        text = subtitle,
+                                        color = if (liveTool.isNotEmpty()) p.busyInk else p.mute,
+                                        fontSize = PebbleFont.caption,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false),
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -1586,7 +1600,26 @@ internal fun StageTaskView(
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Text(store.t("subBotDetailsBtn"), color = p.mute, fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold)
-                    InspectorDetailRow(store.t("taskDeviceLabel"), dev)
+                    val inspectorRouting = formatTaskRouting(task.placement, task.deviceId, store.nodes, store::t)
+                    if (inspectorRouting != null) {
+                        val routingValue = if (inspectorRouting.isSplit) {
+                            "${inspectorRouting.modeLabel} · ${inspectorRouting.summary}"
+                        } else {
+                            inspectorRouting.summary
+                        }
+                        InspectorDetailRow(store.t("taskRoutingLabel"), routingValue)
+                        InspectorDetailRow(store.t("taskRoutingAgentHost"), inspectorRouting.agentHostLabel)
+                        InspectorDetailRow(store.t("taskRoutingTargetDevice"), inspectorRouting.targetDeviceLabel)
+                        if (inspectorRouting.reason.isNotEmpty()) {
+                            Text(
+                                text = inspectorRouting.reason,
+                                color = p.mute,
+                                fontSize = PebbleFont.caption,
+                            )
+                        }
+                    } else {
+                        InspectorDetailRow(store.t("taskDeviceLabel"), dev)
+                    }
                     task.harness?.takeIf { it.isNotEmpty() }?.let { InspectorDetailRow(store.t("taskHarnessLabel"), it) }
                     task.model?.takeIf { it.isNotEmpty() }?.let { InspectorDetailRow(store.t("taskModelLabel"), it) }
                     task.permissionMode?.takeIf { it.isNotEmpty() }?.let { pm ->
@@ -1924,7 +1957,7 @@ private fun buildSubBotStream(
     }
 
     for (ev in events) {
-        if (ev.eventType == "chunk") continue
+        if (ev.eventType == "chunk" || ev.eventType == "placement") continue
         if (ev.eventType == "message") {
             flushSteps()
             val role = eventField(ev.payload, "role") ?: "assistant"

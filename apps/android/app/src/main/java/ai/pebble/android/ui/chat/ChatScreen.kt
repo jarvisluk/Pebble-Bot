@@ -522,22 +522,19 @@ fun ChatScreen(
         ModalBottomSheet(
             onDismissRequest = { collabPeerId = null },
             sheetState = collabSheetState,
-            containerColor = p.page,
+            containerColor = if (p.dark) p.card else p.page,
         ) {
-            Box(modifier = Modifier.heightIn(min = 360.dp, max = 640.dp)) {
-                CollabSheetView(
-                    store = store,
-                    botId = botId,
-                    peerId = peerId,
-                    inSheet = true,
-                    onClose = {
-                        scope.launch {
-                            runCatching { collabSheetState.hide() }
-                            collabPeerId = null
-                        }
-                    },
-                )
-            }
+            CollabSheetView(
+                store = store,
+                botId = botId,
+                peerId = peerId,
+                onClose = {
+                    scope.launch {
+                        runCatching { collabSheetState.hide() }
+                        collabPeerId = null
+                    }
+                },
+            )
         }
     }
 

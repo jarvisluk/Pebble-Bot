@@ -2,8 +2,12 @@ package hub
 
 import (
 	"bot-hub/internal/config"
+	"bot-hub/internal/eventlog"
 	"bot-hub/internal/project"
 	"bot-hub/internal/state"
+	"bytes"
+	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -208,19 +212,119 @@ func (h *Hub) SyncPortableMetaSnapshot() {
 		return
 	}
 	h.lanesMu.RLock()
-	var bots []config.BotConfig
+	var (
+		bots     []config.BotConfig
+		projects []project.ProjectConfig
+	)
 	if h.cfg != nil {
 		bots = cloneBotsSlice(h.cfg.Bots)
+		projects = config.CloneProjects(h.cfg.Projects)
 	}
 	h.lanesMu.RUnlock()
 	reconcilePortableMetaInStore(h.store, bots, h.HostID(), time.Now())
+	h.recordPortableEntitiesToEventLog(bots, projects)
 }
 
 func (h *Hub) RecordBotDeletionTombstone(botID string) {
 	if h == nil || h.store == nil {
 		return
 	}
-	_ = h.store.RecordBotTombstone(botID, h.HostID(), time.Now())
+	hostID := h.HostID()
+	_ = h.store.RecordBotTombstone(botID, hostID, time.Now())
+	id := strings.TrimSpace(botID)
+	if id == "" {
+		return
+	}
+	if evLog := h.EventLog(); evLog != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		cur, ok, err := evLog.GetEntity(ctx, eventlog.EntityTypeBot, id)
+		if err == nil && ok && cur.Deleted {
+			return
+		}
+		payload, perr := eventlog.EncodeEntityPayload(eventlog.EntityPayload{
+			EntityID:   id,
+			OriginHost: hostID,
+			Deleted:    true,
+		})
+		if perr == nil {
+			_, _ = evLog.AppendLocal(ctx, "bot:"+id, "bot.deleted", payload)
+		}
+	}
+}
+
+func (h *Hub) recordPortableEntitiesToEventLog(bots []config.BotConfig, projects []project.ProjectConfig) {
+	if h == nil {
+		return
+	}
+	evLog := h.EventLog()
+	if evLog == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	hostID := h.HostID()
+
+	for _, b := range bots {
+		id := strings.TrimSpace(b.ID)
+		if id == "" {
+			continue
+		}
+		snap := config.PortableBotConfig{
+			ID:               id,
+			Name:             strings.TrimSpace(b.Name),
+			Description:      b.Description,
+			Avatar:           b.Avatar,
+			Color:            b.Color,
+			PrivateSessions:  b.PrivateSessions,
+			WorkspaceSandbox: b.WorkspaceSandbox,
+			ProjectTarget:    b.ProjectTarget,
+			AllowedProjects:  config.SanitizePortableAllowedProjects(b.AllowedProjects),
+			Schedules:        config.SanitizePortableSchedules(b.Schedules),
+		}
+		data, err := json.Marshal(snap)
+		if err != nil {
+			continue
+		}
+		cur, ok, gerr := evLog.GetEntity(ctx, eventlog.EntityTypeBot, id)
+		if gerr == nil && ok && !cur.Deleted && bytes.Equal(cur.Data, data) {
+			continue
+		}
+		payload, perr := eventlog.EncodeEntityPayload(eventlog.EntityPayload{
+			EntityID:   id,
+			OriginHost: hostID,
+			Data:       data,
+		})
+		if perr == nil {
+			_, _ = evLog.AppendLocal(ctx, "bot:"+id, "bot.updated", payload)
+		}
+	}
+
+	sanitizedProjects := config.ExportPortableWithOptions(&config.HubConfig{Projects: projects}, hostID, config.PortableExportOptions{}).Projects
+	for _, proj := range sanitizedProjects {
+		pid := strings.TrimSpace(proj.ID)
+		if pid == "" {
+			continue
+		}
+		data, err := json.Marshal(proj)
+		if err != nil {
+			continue
+		}
+		rootCommit := strings.ToLower(strings.TrimSpace(proj.RootCommit))
+		cur, ok, gerr := evLog.GetEntity(ctx, eventlog.EntityTypeProject, pid)
+		if gerr == nil && ok && !cur.Deleted && bytes.Equal(cur.Data, data) && strings.EqualFold(strings.TrimSpace(cur.RootCommit), rootCommit) {
+			continue
+		}
+		payload, perr := eventlog.EncodeEntityPayload(eventlog.EntityPayload{
+			EntityID:   pid,
+			OriginHost: hostID,
+			RootCommit: rootCommit,
+			Data:       data,
+		})
+		if perr == nil {
+			_, _ = evLog.AppendLocal(ctx, "project:"+pid, "project.updated", payload)
+		}
+	}
 }
 
 func (h *Hub) RecordScheduleDeletionTombstone(botID, routineID string) {

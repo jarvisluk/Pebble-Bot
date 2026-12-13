@@ -23,11 +23,13 @@ struct ChatSettingsSheet: View {
     @State private var origHarness = ""
     @State private var origModel = ""
     @State private var origPermMode = "auto"
+    @State private var origWorkspaceSandbox = false
 
     @State private var initialHarness = ""
     @State private var draftHarness = ""
     @State private var draftModel = ""
     @State private var draftPermMode = "auto"
+    @State private var draftWorkspaceSandbox = false
     @State private var expandedHarnesses: Set<String> = []
     @State private var loadingHarnesses: Set<String> = []
     @State private var searchQuery = ""
@@ -78,6 +80,13 @@ struct ChatSettingsSheet: View {
 
     private var supportedPermModes: [String] {
         hub.supportedPermissionModes(for: draftHarness)
+    }
+
+    private var draftHarnessSupportsSandbox: Bool {
+        guard let info = hub.harnessInfo(draftHarness) else {
+            return origWorkspaceSandbox && draftHarness == origHarness
+        }
+        return info.supportsNativeSandbox
     }
 
     private var activeThinkingMatch: (group: GroupedModel, variant: ModelVariant)? {
@@ -132,6 +141,7 @@ struct ChatSettingsSheet: View {
         let harnesses = orderedHarnesses
         let thinkingMatch = activeThinkingMatch
         let showPermPicker = supportedPermModes.count > 1
+        let showSandboxToggle = runtimeOverride == nil
         return Form {
             if !err.isEmpty {
                 Section {
@@ -139,7 +149,7 @@ struct ChatSettingsSheet: View {
                 }
             }
 
-            if thinkingMatch != nil || showPermPicker {
+            if thinkingMatch != nil || showPermPicker || showSandboxToggle {
                 Section(hub.t("chatSettingsOptions")) {
                     if let match = thinkingMatch {
                         HubMenuPicker(
@@ -161,6 +171,21 @@ struct ChatSettingsSheet: View {
                             ),
                             options: supportedPermModes.map { ($0, hub.t("permMode_\($0)")) }
                         )
+                    }
+                    if showSandboxToggle {
+                        let supportsSandbox = draftHarnessSupportsSandbox
+                        VStack(alignment: .leading, spacing: 3) {
+                            Toggle(hub.t("botWorkspaceSandbox"), isOn: Binding(
+                                get: { supportsSandbox && draftWorkspaceSandbox },
+                                set: { draftWorkspaceSandbox = $0 }
+                            ))
+                            .tint(pal.accent)
+                            .disabled(!supportsSandbox)
+                            Text(hub.t(supportsSandbox ? "botWorkspaceSandboxHint" : "botWorkspaceSandboxUnsupported"))
+                                .font(AppFont.font(.caption))
+                                .foregroundStyle(p.mute)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
                     }
                 }
             }
@@ -517,6 +542,9 @@ struct ChatSettingsSheet: View {
         draftHarness = harnessId
         draftModel = model
         draftPermMode = hub.clampPermissionMode(draftPermMode, harnessId: harnessId)
+        if hub.harnessInfo(harnessId) != nil && !hub.supportsNativeSandbox(for: harnessId) {
+            draftWorkspaceSandbox = false
+        }
     }
 
     private func seedDraftIfNeeded() {
@@ -543,11 +571,13 @@ struct ChatSettingsSheet: View {
         origHarness = resolvedHarness
         origModel = explicitModel
         origPermMode = resolvedPerm
+        origWorkspaceSandbox = current?.workspaceSandbox ?? false
 
         initialHarness = resolvedHarness
         draftHarness = resolvedHarness
         draftModel = explicitModel
         draftPermMode = resolvedPerm
+        draftWorkspaceSandbox = origWorkspaceSandbox
         expandedHarnesses = resolvedHarness.isEmpty ? [] : [resolvedHarness]
         searchQuery = ""
         err = ""
@@ -604,6 +634,12 @@ struct ChatSettingsSheet: View {
         }
         if permChanged {
             body["permissionMode"] = cleanPermMode
+        }
+        if runtimeOverride == nil {
+            let cleanSandbox = draftHarnessSupportsSandbox && draftWorkspaceSandbox
+            if cleanSandbox != origWorkspaceSandbox {
+                body["workspaceSandbox"] = cleanSandbox
+            }
         }
 
         if body.isEmpty {

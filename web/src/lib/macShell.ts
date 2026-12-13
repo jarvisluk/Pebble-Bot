@@ -1,6 +1,10 @@
+import type { LocalNodeState, PriorityTier } from '../types';
+
 declare global {
   interface Window {
     __bothubMacShell?: boolean;
+    __bothubControlUrl?: string;
+    __bothubControlToken?: string;
     _wails?: unknown;
     webkit?: {
       messageHandlers?: {
@@ -8,6 +12,49 @@ declare global {
         bothubDrag?: { postMessage: (msg: string) => void };
       };
     };
+  }
+}
+
+export interface LocalNodeControlPatch {
+  enabled?: boolean;
+  name?: string;
+  permissions?: string[];
+  priorityTier?: PriorityTier | string;
+  priorityWeight?: number;
+  localNodePriorityTier?: PriorityTier | string;
+  localNodePriorityWeight?: number;
+}
+
+export function isMacShell(): boolean {
+  if (typeof window === 'undefined') return false;
+  return Boolean(
+    window.__bothubMacShell ||
+      (typeof document !== 'undefined' && document.documentElement.classList.contains('mac-app'))
+  );
+}
+
+export async function postMacShellLocalNode(
+  patch: LocalNodeControlPatch
+): Promise<LocalNodeState | null> {
+  if (!isMacShell()) return null;
+  const base = (window.__bothubControlUrl || '').replace(/\/+$/, '');
+  const token = (window.__bothubControlToken || '').trim();
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+  };
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+  try {
+    const res = await fetch(`${base}/control/local-node`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(patch),
+    });
+    if (!res.ok) return null;
+    return (await res.json()) as LocalNodeState;
+  } catch {
+    return null;
   }
 }
 

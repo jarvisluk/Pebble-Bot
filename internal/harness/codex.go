@@ -13,7 +13,8 @@ import (
 )
 
 type CodexHarness struct {
-	binary string
+	binary   string
+	stateDir string
 
 	pool               procPool[*codexAppProc]
 	probeMu            sync.Mutex
@@ -23,8 +24,13 @@ type CodexHarness struct {
 }
 
 func NewCodexHarness() *CodexHarness {
+	return NewCodexHarnessWithStateDir("")
+}
+
+func NewCodexHarnessWithStateDir(stateDir string) *CodexHarness {
 	return &CodexHarness{
 		binary:             envOr("CODEX_BIN", "codex"),
+		stateDir:           strings.TrimSpace(stateDir),
 		appServerSupported: make(map[string]bool),
 	}
 }
@@ -54,8 +60,9 @@ func (h *CodexHarness) PermissionCapabilities() PermissionCapabilities {
 			config.PermissionModeAsk,
 			config.PermissionModePlan,
 		},
-		InteractiveApproval: true,
-		SupportsAllowAlways: true,
+		InteractiveApproval:   true,
+		SupportsAllowAlways:   true,
+		SupportsNativeSandbox: true,
 	}
 }
 
@@ -193,12 +200,19 @@ func (h *CodexHarness) isAppServerConfirmed(bin string) bool {
 }
 
 func codexPolicies(mode string) (approvalPolicy, sandboxMode, sandboxPolicyType string) {
+	return codexPoliciesWithSandbox(mode, false)
+}
+
+func codexPoliciesWithSandbox(mode string, workspaceSandbox bool) (approvalPolicy, sandboxMode, sandboxPolicyType string) {
 	switch mode {
 	case config.PermissionModeAsk:
 		return "untrusted", "workspace-write", "workspaceWrite"
 	case config.PermissionModePlan:
 		return "never", "read-only", "readOnly"
 	default:
+		if workspaceSandbox {
+			return "never", "workspace-write", "workspaceWrite"
+		}
 		return "never", "danger-full-access", "dangerFullAccess"
 	}
 }

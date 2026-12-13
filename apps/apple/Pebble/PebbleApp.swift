@@ -889,6 +889,7 @@ struct RootView: View {
     @Environment(\.hubWindowVisible) private var windowVisible
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var resumingFromBackground = false
+    @State private var resumeTracker = ForegroundResumeTracker()
 
     private var showGate: Bool {
         if hub.managedMode {
@@ -1071,13 +1072,20 @@ struct RootView: View {
                 }
             }
         }
-        .onChange(of: phase) { old, new in
+        .onChange(of: phase) { _, new in
+            let mapped: AppLifecyclePhase = switch new {
+            case .active: .active
+            case .inactive: .inactive
+            case .background: .background
+            @unknown default: .inactive
+            }
+            let shouldResume = resumeTracker.record(phase: mapped)
             if new == .active {
-                if old == .background {
+                if shouldResume && !resumingFromBackground {
                     resumingFromBackground = true
                     Task {
+                        defer { resumingFromBackground = false }
                         await hub.resume()
-                        resumingFromBackground = false
                         #if os(iOS)
                         drainPendingIntentInterruptIfConnected()
                         #endif

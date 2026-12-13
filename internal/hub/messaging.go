@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"time"
 )
 
 type SendOptions struct {
@@ -214,6 +215,18 @@ func (h *Hub) appendMessage(msg state.ChatMessage) state.ChatMessage {
 		saved, err = h.store.AppendMessage(msg)
 		if err == nil {
 			h.onSessionMessageAppended(saved)
+			if bridge := h.EventLogBridge(); bridge != nil {
+				evCtx, evCancel := context.WithTimeout(context.Background(), 2*time.Second)
+				_, _ = bridge.RecordMessage(evCtx, saved)
+				if len(saved.Media) > 0 {
+					if mediaDir := h.MediaDir(); mediaDir != "" {
+						for _, m := range saved.Media {
+							_, _, _ = bridge.RecordMediaBlob(evCtx, mediaDir, m)
+						}
+					}
+				}
+				evCancel()
+			}
 		}
 	} else if h.messages != nil {
 		saved, err = h.messages.Append(msg)
@@ -877,6 +890,23 @@ func (h *Hub) MessageBotAsyncWithDelivery(ctx context.Context, fromBotID, toBotI
 				Text:      message,
 			})
 		}
+		var toSessID string
+		var toTurn int
+		if h.store != nil {
+			if rec, ok := h.store.Get(toBotID); ok {
+				toSessID = rec.ID
+				toTurn = rec.TurnCount
+			}
+		}
+		h.appendMessage(state.ChatMessage{
+			BotID:     toBotID,
+			SessionID: toSessID,
+			Turn:      toTurn,
+			Role:      "bot_in",
+			From:      "bot:" + fromBotID,
+			To:        "bot:" + toBotID,
+			Text:      message,
+		})
 	}
 
 	wrappedPrompt := fmt.Sprintf("[Message from bot:%s]\n%s", fromBotID, message)

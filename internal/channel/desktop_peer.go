@@ -21,6 +21,7 @@ import (
 
 	"bot-hub/internal/config"
 	"bot-hub/internal/desktop"
+	"bot-hub/internal/mesh"
 	"bot-hub/internal/protocol"
 	"bot-hub/internal/tunnel"
 )
@@ -122,6 +123,7 @@ type peerTunnelPoolOptions struct {
 	dialTimeout    time.Duration
 	tailcatConnect peerTailcatConnectFunc
 	tailscaleDial  func(ctx context.Context, addr string) (net.Conn, error)
+	meshNode       func() *mesh.Node
 	now            func() time.Time
 }
 
@@ -163,6 +165,7 @@ type peerTunnelPool struct {
 	dialTimeout    time.Duration
 	tailcatConnect peerTailcatConnectFunc
 	tailscaleDial  func(ctx context.Context, addr string) (net.Conn, error)
+	meshNode       func() *mesh.Node
 	now            func() time.Time
 
 	mu         sync.Mutex
@@ -209,6 +212,7 @@ func newPeerTunnelPool(opts peerTunnelPoolOptions) *peerTunnelPool {
 		dialTimeout:    dialTimeout,
 		tailcatConnect: tailcatConnect,
 		tailscaleDial:  opts.tailscaleDial,
+		meshNode:       opts.meshNode,
 		now:            nowFn,
 		entries:        make(map[string]*peerTunnelEntry),
 		inflight:       make(map[string]*peerDialCall),
@@ -227,6 +231,12 @@ func normalizePeerTarget(peer config.SyncPeerConfig) (key, kind, dialTarget, bas
 		token = strings.TrimSpace(linkTok)
 	}
 	lower := strings.ToLower(cleanLink)
+	if strings.HasPrefix(lower, "mesh://") {
+		if _, _, merr := tunnel.ParseMeshLink(cleanLink); merr != nil {
+			return "", "", "", "", "", merr
+		}
+		return cleanLink, "mesh", cleanLink, "http://mesh.local", token, nil
+	}
 	if strings.HasPrefix(lower, "tailcat://") {
 		return cleanLink, "tailcat", cleanLink, "http://tailcat.local", token, nil
 	}
@@ -294,6 +304,55 @@ func (p *peerTunnelPool) dialEntry(kind, key, dialTarget, baseURL string) (*peer
 	defer cancel()
 
 	switch kind {
+	case "mesh":
+		var (
+			dial    func(context.Context) (net.Conn, error)
+			closeFn func() error
+			err     error
+		)
+		if p.meshNode != nil {
+			if mn := p.meshNode(); mn != nil {
+				var mtr *tunnel.MeshTransport
+				mtr, err = tunnel.NewMeshTransport(tunnel.MeshTransportOptions{
+					Node:       mn,
+					OwnsNode:   false,
+					StreamKind: mesh.StreamHTTP,
+				})
+				if err == nil {
+					if _, derr := mtr.Node().DialTarget(dialCtx, dialTarget); derr != nil {
+						_ = mtr.Close()
+						err = derr
+					} else {
+						dial = mtr.DialFunc(dialTarget)
+						closeFn = mtr.Close
+					}
+				}
+			}
+		}
+		if dial == nil && err == nil {
+			dial, closeFn, err = tunnel.ConnectMesh(dialCtx, dialTarget, tunnel.MeshTransportOptions{
+				StreamKind: mesh.StreamHTTP,
+			})
+		}
+		if err != nil {
+			return nil, err
+		}
+		tr := &http.Transport{
+			DialContext:         func(dctx context.Context, _, _ string) (net.Conn, error) { return dial(dctx) },
+			MaxIdleConns:        16,
+			MaxIdleConnsPerHost: 8,
+			IdleConnTimeout:     90 * time.Second,
+			ReadBufferSize:      64 * 1024,
+			WriteBufferSize:     64 * 1024,
+		}
+		return &peerTunnelEntry{
+			key:       key,
+			baseURL:   baseURL,
+			transport: tr,
+			closeFn:   closeFn,
+			lastUsed:  p.now(),
+		}, nil
+
 	case "tailcat":
 		dial, closeFn, err := p.tailcatConnect(dialCtx, dialTarget)
 		if err != nil {
@@ -566,6 +625,12 @@ func (s *HTTPServer) peerPool() *peerTunnelPool {
 			}
 			var d net.Dialer
 			return d.DialContext(ctx, "tcp", addr)
+		},
+		meshNode: func() *mesh.Node {
+			if s.hub == nil {
+				return nil
+			}
+			return s.hub.MeshNode()
 		},
 	})
 	serverPeerPools[s] = p
@@ -1233,11 +1298,23 @@ func (s *HTTPServer) handlePeerDesktopState(w http.ResponseWriter, r *http.Reque
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	if hooks := s.v2LocalHooks; hooks != nil && hooks.displayMetrics != nil && st != nil {
+		m := hooks.displayMetrics(ctx, slot)
+		st.LogicalX = m.LogicalX
+		st.LogicalY = m.LogicalY
+		st.LogicalWidth = m.LogicalWidth
+		st.LogicalHeight = m.LogicalHeight
+	}
+	respPayload := map[string]any{
 		"status":           st,
 		"allowPeerView":    s.peerDesktopViewAllowed(),
 		"allowPeerControl": s.peerDesktopControlAllowed(),
-	})
+	}
+	if bridge := s.DesktopMeshBridge(); bridge != nil {
+		respPayload["meshEnabled"] = true
+		respPayload["meshDisplaySlot"] = bridge.ResolveOrAssignDisplaySlot(slot)
+	}
+	writeJSON(w, http.StatusOK, respPayload)
 }
 
 func (s *HTTPServer) handlePeerDesktopFrame(w http.ResponseWriter, r *http.Request) {

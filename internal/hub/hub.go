@@ -4,8 +4,12 @@ import (
 	"bot-hub/internal/cachewindow"
 	"bot-hub/internal/config"
 	"bot-hub/internal/desktop"
+	"bot-hub/internal/durable"
+	"bot-hub/internal/eventlog"
+	"bot-hub/internal/execplane"
 	"bot-hub/internal/harness"
 	"bot-hub/internal/memory"
+	"bot-hub/internal/mesh"
 	"bot-hub/internal/node"
 	"bot-hub/internal/project"
 	"bot-hub/internal/push"
@@ -15,6 +19,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"log"
 	"os"
 	"path/filepath"
 	"sort"
@@ -64,6 +69,9 @@ const (
 
 	ResyncReasonEpochMismatch = "epoch_mismatch"
 	ResyncReasonRingEvicted   = "ring_evicted"
+	ResyncReasonSlowConsumer  = "slow_consumer"
+
+	defaultSSESubCap = 256
 )
 
 type ResyncRequiredPayload struct {
@@ -85,6 +93,12 @@ type SSEResumeResult struct {
 	ResyncFrame  SSEFrame
 	Epoch        string
 	LatestSeq    uint64
+	Dropped      <-chan struct{}
+}
+
+type sseSubscription struct {
+	ch     chan SSEFrame
+	dropCh chan struct{}
 }
 
 func FormatSSEEventID(epoch string, seq uint64) string {
@@ -246,7 +260,8 @@ type Hub struct {
 
 	subsMu         sync.Mutex
 	subs           map[uint64]chan Event
-	sseSubs        map[uint64]chan SSEFrame
+	sseSubs        map[uint64]*sseSubscription
+	sseSubCap      int
 	subSeq         atomic.Uint64
 	hubEpoch       string
 	eventSeq       uint64
@@ -323,8 +338,36 @@ type Hub struct {
 	probeJobs         map[string]CacheProbeJob
 	probeRuns         map[string]*activeHubProbe
 	probeOptsOverride func() cachewindow.ProbeOptions
-	nowFunc           func() time.Time
+	nowFunc           atomic.Pointer[func() time.Time]
 	turnRetryBackoff  atomic.Pointer[func(retryIdx int) time.Duration]
+
+	execPlaneMu sync.Mutex
+	execPlane   *hubExecPlaneState
+
+	durableMu       sync.Mutex
+	durableClosed   bool
+	durableStepDB   *durable.SQLiteStepStore
+	durableEventLog *eventlog.Log
+	eventLogBridge  *state.EventLogBridge
+	durableOwnsLog  bool
+	durableStepLog  durable.StepLog
+	durableEngine   *durable.Engine
+	durableLeases   map[string]durable.Lease
+
+	meshStartMu    sync.Mutex
+	meshMu         sync.Mutex
+	meshClosed     bool
+	meshIdentity   *mesh.Identity
+	meshManifest   *mesh.ClusterManifest
+	meshRevokedFn  func(mesh.PeerID) bool
+	meshNode        *mesh.Node
+	meshSync        *eventlog.MeshSync
+	meshSSH         *mesh.SSHServer
+	meshTurnSrv     *execplane.MeshTurnServer
+	meshRelay       mesh.RelayTransport
+	meshDevicePeers map[string]mesh.PeerID
+	meshReadyHooks  []func(*mesh.Node)
+	meshErr         string
 }
 
 func New(cfg *config.HubConfig, store *state.Store, messages *state.MessageStore, reg *harness.Registry) *Hub {
@@ -374,7 +417,7 @@ func New(cfg *config.HubConfig, store *state.Store, messages *state.MessageStore
 		isolatedCancels:          make(map[string]map[uint64]context.CancelFunc),
 		activeDesktopTasks:       make(map[string]string),
 		subs:                     make(map[uint64]chan Event),
-		sseSubs:                  make(map[uint64]chan SSEFrame),
+		sseSubs:                  make(map[uint64]*sseSubscription),
 		hubEpoch:                 generateHubEpoch(),
 		eventRingCap:             2048,
 		taskBaseCtx:              taskBaseCtx,
@@ -411,6 +454,8 @@ func New(cfg *config.HubConfig, store *state.Store, messages *state.MessageStore
 		probeRuns:                make(map[string]*activeHubProbe),
 		push:                     push.NewManager(cfg, store),
 		drainNotify:              make(chan struct{}, 1),
+		execPlane:                newHubExecPlaneState(),
+		durableLeases:            make(map[string]durable.Lease),
 	}
 	h.mirrors = project.NewMirrorManagerFromStateDir(h.stateDir())
 	if h.push != nil {
@@ -484,6 +529,12 @@ func New(cfg *config.HubConfig, store *state.Store, messages *state.MessageStore
 	for i := range cfg.Bots {
 		h.startLaneLocked(cfg.Bots[i])
 		h.syncBotWorkspaceTokenLocked(&cfg.Bots[i])
+	}
+	h.initDurableRuntime()
+	if cfg != nil && cfg.Mesh != nil && cfg.Mesh.IsEnabled() {
+		if err := h.StartMesh(); err != nil {
+			log.Printf("[mesh] startup failed: %v", err)
+		}
 	}
 	h.startRippleWatchdog()
 	h.startPendingDeliveryRecovery()
@@ -668,6 +719,9 @@ func (h *Hub) Close() {
 	if h.memory != nil {
 		h.memory.Close()
 	}
+	h.closeMesh()
+	h.closeExecPlane()
+	h.closeDurable()
 	if h.store != nil {
 		_ = h.store.Close()
 	}
@@ -792,29 +846,58 @@ func (h *Hub) collectMissedSSELocked(since uint64) []SSEFrame {
 	return missed
 }
 
+func (h *Hub) ResyncFrameNow(reason string) []byte {
+	if h == nil {
+		return nil
+	}
+	h.subsMu.Lock()
+	epoch := h.hubEpoch
+	seq := h.eventSeq
+	h.subsMu.Unlock()
+	wire, err := EncodeResyncRequiredFrame(epoch, seq, reason)
+	if err != nil {
+		return nil
+	}
+	return wire
+}
+
+func (h *Hub) sseSubscriptionCapacityLocked() int {
+	if h != nil && h.sseSubCap > 0 {
+		return h.sseSubCap
+	}
+	return defaultSSESubCap
+}
+
 func (h *Hub) SubscribeSSESince(since uint64, replay bool) (uint64, <-chan SSEFrame, []SSEFrame) {
 	id := h.subSeq.Add(1)
-	ch := make(chan SSEFrame, 128)
 	h.subsMu.Lock()
+	sub := &sseSubscription{
+		ch:     make(chan SSEFrame, h.sseSubscriptionCapacityLocked()),
+		dropCh: make(chan struct{}),
+	}
 	var missed []SSEFrame
 	if replay {
 		missed = h.collectMissedSSELocked(since)
 	}
 	if h.sseSubs == nil {
-		h.sseSubs = make(map[uint64]chan SSEFrame)
+		h.sseSubs = make(map[uint64]*sseSubscription)
 	}
-	h.sseSubs[id] = ch
+	h.sseSubs[id] = sub
 	h.subsMu.Unlock()
-	return id, ch, missed
+	return id, sub.ch, missed
 }
 
 func (h *Hub) SubscribeSSEWithResume(lastEventID string) (uint64, <-chan SSEFrame, SSEResumeResult) {
 	id := h.subSeq.Add(1)
-	ch := make(chan SSEFrame, 128)
 	h.subsMu.Lock()
+	sub := &sseSubscription{
+		ch:     make(chan SSEFrame, h.sseSubscriptionCapacityLocked()),
+		dropCh: make(chan struct{}),
+	}
 	res := SSEResumeResult{
 		Epoch:     h.hubEpoch,
 		LatestSeq: h.eventSeq,
+		Dropped:   sub.dropCh,
 	}
 	if raw := strings.TrimSpace(lastEventID); raw != "" {
 		cursor, err := ParseSSECursor(raw)
@@ -852,11 +935,11 @@ func (h *Hub) SubscribeSSEWithResume(lastEventID string) (uint64, <-chan SSEFram
 		}
 	}
 	if h.sseSubs == nil {
-		h.sseSubs = make(map[uint64]chan SSEFrame)
+		h.sseSubs = make(map[uint64]*sseSubscription)
 	}
-	h.sseSubs[id] = ch
+	h.sseSubs[id] = sub
 	h.subsMu.Unlock()
-	return id, ch, res
+	return id, sub.ch, res
 }
 
 func (h *Hub) Unsubscribe(id uint64) {
@@ -865,14 +948,37 @@ func (h *Hub) Unsubscribe(id uint64) {
 		delete(h.subs, id)
 		close(ch)
 	}
-	if ch, ok := h.sseSubs[id]; ok {
+	if sub, ok := h.sseSubs[id]; ok {
 		delete(h.sseSubs, id)
-		close(ch)
+		close(sub.ch)
 	}
 	h.subsMu.Unlock()
 }
 
+func (h *Hub) enrichBroadcastEvent(evt *Event) {
+	if h == nil || evt == nil {
+		return
+	}
+	switch evt.Type {
+	case "task_created", "task_updated", "task_completed":
+		switch p := evt.Payload.(type) {
+		case state.BotTask:
+			if p.Placement == nil {
+				h.HydrateTaskPlacement(&p)
+				evt.Payload = p
+			}
+		case *state.BotTask:
+			if p != nil && p.Placement == nil {
+				cp := *p
+				h.HydrateTaskPlacement(&cp)
+				evt.Payload = cp
+			}
+		}
+	}
+}
+
 func (h *Hub) broadcast(evt Event) {
+	h.enrichBroadcastEvent(&evt)
 	h.subsMu.Lock()
 	h.eventSeq++
 	evt.Seq = h.eventSeq
@@ -901,10 +1007,13 @@ func (h *Hub) broadcast(evt Event) {
 	}
 	if len(wire) > 0 {
 		frame := SSEFrame{Seq: evt.Seq, Wire: wire}
-		for _, ch := range h.sseSubs {
+		for subID, sub := range h.sseSubs {
 			select {
-			case ch <- frame:
+			case sub.ch <- frame:
 			default:
+				delete(h.sseSubs, subID)
+				close(sub.dropCh)
+				close(sub.ch)
 			}
 		}
 	}
@@ -961,7 +1070,13 @@ func (h *Hub) SetPushActivityToken(deviceID, activityKey, token string) error {
 	if h.store == nil {
 		return errors.New("state store unavailable")
 	}
-	return h.store.SetPushActivityToken(deviceID, activityKey, token)
+	if err := h.store.SetPushActivityToken(deviceID, activityKey, token); err != nil {
+		return err
+	}
+	if h.push != nil {
+		h.push.OnActivityTokenRegistered(deviceID, activityKey, token)
+	}
+	return nil
 }
 
 func (h *Hub) DeletePushDevice(deviceID string) error {

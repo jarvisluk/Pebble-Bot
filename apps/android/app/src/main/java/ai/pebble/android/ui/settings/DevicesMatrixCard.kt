@@ -492,6 +492,8 @@ fun DevicesMatrixCard(
 
     selectedHost?.let { host ->
         val active = isHostActive(host, activeHostId)
+        val hostTier = host.priorityTier?.takeIf { it.isNotBlank() }
+            ?: if (host.isSelf) store.settings?.node?.priorityTier else null
         ModalBottomSheet(
             onDismissRequest = { selectedHost = null },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -509,8 +511,13 @@ fun DevicesMatrixCard(
                         color = p.text,
                         fontSize = PebbleFont.title,
                         fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
                     )
+                    if (!hostTier.isNullOrBlank() || host.isSelf) {
+                        NodePriorityBadge(store = store, tier = hostTier)
+                    }
                     TagPill("#${host.rank}", p.s1, p.text2)
                     TagPill(
                         text = if (!host.online) store.t("devicesOfflineHost") else if (active) store.t("devicesActiveHost") else store.t("devicesStandbyHost"),
@@ -544,6 +551,28 @@ fun DevicesMatrixCard(
                         text = "${store.t("devicesVersion")}: $verLine",
                         color = if (host.compatStatus == "incompatible") p.danger else p.text2,
                         fontSize = PebbleFont.secondary,
+                    )
+                }
+
+                if (host.isSelf) {
+                    CardDivider()
+                    NodePriorityPickerRow(
+                        store = store,
+                        currentTier = hostTier,
+                        enabled = store.isConnected && !busy,
+                        saving = busy,
+                        onSelectTier = { tier ->
+                            busy = true
+                            scope.launch {
+                                runCatching {
+                                    store.updateLocalNodePriority(tier)
+                                    val refreshed = store.clusterStatus?.hosts?.firstOrNull { it.hostId == host.hostId }
+                                    selectedHost = refreshed ?: host.copy(priorityTier = tier)
+                                    onSaved(store.t("settingsSaved"))
+                                }.onFailure { onError(errText(it, store.t("saveFailed"))) }
+                                busy = false
+                            }
+                        },
                     )
                 }
 
@@ -650,8 +679,11 @@ fun DevicesMatrixCard(
                         color = p.text,
                         fontSize = PebbleFont.title,
                         fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
                     )
+                    NodePriorityBadge(store = store, tier = node.priorityTier)
                     val on = node.connected == true
                     TagPill(
                         text = store.t(if (on) "online" else "offline"),
@@ -659,8 +691,9 @@ fun DevicesMatrixCard(
                         fg = if (on) p.sageInk else p.text2,
                     )
                 }
+                val rttSuffix = node.rttMs?.takeIf { it > 0 }?.let { " · ${it}ms" }.orEmpty()
                 Text(
-                    text = "${node.os.orEmpty()}/${node.arch.orEmpty()}",
+                    text = "${node.os.orEmpty()}/${node.arch.orEmpty()}$rttSuffix",
                     color = p.text2,
                     fontSize = PebbleFont.secondary,
                     fontFamily = MonoFont,
@@ -683,6 +716,26 @@ fun DevicesMatrixCard(
                         fontSize = PebbleFont.secondary,
                     )
                 }
+                CardDivider()
+                NodePriorityPickerRow(
+                    store = store,
+                    currentTier = node.priorityTier,
+                    enabled = store.isConnected && !busy,
+                    saving = busy,
+                    onSelectTier = { tier ->
+                        busy = true
+                        scope.launch {
+                            runCatching {
+                                val updated = store.updateNodePriority(node.id, tier)
+                                selectedNode = updated
+                                    ?: store.nodes.firstOrNull { it.id == node.id }
+                                    ?: node.copy(priorityTier = tier)
+                                onSaved(store.t("settingsSaved"))
+                            }.onFailure { onError(errText(it, store.t("saveFailed"))) }
+                            busy = false
+                        }
+                    },
+                )
                 if (node.connected == true && node.compatStatus != "incompatible" && node.permissions.orEmpty().contains("desktop")) {
                     Button(
                         onClick = {
@@ -821,6 +874,10 @@ private fun HostMatrixPill(
                 )
             }
             val baseRole = if (!host.online) store.t("devicesOfflineHost") else if (isActive) store.t("devicesActiveHost") else store.t("devicesStandbyHost")
+            val hostTierLabel = (host.priorityTier?.takeIf { it.isNotBlank() }
+                ?: if (host.isSelf) store.settings?.node?.priorityTier else null)
+                ?.let { nodePriorityTierText(it, store::t) }
+                .orEmpty()
             val verTag = host.version?.takeIf { it.isNotBlank() }?.let { "v$it" }.orEmpty()
             val subLine = when {
                 host.compatStatus == "incompatible" -> {
@@ -835,6 +892,7 @@ private fun HostMatrixPill(
                 isActiveUpdateState(host.updateState) -> listOf(verTag, store.t("devicesUpdatingState")).filter { it.isNotBlank() }.joinToString(" · ")
                 else -> listOf(
                     baseRole,
+                    hostTierLabel,
                     verTag,
                     if (host.compatStatus == "outdated") store.t("devicesCompatOutdated") else "",
                 ).filter { it.isNotBlank() }.joinToString(" · ")
@@ -905,8 +963,9 @@ private fun NodeMatrixPill(
                 overflow = TextOverflow.Ellipsis,
             )
             val verTag = node.version?.takeIf { it.isNotBlank() }?.let { "v$it" }.orEmpty()
+            val nodeTierLabel = node.priorityTier?.takeIf { it.isNotBlank() }?.let { nodePriorityTierText(it, store::t) }.orEmpty()
             val nodeSub = when {
-                !on -> store.t("offline")
+                !on -> listOf(store.t("offline"), nodeTierLabel).filter { it.isNotBlank() }.joinToString(" · ")
                 node.compatStatus == "incompatible" -> listOf(
                     verTag,
                     store.t("devicesCompatIncompatiblePeer", mapOf("min" to node.requiredVersion.orEmpty())),
@@ -914,6 +973,7 @@ private fun NodeMatrixPill(
                 isActiveUpdateState(node.updateState) -> listOf(verTag, store.t("devicesUpdatingState")).filter { it.isNotBlank() }.joinToString(" · ")
                 else -> listOf(
                     if (hasActiveTask) store.t("taskStatus_running") else store.t("online"),
+                    nodeTierLabel,
                     verTag,
                     if (node.compatStatus == "outdated") store.t("devicesCompatOutdated") else "",
                 ).filter { it.isNotBlank() }.joinToString(" · ")

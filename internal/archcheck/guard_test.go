@@ -18,6 +18,7 @@ import (
 	"testing"
 
 	"bot-hub/internal/pebbleapi"
+	"bot-hub/internal/state"
 	"bot-hub/internal/syncer"
 )
 
@@ -940,6 +941,81 @@ func TestP1ProductionWiringNotDeadCode(t *testing.T) {
 		}
 		if !referenced {
 			t.Errorf("%s must reference %s in production code (harness contract regression guard)", req.rel, req.symbol)
+		}
+	}
+}
+
+func TestMeshRound1ProductionWiringNotDeadCode(t *testing.T) {
+	t.Parallel()
+	root := repoRoot(t)
+
+	requiredCalls := []struct {
+		rel    string
+		symbol string
+	}{
+		{rel: "internal/channel/mesh_http.go", symbol: "NewMeshTransport"},
+		{rel: "internal/channel/mesh_sync.go", symbol: "SyncEventLog"},
+		{rel: "internal/channel/mesh_sync.go", symbol: "FetchBlob"},
+		{rel: "internal/hub/messaging.go", symbol: "RecordMessage"},
+		{rel: "internal/state/eventlog_bridge.go", symbol: "PutBlob"},
+		{rel: "internal/state/eventlog_bridge.go", symbol: "GetBlob"},
+	}
+	for _, req := range requiredCalls {
+		raw, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(req.rel)))
+		if err != nil {
+			t.Fatalf("read %s: %v", req.rel, err)
+		}
+		called, err := fileCallsSymbol(req.rel, string(raw), req.symbol)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !called {
+			t.Errorf("%s must call %s in production code", req.rel, req.symbol)
+		}
+	}
+
+	if !state.IsSafeMediaBlobID("med_100_aabbcc.png") {
+		t.Fatal("expected state.IsSafeMediaBlobID to accept med_100_aabbcc.png")
+	}
+	for _, forbidden := range []string{
+		"../hub.db",
+		"state/hub.db",
+		".env",
+		"state/media/../hub.db",
+		"med_1_a/evil.png",
+	} {
+		if state.IsSafeMediaBlobID(forbidden) {
+			t.Errorf("expected state.IsSafeMediaBlobID(%q) == false", forbidden)
+		}
+	}
+}
+
+func TestMeshRound2ProductionWiringNotDeadCode(t *testing.T) {
+	t.Parallel()
+	root := repoRoot(t)
+
+	requiredCalls := []struct {
+		rel    string
+		symbol string
+	}{
+		{rel: "internal/hub/mesh_runtime.go", symbol: "NewMeshTurnServer"},
+		{rel: "internal/execplane/mesh_executor.go", symbol: "DialSSH"},
+		{rel: "internal/hub/mesh_exec.go", symbol: "FetchGitSnapshotToDir"},
+		{rel: "internal/channel/desktop_peer_mesh.go", symbol: "StartVideoStream"},
+		{rel: "internal/channel/desktop_peer_mesh.go", symbol: "SendInputEvent"},
+		{rel: "internal/channel/desktop_peer_mesh.go", symbol: "SendVideoPLI"},
+	}
+	for _, req := range requiredCalls {
+		raw, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(req.rel)))
+		if err != nil {
+			t.Fatalf("read %s: %v", req.rel, err)
+		}
+		called, err := fileCallsSymbol(req.rel, string(raw), req.symbol)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !called {
+			t.Errorf("%s must call %s in production code", req.rel, req.symbol)
 		}
 	}
 }

@@ -293,13 +293,19 @@ func (a *Agent) activeTaskIDs() []string {
 
 func (a *Agent) buildHelloPayload(ctx context.Context) WSHelloPayload {
 	name, perms, _ := a.snapshot()
+	prioTier, prioWeight := a.snapshotPriority()
 	var harnesses []NodeHarnessInfo
+	harnessesProbed := false
 	if a.hasPerm(PermAgent) {
 		harnesses = a.probeLocalHarnesses(ctx)
+		harnessesProbed = true
 	}
 	workspaces := a.snapshotWorkspaces()
+	activeIDs := a.activeTaskIDs()
 	a.mu.Lock()
 	updSt := a.updateState
+	meshPeerID := a.meshPeerID
+	meshListenAddrs := append([]string(nil), a.meshListenAddrs...)
 	a.mu.Unlock()
 	target := a.nodeInstallTarget()
 	ver := strings.TrimSpace(a.versionOverride)
@@ -313,6 +319,10 @@ func (a *Agent) buildHelloPayload(ctx context.Context) WSHelloPayload {
 		Arch:                runtime.GOARCH,
 		Hostname:            a.hostname,
 		HomeDir:             a.homeDir,
+		PriorityTier:        prioTier,
+		PriorityWeight:      prioWeight,
+		ActiveTaskCount:     len(activeIDs),
+		OnBattery:           a.isOnBattery(),
 		Permissions:         perms,
 		ProtocolVersion:     protocol.CurrentProtocol,
 		Capabilities:        a.capabilities(),
@@ -321,10 +331,32 @@ func (a *Agent) buildHelloPayload(ctx context.Context) WSHelloPayload {
 		SelfUpdateSupported: target.Supported,
 		UpdateState:         updSt,
 		Harnesses:           harnesses,
+		HarnessesProbed:     harnessesProbed,
 		Workspaces:          workspaces,
 		MaxPermissionMode:   a.snapshotMaxPermissionMode(),
-		ActiveTaskIDs:       a.activeTaskIDs(),
+		ActiveTaskIDs:       activeIDs,
+		MeshPeerID:          meshPeerID,
+		MeshListenAddrs:     meshListenAddrs,
 	}
+}
+
+func (a *Agent) buildHeartbeatPayload(ctx context.Context, ts int64) WSPingPayload {
+	prioTier, prioWeight := a.snapshotPriority()
+	activeCnt := len(a.activeTaskIDs())
+	onBatt := a.isOnBattery()
+	p := WSPingPayload{
+		Timestamp:       ts,
+		PriorityTier:    prioTier,
+		PriorityWeight:  prioWeight,
+		ActiveTaskCount: &activeCnt,
+		OnBattery:       &onBatt,
+	}
+	if a.hasPerm(PermAgent) {
+		probed := true
+		p.Harnesses = a.probeLocalHarnesses(ctx)
+		p.HarnessesProbed = &probed
+	}
+	return p
 }
 
 func (a *Agent) taskBaseContext() context.Context {
@@ -515,6 +547,8 @@ func isAllowedAgentExtraEnvKey(k string) bool {
 	case "PEBBLE_URL", "PEBBLE_BOT_ID", "PEBBLE_HOP", "PEBBLE_TASK_ID", "PEBBLE_TASK_KIND",
 		"PEBBLE_DEVICE_ID", "PEBBLE_API_TOKEN", "PEBBLE_MCP_ROLE", "PEBBLE_MCP_TOOLSET",
 		"PEBBLE_RIPPLE_ID", "PEBBLE_RIPPLE_ALIAS", "PEBBLE_RIPPLE_ROLE", "PEBBLE_PROJECT_ID",
+		"PEBBLE_PLACEMENT_MODE", "PEBBLE_BRAIN_PEER_ID", "PEBBLE_HANDS_PEER_ID",
+		"PEBBLE_TARGET_DEVICE_ID", "PEBBLE_TARGET_WORKSPACE_ID", "PEBBLE_TARGET_WORKDIR",
 		"CLAUDE_CODE_DISABLE_AUTO_MEMORY":
 		return true
 	}
@@ -854,9 +888,10 @@ func (a *Agent) handleAgentStart(req AgentStartRequest) {
 		Workspace:      workdir,
 		Harness:        runner.Kind(),
 		Model:          strings.TrimSpace(req.Model),
-		Agent:          strings.TrimSpace(req.Agent),
-		PermissionMode: effectiveMode,
-		TimeoutSec:     req.TimeoutSec,
+		Agent:            strings.TrimSpace(req.Agent),
+		PermissionMode:   effectiveMode,
+		WorkspaceSandbox: req.WorkspaceSandbox,
+		TimeoutSec:       req.TimeoutSec,
 	}
 	if bot.ID == "" {
 		bot.ID = "remote-task"
@@ -1238,6 +1273,7 @@ func (a *Agent) executeAgentTurn(task *remoteAgentTask, runner harness.Harness, 
 		PermissionMode:      effectiveMode,
 		NoPool:              true,
 		SkipWorkspaceWrites: true,
+		WorkspaceSandbox:    botCopy.WorkspaceSandbox,
 		SystemPromptAppend:  task.systemPromptAppend,
 		MCPCommand:          mcpCmd,
 		MCPEnv:              mcpEnv,

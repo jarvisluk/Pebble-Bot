@@ -81,6 +81,10 @@ type WSHelloPayload struct {
 	Arch                string            `json:"arch,omitempty"`
 	Hostname            string            `json:"hostname,omitempty"`
 	HomeDir             string            `json:"homeDir,omitempty"`
+	PriorityTier        string            `json:"priorityTier,omitempty"`
+	PriorityWeight      int               `json:"priorityWeight,omitempty"`
+	ActiveTaskCount     int               `json:"activeTaskCount,omitempty"`
+	OnBattery           bool              `json:"onBattery,omitempty"`
 	Permissions         []string          `json:"permissions,omitempty"`
 	ProtocolVersion     int               `json:"protocolVersion,omitempty"`
 	Capabilities        []string          `json:"capabilities,omitempty"`
@@ -89,9 +93,12 @@ type WSHelloPayload struct {
 	SelfUpdateSupported bool              `json:"selfUpdateSupported,omitempty"`
 	UpdateState         string            `json:"updateState,omitempty"`
 	Harnesses           []NodeHarnessInfo `json:"harnesses,omitempty"`
+	HarnessesProbed     bool              `json:"harnessesProbed,omitempty"`
 	Workspaces          []NodeWorkspace   `json:"workspaces,omitempty"`
 	MaxPermissionMode   string            `json:"maxPermissionMode,omitempty"`
 	ActiveTaskIDs       []string          `json:"activeTaskIds,omitempty"`
+	MeshPeerID          string            `json:"meshPeerId,omitempty"`
+	MeshListenAddrs     []string          `json:"meshListenAddrs,omitempty"`
 }
 
 type WSHelloAckPayload struct {
@@ -109,7 +116,13 @@ type WSHelloAckPayload struct {
 }
 
 type WSPingPayload struct {
-	Timestamp int64 `json:"ts,omitempty"`
+	Timestamp       int64             `json:"ts,omitempty"`
+	PriorityTier    string            `json:"priorityTier,omitempty"`
+	PriorityWeight  int               `json:"priorityWeight,omitempty"`
+	ActiveTaskCount *int              `json:"activeTaskCount,omitempty"`
+	OnBattery       *bool             `json:"onBattery,omitempty"`
+	Harnesses       []NodeHarnessInfo `json:"harnesses,omitempty"`
+	HarnessesProbed *bool             `json:"harnessesProbed,omitempty"`
 }
 
 type ProjectSyncNotifyPayload struct {
@@ -155,6 +168,7 @@ type AgentStartRequest struct {
 	Model              string             `json:"model,omitempty"`
 	Agent              string             `json:"agent,omitempty"`
 	PermissionMode     string             `json:"permissionMode,omitempty"`
+	WorkspaceSandbox   bool               `json:"workspaceSandbox,omitempty"`
 	SessionID          string             `json:"sessionId,omitempty"`
 	Workdir            string             `json:"workdir,omitempty"`
 	WorkspaceID        string             `json:"workspaceId,omitempty"`
@@ -658,9 +672,19 @@ func (r *Registry) ServeWSWithAuth(ctx context.Context, rawConn *websocket.Conn,
 			}
 		case FramePing:
 			var p WSPingPayload
-			_ = json.Unmarshal(frame.Payload, &p)
-			_ = wsc.writeFrame(connCtx, FramePong, p)
+			if json.Unmarshal(frame.Payload, &p) == nil {
+				if r.applyWSHeartbeat(nodeID, wsc, p, false) {
+					r.notify()
+				}
+			}
+			_ = wsc.writeFrame(connCtx, FramePong, WSPingPayload{Timestamp: p.Timestamp})
 		case FramePong:
+			var p WSPingPayload
+			if json.Unmarshal(frame.Payload, &p) == nil {
+				if r.applyWSHeartbeat(nodeID, wsc, p, true) {
+					r.notify()
+				}
+			}
 		case FrameRPCResult:
 			var res Result
 			if json.Unmarshal(frame.Payload, &res) == nil {
@@ -791,6 +815,23 @@ func (r *Registry) registerWSNode(hello WSHelloPayload, wsc *wsConn, auth NodeAu
 	if norm, err := config.NormalizePermissionMode(maxPerm); err == nil {
 		maxPerm = norm
 	}
+	prioTier := protocol.EffectivePriorityTier(hello.PriorityTier)
+	prioWeight := protocol.EffectivePriorityWeight(prioTier, hello.PriorityWeight)
+	if ok && e.priorityOverride && e.reportedPriorityTier == prioTier && e.reportedPriorityWeight == prioWeight {
+		prioTier = protocol.EffectivePriorityTier(e.info.PriorityTier)
+		prioWeight = protocol.EffectivePriorityWeight(prioTier, e.info.PriorityWeight)
+	} else {
+		e.reportedPriorityTier = prioTier
+		e.reportedPriorityWeight = prioWeight
+		e.priorityOverride = false
+	}
+	reportedActive := hello.ActiveTaskCount
+	if reportedActive < len(hello.ActiveTaskIDs) {
+		reportedActive = len(hello.ActiveTaskIDs)
+	}
+	if reportedActive < 0 {
+		reportedActive = 0
+	}
 
 	compat := protocol.EvaluateNodeCompat(ver, protocol.AppVersion, protocol.MinNodeVersion)
 	installKind := strings.TrimSpace(hello.InstallKind)
@@ -801,6 +842,9 @@ func (r *Registry) registerWSNode(hello WSHelloPayload, wsc *wsConn, auth NodeAu
 		e.info.Arch != hello.Arch ||
 		e.info.Hostname != hello.Hostname ||
 		e.info.HomeDir != hello.HomeDir ||
+		e.info.PriorityTier != prioTier ||
+		e.info.PriorityWeight != prioWeight ||
+		e.info.OnBattery != hello.OnBattery ||
 		e.info.ProtocolVersion != proto ||
 		e.info.Version != ver ||
 		e.info.InstallKind != installKind ||
@@ -812,9 +856,12 @@ func (r *Registry) registerWSNode(hello WSHelloPayload, wsc *wsConn, auth NodeAu
 		e.info.MaxPermissionMode != maxPerm ||
 		!slices.Equal(e.info.Capabilities, caps) ||
 		!slices.Equal(e.info.Permissions, perms) ||
-		len(e.info.Harnesses) != len(hello.Harnesses) ||
-		!equalNodeWorkspaces(e.info.Workspaces, hello.Workspaces)
+		!equalNodeHarnesses(e.info.Harnesses, hello.Harnesses) ||
+		!equalNodeWorkspaces(e.info.Workspaces, hello.Workspaces) ||
+		e.info.MeshPeerID != strings.TrimSpace(hello.MeshPeerID) ||
+		!slices.Equal(e.info.MeshListenAddrs, hello.MeshListenAddrs)
 
+	e.reportedActiveTasks = reportedActive
 	e.info = NodeInfo{
 		ID:                  id,
 		Name:                name,
@@ -822,6 +869,10 @@ func (r *Registry) registerWSNode(hello WSHelloPayload, wsc *wsConn, auth NodeAu
 		Arch:                hello.Arch,
 		Hostname:            hello.Hostname,
 		HomeDir:             hello.HomeDir,
+		PriorityTier:        prioTier,
+		PriorityWeight:      prioWeight,
+		ActiveTaskCount:     reportedActive,
+		OnBattery:           hello.OnBattery,
 		Permissions:         perms,
 		ProtocolVersion:     proto,
 		Capabilities:        caps,
@@ -833,9 +884,12 @@ func (r *Registry) registerWSNode(hello WSHelloPayload, wsc *wsConn, auth NodeAu
 		CompatReason:        compat.Reason,
 		RequiredVersion:     compat.RequiredVersion,
 		Harnesses:           append([]NodeHarnessInfo(nil), hello.Harnesses...),
+		HarnessesProbed:     hello.HarnessesProbed,
 		Workspaces:          cloneNodeWorkspaces(hello.Workspaces),
 		MaxPermissionMode:   maxPerm,
 		ActiveTaskIDs:       append([]string(nil), hello.ActiveTaskIDs...),
+		MeshPeerID:          strings.TrimSpace(hello.MeshPeerID),
+		MeshListenAddrs:     append([]string(nil), hello.MeshListenAddrs...),
 	}
 	e.connected = true
 	e.lastSeen = now
@@ -878,6 +932,67 @@ func (r *Registry) touchWSNode(nodeID string, wsc *wsConn) {
 		e.lastSeen = time.Now()
 	}
 	r.mu.Unlock()
+}
+
+func (r *Registry) applyWSHeartbeat(nodeID string, wsc *wsConn, p WSPingPayload, measureRTT bool) bool {
+	now := time.Now()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	e, ok := r.nodes[nodeID]
+	if !ok || e.ws != wsc {
+		return false
+	}
+	changed := false
+	if measureRTT && p.Timestamp > 0 {
+		rtt := int(now.UnixMilli() - p.Timestamp)
+		if rtt >= 0 && rtt < 60000 {
+			e.rttMs = rtt
+		}
+	}
+	if strings.TrimSpace(p.PriorityTier) != "" || p.PriorityWeight > 0 {
+		tier := e.reportedPriorityTier
+		if strings.TrimSpace(p.PriorityTier) != "" {
+			tier = protocol.EffectivePriorityTier(p.PriorityTier)
+		} else {
+			tier = protocol.EffectivePriorityTier(tier)
+		}
+		weight := protocol.EffectivePriorityWeight(tier, p.PriorityWeight)
+		if !e.priorityOverride || tier != e.reportedPriorityTier || weight != e.reportedPriorityWeight {
+			e.reportedPriorityTier = tier
+			e.reportedPriorityWeight = weight
+			e.priorityOverride = false
+			if e.info.PriorityTier != tier || e.info.PriorityWeight != weight {
+				e.info.PriorityTier = tier
+				e.info.PriorityWeight = weight
+				changed = true
+			}
+		}
+	}
+	if p.ActiveTaskCount != nil {
+		cnt := *p.ActiveTaskCount
+		if cnt < 0 {
+			cnt = 0
+		}
+		if e.reportedActiveTasks != cnt {
+			e.reportedActiveTasks = cnt
+			e.info.ActiveTaskCount = cnt
+		}
+	}
+	if p.OnBattery != nil && e.info.OnBattery != *p.OnBattery {
+		e.info.OnBattery = *p.OnBattery
+		changed = true
+	}
+	if p.HarnessesProbed != nil && *p.HarnessesProbed {
+		if !e.info.HarnessesProbed || !equalNodeHarnesses(e.info.Harnesses, p.Harnesses) {
+			e.info.HarnessesProbed = true
+			e.info.Harnesses = append([]NodeHarnessInfo(nil), p.Harnesses...)
+			changed = true
+		}
+	} else if len(p.Harnesses) > 0 && !equalNodeHarnesses(e.info.Harnesses, p.Harnesses) {
+		e.info.Harnesses = append([]NodeHarnessInfo(nil), p.Harnesses...)
+		changed = true
+	}
+	return changed
 }
 
 func (r *Registry) handleWSDisconnect(nodeID string, wsc *wsConn) {
@@ -923,6 +1038,7 @@ func (r *Registry) handleWSDisconnect(nodeID string, wsc *wsConn) {
 		notifyChange = true
 	} else {
 		e.inGrace = false
+		e.reportedActiveTasks = 0
 		if e.activePolls == 0 {
 			notifyChange = e.connected
 			e.connected = false

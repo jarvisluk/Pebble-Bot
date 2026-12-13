@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"bot-hub/internal/config"
@@ -22,6 +23,8 @@ type ACPOptions struct {
 	Args            []string
 	EnvPrefix       string
 	ConfigDir       string
+	StateDir        string
+	ConfigDirFlag   string
 	DefaultModels   []string
 	BuiltinCommands []SlashCommand
 }
@@ -39,6 +42,17 @@ type acpProc struct {
 	availableModels   map[string]bool
 	modelConfigID     string
 	needsInstructions bool
+	tempDir           string
+	cleanOnce         sync.Once
+}
+
+func (p *acpProc) kill() {
+	p.acpClient.kill()
+	p.cleanOnce.Do(func() {
+		if p.tempDir != "" {
+			_ = os.RemoveAll(p.tempDir)
+		}
+	})
 }
 
 func NewCodeBuddyHarness() *ACPHarness {
@@ -54,6 +68,10 @@ func NewCodeBuddyHarness() *ACPHarness {
 }
 
 func NewQoderHarness() *ACPHarness {
+	return NewQoderHarnessWithStateDir("")
+}
+
+func NewQoderHarnessWithStateDir(stateDir string) *ACPHarness {
 	return NewACPHarness(ACPOptions{
 		Kind:          "qoder",
 		Label:         "Qoder CLI",
@@ -61,6 +79,8 @@ func NewQoderHarness() *ACPHarness {
 		Args:          []string{"acp"},
 		EnvPrefix:     "QODER",
 		ConfigDir:     ".qoder",
+		StateDir:      strings.TrimSpace(stateDir),
+		ConfigDirFlag: "--config-dir",
 		DefaultModels: []string{"auto", "qwen3-coder-plus"},
 	})
 }
@@ -201,7 +221,18 @@ func (h *ACPHarness) startProc(ctx context.Context, opts RunOptions) (*acpProc, 
 	if err != nil {
 		return nil, err
 	}
-	cmd := exec.Command(bin, h.opts.Args...)
+	var iso isolatedDirHandle
+	args := append([]string(nil), h.opts.Args...)
+	if flag := strings.TrimSpace(h.opts.ConfigDirFlag); flag != "" && h.opts.Kind == "qoder" {
+		iso, err = prepareQoderConfigDir(h.opts.StateDir, opts)
+		if err != nil {
+			return nil, err
+		}
+		if iso.dir != "" {
+			args = append([]string{flag, iso.dir}, args...)
+		}
+	}
+	cmd := exec.Command(bin, args...)
 	if bot.Workspace != "" {
 		cmd.Dir = bot.Workspace
 	}
@@ -209,10 +240,12 @@ func (h *ACPHarness) startProc(ctx context.Context, opts RunOptions) (*acpProc, 
 
 	lp, err := startLineProc(cmd)
 	if err != nil {
+		iso.cleanup()
 		return nil, err
 	}
 	ap := &acpProc{
 		acpClient: newACPClient(lp, bot.Workspace, "acp", nil),
+		tempDir:   iso.tempDir,
 	}
 	ap.envDigest = poolEnvDigest(opts)
 	if EffectivePermissionMode(opts) == config.PermissionModeAuto {

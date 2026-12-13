@@ -39,6 +39,7 @@ type routineDTO struct {
 	WatchCommand     string                   `json:"watchCommand,omitempty"`
 	WatchTimeoutSec  int                      `json:"watchTimeoutSec,omitempty"`
 	Prompt           string                   `json:"prompt"`
+	Harness          string                   `json:"harness,omitempty"`
 	Model            string                   `json:"model,omitempty"`
 	PermissionMode   string                   `json:"permissionMode,omitempty"`
 	MainDelivery     string                   `json:"mainDelivery"`
@@ -74,6 +75,7 @@ func (s *HTTPServer) buildRoutineDTO(botID string, sc config.ScheduleConfig, rt 
 		WatchCommand:     sc.WatchCommand,
 		WatchTimeoutSec:  sc.WatchTimeoutSec,
 		Prompt:           sc.Prompt,
+		Harness:          sc.Harness,
 		Model:            sc.Model,
 		PermissionMode:   sc.PermissionMode,
 		MainDelivery:     sc.EffectiveMainDelivery(),
@@ -170,10 +172,17 @@ func matchesRoutineStatusFilter(dto routineDTO, filter string) bool {
 	}
 }
 
+func (s *HTTPServer) rejectPrivateBotRoutines(w http.ResponseWriter, r *http.Request, botID string) bool {
+	if p := authPrincipalFromRequest(r); p.Kind == principalScoped && s.hub != nil && s.hub.IsPrivateFor(botID, p.BotID) {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "bot routines are private"})
+		return true
+	}
+	return false
+}
+
 func (s *HTTPServer) handleListRoutines(w http.ResponseWriter, r *http.Request) {
 	botID := r.PathValue("id")
-	if p := authPrincipalFromRequest(r); p.Kind == principalScoped && s.hub.IsPrivateFor(botID, p.BotID) {
-		writeJSON(w, http.StatusForbidden, map[string]any{"error": "bot routines are private"})
+	if s.rejectPrivateBotRoutines(w, r, botID) {
 		return
 	}
 	list, err := s.hub.ListRoutines(botID)
@@ -191,6 +200,9 @@ func (s *HTTPServer) handleListRoutines(w http.ResponseWriter, r *http.Request) 
 
 func (s *HTTPServer) handleCreateRoutine(w http.ResponseWriter, r *http.Request) {
 	botID := r.PathValue("id")
+	if s.rejectPrivateBotRoutines(w, r, botID) {
+		return
+	}
 	var req config.ScheduleConfig
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
@@ -219,6 +231,9 @@ func (s *HTTPServer) handleCreateRoutine(w http.ResponseWriter, r *http.Request)
 
 func (s *HTTPServer) handleUpdateRoutine(w http.ResponseWriter, r *http.Request) {
 	botID := r.PathValue("id")
+	if s.rejectPrivateBotRoutines(w, r, botID) {
+		return
+	}
 	routineID := r.PathValue("routineId")
 	var patch hub.RoutinePatch
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&patch); err != nil {
@@ -236,6 +251,9 @@ func (s *HTTPServer) handleUpdateRoutine(w http.ResponseWriter, r *http.Request)
 
 func (s *HTTPServer) handleDeleteRoutine(w http.ResponseWriter, r *http.Request) {
 	botID := r.PathValue("id")
+	if s.rejectPrivateBotRoutines(w, r, botID) {
+		return
+	}
 	routineID := r.PathValue("routineId")
 	if err := s.hub.DeleteRoutine(botID, routineID); err != nil {
 		writeHubErr(w, err)
@@ -245,12 +263,15 @@ func (s *HTTPServer) handleDeleteRoutine(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *HTTPServer) handleRunRoutine(w http.ResponseWriter, r *http.Request) {
+	botID := r.PathValue("id")
+	if s.rejectPrivateBotRoutines(w, r, botID) {
+		return
+	}
 	sched := s.scheduler()
 	if sched == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "scheduler is not running"})
 		return
 	}
-	botID := r.PathValue("id")
 	routineID := r.PathValue("routineId")
 	if r.URL.Query().Get("async") == "1" {
 		if as, ok := sched.(asyncRoutineScheduler); ok {

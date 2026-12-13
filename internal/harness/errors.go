@@ -134,6 +134,7 @@ func ClassifyError(err error, stderr string) ClassifiedError {
 	if containsAny(combined,
 		"unauthorized",
 		"authentication failed",
+		"authentication required",
 		"authentication_error",
 		"invalid api key",
 		"invalid_api_key",

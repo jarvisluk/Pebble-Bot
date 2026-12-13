@@ -2,6 +2,7 @@ package config
 
 import (
 	"bot-hub/internal/project"
+	"bot-hub/internal/protocol"
 	"errors"
 	"fmt"
 	"net/url"
@@ -126,6 +127,11 @@ func (s ScheduleConfig) Validate() error {
 	}
 	if _, err := NormalizeRoutinePermissionMode(s.PermissionMode); err != nil {
 		return err
+	}
+	if model := strings.TrimSpace(s.Model); model != "" && !ContainsEnvRef(model) {
+		if err := ValidateModelID(model); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -348,6 +354,14 @@ func NormalizePermissionMode(v string) (string, error) {
 	default:
 		return "", fmt.Errorf("invalid permissionMode %q (expected auto, ask, or plan)", v)
 	}
+}
+
+func NormalizePriorityTier(v string) (string, error) {
+	return protocol.NormalizePriorityTier(v)
+}
+
+func ValidatePriorityWeight(weight int) error {
+	return protocol.ValidatePriorityWeight(weight)
 }
 
 func NormalizeRoutinePermissionMode(v string) (string, error) {
@@ -663,6 +677,7 @@ func normalizeSchedules(in []ScheduleConfig, expand bool) []ScheduleConfig {
 		sc.RunAt = strings.TrimSpace(sc.RunAt)
 		sc.Timezone = strings.TrimSpace(sc.Timezone)
 		sc.WatchCommand = strings.TrimSpace(sc.WatchCommand)
+		sc.Harness = strings.TrimSpace(sc.Harness)
 		if expand {
 			sc.WebhookSecret = strings.TrimSpace(expandEnv(sc.WebhookSecret))
 			sc.WebhookURL = strings.TrimSpace(expandEnv(sc.WebhookURL))

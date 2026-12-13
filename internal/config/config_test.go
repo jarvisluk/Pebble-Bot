@@ -261,6 +261,7 @@ func TestScheduleConfigNormalizationAndValidation(t *testing.T) {
 				Name:          "Morning Brief",
 				DailyAt:       "09:00",
 				Prompt:        "summarize todo",
+				Harness:       "  codex  ",
 				Model:         "${TEST_ROUTINE_MODEL}",
 				WebhookSecret: "${TEST_API_SECRET}",
 				WebhookURL:    "https://example.com/${TEST_API_SECRET}",
@@ -289,6 +290,9 @@ func TestScheduleConfigNormalizationAndValidation(t *testing.T) {
 	}
 	if bot.Schedules[0].ID != "morning-brief" {
 		t.Fatalf("expected slugified ID morning-brief, got %q", bot.Schedules[0].ID)
+	}
+	if bot.Schedules[0].Harness != "codex" {
+		t.Fatalf("NormalizeSchedules must trim Harness, got %q", bot.Schedules[0].Harness)
 	}
 	if bot.Schedules[0].Model != "${TEST_ROUTINE_MODEL}" {
 		t.Fatalf("NormalizeSchedules must not expand Model, got %q", bot.Schedules[0].Model)
@@ -334,6 +338,7 @@ func TestScheduleConfigNormalizationAndValidation(t *testing.T) {
 		{Name: "a", Cron: "not a cron", Prompt: "x"},
 		{Name: "a", WebhookTrigger: true, WebhookURL: "ftp://bad.example/hook", Prompt: "x"},
 		{Name: "a", EveryMinutes: 5, MainDelivery: "bogus", Prompt: "x"},
+		{Name: "a", EveryMinutes: 5, Model: "bad model", Prompt: "x"},
 	}
 	for i, s := range invalid {
 		if err := s.Validate(); err == nil {
@@ -881,6 +886,71 @@ func TestDeviceTokensAndNodeConfigLoad(t *testing.T) {
 	}
 	if _, _, err := Load(root, ""); err == nil {
 		t.Fatal("expected invalid node.maxPermissionMode to fail Load")
+	}
+}
+
+func TestNodePriorityTierAndWeightConfigLoad(t *testing.T) {
+	root := t.TempDir()
+	cfgDir := filepath.Join(root, "config")
+	if err := os.MkdirAll(cfgDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	var nilNode *NodeConfig
+	if nilNode.EffectivePriorityTier() != PeerPriorityStandard || nilNode.EffectivePriorityWeight() != 60 {
+		t.Fatalf("unexpected nil NodeConfig priority defaults: tier=%q weight=%d", nilNode.EffectivePriorityTier(), nilNode.EffectivePriorityWeight())
+	}
+
+	raw := `{
+		"node": {
+			"enabled": true,
+			"id": "workstation-1",
+			"priorityTier": "PRIMARY",
+			"priorityWeight": 120
+		},
+		"bots": [{"id": "a"}]
+	}`
+	if err := os.WriteFile(filepath.Join(cfgDir, "bots.json"), []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, _, err := Load(root, "")
+	if err != nil {
+		t.Fatalf("Load failed: %v", err)
+	}
+	if cfg.Node.PriorityTier != PeerPriorityPrimary || cfg.Node.EffectivePriorityTier() != PeerPriorityPrimary || cfg.Node.EffectivePriorityWeight() != 120 {
+		t.Fatalf("unexpected node priority config: %+v", cfg.Node)
+	}
+
+	clientOnlyRaw := `{
+		"node": {
+			"id": "phone-1",
+			"priorityTier": "client_only",
+			"priorityWeight": 50
+		},
+		"bots": [{"id": "a"}]
+	}`
+	if err := os.WriteFile(filepath.Join(cfgDir, "bots.json"), []byte(clientOnlyRaw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, _, err = Load(root, "")
+	if err != nil {
+		t.Fatalf("Load client_only failed: %v", err)
+	}
+	if cfg.Node.EffectivePriorityTier() != PeerPriorityClientOnly || cfg.Node.EffectivePriorityWeight() != 0 {
+		t.Fatalf("client_only must always yield weight 0, got tier=%q weight=%d", cfg.Node.EffectivePriorityTier(), cfg.Node.EffectivePriorityWeight())
+	}
+
+	for _, bad := range []string{
+		`{"node": {"priorityTier": "supercomputer"}, "bots": [{"id": "a"}]}`,
+		`{"node": {"priorityWeight": -5}, "bots": [{"id": "a"}]}`,
+		`{"node": {"priorityWeight": 5000}, "bots": [{"id": "a"}]}`,
+	} {
+		if err := os.WriteFile(filepath.Join(cfgDir, "bots.json"), []byte(bad), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := Load(root, ""); err == nil {
+			t.Fatalf("expected invalid node priority config %s to fail Load", bad)
+		}
 	}
 }
 

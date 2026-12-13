@@ -510,6 +510,27 @@ struct PlatformDesktopHostModeSection: View {
                         Text(statusText)
                             .foregroundStyle(snap.nodeConnected ? p.sageInk : .secondary)
                     }
+                    let nodeTier = NodePriorityTiers.normalize(snap.localNodePriorityTier)
+                    VStack(alignment: .leading, spacing: 3) {
+                        HubMenuPicker(
+                            title: hub.t("nodePriorityLabel"),
+                            selection: Binding(
+                                get: { nodeTier },
+                                set: { next in
+                                    guard next != nodeTier else { return }
+                                    Task {
+                                        await host.setLocalNode(priorityTier: next)
+                                        _ = try? await hub.refreshNodes()
+                                    }
+                                }
+                            ),
+                            options: NodePriorityTiers.ordered.map { ($0, hub.t(NodePriorityTiers.labelKey($0))) }
+                        )
+                        Text(hub.t(NodePriorityTiers.descKey(nodeTier)))
+                            .font(AppFont.font(.caption))
+                            .foregroundStyle(p.mute)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
                 if snap.canFailover {
                     Button(hub.t("macFailover")) {
@@ -551,8 +572,10 @@ private final class MacSeamlessTitlebarView: NSView {
         appliedWindow = window
         DispatchQueue.main.async { [weak window] in
             guard let window else { return }
-            if !window.titlebarAppearsTransparent {
-                window.titlebarAppearsTransparent = true
+            if #unavailable(macOS 26.0) {
+                if !window.titlebarAppearsTransparent {
+                    window.titlebarAppearsTransparent = true
+                }
             }
             if window.titlebarSeparatorStyle != .none {
                 window.titlebarSeparatorStyle = .none
@@ -573,7 +596,10 @@ private struct MacSeamlessTitlebarBridge: NSViewRepresentable {
 
 private struct MacSeamlessWindowToolbarModifier: ViewModifier {
     func body(content: Content) -> some View {
-        if #available(macOS 15.0, *) {
+        if #available(macOS 26.0, *) {
+            content
+                .background(MacSeamlessTitlebarBridge())
+        } else if #available(macOS 15.0, *) {
             content
                 .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
                 .background(MacSeamlessTitlebarBridge())

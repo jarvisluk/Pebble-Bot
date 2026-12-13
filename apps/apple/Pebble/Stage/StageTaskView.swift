@@ -282,10 +282,11 @@ struct StageTaskView: View {
                     }
 
                     if let t {
+                        let routing = taskRoutingDisplay(for: t.placement, nodes: hub.nodes, hub: hub)
                         let dev = taskDeviceLabel(t.deviceId, nodes: hub.nodes)
                         let subtitle = !liveTool.isEmpty
                             ? hub.t("taskRunningTool", ["tool": liveTool])
-                            : [t.role ?? taskKindText(t.kind, hub: hub), t.model ?? t.harness, dev]
+                            : [t.role ?? taskKindText(t.kind, hub: hub), t.model ?? t.harness, routing?.isSplit == true ? nil : dev]
                                 .compactMap { $0 }
                                 .filter { !$0.isEmpty }
                                 .joined(separator: " · ")
@@ -294,6 +295,9 @@ struct StageTaskView: View {
                                 .font(AppFont.font(.caption))
                                 .foregroundStyle(!liveTool.isEmpty ? p.busy : p.mute)
                                 .lineLimit(1)
+                        }
+                        if let routing {
+                            TaskRoutingInlineView(routing: routing)
                         }
                     }
                 }
@@ -1111,7 +1115,30 @@ struct StageTaskView: View {
                 }
 
                 Section(hub.t("subBotDetailsBtn")) {
-                    LabeledContent(hub.t("taskDeviceLabel"), value: dev)
+                    if let routing = taskRoutingDisplay(for: t.placement, nodes: hub.nodes, hub: hub) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            LabeledContent(hub.t("taskRoutingLabel")) {
+                                Tag(
+                                    text: routing.modeLabel,
+                                    bg: routing.isRemote ? p.lilac : p.s1,
+                                    fg: routing.isRemote ? p.lilacInk : p.text2
+                                )
+                            }
+                            if let summary = routing.summary {
+                                Text(summary)
+                                    .font(AppFont.font(.caption))
+                                    .foregroundStyle(p.mute)
+                            }
+                        }
+                        if let host = routing.agentHost {
+                            LabeledContent(hub.t("taskRoutingAgentHost"), value: host)
+                        }
+                        if let target = routing.targetDevice {
+                            LabeledContent(hub.t("taskRoutingTargetDevice"), value: target)
+                        }
+                    } else {
+                        LabeledContent(hub.t("taskDeviceLabel"), value: dev)
+                    }
                     if let h = t.harness, !h.isEmpty {
                         LabeledContent(hub.t("taskHarnessLabel"), value: h)
                     }
@@ -1383,6 +1410,19 @@ struct StageTaskView: View {
         case "takeover":
             let target = eventField(ev.payload, "target") ?? "local"
             return ("\(hub.t("taskEvent_takeover")): \(target)", nil)
+        case "placement":
+            let pv = TaskPlacementView(
+                mode: eventField(ev.payload, "mode") ?? "",
+                agentHostId: eventField(ev.payload, "agentHostId"),
+                agentHostName: eventField(ev.payload, "agentHostName"),
+                targetDeviceId: eventField(ev.payload, "targetDeviceId"),
+                targetDeviceName: eventField(ev.payload, "targetDeviceName")
+            )
+            if let routing = taskRoutingDisplay(for: pv, nodes: hub.nodes, hub: hub) {
+                let detail = routing.summary.map { "\(routing.modeLabel) · \($0)" } ?? routing.modeLabel
+                return ("\(hub.t("taskRoutingLabel")): \(detail)", nil)
+            }
+            return (hub.t("taskRoutingLabel"), nil)
         default:
             return (ev.eventType, nil)
         }

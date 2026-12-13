@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { harnessSelectionLabel, installedHarnesses } from './harnesses.ts';
+import {
+  harnessDisplayLabel,
+  harnessSelectionLabel,
+  installedHarnesses,
+} from './harnesses.ts';
 
 test('installedHarnesses returns only harnesses with installed === true', () => {
   assert.deepEqual(installedHarnesses(null), []);
@@ -36,4 +40,18 @@ test('harnessSelectionLabel formats installed, uninstalled, unknown, and empty i
   assert.equal(harnessSelectionLabel('codex', settings, 'Not installed'), 'Codex (Not installed)');
   assert.equal(harnessSelectionLabel('grok', settings, 'Not installed'), 'grok (Not installed)');
   assert.equal(harnessSelectionLabel('claude', null, 'Not installed'), 'claude (Not installed)');
+});
+
+test('harnessDisplayLabel resolves custom label or falls back to id', () => {
+  const settings = {
+    harnesses: [
+      { id: 'claude', label: 'Claude Code', installed: true },
+      { id: 'codex', label: 'Codex', installed: false },
+    ],
+  };
+
+  assert.equal(harnessDisplayLabel('claude', settings), 'Claude Code');
+  assert.equal(harnessDisplayLabel('codex', settings), 'Codex');
+  assert.equal(harnessDisplayLabel('unknown', settings), 'unknown');
+  assert.equal(harnessDisplayLabel('', settings), '');
 });

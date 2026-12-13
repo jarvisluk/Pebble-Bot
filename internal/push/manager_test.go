@@ -56,6 +56,8 @@ func TestManagerLiveActivityThrottleAndTakeover(t *testing.T) {
 
 	sender := &mockSender{}
 	mgr := NewManagerWithSender(store, sender)
+	mgr.startDebounceDelay = 0
+	mgr.idleEndDelay = 0
 	defer mgr.Close()
 
 	mgr.processEvent(rawEvent{
@@ -72,7 +74,8 @@ func TestManagerLiveActivityThrottleAndTakeover(t *testing.T) {
 		t.Fatalf("expected push-to-start liveactivity, got %+v", reqs)
 	}
 
-	_ = store.SetPushActivityToken("iphone-1", "bot:alpha", "act-tok")
+	_ = store.SetPushActivityToken("iphone-1", unifiedBotActivityKey, "act-tok")
+	mgr.OnActivityTokenRegistered("iphone-1", unifiedBotActivityKey, "act-tok")
 	mgr.processEvent(rawEvent{Type: "tool_use", BotID: "alpha", Payload: map[string]any{"botId": "alpha", "tool": "bash"}})
 	mgr.processEvent(rawEvent{Type: "tool_use", BotID: "alpha", Payload: map[string]any{"botId": "alpha", "tool": "read"}})
 	if len(sender.list()) != 1 {
@@ -205,10 +208,12 @@ func TestManagerApprovalsAndQuestionTitle(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	_ = store.SetPushActivityToken("iphone-1", "bot:alpha", "act-tok")
+	_ = store.SetPushActivityToken("iphone-1", unifiedBotActivityKey, "act-tok")
 
 	sender := &mockSender{}
 	mgr := NewManagerWithSender(store, sender)
+	mgr.startDebounceDelay = 0
+	mgr.idleEndDelay = 0
 	defer mgr.Close()
 
 	mgr.processEvent(rawEvent{
@@ -513,6 +518,8 @@ func TestLiveActivityUpdateVsStartNoToolStormAndNonIOSTokenPreserved(t *testing.
 
 	sender := &mockSender{}
 	mgr := NewManagerWithSender(store, sender)
+	mgr.startDebounceDelay = 0
+	mgr.idleEndDelay = 0
 	defer mgr.Close()
 
 	mgr.processEvent(rawEvent{
@@ -524,7 +531,7 @@ func TestLiveActivityUpdateVsStartNoToolStormAndNonIOSTokenPreserved(t *testing.
 		t.Fatalf("tool_use with no activity token must not send Push-to-Start, got %+v", sender.list())
 	}
 
-	if err := store.SetPushActivityToken("iphone-1", "bot:alpha", "act-tok-hex"); err != nil {
+	if err := store.SetPushActivityToken("iphone-1", unifiedBotActivityKey, "act-tok-hex"); err != nil {
 		t.Fatal(err)
 	}
 	mgr.mu.Lock()
@@ -603,6 +610,8 @@ func TestManagerLiveActivityCloneAwareLifecycle(t *testing.T) {
 
 	sender := &mockSender{}
 	mgr := NewManagerWithSender(store, sender)
+	mgr.startDebounceDelay = 0
+	mgr.idleEndDelay = 0
 	defer mgr.Close()
 
 	clock := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
@@ -624,9 +633,10 @@ func TestManagerLiveActivityCloneAwareLifecycle(t *testing.T) {
 	}
 	initialStartedAt := startPayload.APS.ContentState.StartedAt
 
-	if err := store.SetPushActivityToken("iphone-1", "bot:alpha", "act-tok"); err != nil {
+	if err := store.SetPushActivityToken("iphone-1", unifiedBotActivityKey, "act-tok"); err != nil {
 		t.Fatal(err)
 	}
+	mgr.OnActivityTokenRegistered("iphone-1", unifiedBotActivityKey, "act-tok")
 
 	// 2. Main bot spawns 2 clones (queued -> running) while main bot is busy.
 	mgr.processEvent(rawEvent{
@@ -852,6 +862,8 @@ func TestManagerLiveActivityCloneOnlyApprovalAndMainResume(t *testing.T) {
 
 	sender := &mockSender{}
 	mgr := NewManagerWithSender(store, sender)
+	mgr.startDebounceDelay = 0
+	mgr.idleEndDelay = 0
 	defer mgr.Close()
 
 	clock := time.Date(2026, 12, 12, 13, 0, 0, 0, time.UTC)
@@ -878,9 +890,10 @@ func TestManagerLiveActivityCloneOnlyApprovalAndMainResume(t *testing.T) {
 		t.Fatalf("unexpected clone-only start payload: %+v", bgStart.APS)
 	}
 
-	if err := store.SetPushActivityToken("iphone-1", "bot:beta", "act-beta"); err != nil {
+	if err := store.SetPushActivityToken("iphone-1", unifiedBotActivityKey, "act-beta"); err != nil {
 		t.Fatal(err)
 	}
+	mgr.OnActivityTokenRegistered("iphone-1", unifiedBotActivityKey, "act-beta")
 
 	// Transition to waiting_approval must NOT end the Live Activity.
 	mgr.processEvent(rawEvent{
@@ -952,6 +965,10 @@ func TestManagerLiveActivityCloneOnlyApprovalAndMainResume(t *testing.T) {
 			"status": state.TaskStatusRunning,
 		},
 	})
+	if err := store.SetPushActivityToken("iphone-1", unifiedBotActivityKey, "act-beta-2"); err != nil {
+		t.Fatal(err)
+	}
+	mgr.OnActivityTokenRegistered("iphone-1", unifiedBotActivityKey, "act-beta-2")
 	clock = clock.Add(2 * time.Second)
 	mgr.processEvent(rawEvent{
 		Type:    "bot_status",
@@ -1190,6 +1207,8 @@ func TestManagerLiveActivityBotIdentityAndQueuedUpdates(t *testing.T) {
 
 	sender := &mockSender{}
 	mgr := NewManagerWithSender(store, sender)
+	mgr.startDebounceDelay = 0
+	mgr.idleEndDelay = 0
 	defer mgr.Close()
 
 	mgr.processEvent(rawEvent{
@@ -1215,7 +1234,8 @@ func TestManagerLiveActivityBotIdentityAndQueuedUpdates(t *testing.T) {
 		t.Fatalf("expected bot avatar & color in attributes, got %+v", startPl.APS.Attributes)
 	}
 
-	_ = store.SetPushActivityToken("iphone-1", "bot:coder", "act-tok")
+	_ = store.SetPushActivityToken("iphone-1", unifiedBotActivityKey, "act-tok")
+	mgr.OnActivityTokenRegistered("iphone-1", unifiedBotActivityKey, "act-tok")
 	mgr.processEvent(rawEvent{
 		Type:  "bot_status",
 		BotID: "coder",
@@ -1239,6 +1259,7 @@ func TestManagerLiveActivityBotIdentityAndQueuedUpdates(t *testing.T) {
 
 	mgr.mu.Lock()
 	mgr.botRuns["coder"].LastPushAt = time.Now().Add(-10 * time.Second)
+	mgr.lastBotPushAt = time.Now().Add(-10 * time.Second)
 	mgr.mu.Unlock()
 	for _, tool := range []string{"read_file", "read_file", "grep", "edit_file", "bash"} {
 		mgr.processEvent(rawEvent{
@@ -1249,6 +1270,7 @@ func TestManagerLiveActivityBotIdentityAndQueuedUpdates(t *testing.T) {
 	}
 	mgr.mu.Lock()
 	mgr.botRuns["coder"].LastPushAt = time.Now().Add(-10 * time.Second)
+	mgr.lastBotPushAt = time.Now().Add(-10 * time.Second)
 	mgr.mu.Unlock()
 	mgr.processEvent(rawEvent{
 		Type:    "tool_use",

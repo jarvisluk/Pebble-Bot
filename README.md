@@ -111,7 +111,7 @@ Bot-to-bot calls enforce `hop <= 4` loop protection and appear live in **both** 
 
 <p><b>MCP toolset &amp; role policy:</b> By default (<code>PEBBLE_MCP_TOOLSET=core</code>), <code>tools/list</code> exposes the 10 core runtime primitives above. Set <code>PEBBLE_MCP_TOOLSET=full</code> (or run <code>pebble mcp --toolset full</code>) to expose all 31 unconditional tools (32 with conditional <code>task_approve</code> when <code>PEBBLE_COORDINATOR_CAN_APPROVE=1</code>), adding <code>forget_memory</code>, <code>node_exec</code>, <code>node_file</code>, <code>task_spawn</code>, <code>task_status</code>, <code>task_read</code>, <code>task_send</code>, <code>task_cancel</code>, <code>task_diff</code>, <code>task_land</code>, <code>task_rollback</code>, <code>task_update</code>, <code>ripple_start</code>, <code>ripple_status</code>, <code>ripple_add</code>, <code>ripple_post</code>, <code>ripple_read</code>, <code>ripple_model</code>, <code>ripple_land</code>, <code>ripple_retire</code>, <code>ripple_close</code>, and conditional <code>task_approve</code>. Inside computer-use workers (<code>PEBBLE_MCP_ROLE=computer_use</code>), both MCP and CLI enforce a strict allowlist (MCP: <code>node_exec</code>, <code>node_file</code>, <code>request_takeover</code>; CLI: <code>node exec</code>, <code>node file</code>, <code>desktop takeover</code>).</p>
 
-<p><b>Full <code>pebble</code> CLI superset</b> (auto-discovers bot context from flags, env vars, <code>.pebble/context.json</code>, or legacy workspace MCP configs, outputs JSON): <code>pebble bot list|get|create|update|delete|message|send</code>, <code>pebble settings get|models|set</code>, <code>pebble session list|search|recall|rotate</code>, <code>pebble cache list|probe|cancel|delete</code>, <code>pebble memory search|list|get|save|forget|status|dream|reindex|embed</code>, <code>pebble stage open</code>, <code>pebble task list|get|spawn|read|send|cancel|approve|diff|rollback|land</code>, <code>pebble ripple start|list|status|add|post|read|model|land|retire|close</code>, <code>pebble routine list|upsert|delete|run</code>, <code>pebble node list|exec|file</code>, <code>pebble desktop focus|targets|task|takeover|setup|power</code>.</p>
+<p><b>Full <code>pebble</code> CLI superset</b> (auto-discovers bot context from flags, env vars, <code>.pebble/context.json</code>, or legacy workspace MCP configs, outputs JSON): <code>pebble bot list|get|create|update|delete|message|send</code>, <code>pebble settings get|models|set</code>, <code>pebble session list|search|recall|rotate</code>, <code>pebble cache list|probe|cancel|delete</code>, <code>pebble memory search|list|get|save|forget|status|dream|reindex|embed</code>, <code>pebble stage open</code>, <code>pebble task list|get|spawn|read|send|cancel|approve|diff|rollback|land</code>, <code>pebble ripple start|list|status|add|post|read|model|land|retire|close</code>, <code>pebble routine list|create|upsert|update|delete|run</code>, <code>pebble node list|exec|file</code>, <code>pebble desktop focus|targets|task|takeover|setup|power</code>.</p>
 
 <p>For GUI and web automation, bots call <code>agent-desktop</code> and <code>agent-browser</code> directly via shell (or via <code>pebble node exec</code> / <code>node_exec</code> on remote nodes), preferring <code>agent-browser --auto-connect --pin-tab</code> to attach to the running Chromium browser before falling back to headless or headed isolated profiles.</p>
 
@@ -138,12 +138,12 @@ Bot-to-bot calls enforce `hop <= 4` loop protection and appear live in **both** 
   <tr>
     <td><code>claude</code></td>
     <td>Claude Code</td>
-    <td>Keeps one long-lived <code>claude -p --input-format stream-json</code> process per bot, bridging <code>CLAUDE.md</code> → <code>@AGENTS.md</code> and passing MCP config and system prompts per process.</td>
+    <td>Keeps one long-lived <code>claude -p --input-format stream-json</code> process per bot, bridging <code>CLAUDE.md</code> → <code>@AGENTS.md</code>, passing MCP config and system prompts per process, and supporting opt-in native CLI workspace sandboxing (<code>workspaceSandbox</code>).</td>
   </tr>
   <tr>
     <td><code>codex</code></td>
     <td>Codex</td>
-    <td>Keeps a pooled <code>codex app-server --stdio</code> JSON-RPC 2.0 process per bot (with <code>codex exec --json</code> fallback), supporting interactive approvals, questions, and compaction.</td>
+    <td>Keeps a pooled <code>codex app-server --stdio</code> JSON-RPC 2.0 process per bot (with <code>codex exec --json</code> fallback), supporting interactive approvals, questions, compaction, and opt-in native OS workspace sandboxing (<code>workspaceSandbox</code> → <code>workspace-write</code>).</td>
   </tr>
   <tr>
     <td><code>pi</code></td>
@@ -181,6 +181,8 @@ Bot-to-bot calls enforce `hop <= 4` loop protection and appear live in **both** 
     <td>Drives <code>grok agent stdio</code> over ACP stdio with pooled sessions, scoped MCP servers, Turn-1 instructions, and best-effort model switching.</td>
   </tr>
 </table>
+
+<p><b>Runtime state isolation:</b> Pebble isolates managed harness runtime state (SQLite databases, conversation histories, TUI hooks, and heavy interactive plugins) under <code>state/harnesses/&lt;kind&gt;/</code> (<code>agy</code> via <code>--gemini-dir</code>, <code>codex</code> via <code>CODEX_HOME</code>, <code>qoder</code> via <code>--config-dir</code>, <code>pi</code> via <code>--session-dir</code>, and <code>opencode</code> via <code>state/opencode.db</code>) while reusing host authentication and provider routing; <code>claude</code> keeps its default config dir to preserve OAuth/Keychain login and disables host hooks/extra MCP via CLI flags. Strict runs (<code>ProbeMode</code>, <code>TextOnly</code>, <code>computer_use</code>, <code>Ephemeral</code>) use disposable isolated directories with zero host MCP, rules, or plugin leakage.</p>
 
 </details>
 
@@ -308,7 +310,7 @@ To reach a `pebble` hub running at home or in the office from your laptop:
 - `GET  /api/bots` (alias `/api/status`) — List all bots and session stats
 - `POST /api/bots` — Hot-create and start a new bot
 - `GET  /api/bots/{id}` — Bot details and full `AGENTS.md` content
-- `PATCH /api/bots/{id}` — Update a bot's name, description, harness, model, desktop target, or focused `projectTarget`
+- `PATCH /api/bots/{id}` — Update a bot's name, description, harness, model, permission mode, opt-in native `workspaceSandbox` (`codex`, `claude`), desktop target, or focused `projectTarget`
 - `GET  /api/projects/{id}/context`, `GET /api/project-context` — Read a project's `AGENTS.md`/`CLAUDE.md`, rules, skills, subagents, and key doc index from local mount, remote node, or Hub bare Git mirror
 - `GET  /api/bots/{id}/messages` — Persisted chat history (`?limit=`)
 - `POST /api/bots/{id}/message` — Send a message (supports `fromBotId` / `hop` for cross-bot calls)
@@ -342,6 +344,10 @@ To reach a `pebble` hub running at home or in the office from your laptop:
   <tr>
     <td><a href="apps/apple/README.md"><code>apps/apple</code></a></td>
     <td>Native SwiftUI client for iPhone and iPad.</td>
+  </tr>
+  <tr>
+    <td><a href="docs/peer-capability-mesh.md"><code>docs/peer-capability-mesh.md</code></a></td>
+    <td>Symmetric Peer Capability Mesh specification (QUIC P2P mesh, signed HLC event log, zero-proxy placement, durable task actor, and native CLI workspace sandbox opt-in).</td>
   </tr>
   <tr>
     <td><a href="config/bots.example.json"><code>config/bots.example.json</code></a></td>

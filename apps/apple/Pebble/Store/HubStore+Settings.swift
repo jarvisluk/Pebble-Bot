@@ -5,7 +5,37 @@ extension HubStore {
     func loadSettings(fresh: Bool = false) async throws -> SettingsData {
         let s: SettingsData = try await callAPI(fresh ? "/api/settings?fresh=1" : "/api/settings")
         settings = s
+        if let m = s.mesh {
+            meshStatus = m
+        }
         return s
+    }
+
+    @discardableResult
+    func refreshMeshStatus() async throws -> MeshStatus {
+        let st = try await performAPI { try await $0.fetchMeshStatus() }
+        meshStatus = st
+        return st
+    }
+
+    @discardableResult
+    func saveLocalNodePriority(tier: String, weight: Int? = nil) async throws -> SettingsData {
+        let normTier = NodePriorityTiers.normalize(tier)
+        var nodeBody: [String: Any] = ["priorityTier": normTier]
+        if let weight {
+            nodeBody["priorityWeight"] = weight
+        }
+        let updated: SettingsData = try await callAPI("/api/settings", method: "PUT", body: ["node": nodeBody])
+        settings = updated
+        if let m = updated.mesh {
+            meshStatus = m
+        }
+        #if os(macOS)
+        if managedMode && !managedIsRemote && DesktopHostManager.shared.ready {
+            await DesktopHostManager.shared.setLocalNode(priorityTier: normTier, priorityWeight: weight)
+        }
+        #endif
+        return updated
     }
 
     @discardableResult
@@ -186,6 +216,10 @@ extension HubStore {
     func harnessInfo(_ id: String?) -> HarnessInfo? {
         guard let id, !id.isEmpty else { return nil }
         return settings?.harnesses?.first(where: { $0.id == id })
+    }
+
+    func supportsNativeSandbox(for harnessId: String?) -> Bool {
+        harnessInfo(harnessId)?.supportsNativeSandbox == true
     }
 
     func supportedPermissionModes(for harnessId: String?) -> [String] {

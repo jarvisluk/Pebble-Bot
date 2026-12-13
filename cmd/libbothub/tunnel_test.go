@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"bot-hub/internal/mesh"
 	"bot-hub/internal/tunnel"
 	"github.com/tailscale/tailcat"
 )
@@ -505,5 +506,73 @@ func TestStartTunnelValidationAndTailscaleLifecycle(t *testing.T) {
 	_ = tailscaleLogoutJSON("")
 	if _, err := os.Stat(reuseDir); !os.IsNotExist(err) {
 		t.Fatalf("expected reuseDir removed by logout, stat err=%v", err)
+	}
+}
+
+func TestStartTunnelInternalMeshLinkAndValidation(t *testing.T) {
+	defer stopTunnelInternal()
+
+	var badResp tunnelResp
+	if err := json.Unmarshal([]byte(startTunnelJSON("mesh://not-a-valid-peer@127.0.0.1:4433", "")), &badResp); err != nil || badResp.Error == "" {
+		t.Fatalf("expected invalid mesh link error, got %+v", badResp)
+	}
+
+	srvTr, err := tunnel.NewMeshTransport(tunnel.MeshTransportOptions{
+		ListenAddr: "127.0.0.1:0",
+		StreamKind: mesh.StreamHTTP,
+	})
+	if err != nil {
+		t.Fatalf("NewMeshTransport: %v", err)
+	}
+	defer func() { _ = srvTr.Close() }()
+
+	ln, err := srvTr.Listen()
+	if err != nil {
+		t.Fatalf("Listen: %v", err)
+	}
+	defer func() { _ = ln.Close() }()
+
+	srv := &http.Server{
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("Authorization") != "Bearer mesh-secret" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(w, `{"ok":true,"via":"mesh"}`)
+		}),
+	}
+	go func() { _ = srv.Serve(ln) }()
+	defer srv.Close()
+
+	raw := startTunnelJSON(srvTr.Link()+"/#token=mesh-secret", "")
+	var resp tunnelResp
+	if err := json.Unmarshal([]byte(raw), &resp); err != nil {
+		t.Fatalf("unmarshal startTunnelJSON: %v (%s)", err, raw)
+	}
+	if resp.Error != "" || resp.URL == "" || resp.Token != "mesh-secret" {
+		t.Fatalf("unexpected mesh startTunnelJSON response: %+v", resp)
+	}
+
+	reqBad, _ := http.NewRequest(http.MethodGet, resp.URL+"/api/health", nil)
+	badHTTPResp, err := (&http.Client{Timeout: 3 * time.Second}).Do(reqBad)
+	if err != nil {
+		t.Fatalf("unauthenticated request failed: %v", err)
+	}
+	badHTTPResp.Body.Close()
+	if badHTTPResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 without token, got %d", badHTTPResp.StatusCode)
+	}
+
+	reqOK, _ := http.NewRequest(http.MethodGet, resp.URL+"/api/health", nil)
+	reqOK.Header.Set("Authorization", "Bearer mesh-secret")
+	okHTTPResp, err := (&http.Client{Timeout: 3 * time.Second}).Do(reqOK)
+	if err != nil {
+		t.Fatalf("authenticated request failed: %v", err)
+	}
+	defer okHTTPResp.Body.Close()
+	body, _ := io.ReadAll(okHTTPResp.Body)
+	if okHTTPResp.StatusCode != http.StatusOK || !strings.Contains(string(body), `"via":"mesh"`) {
+		t.Fatalf("unexpected response status=%d body=%q", okHTTPResp.StatusCode, string(body))
 	}
 }

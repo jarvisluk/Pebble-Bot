@@ -31,6 +31,10 @@ internal fun PebbleStore.startStreamImpl(url: String, tok: String) {
             connError = L.t("needsToken")
             clearActiveNotificationsAndService()
         },
+        onResyncNeeded = {
+            if (seq != connSeq) return@start
+            requestResyncSnapshot(url, tok, seq)
+        },
         onEvent = { type, payload ->
             if (seq != connSeq) return@start
             handleEvent(type, payload, url, tok, seq)
@@ -158,15 +162,17 @@ private fun PebbleStore.handleEvent(type: String, p: JsonObject, url: String, to
             val st = runCatching { HubJson.decodeFromJsonElement<BotStatus>(p) }.getOrNull() ?: return
             val wasBusy = bots.firstOrNull { it.id == st.id }?.isBusy == true
             upsertBot(st)
-            if (st.isBusy) {
+            if (st.isBusy && !st.compacting) {
                 activeBusyBots.add(st.id)
                 cloneActivity.setMainBusy(st.id, true)
                 if (st.liveTurn != null) {
                     mergeLiveTurnFromStatus(st.id, st.liveTurn)
+                } else if (liveTurns[st.id]?.turnId?.isNotEmpty() == true) {
+                    clearLiveTurn(st.id)
                 }
                 if (!wasBusy) botSteps[st.id] = 0
                 syncBotActivityNotification(st.id)
-            } else {
+            } else if (!st.isBusy) {
                 if (tools.containsKey(st.id)) tools.remove(st.id)
                 liveTurns[st.id]?.turnId?.takeIf { it.isNotEmpty() }?.let { expandedReplyKeys.remove(it) }
                 expandedReplyKeys.remove("live_${st.id}")
@@ -175,6 +181,14 @@ private fun PebbleStore.handleEvent(type: String, p: JsonObject, url: String, to
                 cloneActivity.setMainBusy(st.id, false)
                 val steps = botSteps.remove(st.id) ?: 0
                 syncBotActivityNotification(st.id, completedSteps = steps)
+            } else {
+                if (tools.containsKey(st.id)) tools.remove(st.id)
+                liveTurns[st.id]?.turnId?.takeIf { it.isNotEmpty() }?.let { expandedReplyKeys.remove(it) }
+                expandedReplyKeys.remove("live_${st.id}")
+                clearLiveTurn(st.id)
+                activeBusyBots.add(st.id)
+                cloneActivity.setMainBusy(st.id, true)
+                syncBotActivityNotification(st.id)
             }
             syncBackgroundService()
         }
@@ -200,6 +214,13 @@ private fun PebbleStore.handleEvent(type: String, p: JsonObject, url: String, to
         "nodes_changed" -> {
             val arr = p["nodes"] as? JsonArray ?: return
             nodes = runCatching { HubJson.decodeFromJsonElement<List<NodeInfo>>(arr) }.getOrDefault(nodes)
+        }
+        "settings_changed" -> {
+            scope.launch {
+                if (seq == connSeq) {
+                    runCatching { loadSettings() }
+                }
+            }
         }
         "projects_changed", "project_updated" -> {
             val projectId = p["projectId"]?.asDisplayString().orEmpty()
@@ -451,13 +472,7 @@ private fun PebbleStore.handleEvent(type: String, p: JsonObject, url: String, to
             }
         }
         "resync_required" -> {
-            sseGen += 1
-            invalidateSyncedMessages()
-            scope.launch {
-                if (seq == connSeq) {
-                    resyncSnapshotImpl(url, tok, seq)
-                }
-            }
+            requestResyncSnapshot(url, tok, seq)
         }
     }
 }

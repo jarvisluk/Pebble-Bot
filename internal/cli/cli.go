@@ -71,6 +71,16 @@ func runMain(args []string, cwd string, stdin io.Reader, stdout, stderr io.Write
 	if sub == "worktree" {
 		return runWorktreeMain(context.Background(), args[1:], cwd, stdout, stderr)
 	}
+	if sub == "mesh" {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		return runMeshMain(ctx, args[1:], cwd, stdout, stderr)
+	}
+	if sub == "ssh" {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		return runSSHMain(ctx, args[1:], cwd, stdin, stdout, stderr)
+	}
 	switch sub {
 	case "bot", "stage", "settings", "session", "cache", "routine", "task", "ripple", "memory", "node", "project", "desktop", "health", "update":
 		return runCommand(context.Background(), args, cwd, stdout, stderr)
@@ -148,12 +158,14 @@ func usageText() string {
   pebble status [-config path]                                   Show configured bots and persisted sessions
   pebble mcp     [--hub-url url] [--bot-id id] [--config path] [--toolset core|full] Run stdio MCP server exposing core runtime primitives
   pebble connect [-listen addr] [-node] <tailcat-link>           Reach a remote Pebble hub over Tailcat (optionally register as a node)
+  pebble mesh     <id|listen|ping> [flags]                       Inspect mesh peer identity, run a QUIC mesh listener, or ping a peer
+  pebble ssh      [flags] <peer-addr-or-id> [-- <cmd>]           Run commands or open a persistent shell over encrypted QUIC StreamSSH
   pebble bot      <list|get|create|update|delete|message|send> [flags] Manage bots or send messages via running Hub API
   pebble stage    <open> [flags]                                 Submit a Stage side tab and chat jump card
   pebble settings <get|models|set> [flags]                       Read or update global Pebble settings and list available models
   pebble session  <list|recall|rotate|search> [flags]            Inspect, recall, rotate, or search bot sessions
   pebble cache    <list|probe|cancel|delete> [flags]             Inspect or manually probe prompt cache TTL windows
-  pebble routine  <list|upsert|delete|run> [flags]               Manage and trigger scheduled routines
+  pebble routine  <list|create|upsert|update|delete|run> [flags] Manage and trigger scheduled routines
   pebble task     <list|get|spawn|read|send|cancel|approve|diff|rollback|land|update> [flags] Manage durable background bot tasks
   pebble ripple   <start|list|status|add|post|read|diff|model|land|retire|close|pause|resume> [flags] Coordinate parallel named sub-sessions over a shared board
   pebble worktree <list|prune|remove> [flags]                    Inspect and garbage-collect isolated task/Ripple worktrees
@@ -326,14 +338,24 @@ func runConnect(args []string) {
 		os.Exit(1)
 	}
 	link, linkTok := tunnel.ExtractTokenFromLink(fs.Arg(0))
-	if _, _, err := tunnel.ParseLink(link); err != nil {
+	isMesh := strings.HasPrefix(strings.ToLower(strings.TrimSpace(link)), "mesh://")
+	if isMesh {
+		link = strings.TrimRight(strings.TrimSpace(link), "/")
+		if _, _, err := tunnel.ParseMeshLink(link); err != nil {
+			log.Fatal(err)
+		}
+	} else if _, _, err := tunnel.ParseLink(link); err != nil {
 		log.Fatal(err)
 	}
 	sigCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	ctx, cancelRun := context.WithCancel(sigCtx)
 	defer cancelRun()
-	log.Printf("[tailcat] connecting...")
+	if isMesh {
+		log.Printf("[mesh] connecting...")
+	} else {
+		log.Printf("[tailcat] connecting...")
+	}
 
 	ln, err := net.Listen("tcp", *listen)
 	if err != nil {
@@ -341,7 +363,15 @@ func runConnect(args []string) {
 	}
 	defer ln.Close()
 
-	dial, closeClient, err := tunnel.Connect(ctx, link)
+	var (
+		dial        func(context.Context) (net.Conn, error)
+		closeClient func() error
+	)
+	if isMesh {
+		dial, closeClient, err = tunnel.ConnectMesh(ctx, link, tunnel.MeshTransportOptions{})
+	} else {
+		dial, closeClient, err = tunnel.Connect(ctx, link)
+	}
 	if err != nil {
 		log.Fatalf("%v", err)
 	}
@@ -561,6 +591,9 @@ func runServeWithDrain(parent context.Context, h *hub.Hub, cfgPath string, drain
 	log.Printf("[hub] loaded config %s (%d bots)", cfgPath, len(h.Bots()))
 	for _, b := range h.Bots() {
 		log.Printf("[hub] bot=%s workspace=%s model=%s", b.ID, b.Workspace, b.Model)
+	}
+	if err := h.StartMesh(); err != nil {
+		log.Printf("[mesh] failed to start peer mesh: %v", err)
 	}
 
 	sched := scheduler.New(h)

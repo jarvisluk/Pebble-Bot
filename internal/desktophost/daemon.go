@@ -210,15 +210,38 @@ func (s *controlServer) handler() http.Handler {
 			return
 		}
 		var req struct {
-			Enabled     *bool    `json:"enabled"`
-			Name        *string  `json:"name"`
-			Permissions []string `json:"permissions"`
+			Enabled                 *bool    `json:"enabled"`
+			Name                    *string  `json:"name"`
+			Permissions             []string `json:"permissions"`
+			PriorityTier            *string  `json:"priorityTier"`
+			PriorityWeight          *int     `json:"priorityWeight"`
+			LocalNodePriorityTier   *string  `json:"localNodePriorityTier"`
+			LocalNodePriorityWeight *int     `json:"localNodePriorityWeight"`
 		}
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&req); err != nil {
 			http.Error(w, `{"error":"invalid json body"}`, http.StatusBadRequest)
 			return
 		}
-		WriteJSON(w, s.host.SetLocalNode(req.Enabled, req.Name, req.Permissions))
+		prioTier := req.PriorityTier
+		if prioTier == nil {
+			prioTier = req.LocalNodePriorityTier
+		}
+		prioWeight := req.PriorityWeight
+		if prioWeight == nil {
+			prioWeight = req.LocalNodePriorityWeight
+		}
+		resp, err := s.host.SetLocalNodePatch(LocalNodePatch{
+			Enabled:        req.Enabled,
+			Name:           req.Name,
+			Permissions:    req.Permissions,
+			PriorityTier:   prioTier,
+			PriorityWeight: prioWeight,
+		})
+		if err != nil {
+			writeControlJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		WriteJSON(w, resp)
 	})
 
 	mux.HandleFunc("/control/failover", func(w http.ResponseWriter, r *http.Request) {

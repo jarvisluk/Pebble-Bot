@@ -457,3 +457,37 @@ struct PebbleActivityAvatar: View {
         }
     }
 }
+
+struct PebbleActivityAvatarCluster: View {
+    struct Entry: Identifiable {
+        let id: String
+        let botId: String?
+        let botAvatar: String?
+        let botColorHex: String
+    }
+
+    let entries: [Entry]
+    let size: CGFloat
+    let overlap: CGFloat
+    let maxVisible: Int
+
+    var body: some View {
+        let visible = Array(entries.prefix(maxVisible))
+        HStack(spacing: -overlap) {
+            ForEach(Array(visible.enumerated()), id: \.element.id) { idx, item in
+                PebbleActivityAvatar(
+                    kind: "bot",
+                    botId: item.botId,
+                    botAvatar: item.botAvatar,
+                    botColorHex: item.botColorHex,
+                    phase: "running",
+                    size: size,
+                    compact: true,
+                    badgeRingColor: nil
+                )
+                .zIndex(Double(visible.count - idx))
+            }
+        }
+        .accessibilityHidden(true)
+    }
+}

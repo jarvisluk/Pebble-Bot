@@ -9,7 +9,12 @@ import type {
   SettingsData,
 } from '../types';
 import { api, createBot, fetchProjects } from '../lib/api';
-import { clampPermissionMode, resolveDefaultModel, resolveHarnessPermissionModes } from '../lib/composerModel';
+import {
+  clampPermissionMode,
+  harnessSupportsNativeSandbox,
+  resolveDefaultModel,
+  resolveHarnessPermissionModes,
+} from '../lib/composerModel';
 import { installedHarnesses } from '../lib/harnesses';
 import { translate } from '../lib/i18n';
 import { BotAppearancePicker } from './BotAppearancePicker';
@@ -55,6 +60,7 @@ export const CreateBotModal: React.FC<CreateBotModalProps> = ({
   const [harness, setHarness] = useState('');
   const [model, setModel] = useState('');
   const [permMode, setPermMode] = useState<PermissionMode>('auto');
+  const [workspaceSandbox, setWorkspaceSandbox] = useState(false);
   const [inst, setInst] = useState('');
   const [priv, setPriv] = useState(false);
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
@@ -79,6 +85,7 @@ export const CreateBotModal: React.FC<CreateBotModalProps> = ({
     setModel('');
     const defaultModes = resolveHarnessPermissionModes(defaultH, installed);
     setPermMode(clampPermissionMode(settings?.defaultPermissionMode || 'auto', defaultModes));
+    setWorkspaceSandbox(false);
     setInst('');
     setPriv(false);
     setProjectsMode('all');
@@ -98,6 +105,7 @@ export const CreateBotModal: React.FC<CreateBotModalProps> = ({
     '';
   const supportedModes = resolveHarnessPermissionModes(harness, installed);
   const effectivePermMode = clampPermissionMode(permMode, supportedModes);
+  const sandboxSupported = harnessSupportsNativeSandbox(harness, settings?.harnesses ?? installed);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -119,6 +127,7 @@ export const CreateBotModal: React.FC<CreateBotModalProps> = ({
         harness,
         model: model.trim(),
         permissionMode: effectivePermMode,
+        workspaceSandbox: sandboxSupported ? workspaceSandbox : false,
         instructions: inst.trim(),
         privateSessions: priv,
       };
@@ -223,6 +232,9 @@ export const CreateBotModal: React.FC<CreateBotModalProps> = ({
                   const nextH = e.target.value;
                   setHarness(nextH);
                   setModel('');
+                  if (!harnessSupportsNativeSandbox(nextH, settings?.harnesses ?? installed)) {
+                    setWorkspaceSandbox(false);
+                  }
                   void onLoadModels(nextH);
                 }}
               >
@@ -276,6 +288,21 @@ export const CreateBotModal: React.FC<CreateBotModalProps> = ({
               {supportedModes.length <= 1
                 ? t('permModeUnsupported', { mode: t(`permMode_${supportedModes[0] || 'auto'}`) })
                 : t(`permDesc_${effectivePermMode}`)}
+            </div>
+          </div>
+          <div className="stack6">
+            <label className={`perm self-start${!sandboxSupported ? ' disabled' : ''}`}>
+              <input
+                type="checkbox"
+                id="fWorkspaceSandbox"
+                checked={sandboxSupported && workspaceSandbox}
+                disabled={!sandboxSupported || submitting}
+                onChange={(e) => setWorkspaceSandbox(e.target.checked)}
+              />
+              <span>{t('botWorkspaceSandbox')}</span>
+            </label>
+            <div className="set-card-desc">
+              {sandboxSupported ? t('botWorkspaceSandboxHint') : t('botWorkspaceSandboxUnsupported')}
             </div>
           </div>
           <div className="fld">

@@ -16,7 +16,6 @@ import (
 type HostStatus struct {
 	Platform        string   `json:"platform"`
 	Supported       bool     `json:"supported"`
-	WebRTCAvailable bool     `json:"webrtcAvailable"`
 	Backend         string   `json:"backend"`
 	ScreenRecording string   `json:"screenRecording,omitempty"`
 	Accessibility   string   `json:"accessibility,omitempty"`
@@ -54,13 +53,6 @@ type FrameResult struct {
 	LogicalHeight float64 `json:"logicalHeight"`
 	Backend       string  `json:"backend"`
 	Timestamp     int64   `json:"timestamp"`
-}
-
-type StreamOfferResult struct {
-	SDP     string `json:"sdp"`
-	Session string `json:"session"`
-	Codec   string `json:"codec,omitempty"`
-	Backend string `json:"backend,omitempty"`
 }
 
 type DisplayMetrics struct {
@@ -161,16 +153,10 @@ type Engine struct {
 	streamMu              sync.Mutex
 	streamLease           func()
 	streamLeaseCount      int
-	hubMu                 sync.Mutex
-	streamHub             *StreamHub
-	webrtcMu              sync.Mutex
-	webrtcSessions        map[string]*nativeWebRTCSession
-	webrtcClosed          bool
-	maxWebRTCSessions     int
-	webrtcConnectTimeout  time.Duration
-	webrtcDisconnectGrace time.Duration
-	streamInputDisabled   atomic.Bool
-	displayMetricsFn      func(context.Context) DisplayMetrics
+	hubMu               sync.Mutex
+	streamHub           *StreamHub
+	streamInputDisabled atomic.Bool
+	displayMetricsFn    func(context.Context) DisplayMetrics
 }
 
 func NewEngine() *Engine {
@@ -284,7 +270,6 @@ func (e *Engine) Close() {
 	if sh != nil {
 		sh.Close()
 	}
-	e.closeAllPionSessions(true)
 	e.releaseStreamLease()
 	if e.host != nil {
 		e.host.Close()
@@ -324,9 +309,6 @@ func (e *Engine) Power(ctx context.Context, action string) (*HostStatus, error) 
 	}
 	if strings.EqualFold(strings.TrimSpace(action), "stop") || strings.EqualFold(strings.TrimSpace(action), "freeze") {
 		e.releaseStreamLease()
-		if e.host != nil {
-			_ = e.host.Request(ctx, "stream.close", map[string]any{}, nil)
-		}
 	}
 	if err := e.vm.Power(ctx, action); err != nil {
 		return nil, err
@@ -398,24 +380,22 @@ func (e *Engine) Status(ctx context.Context) (*HostStatus, error) {
 		vst = e.vm.Status()
 	}
 	_, hasFFmpeg := exec.LookPath("ffmpeg")
-	nativeStreamReady := nativeCaptureAvailable() || hasFFmpeg == nil
 	linuxSupported := runtime.GOOS == "linux" && (e.host.Available() || (vst.UsingNative && (hasAgentDesktop() || hasFFmpeg == nil)) || (vst.Virtual && vst.VirtualReady && (hasAgentDesktop() || hasFFmpeg == nil)))
 	st := &HostStatus{
-		Platform:        runtime.GOOS,
-		Supported:       runtime.GOOS == "darwin" || runtime.GOOS == "windows" || linuxSupported,
-		WebRTCAvailable: e.host.Available() || nativeStreamReady,
-		Backend:         "fallback",
-		LogicalX:        b.X,
-		LogicalY:        b.Y,
-		LogicalWidth:    b.Width,
-		LogicalHeight:   b.Height,
-		Virtual:         vst.Virtual,
-		PowerState:      string(vst.PowerState),
-		KeepAwake:       vst.KeepAwake,
-		Installable:     vst.Installable,
-		MissingDeps:     vst.MissingDeps,
-		InstallCommand:  vst.InstallCommand,
-		DisplayServer:   vst.DisplayServer,
+		Platform:       runtime.GOOS,
+		Supported:      runtime.GOOS == "darwin" || runtime.GOOS == "windows" || linuxSupported,
+		Backend:        "fallback",
+		LogicalX:       b.X,
+		LogicalY:       b.Y,
+		LogicalWidth:   b.Width,
+		LogicalHeight:  b.Height,
+		Virtual:        vst.Virtual,
+		PowerState:     string(vst.PowerState),
+		KeepAwake:      vst.KeepAwake,
+		Installable:    vst.Installable,
+		MissingDeps:    vst.MissingDeps,
+		InstallCommand: vst.InstallCommand,
+		DisplayServer:  vst.DisplayServer,
 	}
 	if nativeCaptureAvailable() {
 		st.Backend = "native (ScreenCaptureKit)"
@@ -432,7 +412,6 @@ func (e *Engine) Status(ctx context.Context) (*HostStatus, error) {
 			Accessibility   string `json:"accessibility"`
 			ScreenRecording string `json:"screenRecording"`
 			Backend         string `json:"backend"`
-			StreamBackend   string `json:"streamBackend"`
 			Displays        []struct {
 				X         float64 `json:"x"`
 				Y         float64 `json:"y"`
@@ -458,7 +437,6 @@ func (e *Engine) Status(ctx context.Context) (*HostStatus, error) {
 		}
 		if err == nil {
 			st.Supported = hs.Supported
-			st.WebRTCAvailable = hs.StreamBackend != ""
 			st.Backend = "bot-host (" + hs.Backend + ")"
 			st.ScreenRecording = hs.ScreenRecording
 			st.Accessibility = hs.Accessibility
@@ -680,68 +658,6 @@ func (e *Engine) SendInput(ctx context.Context, ev UnifiedInput) error {
 		}
 	}
 	return injectFallbackInput(ctx, e.Env(), ev)
-}
-
-func (e *Engine) StreamOffer(ctx context.Context, sdp, target string, fps, maxDim, bitrate int) (*StreamOfferResult, error) {
-	if fps <= 0 {
-		fps = 60
-	}
-	if maxDim <= 0 {
-		maxDim = 3840
-	}
-	if bitrate <= 0 {
-		bitrate = 35_000_000
-	}
-	if strings.TrimSpace(target) == "" || !e.host.Available() {
-		return e.startPionWebRTC(ctx, sdp, fps, maxDim, bitrate)
-	}
-	if err := e.prepareActive(ctx); err != nil {
-		return nil, err
-	}
-	if e.isScreenRecordingDenied(ctx) {
-		return nil, ErrScreenRecordingDenied
-	}
-	e.wakeMacDisplay(false)
-	params := map[string]any{
-		"sdp":     sdp,
-		"fps":     fps,
-		"maxDim":  maxDim,
-		"bitrate": bitrate,
-	}
-	if strings.TrimSpace(target) != "" {
-		params["target"] = target
-	}
-	var res StreamOfferResult
-	err := e.host.Request(ctx, "stream.offer", params, &res)
-	if err != nil && runtime.GOOS == "darwin" {
-		if e.wakeMacDisplay(true) {
-			err = e.host.Request(ctx, "stream.offer", params, &res)
-		}
-	}
-	if err != nil {
-		return nil, err
-	}
-	e.acquireStreamLease()
-	return &res, nil
-}
-
-func (e *Engine) StreamClose(ctx context.Context, session string) error {
-	if strings.HasPrefix(session, "rtc_") {
-		e.closePionSession(session)
-		return nil
-	}
-	if session == "" {
-		e.closePionSession("")
-	}
-	e.releaseStreamLease()
-	if !e.host.Available() {
-		return nil
-	}
-	params := map[string]any{}
-	if session != "" {
-		params["session"] = session
-	}
-	return e.host.Request(ctx, "stream.close", params, nil)
 }
 
 func (e *Engine) SetStreamInput(ctx context.Context, enabled bool) error {

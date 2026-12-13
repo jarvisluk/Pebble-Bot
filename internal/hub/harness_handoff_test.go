@@ -543,3 +543,92 @@ func TestMidFlightHarnessSwitchDoesNotClobberActiveSession(t *testing.T) {
 		t.Fatalf("expected claude follow-up to seed mid-flight codex output, got %+v", claudeCalls)
 	}
 }
+
+func TestSameHarnessMissingSessionRecoversWithSeed(t *testing.T) {
+	t.Parallel()
+	agyH := &handoffFakeHarness{
+		kind: "codex",
+		onRun: func(_ context.Context, callIdx int, opts harness.RunOptions) (*harness.TurnResult, error) {
+			switch callIdx {
+			case 0:
+				return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "rt_legacy_host_1", Text: "Saved architecture plan"}, nil
+			case 1:
+				if opts.SessionID != "rt_legacy_host_1" {
+					t.Fatalf("expected resume attempt on rt_legacy_host_1, got %q", opts.SessionID)
+				}
+				return nil, errors.New(`failed to resume session "rt_legacy_host_1": codex thread/resume error (-32600): no rollout found for thread id rt_legacy_host_1`)
+			default:
+				return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "rt_isolated_fresh", Text: "Recovered seamlessly"}, nil
+			}
+		},
+	}
+	claudeH := &handoffFakeHarness{kind: "claude"}
+
+	h, _ := newCrossHarnessTestHub(t, agyH, claudeH)
+
+	if _, err := h.Send(context.Background(), "dev", "Draft architecture", SendOptions{Source: "web"}); err != nil {
+		t.Fatal(err)
+	}
+	sess1, ok := h.store.Get("dev")
+	if !ok {
+		t.Fatal("missing active session after turn 1")
+	}
+
+	res, err := h.Send(context.Background(), "dev", "Implement step 1", SendOptions{Source: "web"})
+	if err != nil {
+		t.Fatalf("expected seamless recovery after missing runtime session, got err=%v", err)
+	}
+	if res.SessionID != "rt_isolated_fresh" || res.Text != "Recovered seamlessly" {
+		t.Fatalf("unexpected recovery result: %+v", res)
+	}
+
+	calls := agyH.snapshotCalls()
+	if len(calls) != 3 {
+		t.Fatalf("expected 3 calls (turn1, failed resume, fresh seeded retry), got %d", len(calls))
+	}
+	if calls[2].SessionID != "" || !strings.Contains(calls[2].Prompt, "Draft architecture") || !strings.Contains(calls[2].Prompt, "Saved architecture plan") {
+		t.Fatalf("expected fresh retry seeded with prior conversation, got:\n%s", calls[2].Prompt)
+	}
+
+	sessNow, ok := h.store.Get("dev")
+	if !ok || sessNow.ID != sess1.ID || sessNow.RuntimeSessionID != "rt_isolated_fresh" || h.store.ArchivedCount("dev") != 0 {
+		t.Fatalf("expected active session preserved without archiving, got ok=%v sess=%+v archived=%d", ok, sessNow, h.store.ArchivedCount("dev"))
+	}
+}
+
+func TestContextOverflowStillArchivesSession(t *testing.T) {
+	t.Parallel()
+	codexH := &handoffFakeHarness{
+		kind: "codex",
+		onRun: func(_ context.Context, callIdx int, opts harness.RunOptions) (*harness.TurnResult, error) {
+			switch callIdx {
+			case 0:
+				return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "rt_full_1", Text: "Initial reply"}, nil
+			case 1:
+				return nil, errors.New("context_length_exceeded: maximum context length reached")
+			default:
+				return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "rt_new_2", Text: "Fresh session after overflow"}, nil
+			}
+		},
+	}
+	claudeH := &handoffFakeHarness{kind: "claude"}
+
+	h, _ := newCrossHarnessTestHub(t, codexH, claudeH)
+
+	if _, err := h.Send(context.Background(), "dev", "Turn 1", SendOptions{Source: "web"}); err != nil {
+		t.Fatal(err)
+	}
+	sess1, _ := h.store.Get("dev")
+
+	res, err := h.Send(context.Background(), "dev", "Turn 2 overflow", SendOptions{Source: "web"})
+	if err != nil {
+		t.Fatalf("expected overflow retry to succeed, got %v", err)
+	}
+	if res.SessionID != "rt_new_2" {
+		t.Fatalf("unexpected SessionID after overflow: %q", res.SessionID)
+	}
+	sess2, _ := h.store.Get("dev")
+	if sess2.ID == sess1.ID || h.store.ArchivedCount("dev") != 1 {
+		t.Fatalf("expected context overflow to archive previous session, sess1=%s sess2=%s archived=%d", sess1.ID, sess2.ID, h.store.ArchivedCount("dev"))
+	}
+}

@@ -567,6 +567,23 @@ func isCoordinatorOnlyScopedRoute(method, cp string) bool {
 	return false
 }
 
+func isBotRoutineMutationRoute(method, cp string) (string, bool) {
+	botID, rest, ok := splitBotRoute(cp)
+	if !ok || len(rest) < 1 || rest[0] != "routines" {
+		return "", false
+	}
+	if len(rest) == 1 && method == http.MethodPost {
+		return botID, true
+	}
+	if len(rest) == 2 && isSingleSegment(rest[1]) && (method == http.MethodPatch || method == http.MethodDelete) {
+		return botID, true
+	}
+	if len(rest) == 3 && isSingleSegment(rest[1]) && rest[2] == "run" && method == http.MethodPost {
+		return botID, true
+	}
+	return "", false
+}
+
 func scopedTokenAllowsRequest(p authPrincipal, method, reqPath string) bool {
 	cp := cleanAPIPath(reqPath)
 
@@ -608,14 +625,8 @@ func scopedTokenAllowsRequest(p authPrincipal, method, reqPath string) bool {
 		}
 	}
 
-	if botID, rest, ok := splitBotRoute(cp); ok && p.BotID != "" && botID == p.BotID && len(rest) >= 1 && rest[0] == "routines" {
-		if len(rest) == 1 && method == http.MethodPost {
-			return true
-		}
-		if len(rest) == 2 && isSingleSegment(rest[1]) && (method == http.MethodPatch || method == http.MethodDelete) {
-			return true
-		}
-		if len(rest) == 3 && isSingleSegment(rest[1]) && rest[2] == "run" && method == http.MethodPost {
+	if botID, ok := isBotRoutineMutationRoute(method, cp); ok && p.BotID != "" {
+		if botID == p.BotID || p.TaskID == "" {
 			return true
 		}
 	}
@@ -649,7 +660,7 @@ func scopedTokenAllowsRequest(p authPrincipal, method, reqPath string) bool {
 	switch cp {
 	case "/api/desktop/viewer", "/api/desktop/targets", "/api/desktop/state", "/api/desktop/windows",
 		"/api/questions", "/api/models", "/api/cache-windows", "/api/context-stats",
-		"/api/meta", "/api/status", "/api/health":
+		"/api/meta", "/api/status", "/api/health", "/api/mesh/status":
 		return method == http.MethodGet
 	case "/api/desktop/task", "/api/desktop/takeover/request":
 		return method == http.MethodPost

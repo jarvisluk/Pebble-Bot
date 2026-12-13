@@ -105,7 +105,7 @@ extension MarkdownText {
                     if ticks >= 2, content.hasPrefix(" "), content.hasSuffix(" "), !content.trimmingCharacters(in: .whitespaces).isEmpty {
                         content = String(content.dropFirst().dropLast())
                     }
-                    var codeAttr = AttributedString("\u{00A0}\(content)\u{00A0}")
+                    var codeAttr = AttributedString(content)
                     codeAttr.font = AppFont.font(.secondary, design: .monospaced)
                     codeAttr.backgroundColor = palette.s2
                     codeAttr.foregroundColor = baseColor
@@ -126,7 +126,7 @@ extension MarkdownText {
                     flushPlain()
                     switch safeTag.tag {
                     case "code", "kbd":
-                        var tagAttr = AttributedString("\u{00A0}\(safeTag.inner)\u{00A0}")
+                        var tagAttr = AttributedString(safeTag.inner)
                         tagAttr.font = AppFont.font(.secondary, design: .monospaced)
                         tagAttr.backgroundColor = palette.s2
                         tagAttr.foregroundColor = baseColor

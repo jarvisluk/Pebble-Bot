@@ -111,7 +111,7 @@ pebble/
 
 <p><b>MCP 工具集与角色策略：</b>默认（<code>PEBBLE_MCP_TOOLSET=core</code>）在 <code>tools/list</code> 中仅暴露上述 10 个核心运行时原语；设置 <code>PEBBLE_MCP_TOOLSET=full</code>（或 <code>pebble mcp --toolset full</code>）可展开全部 31 个无条件工具（开启 <code>PEBBLE_COORDINATOR_CAN_APPROVE=1</code> 时为 32 个），补充 <code>forget_memory</code>、<code>node_exec</code>、<code>node_file</code>、<code>task_spawn</code>、<code>task_status</code>、<code>task_read</code>、<code>task_send</code>、<code>task_cancel</code>、<code>task_diff</code>、<code>task_land</code>、<code>task_rollback</code>、<code>task_update</code>、<code>ripple_start</code>、<code>ripple_status</code>、<code>ripple_add</code>、<code>ripple_post</code>、<code>ripple_read</code>、<code>ripple_model</code>、<code>ripple_land</code>、<code>ripple_retire</code>、<code>ripple_close</code> 以及条件暴露的 <code>task_approve</code>。在 <code>PEBBLE_MCP_ROLE=computer_use</code> 桌面执行角色下，MCP 与 CLI 均强制收敛为严格白名单（MCP 仅开放 <code>node_exec</code>、<code>node_file</code>、<code>request_takeover</code>；CLI 仅开放 <code>node exec</code>、<code>node file</code>、<code>desktop takeover</code>）。</p>
 
-<p><b>全量 <code>pebble</code> CLI 超集</b>（按参数、环境变量、<code>.pebble/context.json</code> 与兼容 MCP 配置自动识别当前 Bot 上下文，输出 JSON）：<code>pebble bot list|get|create|update|delete|message|send</code>、<code>pebble settings get|models|set</code>、<code>pebble session list|search|recall|rotate</code>、<code>pebble cache list|probe|cancel|delete</code>、<code>pebble memory search|list|get|save|forget|status|dream|reindex|embed</code>、<code>pebble stage open</code>、<code>pebble task list|get|spawn|read|send|cancel|approve|diff|rollback|land</code>、<code>pebble ripple start|list|status|add|post|read|model|land|retire|close</code>、<code>pebble routine list|upsert|delete|run</code>、<code>pebble node list|exec|file</code>、<code>pebble desktop focus|targets|task|takeover|setup|power</code>。</p>
+<p><b>全量 <code>pebble</code> CLI 超集</b>（按参数、环境变量、<code>.pebble/context.json</code> 与兼容 MCP 配置自动识别当前 Bot 上下文，输出 JSON）：<code>pebble bot list|get|create|update|delete|message|send</code>、<code>pebble settings get|models|set</code>、<code>pebble session list|search|recall|rotate</code>、<code>pebble cache list|probe|cancel|delete</code>、<code>pebble memory search|list|get|save|forget|status|dream|reindex|embed</code>、<code>pebble stage open</code>、<code>pebble task list|get|spawn|read|send|cancel|approve|diff|rollback|land</code>、<code>pebble ripple start|list|status|add|post|read|model|land|retire|close</code>、<code>pebble routine list|create|upsert|update|delete|run</code>、<code>pebble node list|exec|file</code>、<code>pebble desktop focus|targets|task|takeover|setup|power</code>。</p>
 
 <p>桌面与网页自动化直接复用 <code>agent-desktop</code> 与 <code>agent-browser</code> CLI（远端设备经 <code>pebble node exec</code> / <code>node_exec</code> 调用）：浏览器优先用 <code>agent-browser --auto-connect --pin-tab</code> 接管正在运行的 Chromium 标签页，连不上时按需回退到无头模式或 <code>--headed --profile ~/.pebble/browsers/&lt;bot-id&gt;</code>。</p>
 
@@ -138,12 +138,12 @@ pebble/
   <tr>
     <td><code>claude</code></td>
     <td>Claude Code</td>
-    <td>每个 Bot 维持常驻 <code>claude -p --input-format stream-json</code> 进程，自动桥接 <code>CLAUDE.md</code> → <code>@AGENTS.md</code> 并按进程注入 MCP 与系统提示词。</td>
+    <td>每个 Bot 维持常驻 <code>claude -p --input-format stream-json</code> 进程，自动桥接 <code>CLAUDE.md</code> → <code>@AGENTS.md</code>，按进程注入 MCP 与系统提示词，并支持可选原生 CLI 工作区沙箱（<code>workspaceSandbox</code>）。</td>
   </tr>
   <tr>
     <td><code>codex</code></td>
     <td>Codex</td>
-    <td>每个 Bot 池化复用 <code>codex app-server --stdio</code> JSON-RPC 2.0 进程（支持 <code>codex exec --json</code> 回退），支持交互式审批、提问与上下文压缩。</td>
+    <td>每个 Bot 池化复用 <code>codex app-server --stdio</code> JSON-RPC 2.0 进程（支持 <code>codex exec --json</code> 回退），支持交互式审批、提问、上下文压缩与可选原生工作区沙箱（<code>workspaceSandbox</code> → <code>workspace-write</code>）。</td>
   </tr>
   <tr>
     <td><code>pi</code></td>
@@ -181,6 +181,8 @@ pebble/
     <td>通过 <code>grok agent stdio</code> 接入 ACP stdio 协议，支持会话池、受限 MCP、首轮指令注入与尽力模型切换。</td>
   </tr>
 </table>
+
+<p><b>运行时配置与状态隔离：</b>Pebble 将托管 Harness 的运行时状态（SQLite 会话库、历史记录、外部 TUI hooks 与重型交互插件）统一隔离在 <code>state/harnesses/&lt;kind&gt;/</code> 下（<code>agy</code> 通过 <code>--gemini-dir</code>、<code>codex</code> 通过 <code>CODEX_HOME</code>、<code>qoder</code> 通过 <code>--config-dir</code>、<code>pi</code> 通过 <code>--session-dir</code>、<code>opencode</code> 通过 <code>state/opencode.db</code>），同时复用宿主机登录态与模型中转配置；<code>claude</code> 保留默认配置目录以维持 OAuth/Keychain 登录，改用参数级 <code>--settings</code> / <code>--strict-mcp-config</code> 隔离宿主 hooks 与无关 MCP。严格隔离任务（<code>ProbeMode</code>、<code>TextOnly</code>、<code>computer_use</code>、<code>Ephemeral</code>）使用一次性临时目录，不继承宿主 MCP、规则与插件。</p>
 
 </details>
 
@@ -308,7 +310,7 @@ macOS 桌面端采用「系统 `PATH` 优先、App 内置 `Contents/Resources/bi
 - `GET  /api/bots`（或 `/api/status`）：查看所有 Bot 状态与会话统计
 - `POST /api/bots`：热创建新 Bot
 - `GET  /api/bots/{id}`：查看 Bot 详情与 `AGENTS.md` 全文
-- `PATCH /api/bots/{id}`：在线修改 Bot 名称、简介、Harness、模型、绑定屏幕或焦点项目（`projectTarget`）
+- `PATCH /api/bots/{id}`：在线修改 Bot 名称、简介、Harness、模型、权限模式、可选原生工作区沙箱（`workspaceSandbox`，支持 `codex` / `claude`）、绑定屏幕或焦点项目（`projectTarget`）
 - `GET  /api/projects/{id}/context`、`GET /api/project-context`：从本地挂载、远端节点或 Hub 裸仓库镜像读取项目的 `AGENTS.md`/`CLAUDE.md`、规则、技能、子代理与关键文档索引
 - `GET  /api/bots/{id}/messages`：获取持久化聊天记录（支持 `?limit=`）
 - `POST /api/bots/{id}/message`：发送消息（支持 `fromBotId` / `hop` 跨 Bot 调用）
@@ -338,6 +340,10 @@ macOS 桌面端采用「系统 `PATH` 优先、App 内置 `Contents/Resources/bi
   <tr>
     <td><a href="DESIGN.md"><code>DESIGN.md</code></a></td>
     <td>Web UI 与桌面端共用的视觉系统、颜色 Token、圆角间距与动效规范。</td>
+  </tr>
+  <tr>
+    <td><a href="docs/peer-capability-mesh.md"><code>docs/peer-capability-mesh.md</code></a></td>
+    <td>多设备能力网格架构规范（QUIC 点对点连接、签名事件日志、按设备优先级与能力零代理路由、持久化任务状态机与原生工作区沙箱）。</td>
   </tr>
   <tr>
     <td><a href="config/bots.example.json"><code>config/bots.example.json</code></a></td>

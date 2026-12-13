@@ -15,7 +15,8 @@ import (
 var errLegacyStreamJSON = errors.New("agy emitted legacy stream-json instead of acp")
 
 type AgyHarness struct {
-	binary string
+	binary   string
+	stateDir string
 
 	pool    procPool[*agyProc]
 	acpPool procPool[*agyACPProc]
@@ -72,8 +73,13 @@ type agyEvent struct {
 }
 
 func NewAgyHarness() *AgyHarness {
+	return NewAgyHarnessWithStateDir("")
+}
+
+func NewAgyHarnessWithStateDir(stateDir string) *AgyHarness {
 	return &AgyHarness{
 		binary:       resolveAgyBin(),
+		stateDir:     strings.TrimSpace(stateDir),
 		acpSupported: make(map[string]bool),
 	}
 }
@@ -171,6 +177,10 @@ func (h *AgyHarness) ListCommands(_ context.Context, bot config.BotConfig) ([]Sl
 		local = append(local, scanSkillDirs(filepath.Join(home, ".gemini", "config", "skills"))...)
 		local = append(local, scanSkillDirs(filepath.Join(home, ".gemini", "antigravity", "builtin", "skills"))...)
 	}
+	if stateDir := effectiveHarnessStateDir(h.stateDir, "agy"); stateDir != "" {
+		local = append(local, scanSkillDirs(filepath.Join(stateDir, "config", "skills"))...)
+		local = append(local, scanSkillDirs(filepath.Join(stateDir, agyAppDataDir, "builtin", "skills"))...)
+	}
 	local = append(local, scanSharedSkills(bot.Workspace)...)
 	return mergeSlashCommands(cached, builtins, local), nil
 }
@@ -182,6 +192,9 @@ func (h *AgyHarness) ListAgents(_ context.Context, bot config.BotConfig) ([]Agen
 	}
 	if home, err := os.UserHomeDir(); err == nil {
 		local = append(local, scanAgentsDir(filepath.Join(home, ".gemini", "config", "agents"))...)
+	}
+	if stateDir := effectiveHarnessStateDir(h.stateDir, "agy"); stateDir != "" {
+		local = append(local, scanAgentsDir(filepath.Join(stateDir, "config", "agents"))...)
 	}
 	return mergeAgents(local), nil
 }

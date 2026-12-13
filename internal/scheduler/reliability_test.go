@@ -904,8 +904,12 @@ func TestWatchFailureBackoffChatErrorDedupAndRecovery(t *testing.T) {
 	fh.failEphemeral = errors.New("acp auth rejected")
 	fh.mu.Unlock()
 	t15 := advance(5 * time.Minute)
-	if run, err := s.executeWithSlotKind(context.Background(), "ops", sched, "schedule", "", t15, "interval"); err == nil || run == nil || run.Status != "error" {
+	run, err := s.executeWithSlotKind(context.Background(), "ops", sched, "schedule", "", t15, "interval")
+	if err == nil || run == nil || run.Status != "error" {
 		t.Fatalf("expected new probe output to bypass backoff, got run=%+v err=%v", run, err)
+	}
+	if wantTS := t15.UTC().Format(state.FixedWidthUTCFormat); run.StartedAt != wantTS {
+		t.Fatalf("expected error run StartedAt=%q (scheduler clock), got %q", wantTS, run.StartedAt)
 	}
 	if fh.callCount() != 4 {
 		t.Fatalf("expected 4 LLM calls on new probe hash, got %d", fh.callCount())
@@ -927,6 +931,9 @@ func TestWatchFailureBackoffChatErrorDedupAndRecovery(t *testing.T) {
 	lastRun, ok := store.LatestRoutineRun("ops", "dns-watch")
 	if !ok || lastRun.Status != "silent" {
 		t.Fatalf("expected silent recovery run recorded after error -> empty watch, got ok=%v run=%+v", ok, lastRun)
+	}
+	if wantTS := t20.UTC().Format(state.FixedWidthUTCFormat); lastRun.StartedAt != wantTS {
+		t.Fatalf("expected silent recovery run StartedAt=%q, got %q", wantTS, lastRun.StartedAt)
 	}
 	if sts, err := h.Status("ops"); err != nil || len(sts) != 1 || sts[0].RoutineErrorCount != 0 {
 		t.Fatalf("expected RoutineErrorCount=0 after watch recovery, got %+v err=%v", sts, err)

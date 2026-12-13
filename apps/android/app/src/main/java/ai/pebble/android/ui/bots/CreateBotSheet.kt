@@ -60,6 +60,7 @@ import ai.pebble.android.ui.theme.MonoFont
 import ai.pebble.android.ui.theme.PebbleDimens
 import ai.pebble.android.ui.theme.PebbleFont
 import ai.pebble.android.ui.theme.PebbleIcons
+import ai.pebble.android.ui.theme.PebbleSwitch
 import ai.pebble.android.ui.theme.SectionCard
 import ai.pebble.android.ui.theme.SectionHeader
 import ai.pebble.android.ui.theme.StatusTextBanner
@@ -87,6 +88,7 @@ fun CreateBotSheet(
     var harnessTouched by remember { mutableStateOf(false) }
     var permMode by remember { mutableStateOf("auto") }
     var permModeTouched by remember { mutableStateOf(false) }
+    var workspaceSandbox by remember { mutableStateOf(false) }
     var model by remember { mutableStateOf("") }
     var loadingModelsFor by remember { mutableStateOf(setOf<String>()) }
     var instructions by remember { mutableStateOf("") }
@@ -142,6 +144,9 @@ fun CreateBotSheet(
             loadCands(harness)
         }
         permMode = store.clampPermissionMode(permMode, harness)
+        if (!store.supportsNativeSandbox(harness)) {
+            workspaceSandbox = false
+        }
     }
 
     fun create() {
@@ -165,6 +170,7 @@ fun CreateBotSheet(
         } else {
             null
         }
+        val sandboxSupported = store.supportsNativeSandbox(harness)
         val request = CreateBotRequest(
             id = id,
             name = n,
@@ -174,6 +180,7 @@ fun CreateBotSheet(
             harness = harness,
             model = model.trim().takeIf { it.isNotEmpty() },
             permissionMode = store.clampPermissionMode(permMode, harness),
+            workspaceSandbox = if (sandboxSupported && workspaceSandbox) true else null,
             instructions = instructions.trim().takeIf { it.isNotEmpty() },
             allowedProjects = allowedList,
         )
@@ -424,6 +431,37 @@ fun CreateBotSheet(
                                     modifier = Modifier.padding(horizontal = 4.dp),
                                 )
                             }
+                        }
+
+                        val sandboxSupported = store.supportsNativeSandbox(harness)
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 4.dp, vertical = 4.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                Text(
+                                    text = store.t("botWorkspaceSandbox"),
+                                    color = if (sandboxSupported) p.text2 else p.mute,
+                                    fontSize = PebbleFont.body,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                PebbleSwitch(
+                                    checked = sandboxSupported && workspaceSandbox,
+                                    enabled = sandboxSupported,
+                                    onCheckedChange = { workspaceSandbox = it },
+                                )
+                            }
+                            Text(
+                                text = store.t(if (sandboxSupported) "botWorkspaceSandboxHint" else "botWorkspaceSandboxUnsupported"),
+                                color = p.mute,
+                                fontSize = PebbleFont.caption,
+                            )
                         }
 
                         ModelInputWithMenu(

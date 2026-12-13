@@ -2415,11 +2415,7 @@ func (h *Hub) startRippleWatchdog() {
 }
 
 func (h *Hub) checkStalledRipples() {
-	now := time.Now().UTC()
-	if h.nowFunc != nil {
-		now = h.nowFunc().UTC()
-	}
-	h.checkStalledRipplesAt(now)
+	h.checkStalledRipplesAt(h.now().UTC())
 }
 
 func (h *Hub) checkStalledRipplesAt(now time.Time) {

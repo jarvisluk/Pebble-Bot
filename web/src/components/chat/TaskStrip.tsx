@@ -4,6 +4,7 @@ import { translate } from '../../lib/i18n';
 import { formatDurationMs } from '../../lib/theme';
 import {
   activeTasksForStrip,
+  formatTaskPlacement,
   isRippleActive,
   isSubBotRunning,
   resolveRemoteDeviceName,
@@ -150,6 +151,7 @@ export const TaskStrip: React.FC<TaskStripProps> = ({
             {standaloneActiveTasks.map((task) => {
               const tone = taskStatusTone(task.status);
               const remoteName = resolveRemoteDeviceName(task.deviceId, nodes);
+              const placement = formatTaskPlacement(task, nodes, t);
               const liveTool = taskToolMap[task.id] || '';
               const elapsed = formatDurationMs(taskElapsedMs(task, nowMs));
               const statusKey = `taskStatus_${task.status}`;
@@ -173,9 +175,29 @@ export const TaskStrip: React.FC<TaskStripProps> = ({
                     <div className="task-card-main">
                       <div className="task-card-top">
                         <span className="task-card-title">{subBotLabel(task)}</span>
-                        {remoteName && <span className="task-pill device">{remoteName}</span>}
+                        {placement ? (
+                          placement.isSplit ? (
+                            <span className="task-pill device" title={placement.reason}>
+                              {placement.summary}
+                            </span>
+                          ) : (
+                            <>
+                              {placement.mode === 'remote_same_peer' && placement.targetDeviceLabel && (
+                                <span className="task-pill device">{placement.targetDeviceLabel}</span>
+                              )}
+                              <span className="task-pill" title={placement.reason}>
+                                {placement.modeLabel}
+                              </span>
+                            </>
+                          )
+                        ) : (
+                          remoteName && <span className="task-pill device">{remoteName}</span>
+                        )}
                       </div>
                       <div className="task-card-meta">
+                        {placement?.isSplit && (
+                          <span className="task-pill">{placement.modeLabel}</span>
+                        )}
                         {task.harness && <span>{task.harness}</span>}
                         {liveTool && (
                           <span className="task-card-tool">

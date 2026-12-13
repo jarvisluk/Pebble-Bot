@@ -37,6 +37,13 @@ func installedHarnessList(from hub: HubStore) -> [HarnessInfo] {
 }
 
 @MainActor
+func harnessDisplayLabel(_ rawId: String?, from hub: HubStore) -> String {
+    let key = (rawId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !key.isEmpty else { return "" }
+    return hub.settings?.harnesses?.first(where: { $0.id == key })?.title ?? key
+}
+
+@MainActor
 func harnessLabelForSelection(_ id: String, from hub: HubStore) -> String {
     if id.isEmpty { return hub.t("notInstalled") }
     let h = hub.settings?.harnesses?.first(where: { $0.id == id })

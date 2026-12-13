@@ -129,6 +129,8 @@ class PebbleStore(context: Context) {
         internal set
     var clusterStatus by mutableStateOf<ClusterStatus?>(null)
         internal set
+    var meshStatus by mutableStateOf<MeshStatus?>(null)
+        internal set
     var syncConflicts by mutableStateOf<List<SyncConflictDetail>>(emptyList())
         internal set
     var activeDesktopTarget by mutableStateOf(ActiveDesktopTarget(target = "local"))
@@ -288,6 +290,8 @@ class PebbleStore(context: Context) {
     internal var messageUpdateSeq = 0
     internal val messageUpdatedVer = mutableMapOf<String, Int>()
     internal var sseGen = 0
+    internal var resyncInFlight = false
+    internal var resyncPending = false
     internal val persistCacheJobs = mutableMapOf<String, Job>()
 
     init {
@@ -855,7 +859,12 @@ class PebbleStore(context: Context) {
     suspend fun startHarnessLogin(harness: String) : SetupTaskStatus = startHarnessLoginImpl(harness)
     suspend fun getHarnessLoginStatus(harness: String) : SetupTaskStatus = getHarnessLoginStatusImpl(harness)
     suspend fun setDesktopWorker(harness: String, model: String) = setDesktopWorkerImpl(harness, model)
+    suspend fun updateLocalNodePriority(priorityTier: String, priorityWeight: Int? = null): SettingsData =
+        updateLocalNodePriorityImpl(priorityTier, priorityWeight)
     suspend fun refreshNodes() = refreshNodesImpl()
+    suspend fun updateNodePriority(nodeId: String, priorityTier: String, priorityWeight: Int? = null): NodeInfo? =
+        updateNodePriorityImpl(nodeId, priorityTier, priorityWeight)
+    suspend fun refreshMeshStatus(): MeshStatus? = refreshMeshStatusImpl()
 
     suspend fun refreshProjects(): List<ProjectView> = refreshProjectsImpl()
     suspend fun refreshProject(id: String): ProjectView = refreshProjectImpl(id)
@@ -939,6 +948,7 @@ class PebbleStore(context: Context) {
     suspend fun resolveTakeover(id: String) = resolveTakeoverImpl(id)
     suspend fun replyQuestion(id: String, answers: Map<String, Any?>, cancelled: Boolean) = replyQuestionImpl(id, answers, cancelled)
     fun harnessInfo(id: String?) : HarnessInfo? = harnessInfoImpl(id)
+    fun supportsNativeSandbox(harnessId: String?): Boolean = supportsNativeSandboxImpl(harnessId)
     fun supportedPermissionModes(harnessId: String?) : List<String> = supportedPermissionModesImpl(harnessId)
     fun clampPermissionMode(raw: String?, harnessId: String?) : String = clampPermissionModeImpl(raw, harnessId)
     fun permissionModeLabel(raw: String?) : String? = permissionModeLabelImpl(raw)

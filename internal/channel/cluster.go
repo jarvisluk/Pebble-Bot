@@ -3,6 +3,7 @@ package channel
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -20,6 +21,7 @@ import (
 
 	"bot-hub/internal/cluster"
 	"bot-hub/internal/config"
+	"bot-hub/internal/mesh"
 	"bot-hub/internal/project"
 	"bot-hub/internal/protocol"
 	"bot-hub/internal/state"
@@ -50,6 +52,8 @@ type clusterHostView struct {
 	LastSyncAt          string            `json:"lastSyncAt,omitempty"`
 	AllowPeerView       bool              `json:"allowPeerView"`
 	AllowPeerControl    bool              `json:"allowPeerControl"`
+	PriorityTier        string            `json:"priorityTier,omitempty"`
+	PriorityWeight      int               `json:"priorityWeight,omitempty"`
 	ActiveBots          []clusterBotBadge `json:"activeBots,omitempty"`
 }
 
@@ -74,6 +78,11 @@ type clusterNodeView struct {
 	CompatReason        string            `json:"compatReason,omitempty"`
 	RequiredVersion     string            `json:"requiredVersion,omitempty"`
 	Online              bool              `json:"online"`
+	PriorityTier        string            `json:"priorityTier,omitempty"`
+	PriorityWeight      int               `json:"priorityWeight,omitempty"`
+	ActiveTaskCount     int               `json:"activeTaskCount,omitempty"`
+	OnBattery           bool              `json:"onBattery,omitempty"`
+	RTTMs               int               `json:"rttMs,omitempty"`
 	Permissions         []string          `json:"permissions,omitempty"`
 	Workspaces          []any             `json:"workspaces,omitempty"`
 	MaxPermissionMode   string            `json:"maxPermissionMode,omitempty"`
@@ -135,6 +144,10 @@ type peerProbeResult struct {
 	minPeerVersion      string
 	updateState         string
 	selfBundleSupported bool
+	meshPeerID          string
+	meshListenAddrs     []string
+	meshRelayAddr       string
+	meshLink            string
 }
 
 func (s *HTTPServer) probePeerClusterStatus(ctx context.Context, p config.SyncPeerConfig) peerProbeResult {
@@ -183,6 +196,13 @@ func (s *HTTPServer) probePeerClusterStatus(ctx context.Context, p config.SyncPe
 			IsSelf              bool   `json:"isSelf"`
 			Online              bool   `json:"online"`
 		} `json:"hosts"`
+		Mesh struct {
+			Enabled     bool     `json:"enabled"`
+			PeerID      string   `json:"peerId"`
+			Link        string   `json:"link"`
+			ListenAddrs []string `json:"listenAddrs"`
+			RelayAddr   string   `json:"relayAddr"`
+		} `json:"mesh"`
 	}
 	if json.Unmarshal(raw, &payload) != nil {
 		return peerProbeResult{online: true}
@@ -233,6 +253,13 @@ func (s *HTTPServer) probePeerClusterStatus(ctx context.Context, p config.SyncPe
 	}
 	if !res.activeHostOnline && activeID != "" && activeID == p.ID && role == cluster.RoleActive {
 		res.activeHostOnline = true
+	}
+	if payload.Mesh.Enabled && strings.TrimSpace(payload.Mesh.PeerID) != "" {
+		res.meshPeerID = strings.TrimSpace(payload.Mesh.PeerID)
+		res.meshListenAddrs = append([]string(nil), payload.Mesh.ListenAddrs...)
+		res.meshRelayAddr = strings.TrimSpace(payload.Mesh.RelayAddr)
+		res.meshLink = strings.TrimSpace(payload.Mesh.Link)
+		s.recordDiscoveredPeerMesh(p, res.meshPeerID, res.meshListenAddrs, res.meshLink)
 	}
 	return res
 }
@@ -453,6 +480,15 @@ func (s *HTTPServer) handleClusterStatus(w http.ResponseWriter, r *http.Request)
 	if selfVersion == "" {
 		selfVersion = protocol.AppVersion
 	}
+	var selfNodeSettings struct {
+		PriorityTier   string
+		PriorityWeight int
+	}
+	if s.hub != nil {
+		ns := s.hub.NodeSettings()
+		selfNodeSettings.PriorityTier = ns.PriorityTier
+		selfNodeSettings.PriorityWeight = ns.PriorityWeight
+	}
 
 	hosts := []clusterHostView{
 		{
@@ -474,6 +510,8 @@ func (s *HTTPServer) handleClusterStatus(w http.ResponseWriter, r *http.Request)
 			LastSyncAt:          lastSyncAt,
 			AllowPeerView:       s.peerDesktopViewAllowed(),
 			AllowPeerControl:    s.peerDesktopControlAllowed(),
+			PriorityTier:        selfNodeSettings.PriorityTier,
+			PriorityWeight:      selfNodeSettings.PriorityWeight,
 			ActiveBots:          botsByDevice[selfHostID],
 		},
 	}
@@ -556,6 +594,11 @@ func (s *HTTPServer) handleClusterStatus(w http.ResponseWriter, r *http.Request)
 			CompatReason:        n.CompatReason,
 			RequiredVersion:     n.RequiredVersion,
 			Online:              n.Connected,
+			PriorityTier:        n.PriorityTier,
+			PriorityWeight:      n.PriorityWeight,
+			ActiveTaskCount:     n.ActiveTaskCount,
+			OnBattery:           n.OnBattery,
+			RTTMs:               n.RTTMs,
 			Permissions:         n.Permissions,
 			Workspaces:          wsList,
 			MaxPermissionMode:   n.MaxPermissionMode,
@@ -611,6 +654,7 @@ func (s *HTTPServer) handleClusterStatus(w http.ResponseWriter, r *http.Request)
 		"lastSync":         syncSt.LastSync,
 		"lastMergeSummary": lastMergeSummary,
 		"lastMergedAt":     lastMergedAt,
+		"mesh":             s.meshStatus(),
 	})
 }
 
@@ -940,6 +984,15 @@ func (s *HTTPServer) syncClusterManifest(adoptClusterID string, extraHost *clust
 	}
 	if rid := strings.TrimSpace(revokedHostID); rid != "" && rid != selfHostID {
 		revokedSet[rid] = true
+		if prevHost, ok := prevHostsByID[rid]; ok && strings.TrimSpace(prevHost.PubKey) != "" {
+			if rawKey, err := base64.StdEncoding.DecodeString(strings.TrimSpace(prevHost.PubKey)); err == nil && len(rawKey) == 32 {
+				var pid mesh.PeerID
+				copy(pid[:], rawKey)
+				if !pid.IsZero() && s.hub != nil {
+					s.hub.RevokeMeshPeer(pid)
+				}
+			}
+		}
 	}
 	var nextRevoked []string
 	if len(revokedSet) > 0 {
@@ -1022,6 +1075,63 @@ func (s *HTTPServer) persistManifestLocked(m cluster.ClusterManifest) {
 			_ = s.hub.Store().SetMeta(clusterManifestMetaKey, string(raw))
 		}
 	}
+	if s.hub != nil {
+		for _, rid := range m.RevokedHostIDs {
+			if pid, err := mesh.ParsePeerID(rid); err == nil {
+				s.hub.RevokeMeshPeer(pid)
+			} else if rawKey, err := base64.StdEncoding.DecodeString(strings.TrimSpace(rid)); err == nil && len(rawKey) == 32 {
+				var pid mesh.PeerID
+				copy(pid[:], rawKey)
+				if !pid.IsZero() {
+					s.hub.RevokeMeshPeer(pid)
+				}
+			}
+		}
+	}
+}
+
+func (s *HTTPServer) isMeshPeerRevoked(peer mesh.PeerID) bool {
+	if s == nil || peer.IsZero() {
+		return false
+	}
+	s.clusterMu.Lock()
+	var m cluster.ClusterManifest
+	hasManifest := false
+	if s.manifestState != nil {
+		m = *s.manifestState
+		hasManifest = true
+	} else if s.hub != nil && s.hub.Store() != nil {
+		if raw := strings.TrimSpace(s.hub.Store().GetMeta(clusterManifestMetaKey)); raw != "" {
+			if json.Unmarshal([]byte(raw), &m) == nil && m.ClusterID != "" {
+				hasManifest = true
+			}
+		}
+	}
+	s.clusterMu.Unlock()
+	if !hasManifest || len(m.RevokedHostIDs) == 0 {
+		return false
+	}
+	peerHex := strings.ToLower(peer.String())
+	peerB64 := base64.StdEncoding.EncodeToString(peer[:])
+	revokedSet := make(map[string]struct{}, len(m.RevokedHostIDs))
+	for _, raw := range m.RevokedHostIDs {
+		id := strings.TrimSpace(raw)
+		if id == "" {
+			continue
+		}
+		if strings.EqualFold(id, peerHex) || id == peerB64 {
+			return true
+		}
+		revokedSet[id] = struct{}{}
+	}
+	for _, host := range m.Hosts {
+		if strings.TrimSpace(host.PubKey) == peerB64 {
+			if _, ok := revokedSet[strings.TrimSpace(host.HostID)]; ok {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (s *HTTPServer) handleClusterManifest(w http.ResponseWriter, _ *http.Request) {
@@ -1541,6 +1651,15 @@ func (s *HTTPServer) syncConfiguredPeers(ctx context.Context, direction string) 
 			continue
 		}
 		peerOK := false
+		if s.hub.MeshSync() != nil {
+			if pid, ok := s.resolvePeerMeshID(pctx, p); ok {
+				if mres, merr := s.syncPeerViaMesh(pctx, p.ID, pid); merr == nil {
+					peerOK = true
+					totalMsgs += mres.ReplayedMessages
+					totalFiles += mres.MediaBlobsMaterialized
+				}
+			}
+		}
 		if direction == "pull" || direction == "both" {
 			sum, serr := svc.PullFromPeer(pctx, cli, base, tok)
 			if serr == nil {

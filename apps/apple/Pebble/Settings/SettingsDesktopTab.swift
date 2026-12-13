@@ -38,7 +38,7 @@ struct SettingsDesktopTab: View {
             if let bk = local.backend, !bk.isEmpty { return bk }
             if local.supported == false { return hub.t("unavailable") }
         }
-        return hub.isConnected ? "WebRTC / H.265·H.264" : hub.t("checking")
+        return hub.isConnected ? "QUIC / H.265·H.264" : hub.t("checking")
     }
 
     private var deskDirty: Bool {

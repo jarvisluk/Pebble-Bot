@@ -7,7 +7,7 @@ import (
 )
 
 const routineRunSelectCols = `
-  id, bot_id, routine_id, routine_name, trigger, status, delivery, model,
+  id, bot_id, routine_id, routine_name, trigger, status, delivery, harness, model,
   output, error, duration_ms, cost_usd, input_tokens, output_tokens,
   started_at, finished_at, injected_at, slot_key
 `
@@ -22,6 +22,7 @@ func scanRoutineRunRow(scanner interface{ Scan(...any) error }) (RoutineRun, err
 		&r.Trigger,
 		&r.Status,
 		&r.Delivery,
+		&r.Harness,
 		&r.Model,
 		&r.Output,
 		&r.Error,
@@ -65,8 +66,8 @@ func (s *Store) RecordRoutineRun(run RoutineRun) (RoutineRun, error) {
 
 	if _, err := s.db.Exec(`
 		INSERT INTO routine_runs(`+routineRunSelectCols+`)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, run.ID, run.BotID, run.RoutineID, run.RoutineName, run.Trigger, run.Status, run.Delivery, run.Model,
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, run.ID, run.BotID, run.RoutineID, run.RoutineName, run.Trigger, run.Status, run.Delivery, run.Harness, run.Model,
 		run.Output, run.Error, run.DurationMs, run.CostUSD, run.InputTokens, run.OutputTokens,
 		run.StartedAt, run.FinishedAt, run.InjectedAt, run.SlotKey); err != nil {
 		return run, err

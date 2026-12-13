@@ -1,0 +1,748 @@
+package hub
+
+import (
+	"bot-hub/internal/cluster"
+	"bot-hub/internal/config"
+	"bot-hub/internal/eventlog"
+	"bot-hub/internal/execplane"
+	"bot-hub/internal/mesh"
+	"bot-hub/internal/node"
+	"bot-hub/internal/protocol"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+)
+
+const hubClusterManifestMetaKey = "cluster_manifest"
+
+// MeshStatus describes the read-only live status of the Hub's Peer Capability Mesh runtime.
+type MeshStatus struct {
+	Enabled        bool     `json:"enabled"`
+	PeerID         string   `json:"peerId,omitempty"`
+	Link           string   `json:"link,omitempty"`
+	ListenAddrs    []string `json:"listenAddrs"`
+	RelayAddr      string   `json:"relayAddr,omitempty"`
+	ConnectedPeers []string `json:"connectedPeers"`
+	EventLogCount  int64    `json:"eventLogCount"`
+	Error          string   `json:"error,omitempty"`
+}
+
+func (h *Hub) meshStateDir() string {
+	if h == nil {
+		return ""
+	}
+	dbPath := ""
+	if h.store != nil {
+		dbPath = h.store.DBPath()
+	}
+	h.lanesMu.RLock()
+	cfg := h.cfg
+	h.lanesMu.RUnlock()
+	return config.StateDir(cfg, dbPath)
+}
+
+// MeshNode returns the live QUIC mesh.Node, or nil if the mesh is disabled or not started.
+func (h *Hub) MeshNode() *mesh.Node {
+	if h == nil {
+		return nil
+	}
+	h.meshMu.Lock()
+	defer h.meshMu.Unlock()
+	return h.meshNode
+}
+
+// MeshSync returns the live eventlog.MeshSync mounted on the Hub's mesh.Node, if running.
+func (h *Hub) MeshSync() *eventlog.MeshSync {
+	if h == nil {
+		return nil
+	}
+	h.meshMu.Lock()
+	defer h.meshMu.Unlock()
+	return h.meshSync
+}
+
+// MeshSSHServer returns the embedded SSH server mounted on StreamSSH, if running.
+func (h *Hub) MeshSSHServer() *mesh.SSHServer {
+	if h == nil {
+		return nil
+	}
+	h.meshMu.Lock()
+	defer h.meshMu.Unlock()
+	return h.meshSSH
+}
+
+func (h *Hub) MeshTurnServer() *execplane.MeshTurnServer {
+	if h == nil {
+		return nil
+	}
+	h.meshMu.Lock()
+	defer h.meshMu.Unlock()
+	return h.meshTurnSrv
+}
+
+func (h *Hub) IsMeshPeerRevoked(peer mesh.PeerID) bool {
+	return h.isMeshPeerRevoked(peer)
+}
+
+func (h *Hub) RegisterDeviceMeshPeer(deviceID string, peer mesh.PeerID, addrs ...string) {
+	if h == nil || peer.IsZero() {
+		return
+	}
+	id := strings.ToLower(strings.TrimSpace(deviceID))
+	h.meshMu.Lock()
+	mn := h.meshNode
+	if id != "" {
+		if h.meshDevicePeers == nil {
+			h.meshDevicePeers = make(map[string]mesh.PeerID)
+		}
+		h.meshDevicePeers[id] = peer
+	}
+	h.meshMu.Unlock()
+	if mn != nil && len(addrs) > 0 && peer != mn.PeerID() {
+		mn.AddPeer(peer, addrs...)
+	}
+}
+
+func (h *Hub) ResolveDeviceMeshPeer(deviceID string) (mesh.PeerID, bool) {
+	if h == nil {
+		return mesh.ZeroPeerID, false
+	}
+	id := strings.TrimSpace(deviceID)
+	if id == "" || strings.EqualFold(id, "local") {
+		return mesh.ZeroPeerID, false
+	}
+	mn := h.MeshNode()
+	notSelf := func(p mesh.PeerID) bool {
+		if p.IsZero() {
+			return false
+		}
+		if mn != nil && p == mn.PeerID() {
+			return false
+		}
+		return true
+	}
+
+	if parsed, err := mesh.ParsePeerID(id); err == nil && notSelf(parsed) {
+		return parsed, true
+	}
+
+	h.meshMu.Lock()
+	mapped := h.meshDevicePeers[strings.ToLower(id)]
+	h.meshMu.Unlock()
+	if notSelf(mapped) {
+		return mapped, true
+	}
+
+	if h.nodes != nil {
+		if info, ok := h.nodes.Get(id); ok && strings.TrimSpace(info.MeshPeerID) != "" {
+			if parsed, err := mesh.ParsePeerID(info.MeshPeerID); err == nil && notSelf(parsed) {
+				if mn != nil && len(info.MeshListenAddrs) > 0 {
+					mn.AddPeer(parsed, info.MeshListenAddrs...)
+				}
+				return parsed, true
+			}
+		}
+	}
+	return mesh.ZeroPeerID, false
+}
+
+func (h *Hub) HasRemoteMeshPeer(deviceID string) bool {
+	if h == nil || h.MeshNode() == nil {
+		return false
+	}
+	_, ok := h.ResolveDeviceMeshPeer(deviceID)
+	return ok
+}
+
+// MeshManifest returns the Hub's mesh peer revocation manifest.
+func (h *Hub) MeshManifest() *mesh.ClusterManifest {
+	if h == nil {
+		return nil
+	}
+	h.meshMu.Lock()
+	defer h.meshMu.Unlock()
+	if h.meshManifest == nil {
+		h.meshManifest = mesh.NewClusterManifest()
+	}
+	return h.meshManifest
+}
+
+// RevokeMeshPeer marks peer as revoked and immediately disconnects any active QUIC session.
+func (h *Hub) RevokeMeshPeer(peer mesh.PeerID) {
+	if h == nil || peer.IsZero() {
+		return
+	}
+	h.meshMu.Lock()
+	if h.meshManifest == nil {
+		h.meshManifest = mesh.NewClusterManifest()
+	}
+	h.meshManifest.Revoke(peer)
+	mn := h.meshNode
+	h.meshMu.Unlock()
+	if mn != nil {
+		mn.DisconnectPeer(peer)
+	}
+}
+
+// SetMeshRevocationChecker registers a dynamic revocation callback (for example,
+// backed by HTTPServer's signed cluster.ClusterManifest).
+func (h *Hub) SetMeshRevocationChecker(fn func(mesh.PeerID) bool) {
+	if h == nil {
+		return
+	}
+	h.meshMu.Lock()
+	h.meshRevokedFn = fn
+	h.meshMu.Unlock()
+}
+
+// OnMeshReady registers a callback invoked once the live mesh.Node is started.
+// If the mesh.Node is already running, fn is invoked immediately.
+func (h *Hub) OnMeshReady(fn func(*mesh.Node)) {
+	if h == nil || fn == nil {
+		return
+	}
+	h.meshMu.Lock()
+	if h.meshClosed {
+		h.meshMu.Unlock()
+		return
+	}
+	mn := h.meshNode
+	if mn == nil {
+		h.meshReadyHooks = append(h.meshReadyHooks, fn)
+		h.meshMu.Unlock()
+		return
+	}
+	h.meshMu.Unlock()
+	fn(mn)
+}
+
+func clusterManifestRevokesPeer(m cluster.ClusterManifest, peer mesh.PeerID) bool {
+	if peer.IsZero() || len(m.RevokedHostIDs) == 0 {
+		return false
+	}
+	peerHex := strings.ToLower(peer.String())
+	peerB64 := base64.StdEncoding.EncodeToString(peer[:])
+	revokedSet := make(map[string]struct{}, len(m.RevokedHostIDs))
+	for _, raw := range m.RevokedHostIDs {
+		id := strings.TrimSpace(raw)
+		if id == "" {
+			continue
+		}
+		if strings.EqualFold(id, peerHex) || id == peerB64 {
+			return true
+		}
+		revokedSet[id] = struct{}{}
+	}
+	for _, host := range m.Hosts {
+		if strings.TrimSpace(host.PubKey) == peerB64 {
+			if _, ok := revokedSet[strings.TrimSpace(host.HostID)]; ok {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (h *Hub) isMeshPeerRevoked(peer mesh.PeerID) bool {
+	if h == nil || peer.IsZero() {
+		return false
+	}
+	h.meshMu.Lock()
+	manifest := h.meshManifest
+	hook := h.meshRevokedFn
+	h.meshMu.Unlock()
+
+	if manifest != nil && manifest.IsRevoked(peer) {
+		return true
+	}
+	if hook != nil && hook(peer) {
+		return true
+	}
+	if h.store != nil {
+		if raw := strings.TrimSpace(h.store.GetMeta(hubClusterManifestMetaKey)); raw != "" {
+			var cm cluster.ClusterManifest
+			if json.Unmarshal([]byte(raw), &cm) == nil && clusterManifestRevokesPeer(cm, peer) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// StartMesh starts the userland QUIC mesh.Node, attaches eventlog.MeshSync
+// (StreamEventSync, StreamBlobCAS, StreamGitPack) and embedded StreamSSH with
+// fail-closed workspace authorization. Calling StartMesh when already started
+// or when MeshConfig.Enabled is explicitly false is a no-op returning nil.
+func (h *Hub) StartMesh() error {
+	if h == nil {
+		return errors.New("hub is nil")
+	}
+	if h.isClosed() {
+		return ErrHubClosed
+	}
+
+	h.lanesMu.RLock()
+	var meshCfg *config.MeshConfig
+	if h.cfg != nil {
+		meshCfg = h.cfg.Mesh
+	}
+	h.lanesMu.RUnlock()
+
+	if !meshCfg.IsEnabled() {
+		return nil
+	}
+
+	h.meshStartMu.Lock()
+	defer h.meshStartMu.Unlock()
+
+	h.meshMu.Lock()
+	if h.meshClosed || h.isClosed() {
+		h.meshMu.Unlock()
+		return ErrHubClosed
+	}
+	if h.meshNode != nil {
+		h.meshMu.Unlock()
+		return nil
+	}
+	if h.meshManifest == nil {
+		h.meshManifest = mesh.NewClusterManifest()
+	}
+	manifest := h.meshManifest
+	h.meshMu.Unlock()
+
+	stateDir := h.meshStateDir()
+	var (
+		id  *mesh.Identity
+		err error
+	)
+	if stateDir != "" {
+		id, err = mesh.LoadOrCreateIdentity(stateDir)
+	} else {
+		id, err = mesh.GenerateIdentity()
+	}
+	if err != nil {
+		h.setMeshStartError(err)
+		return fmt.Errorf("init mesh identity: %w", err)
+	}
+
+	evLog := h.EventLog()
+	openedEvLog := false
+	if evLog == nil {
+		evPath := ":memory:"
+		if stateDir != "" {
+			evPath = filepath.Join(stateDir, "eventlog.db")
+		}
+		evLog, err = h.OpenEventLog(evPath, id.PrivateKey)
+		if err != nil {
+			h.setMeshStartError(err)
+			return fmt.Errorf("open mesh eventlog: %w", err)
+		}
+		openedEvLog = true
+	}
+
+	var relay mesh.RelayTransport
+	relayAddr := meshCfg.EffectiveRelayAddr()
+	if relayAddr != "" {
+		rc, rerr := mesh.NewUDPRelayClient(id.PeerID, relayAddr)
+		if rerr != nil {
+			h.setMeshStartError(rerr)
+			return fmt.Errorf("connect mesh udp relay: %w", rerr)
+		}
+		relay = rc
+	}
+
+	listenAddr := meshCfg.EffectiveListenAddr()
+	mn, err := mesh.NewNode(mesh.NodeConfig{
+		Identity:   id,
+		ListenAddr: listenAddr,
+		Relay:      relay,
+		Manifest:   manifest,
+		IsRevoked:  h.isMeshPeerRevoked,
+	})
+	if err != nil {
+		if relay != nil {
+			_ = relay.Close()
+		}
+		h.setMeshStartError(err)
+		return fmt.Errorf("start mesh node: %w", err)
+	}
+
+	ms, err := eventlog.NewMeshSync(mn, evLog, eventlog.WithGitPackAuthorizer(h.authorizeMeshGitPack))
+	if err != nil {
+		_ = mn.Close()
+		if relay != nil {
+			_ = relay.Close()
+		}
+		h.setMeshStartError(err)
+		return fmt.Errorf("mount mesh eventlog sync: %w", err)
+	}
+
+	sshSrv, err := mesh.NewSSHServer(id, h.authorizeMeshSSH)
+	if err != nil {
+		ms.Close()
+		_ = mn.Close()
+		if relay != nil {
+			_ = relay.Close()
+		}
+		h.setMeshStartError(err)
+		return fmt.Errorf("init embedded mesh ssh: %w", err)
+	}
+	sshSrv.AttachToNode(mn)
+
+	turnSrv := execplane.NewMeshTurnServer(h.ExecPlane().Local(), h.authorizeMeshAgentTurn)
+	turnSrv.AttachToNode(mn)
+
+	var hooks []func(*mesh.Node)
+	h.meshMu.Lock()
+	if h.meshClosed || h.isClosed() || h.meshNode != nil {
+		wasClosed := h.meshClosed || h.isClosed()
+		h.meshMu.Unlock()
+		turnSrv.Close()
+		sshSrv.Close()
+		ms.Close()
+		_ = mn.Close()
+		if relay != nil {
+			_ = relay.Close()
+		}
+		if wasClosed && openedEvLog && evLog != nil {
+			_ = evLog.Close()
+		}
+		if wasClosed {
+			return ErrHubClosed
+		}
+		return nil
+	}
+	h.meshIdentity = id
+	h.meshNode = mn
+	h.meshSync = ms
+	h.meshSSH = sshSrv
+	h.meshTurnSrv = turnSrv
+	h.meshRelay = relay
+	h.meshErr = ""
+	if len(h.meshReadyHooks) > 0 {
+		hooks = make([]func(*mesh.Node), len(h.meshReadyHooks))
+		copy(hooks, h.meshReadyHooks)
+		h.meshReadyHooks = nil
+	}
+	h.meshMu.Unlock()
+
+	for _, fn := range hooks {
+		fn(mn)
+	}
+
+	addrStr := ""
+	if la := mn.LocalAddr(); la != nil {
+		addrStr = la.String()
+	}
+	log.Printf("[mesh] started peer=%s listen=%s", id.PeerID.ShortString(), addrStr)
+	return nil
+}
+
+func (h *Hub) setMeshStartError(err error) {
+	if h == nil || err == nil {
+		return
+	}
+	h.meshMu.Lock()
+	h.meshErr = err.Error()
+	h.meshMu.Unlock()
+}
+
+// MeshStatus returns a read-only snapshot of the live mesh runtime status.
+func (h *Hub) MeshStatus() MeshStatus {
+	st := MeshStatus{
+		ListenAddrs:    []string{},
+		ConnectedPeers: []string{},
+	}
+	if h == nil {
+		return st
+	}
+
+	h.lanesMu.RLock()
+	var relayAddr string
+	if h.cfg != nil && h.cfg.Mesh != nil {
+		relayAddr = h.cfg.Mesh.EffectiveRelayAddr()
+	}
+	h.lanesMu.RUnlock()
+	st.RelayAddr = relayAddr
+
+	h.meshMu.Lock()
+	mn := h.meshNode
+	meshErr := h.meshErr
+	h.meshMu.Unlock()
+
+	if evLog := h.EventLog(); evLog != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		if count, err := evLog.CountEvents(ctx); err == nil {
+			st.EventLogCount = count
+		}
+		cancel()
+	}
+
+	if mn == nil {
+		st.Error = meshErr
+		return st
+	}
+
+	st.Enabled = true
+	st.PeerID = mn.PeerID().String()
+	st.Link = mn.Link()
+	if la := mn.LocalAddr(); la != nil && strings.TrimSpace(la.String()) != "" {
+		st.ListenAddrs = []string{la.String()}
+	}
+	peers := mn.ConnectedPeers()
+	if len(peers) > 0 {
+		st.ConnectedPeers = make([]string, 0, len(peers))
+		for _, p := range peers {
+			st.ConnectedPeers = append(st.ConnectedPeers, p.String())
+		}
+		sort.Strings(st.ConnectedPeers)
+	}
+	return st
+}
+
+func (h *Hub) closeMesh() {
+	if h == nil {
+		return
+	}
+	h.meshMu.Lock()
+	if h.meshClosed {
+		h.meshMu.Unlock()
+		return
+	}
+	h.meshClosed = true
+	ms := h.meshSync
+	sshSrv := h.meshSSH
+	turnSrv := h.meshTurnSrv
+	mn := h.meshNode
+	relay := h.meshRelay
+	h.meshSync = nil
+	h.meshSSH = nil
+	h.meshTurnSrv = nil
+	h.meshNode = nil
+	h.meshRelay = nil
+	h.meshDevicePeers = nil
+	h.meshReadyHooks = nil
+	h.meshMu.Unlock()
+
+	if turnSrv != nil {
+		turnSrv.Close()
+	}
+	if ms != nil {
+		ms.Close()
+	}
+	if sshSrv != nil {
+		_ = sshSrv.Close()
+	}
+	if mn != nil {
+		_ = mn.Close()
+	}
+	if relay != nil {
+		_ = relay.Close()
+	}
+}
+
+func expandMeshWorkspacePath(raw string) string {
+	p := strings.TrimSpace(raw)
+	if p == "" {
+		return ""
+	}
+	if p == "~" || strings.HasPrefix(p, "~/") {
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			if p == "~" {
+				p = home
+			} else {
+				p = filepath.Join(home, p[2:])
+			}
+		}
+	}
+	return p
+}
+
+func resolveExistingDir(raw string) (string, error) {
+	p := expandMeshWorkspacePath(raw)
+	if p == "" {
+		return "", errors.New("workspace path is empty")
+	}
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		return "", err
+	}
+	realPath, err := filepath.EvalSymlinks(abs)
+	if err != nil {
+		return "", err
+	}
+	st, err := os.Stat(realPath)
+	if err != nil || !st.IsDir() {
+		return "", errors.New("workspace path is not an accessible directory")
+	}
+	return realPath, nil
+}
+
+func (h *Hub) localMeshNodePermissions() (tier string, perms []string, explicitPerms bool) {
+	h.lanesMu.RLock()
+	defer h.lanesMu.RUnlock()
+	if h.cfg == nil || h.cfg.Node == nil {
+		return protocol.PeerPriorityStandard, nil, false
+	}
+	tier = h.cfg.Node.EffectivePriorityTier()
+	if h.cfg.Node.Permissions == nil {
+		return tier, nil, false
+	}
+	out := make([]string, len(h.cfg.Node.Permissions))
+	copy(out, h.cfg.Node.Permissions)
+	return tier, out, true
+}
+
+func (h *Hub) authorizeMeshWorkspace(peer mesh.PeerID, requested string) (string, string, []string, bool, error) {
+	if peer.IsZero() {
+		return "", "", nil, false, errors.New("missing authenticated mesh peer identity")
+	}
+	if h.isMeshPeerRevoked(peer) {
+		return "", "", nil, false, fmt.Errorf("peer %s is revoked", peer.ShortString())
+	}
+	tier, perms, explicitPerms := h.localMeshNodePermissions()
+	if tier == protocol.PeerPriorityClientOnly {
+		return "", "", nil, false, errors.New("client_only peer does not permit workspace execution or access")
+	}
+
+	workspaces := h.snapshotLocalWorkspaces()
+	if len(workspaces) == 0 {
+		return "", "", nil, false, errors.New("no authorized workspaces configured")
+	}
+
+	reqWS := strings.TrimSpace(requested)
+	if reqWS == "" {
+		for _, ws := range workspaces {
+			if dir, err := resolveExistingDir(ws.Path); err == nil {
+				return dir, dir, perms, explicitPerms, nil
+			}
+		}
+		return "", "", nil, false, errors.New("no accessible authorized workspace available")
+	}
+
+	reqReal, _ := resolveExistingDir(reqWS)
+	for _, ws := range workspaces {
+		wsID := strings.TrimSpace(ws.ID)
+		wsProj := strings.TrimSpace(ws.ProjectID)
+		wsName := strings.TrimSpace(ws.Name)
+		wsReal, err := resolveExistingDir(ws.Path)
+		if err != nil {
+			continue
+		}
+		if (wsID != "" && wsID == reqWS) ||
+			(wsProj != "" && wsProj == reqWS) ||
+			(wsName != "" && strings.EqualFold(wsName, reqWS)) ||
+			(reqReal != "" && reqReal == wsReal) {
+			return wsReal, wsReal, perms, explicitPerms, nil
+		}
+		if reqReal != "" && isPathWithinDir(wsReal, reqReal) {
+			return wsReal, reqReal, perms, explicitPerms, nil
+		}
+	}
+	return "", "", nil, false, fmt.Errorf("workspace %q is not authorized", reqWS)
+}
+
+func meshPermAllows(perms []string, explicit bool, want string) bool {
+	if !explicit {
+		return true
+	}
+	for _, p := range perms {
+		if strings.TrimSpace(p) == want {
+			return true
+		}
+	}
+	return false
+}
+
+func (h *Hub) authorizeMeshSSH(peer mesh.PeerID, req mesh.SSHAuthReq) (mesh.SSHPolicy, error) {
+	allowedRoot, workDir, perms, explicitPerms, err := h.authorizeMeshWorkspace(peer, req.Workspace)
+	if err != nil {
+		return mesh.SSHPolicy{}, err
+	}
+	allowExec := meshPermAllows(perms, explicitPerms, node.PermExec)
+	allowSFTP := meshPermAllows(perms, explicitPerms, node.PermFiles)
+	if !allowExec && !allowSFTP {
+		return mesh.SSHPolicy{}, errors.New("node permissions do not permit SSH exec or SFTP access")
+	}
+	return mesh.SSHPolicy{
+		AllowedRoot: allowedRoot,
+		WorkDir:     workDir,
+		AllowExec:   allowExec,
+		AllowShell:  allowExec,
+		AllowSFTP:   allowSFTP,
+	}, nil
+}
+
+func (h *Hub) authorizeMeshGitPack(peer mesh.PeerID, req eventlog.GitPackAuthReq) (eventlog.GitPackPolicy, error) {
+	allowedRoot, _, perms, explicitPerms, err := h.authorizeMeshWorkspace(peer, req.Workspace)
+	if err != nil {
+		return eventlog.GitPackPolicy{}, err
+	}
+	if !meshPermAllows(perms, explicitPerms, node.PermFiles) {
+		return eventlog.GitPackPolicy{}, errors.New("node permissions do not permit workspace file/git access")
+	}
+	return eventlog.GitPackPolicy{
+		AllowedRoot: allowedRoot,
+		RepoDir:     allowedRoot,
+	}, nil
+}
+
+func (h *Hub) authorizeMeshAgentTurn(peer mesh.PeerID, req *execplane.MeshTurnStartReq) (execplane.MeshTurnAuthPolicy, error) {
+	if h == nil || peer.IsZero() {
+		return execplane.MeshTurnAuthPolicy{}, errors.New("missing authenticated mesh peer identity")
+	}
+	if h.isMeshPeerRevoked(peer) {
+		return execplane.MeshTurnAuthPolicy{}, fmt.Errorf("peer %s is revoked", peer.ShortString())
+	}
+	tier, perms, explicitPerms := h.localMeshNodePermissions()
+	if tier == protocol.PeerPriorityClientOnly {
+		return execplane.MeshTurnAuthPolicy{}, errors.New("client_only peer cannot run agent tasks")
+	}
+	if !meshPermAllows(perms, explicitPerms, node.PermAgent) {
+		return execplane.MeshTurnAuthPolicy{}, errors.New("node permissions do not permit agent execution")
+	}
+
+	var maxPerm string
+	h.lanesMu.RLock()
+	if h.cfg != nil && h.cfg.Node != nil {
+		maxPerm = strings.TrimSpace(h.cfg.Node.MaxPermissionMode)
+	}
+	h.lanesMu.RUnlock()
+
+	var allowedWorkdir string
+	if req != nil {
+		wsID := strings.TrimSpace(req.WorkspaceID)
+		wd := strings.TrimSpace(req.Workdir)
+		if wsID != "" {
+			allowedRoot, workDir, _, _, err := h.authorizeMeshWorkspace(peer, wsID)
+			if err != nil {
+				return execplane.MeshTurnAuthPolicy{}, err
+			}
+			allowedWorkdir = workDir
+			if wd != "" {
+				if _, subDir, _, _, subErr := h.authorizeMeshWorkspace(peer, wd); subErr == nil && isPathWithinDir(allowedRoot, subDir) {
+					allowedWorkdir = subDir
+				}
+			}
+		} else if wd != "" {
+			_, workDir, _, _, err := h.authorizeMeshWorkspace(peer, wd)
+			if err != nil {
+				return execplane.MeshTurnAuthPolicy{}, err
+			}
+			allowedWorkdir = workDir
+		}
+	}
+
+	return execplane.MeshTurnAuthPolicy{
+		AllowedWorkdir:    allowedWorkdir,
+		PermissionCeiling: maxPerm,
+	}, nil
+}

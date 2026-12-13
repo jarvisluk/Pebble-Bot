@@ -60,6 +60,7 @@ import {
   formatStamp,
 } from '../../lib/theme';
 import {
+  formatTaskPlacement,
   isSubBotRunning,
   isTaskActive,
   resolveRemoteDeviceName,
@@ -752,6 +753,8 @@ export const StageTaskPane: React.FC<StageTaskPaneProps> = ({
           return { text: t('taskEventQuestion', { title: String(p.title || t('questionTitle')) }) };
         case 'takeover':
           return { text: t('taskEventTakeover', { state: String(p.state || 'requested') }) };
+        case 'placement':
+          return { text: t('taskRoutingLabel') };
         case 'error':
           return { text: t('taskEventError', { error: String(p.error || '') }) };
         default:
@@ -807,7 +810,7 @@ export const StageTaskPane: React.FC<StageTaskPaneProps> = ({
     }
 
     for (const ev of events) {
-      if (ev.eventType === 'chunk') continue;
+      if (ev.eventType === 'chunk' || ev.eventType === 'placement') continue;
       const p = (ev.payload && typeof ev.payload === 'object' ? ev.payload : {}) as Record<
         string,
         unknown
@@ -1279,6 +1282,14 @@ export const StageTaskPane: React.FC<StageTaskPaneProps> = ({
   };
 
   const remoteDevice = task ? resolveRemoteDeviceName(task.deviceId, nodes) : '';
+  const placement = task ? formatTaskPlacement(task, nodes, t) : null;
+  const headerRoutingSub = placement
+    ? placement.isSplit
+      ? placement.summary
+      : placement.mode === 'remote_same_peer'
+        ? placement.targetDeviceLabel
+        : ''
+    : remoteDevice;
   const statusKey = task ? `taskStatus_${task.status}` : '';
   const statusLabel = task
     ? translate(lang, statusKey) === statusKey
@@ -1326,12 +1337,20 @@ export const StageTaskPane: React.FC<StageTaskPaneProps> = ({
                     <span>{statusLabel}</span>
                   </span>
                 )}
+                {placement && (
+                  <span
+                    className={`task-pill${placement.isSplit || placement.mode === 'remote_same_peer' ? ' device' : ''}`}
+                    title={placement.reason}
+                  >
+                    {placement.modeLabel}
+                  </span>
+                )}
               </div>
               {task && (
                 <div className="subchat-hd-sub">
                   {liveTool && running
                     ? t('taskRunningTool', { tool: liveTool })
-                    : [task.role || kindLabel, task.model || task.harness, remoteDevice || '']
+                    : [task.role || kindLabel, task.model || task.harness, headerRoutingSub || '']
                         .filter(Boolean)
                         .join(' · ')}
                 </div>
@@ -1774,6 +1793,7 @@ export const StageTaskPane: React.FC<StageTaskPaneProps> = ({
               mentionItems={mentionItems}
               placeholder={t('subBotComposerPh', { name: displayName })}
               openSettingsTrigger={openSettingsTrigger}
+              allowWorkspaceSandbox={false}
               onSetDraft={setDraft}
               onSetCursorPos={setCursorPos}
               onSetDragging={setDragging}
@@ -1933,10 +1953,31 @@ export const StageTaskPane: React.FC<StageTaskPaneProps> = ({
 
                 <div className="sec">{t('subBotDetailsBtn')}</div>
                 <dl className="kv stage-task-kv">
-                  <div>
-                    <dt>{t('taskMetaDevice')}</dt>
-                    <dd>{remoteDevice || t('taskLocalDevice')}</dd>
-                  </div>
+                  {placement ? (
+                    <>
+                      <div>
+                        <dt>{t('taskRoutingLabel')}</dt>
+                        <dd title={placement.reason}>
+                          {placement.isSplit
+                            ? `${placement.summary} · ${placement.modeLabel}`
+                            : placement.modeLabel}
+                        </dd>
+                      </div>
+                      <div>
+                        <dt>{t('taskRoutingAgentHost')}</dt>
+                        <dd>{placement.agentHostLabel}</dd>
+                      </div>
+                      <div>
+                        <dt>{t('taskRoutingTargetDevice')}</dt>
+                        <dd>{placement.targetDeviceLabel}</dd>
+                      </div>
+                    </>
+                  ) : (
+                    <div>
+                      <dt>{t('taskMetaDevice')}</dt>
+                      <dd>{remoteDevice || t('taskLocalDevice')}</dd>
+                    </div>
+                  )}
                   {task.harness && (
                     <div>
                       <dt>{t('taskMetaHarness')}</dt>

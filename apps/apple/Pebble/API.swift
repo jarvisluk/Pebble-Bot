@@ -546,6 +546,21 @@ struct APIClient {
     func executeClusterJoin(_ request: ClusterJoinRequest) async throws -> ClusterJoinResponse {
         try await callEncodable("/api/cluster/join", method: "POST", body: request, timeout: 120)
     }
+
+    func fetchMeshStatus() async throws -> MeshStatus {
+        try await call("/api/mesh/status")
+    }
+
+    func patchNodePriority(id: String, priorityTier: String?, priorityWeight: Int? = nil) async throws -> Data {
+        var body: [String: Any] = [:]
+        if let priorityTier {
+            body["priorityTier"] = NodePriorityTiers.normalize(priorityTier)
+        }
+        if let priorityWeight {
+            body["priorityWeight"] = priorityWeight
+        }
+        return try await raw("/api/nodes/\(enc(id))", method: "PATCH", body: body)
+    }
 }
 
 final class EventStream {
@@ -554,13 +569,16 @@ final class EventStream {
     func start(base: String, token: String,
                onStatus: @escaping @MainActor (Bool) -> Void,
                onUnauthorized: @escaping @MainActor () -> Void,
+               onResyncNeeded: (@MainActor () -> Void)? = nil,
                onEvent: @escaping @MainActor (String, [String: Any]) -> Void) {
         stop()
         task = Task.detached {
             var delay = 1.0
-            var lastEventId = ""
+            var openedCount = 0
+            var cursor = SSECursorTracker()
             while !Task.isCancelled {
                 do {
+                    let lastEventId = cursor.lastEventId
                     let eventPath = lastEventId.isEmpty ? "/api/events" : "/api/events?since=\(enc(lastEventId))"
                     guard let url = URL(string: base + eventPath) else { return }
                     var req = URLRequest(url: url)
@@ -595,16 +613,28 @@ final class EventStream {
                             if Task.isCancelled { return }
                             if event == "ready" {
                                 delay = 1
+                                openedCount += 1
                                 await onStatus(true)
+                                if openedCount > 1 {
+                                    await onResyncNeeded?()
+                                }
                             } else if !dataLines.isEmpty,
                                       let obj = try? JSONSerialization.jsonObject(with: Data(dataLines.joined(separator: "\n").utf8)) as? [String: Any] {
-                                if !eventId.isEmpty {
-                                    lastEventId = eventId
-                                } else if let seqNum = obj["seq"] as? NSNumber, seqNum.uint64Value > 0 {
-                                    lastEventId = "\(seqNum.uint64Value)"
-                                }
                                 let payload = (obj["payload"] as? [String: Any]) ?? obj
+                                let payloadSeq = (obj["seq"] as? NSNumber)?.uint64Value
+                                let payloadEpoch = event == "resync_required" ? (payload["epoch"] as? String) : nil
+                                let payloadLatestSeq = event == "resync_required" ? (payload["latestSeq"] as? NSNumber)?.uint64Value : nil
+                                let needsResync = cursor.observe(
+                                    event: event,
+                                    eventId: eventId,
+                                    payloadSeq: payloadSeq,
+                                    payloadEpoch: payloadEpoch,
+                                    payloadLatestSeq: payloadLatestSeq
+                                )
                                 await onEvent(event, payload)
+                                if needsResync {
+                                    await onResyncNeeded?()
+                                }
                             }
                             event = "message"
                             eventId = ""

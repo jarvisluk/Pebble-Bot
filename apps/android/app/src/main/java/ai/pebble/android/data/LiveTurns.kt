@@ -385,16 +385,38 @@ internal fun PebbleStore.mergeLiveTurnFromStatus(botId: String, live: LiveTurn?)
     }
 }
 
-internal fun PebbleStore.syncLiveTurnsFromBots(list: List<BotStatus>) {
+internal fun reconcileLiveTurnsFromBots(
+    liveTurns: MutableMap<String, LiveTurn>,
+    tools: MutableMap<String, String>,
+    list: List<BotStatus>,
+) {
     val validIds = list.mapTo(HashSet(list.size)) { it.id }
-    liveTurns.keys.toList().filter { it !in validIds }.forEach { liveTurns.remove(it) }
+    liveTurns.keys.toList().filter { it !in validIds }.forEach {
+        liveTurns.remove(it)
+        tools.remove(it)
+    }
     for (st in list) {
-        if (st.isBusy && st.liveTurn != null) {
-            mergeLiveTurnFromStatus(st.id, st.liveTurn)
-        } else if (!st.isBusy) {
+        if (st.isBusy && !st.compacting && st.liveTurn != null) {
+            val merged = mergeLiveTurnStatus(liveTurns[st.id], st.liveTurn)
+            if (merged == null) {
+                liveTurns.remove(st.id)
+            } else {
+                liveTurns[st.id] = merged
+                merged.lastTool?.takeIf { it.isNotEmpty() }?.let { lt ->
+                    if (tools[st.id].isNullOrEmpty()) tools[st.id] = lt
+                }
+            }
+        } else {
             liveTurns.remove(st.id)
+            if (!st.isBusy || st.compacting) {
+                tools.remove(st.id)
+            }
         }
     }
+}
+
+internal fun PebbleStore.syncLiveTurnsFromBots(list: List<BotStatus>) {
+    reconcileLiveTurnsFromBots(liveTurns, tools, list)
 }
 
 internal fun PebbleStore.applyToolUseEvent(botId: String, p: JsonObject) {

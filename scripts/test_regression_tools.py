@@ -798,6 +798,21 @@ class RouteAndUtilityTests(unittest.TestCase):
         )
         self.assertEqual(rs.parse_agent_desktop_window_ids(win_env), ["w-101", "w-202"])
 
+        win_list_data = json.dumps(
+            {
+                "version": "2.5",
+                "ok": True,
+                "command": "list-windows",
+                "data": [
+                    {"id": "w-9918", "app_name": "Pebble", "pid": 36085},
+                    {"id": "w-9664", "app_name": "Pebble", "pid": 48604},
+                ],
+            }
+        )
+        self.assertEqual(
+            rs.parse_agent_desktop_window_ids(win_list_data), ["w-9664", "w-9918"]
+        )
+
         with tempfile.TemporaryDirectory() as td:
             good = _write_fake_png(Path(td) / "good.png", size=2048)
             ok, sz, err = rs.validate_png(good)

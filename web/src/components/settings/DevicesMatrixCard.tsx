@@ -5,11 +5,19 @@ import type {
   ClusterNodeView,
   ClusterStatus,
   ConfirmOptions,
+  PriorityTier,
   ResolvedLang,
   SyncConflictDetail,
 } from '../../types';
-import { api, applyUpdate } from '../../lib/api';
+import { api, applyUpdate, patchNodePriority } from '../../lib/api';
 import { translate } from '../../lib/i18n';
+import { isMacShell, postMacShellLocalNode } from '../../lib/macShell';
+import {
+  PRIORITY_TIERS,
+  normalizePriorityTier,
+  priorityTierDescKey,
+  priorityTierLabelKey,
+} from '../../lib/nodePriority';
 import { ClusterJoinModal } from './ClusterJoinModal';
 
 function isSemVerNewer(candidate?: string, current?: string): boolean {
@@ -80,6 +88,7 @@ interface DevicesMatrixCardProps {
   onConfirm: (opts: ConfirmOptions) => void;
   onOpenDesktopTarget: (target: string) => void;
   onClusterJoined?: () => Promise<void> | void;
+  onNodePriorityChanged?: () => void;
 }
 
 interface CurveSpec {
@@ -106,6 +115,7 @@ export const DevicesMatrixCard: React.FC<DevicesMatrixCardProps> = ({
   onConfirm,
   onOpenDesktopTarget,
   onClusterJoined,
+  onNodePriorityChanged,
 }) => {
   const t = (k: string, vars?: Record<string, string | number>) => translate(lang, k, vars);
 
@@ -346,6 +356,28 @@ export const DevicesMatrixCard: React.FC<DevicesMatrixCardProps> = ({
     }
   };
 
+  const updateDevicePriority = async (targetId: string, nextTier: PriorityTier, isLocalHost = false) => {
+    setBusy(true);
+    try {
+      await patchNodePriority(targetId, { priorityTier: nextTier });
+      if (isLocalHost && isMacShell()) {
+        void postMacShellLocalNode({
+          priorityTier: nextTier,
+          localNodePriorityTier: nextTier,
+        });
+      }
+      await refresh();
+      onNodePriorityChanged?.();
+      onToast(t('saved'));
+    } catch (err) {
+      if (err instanceof Error && err.message !== 'unauthorized') {
+        onToast(err.message);
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const pullUpdateFromHost = async (host: ClusterHostView) => {
     setBusy(true);
     try {
@@ -492,12 +524,13 @@ export const DevicesMatrixCard: React.FC<DevicesMatrixCardProps> = ({
                   host.compatReason,
                   host.requiredVersion
                 );
+                const prioTag = host.priorityTier ? t(priorityTierLabelKey(host.priorityTier)) : '';
                 const subText =
                   host.compatStatus === 'incompatible'
                     ? [verTag, hostCompatText].filter(Boolean).join(' · ')
                     : isActiveUpdateState(host.updateState)
                       ? [verTag, t('devicesUpdatingState')].filter(Boolean).join(' · ')
-                      : [baseRoleText, verTag, host.compatStatus === 'outdated' ? hostCompatText : '']
+                      : [baseRoleText, prioTag, verTag, host.compatStatus === 'outdated' ? hostCompatText : '']
                           .filter(Boolean)
                           .join(' · ');
                 return (
@@ -559,6 +592,12 @@ export const DevicesMatrixCard: React.FC<DevicesMatrixCardProps> = ({
                 status.nodes.map((node) => {
                   const isSel = selected?.kind === 'node' && selected.node.id === node.id;
                   const verTag = node.version ? `v${node.version}` : '';
+                  const prioTag = node.priorityTier ? t(priorityTierLabelKey(node.priorityTier)) : '';
+                  const taskTag =
+                    typeof node.activeTaskCount === 'number' && node.activeTaskCount > 0
+                      ? t('nodeActiveTasks', { n: node.activeTaskCount })
+                      : '';
+                  const rttTag = typeof node.rttMs === 'number' && node.rttMs > 0 ? `${node.rttMs} ms` : '';
                   const nodeSub = !node.online
                     ? t('devicesOfflineHost')
                     : node.compatStatus === 'incompatible'
@@ -574,6 +613,9 @@ export const DevicesMatrixCard: React.FC<DevicesMatrixCardProps> = ({
                         ? [verTag, t('devicesUpdatingState')].filter(Boolean).join(' · ')
                         : [
                             [node.os, node.arch].filter(Boolean).join(' · ') || t('nodeConnected'),
+                            prioTag,
+                            taskTag,
+                            rttTag,
                             verTag,
                             node.compatStatus === 'outdated' ? t('devicesCompatOutdated') : '',
                           ]
@@ -662,6 +704,45 @@ export const DevicesMatrixCard: React.FC<DevicesMatrixCardProps> = ({
                               : t('devicesStandbyHost')}
                         </div>
                       </div>
+                      {(selected.host.isSelf || selected.host.priorityTier) && (
+                        <div className="dev-drawer-sec">
+                          <div className="dev-drawer-lbl">{t('nodePriorityLabel')}</div>
+                          {selected.host.isSelf ? (
+                            <div className="fld">
+                              <select
+                                aria-label={t('nodePriorityLabel')}
+                                value={normalizePriorityTier(selected.host.priorityTier)}
+                                disabled={busy}
+                                onChange={(e) =>
+                                  void updateDevicePriority(
+                                    'local',
+                                    e.target.value as PriorityTier,
+                                    true
+                                  )
+                                }
+                              >
+                                {PRIORITY_TIERS.map((opt) => (
+                                  <option key={opt} value={opt}>
+                                    {t(priorityTierLabelKey(opt))}
+                                  </option>
+                                ))}
+                              </select>
+                              <div className="set-card-desc mt-4">
+                                {t(priorityTierDescKey(selected.host.priorityTier))}
+                              </div>
+                            </div>
+                          ) : (
+                            <>
+                              <div className="dev-drawer-val">
+                                {t(priorityTierLabelKey(selected.host.priorityTier))}
+                              </div>
+                              <div className="set-card-desc">
+                                {t(priorityTierDescKey(selected.host.priorityTier))}
+                              </div>
+                            </>
+                          )}
+                        </div>
+                      )}
                       {(selected.host.version || selected.host.compatStatus === 'incompatible' || isActiveUpdateState(selected.host.updateState)) && (
                         <div className="dev-drawer-sec">
                           <div className="dev-drawer-lbl">{t('devicesVersion')}</div>
@@ -746,6 +827,54 @@ export const DevicesMatrixCard: React.FC<DevicesMatrixCardProps> = ({
                               .filter(Boolean)
                               .join(' · ') || '—'}
                           </div>
+                        </div>
+                      )}
+                      <div className="dev-drawer-sec">
+                        <div className="dev-drawer-lbl">{t('nodePriorityLabel')}</div>
+                        <div className="fld">
+                          <select
+                            aria-label={t('nodePriorityLabel')}
+                            value={normalizePriorityTier(selected.node.priorityTier)}
+                            disabled={busy}
+                            onChange={(e) =>
+                              void updateDevicePriority(
+                                selected.node.id,
+                                e.target.value as PriorityTier
+                              )
+                            }
+                          >
+                            {PRIORITY_TIERS.map((opt) => (
+                              <option key={opt} value={opt}>
+                                {t(priorityTierLabelKey(opt))}
+                              </option>
+                            ))}
+                          </select>
+                          <div className="set-card-desc mt-4">
+                            {t(priorityTierDescKey(selected.node.priorityTier))}
+                          </div>
+                        </div>
+                      </div>
+                      {((selected.node.activeTaskCount || 0) > 0 ||
+                        (selected.node.rttMs || 0) > 0 ||
+                        selected.node.onBattery) && (
+                        <div className="dev-drawer-pills">
+                          {(selected.node.activeTaskCount || 0) > 0 && (
+                            <span className="mp ok">
+                              {t('nodeActiveTasks', { n: selected.node.activeTaskCount || 0 })}
+                            </span>
+                          )}
+                          {(selected.node.rttMs || 0) > 0 && (
+                            <span className="node-tag-mono">{selected.node.rttMs} ms</span>
+                          )}
+                          {selected.node.onBattery && (
+                            <span className="node-tag-mono node-battery-tag" aria-hidden="true">
+                              <svg viewBox="0 0 20 12" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+                                <rect x="1" y="2" width="15" height="8" rx="1.5" />
+                                <path d="M18 4.5v3" />
+                                <rect x="3.5" y="4.5" width="6" height="3" fill="currentColor" stroke="none" />
+                              </svg>
+                            </span>
+                          )}
                         </div>
                       )}
                       <div className="dev-drawer-sec">

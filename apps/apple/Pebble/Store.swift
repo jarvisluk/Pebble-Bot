@@ -73,6 +73,7 @@ final class HubStore {
     var unread: [String: Int] = [:]
     var tools: [String: String] = [:]
     var settings: SettingsData?
+    var meshStatus: MeshStatus? = nil
     var localEmbedStatus: LocalEmbedStatus? = nil
     var cacheWindowProfiles: [CacheWindowProfile] = []
     var activeCacheProbes: [CacheProbeJob] = []
@@ -138,6 +139,8 @@ final class HubStore {
     @ObservationIgnored var messageUpdateSeq: Int = 0
     @ObservationIgnored var messageUpdatedVer: [String: Int] = [:]
     @ObservationIgnored var sseGen: Int = 0
+    @ObservationIgnored var resyncInFlight = false
+    @ObservationIgnored var resyncPending = false
     @ObservationIgnored var persistCacheTasks: [String: Task<Void, Never>] = [:]
     #if os(iOS)
     @ObservationIgnored private var lastCachedNotificationProfiles: [PebbleNotificationBotProfile] = []

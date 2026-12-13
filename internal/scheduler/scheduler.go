@@ -746,10 +746,7 @@ func (s *Scheduler) executeReserved(ctx context.Context, botID string, sched con
 	case config.RoutineDeliveryNone:
 		taskDelivery = state.TaskDeliverySilent
 	}
-	modelUsed := strings.TrimSpace(sched.Model)
-	if modelUsed == "" {
-		modelUsed = bot.Model
-	}
+	harnessUsed, modelUsed := s.resolveRoutineTarget(bot, sched)
 
 	started := s.currentTime()
 	task, err := s.hub.SpawnTask(ctx, hub.TaskSpawnRequest{
@@ -757,6 +754,7 @@ func (s *Scheduler) executeReserved(ctx context.Context, botID string, sched con
 		Kind:            state.TaskKindRoutine,
 		Title:           sched.Name,
 		Prompt:          prompt,
+		Harness:         sched.Harness,
 		Model:           sched.Model,
 		PermissionMode:  sched.PermissionMode,
 		Delivery:        taskDelivery,
@@ -779,6 +777,7 @@ func (s *Scheduler) executeReserved(ctx context.Context, botID string, sched con
 			Trigger:     trigger,
 			Status:      "error",
 			Delivery:    delivery,
+			Harness:     harnessUsed,
 			Model:       modelUsed,
 			Error:       err.Error(),
 			DurationMs:  finished.Sub(started).Milliseconds(),
@@ -802,6 +801,12 @@ func (s *Scheduler) executeReserved(ctx context.Context, botID string, sched con
 		return &run, err
 	}
 
+	runHarness := firstNonEmptyString(task.Harness, harnessUsed)
+	runModel := strings.TrimSpace(task.Model)
+	if runModel == "" && strings.TrimSpace(task.Harness) == "" {
+		runModel = modelUsed
+	}
+
 	finishedTask, waitErr := s.hub.WaitTask(ctx, task.ID)
 	if waitErr != nil {
 		_, _ = s.hub.CancelTask(task.ID)
@@ -818,7 +823,8 @@ func (s *Scheduler) executeReserved(ctx context.Context, botID string, sched con
 			Trigger:     trigger,
 			Status:      "error",
 			Delivery:    delivery,
-			Model:       modelUsed,
+			Harness:     runHarness,
+			Model:       runModel,
 			Error:       waitErr.Error(),
 			DurationMs:  finished.Sub(started).Milliseconds(),
 			StartedAt:   started.UTC().Format(state.FixedWidthUTCFormat),
@@ -841,18 +847,21 @@ func (s *Scheduler) executeReserved(ctx context.Context, botID string, sched con
 		return &run, waitErr
 	}
 
+	finHarness := firstNonEmptyString(finishedTask.Harness, runHarness)
+	finModel := strings.TrimSpace(finishedTask.Model)
+	if finModel == "" && strings.TrimSpace(finishedTask.Harness) == "" {
+		finModel = runModel
+	}
+
 	finished := s.currentTime()
-	runStartedAt := state.NormalizeTimestampUTC(finishedTask.StartedAt)
-	if runStartedAt == "" {
-		runStartedAt = started.UTC().Format(state.FixedWidthUTCFormat)
-	}
-	runFinishedAt := state.NormalizeTimestampUTC(finishedTask.FinishedAt)
-	if runFinishedAt == "" {
-		runFinishedAt = finished.UTC().Format(state.FixedWidthUTCFormat)
-	}
+	runStartedAt := started.UTC().Format(state.FixedWidthUTCFormat)
+	runFinishedAt := finished.UTC().Format(state.FixedWidthUTCFormat)
 	durMs := finishedTask.DurationMs
 	if durMs <= 0 {
 		durMs = finished.Sub(started).Milliseconds()
+	}
+	if durMs < 0 {
+		durMs = 0
 	}
 
 	run := state.RoutineRun{
@@ -862,7 +871,8 @@ func (s *Scheduler) executeReserved(ctx context.Context, botID string, sched con
 		RoutineName:  sched.Name,
 		Trigger:      trigger,
 		Delivery:     delivery,
-		Model:        modelUsed,
+		Harness:      finHarness,
+		Model:        finModel,
 		DurationMs:   durMs,
 		CostUSD:      finishedTask.CostUSD,
 		InputTokens:  finishedTask.InputTokens,
@@ -925,7 +935,7 @@ func (s *Scheduler) executeReserved(ctx context.Context, botID string, sched con
 			run.Delivery = config.RoutineDeliveryReceipt
 			run.InjectedAt = ""
 		} else {
-			run.InjectedAt = time.Now().UTC().Format(time.RFC3339)
+			run.InjectedAt = s.currentTime().UTC().Format(time.RFC3339)
 		}
 	}
 
@@ -953,6 +963,28 @@ func (s *Scheduler) executeReserved(ctx context.Context, botID string, sched con
 		}
 	}
 	return &run, nil
+}
+
+func (s *Scheduler) resolveRoutineTarget(bot config.BotConfig, sched config.ScheduleConfig) (string, string) {
+	harnessUsed := firstNonEmptyString(sched.Harness, bot.Harness)
+	modelUsed := strings.TrimSpace(sched.Model)
+	if modelUsed == "" {
+		if harnessUsed == strings.TrimSpace(bot.Harness) {
+			modelUsed = strings.TrimSpace(bot.Model)
+		} else if s != nil && s.hub != nil {
+			modelUsed = strings.TrimSpace(s.hub.DefaultModelForHarness(harnessUsed))
+		}
+	}
+	return harnessUsed, modelUsed
+}
+
+func firstNonEmptyString(vals ...string) string {
+	for _, v := range vals {
+		if s := strings.TrimSpace(v); s != "" {
+			return s
+		}
+	}
+	return ""
 }
 
 func higherPeerTargets(cfg *config.HubConfig) []string {

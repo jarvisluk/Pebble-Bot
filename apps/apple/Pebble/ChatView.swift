@@ -11,7 +11,6 @@ struct ChatView: View {
     var onCloseSidebar: (() -> Void)? = nil
 
     @State private var sendErr = ""
-    @State private var collabPeer: CollabTarget?
     @State private var previewMedia: MessageMedia?
     @State private var commands: [SlashCommandItem] = []
     @State private var pendingDrop: (seq: Int, urls: [URL])?
@@ -59,10 +58,6 @@ struct ChatView: View {
         let stampVisible: Bool
         let switchedSide: Bool
         var id: String { entry.id }
-    }
-
-    private struct CollabTarget: Identifiable {
-        let id: String
     }
 
     private enum TimelineEntry: Identifiable {
@@ -281,9 +276,6 @@ struct ChatView: View {
                 } else {
                     p.page.ignoresSafeArea()
                 }
-            }
-            .sheet(item: $collabPeer) { target in
-                CollabSheetView(botId: botId, peerId: target.id)
             }
             .sheet(item: $previewMedia) { media in
                 MediaPreviewSheet(media: media)
@@ -834,27 +826,7 @@ struct ChatView: View {
             Group {
                 switch row.entry {
                 case let .collab(_, peerId, items, _):
-                    let peerIdx = hub.bots.firstIndex { $0.id == peerId } ?? -1
-                    let peerBot = peerIdx >= 0 ? hub.bots[peerIdx] : nil
-                    let peerName = peerBot?.displayName ?? peerId
-                    let peerCollab = p.botCollab(peerId, max(0, peerIdx), custom: peerBot?.color)
-                    Button {
-                        if !peerId.isEmpty { collabPeer = CollabTarget(id: peerId) }
-                    } label: {
-                        HStack(spacing: 8) {
-                            BotAvatar(id: peerId, size: 16, index: peerIdx, avatar: peerBot?.avatar, color: peerBot?.color)
-                            Text("\(hub.t("collabWith", ["peer": peerName])) · \(hub.t("collabCount", ["count": "\(items.count)"]))")
-                                .font(AppFont.font(.caption, weight: .semibold))
-                                .foregroundStyle(peerCollab.ink)
-                            Image(systemName: "chevron.right")
-                                .font(AppFont.font(.caption, weight: .semibold))
-                                .foregroundStyle(peerCollab.ink.opacity(0.75))
-                        }
-                        .padding(.horizontal, 12).padding(.vertical, 7)
-                        .background(peerCollab.bg, in: Capsule())
-                        .hubCompactPillHitTarget()
-                    }
-                    .buttonStyle(PressStyle())
+                    CollabPillRow(botId: botId, peerId: peerId, items: items)
                 case let .message(m):
                     MessageBubble(msg: m, soft: pal.soft, botId: botId, inSidebar: inDesktopSidebar, onPreviewMedia: { previewMedia = $0 })
                 }

@@ -2,35 +2,59 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type {
   ConfirmOptions,
   LocalNodeState,
+  MeshStatus,
   NodeInfo,
+  PriorityTier,
   ResolvedLang,
+  SettingsData,
   TailcatStatus,
   TailscaleStatus,
 } from '../../types';
-import { api, APIError, CLIENT_PROTOCOL } from '../../lib/api';
+import {
+  api,
+  APIError,
+  CLIENT_PROTOCOL,
+  fetchMeshStatus,
+  patchNodePriority,
+  updateLocalNodeSettings,
+} from '../../lib/api';
 import { normalizePermissionMode } from '../../lib/composerModel';
 import { translate } from '../../lib/i18n';
+import { isMacShell, postMacShellLocalNode } from '../../lib/macShell';
+import {
+  PRIORITY_TIERS,
+  normalizePriorityTier,
+  priorityTierDescKey,
+  priorityTierLabelKey,
+  resolveActiveTaskCount,
+} from '../../lib/nodePriority';
 import { buildPairingLink, maskedPairingLink, stripLinkFragment } from '../../lib/pairing';
 import { DevicesMatrixCard } from './DevicesMatrixCard';
+import { LocalPriorityCard } from './LocalPriorityCard';
+import { PeerMeshStatusCard } from './PeerMeshStatusCard';
 
 interface NetworkTabProps {
   active: boolean;
+  settings?: SettingsData | null;
   clusterRefreshSeq?: number;
   nodesFromEvents: NodeInfo[] | null;
   lang: ResolvedLang;
   onToast: (msg: string) => void;
   onConfirm: (opts: ConfirmOptions) => void;
+  onSettingsUpdated?: (s: SettingsData) => void;
   onOpenDesktopTarget: (target: string) => void;
   onClusterJoined?: () => Promise<void> | void;
 }
 
 export const NetworkTab: React.FC<NetworkTabProps> = ({
   active,
+  settings,
   clusterRefreshSeq = 0,
   nodesFromEvents,
   lang,
   onToast,
   onConfirm,
+  onSettingsUpdated,
   onOpenDesktopTarget,
   onClusterJoined,
 }) => {
@@ -38,6 +62,13 @@ export const NetworkTab: React.FC<NetworkTabProps> = ({
 
   const [localNode, setLocalNode] = useState<LocalNodeState | null>(null);
   const [localNodeName, setLocalNodeName] = useState('');
+  const [localPriorityTier, setLocalPriorityTier] = useState<PriorityTier>(() =>
+    normalizePriorityTier(settings?.node?.priorityTier)
+  );
+  const [localPrioritySaving, setLocalPrioritySaving] = useState(false);
+  const [meshStatus, setMeshStatus] = useState<MeshStatus | null>(settings?.mesh ?? null);
+  const [nodePriorityBusyId, setNodePriorityBusyId] = useState('');
+  const [localClusterRefresh, setLocalClusterRefresh] = useState(0);
   const [nodes, setNodes] = useState<NodeInfo[]>([]);
   const [tailcat, setTailcat] = useState<TailcatStatus | null>(null);
   const [tailscale, setTailscale] = useState<TailscaleStatus | null>(null);
@@ -78,12 +109,27 @@ export const NetworkTab: React.FC<NetworkTabProps> = ({
     if (nodesFromEvents) setNodes(nodesFromEvents);
   }, [nodesFromEvents]);
 
+  useEffect(() => {
+    if (settings?.node?.priorityTier) {
+      setLocalPriorityTier(normalizePriorityTier(settings.node.priorityTier));
+    }
+    if (settings?.mesh) {
+      setMeshStatus(settings.mesh);
+    }
+  }, [settings?.node?.priorityTier, settings?.mesh]);
+
   const loadLocalNode = useCallback(async () => {
     try {
       const st = await api<LocalNodeState>('/api/local-node');
       const valid = st && st.available ? st : null;
       setLocalNode(valid);
-      if (valid) setLocalNodeName(valid.name || '');
+      if (valid) {
+        setLocalNodeName(valid.name || '');
+        const tier = valid.priorityTier || valid.localNodePriorityTier;
+        if (tier && !settings?.node?.priorityTier) {
+          setLocalPriorityTier(normalizePriorityTier(tier));
+        }
+      }
       if (localNodeTimerRef.current) {
         window.clearTimeout(localNodeTimerRef.current);
         localNodeTimerRef.current = null;
@@ -169,6 +215,22 @@ export const NetworkTab: React.FC<NetworkTabProps> = ({
     api<{ nodes?: NodeInfo[] }>('/api/nodes')
       .then((d) => setNodes(d.nodes || []))
       .catch(() => setNodes([]));
+    fetchMeshStatus()
+      .then((st) => setMeshStatus(st))
+      .catch(() => {});
+    if (!settings?.node?.priorityTier) {
+      api<SettingsData>('/api/settings')
+        .then((s) => {
+          if (s.node?.priorityTier) {
+            setLocalPriorityTier(normalizePriorityTier(s.node.priorityTier));
+          }
+          if (s.mesh) {
+            setMeshStatus(s.mesh);
+          }
+          onSettingsUpdated?.(s);
+        })
+        .catch(() => {});
+    }
     api<TailcatStatus>('/api/tailcat')
       .then(applyTailcatState)
       .catch((err) => applyTailcatState({ state: 'error', error: err instanceof Error ? err.message : '' }));
@@ -180,6 +242,85 @@ export const NetworkTab: React.FC<NetworkTabProps> = ({
   }, [active, clearTimers, loadLocalNode, applyTailcatState, applyTailscaleState]);
 
   const onlineNodeCount = nodes.filter((n) => n.connected).length;
+
+  const handleLocalPriorityChange = useCallback(
+    async (nextTier: PriorityTier) => {
+      if (localPrioritySaving || nextTier === localPriorityTier) return;
+      const prevTier = localPriorityTier;
+      setLocalPriorityTier(nextTier);
+      setLocalPrioritySaving(true);
+      setRemoteErr('');
+      try {
+        const updated = await updateLocalNodeSettings({ priorityTier: nextTier });
+        onSettingsUpdated?.(updated);
+        if (updated.node?.priorityTier) {
+          setLocalPriorityTier(normalizePriorityTier(updated.node.priorityTier));
+        }
+        if (updated.mesh) {
+          setMeshStatus(updated.mesh);
+        }
+        if (localNode?.available) {
+          api<LocalNodeState>('/api/local-node', {
+            method: 'POST',
+            body: { priorityTier: nextTier, localNodePriorityTier: nextTier },
+          })
+            .then((d) => {
+              if (d && d.available) setLocalNode(d);
+            })
+            .catch(() => {});
+        }
+        if (isMacShell()) {
+          void postMacShellLocalNode({
+            priorityTier: nextTier,
+            localNodePriorityTier: nextTier,
+          });
+        }
+        setLocalClusterRefresh((n) => n + 1);
+        onToast(t('saved'));
+      } catch (e) {
+        setLocalPriorityTier(prevTier);
+        if (e instanceof Error && e.message !== 'unauthorized') {
+          setRemoteErr(e.message);
+          onToast(e.message);
+        }
+      } finally {
+        setLocalPrioritySaving(false);
+      }
+    },
+    [localNode?.available, localPrioritySaving, localPriorityTier, onSettingsUpdated, onToast, t]
+  );
+
+  const handleRemoteNodePriorityChange = useCallback(
+    async (nodeId: string, nextTier: PriorityTier) => {
+      if (nodePriorityBusyId) return;
+      setNodePriorityBusyId(nodeId);
+      setRemoteErr('');
+      try {
+        const updated = await patchNodePriority(nodeId, { priorityTier: nextTier });
+        setNodes((prev) =>
+          prev.map((item) =>
+            item.id === nodeId
+              ? {
+                  ...item,
+                  ...updated,
+                  priorityTier: updated.priorityTier || nextTier,
+                }
+              : item
+          )
+        );
+        setLocalClusterRefresh((n) => n + 1);
+        onToast(t('saved'));
+      } catch (e) {
+        if (e instanceof Error && e.message !== 'unauthorized') {
+          setRemoteErr(e.message);
+          onToast(e.message);
+        }
+      } finally {
+        setNodePriorityBusyId('');
+      }
+    },
+    [nodePriorityBusyId, onToast, t]
+  );
 
   const resolveRemoteToken = useCallback(async (): Promise<string> => {
     if (remoteTokenVal) return remoteTokenVal;
@@ -298,13 +439,36 @@ export const NetworkTab: React.FC<NetworkTabProps> = ({
     <div id="sTabRemote" className="tab-pane tab-anim">
       <DevicesMatrixCard
         active={active}
-        refreshSeq={clusterRefreshSeq}
+        refreshSeq={clusterRefreshSeq + localClusterRefresh}
         lang={lang}
         onToast={onToast}
         onConfirm={onConfirm}
         onOpenDesktopTarget={onOpenDesktopTarget}
         onClusterJoined={onClusterJoined}
+        onNodePriorityChanged={() => {
+          api<{ nodes?: NodeInfo[] }>('/api/nodes')
+            .then((d) => setNodes(d.nodes || []))
+            .catch(() => {});
+          api<SettingsData>('/api/settings')
+            .then((s) => {
+              if (s.node?.priorityTier) {
+                setLocalPriorityTier(normalizePriorityTier(s.node.priorityTier));
+              }
+              if (s.mesh) {
+                setMeshStatus(s.mesh);
+              }
+              onSettingsUpdated?.(s);
+            })
+            .catch(() => {});
+        }}
       />
+      <LocalPriorityCard
+        tier={localPriorityTier}
+        saving={localPrioritySaving}
+        lang={lang}
+        onChange={(nextTier) => void handleLocalPriorityChange(nextTier)}
+      />
+      <PeerMeshStatusCard mesh={meshStatus} lang={lang} />
       {localNode && (
         <section className="set-card" id="localNodeBox">
           <div className="set-card-hd">
@@ -846,7 +1010,9 @@ export const NetworkTab: React.FC<NetworkTabProps> = ({
                 (n.capabilities || []).includes('node.agent_exec');
               const installedHarnesses = (n.harnesses || []).filter((h) => h.installed);
               const workspaces = n.workspaces || [];
-              const activeCount = (n.activeTaskIds || []).length;
+              const activeCount = resolveActiveTaskCount(n);
+              const priorityTier = normalizePriorityTier(n.priorityTier);
+              const rttMs = typeof n.rttMs === 'number' && n.rttMs > 0 ? n.rttMs : 0;
               const isOutdated = typeof n.protocolVersion === 'number' && n.protocolVersion < CLIENT_PROTOCOL;
               return (
                 <div key={n.id} className="node-row">
@@ -855,61 +1021,86 @@ export const NetworkTab: React.FC<NetworkTabProps> = ({
                     <div className="meta" title={isOutdated ? t('nodeOutdatedHint') : undefined}>
                       {isOutdated ? [meta, t('nodeOutdatedHint')].filter(Boolean).join(' · ') : meta}
                     </div>
-                    {(hasAgentPerm || n.maxPermissionMode || installedHarnesses.length > 0 || workspaces.length > 0 || activeCount > 0) && (
-                      <div className="node-caps-wrap">
-                        {(hasAgentPerm || n.maxPermissionMode || activeCount > 0 || n.reconnecting) && (
-                          <div className="node-tags-row">
-                            {hasAgentPerm && <span className="task-pill device">{t('nodeCapAgent')}</span>}
-                            {n.maxPermissionMode && (() => {
-                              const mode = normalizePermissionMode(n.maxPermissionMode);
-                              return (
-                                <span className="mp">
-                                  {t('nodeMaxPerm', {
-                                    mode: mode ? t(`permMode_${mode}`) : n.maxPermissionMode,
-                                  })}
-                                </span>
-                              );
-                            })()}
-                            {activeCount > 0 && (
-                              <span className="mp ok">{t('nodeActiveTasks', { n: activeCount })}</span>
-                            )}
-                            {n.reconnecting && <span className="mp">{t('nodeReconnecting')}</span>}
-                          </div>
+                    <div className="node-caps-wrap">
+                      <div className="node-tags-row">
+                        <span className="mp" title={t(priorityTierDescKey(priorityTier))}>
+                          {t(priorityTierLabelKey(priorityTier))}
+                        </span>
+                        {hasAgentPerm && <span className="task-pill device">{t('nodeCapAgent')}</span>}
+                        {n.maxPermissionMode && (() => {
+                          const mode = normalizePermissionMode(n.maxPermissionMode);
+                          return (
+                            <span className="mp">
+                              {t('nodeMaxPerm', {
+                                mode: mode ? t(`permMode_${mode}`) : n.maxPermissionMode,
+                              })}
+                            </span>
+                          );
+                        })()}
+                        {activeCount > 0 && (
+                          <span className="mp ok">{t('nodeActiveTasks', { n: activeCount })}</span>
                         )}
-                        {installedHarnesses.length > 0 && (
-                          <div className="node-tags-row">
-                            <span className="node-tags-lbl">{t('nodeHarnessesLbl')}</span>
-                            {installedHarnesses.map((h) => (
-                              <span
-                                key={h.kind}
-                                className="node-tag-mono"
-                                title={h.authDetail || undefined}
-                              >
-                                {h.label || h.kind}
-                                {h.authStatus === 'needs_login'
-                                  ? ` · ${t('nodeHarnessNeedsLogin')}`
-                                  : h.authStatus === 'ready'
-                                    ? ` · ${t('nodeHarnessReady')}`
-                                    : ''}
-                              </span>
-                            ))}
-                          </div>
+                        {rttMs > 0 && <span className="node-tag-mono">{rttMs} ms</span>}
+                        {n.onBattery && (
+                          <span className="node-tag-mono node-battery-tag" aria-hidden="true">
+                            <svg viewBox="0 0 20 12" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+                              <rect x="1" y="2" width="15" height="8" rx="1.5" />
+                              <path d="M18 4.5v3" />
+                              <rect x="3.5" y="4.5" width="6" height="3" fill="currentColor" stroke="none" />
+                            </svg>
+                          </span>
                         )}
-                        {workspaces.length > 0 && (
-                          <div className="node-tags-row">
-                            <span className="node-tags-lbl">{t('nodeWorkspacesLbl')}</span>
-                            {workspaces.map((ws) => (
-                              <span key={ws.id || ws.path} className="node-tag-mono" title={ws.path}>
-                                {ws.name || ws.path}
-                                {ws.isGit && ws.defaultBranch ? ` (${ws.defaultBranch})` : ''}
-                              </span>
-                            ))}
-                          </div>
-                        )}
+                        {n.reconnecting && <span className="mp">{t('nodeReconnecting')}</span>}
                       </div>
-                    )}
+                      {installedHarnesses.length > 0 && (
+                        <div className="node-tags-row">
+                          <span className="node-tags-lbl">{t('nodeHarnessesLbl')}</span>
+                          {installedHarnesses.map((h) => (
+                            <span
+                              key={h.kind}
+                              className="node-tag-mono"
+                              title={h.authDetail || undefined}
+                            >
+                              {h.label || h.kind}
+                              {h.authStatus === 'needs_login'
+                                ? ` · ${t('nodeHarnessNeedsLogin')}`
+                                : h.authStatus === 'ready'
+                                  ? ` · ${t('nodeHarnessReady')}`
+                                  : ''}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                      {workspaces.length > 0 && (
+                        <div className="node-tags-row">
+                          <span className="node-tags-lbl">{t('nodeWorkspacesLbl')}</span>
+                          {workspaces.map((ws) => (
+                            <span key={ws.id || ws.path} className="node-tag-mono" title={ws.path}>
+                              {ws.name || ws.path}
+                              {ws.isGit && ws.defaultBranch ? ` (${ws.defaultBranch})` : ''}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </div>
                   </div>
-                  <div className="row-inline-sm">
+                  <div className="row-inline-sm row-wrap">
+                    <select
+                      className="node-prio-sel"
+                      aria-label={t('nodePriorityLabel')}
+                      title={t(priorityTierDescKey(priorityTier))}
+                      value={priorityTier}
+                      disabled={nodePriorityBusyId === n.id}
+                      onChange={(e) =>
+                        void handleRemoteNodePriorityChange(n.id, e.target.value as PriorityTier)
+                      }
+                    >
+                      {PRIORITY_TIERS.map((opt) => (
+                        <option key={opt} value={opt}>
+                          {t(priorityTierLabelKey(opt))}
+                        </option>
+                      ))}
+                    </select>
                     {isOutdated && (
                       <span className="mp bad" title={t('nodeOutdatedHint')}>
                         {t('nodeOutdatedTag')}

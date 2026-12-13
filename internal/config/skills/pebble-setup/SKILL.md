@@ -32,7 +32,7 @@ pebble settings get                  # [Admin-only] Global defaults (defaultHarn
 pebble settings get --fresh          # [Admin-only] Refresh cached harness auth status
 ```
 
-> **Scoped Bot Token vs Admin CLI**: Inside bot turns, Pebble injects a hub-issued bot-scoped token (`pbl_s_...`). Bot-scoped tokens can read bots, models (`pebble settings models`), desktop focus/targets (`pebble desktop focus`, `pebble desktop targets`), memory, sessions, tasks, inspect synced Git projects and project context (`pebble project list|get|status|log|diff|context`), trigger safe relay sync (`pebble project sync`), register/attach safe `hub_mirror` projects from coordinator turns (`pebble project create|add|init|attach` without `credEnvVar`/`external` relay/`clean_current`, with automatic mount & repo deduplication), and manage the bot's own routines. Commands that mutate hub/bot or privileged project configuration (`pebble settings get|set`, `pebble bot create|update|delete`, `pebble project update|delete|remove|checkout`, `pebble memory dream|reindex|embed`, `pebble cache probe|cancel|delete`, `pebble desktop setup|power`, and `pebble update ...`) are **admin-only** (they require operator credentials / master `http.apiToken` and return `403` under a `pbl_s_` bot token). When running inside a bot turn, guide the user or provide the exact operator command rather than bypassing `403`.
+> **Scoped Bot Token vs Admin CLI**: Inside bot turns, Pebble injects a hub-issued bot-scoped token (`pbl_s_...`). Bot-scoped tokens can read bots, models (`pebble settings models`), desktop focus/targets (`pebble desktop focus`, `pebble desktop targets`), memory, sessions, tasks, inspect synced Git projects and project context (`pebble project list|get|status|log|diff|context`), trigger safe relay sync (`pebble project sync`), register/attach safe `hub_mirror` projects from coordinator turns (`pebble project create|add|init|attach` without `credEnvVar`/`external` relay/`clean_current`, with automatic mount & repo deduplication), and manage routines (its own routines, plus non-private teammates' routines from main coordinator turns via `--bot <id>`). Commands that mutate hub/bot or privileged project configuration (`pebble settings get|set`, `pebble bot create|update|delete`, `pebble project update|delete|remove|checkout`, `pebble memory dream|reindex|embed`, `pebble cache probe|cancel|delete`, `pebble desktop setup|power`, and `pebble update ...`) are **admin-only** (they require operator credentials / master `http.apiToken` and return `403` under a `pbl_s_` bot token). When running inside a bot turn, guide the user or provide the exact operator command rather than bypassing `403`.
 
 ## Safety & Risk Guardrails
 
@@ -86,6 +86,7 @@ pebble bot update --harness <harness> --inherit-model
 - **Model ID Format**: Always copy model IDs verbatim from `pebble settings models --harness <h>`.
 - **Empty Inherited Fallback**: On `opencode` and `pi`, using `--inherit-model` when the hub default resolves to `""` preserves the existing session's current model until the session rotates or restarts.
 - **Harness Switch Preserves Logical Session**: Changing `harness` via `pebble bot update --harness <h>` keeps the active logical session open and binds the new harness runtime on the next turn with incremental handoff of recent messages (use `recall_session` only if older earlier-session context is needed).
+- **Native CLI Workspace Sandbox (`--workspace-sandbox`)**: Opt-in per-bot flag (`config.BotConfig.WorkspaceSandbox`) validated by `Hub.ValidateBotUpdate` against `PermissionCapabilities.SupportsNativeSandbox`. Supported on `codex` (`workspace-write` Seatbelt/Landlock) and `claude` (Claude Code native sandbox); explicitly enabling it on unsupported harnesses is rejected, and switching to a non-supporting harness without passing `--workspace-sandbox` clears it cleanly.
 
 ## Global Settings (Admin-Only)
 
@@ -174,8 +175,8 @@ By default (`PEBBLE_MCP_TOOLSET=core`, when unset), `tools/list` exposes **10 co
 - **Bots**:
   - `pebble bot list`
   - `pebble bot get [--id <id>]`
-  - `pebble bot create --id <id> --name <name> [--description ...] [--avatar blob|pebble-1..pebble-7] [--color #rrggbb] [--instructions "..." | --instructions-file <path>] [--harness <h>] [--model <m>] [--private-sessions] [--desktop-target <t>] [--project-target <p[@node]>] [--browser-mode auto|isolated|attach] [--force]`
-  - `pebble bot update [--id <id>] [--name ...] [--description ...] [--avatar ...] [--color ...] [--instructions "..." | --instructions-file <path>] [--harness <h>] [--model <m> | --inherit-model] [--private-sessions] [--desktop-target <t>] [--project-target <p[@node]> | --clear-project-target] [--browser-mode auto|isolated|attach] [--dry-run] [--force]`
+  - `pebble bot create --id <id> --name <name> [--description ...] [--avatar blob|pebble-1..pebble-7] [--color #rrggbb] [--instructions "..." | --instructions-file <path>] [--harness <h>] [--model <m>] [--private-sessions] [--desktop-target <t>] [--project-target <p[@node]>] [--browser-mode auto|isolated|attach] [--permission-mode auto|ask|plan] [--workspace-sandbox] [--force]`
+  - `pebble bot update [--id <id>] [--name ...] [--description ...] [--avatar ...] [--color ...] [--instructions "..." | --instructions-file <path>] [--harness <h>] [--model <m> | --inherit-model] [--private-sessions] [--desktop-target <t>] [--project-target <p[@node]> | --clear-project-target] [--browser-mode auto|isolated|attach] [--permission-mode auto|ask|plan] [--workspace-sandbox=true|false] [--dry-run] [--force]`
   - `pebble bot delete --id <id> [--confirm-self]`
   - `pebble bot message --id <target-bot> --message "..." [--async]`
   - `pebble bot send [--id <id>] [--text "..."] [--image <path>] [--file <path>]`
@@ -234,8 +235,10 @@ By default (`PEBBLE_MCP_TOOLSET=core`, when unset), `tools/list` exposes **10 co
   - `pebble worktree prune [--bot <id>] [--repo <path>] [--dry-run] [--include-dirty] [--older-than <hours>] [--orphan-only]`
   - `pebble worktree remove --id <id> [--force]`
 - **Routines (Schedules & Webhooks)**:
-  - `pebble routine list [--bot <id>]`
-  - `pebble routine upsert [--bot <id>] [--id <rid>] --name <name> --prompt <prompt> [--every-minutes N | --daily-at HH:MM | --cron "<expr>"] [--webhook-trigger] [--webhook-secret <s>] [--webhook-url <url>] [--model <m>] [--main-delivery receipt|notify|none] [--enabled=true|false]`
+  - `pebble routine list [--bot <id>]` (main coordinator bots can manage non-private teammates' routines directly via `--bot <id>` without waking the target bot with `message_bot`)
+  - `pebble routine create [--bot <id>] [--id <rid>] --name <name> --prompt <prompt> [--every-minutes N | --daily-at HH:MM | --cron "<expr>" | --run-at "<ts>"] [--timezone <tz>] [--watch-command <cmd>] [--watch-timeout-sec N] [--webhook-trigger] [--webhook-secret <s>] [--webhook-url <url>] [--harness <h>] [--model <m>] [--permission-mode auto|plan] [--main-delivery receipt|notify|none] [--enabled=true|false]`
+  - `pebble routine upsert [--bot <id>] [--id <rid>] --name <name> --prompt <prompt> [--every-minutes N | --daily-at HH:MM | --cron "<expr>" | --run-at "<ts>"] [--timezone <tz>] [--watch-command <cmd>] [--watch-timeout-sec N] [--webhook-trigger] [--webhook-secret <s>] [--webhook-url <url>] [--harness <h>] [--model <m>] [--permission-mode auto|plan] [--main-delivery receipt|notify|none] [--enabled=true|false]`
+  - `pebble routine update [--bot <id>] --id <rid> [--name <name>] [--prompt <prompt>] [--every-minutes N | --daily-at HH:MM | --cron "<expr>" | --run-at "<ts>"] [--timezone <tz>] [--watch-command <cmd>] [--watch-timeout-sec N] [--webhook-trigger] [--webhook-secret <s>] [--clear-webhook-secret] [--webhook-url <url>] [--harness <h>] [--model <m>] [--permission-mode auto|plan] [--main-delivery receipt|notify|none] [--enabled=true|false]`
   - `pebble routine run [--bot <id>] --id <rid>`
   - `pebble routine delete [--bot <id>] --id <rid>`
 - **Projects (Cross-Node Git History Sync)**:

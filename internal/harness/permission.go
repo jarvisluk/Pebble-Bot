@@ -93,6 +93,12 @@ func poolEnvDigest(opts RunOptions) string {
 	writeMap("bot", opts.Bot.Env, false)
 	writeMap("extra", opts.ExtraEnv, true)
 	writeMap("mcp", opts.MCPEnv, false)
+	_, _ = io.WriteString(h, "workspace_sandbox\x00")
+	if opts.WorkspaceSandbox {
+		_, _ = io.WriteString(h, "1\x00")
+	} else {
+		_, _ = io.WriteString(h, "0\x00")
+	}
 	return hex.EncodeToString(h.Sum(nil))
 }
 

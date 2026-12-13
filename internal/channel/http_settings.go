@@ -4,6 +4,7 @@ import (
 	"bot-hub/internal/config"
 	"bot-hub/internal/harness"
 	"bot-hub/internal/hub"
+	"bot-hub/internal/protocol"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -29,6 +30,11 @@ func (p *settingsSessionContextPatch) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+type settingsNodePatch struct {
+	PriorityTier   *string `json:"priorityTier,omitempty"`
+	PriorityWeight *int    `json:"priorityWeight,omitempty"`
+}
+
 type settingsBody struct {
 	DefaultHarness        *string                      `json:"defaultHarness,omitempty"`
 	DefaultPermissionMode *string                      `json:"defaultPermissionMode,omitempty"`
@@ -42,6 +48,7 @@ type settingsBody struct {
 	Memory                *hub.MemoryConfigPatch       `json:"memory,omitempty"`
 	SessionContext        *settingsSessionContextPatch `json:"sessionContext,omitempty"`
 	ShowContextStats      *bool                        `json:"showContextStats,omitempty"`
+	Node                  *settingsNodePatch           `json:"node,omitempty"`
 }
 
 var DesktopResetFunc func()
@@ -90,6 +97,8 @@ func (s *HTTPServer) handleSettings(w http.ResponseWriter, r *http.Request) {
 		"memory":                s.hub.MemoryConfig(),
 		"sessionContext":        sessionCtx,
 		"showContextStats":      sessionCtx.ShouldShowContextStats(),
+		"node":                  s.hub.NodeSettings(),
+		"mesh":                  s.meshStatus(),
 		"harnesses":             harnesses,
 		"canResetDesktopMode":   DesktopResetFunc != nil,
 		"onboarding": map[string]any{
@@ -241,6 +250,20 @@ func (s *HTTPServer) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	if body.Node != nil {
+		if body.Node.PriorityTier != nil {
+			if _, err := protocol.NormalizePriorityTier(*body.Node.PriorityTier); err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+				return
+			}
+		}
+		if body.Node.PriorityWeight != nil {
+			if err := protocol.ValidatePriorityWeight(*body.Node.PriorityWeight); err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+				return
+			}
+		}
+	}
 
 	if queryBool(r, "validate") {
 		vctx, vcancel := context.WithTimeout(r.Context(), 30*time.Second)
@@ -366,6 +389,12 @@ func (s *HTTPServer) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if scPatch != nil {
 		if err := s.hub.SetSessionContextConfig(scPatch); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+	}
+	if body.Node != nil {
+		if err := s.hub.SetNodePriority(body.Node.PriorityTier, body.Node.PriorityWeight); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return
 		}

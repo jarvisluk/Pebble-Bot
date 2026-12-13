@@ -16,20 +16,21 @@ var (
 )
 
 type HarnessInfo struct {
-	ID              string                         `json:"id"`
-	Label           string                         `json:"label"`
-	DefaultModel    string                         `json:"defaultModel"`
-	Installed       bool                           `json:"installed"`
-	BinaryPath      string                         `json:"binaryPath,omitempty"`
-	AuthStatus      string                         `json:"authStatus,omitempty"`
-	AuthDetail      string                         `json:"authDetail,omitempty"`
-	RequiresLogin   bool                           `json:"requiresLogin,omitempty"`
-	CanAutoInstall  bool                           `json:"canAutoInstall,omitempty"`
-	Category        string                         `json:"category,omitempty"`
-	Summary         string                         `json:"summary,omitempty"`
-	Permissions     harness.PermissionCapabilities `json:"permissions"`
-	SupportsCompact bool                           `json:"supportsCompact"`
-	Install         harness.HarnessInstallInfo     `json:"install"`
+	ID                     string                          `json:"id"`
+	Label                  string                          `json:"label"`
+	DefaultModel           string                          `json:"defaultModel"`
+	Installed              bool                            `json:"installed"`
+	BinaryPath             string                          `json:"binaryPath,omitempty"`
+	AuthStatus             string                          `json:"authStatus,omitempty"`
+	AuthDetail             string                          `json:"authDetail,omitempty"`
+	RequiresLogin          bool                            `json:"requiresLogin,omitempty"`
+	CanAutoInstall         bool                            `json:"canAutoInstall,omitempty"`
+	Category               string                          `json:"category,omitempty"`
+	Summary                string                          `json:"summary,omitempty"`
+	Permissions            harness.PermissionCapabilities  `json:"permissions"`
+	PermissionCapabilities *harness.PermissionCapabilities `json:"permissionCapabilities,omitempty"`
+	SupportsCompact        bool                            `json:"supportsCompact"`
+	Install                harness.HarnessInstallInfo      `json:"install"`
 }
 
 func (h *Hub) reloadHarness(kind string) {
@@ -97,20 +98,23 @@ func (h *Hub) Harnesses(ctx context.Context) []HarnessInfo {
 		if installed && !meta.RequiresLogin {
 			authStatus = "ready"
 		}
+		caps := harness.CapabilitiesOf(r)
+		capsCopy := caps
 		out = append(out, HarnessInfo{
-			ID:              r.Kind(),
-			Label:           r.Label(),
-			DefaultModel:    h.cfg.DefaultModelFor(r.Kind()),
-			Installed:       installed,
-			BinaryPath:      binPath,
-			AuthStatus:      authStatus,
-			RequiresLogin:   meta.RequiresLogin,
-			CanAutoInstall:  meta.CanAutoInstall,
-			Category:        meta.Category,
-			Summary:         meta.Summary,
-			Permissions:     harness.CapabilitiesOf(r),
-			SupportsCompact: harness.SupportsCompact(r),
-			Install:         meta,
+			ID:                     r.Kind(),
+			Label:                  r.Label(),
+			DefaultModel:           h.cfg.DefaultModelFor(r.Kind()),
+			Installed:              installed,
+			BinaryPath:             binPath,
+			AuthStatus:             authStatus,
+			RequiresLogin:          meta.RequiresLogin,
+			CanAutoInstall:         meta.CanAutoInstall,
+			Category:               meta.Category,
+			Summary:                meta.Summary,
+			Permissions:            caps,
+			PermissionCapabilities: &capsCopy,
+			SupportsCompact:        harness.SupportsCompact(r),
+			Install:                meta,
 		})
 	}
 	h.lanesMu.RUnlock()

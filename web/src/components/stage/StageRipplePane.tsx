@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type {
   BotStatus,
   BotTask,
+  NodeInfo,
   ResolvedLang,
   Ripple,
   RipplePost,
@@ -21,6 +22,7 @@ import {
 import { translate } from '../../lib/i18n';
 import { renderMarkdownHtml } from '../../lib/markdown';
 import {
+  formatTaskPlacement,
   isRippleActive,
   isSubBotRunning,
   isTaskTerminal,
@@ -34,6 +36,7 @@ interface StageRipplePaneProps {
   rippleId: string;
   ripple: Ripple | null;
   bots?: BotStatus[];
+  nodes?: NodeInfo[];
   rippleRefreshSeq: number;
   lang: ResolvedLang;
   onToast: (msg: string) => void;
@@ -82,6 +85,7 @@ export const StageRipplePane: React.FC<StageRipplePaneProps> = ({
   rippleId,
   ripple: initialRipple,
   bots = [],
+  nodes = [],
   rippleRefreshSeq,
   lang,
   onToast,
@@ -443,6 +447,7 @@ export const StageRipplePane: React.FC<StageRipplePaneProps> = ({
       (m.status === 'waiting' || m.status === 'completed' || m.status === 'paused_quota');
     const canRetire = !isTaskTerminal(m.status);
     const memberBranch = m.worktreeBranch || m.branch || '';
+    const placement = formatTaskPlacement(m, nodes, t);
 
     return (
       <div key={m.id} className="ripple-member-row">
@@ -465,12 +470,24 @@ export const StageRipplePane: React.FC<StageRipplePaneProps> = ({
                   {memberBranch}
                 </span>
               )}
+              {placement && (
+                <span
+                  className={`task-pill${placement.isSplit || placement.mode === 'remote_same_peer' ? ' device' : ''}`}
+                  title={placement.reason}
+                >
+                  {placement.modeLabel}
+                </span>
+              )}
               <span className={`task-pill ${tone}`}>
                 {!isTaskTerminal(m.status) && m.status !== 'waiting' && <span className="task-dot pulse" />}
                 <span>{sLbl}</span>
               </span>
             </div>
             <div className="ripple-member-meta">
+              {placement?.isSplit && <span>{placement.summary}</span>}
+              {!placement?.isSplit && placement?.mode === 'remote_same_peer' && placement.targetDeviceLabel && (
+                <span>{placement.targetDeviceLabel}</span>
+              )}
               <span>{[m.harness, m.model].filter(Boolean).join(' / ') || m.id}</span>
               {typeof m.costUsd === 'number' && m.costUsd > 0 && <span>${m.costUsd.toFixed(4)}</span>}
             </div>

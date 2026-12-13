@@ -29,21 +29,7 @@ import {
   type DesktopVideoWsHandle,
 } from './wsH264Client';
 
-export interface DesktopStreamSession {
-  session: string;
-  target: string;
-}
-
-export type DesktopTransportMode = 'v2-ws' | 'v1-ws' | 'webrtc' | 'polling' | 'idle';
-
-export function isWebRtcOptIn(): boolean {
-  if (typeof window === 'undefined') return false;
-  try {
-    return new URLSearchParams(window.location.search).get('transport') === 'webrtc';
-  } catch {
-    return false;
-  }
-}
+export type DesktopTransportMode = 'v2-ws' | 'v1-ws' | 'polling' | 'idle';
 
 export interface UseDesktopStreamOpts {
   open: boolean;
@@ -67,10 +53,6 @@ export interface UseDesktopStreamOpts {
   wheelAccRef: React.MutableRefObject<{ dx: number; dy: number }>;
   wsRef: React.MutableRefObject<WebSocket | null>;
   decoderRef: React.MutableRefObject<VideoDecoder | null>;
-  dcRef: React.MutableRefObject<RTCDataChannel | null>;
-  pcRef: React.MutableRefObject<RTCPeerConnection | null>;
-  sessionRef: React.MutableRefObject<DesktopStreamSession | null>;
-  videoRef: React.RefObject<HTMLVideoElement | null>;
   canvasRef: React.RefObject<HTMLCanvasElement | null>;
   frameRef: React.MutableRefObject<DesktopFrame | null>;
   hostStatusRef: React.MutableRefObject<DesktopHostStatus | null>;
@@ -101,9 +83,7 @@ function deriveLegacyMode(
     return snap.errorCode === 'asleep' ? 'sleeping' : 'error';
   }
   if (snap.state === 'degraded_polling') return 'frame';
-  if (transport === 'webrtc' && snap.state === 'streaming') return 'webrtc';
   if (snap.state === 'streaming' || snap.state === 'reconnecting' || snap.state === 'paused') {
-    if (transport === 'webrtc') return 'webrtc';
     if (transport === 'polling') return 'frame';
     return 'ws-h264';
   }
@@ -133,10 +113,6 @@ export function useDesktopStream(opts: UseDesktopStreamOpts) {
     wheelAccRef,
     wsRef,
     decoderRef,
-    dcRef,
-    pcRef,
-    sessionRef,
-    videoRef,
     canvasRef,
     frameRef,
     hostStatusRef,
@@ -165,7 +141,6 @@ export function useDesktopStream(opts: UseDesktopStreamOpts) {
   const modeRef = useRef<DesktopMode>('idle');
   const videoHandleRef = useRef<DesktopVideoWsHandle | null>(null);
   const reconnectTimerRef = useRef<number | null>(null);
-  const webrtcFallbackTimerRef = useRef<number | null>(null);
   const suspendedByHiddenRef = useRef(false);
   const v2DisabledForSessionRef = useRef(false);
 
@@ -215,10 +190,6 @@ export function useDesktopStream(opts: UseDesktopStreamOpts) {
       window.clearTimeout(reconnectTimerRef.current);
       reconnectTimerRef.current = null;
     }
-    if (webrtcFallbackTimerRef.current !== null) {
-      window.clearTimeout(webrtcFallbackTimerRef.current);
-      webrtcFallbackTimerRef.current = null;
-    }
     if (statsTimerRef.current !== null) {
       window.clearInterval(statsTimerRef.current);
       statsTimerRef.current = null;
@@ -259,29 +230,6 @@ export function useDesktopStream(opts: UseDesktopStreamOpts) {
         if (decoderRef.current.state !== 'closed') decoderRef.current.close();
       } catch {}
       decoderRef.current = null;
-    }
-    if (dcRef.current) {
-      try {
-        dcRef.current.close();
-      } catch {}
-      dcRef.current = null;
-    }
-    if (pcRef.current) {
-      try {
-        pcRef.current.close();
-      } catch {}
-      pcRef.current = null;
-    }
-    if (sessionRef.current) {
-      const { session: sid, target: sessTarget } = sessionRef.current;
-      sessionRef.current = null;
-      api('/api/desktop/stream/close', {
-        method: 'POST',
-        body: { target: sessTarget, session: sid },
-      }).catch(() => {});
-    }
-    if (videoRef.current) {
-      videoRef.current.srcObject = null;
     }
     if (clearFrameBounds) {
       frameRef.current = null;
@@ -749,176 +697,6 @@ export function useDesktopStream(opts: UseDesktopStreamOpts) {
     }
   };
 
-  const startWebRtcOptIn = useCallback(
-    async (fallbackToLadder: () => Promise<void>) => {
-      if (!openRef.current || typeof RTCPeerConnection === 'undefined') {
-        await fallbackToLadder();
-        return;
-      }
-      stopActiveTransports(false);
-      const gen = ++streamGenRef.current;
-      const attemptId = fsmRef.current.snapshot.attemptId;
-      transportModeRef.current = 'webrtc';
-      setTransportMode('webrtc');
-      modeRef.current = deriveLegacyMode(fsmRef.current.snapshot, 'webrtc');
-
-      try {
-        const pc = new RTCPeerConnection();
-        pcRef.current = pc;
-        pc.addTransceiver('video', { direction: 'recvonly' });
-        const dc = pc.createDataChannel('input', { ordered: true });
-        dcRef.current = dc;
-
-        const timer = window.setTimeout(() => {
-          if (webrtcFallbackTimerRef.current === timer) {
-            webrtcFallbackTimerRef.current = null;
-          }
-          if (pcRef.current === pc && fsmRef.current.snapshot.state !== 'streaming' && !document.hidden) {
-            void fallbackToLadder();
-          }
-        }, 2500);
-        webrtcFallbackTimerRef.current = timer;
-
-        pc.ontrack = (e) => {
-          const rx = e.receiver as RTCRtpReceiver & { playoutDelayHint?: number };
-          if (rx && 'playoutDelayHint' in rx) rx.playoutDelayHint = 0;
-          const vid = videoRef.current;
-          if (vid) {
-            vid.srcObject = e.streams[0] || new MediaStream([e.track]);
-            vid.play().catch(() => {});
-          }
-        };
-
-        pc.onconnectionstatechange = () => {
-          if (pcRef.current !== pc) return;
-          if (pc.connectionState === 'connected') {
-            window.clearTimeout(timer);
-            if (webrtcFallbackTimerRef.current === timer) webrtcFallbackTimerRef.current = null;
-            setHasRenderedFrame(true);
-            const tr = fsmRef.current.dispatch({
-              type: 'frame_rendered',
-              attemptId,
-              nowMs: Date.now(),
-              codec: 'webrtc',
-            });
-            executeTransitionRef.current(tr);
-          } else if (pc.connectionState === 'failed' || pc.connectionState === 'disconnected') {
-            window.clearTimeout(timer);
-            if (webrtcFallbackTimerRef.current === timer) webrtcFallbackTimerRef.current = null;
-            void fallbackToLadder();
-          }
-        };
-
-        await pc.setLocalDescription(await pc.createOffer());
-        if (!openRef.current || gen !== streamGenRef.current || pcRef.current !== pc) return;
-        await new Promise<void>((resolve) => {
-          if (pc.iceGatheringState === 'complete') {
-            resolve();
-            return;
-          }
-          const done = () => {
-            pc.removeEventListener('icegatheringstatechange', onS);
-            window.clearTimeout(gt);
-            resolve();
-          };
-          const onS = () => {
-            if (pc.iceGatheringState === 'complete') done();
-          };
-          pc.addEventListener('icegatheringstatechange', onS);
-          const gt = window.setTimeout(done, 450);
-        });
-
-        const offerSdp = pc.localDescription?.sdp || '';
-        if (!openRef.current || gen !== streamGenRef.current || pcRef.current !== pc) return;
-        if (!/^a=candidate:/m.test(offerSdp)) {
-          window.clearTimeout(timer);
-          if (webrtcFallbackTimerRef.current === timer) webrtcFallbackTimerRef.current = null;
-          await fallbackToLadder();
-          return;
-        }
-
-        const offerTarget = targetRef.current;
-        const ans = await api<{ session?: string; sdp: string }>('/api/desktop/stream/offer', {
-          method: 'POST',
-          body: {
-            target: offerTarget,
-            scope: selectedWindowIdRef.current,
-            sdp: offerSdp,
-            fps: 60,
-            maxDim: 3840,
-            bitrate: 35_000_000,
-          },
-        });
-        if (pcRef.current !== pc || !openRef.current || gen !== streamGenRef.current) {
-          if (ans.session) {
-            api('/api/desktop/stream/close', {
-              method: 'POST',
-              body: { target: offerTarget, session: ans.session },
-            }).catch(() => {});
-          }
-          return;
-        }
-        sessionRef.current = ans.session ? { session: ans.session, target: offerTarget } : null;
-        await pc.setRemoteDescription({ type: 'answer', sdp: ans.sdp });
-
-        let lastFrames = 0;
-        let lastPackets = 0;
-        let lastLost = 0;
-        statsTimerRef.current = window.setInterval(async () => {
-          if (pcRef.current !== pc || document.hidden) return;
-          let stats: RTCStatsReport;
-          try {
-            stats = await pc.getStats();
-          } catch {
-            return;
-          }
-          if (pcRef.current !== pc || document.hidden) return;
-          let curRtt = 0;
-          let curLossPct = 0;
-          stats.forEach((r) => {
-            if (r.type === 'inbound-rtp' && r.kind === 'video') {
-              const v = r as RTCInboundRtpStreamStats & {
-                framesDecoded?: number;
-                frameWidth?: number;
-                frameHeight?: number;
-                packetsReceived?: number;
-                packetsLost?: number;
-              };
-              const decoded = v.framesDecoded || 0;
-              setFps(Math.max(0, decoded - lastFrames));
-              lastFrames = decoded;
-              if (v.frameWidth && v.frameHeight) setResLabel(`${v.frameWidth}×${v.frameHeight}`);
-              const rx = v.packetsReceived || 0;
-              const lost = v.packetsLost || 0;
-              const dRx = Math.max(0, rx - lastPackets);
-              const dLost = Math.max(0, lost - lastLost);
-              lastPackets = rx;
-              lastLost = lost;
-              if (dRx + dLost > 0) curLossPct = (dLost * 100) / (dRx + dLost);
-            }
-            if (
-              r.type === 'candidate-pair' &&
-              (r as RTCIceCandidatePairStats).state === 'succeeded' &&
-              typeof (r as RTCIceCandidatePairStats).currentRoundTripTime === 'number'
-            ) {
-              curRtt = Math.round(((r as RTCIceCandidatePairStats).currentRoundTripTime || 0) * 1000);
-              setRtt(curRtt);
-            }
-          });
-          if (dc.readyState === 'open') {
-            try {
-              dc.send(JSON.stringify({ type: 'stats', rttMs: curRtt, lossPct: curLossPct }));
-            } catch {}
-          }
-        }, 1000);
-      } catch {
-        if (!openRef.current || gen !== streamGenRef.current) return;
-        await fallbackToLadder();
-      }
-    },
-    [stopActiveTransports]
-  );
-
   const fetchHostStateBackground = useCallback(async (runTarget: string) => {
     try {
       const st = await api<{
@@ -986,18 +764,6 @@ export function useDesktopStream(opts: UseDesktopStreamOpts) {
     const tiers = await computeLadder(false);
     if (!openRef.current || targetRef.current !== runTarget || document.hidden) return;
 
-    if (!capsRef.current.viewOnly && isWebRtcOptIn() && typeof RTCPeerConnection !== 'undefined') {
-      const openTr = fsmRef.current.dispatch({ type: 'open', tiers });
-      syncSnapshot(openTr.snapshot, 'webrtc');
-      await startWebRtcOptIn(async () => {
-        if (!openRef.current || targetRef.current !== runTarget) return;
-        const freshTiers = await computeLadder(false);
-        const tr = fsmRef.current.dispatch({ type: 'open', tiers: freshTiers });
-        executeTransitionRef.current(tr);
-      });
-      return;
-    }
-
     const tr = fsmRef.current.dispatch({ type: 'open', tiers });
     executeTransitionRef.current(tr);
   }, [
@@ -1005,7 +771,6 @@ export function useDesktopStream(opts: UseDesktopStreamOpts) {
     fetchHostStateBackground,
     refreshTargets,
     refreshWindows,
-    startWebRtcOptIn,
     stopActiveTransports,
     syncSnapshot,
   ]);

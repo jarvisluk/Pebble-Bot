@@ -32,6 +32,9 @@ var (
 	connectingIsTS  bool
 	active          *tunnelInstance
 	tunnelConnectFn = tunnel.Connect
+	meshConnectFn   = func(ctx context.Context, rawLink string) (func(context.Context) (net.Conn, error), func() error, error) {
+		return tunnel.ConnectMesh(ctx, rawLink, tunnel.MeshTransportOptions{})
+	}
 )
 
 type tunnelInstance struct {
@@ -219,9 +222,16 @@ func startTunnelJSON(rawLink, explicitToken string) string {
 
 func startTunnelInternal(rawLink, explicitToken string) (string, string, error) {
 	cleanLink, fragTok := tunnel.ExtractTokenFromLink(rawLink)
-	isTailscale := strings.HasPrefix(strings.ToLower(cleanLink), "tailscale://")
+	lowerLink := strings.ToLower(strings.TrimSpace(cleanLink))
+	isMesh := strings.HasPrefix(lowerLink, "mesh://")
+	isTailscale := strings.HasPrefix(lowerLink, "tailscale://")
 	var tsTarget string
-	if isTailscale {
+	if isMesh {
+		cleanLink = strings.TrimRight(strings.TrimSpace(cleanLink), "/")
+		if _, _, err := tunnel.ParseMeshLink(cleanLink); err != nil {
+			return "", "", err
+		}
+	} else if isTailscale {
 		var err error
 		tsTarget, err = tunnel.ParseTailscaleLink(cleanLink)
 		if err != nil {
@@ -267,7 +277,9 @@ func startTunnelInternal(rawLink, explicitToken string) (string, string, error) 
 		closeClient func() error
 		err         error
 	)
-	if isTailscale {
+	if isMesh {
+		dial, closeClient, err = meshConnectFn(ctx, cleanLink)
+	} else if isTailscale {
 		waitCtx, waitCancel := context.WithTimeout(ctx, 25*time.Second)
 		_, err = dialTailscaleCheck(waitCtx)
 		waitCancel()

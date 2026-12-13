@@ -739,6 +739,25 @@ class ApiClient(
     suspend fun joinCluster(req: ClusterJoinRequest): ClusterJoinResponse =
         call("/api/cluster/join", method = "POST", body = req.toBodyMap(), longTimeout = true)
 
+    suspend fun getMeshStatus(): MeshStatus =
+        call("/api/mesh/status")
+
+    suspend fun updateLocalNodePriority(priorityTier: String, priorityWeight: Int? = null): SettingsData {
+        val nodeBody = buildMap<String, Any?> {
+            put("priorityTier", priorityTier.trim())
+            priorityWeight?.let { put("priorityWeight", it) }
+        }
+        return call("/api/settings", method = "PUT", body = mapOf("node" to nodeBody))
+    }
+
+    suspend fun patchNodePriority(nodeId: String, priorityTier: String, priorityWeight: Int? = null): NodeInfo {
+        val body = buildMap<String, Any?> {
+            put("priorityTier", priorityTier.trim())
+            priorityWeight?.let { put("priorityWeight", it) }
+        }
+        return call("/api/nodes/${encodeURIComponent(nodeId)}", method = "PATCH", body = body)
+    }
+
 }
 
 class EventStream {
@@ -754,6 +773,7 @@ class EventStream {
         token: String,
         onStatus: (Boolean) -> Unit,
         onUnauthorized: () -> Unit,
+        onResyncNeeded: () -> Unit = {},
         onEvent: (String, JsonObject) -> Unit,
     ) {
         stop()
@@ -761,10 +781,12 @@ class EventStream {
         val myGen = synchronized(lock) { ++streamGen }
         val newJob = scope.launch(Dispatchers.IO) {
             var delayMs = 1000L
-            var lastEventId = ""
+            var openedCount = 0
+            val cursor = SseCursorTracker()
             while (isActive && streamGen == myGen) {
                 var call: Call? = null
                 try {
+                    val lastEventId = cursor.lastEventId
                     val eventPath = if (lastEventId.isNotEmpty()) "/api/events?since=${encodeURIComponent(lastEventId)}" else "/api/events"
                     val reqBuilder = ApiClient.attachClientHeaders(
                         Request.Builder()
@@ -808,15 +830,24 @@ class EventStream {
                         val source = resp.body?.source() ?: throw IOException("empty sse stream")
                         readSseLoop(
                             source = source,
+                            cursor = cursor,
                             isStillActive = { isActive && streamGen == myGen },
                             onReady = {
                                 delayMs = 1000L
+                                openedCount += 1
                                 if (streamGen == myGen) {
-                                    withContext(Dispatchers.Main) { onStatus(true) }
+                                    withContext(Dispatchers.Main) {
+                                        onStatus(true)
+                                        if (openedCount > 1) {
+                                            onResyncNeeded()
+                                        }
+                                    }
                                 }
                             },
-                            onEventId = { id ->
-                                if (id.isNotEmpty()) lastEventId = id
+                            onResyncNeeded = {
+                                if (streamGen == myGen) {
+                                    withContext(Dispatchers.Main) { onResyncNeeded() }
+                                }
                             },
                             onEvent = { ev, obj ->
                                 if (streamGen == myGen) {
@@ -858,9 +889,10 @@ class EventStream {
 
     private suspend fun readSseLoop(
         source: BufferedSource,
+        cursor: SseCursorTracker,
         isStillActive: () -> Boolean,
         onReady: suspend () -> Unit,
-        onEventId: (String) -> Unit,
+        onResyncNeeded: suspend () -> Unit,
         onEvent: suspend (String, JsonObject) -> Unit,
     ) {
         var event = "message"
@@ -877,14 +909,21 @@ class EventStream {
                         val rawJson = dataLines.joinToString("\n")
                         val obj = runCatching { HubJson.parseToJsonElement(rawJson).jsonObject }.getOrNull()
                         if (obj != null) {
-                            val nextId = if (eventId.isNotEmpty()) {
-                                eventId
-                            } else {
-                                obj["seq"]?.asDisplayString()?.toLongOrNull()?.takeIf { it > 0L }?.toString().orEmpty()
-                            }
-                            if (nextId.isNotEmpty()) onEventId(nextId)
                             val payload = (obj["payload"] as? JsonObject) ?: obj
+                            val payloadSeq = obj["seq"]?.asDisplayString()?.toLongOrNull()
+                            val payloadEpoch = if (event == "resync_required") payload["epoch"]?.asDisplayString() else null
+                            val payloadLatestSeq = if (event == "resync_required") payload["latestSeq"]?.asDisplayString()?.toLongOrNull() else null
+                            val needsResync = cursor.observe(
+                                event = event,
+                                eventId = eventId,
+                                payloadSeq = payloadSeq,
+                                payloadEpoch = payloadEpoch,
+                                payloadLatestSeq = payloadLatestSeq,
+                            )
                             onEvent(event, payload)
+                            if (needsResync) {
+                                onResyncNeeded()
+                            }
                         }
                     }
                     event = "message"

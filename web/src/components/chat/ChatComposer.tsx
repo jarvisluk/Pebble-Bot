@@ -71,6 +71,7 @@ interface ChatComposerProps {
   onApplyMention: (item: MentionCandidate) => void;
   placeholder?: string;
   openSettingsTrigger?: number;
+  allowWorkspaceSandbox?: boolean;
   queuedCount?: number;
   topDock?: React.ReactNode;
 }
@@ -120,6 +121,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
   onApplyMention,
   placeholder,
   openSettingsTrigger,
+  allowWorkspaceSandbox = true,
   queuedCount = 0,
   topDock,
 }) => {
@@ -606,6 +608,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
             modelNames={modelNames}
             lang={lang}
             anchorRef={modelBtnRef}
+            allowWorkspaceSandbox={allowWorkspaceSandbox}
             onLoadModels={onLoadModels}
             onUpdateBotRuntime={onUpdateBotRuntime}
             onClose={() => setSettingsOpen(false)}

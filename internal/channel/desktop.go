@@ -230,7 +230,6 @@ func (s *HTTPServer) handleDesktopTargets(w http.ResponseWriter, r *http.Request
 		"os":               runtime.GOOS,
 		"arch":             runtime.GOARCH,
 		"supported":        localSt == nil || localSt.Supported,
-		"webrtcAvailable":  localSt != nil && localSt.WebRTCAvailable,
 		"backend":          backend,
 		"virtualSupported": localVirtualSupported,
 		"screen":           coord.ScreenState("local"),
@@ -269,9 +268,6 @@ func (s *HTTPServer) handleDesktopTargets(w http.ResponseWriter, r *http.Request
 	}
 
 	localCaps := []string{"ws_h264", "ws_hevc", "grid_thumb"}
-	if localSt != nil && localSt.WebRTCAvailable {
-		localCaps = append(localCaps, "webrtc")
-	}
 	if localVirtualSupported {
 		localCaps = append(localCaps, "virtual_slots")
 	}

@@ -17,6 +17,7 @@ import (
 
 type PiHarness struct {
 	binary   string
+	stateDir string
 	mu       sync.Mutex
 	pool     procPool[*piProc]
 	commands map[string][]SlashCommand
@@ -112,8 +113,13 @@ func isPiRPCError(err error) bool {
 }
 
 func NewPiHarness() *PiHarness {
+	return NewPiHarnessWithStateDir("")
+}
+
+func NewPiHarnessWithStateDir(stateDir string) *PiHarness {
 	return &PiHarness{
 		binary:   envOr("PI_BIN", "pi"),
+		stateDir: strings.TrimSpace(stateDir),
 		commands: make(map[string][]SlashCommand),
 	}
 }
@@ -323,15 +329,23 @@ func (h *PiHarness) proc(opts RunOptions, sessionID string) (*piProc, func(), er
 func (h *PiHarness) startProc(bin string, opts RunOptions, sessionID string, ephemeral bool) (*piProc, error) {
 	bot := opts.Bot
 	avoidMutation := shouldAvoidWorkspaceMutation(opts)
+	strict := isStrictHarnessIsolation(opts)
 	textOnly := opts.isTextOnly()
 	var isoAgentDir, isoSessionDir string
 	if !avoidMutation {
 		if err := h.writePiMCPConfig(bot.Workspace, opts); err != nil {
 			return nil, err
 		}
-	} else if !textOnly && len(opts.MCPCommand) > 0 {
+		if !ephemeral && !opts.ProbeMode &&
+			lookupConfigDirOverride([]string{"PI_CODING_AGENT_SESSION_DIR", "PI_CODING_AGENT_DIR"}, opts) == "" {
+			sessDir := filepath.Join(effectiveHarnessStateDir(h.stateDir, "pi"), "sessions")
+			if err := os.MkdirAll(sessDir, 0o700); err == nil {
+				isoSessionDir = sessDir
+			}
+		}
+	} else if strict || (!textOnly && len(opts.MCPCommand) > 0) {
 		var err error
-		isoAgentDir, isoSessionDir, err = buildIsolatedPiAgentDir(opts, ephemeral)
+		isoAgentDir, isoSessionDir, err = buildIsolatedPiAgentDir(opts, ephemeral, strict, h.stateDir)
 		if err != nil {
 			return nil, err
 		}
@@ -340,7 +354,7 @@ func (h *PiHarness) startProc(bin string, opts RunOptions, sessionID string, eph
 	if role == "" {
 		role = strings.TrimSpace(opts.ExtraEnv["PEBBLE_MCP_ROLE"])
 	}
-	suppressProjectApprove := isoAgentDir != "" && (role == "computer_use" || piWorkspaceDefinesPebbleMCP(bot.Workspace))
+	suppressProjectApprove := isoAgentDir != "" && (strict || role == "computer_use" || piWorkspaceDefinesPebbleMCP(bot.Workspace))
 
 	args := []string{"--mode", "rpc"}
 	if opts.ProbeMode {
@@ -355,7 +369,7 @@ func (h *PiHarness) startProc(bin string, opts RunOptions, sessionID string, eph
 	if ephemeral {
 		args = append(args, "--no-session")
 	} else {
-		if isoSessionDir != "" {
+		if !opts.ProbeMode && isoSessionDir != "" {
 			args = append(args, "--session-dir", isoSessionDir)
 		}
 		args = append(args, "--session-id", sessionID)
@@ -420,7 +434,7 @@ func piWorkspaceDefinesPebbleMCP(workspace string) bool {
 	return doc.MCPServers[config.MCPServerName] != nil || doc.MCPServers[config.LegacyMCPServerName] != nil
 }
 
-func buildIsolatedPiAgentDir(opts RunOptions, ephemeral bool) (tmpDir, sessionDir string, err error) {
+func buildIsolatedPiAgentDir(opts RunOptions, ephemeral, strict bool, stateDir string) (tmpDir, sessionDir string, err error) {
 	tmpDir, err = os.MkdirTemp("", "pebble-pi-iso-*")
 	if err != nil {
 		return "", "", fmt.Errorf("create isolated pi agent dir: %w", err)
@@ -433,7 +447,11 @@ func buildIsolatedPiAgentDir(opts RunOptions, ephemeral bool) (tmpDir, sessionDi
 	baseAgentDir := piAgentDir(opts)
 	hasSessionsLink := false
 	if baseAgentDir != "" {
-		if entries, rerr := os.ReadDir(baseAgentDir); rerr == nil {
+		if strict {
+			for _, name := range []string{"auth.json", "models.json"} {
+				ensureSymlinkOrCopy(filepath.Join(baseAgentDir, name), filepath.Join(tmpDir, name))
+			}
+		} else if entries, rerr := os.ReadDir(baseAgentDir); rerr == nil {
 			for _, ent := range entries {
 				name := ent.Name()
 				if name == "mcp.json" {
@@ -445,10 +463,18 @@ func buildIsolatedPiAgentDir(opts RunOptions, ephemeral bool) (tmpDir, sessionDi
 			}
 		}
 	}
-	if !ephemeral && !hasSessionsLink && baseAgentDir != "" {
+	if !ephemeral && !opts.ProbeMode && !hasSessionsLink {
 		if lookupEnvMaps("PI_CODING_AGENT_SESSION_DIR", opts.ExtraEnv, opts.Bot.Env) == "" &&
 			strings.TrimSpace(os.Getenv("PI_CODING_AGENT_SESSION_DIR")) == "" {
-			sessionDir = filepath.Join(baseAgentDir, "sessions")
+			if lookupEnvMaps("PI_CODING_AGENT_DIR", opts.ExtraEnv, opts.Bot.Env) == "" &&
+				strings.TrimSpace(os.Getenv("PI_CODING_AGENT_DIR")) == "" {
+				sessDir := filepath.Join(effectiveHarnessStateDir(stateDir, "pi"), "sessions")
+				if mkErr := os.MkdirAll(sessDir, 0o700); mkErr == nil {
+					sessionDir = sessDir
+				}
+			} else if baseAgentDir != "" {
+				sessionDir = filepath.Join(baseAgentDir, "sessions")
+			}
 		}
 	}
 
@@ -487,7 +513,7 @@ func buildIsolatedPiAgentDir(opts RunOptions, ephemeral bool) (tmpDir, sessionDi
 			}
 		}
 	}
-	if role != "computer_use" {
+	if !strict && role != "computer_use" {
 		if baseAgentDir != "" {
 			mergeMCPFile(filepath.Join(baseAgentDir, "mcp.json"))
 		}
@@ -499,18 +525,20 @@ func buildIsolatedPiAgentDir(opts RunOptions, ephemeral bool) (tmpDir, sessionDi
 		}
 	}
 
-	pebbleSrv := map[string]any{
-		"command": opts.MCPCommand[0],
-		"args":    opts.MCPCommand[1:],
-	}
-	if len(opts.MCPEnv) > 0 {
-		envCopy := make(map[string]string, len(opts.MCPEnv))
-		for k, v := range opts.MCPEnv {
-			envCopy[k] = v
+	if !opts.isTextOnly() && len(opts.MCPCommand) > 0 {
+		pebbleSrv := map[string]any{
+			"command": opts.MCPCommand[0],
+			"args":    opts.MCPCommand[1:],
 		}
-		pebbleSrv["env"] = envCopy
+		if len(opts.MCPEnv) > 0 {
+			envCopy := make(map[string]string, len(opts.MCPEnv))
+			for k, v := range opts.MCPEnv {
+				envCopy[k] = v
+			}
+			pebbleSrv["env"] = envCopy
+		}
+		servers[config.MCPServerName] = pebbleSrv
 	}
-	servers[config.MCPServerName] = pebbleSrv
 	doc["mcpServers"] = servers
 
 	b, merr := json.MarshalIndent(doc, "", "  ")

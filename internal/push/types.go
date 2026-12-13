@@ -45,16 +45,34 @@ type Status struct {
 	DeviceCount int    `json:"deviceCount"`
 }
 
+type LiveActivityBotItem struct {
+	BotID       string   `json:"botId"`
+	BotName     string   `json:"botName"`
+	BotAvatar   string   `json:"botAvatar,omitempty"`
+	BotColor    string   `json:"botColor,omitempty"`
+	Phase       string   `json:"phase"`
+	StatusText  string   `json:"statusText"`
+	StartedAt   float64  `json:"startedAt"`
+	Summary     string   `json:"summary,omitempty"`
+	RecentTools []string `json:"recentTools,omitempty"`
+}
+
 type LiveActivityContentState struct {
-	Phase           string   `json:"phase"`
-	StatusText      string   `json:"statusText"`
-	StepCount       int      `json:"stepCount"`
-	StartedAt       float64  `json:"startedAt"`
-	Summary         string   `json:"summary,omitempty"`
-	TakeoverReason  string   `json:"takeoverReason,omitempty"`
-	ActiveTaskCount int      `json:"activeTaskCount,omitempty"`
-	QueuedCount     int      `json:"queuedCount,omitempty"`
-	RecentTools     []string `json:"recentTools,omitempty"`
+	Phase           string                `json:"phase"`
+	StatusText      string                `json:"statusText"`
+	StepCount       int                   `json:"stepCount"`
+	StartedAt       float64               `json:"startedAt"`
+	Summary         string                `json:"summary,omitempty"`
+	TakeoverReason  string                `json:"takeoverReason,omitempty"`
+	ActiveTaskCount int                   `json:"activeTaskCount,omitempty"`
+	QueuedCount     int                   `json:"queuedCount,omitempty"`
+	RecentTools     []string              `json:"recentTools,omitempty"`
+	BotID           string                `json:"botId,omitempty"`
+	BotName         string                `json:"botName,omitempty"`
+	BotAvatar       string                `json:"botAvatar,omitempty"`
+	BotColor        string                `json:"botColor,omitempty"`
+	Bots            []LiveActivityBotItem `json:"bots,omitempty"`
+	TotalActiveBots int                   `json:"totalActiveBots,omitempty"`
 }
 
 type LiveActivityAttributes struct {

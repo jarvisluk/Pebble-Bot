@@ -45,6 +45,8 @@ func TestSyncCursorMessagesAndRoutineRuns(t *testing.T) {
 		ID:         "run_1",
 		BotID:      "assistant",
 		RoutineID:  "morning",
+		Harness:    "codex",
+		Model:      "o3",
 		StartedAt:  "2026-11-24T01:01:00Z",
 		FinishedAt: "2026-11-24T01:01:02Z",
 		SlotKey:    "assistant:morning:2026-11-24T01:01",
@@ -63,8 +65,8 @@ func TestSyncCursorMessagesAndRoutineRuns(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(runs) != 1 || nextRun == "" {
-		t.Fatalf("expected 1 exported routine run, got %d", len(runs))
+	if len(runs) != 1 || nextRun == "" || runs[0].Harness != "codex" || runs[0].Model != "o3" {
+		t.Fatalf("expected 1 exported routine run with harness/model, got %+v", runs)
 	}
 
 	insM, err := s2.ImportMessages(msgs)
@@ -79,6 +81,10 @@ func TestSyncCursorMessagesAndRoutineRuns(t *testing.T) {
 	insR, err := s2.ImportRoutineRuns(runs)
 	if err != nil || insR != 1 {
 		t.Fatalf("expected 1 imported routine run, got %d (%v)", insR, err)
+	}
+	importedRuns, err := s2.ListRoutineRuns("assistant", "morning", 5)
+	if err != nil || len(importedRuns) != 1 || importedRuns[0].Harness != "codex" || importedRuns[0].Model != "o3" {
+		t.Fatalf("expected imported routine run harness/model preserved, got %+v err=%v", importedRuns, err)
 	}
 	dupSlotRun := runs[0]
 	dupSlotRun.ID = "run_from_standby"
