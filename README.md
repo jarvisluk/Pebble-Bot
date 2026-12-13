@@ -60,7 +60,7 @@ Every bot automatically receives the built-in `pebble mcp` server (stdio JSON-RP
 Bot-to-bot calls enforce `hop <= 4` loop protection and appear live in **both** bots' chat timelines. You can also delegate directly from any chat input with `/ask <bot> <message>`.
 
 <details>
-<summary><b>MCP core tools &amp; full CLI:</b> 10 core MCP primitives + full <code>pebble</code> CLI superset</summary>
+<summary><b>MCP core tools &amp; full CLI:</b> 11 core MCP primitives + full <code>pebble</code> CLI superset</summary>
 
 <table>
   <tr>
@@ -100,8 +100,12 @@ Bot-to-bot calls enforce `hop <= 4` loop protection and appear live in **both** 
     <td>Submits a side tab in the user's Stage UI (<code>file</code>, <code>files</code>, <code>desktop</code>, <code>task</code>, <code>browser</code>, <code>artifact</code>, <code>mcp-app</code>) and posts a jump card in chat.</td>
   </tr>
   <tr>
+    <td><code>send_card</code></td>
+    <td>Posts a persistent inline interactive card in chat for one-click user confirmation, option selection, or safe configuration updates (<code>set_desktop_worker</code>, <code>update_bot_model</code>, <code>set_default_models</code>).</td>
+  </tr>
+  <tr>
     <td><code>desktop_task</code></td>
-    <td>Delegates multi-step desktop GUI or visible-browser tasks to an isolated computer-use worker on the visible desktop.</td>
+    <td>Delegates multi-step desktop GUI or visible-browser tasks to an isolated computer-use worker on the configured <code>desktopModel</code> (fails with <code>desktop_model_not_configured</code> when unset).</td>
   </tr>
   <tr>
     <td><code>request_takeover</code></td>
@@ -109,9 +113,9 @@ Bot-to-bot calls enforce `hop <= 4` loop protection and appear live in **both** 
   </tr>
 </table>
 
-<p><b>MCP toolset &amp; role policy:</b> By default (<code>PEBBLE_MCP_TOOLSET=core</code>), <code>tools/list</code> exposes the 10 core runtime primitives above. Set <code>PEBBLE_MCP_TOOLSET=full</code> (or run <code>pebble mcp --toolset full</code>) to expose all 31 unconditional tools (32 with conditional <code>task_approve</code> when <code>PEBBLE_COORDINATOR_CAN_APPROVE=1</code>), adding <code>forget_memory</code>, <code>node_exec</code>, <code>node_file</code>, <code>task_spawn</code>, <code>task_status</code>, <code>task_read</code>, <code>task_send</code>, <code>task_cancel</code>, <code>task_diff</code>, <code>task_land</code>, <code>task_rollback</code>, <code>task_update</code>, <code>ripple_start</code>, <code>ripple_status</code>, <code>ripple_add</code>, <code>ripple_post</code>, <code>ripple_read</code>, <code>ripple_model</code>, <code>ripple_land</code>, <code>ripple_retire</code>, <code>ripple_close</code>, and conditional <code>task_approve</code>. Inside computer-use workers (<code>PEBBLE_MCP_ROLE=computer_use</code>), both MCP and CLI enforce a strict allowlist (MCP: <code>node_exec</code>, <code>node_file</code>, <code>request_takeover</code>; CLI: <code>node exec</code>, <code>node file</code>, <code>desktop takeover</code>).</p>
+<p><b>MCP toolset &amp; role policy:</b> By default (<code>PEBBLE_MCP_TOOLSET=core</code>), <code>tools/list</code> exposes the 11 core runtime primitives above. Set <code>PEBBLE_MCP_TOOLSET=full</code> (or run <code>pebble mcp --toolset full</code>) to expose all 32 unconditional tools (33 with conditional <code>task_approve</code> when <code>PEBBLE_COORDINATOR_CAN_APPROVE=1</code>), adding <code>forget_memory</code>, <code>node_exec</code>, <code>node_file</code>, <code>task_spawn</code>, <code>task_status</code>, <code>task_read</code>, <code>task_send</code>, <code>task_cancel</code>, <code>task_diff</code>, <code>task_land</code>, <code>task_rollback</code>, <code>task_update</code>, <code>ripple_start</code>, <code>ripple_status</code>, <code>ripple_add</code>, <code>ripple_post</code>, <code>ripple_read</code>, <code>ripple_model</code>, <code>ripple_land</code>, <code>ripple_retire</code>, <code>ripple_close</code>, and conditional <code>task_approve</code>. Inside computer-use workers (<code>PEBBLE_MCP_ROLE=computer_use</code>), both MCP and CLI enforce a strict allowlist (MCP: <code>node_exec</code>, <code>node_file</code>, <code>request_takeover</code>; CLI: <code>node exec</code>, <code>node file</code>, <code>desktop takeover</code>).</p>
 
-<p><b>Full <code>pebble</code> CLI superset</b> (auto-discovers bot context from flags, env vars, <code>.pebble/context.json</code>, or legacy workspace MCP configs, outputs JSON): <code>pebble bot list|get|create|update|delete|message|send</code>, <code>pebble settings get|models|set</code>, <code>pebble session list|search|recall|rotate</code>, <code>pebble cache list|probe|cancel|delete</code>, <code>pebble memory search|list|get|save|forget|status|dream|reindex|embed</code>, <code>pebble stage open</code>, <code>pebble task list|get|spawn|read|send|cancel|approve|diff|rollback|land</code>, <code>pebble ripple start|list|status|add|post|read|model|land|retire|close</code>, <code>pebble routine list|create|upsert|update|delete|run</code>, <code>pebble node list|exec|file</code>, <code>pebble desktop focus|targets|task|takeover|setup|power</code>.</p>
+<p><b>Full <code>pebble</code> CLI superset</b> (auto-discovers bot context from flags, env vars, <code>.pebble/context.json</code>, or legacy workspace MCP configs, outputs JSON): <code>pebble bot list|get|create|update|delete|message|send</code>, <code>pebble settings get|models|set</code>, <code>pebble session list|search|recall|rotate</code>, <code>pebble cache list|probe|cancel|delete</code>, <code>pebble memory search|list|get|save|forget|status|dream|reindex|embed</code>, <code>pebble stage open</code>, <code>pebble card send</code>, <code>pebble task list|get|spawn|read|send|cancel|approve|diff|rollback|land</code>, <code>pebble ripple start|list|status|add|post|read|model|land|retire|close</code>, <code>pebble routine list|create|upsert|update|delete|run</code>, <code>pebble node list|exec|file</code>, <code>pebble desktop focus|targets|task|takeover|setup|power</code>.</p>
 
 <p>For GUI and web automation, bots call <code>agent-desktop</code> and <code>agent-browser</code> directly via shell (or via <code>pebble node exec</code> / <code>node_exec</code> on remote nodes), preferring <code>agent-browser --auto-connect --pin-tab</code> to attach to the running Chromium browser before falling back to headless or headed isolated profiles.</p>
 
@@ -299,8 +303,8 @@ To reach a `pebble` hub running at home or in the office from your laptop:
 | `pebble chat [-config path] [bot]` | Interactive terminal chat (`/status`, `/reset`, `/bots`, `/mode`, `/project`, `/ask`, `/exit`) |
 | `pebble status [-config path]` | Show configured bots, workspaces, and persisted session stats |
 | `pebble connect [-listen addr] <link>` | Expose a remote Pebble hub over Tailcat on a local address (default `127.0.0.1:3790`) |
-| `pebble mcp [--hub-url url] [--bot-id id] [--config path] [--toolset core\|full]` | Run stdio MCP server (defaults to 10 core tools; `--toolset full` or `PEBBLE_MCP_TOOLSET=full` exposes all tools) |
-| `pebble <bot\|settings\|session\|cache\|memory\|stage\|task\|ripple\|worktree\|routine\|project\|node\|desktop> ...` | Full JSON CLI superset talking to the running Hub API (auto-discovers `.pebble/context.json`, env vars, or workspace MCP config) |
+| `pebble mcp [--hub-url url] [--bot-id id] [--config path] [--toolset core\|full]` | Run stdio MCP server (defaults to 11 core tools; `--toolset full` or `PEBBLE_MCP_TOOLSET=full` exposes all tools) |
+| `pebble <bot\|settings\|session\|cache\|memory\|stage\|card\|task\|ripple\|worktree\|routine\|project\|node\|desktop> ...` | Full JSON CLI superset talking to the running Hub API (auto-discovers `.pebble/context.json`, env vars, or workspace MCP config) |
 
 ### HTTP / SSE API (listens on `127.0.0.1:3789` by default)
 

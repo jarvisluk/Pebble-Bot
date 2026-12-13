@@ -487,11 +487,12 @@ func TestMCPDesktopTaskAndStrictComputerUseAllowlist(t *testing.T) {
 		`{"jsonrpc":"2.0","id":15,"method":"tools/call","params":{"name":"save_memory","arguments":{"text":"x"}}}`,
 		`{"jsonrpc":"2.0","id":16,"method":"tools/call","params":{"name":"forget_memory","arguments":{"id":"mem_1"}}}`,
 		`{"jsonrpc":"2.0","id":17,"method":"tools/call","params":{"name":"desktop_task","arguments":{"goal":"nested"}}}`,
+		`{"jsonrpc":"2.0","id":18,"method":"tools/call","params":{"name":"send_card","arguments":{"title":"Blocked"}}}`,
 	}
 	allowedCalls := []string{
-		`{"jsonrpc":"2.0","id":18,"method":"tools/call","params":{"name":"node_exec","arguments":{"command":"echo ok"}}}`,
-		`{"jsonrpc":"2.0","id":19,"method":"tools/call","params":{"name":"node_file","arguments":{"op":"read","path":"~/a.txt"}}}`,
-		`{"jsonrpc":"2.0","id":20,"method":"tools/call","params":{"name":"request_takeover","arguments":{"reason":"scan qr"}}}`,
+		`{"jsonrpc":"2.0","id":19,"method":"tools/call","params":{"name":"node_exec","arguments":{"command":"echo ok"}}}`,
+		`{"jsonrpc":"2.0","id":20,"method":"tools/call","params":{"name":"node_file","arguments":{"op":"read","path":"~/a.txt"}}}`,
+		`{"jsonrpc":"2.0","id":21,"method":"tools/call","params":{"name":"request_takeover","arguments":{"reason":"scan qr"}}}`,
 	}
 	cuInputs := append([]string{`{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}`}, blockedCalls...)
 	cuInputs = append(cuInputs, allowedCalls...)
@@ -556,13 +557,42 @@ func TestMCPSendMessageTool(t *testing.T) {
 	if !strings.Contains(out.String(), "Message sent to user (id=msg_1, attachments=2)") {
 		t.Fatalf("unexpected send_message output:\n%s", out.String())
 	}
-	imgs, ok := gotBody["images"].([]any)
-	if !ok || len(imgs) != 2 {
+	if imgs, ok := gotBody["images"].([]any); !ok || len(imgs) != 2 {
 		t.Fatalf("expected 2 images forwarded, got %#v", gotBody["images"])
 	}
 	files, ok := gotBody["files"].([]any)
 	if !ok || len(files) != 2 {
 		t.Fatalf("expected 2 files forwarded, got %#v", gotBody["files"])
+	}
+}
+
+func TestMCPSendCardTool(t *testing.T) {
+	var gotBody map[string]any
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodPost && r.URL.Path == "/api/bots/assistant/cards" {
+			if err := json.NewDecoder(r.Body).Decode(&gotBody); err != nil {
+				http.Error(w, `{"error":"bad json"}`, http.StatusBadRequest)
+				return
+			}
+			_, _ = w.Write([]byte(`{"card":{"id":"card_1","title":"Pick model","status":"pending"}}`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer api.Close()
+
+	input := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"send_card","arguments":{"kind":"config","badge":"Browser","title":"Pick model","options":[{"id":"flash","label":"gemini-flash","payload":{"harness":"agy","model":"gemini-flash"}}],"actions":[{"id":"confirm","label":"Confirm","style":"primary","kind":"set_desktop_worker"}]}}}` + "\n"
+	var out bytes.Buffer
+	srv := NewServer(api.URL, "assistant")
+	if err := srv.ServeStdio(context.Background(), strings.NewReader(input), &out); err != nil {
+		t.Fatalf("ServeStdio failed: %v", err)
+	}
+	if !strings.Contains(out.String(), "card_1") {
+		t.Fatalf("unexpected send_card output:\n%s", out.String())
+	}
+	if gotBody["title"] != "Pick model" || gotBody["kind"] != "config" {
+		t.Fatalf("unexpected send_card payload: %#v", gotBody)
 	}
 }
 

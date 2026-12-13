@@ -75,6 +75,7 @@ CREATE TABLE IF NOT EXISTS messages (
   text               TEXT NOT NULL,
   media_json         TEXT NOT NULL DEFAULT '[]',
   stage_json         TEXT NOT NULL DEFAULT '',
+  card_json          TEXT NOT NULL DEFAULT '',
   tools_json         TEXT NOT NULL DEFAULT '[]',
   duration_ms        INTEGER NOT NULL DEFAULT 0,
   cost_usd           REAL NOT NULL DEFAULT 0,
@@ -588,6 +589,10 @@ func openSQLite(dbPath string) (*sql.DB, error) {
 	if err := ensureMessagesStageColumn(db); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("migrate messages.stage_json: %w", err)
+	}
+	if err := ensureMessagesCardColumn(db); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("migrate messages.card_json: %w", err)
 	}
 	if err := ensureRoutineRunsSlotKeyColumn(db); err != nil {
 		_ = db.Close()
@@ -1116,6 +1121,34 @@ func ensureMessagesStageColumn(db *sql.DB) error {
 	return err
 }
 
+func ensureMessagesCardColumn(db *sql.DB) error {
+	rows, err := db.Query(`PRAGMA table_info(messages)`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var (
+			cid        int
+			name, ctyp string
+			notnull    int
+			dflt       sql.NullString
+			pk         int
+		)
+		if err := rows.Scan(&cid, &name, &ctyp, &notnull, &dflt, &pk); err != nil {
+			return err
+		}
+		if name == "card_json" {
+			return nil
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	_, err = db.Exec(`ALTER TABLE messages ADD COLUMN card_json TEXT NOT NULL DEFAULT ''`)
+	return err
+}
+
 func newSessionID() string {
 	b := make([]byte, 3)
 	_, _ = rand.Read(b)
@@ -1545,6 +1578,7 @@ func scanMessageRow(scanner interface{ Scan(...any) error }) (ChatMessage, error
 	var m ChatMessage
 	var mediaJSON string
 	var stageJSON string
+	var cardJSON string
 	var toolsJSON string
 	var cacheHitRate float64
 	var rotationJSON string
@@ -1559,6 +1593,7 @@ func scanMessageRow(scanner interface{ Scan(...any) error }) (ChatMessage, error
 		&m.Text,
 		&mediaJSON,
 		&stageJSON,
+		&cardJSON,
 		&toolsJSON,
 		&m.DurationMs,
 		&m.CostUSD,
@@ -1578,6 +1613,7 @@ func scanMessageRow(scanner interface{ Scan(...any) error }) (ChatMessage, error
 	}
 	m.Media = decodeMediaJSON(mediaJSON)
 	m.Stage = decodeStageJSON(stageJSON)
+	m.Card = decodeCardJSON(cardJSON)
 	m.Tools = decodeToolsJSON(toolsJSON)
 	if cacheHitRate >= 0 {
 		v := cacheHitRate
@@ -1617,6 +1653,18 @@ func decodeStageJSON(raw string) *StageRef {
 	}
 	var out StageRef
 	if err := json.Unmarshal([]byte(raw), &out); err != nil || strings.TrimSpace(out.Kind) == "" {
+		return nil
+	}
+	return &out
+}
+
+func decodeCardJSON(raw string) *ChatCard {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || raw == "null" || raw == "{}" {
+		return nil
+	}
+	var out ChatCard
+	if err := json.Unmarshal([]byte(raw), &out); err != nil || strings.TrimSpace(out.Title) == "" {
 		return nil
 	}
 	return &out

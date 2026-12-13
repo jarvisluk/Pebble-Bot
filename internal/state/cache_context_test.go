@@ -97,6 +97,7 @@ CREATE TABLE messages (
 	checkCols("messages", []string{
 		"cache_read_tokens",
 		"cache_write_tokens",
+		"card_json",
 	})
 
 	for _, tbl := range []string{"cache_window_profiles", "cache_window_observations"} {

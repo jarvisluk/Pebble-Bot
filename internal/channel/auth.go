@@ -380,7 +380,7 @@ func isMCPRoute(method, reqPath string) bool {
 				return method == http.MethodGet
 			case "tasks", "ripples":
 				return method == http.MethodGet || method == http.MethodPost
-			case "outbound", "message", "stage", "rotate":
+			case "outbound", "message", "stage", "cards", "rotate":
 				return method == http.MethodPost
 			default:
 				return false

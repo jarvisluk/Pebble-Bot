@@ -10,14 +10,14 @@ import (
 
 const messageSelectColsNoTS = `
   msg_uid, session_id, bot_id, turn, role, sender, recipient,
-  text, media_json, stage_json, tools_json, duration_ms, cost_usd,
+  text, media_json, stage_json, card_json, tools_json, duration_ms, cost_usd,
   input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
   context_tokens, cache_hit_rate, rotation_json, client_msg_id, origin_host
 `
 
 const messageSelectCols = `
   msg_uid, session_id, bot_id, turn, role, sender, recipient,
-  text, media_json, stage_json, tools_json, duration_ms, cost_usd,
+  text, media_json, stage_json, card_json, tools_json, duration_ms, cost_usd,
   input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
   context_tokens, cache_hit_rate, rotation_json, client_msg_id, origin_host, created_at
 `
@@ -62,6 +62,12 @@ func (s *Store) AppendMessage(msg ChatMessage) (ChatMessage, error) {
 			stageJSON = string(b)
 		}
 	}
+	cardJSON := ""
+	if msg.Card != nil {
+		if b, err := json.Marshal(msg.Card); err == nil {
+			cardJSON = string(b)
+		}
+	}
 	toolsJSON := "[]"
 	if len(msg.Tools) > 0 {
 		if b, err := json.Marshal(msg.Tools); err == nil {
@@ -86,9 +92,9 @@ func (s *Store) AppendMessage(msg ChatMessage) (ChatMessage, error) {
 	defer func() { _ = tx.Rollback() }()
 
 	if _, err := tx.Exec(`
-		INSERT INTO messages(msg_uid, session_id, bot_id, turn, role, sender, recipient, text, media_json, stage_json, tools_json, duration_ms, cost_usd, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, context_tokens, cache_hit_rate, rotation_json, client_msg_id, origin_host, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, msg.ID, msg.SessionID, msg.BotID, msg.Turn, msg.Role, msg.From, msg.To, msg.Text, mediaJSON, stageJSON, toolsJSON, msg.DurationMs, msg.CostUSD, msg.InputTokens, msg.OutputTokens, msg.CacheReadTokens, msg.CacheWriteTokens, msg.ContextTokens, cacheHitRate, rotationJSON, msg.ClientMsgID, msg.OriginHost, msg.CreatedAt); err != nil {
+		INSERT INTO messages(msg_uid, session_id, bot_id, turn, role, sender, recipient, text, media_json, stage_json, card_json, tools_json, duration_ms, cost_usd, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, context_tokens, cache_hit_rate, rotation_json, client_msg_id, origin_host, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, msg.ID, msg.SessionID, msg.BotID, msg.Turn, msg.Role, msg.From, msg.To, msg.Text, mediaJSON, stageJSON, cardJSON, toolsJSON, msg.DurationMs, msg.CostUSD, msg.InputTokens, msg.OutputTokens, msg.CacheReadTokens, msg.CacheWriteTokens, msg.ContextTokens, cacheHitRate, rotationJSON, msg.ClientMsgID, msg.OriginHost, msg.CreatedAt); err != nil {
 		return msg, err
 	}
 
@@ -247,6 +253,51 @@ func (s *Store) UpdateMessageRotation(msgUID string, rec ContextRotationRecord) 
 		return ChatMessage{}, false, err
 	}
 	res, err := s.db.Exec(`UPDATE messages SET rotation_json = ? WHERE msg_uid = ?`, string(b), msgUID)
+	if err != nil {
+		return ChatMessage{}, false, err
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return ChatMessage{}, false, err
+	}
+	if affected == 0 {
+		return ChatMessage{}, false, nil
+	}
+	row := s.db.QueryRow(`SELECT `+messageSelectCols+` FROM messages WHERE msg_uid = ? LIMIT 1`, msgUID)
+	msg, err := scanMessageRow(row)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ChatMessage{}, false, nil
+		}
+		return ChatMessage{}, false, err
+	}
+	return msg, true, nil
+}
+
+func (s *Store) GetMessageByUID(msgUID string) (ChatMessage, bool, error) {
+	if s == nil || s.reader() == nil || strings.TrimSpace(msgUID) == "" {
+		return ChatMessage{}, false, nil
+	}
+	row := s.reader().QueryRow(`SELECT `+messageSelectCols+` FROM messages WHERE msg_uid = ? LIMIT 1`, msgUID)
+	msg, err := scanMessageRow(row)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ChatMessage{}, false, nil
+		}
+		return ChatMessage{}, false, err
+	}
+	return msg, true, nil
+}
+
+func (s *Store) UpdateMessageCard(msgUID string, card ChatCard) (ChatMessage, bool, error) {
+	if s == nil || s.db == nil || strings.TrimSpace(msgUID) == "" {
+		return ChatMessage{}, false, nil
+	}
+	b, err := json.Marshal(card)
+	if err != nil {
+		return ChatMessage{}, false, err
+	}
+	res, err := s.db.Exec(`UPDATE messages SET card_json = ? WHERE msg_uid = ?`, string(b), msgUID)
 	if err != nil {
 		return ChatMessage{}, false, err
 	}

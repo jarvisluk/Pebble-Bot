@@ -598,6 +598,7 @@ func TestDesktopLockCanonicalTargetExclusivity(t *testing.T) {
 	}
 	h, _ := newTaskTestHub(t, th, nil)
 	h.cfg.DesktopHarness = "deskfake"
+	h.cfg.DesktopModel = "desk-fast"
 	selfHostID := h.HostID()
 
 	errCh := make(chan error, 1)

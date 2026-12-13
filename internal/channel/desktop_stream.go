@@ -387,12 +387,18 @@ func (s *HTTPServer) handleDesktopTask(w http.ResponseWriter, r *http.Request) {
 			status = http.StatusForbidden
 		case errors.Is(err, hub.ErrBoundDesktopOffline):
 			status = http.StatusServiceUnavailable
+		case errors.Is(err, hub.ErrDesktopModelNotConfigured):
+			status = http.StatusPreconditionFailed
 		case errors.Is(err, context.DeadlineExceeded):
 			status = http.StatusGatewayTimeout
 		case strings.Contains(err.Error(), "goal is required"), strings.Contains(err.Error(), "invalid mode"):
 			status = http.StatusBadRequest
 		}
-		writeJSON(w, status, map[string]any{"error": err.Error()})
+		resp := map[string]any{"error": err.Error()}
+		if errors.Is(err, hub.ErrDesktopModelNotConfigured) {
+			resp["code"] = "desktop_model_not_configured"
+		}
+		writeJSON(w, status, resp)
 		return
 	}
 	if res.Async {

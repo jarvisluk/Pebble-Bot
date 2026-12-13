@@ -724,6 +724,7 @@ func TestCLISessionSearchCacheAndSettingsSessionContext(t *testing.T) {
 func TestCLIStageAsyncTakeoverContextDiscoveryAndComputerUseAllowlist(t *testing.T) {
 	var (
 		gotStage    map[string]any
+		gotCard     map[string]any
 		gotAsyncMsg map[string]any
 		gotTakeover map[string]any
 		gotFocus    string
@@ -739,6 +740,10 @@ func TestCLIStageAsyncTakeoverContextDiscoveryAndComputerUseAllowlist(t *testing
 			gotStage = map[string]any{}
 			_ = json.NewDecoder(r.Body).Decode(&gotStage)
 			_, _ = w.Write([]byte(`{"ok":true,"kind":"file","path":"report.md"}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/api/bots/assistant/cards":
+			gotCard = map[string]any{}
+			_ = json.NewDecoder(r.Body).Decode(&gotCard)
+			_, _ = w.Write([]byte(`{"card":{"id":"card_cli_1","title":"Enable browser worker","status":"pending"}}`))
 		case r.Method == http.MethodPost && r.URL.Path == "/api/bots/worker/message":
 			gotAsyncMsg = map[string]any{}
 			_ = json.NewDecoder(r.Body).Decode(&gotAsyncMsg)
@@ -802,6 +807,13 @@ func TestCLIStageAsyncTakeoverContextDiscoveryAndComputerUseAllowlist(t *testing
 		t.Fatalf("unexpected stage open payload: %#v", gotStage)
 	}
 
+	if out, errOut, code := runIn(ws, "card", "send", "--kind", "config", "--title", "Enable browser worker", "--options-json", `[{"id":"flash","label":"gemini-flash","payload":{"harness":"agy","model":"gemini-flash"}}]`, "--actions-json", `[{"id":"confirm","label":"Confirm","style":"primary","kind":"set_desktop_worker"}]`); code != 0 || !strings.Contains(out, "card_cli_1") {
+		t.Fatalf("card send failed: code=%d out=%s err=%s", code, out, errOut)
+	}
+	if gotCard["title"] != "Enable browser worker" || gotCard["kind"] != "config" {
+		t.Fatalf("unexpected card send payload: %#v", gotCard)
+	}
+
 	t.Setenv("PEBBLE_HOP", "1")
 	if out, errOut, code := runIn(subDir, "bot", "message", "--id", "worker", "--message", "bg task", "--async"); code != 0 || !strings.Contains(out, "tsk_async_1") {
 		t.Fatalf("bot message --async from subdir failed: code=%d out=%s err=%s", code, out, errOut)
@@ -859,6 +871,7 @@ func TestCLIStageAsyncTakeoverContextDiscoveryAndComputerUseAllowlist(t *testing
 		{"bot", "message", "--id", "worker", "--message", "hi"},
 		{"bot", "send", "--text", "hi"},
 		{"stage", "open", "--kind", "files"},
+		{"card", "send", "--title", "blocked"},
 		{"settings", "get"},
 		{"settings", "models"},
 		{"session", "list"},

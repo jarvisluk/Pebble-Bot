@@ -93,6 +93,7 @@ func CoreToolNames() []string {
 		"search_history",
 		"recall_session",
 		"open_stage",
+		"send_card",
 		"desktop_task",
 		"request_takeover",
 	}
@@ -109,6 +110,7 @@ func FullToolNames() []string {
 		"search_history",
 		"recall_session",
 		"open_stage",
+		"send_card",
 		"desktop_task",
 		"request_takeover",
 		"node_exec",
@@ -662,7 +664,7 @@ func toolDefinitions() []map[string]any {
 		},
 		{
 			"name":        "desktop_task",
-			"description": "Delegate a multi-step desktop GUI or web/browser task to an isolated lightweight computer-use worker (runs on the configured low-cost desktopModel). Use mode='desktop' (default) for visible desktop GUI or takeover-ready visible browser tasks, or mode='browser' for background/headless web browsing and scraping without locking the visible screen. Set async=true to launch in the background and return immediately without blocking this turn.",
+			"description": "Delegate a multi-step desktop GUI or web/browser task to an isolated lightweight computer-use worker (runs on the configured low-cost desktopModel; returns desktop_model_not_configured if unset—inspect models with `pebble settings models` and call `send_card` with `set_desktop_worker` to propose candidates for one-click user confirmation). Use mode='desktop' (default) for visible desktop GUI or takeover-ready visible browser tasks, or mode='browser' for background/headless web browsing and scraping without locking the visible screen. Set async=true to launch in the background and return immediately without blocking this turn.",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -841,6 +843,90 @@ func toolDefinitions() []map[string]any {
 					},
 				},
 				"required": []string{"kind"},
+			},
+		},
+		{
+			"name":        "send_card",
+			"description": "Post a persistent interactive confirmation/choice/config card into chat so the user can approve options or execute a safe server-side action (such as setting desktopModel via set_desktop_worker, switching bot model via update_bot_model, or updating default models via set_default_models) with one click.",
+			"inputSchema": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"kind": map[string]any{
+						"type":        "string",
+						"enum":        []string{"confirm", "choice", "config", "info"},
+						"description": "Card kind (default: confirm).",
+					},
+					"badge": map[string]any{
+						"type":        "string",
+						"description": "Optional short category pill shown in the card header.",
+					},
+					"title": map[string]any{
+						"type":        "string",
+						"description": "Required concise card headline.",
+					},
+					"description": map[string]any{
+						"type":        "string",
+						"description": "Optional explanatory summary shown under the title.",
+					},
+					"fields": map[string]any{
+						"type":        "array",
+						"description": "Optional key-value metadata rows.",
+						"items": map[string]any{
+							"type": "object",
+							"properties": map[string]any{
+								"label": map[string]any{"type": "string"},
+								"value": map[string]any{"type": "string"},
+								"mono":  map[string]any{"type": "boolean"},
+							},
+							"required": []string{"label", "value"},
+						},
+					},
+					"options": map[string]any{
+						"type":        "array",
+						"description": "Optional selectable choices; selected option payload merges into the confirmed action payload.",
+						"items": map[string]any{
+							"type": "object",
+							"properties": map[string]any{
+								"id":          map[string]any{"type": "string"},
+								"label":       map[string]any{"type": "string"},
+								"description": map[string]any{"type": "string"},
+								"badge":       map[string]any{"type": "string"},
+								"payload":     map[string]any{"type": "object"},
+							},
+							"required": []string{"id", "label"},
+						},
+					},
+					"selectedOption": map[string]any{
+						"type":        "string",
+						"description": "Optional pre-selected option ID (defaults to the first option when omitted).",
+					},
+					"actions": map[string]any{
+						"type":        "array",
+						"description": "Card action buttons rendered in the footer.",
+						"items": map[string]any{
+							"type": "object",
+							"properties": map[string]any{
+								"id":    map[string]any{"type": "string"},
+								"label": map[string]any{"type": "string"},
+								"style": map[string]any{"type": "string", "enum": []string{"primary", "secondary", "danger"}},
+								"kind":  map[string]any{"type": "string", "enum": []string{"confirm", "dismiss", "set_desktop_worker", "update_bot_model", "set_default_models"}},
+								"payload": map[string]any{
+									"type": "object",
+								},
+							},
+							"required": []string{"id", "label"},
+						},
+					},
+					"wakeOnResolve": map[string]any{
+						"type":        "boolean",
+						"description": "Whether to wake the bot as an internal turn when the user confirms (default: true).",
+					},
+					"continuePrompt": map[string]any{
+						"type":        "string",
+						"description": "Optional instruction appended to the wakeup turn after the user confirms.",
+					},
+				},
+				"required": []string{"title"},
 			},
 		},
 		{
@@ -1632,6 +1718,17 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 			Target:   args.Target,
 			AutoOpen: args.AutoOpen,
 		})
+		if err != nil {
+			return err.Error(), true
+		}
+		return pebbleapi.PrettyJSON(body), false
+
+	case "send_card":
+		var args pebbleapi.SendCardRequest
+		if err := json.Unmarshal(rawArgs, &args); err != nil {
+			return "invalid send_card arguments", true
+		}
+		body, err := s.client.SendCard(ctx, args)
 		if err != nil {
 			return err.Error(), true
 		}

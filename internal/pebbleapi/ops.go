@@ -119,7 +119,8 @@ func (c *Client) ListModels(ctx context.Context, harnessName string) ([]byte, er
 		return nil, err
 	}
 	var mDoc struct {
-		Models []string `json:"models"`
+		Models     []string          `json:"models"`
+		ModelNames map[string]string `json:"modelNames,omitempty"`
 	}
 	if err := json.Unmarshal(body, &mDoc); err != nil {
 		return body, nil
@@ -128,11 +129,13 @@ func (c *Client) ListModels(ctx context.Context, harnessName string) ([]byte, er
 		mDoc.Models = []string{}
 	}
 	return json.Marshal(struct {
-		Harness string   `json:"harness"`
-		Models  []string `json:"models"`
+		Harness    string            `json:"harness"`
+		Models     []string          `json:"models"`
+		ModelNames map[string]string `json:"modelNames,omitempty"`
 	}{
-		Harness: targetHarness,
-		Models:  mDoc.Models,
+		Harness:    targetHarness,
+		Models:     mDoc.Models,
+		ModelNames: mDoc.ModelNames,
 	})
 }
 
