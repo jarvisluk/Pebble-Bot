@@ -512,6 +512,44 @@ func TestNativeNoHardcodedFontSizes(t *testing.T) {
 	}
 }
 
+var reAppleGlobalRepeatForever = regexp.MustCompile(`\bwithAnimation\s*\(.*\.repeatForever\b`)
+
+func checkAppleNoGlobalRepeatForever(rel, src string) []string {
+	lines := stripCommentsLineByLine(src)
+	var out []string
+	for idx, line := range lines {
+		if reAppleGlobalRepeatForever.MatchString(line) {
+			out = append(out, fmt.Sprintf("%s:%d: %s", rel, idx+1, strings.TrimSpace(line)))
+		}
+	}
+	return out
+}
+
+func TestAppleNoGlobalRepeatForeverAnimation(t *testing.T) {
+	t.Parallel()
+	root := repoRoot(t)
+	files := walkSourceFiles(t, root, "apps/apple/Pebble", ".swift")
+	if len(files) == 0 {
+		t.Fatal("expected Apple Swift files under apps/apple/Pebble")
+	}
+
+	var violations []string
+	for _, abs := range files {
+		rel, err := filepath.Rel(root, abs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := os.ReadFile(abs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		violations = append(violations, checkAppleNoGlobalRepeatForever(filepath.ToSlash(rel), string(raw))...)
+	}
+	if len(violations) > 0 {
+		t.Fatalf("found global withAnimation(...repeatForever...) in Apple views (use scoped .animation(..., value:) or TimelineView to avoid polluting layout/toolbar transactions):\n%s", strings.Join(violations, "\n"))
+	}
+}
+
 func TestNativeCheckMatchersCatchRegressions(t *testing.T) {
 	t.Parallel()
 
@@ -562,5 +600,11 @@ func TestNativeCheckMatchersCatchRegressions(t *testing.T) {
 	}
 	if got := checkAndroidHardcodedFontSizes("apps/android/app/src/main/java/ai/pebble/android/ui/bots/BotListScreen.kt", "Text(\"hi\", fontSize = PebbleFont.body, lineHeight = 22.sp)\n"); len(got) != 0 {
 		t.Fatalf("expected PebbleFont + lineHeight.sp allowed, got %v", got)
+	}
+	if got := checkAppleNoGlobalRepeatForever("apps/apple/Pebble/BotAvatar.swift", "withAnimation(.easeInOut(duration: 0.6).repeatForever(autoreverses: true)) {\n  pulse = true\n}\n"); len(got) != 1 {
+		t.Fatalf("expected global repeatForever violation, got %v", got)
+	}
+	if got := checkAppleNoGlobalRepeatForever("apps/apple/Pebble/BotAvatar.swift", ".animation(.easeInOut(duration: 0.6).repeatForever(autoreverses: true), value: pulse)\n"); len(got) != 0 {
+		t.Fatalf("expected scoped .animation(...repeatForever..., value:) allowed, got %v", got)
 	}
 }

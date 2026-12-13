@@ -3,7 +3,7 @@ import SwiftUI
 extension View {
     func hubForm() -> some View { modifier(HubSurface(form: true)) }
 
-    func hubSettingsForm() -> some View { modifier(HubSurface(form: true, maxWidth: 720)) }
+    func hubSettingsForm() -> some View { modifier(HubSurface(form: true, maxWidth: 720, topScrollFade: true)) }
 
     @ViewBuilder
     func hubColumnList(compact: Bool, page: Color) -> some View {
@@ -172,6 +172,7 @@ extension ContainerValues {
 struct HubFormStyle: FormStyle {
     @Environment(\.palette) private var p
     var maxWidth: CGFloat? = nil
+    var topScrollFade = false
 
     func makeBody(configuration: Configuration) -> some View {
         let cardFill = p.formCard
@@ -225,6 +226,7 @@ struct HubFormStyle: FormStyle {
             .frame(maxWidth: maxWidth ?? .infinity, alignment: .leading)
             .frame(maxWidth: .infinity, alignment: .center)
         }
+        .hubChatTopScrollEdge(fadeColor: topScrollFade ? p.page : nil)
     }
 }
 
@@ -232,6 +234,7 @@ struct HubSurface: ViewModifier {
     @Environment(\.palette) private var p
     var form: Bool
     var maxWidth: CGFloat? = nil
+    var topScrollFade = false
 
     func body(content: Content) -> some View {
         if #available(iOS 18.0, macOS 15.0, *) {
@@ -240,7 +243,7 @@ struct HubSurface: ViewModifier {
                 .labeledContentStyle(HubLabeledContentStyle())
                 .toggleStyle(HubSwitchToggleStyle())
                 .textFieldStyle(.plain)
-                .formStyle(HubFormStyle(maxWidth: maxWidth))
+                .formStyle(HubFormStyle(maxWidth: maxWidth, topScrollFade: topScrollFade))
                 .scrollDismissesKeyboard(.interactively)
                 .hubKeyboardDoneToolbar()
                 .background(p.page.ignoresSafeArea())

@@ -275,7 +275,6 @@ struct BotAvatar: View {
     var subBot = false
     var interactive = false
     var bounceTrigger: Int = 0
-    @State private var pulse = false
     @State private var startTime = Date()
     @State private var pressDown = false
     @State private var pressT0: TimeInterval = 0
@@ -309,6 +308,17 @@ struct BotAvatar: View {
         )
     }
 
+    @ViewBuilder
+    private func busyDot(opacity: Double) -> some View {
+        if busy && showBusyDot && !subBot {
+            let d = max(9, (size * 0.24).rounded())
+            Circle().fill(p.busy)
+                .frame(width: d, height: d)
+                .overlay(Circle().stroke(p.page, lineWidth: 2))
+                .opacity(opacity)
+        }
+    }
+
     var body: some View {
         let blob = Color(hex: botColorHex(id, index, custom: color))
         let seed = resolvePebbleSeed(id: id, avatar: avatar)
@@ -321,13 +331,20 @@ struct BotAvatar: View {
                 TimelineView(.animation(minimumInterval: pressActive ? (1.0 / 60.0) : (1.0 / 20.0), paused: false)) { timeline in
                     let t = reduceMotion ? 0.0 : max(0.0, timeline.date.timeIntervalSince(startTime))
                     let fx = pressEffect(at: timeline.date.timeIntervalSinceReferenceDate)
+                    let dotOpacity = shouldPulse ? (0.825 + 0.175 * cos(t * .pi / 0.6)) : 1.0
                     Canvas { ctx, sz in
                         drawPebble(in: &ctx, size: sz, params: params, color: blob, eye: p.eye, t: t, busy: busy, fx: fx, subBot: subBot)
+                    }
+                    .overlay(alignment: .bottomTrailing) {
+                        busyDot(opacity: dotOpacity)
                     }
                 }
             } else {
                 Canvas { ctx, sz in
                     drawPebble(in: &ctx, size: sz, params: params, color: blob, eye: p.eye, t: 0, busy: busy, fx: nil, subBot: subBot)
+                }
+                .overlay(alignment: .bottomTrailing) {
+                    busyDot(opacity: 1.0)
                 }
             }
         }
@@ -343,27 +360,6 @@ struct BotAvatar: View {
                 clearTask?.cancel()
                 pressDown = false
                 pressActive = false
-            }
-        }
-        .overlay(alignment: .bottomTrailing) {
-            if busy && showBusyDot && !subBot {
-                let d = max(9, (size * 0.24).rounded())
-                Circle().fill(p.busy)
-                    .frame(width: d, height: d)
-                    .overlay(Circle().stroke(p.page, lineWidth: 2))
-                    .opacity(shouldPulse && pulse ? 0.65 : 1)
-                    .task(id: shouldPulse) {
-                        if shouldPulse {
-                            pulse = false
-                            withAnimation(.easeInOut(duration: 0.6).repeatForever(autoreverses: true)) {
-                                pulse = true
-                            }
-                        } else {
-                            withAnimation(.linear(duration: 0.01)) {
-                                pulse = false
-                            }
-                        }
-                    }
             }
         }
         .accessibilityHidden(true)

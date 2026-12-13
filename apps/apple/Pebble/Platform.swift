@@ -572,10 +572,8 @@ private final class MacSeamlessTitlebarView: NSView {
         appliedWindow = window
         DispatchQueue.main.async { [weak window] in
             guard let window else { return }
-            if #unavailable(macOS 26.0) {
-                if !window.titlebarAppearsTransparent {
-                    window.titlebarAppearsTransparent = true
-                }
+            if !window.titlebarAppearsTransparent {
+                window.titlebarAppearsTransparent = true
             }
             if window.titlebarSeparatorStyle != .none {
                 window.titlebarSeparatorStyle = .none
@@ -607,6 +605,42 @@ private struct MacSeamlessWindowToolbarModifier: ViewModifier {
             content
                 .background(MacSeamlessTitlebarBridge())
         }
+    }
+}
+
+private struct MacTopScrollFadeModifier: ViewModifier {
+    var fadeColor: Color
+    @State private var topInset: CGFloat = 0
+
+    func body(content: Content) -> some View {
+        content
+            .background {
+                GeometryReader { geo in
+                    Color.clear
+                        .onAppear { topInset = geo.safeAreaInsets.top }
+                        .onChange(of: geo.safeAreaInsets.top) { _, next in
+                            if abs(next - topInset) > 0.5 { topInset = next }
+                        }
+                }
+            }
+            .overlay(alignment: .top) {
+                if topInset > 1 {
+                    LinearGradient(
+                        stops: [
+                            .init(color: fadeColor, location: 0),
+                            .init(color: fadeColor.opacity(0.92), location: 0.30),
+                            .init(color: fadeColor.opacity(0.62), location: 0.56),
+                            .init(color: fadeColor.opacity(0.28), location: 0.78),
+                            .init(color: fadeColor.opacity(0), location: 1),
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                    .frame(height: topInset + 14)
+                    .ignoresSafeArea(edges: .top)
+                    .allowsHitTesting(false)
+                }
+            }
     }
 }
 
@@ -828,8 +862,8 @@ struct HubSplitLeadingToolbar<First: View, Second: View, Third: View>: ToolbarCo
 extension ToolbarContent {
     @ToolbarContentBuilder
     func hubSharedBackgroundHidden() -> some ToolbarContent {
-        #if os(iOS) || os(macOS)
-        if #available(iOS 26.0, macOS 26.0, *) {
+        #if os(iOS)
+        if #available(iOS 26.0, *) {
             self.sharedBackgroundVisibility(.hidden)
         } else {
             self
@@ -919,10 +953,16 @@ extension View {
     }
 
     @ViewBuilder
-    func hubChatTopScrollEdge() -> some View {
-        #if os(iOS) || os(macOS)
-        if #available(iOS 26.0, macOS 26.0, *) {
+    func hubChatTopScrollEdge(fadeColor: Color? = nil) -> some View {
+        #if os(iOS)
+        if #available(iOS 26.0, *) {
             self.scrollEdgeEffectStyle(.soft, for: .top)
+        } else {
+            self
+        }
+        #elseif os(macOS)
+        if let fadeColor {
+            self.modifier(MacTopScrollFadeModifier(fadeColor: fadeColor))
         } else {
             self
         }
@@ -954,7 +994,9 @@ extension View {
                 .frame(minHeight: 44)
         }
         #else
-        self.padding(.horizontal, 6)
+        self
+            .padding(.horizontal, 6)
+            .fixedSize(horizontal: true, vertical: false)
         #endif
     }
 
