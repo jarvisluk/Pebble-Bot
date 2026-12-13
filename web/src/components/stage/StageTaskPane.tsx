@@ -35,6 +35,8 @@ import {
   uploadBotAttachment,
 } from '../../lib/api';
 import { findSubBotLiveInsertIndex } from '../../lib/chatTimeline';
+import { chatDraftStore, taskDraftKey } from '../../lib/chatDrafts';
+import { useChatDraft, useDraftAttachments } from '../../hooks/useChatDraft';
 import {
   clampPermissionMode,
   normalizePermissionMode,
@@ -228,9 +230,10 @@ export const StageTaskPane: React.FC<StageTaskPaneProps> = ({
   const [events, setEvents] = useState<BotTaskEvent[]>([]);
   const [loadingEvents, setLoadingEvents] = useState(false);
   const [liveTail, setLiveTail] = useState('');
-  const [draft, setDraft] = useState('');
+  const draftKey = taskDraftKey(taskId);
+  const [draft, setDraft] = useChatDraft(draftKey);
   const [cursorPos, setCursorPos] = useState(0);
-  const [attachments, setAttachments] = useState<PendingAttachment[]>([]);
+  const [attachments, setAttachments] = useDraftAttachments(draftKey);
   const [dragging, setDragging] = useState(false);
   const dragDepthRef = useRef(0);
   const mountedRef = useRef(true);
@@ -531,15 +534,8 @@ export const StageTaskPane: React.FC<StageTaskPaneProps> = ({
     setLandConflict(null);
     setActionConfirm(null);
     setRemoveWorktreeOpt(false);
-    setDraft('');
-    setCursorPos(0);
+    setCursorPos(chatDraftStore.getText(taskDraftKey(taskId)).length);
     setAcDismissed(false);
-    setAttachments((prev) => {
-      prev.forEach((a) => {
-        if (a.previewUrl) URL.revokeObjectURL(a.previewUrl);
-      });
-      return [];
-    });
     if (!taskId) {
       setEvents([]);
       setLiveTail('');

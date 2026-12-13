@@ -81,6 +81,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import ai.pebble.android.data.BotTask
+import ai.pebble.android.data.getChatDraft
+import ai.pebble.android.data.rippleDraftKey
+import ai.pebble.android.data.setChatDraft
 import ai.pebble.android.data.HubException
 import ai.pebble.android.data.PebbleStore
 import ai.pebble.android.data.Ripple
@@ -150,7 +153,8 @@ internal fun StageRippleView(
     var tab by remember(botId, rippleId) { mutableStateOf(RippleSubTab.BOARD) }
     var fallbackRipple by remember(botId, rippleId) { mutableStateOf<Ripple?>(null) }
     var memberFilter by remember(botId, rippleId) { mutableStateOf("") }
-    var postDraft by remember(botId, rippleId) { mutableStateOf("") }
+    val draftKey = rippleDraftKey(rippleId)
+    val postDraft = store.getChatDraft(draftKey)
     var posting by remember(botId, rippleId) { mutableStateOf(false) }
     var busyAction by remember(botId, rippleId) { mutableStateOf(false) }
     var err by remember(botId, rippleId) { mutableStateOf("") }
@@ -270,7 +274,7 @@ internal fun StageRippleView(
     fun sendBoardPost() {
         val text = postDraft.trim()
         if (text.isEmpty() || posting) return
-        postDraft = ""
+        store.setChatDraft(draftKey, "")
         posting = true
         err = ""
         notice = ""
@@ -280,7 +284,7 @@ internal fun StageRippleView(
             runCatching { store.postRippleBoard(rippleId, text) }
                 .onSuccess { graphStep = store.ripplePosts[rippleId].orEmpty().size }
                 .onFailure {
-                    postDraft = text
+                    store.setChatDraft(draftKey, text)
                     err = errText(it, store.t("opFailed"))
                 }
             posting = false
@@ -662,7 +666,7 @@ internal fun StageRippleView(
                     ) {
                         OutlinedTextField(
                             value = postDraft,
-                            onValueChange = { postDraft = it },
+                            onValueChange = { store.setChatDraft(draftKey, it) },
                             placeholder = { Text(store.t("ripplePostPlaceholder"), fontSize = PebbleFont.secondary) },
                             maxLines = 4,
                             modifier = Modifier

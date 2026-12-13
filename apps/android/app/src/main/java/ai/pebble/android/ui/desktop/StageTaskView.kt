@@ -79,8 +79,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import ai.pebble.android.data.BotStatus
+import androidx.compose.runtime.snapshotFlow
 import ai.pebble.android.data.BotTask
 import ai.pebble.android.data.BotTaskEvent
+import ai.pebble.android.data.getChatDraft
+import ai.pebble.android.data.getChatDraftAttachments
+import ai.pebble.android.data.setChatDraft
+import ai.pebble.android.data.setChatDraftAttachments
+import ai.pebble.android.data.taskDraftKey
 import ai.pebble.android.data.HubException
 import ai.pebble.android.data.MentionCandidate
 import ai.pebble.android.data.MessageMedia
@@ -201,7 +207,8 @@ internal fun StageTaskView(
     val parentPal = p.bot(botId, botIndex.coerceAtLeast(0), bot?.color)
 
     var fallbackTask by remember(botId, taskId) { mutableStateOf<BotTask?>(null) }
-    val textFieldState = remember(botId, taskId) { TextFieldState() }
+    val draftKey = taskDraftKey(taskId)
+    val textFieldState = remember(draftKey) { TextFieldState(initialText = store.getChatDraft(draftKey)) }
     val input = textFieldState.text.toString()
     var sending by remember(botId, taskId) { mutableStateOf(false) }
     var cancelling by remember(botId, taskId) { mutableStateOf(false) }
@@ -226,7 +233,26 @@ internal fun StageTaskView(
     var mentions by remember(botId, taskId) { mutableStateOf<List<MentionCandidate>>(emptyList()) }
     var dismissedForText by remember(botId, taskId) { mutableStateOf<String?>(null) }
     val acDismissed = dismissedForText == input
-    val pendingAttachments = remember(botId, taskId) { mutableStateListOf<PendingAttachment>() }
+    val pendingAttachments = remember(draftKey) {
+        mutableStateListOf<PendingAttachment>().apply {
+            addAll(store.getChatDraftAttachments(draftKey))
+        }
+    }
+
+    LaunchedEffect(draftKey, textFieldState) {
+        snapshotFlow { textFieldState.text.toString() }
+            .collect { store.setChatDraft(draftKey, it) }
+    }
+    val storedDraft = store.chatDrafts[draftKey].orEmpty()
+    LaunchedEffect(draftKey, textFieldState, storedDraft) {
+        if (textFieldState.text.toString() != storedDraft) {
+            textFieldState.setTextAndPlaceCursorAtEnd(storedDraft)
+        }
+    }
+    LaunchedEffect(draftKey, pendingAttachments) {
+        snapshotFlow { pendingAttachments.toList() }
+            .collect { store.setChatDraftAttachments(draftKey, it) }
+    }
     var previewMedia by remember(botId, taskId) { mutableStateOf<MessageMedia?>(null) }
     var copiedId by remember(botId, taskId) { mutableStateOf<String?>(null) }
     var openSettingsTrigger by remember(botId, taskId) { mutableIntStateOf(0) }

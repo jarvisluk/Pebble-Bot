@@ -19,6 +19,7 @@ struct ChatComposerView: View {
     var pendingDrop: (seq: Int, urls: [URL])?
     @Binding var sendErr: String
     var runtimeOverride: ChatRuntimeOverride? = nil
+    var draftKeyOverride: String? = nil
     var placeholderOverride: String? = nil
     var openSettingsTrigger: Int = 0
     var supportsSteerOverride: Bool? = nil
@@ -35,6 +36,7 @@ struct ChatComposerView: View {
     var onWillSend: (() -> Void)? = nil
 
     @State private var input = ""
+    @State private var hydratedDraftKey = ""
     @State private var sending = false
     @State private var mentions: [MentionCandidate] = []
     @State private var mentionTask: Task<Void, Never>?
@@ -56,6 +58,13 @@ struct ChatComposerView: View {
     @State private var stopGuardActive = false
     @State private var stopGuardTask: Task<Void, Never>?
     @State private var commandModifierHeld = false
+
+    private var resolvedDraftKey: String {
+        if let override = draftKeyOverride, !override.isEmpty {
+            return override
+        }
+        return HubStore.botDraftKey(botId)
+    }
 
     private var effectiveSupportsSteer: Bool {
         supportsSteerOverride ?? (currentBot?.supportsSteer == true)
@@ -387,19 +396,42 @@ struct ChatComposerView: View {
         .padding(.top, inDesktopSidebar ? 8 : 6)
         .padding(.bottom, inDesktopSidebar ? 10 : 8)
         .frame(maxWidth: .infinity)
-        .task(id: runtimeOverride?.id ?? botId) {
+        .task(id: resolvedDraftKey) {
             pickerPresentTask?.cancel()
             pickerPresentTask = nil
-            pendingAttachments = []
+            let key = resolvedDraftKey
+            hydratedDraftKey = ""
+            input = hub.chatDraft(for: key)
+            pendingAttachments = hub.chatDraftAttachments(for: key)
+            hydratedDraftKey = key
             mentions = []
             acDismissed = false
             showChatSettings = false
             showPhotoPicker = false
             showFileImporter = false
         }
+        .onChange(of: input) { _, next in
+            guard hydratedDraftKey == resolvedDraftKey, !resolvedDraftKey.isEmpty else { return }
+            hub.setChatDraft(next, for: resolvedDraftKey)
+        }
+        .onChange(of: hub.chatDrafts[resolvedDraftKey]) { _, next in
+            guard hydratedDraftKey == resolvedDraftKey else { return }
+            let val = next ?? ""
+            if input != val {
+                input = val
+            }
+        }
+        .onChange(of: pendingAttachments.map { "\($0.id):\($0.uploading):\($0.media?.id ?? ""):\($0.error ?? "")" }) { _, _ in
+            guard hydratedDraftKey == resolvedDraftKey, !resolvedDraftKey.isEmpty else { return }
+            hub.setChatDraftAttachments(pendingAttachments, for: resolvedDraftKey)
+        }
         .onDisappear {
             pickerPresentTask?.cancel()
             pickerPresentTask = nil
+            if hydratedDraftKey == resolvedDraftKey, !resolvedDraftKey.isEmpty {
+                hub.setChatDraft(input, for: resolvedDraftKey)
+                hub.setChatDraftAttachments(pendingAttachments, for: resolvedDraftKey)
+            }
         }
         .onChange(of: openSettingsTrigger) { _, n in
             if n > 0 {
