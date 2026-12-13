@@ -369,7 +369,7 @@ struct DevicesMatrixCard: View {
                         .foregroundStyle(p.text)
                         .lineLimit(1)
 
-                    if peer.isSelf {
+                    if hub.isThisDevicePeer(peer) {
                         Tag(text: hub.t("meshThisDeviceBadge"), bg: p.s2, fg: p.text)
                     }
                 }

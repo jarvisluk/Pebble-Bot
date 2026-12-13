@@ -711,7 +711,13 @@ export const DesktopStage: React.FC<DesktopStageProps> = ({
                   }}
                 >
                   {targets.map((tr) => {
-                    const baseLabel = tr.id === 'local' ? t('localDesktopName') : tr.name;
+                    const rawName = (tr.name || '').trim();
+                    const baseLabel =
+                      rawName && rawName !== 'This Device'
+                        ? rawName
+                        : tr.id === 'local'
+                          ? t('localDesktopName')
+                          : tr.id;
                     const isSelfOpt = isSelfControlDesktopTarget(tr.id, {
                       selfHostId,
                       clientSameHost,

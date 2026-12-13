@@ -376,8 +376,12 @@ struct StageDesktopCanvas: View {
     @State private var resolvingTakeover = false
     @State private var feedbackCount = 0
 
+    private var controlClientSelfControlForTarget: Bool {
+        controlClient.isRunningForTarget == target && controlClient.selfControl
+    }
+
     private var effectiveSelfControl: Bool {
-        isSelfControl || serverFlaggedSelfControl || controlClient.selfControl
+        isSelfControl || serverFlaggedSelfControl || controlClientSelfControlForTarget
             || coordinator.fsm.lastErrorCode == "self_control_blocked"
     }
 
@@ -582,7 +586,7 @@ struct StageDesktopCanvas: View {
             syncBoundState()
         }
         .onChange(of: controlClient.selfControl) { _, sc in
-            if sc {
+            if sc && controlClient.isRunningForTarget == target {
                 serverFlaggedSelfControl = true
             }
         }

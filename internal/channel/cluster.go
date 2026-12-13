@@ -745,6 +745,7 @@ func (s *HTTPServer) handleClusterStatus(w http.ResponseWriter, r *http.Request)
 	}
 
 	meshPeers, schedSnap := s.buildMeshPeersView(selfHostID, hosts, nodesOut, localCap, capsByPeerID, extraMeshCaps, botsByDevice)
+	s.annotateMeshPeersClientDevice(r, meshPeers)
 	deviceOrder := schedSnap.DeviceOrder
 	if deviceOrder == nil {
 		deviceOrder = []string{}

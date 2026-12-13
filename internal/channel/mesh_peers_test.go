@@ -185,6 +185,56 @@ func TestDesktopSharingSettingsAndRemotePeerPermissionsProxy(t *testing.T) {
 	if recPermDenied.Code != http.StatusForbidden {
 		t.Fatalf("expected 403 peer_view_disabled when peer disabled viewing, got %d %s", recPermDenied.Code, recPermDenied.Body.String())
 	}
+
+	reqRemoteClient := httptest.NewRequest(http.MethodGet, "/api/cluster/status", nil)
+	reqRemoteClient.Host = "127.0.0.1:3789"
+	reqRemoteClient.RemoteAddr = "198.51.100.10:50000"
+	reqRemoteClient.Header.Set("Authorization", "Bearer local-tok")
+	reqRemoteClient.Header.Set("X-Pebble-Client", "apple")
+	reqRemoteClient.Header.Set(headerClientPlatform, "macos")
+	reqRemoteClient.Header.Set(headerClientHostID, peerHostID)
+	recRemoteClient := httptest.NewRecorder()
+	localSrv.srv.Handler.ServeHTTP(recRemoteClient, reqRemoteClient)
+	if recRemoteClient.Code != http.StatusOK {
+		t.Fatalf("GET /api/cluster/status remote client = %d %s", recRemoteClient.Code, recRemoteClient.Body.String())
+	}
+	var remoteStatus struct {
+		Peers []meshPeerView `json:"peers"`
+	}
+	if err := json.Unmarshal(recRemoteClient.Body.Bytes(), &remoteStatus); err != nil {
+		t.Fatalf("decode remoteStatus: %v", err)
+	}
+	for _, p := range remoteStatus.Peers {
+		if p.IsClientDevice == nil {
+			t.Fatalf("peer %s missing explicit isClientDevice", p.ID)
+		}
+		if p.IsSelf && *p.IsClientDevice {
+			t.Fatalf("remote client must not see server self peer %s marked as isClientDevice=true", p.ID)
+		}
+		if p.ID == peerHostID && !*p.IsClientDevice {
+			t.Fatalf("remote client's own peer %s must be marked isClientDevice=true", p.ID)
+		}
+	}
+
+	reqMobileClient := httptest.NewRequest(http.MethodGet, "/api/cluster/status", nil)
+	reqMobileClient.Host = "127.0.0.1:3789"
+	reqMobileClient.RemoteAddr = "127.0.0.1:50001"
+	reqMobileClient.Header.Set("Authorization", "Bearer local-tok")
+	reqMobileClient.Header.Set("X-Pebble-Client", "ios")
+	reqMobileClient.Header.Set(headerClientPlatform, "ios")
+	recMobileClient := httptest.NewRecorder()
+	localSrv.srv.Handler.ServeHTTP(recMobileClient, reqMobileClient)
+	var mobileStatus struct {
+		Peers []meshPeerView `json:"peers"`
+	}
+	if err := json.Unmarshal(recMobileClient.Body.Bytes(), &mobileStatus); err != nil {
+		t.Fatalf("decode mobileStatus: %v", err)
+	}
+	for _, p := range mobileStatus.Peers {
+		if p.IsClientDevice == nil || *p.IsClientDevice {
+			t.Fatalf("mobile client must see isClientDevice=false for desktop peer %s, got %v", p.ID, p.IsClientDevice)
+		}
+	}
 }
 
 func boolPtr(v bool) *bool {

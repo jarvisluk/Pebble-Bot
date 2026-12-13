@@ -1818,7 +1818,10 @@ func platformOpenDesktopPrivacySettings(permission: String, hub: HubStore, targe
         _ = try? await hub.requestDesktopPermission(target: target, permission: permission, openSettings: true)
     }
     #if os(macOS)
-    if hub.isLocalDesktopTarget(target) {
+    let isThisMac = hub.isLocalDesktopTarget(target)
+        && (hub.effectiveClientSameHost
+            ?? (hub.managedMode ? !hub.managedIsRemote : DesktopTargetResolver.isLoopbackURL(hub.baseURL)))
+    if isThisMac {
         let pane: String
         switch permission {
         case "accessibility":

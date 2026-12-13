@@ -340,6 +340,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <DesktopTab
               active={activePane}
               settings={settings}
+              selfHostId={serverInfo?.hostId}
+              clientSameHost={serverInfo?.clientSameHost}
               models={models}
               modelNames={modelNames}
               lang={lang}
@@ -357,6 +359,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <NetworkTab
               active={activePane}
               settings={settings}
+              clientSameHost={serverInfo?.clientSameHost}
               clusterRefreshSeq={clusterRefreshSeq}
               nodesFromEvents={nodesFromEvents}
               lang={lang}

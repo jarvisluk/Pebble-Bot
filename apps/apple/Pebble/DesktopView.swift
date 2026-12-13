@@ -108,7 +108,9 @@ struct DesktopView: View {
     }
 
     private var isSelfControlTarget: Bool {
-        hub.isSelfControlDesktopTarget(target) || hub.desktopStream.controlClient.selfControl
+        hub.isSelfControlDesktopTarget(target)
+            || (hub.desktopStream.controlClient.isRunningForTarget == target
+                && hub.desktopStream.controlClient.selfControl)
     }
 
     private var isInputDisabled: Bool {
@@ -602,7 +604,7 @@ struct DesktopView: View {
                     if targets.count > 1 {
                         Picker(hub.t("botDesktopTarget"), selection: $target) {
                             ForEach(targets) { tr in
-                                let base = tr.id == "local" ? hub.t("localDesktopName") : (tr.name ?? tr.id)
+                                let base = hub.desktopTargetDisplayName(tr)
                                 let lbl = hub.isSelfControlDesktopTarget(tr.id)
                                     ? "\(base) (\(hub.t("deskSelfControlTag")))"
                                     : base

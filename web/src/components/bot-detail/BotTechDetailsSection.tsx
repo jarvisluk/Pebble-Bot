@@ -265,11 +265,14 @@ export const BotTechDetailsSection: React.FC<BotTechDetailsSectionProps> = ({
         })()}
         {(() => {
           const seenOpts = new Set<string>(['', 'local']);
+          const localEntry = desktopTargets.find((tr) => tr.id === 'local');
+          const localRawName = (localEntry?.name || '').trim();
+          const localLabel =
+            localRawName && localRawName !== 'This Device' ? localRawName : t('localDesktopName');
           const screenOpts: Array<{ value: string; label: string }> = [
             { value: '', label: t('deskBindDefault') },
-            { value: 'local', label: t('localDesktopName') },
+            { value: 'local', label: localLabel },
           ];
-          const localEntry = desktopTargets.find((tr) => tr.id === 'local');
           if (localEntry?.virtualSupported) {
             const vId = `virtual:${detail.id}`;
             seenOpts.add(vId);
