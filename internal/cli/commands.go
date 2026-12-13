@@ -31,6 +31,7 @@ func APICommandGroups() []string {
 	return []string{
 		"bot",
 		"stage",
+		"card",
 		"settings",
 		"session",
 		"cache",
@@ -59,6 +60,8 @@ func runCommand(ctx context.Context, args []string, cwd string, stdout, stderr i
 		err = runBotCmd(ctx, rest, cwd, stdout, stderr)
 	case "stage":
 		err = runStageCmd(ctx, rest, cwd, stdout, stderr)
+	case "card":
+		err = runCardCmd(ctx, rest, cwd, stdout, stderr)
 	case "settings":
 		err = runSettingsCmd(ctx, rest, cwd, stdout, stderr)
 	case "session":

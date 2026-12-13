@@ -1,0 +1,73 @@
+package channel
+
+import (
+	"bot-hub/internal/hub"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"strings"
+)
+
+func (s *HTTPServer) handleBotCardCreate(w http.ResponseWriter, r *http.Request) {
+	botID := r.PathValue("id")
+	if p := authPrincipalFromRequest(r); p.Kind == principalScoped {
+		if strings.EqualFold(strings.TrimSpace(p.Role), "computer_use") {
+			writeJSON(w, http.StatusForbidden, map[string]any{"error": "computer_use workers cannot create interactive cards"})
+			return
+		}
+		if p.BotID != "" && p.BotID != botID {
+			writeJSON(w, http.StatusForbidden, map[string]any{"error": "scoped bot token cannot create cards for another bot"})
+			return
+		}
+	}
+	if role := strings.TrimSpace(r.Header.Get("X-Pebble-MCP-Role")); strings.EqualFold(role, "computer_use") {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "computer_use workers cannot create interactive cards"})
+		return
+	}
+	var req hub.ChatCardCreateRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64*1024)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
+		return
+	}
+	msg, err := s.hub.CreateChatCard(botID, req)
+	if err != nil {
+		status := http.StatusBadRequest
+		if errors.Is(err, hub.ErrBotNotFound) {
+			status = http.StatusNotFound
+		}
+		writeJSON(w, status, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"message": msg,
+		"card":    msg.Card,
+	})
+}
+
+func (s *HTTPServer) handleCardRespond(w http.ResponseWriter, r *http.Request) {
+	if p := authPrincipalFromRequest(r); p.Kind == principalScoped {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "scoped bot tokens cannot respond to interactive cards"})
+		return
+	}
+	cardID := r.PathValue("id")
+	var req hub.ChatCardRespondRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16*1024)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
+		return
+	}
+	res, err := s.hub.RespondChatCard(r.Context(), cardID, req)
+	if err != nil {
+		status := http.StatusBadRequest
+		switch {
+		case errors.Is(err, hub.ErrCardNotFound):
+			status = http.StatusNotFound
+		case errors.Is(err, hub.ErrCardAlreadyResolved):
+			status = http.StatusConflict
+		case errors.Is(err, hub.ErrBotNotFound):
+			status = http.StatusNotFound
+		}
+		writeJSON(w, status, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}

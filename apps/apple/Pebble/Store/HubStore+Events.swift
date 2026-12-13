@@ -266,7 +266,7 @@ extension HubStore {
         }
     }
 
-    private func updateIncoming(_ botId: String, _ msg: ChatMessage) {
+    func updateIncoming(_ botId: String, _ msg: ChatMessage) {
         markMessageUpdated(msg.id)
         if var list = msgs[botId], let idx = list.firstIndex(where: { $0.id == msg.id }) {
             let merged = mergeMessageUpdate(existing: list[idx], incoming: msg)

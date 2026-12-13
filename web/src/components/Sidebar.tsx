@@ -304,6 +304,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     ? `[${t('fileAltFallback')}] ${att.name || ''}`.trim()
                     : `[${t('imageAltFallback')}]`
                   : '';
+                const cardPreview =
+                  m.role === 'card' && m.card
+                    ? `${t('cardPreviewPrefix')}${m.card.title}`.trim()
+                    : '';
                 const stagePreview =
                   m.role === 'stage' && m.stage
                     ? m.stage.title ||
@@ -314,7 +318,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                           ? t('stageFilesTab')
                           : m.stage.kind)
                     : '';
-                const basePreview = stagePreview || plainPreviewText(m.text, lang) || attPreview;
+                const basePreview = cardPreview || stagePreview || plainPreviewText(m.text, lang) || attPreview;
                 const previewTxt =
                   m.role === 'agent_reply'
                     ? basePreview

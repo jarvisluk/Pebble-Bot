@@ -1,0 +1,828 @@
+package hub
+
+import (
+	"bot-hub/internal/config"
+	"bot-hub/internal/state"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"fmt"
+	"strings"
+	"time"
+)
+
+type ChatCardCreateRequest struct {
+	Kind           string                  `json:"kind,omitempty"`
+	Badge          string                  `json:"badge,omitempty"`
+	Title          string                  `json:"title"`
+	Description    string                  `json:"description,omitempty"`
+	Fields         []state.ChatCardField   `json:"fields,omitempty"`
+	Settings       []state.ChatCardSetting `json:"settings,omitempty"`
+	Options        []state.ChatCardOption  `json:"options,omitempty"`
+	SelectedOption string                  `json:"selectedOption,omitempty"`
+	Actions        []state.ChatCardAction  `json:"actions,omitempty"`
+	WakeOnResolve  *bool                   `json:"wakeOnResolve,omitempty"`
+	ContinuePrompt string                  `json:"continuePrompt,omitempty"`
+}
+
+type ChatCardRespondRequest struct {
+	ActionID       string         `json:"actionId"`
+	SelectedOption string         `json:"selectedOption,omitempty"`
+	Values         map[string]any `json:"values,omitempty"`
+}
+
+type ChatCardRespondResult struct {
+	Message       state.ChatMessage `json:"message"`
+	ResultSummary string            `json:"resultSummary,omitempty"`
+	WokeBot       bool              `json:"wokeBot,omitempty"`
+}
+
+func newCardID() string {
+	var b [4]byte
+	_, _ = rand.Read(b[:])
+	return fmt.Sprintf("card_%d_%s", time.Now().UTC().UnixMilli(), hex.EncodeToString(b[:]))
+}
+
+func cloneCardPayload(src map[string]any) map[string]any {
+	if len(src) == 0 {
+		return nil
+	}
+	out := make(map[string]any, len(src))
+	for k, v := range src {
+		trimmed := strings.TrimSpace(k)
+		if trimmed == "" {
+			continue
+		}
+		out[trimmed] = v
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func mergeCardPayload(base map[string]any, opt *state.ChatCardOption) map[string]any {
+	if len(base) == 0 && (opt == nil || len(opt.Payload) == 0) {
+		return nil
+	}
+	out := make(map[string]any, len(base))
+	for k, v := range base {
+		out[k] = v
+	}
+	if opt != nil {
+		for k, v := range opt.Payload {
+			out[k] = v
+		}
+	}
+	return out
+}
+
+func cardPayloadString(payload map[string]any, keys ...string) (string, bool) {
+	if len(payload) == 0 {
+		return "", false
+	}
+	for _, key := range keys {
+		raw, ok := payload[key]
+		if !ok || raw == nil {
+			continue
+		}
+		s, isStr := raw.(string)
+		if !isStr {
+			return fmt.Sprintf("%v", raw), true
+		}
+		return strings.TrimSpace(s), true
+	}
+	return "", false
+}
+
+func cardPayloadStringMap(payload map[string]any, keys ...string) (map[string]string, bool, error) {
+	if len(payload) == 0 {
+		return nil, false, nil
+	}
+	for _, key := range keys {
+		raw, ok := payload[key]
+		if !ok {
+			continue
+		}
+		if raw == nil {
+			return map[string]string{}, true, nil
+		}
+		switch m := raw.(type) {
+		case map[string]string:
+			out := make(map[string]string, len(m))
+			for k, v := range m {
+				out[strings.TrimSpace(k)] = strings.TrimSpace(v)
+			}
+			return out, true, nil
+		case map[string]any:
+			out := make(map[string]string, len(m))
+			for k, v := range m {
+				if v == nil {
+					out[strings.TrimSpace(k)] = ""
+					continue
+				}
+				s, isStr := v.(string)
+				if !isStr {
+					return nil, true, fmt.Errorf("defaultModels.%s must be a string", k)
+				}
+				out[strings.TrimSpace(k)] = strings.TrimSpace(s)
+			}
+			return out, true, nil
+		default:
+			return nil, true, fmt.Errorf("%s must be a string map", key)
+		}
+	}
+	return nil, false, nil
+}
+
+func normalizeCardKind(raw string, hasSettings bool) (string, error) {
+	kind := strings.ToLower(strings.TrimSpace(raw))
+	if kind == "" {
+		if hasSettings {
+			return "settings", nil
+		}
+		return "confirm", nil
+	}
+	switch kind {
+	case "confirm", "choice", "config", "info", "settings":
+		return kind, nil
+	default:
+		return "", fmt.Errorf("invalid card kind %q", raw)
+	}
+}
+
+func normalizeCardActionKind(raw string) (string, error) {
+	kind := strings.ToLower(strings.TrimSpace(raw))
+	if kind == "" {
+		return "confirm", nil
+	}
+	switch kind {
+	case "confirm", "dismiss", "apply_settings", "set_desktop_worker", "update_bot_model", "set_default_models":
+		return kind, nil
+	default:
+		return "", fmt.Errorf("invalid card action kind %q", raw)
+	}
+}
+
+func normalizeCardActionStyle(raw, actionKind string, isFirstPrimary bool) (string, error) {
+	style := strings.ToLower(strings.TrimSpace(raw))
+	if style == "" {
+		if actionKind == "dismiss" {
+			return "secondary", nil
+		}
+		if isFirstPrimary {
+			return "primary", nil
+		}
+		return "secondary", nil
+	}
+	switch style {
+	case "primary", "secondary", "danger":
+		return style, nil
+	default:
+		return "", fmt.Errorf("invalid card action style %q", raw)
+	}
+}
+
+func formatCardFallbackText(card state.ChatCard) string {
+	title := strings.TrimSpace(card.Title)
+	desc := strings.TrimSpace(card.Description)
+	if title == "" {
+		return firstLineSummary(desc, 240)
+	}
+	if desc == "" {
+		return firstLineSummary(title, 240)
+	}
+	return firstLineSummary(title+" - "+desc, 240)
+}
+
+func (h *Hub) validateCardPayloadSyntax(defaultBotID, actionKind string, payload map[string]any, requireFull bool) error {
+	switch actionKind {
+	case "confirm", "dismiss", "apply_settings":
+		return nil
+	case "set_desktop_worker":
+		harnessKind, _ := cardPayloadString(payload, "harness", "desktopHarness")
+		model, _ := cardPayloadString(payload, "model", "desktopModel")
+		if harnessKind != "" {
+			if err := h.ValidateHarnessKey(harnessKind); err != nil {
+				return err
+			}
+		}
+		if err := config.ValidateModelID(model); err != nil {
+			return err
+		}
+		if requireFull && model == "" {
+			return fmt.Errorf("set_desktop_worker requires a non-empty model")
+		}
+		return nil
+	case "update_bot_model":
+		targetBotID, _ := cardPayloadString(payload, "botId", "bot_id")
+		if targetBotID == "" {
+			targetBotID = defaultBotID
+		}
+		if targetBotID != "" {
+			if _, ok := h.GetBot(targetBotID); !ok {
+				return fmt.Errorf("bot %q not found: %w", targetBotID, ErrBotNotFound)
+			}
+		}
+		harnessKind, hasHarness := cardPayloadString(payload, "harness")
+		model, hasModel := cardPayloadString(payload, "model")
+		if harnessKind != "" {
+			if err := h.ValidateHarnessKey(harnessKind); err != nil {
+				return err
+			}
+		}
+		if err := config.ValidateModelID(model); err != nil {
+			return err
+		}
+		if requireFull && !hasHarness && !hasModel {
+			return fmt.Errorf("update_bot_model requires harness or model")
+		}
+		if requireFull && harnessKind == "" && model == "" && !hasModel {
+			return fmt.Errorf("update_bot_model requires harness or model")
+		}
+		return nil
+	case "set_default_models":
+		defHarness, hasDefHarness := cardPayloadString(payload, "defaultHarness")
+		if defHarness != "" {
+			if err := h.ValidateHarnessKey(defHarness); err != nil {
+				return err
+			}
+		}
+		defModel, hasDefModel := cardPayloadString(payload, "defaultModel")
+		if err := config.ValidateModelID(defModel); err != nil {
+			return err
+		}
+		perHarness, hasPerHarness, err := cardPayloadStringMap(payload, "defaultModels")
+		if err != nil {
+			return err
+		}
+		for k, v := range perHarness {
+			if k == "" {
+				return fmt.Errorf("defaultModels harness key cannot be empty")
+			}
+			if err := h.ValidateHarnessKey(k); err != nil {
+				return err
+			}
+			if err := config.ValidateModelID(v); err != nil {
+				return err
+			}
+		}
+		if requireFull && !hasDefHarness && !hasDefModel && !hasPerHarness {
+			return fmt.Errorf("set_default_models requires defaultHarness, defaultModel, or defaultModels")
+		}
+		return nil
+	default:
+		return fmt.Errorf("invalid card action kind %q", actionKind)
+	}
+}
+
+func (h *Hub) CreateChatCard(botID string, req ChatCardCreateRequest) (state.ChatMessage, error) {
+	if h == nil || h.store == nil {
+		return state.ChatMessage{}, fmt.Errorf("card store unavailable")
+	}
+	botID = strings.TrimSpace(botID)
+	h.lanesMu.RLock()
+	lane, ok := h.lanes[botID]
+	laneBot := config.BotConfig{}
+	if ok {
+		laneBot = lane.bot
+	}
+	h.lanesMu.RUnlock()
+	if !ok {
+		return state.ChatMessage{}, fmt.Errorf("bot %q not found: %w", botID, ErrBotNotFound)
+	}
+
+	title := strings.TrimSpace(req.Title)
+	if title == "" {
+		return state.ChatMessage{}, fmt.Errorf("title is required")
+	}
+	kind, err := normalizeCardKind(req.Kind, len(req.Settings) > 0)
+	if err != nil {
+		return state.ChatMessage{}, err
+	}
+
+	settingsItems, err := h.normalizeCardSettings(botID, req.Settings)
+	if err != nil {
+		return state.ChatMessage{}, err
+	}
+
+	fields := make([]state.ChatCardField, 0, len(req.Fields))
+	for _, f := range req.Fields {
+		lbl := strings.TrimSpace(f.Label)
+		val := strings.TrimSpace(f.Value)
+		if lbl == "" && val == "" {
+			continue
+		}
+		if lbl == "" || val == "" {
+			return state.ChatMessage{}, fmt.Errorf("card field requires both label and value")
+		}
+		fields = append(fields, state.ChatCardField{
+			Label: lbl,
+			Value: val,
+			Mono:  f.Mono,
+		})
+	}
+
+	options := make([]state.ChatCardOption, 0, len(req.Options))
+	optionIDs := make(map[string]bool, len(req.Options))
+	for _, opt := range req.Options {
+		id := strings.TrimSpace(opt.ID)
+		lbl := strings.TrimSpace(opt.Label)
+		if id == "" {
+			return state.ChatMessage{}, fmt.Errorf("option id is required")
+		}
+		if lbl == "" {
+			return state.ChatMessage{}, fmt.Errorf("option %q label is required", id)
+		}
+		if optionIDs[id] {
+			return state.ChatMessage{}, fmt.Errorf("duplicate option id %q", id)
+		}
+		optionIDs[id] = true
+		cleanPayload := cloneCardPayload(opt.Payload)
+		if hKey, _ := cardPayloadString(cleanPayload, "harness", "desktopHarness", "defaultHarness"); hKey != "" {
+			if err := h.ValidateHarnessKey(hKey); err != nil {
+				return state.ChatMessage{}, err
+			}
+		}
+		if mVal, _ := cardPayloadString(cleanPayload, "model", "desktopModel", "defaultModel"); mVal != "" {
+			if err := config.ValidateModelID(mVal); err != nil {
+				return state.ChatMessage{}, err
+			}
+		}
+		options = append(options, state.ChatCardOption{
+			ID:          id,
+			Label:       lbl,
+			Description: strings.TrimSpace(opt.Description),
+			Badge:       strings.TrimSpace(opt.Badge),
+			Payload:     cleanPayload,
+		})
+	}
+
+	selectedOption := strings.TrimSpace(req.SelectedOption)
+	if selectedOption != "" {
+		if !optionIDs[selectedOption] {
+			return state.ChatMessage{}, fmt.Errorf("selectedOption %q does not match any option", selectedOption)
+		}
+	} else if len(options) > 0 {
+		selectedOption = options[0].ID
+	}
+
+	rawActions := req.Actions
+	if len(rawActions) == 0 {
+		if len(settingsItems) > 0 {
+			rawActions = []state.ChatCardAction{
+				{
+					ID:    "dismiss",
+					Label: "Dismiss",
+					Style: "secondary",
+					Kind:  "dismiss",
+				},
+				{
+					ID:    "apply",
+					Label: "Apply",
+					Style: "primary",
+					Kind:  "apply_settings",
+				},
+			}
+		} else {
+			rawActions = []state.ChatCardAction{
+				{
+					ID:    "confirm",
+					Label: "Confirm",
+					Style: "primary",
+					Kind:  "confirm",
+				},
+			}
+		}
+	}
+
+	actions := make([]state.ChatCardAction, 0, len(rawActions))
+	actionIDs := make(map[string]bool, len(rawActions))
+	firstPrimaryAvailable := true
+	for _, act := range rawActions {
+		id := strings.TrimSpace(act.ID)
+		lbl := strings.TrimSpace(act.Label)
+		if id == "" {
+			return state.ChatMessage{}, fmt.Errorf("action id is required")
+		}
+		if lbl == "" {
+			return state.ChatMessage{}, fmt.Errorf("action %q label is required", id)
+		}
+		if actionIDs[id] {
+			return state.ChatMessage{}, fmt.Errorf("duplicate action id %q", id)
+		}
+		actionIDs[id] = true
+
+		aKind, err := normalizeCardActionKind(act.Kind)
+		if err != nil {
+			return state.ChatMessage{}, err
+		}
+		if aKind == "apply_settings" && len(settingsItems) == 0 {
+			return state.ChatMessage{}, fmt.Errorf("action %q with kind apply_settings requires non-empty settings", id)
+		}
+		aStyle, err := normalizeCardActionStyle(act.Style, aKind, firstPrimaryAvailable)
+		if err != nil {
+			return state.ChatMessage{}, err
+		}
+		if aKind != "dismiss" && firstPrimaryAvailable {
+			firstPrimaryAvailable = false
+		}
+		cleanPayload := cloneCardPayload(act.Payload)
+		if len(options) == 0 {
+			if err := h.validateCardPayloadSyntax(botID, aKind, cleanPayload, true); err != nil {
+				return state.ChatMessage{}, err
+			}
+		} else {
+			if err := h.validateCardPayloadSyntax(botID, aKind, cleanPayload, false); err != nil {
+				return state.ChatMessage{}, err
+			}
+			for i := range options {
+				merged := mergeCardPayload(cleanPayload, &options[i])
+				if err := h.validateCardPayloadSyntax(botID, aKind, merged, true); err != nil {
+					return state.ChatMessage{}, fmt.Errorf("option %q for action %q: %w", options[i].ID, id, err)
+				}
+			}
+		}
+
+		actions = append(actions, state.ChatCardAction{
+			ID:      id,
+			Label:   lbl,
+			Style:   aStyle,
+			Kind:    aKind,
+			Payload: cleanPayload,
+		})
+	}
+
+	wakeOnResolve := true
+	if req.WakeOnResolve != nil {
+		wakeOnResolve = *req.WakeOnResolve
+	}
+
+	cardID := newCardID()
+	card := state.ChatCard{
+		ID:             cardID,
+		Kind:           kind,
+		Badge:          strings.TrimSpace(req.Badge),
+		Title:          title,
+		Description:    strings.TrimSpace(req.Description),
+		Fields:         fields,
+		Settings:       settingsItems,
+		Options:        options,
+		SelectedOption: selectedOption,
+		Actions:        actions,
+		Status:         state.ChatCardStatusPending,
+		WakeOnResolve:  wakeOnResolve,
+		ContinuePrompt: strings.TrimSpace(req.ContinuePrompt),
+	}
+
+	lane.turnMu.Lock()
+	sessID := lane.activeSessionID
+	turn := lane.activeTurn
+	lane.turnMu.Unlock()
+	if sessID == "" {
+		if sess, err := h.store.EnsureActiveSession(botID, laneBot.Harness, laneBot.Model); err == nil {
+			h.onActiveSessionEnsured(botID, sess, laneBot.Harness, laneBot.Model)
+			sessID = sess.ID
+			turn = sess.TurnCount
+		}
+	}
+
+	saved := h.appendMessage(state.ChatMessage{
+		ID:        cardID,
+		BotID:     botID,
+		SessionID: sessID,
+		Turn:      turn,
+		Role:      "card",
+		From:      "bot:" + botID,
+		Text:      formatCardFallbackText(card),
+		Card:      &card,
+	})
+	return saved, nil
+}
+
+func (h *Hub) executeCardAction(
+	ctx context.Context,
+	botID string,
+	action state.ChatCardAction,
+	selectedOpt *state.ChatCardOption,
+	payload map[string]any,
+) (string, string, error) {
+	switch action.Kind {
+	case "dismiss":
+		return state.ChatCardStatusDismissed, "", nil
+	case "confirm":
+		if selectedOpt != nil {
+			return state.ChatCardStatusConfirmed, selectedOpt.Label, nil
+		}
+		return state.ChatCardStatusConfirmed, action.Label, nil
+	case "set_desktop_worker":
+		harnessKind, hasHarness := cardPayloadString(payload, "harness", "desktopHarness")
+		model, _ := cardPayloadString(payload, "model", "desktopModel")
+		if model == "" {
+			return state.ChatCardStatusFailed, "", fmt.Errorf("desktopModel is required")
+		}
+		if !hasHarness || harnessKind == "" {
+			curHarness, _ := h.DesktopWorkerSnapshot()
+			if curHarness != "" {
+				harnessKind = curHarness
+			}
+		}
+		if harnessKind != "" {
+			if err := h.ValidateModelForHarness(ctx, harnessKind, model); err != nil {
+				return state.ChatCardStatusFailed, "", err
+			}
+		} else {
+			if err := config.ValidateModelID(model); err != nil {
+				return state.ChatCardStatusFailed, "", err
+			}
+		}
+		if err := h.SetDesktopWorker(harnessKind, model); err != nil {
+			return state.ChatCardStatusFailed, "", err
+		}
+		if harnessKind != "" {
+			return state.ChatCardStatusConfirmed, harnessKind + " / " + model, nil
+		}
+		return state.ChatCardStatusConfirmed, model, nil
+	case "update_bot_model":
+		targetBotID, _ := cardPayloadString(payload, "botId", "bot_id")
+		if targetBotID == "" {
+			targetBotID = botID
+		}
+		bot, ok := h.GetBot(targetBotID)
+		if !ok {
+			return state.ChatCardStatusFailed, "", fmt.Errorf("bot %q not found: %w", targetBotID, ErrBotNotFound)
+		}
+		harnessKind, hasHarness := cardPayloadString(payload, "harness")
+		model, hasModel := cardPayloadString(payload, "model")
+		if !hasHarness && !hasModel {
+			return state.ChatCardStatusFailed, "", fmt.Errorf("update_bot_model requires harness or model")
+		}
+		effectiveHarness := bot.Harness
+		if hasHarness && harnessKind != "" {
+			if err := h.ValidateHarnessReady(ctx, harnessKind); err != nil {
+				return state.ChatCardStatusFailed, "", err
+			}
+			effectiveHarness = harnessKind
+		}
+		if hasModel && model != "" && effectiveHarness != "" {
+			if err := h.ValidateModelForHarness(ctx, effectiveHarness, model); err != nil {
+				return state.ChatCardStatusFailed, "", err
+			}
+		} else if err := config.ValidateModelID(model); err != nil {
+			return state.ChatCardStatusFailed, "", err
+		}
+		var upd BotUpdate
+		if hasHarness && harnessKind != "" {
+			upd.Harness = &harnessKind
+		}
+		if hasModel {
+			upd.Model = &model
+		}
+		st, err := h.UpdateBot(targetBotID, upd)
+		if err != nil {
+			return state.ChatCardStatusFailed, "", err
+		}
+		if st.Model != "" {
+			return state.ChatCardStatusConfirmed, st.Harness + " / " + st.Model, nil
+		}
+		return state.ChatCardStatusConfirmed, st.Harness, nil
+	case "set_default_models":
+		defHarness, hasDefHarness := cardPayloadString(payload, "defaultHarness")
+		defModel, hasDefModel := cardPayloadString(payload, "defaultModel")
+		perMap, hasPerMap, err := cardPayloadStringMap(payload, "defaultModels")
+		if err != nil {
+			return state.ChatCardStatusFailed, "", err
+		}
+		if !hasDefHarness && !hasDefModel && !hasPerMap {
+			return state.ChatCardStatusFailed, "", fmt.Errorf("set_default_models requires defaultHarness, defaultModel, or defaultModels")
+		}
+		if hasDefHarness && defHarness != "" {
+			if err := h.ValidateHarnessReady(ctx, defHarness); err != nil {
+				return state.ChatCardStatusFailed, "", err
+			}
+		}
+		curDefault, curPerHarness := h.DefaultModelsSnapshot()
+		nextDefault := curDefault
+		if hasDefModel {
+			nextDefault = defModel
+		}
+		nextPer := make(map[string]string, len(curPerHarness)+len(perMap))
+		for k, v := range curPerHarness {
+			nextPer[k] = v
+		}
+		if hasPerMap {
+			for k, v := range perMap {
+				if v == "" {
+					delete(nextPer, k)
+					continue
+				}
+				if err := h.ValidateModelForHarness(ctx, k, v); err != nil {
+					return state.ChatCardStatusFailed, "", err
+				}
+				nextPer[k] = v
+			}
+		}
+		effectiveHarness := h.DefaultHarness()
+		if hasDefHarness && defHarness != "" {
+			effectiveHarness = defHarness
+		}
+		if hasDefModel && nextDefault != "" && effectiveHarness != "" {
+			if err := h.ValidateModelForHarness(ctx, effectiveHarness, nextDefault); err != nil {
+				return state.ChatCardStatusFailed, "", err
+			}
+		}
+		if hasDefHarness && defHarness != "" {
+			if err := h.SetDefaultHarness(defHarness); err != nil {
+				return state.ChatCardStatusFailed, "", err
+			}
+		}
+		if hasDefModel || hasPerMap {
+			if err := h.SetDefaultModels(nextDefault, nextPer); err != nil {
+				return state.ChatCardStatusFailed, "", err
+			}
+		}
+		var parts []string
+		if hasDefHarness && defHarness != "" {
+			parts = append(parts, defHarness)
+		}
+		if nextDefault != "" {
+			parts = append(parts, nextDefault)
+		}
+		for k, v := range perMap {
+			if v != "" {
+				parts = append(parts, k+"="+v)
+			}
+		}
+		if len(parts) == 0 {
+			return state.ChatCardStatusConfirmed, action.Label, nil
+		}
+		return state.ChatCardStatusConfirmed, strings.Join(parts, ", "), nil
+	default:
+		return state.ChatCardStatusFailed, "", fmt.Errorf("unsupported action kind %q", action.Kind)
+	}
+}
+
+func buildCardWakePrompt(card state.ChatCard, selectedOpt *state.ChatCardOption) string {
+	var lines []string
+	lines = append(lines, fmt.Sprintf("[Interactive Card Confirmed: %s]", card.Title))
+	if card.ResolvedLabel != "" {
+		lines = append(lines, fmt.Sprintf("Action: %s (%s)", card.ResolvedLabel, card.ResolvedActionID))
+	}
+	if selectedOpt != nil {
+		lines = append(lines, fmt.Sprintf("Selected option: %s (%s)", selectedOpt.Label, selectedOpt.ID))
+	}
+	if card.ResultSummary != "" {
+		lines = append(lines, fmt.Sprintf("Result: %s", card.ResultSummary))
+	}
+	if card.ContinuePrompt != "" {
+		lines = append(lines, "", card.ContinuePrompt)
+	}
+	return strings.Join(lines, "\n")
+}
+
+func (h *Hub) RespondChatCard(ctx context.Context, cardID string, req ChatCardRespondRequest) (*ChatCardRespondResult, error) {
+	if h == nil || h.store == nil {
+		return nil, fmt.Errorf("card store unavailable")
+	}
+	cardID = strings.TrimSpace(cardID)
+	actionID := strings.TrimSpace(req.ActionID)
+	selectedOptionReq := strings.TrimSpace(req.SelectedOption)
+	if cardID == "" {
+		return nil, ErrCardNotFound
+	}
+	if actionID == "" {
+		return nil, fmt.Errorf("actionId is required")
+	}
+
+	h.cardsMu.Lock()
+	if h.resolvingCards == nil {
+		h.resolvingCards = make(map[string]bool)
+	}
+	if h.resolvingCards[cardID] {
+		h.cardsMu.Unlock()
+		return nil, ErrCardAlreadyResolved
+	}
+	h.resolvingCards[cardID] = true
+	h.cardsMu.Unlock()
+	defer func() {
+		h.cardsMu.Lock()
+		delete(h.resolvingCards, cardID)
+		h.cardsMu.Unlock()
+	}()
+
+	msg, found, err := h.store.GetMessageByUID(cardID)
+	if err != nil {
+		return nil, err
+	}
+	if !found || msg.Role != "card" || msg.Card == nil {
+		return nil, ErrCardNotFound
+	}
+	card := *msg.Card
+	if card.Status == state.ChatCardStatusConfirmed || card.Status == state.ChatCardStatusDismissed {
+		return nil, ErrCardAlreadyResolved
+	}
+
+	var matchedAction *state.ChatCardAction
+	for i := range card.Actions {
+		if card.Actions[i].ID == actionID {
+			matchedAction = &card.Actions[i]
+			break
+		}
+	}
+	if matchedAction == nil {
+		return nil, fmt.Errorf("unknown action %q", actionID)
+	}
+
+	effectiveOptionID := selectedOptionReq
+	if effectiveOptionID == "" {
+		effectiveOptionID = strings.TrimSpace(card.SelectedOption)
+	}
+
+	var selectedOpt *state.ChatCardOption
+	if len(card.Options) > 0 {
+		for i := range card.Options {
+			if card.Options[i].ID == effectiveOptionID {
+				optCopy := card.Options[i]
+				selectedOpt = &optCopy
+				break
+			}
+		}
+		if matchedAction.Kind != "dismiss" && selectedOpt == nil {
+			return nil, fmt.Errorf("selectedOption %q is invalid or missing", effectiveOptionID)
+		}
+		if matchedAction.Kind == "dismiss" && selectedOptionReq != "" && selectedOpt == nil {
+			return nil, fmt.Errorf("selectedOption %q does not match any option", selectedOptionReq)
+		}
+	} else if selectedOptionReq != "" {
+		return nil, fmt.Errorf("card has no options")
+	}
+
+	var (
+		nextStatus string
+		summary    string
+		execErr    error
+	)
+	if matchedAction.Kind == "apply_settings" {
+		var updatedSettings []state.ChatCardSetting
+		updatedSettings, summary, execErr = h.applyCardSettings(ctx, msg.BotID, card.Settings, req.Values)
+		if execErr != nil {
+			nextStatus = state.ChatCardStatusFailed
+		} else {
+			nextStatus = state.ChatCardStatusConfirmed
+			card.Settings = updatedSettings
+		}
+	} else {
+		mergedPayload := mergeCardPayload(matchedAction.Payload, selectedOpt)
+		nextStatus, summary, execErr = h.executeCardAction(ctx, msg.BotID, *matchedAction, selectedOpt, mergedPayload)
+	}
+
+	now := time.Now().UTC().Format(time.RFC3339)
+	card.Status = nextStatus
+	card.SelectedOption = effectiveOptionID
+	card.ResolvedActionID = matchedAction.ID
+	card.ResolvedLabel = matchedAction.Label
+	card.ResolvedAt = now
+
+	if execErr != nil {
+		card.ErrorText = execErr.Error()
+		if updated, ok, uerr := h.store.UpdateMessageCard(msg.ID, card); uerr == nil && ok {
+			h.broadcast(Event{
+				Type:    "message_updated",
+				BotID:   msg.BotID,
+				Payload: updated,
+			})
+		}
+		return nil, execErr
+	}
+
+	card.ErrorText = ""
+	card.ResultSummary = summary
+	updated, ok, err := h.store.UpdateMessageCard(msg.ID, card)
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return nil, ErrCardNotFound
+	}
+	h.broadcast(Event{
+		Type:    "message_updated",
+		BotID:   msg.BotID,
+		Payload: updated,
+	})
+
+	woke := false
+	if card.Status == state.ChatCardStatusConfirmed && card.WakeOnResolve {
+		wakePrompt := buildCardWakePrompt(card, selectedOpt)
+		woke = h.GoBackground(func() {
+			_, _ = h.Send(h.TurnContext(), msg.BotID, wakePrompt, SendOptions{
+				Source: "card:" + card.ID,
+			})
+		})
+	}
+
+	return &ChatCardRespondResult{
+		Message:       updated,
+		ResultSummary: summary,
+		WokeBot:       woke,
+	}, nil
+}

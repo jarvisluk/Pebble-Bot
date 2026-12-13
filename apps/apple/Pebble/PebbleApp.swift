@@ -953,25 +953,29 @@ struct RootView: View {
                             BotListView(compact: compact)
                         }
                     }
+                    .frame(minHeight: 0)
                     .navigationSplitViewColumnWidth(min: 260, ideal: 300, max: 400)
                 } detail: {
                     NavigationStack {
-                        if router.inSettings && !compact {
-                            SettingsView(tab: router.settingsTab ?? .general)
-                        } else if let id = router.selected, hub.bots.contains(where: { $0.id == id }) {
-                            ChatView(botId: id)
-                                .id(id)
-                                .transition(.opacity)
-                        } else {
-                            ContentUnavailableView(
-                                hub.isConnected ? hub.t("selectBotHint") : hub.t("connectHost"),
-                                systemImage: "bubble.left.and.bubble.right"
-                            )
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            .background(palette.page.ignoresSafeArea())
-                            .navigationTitle("")
-                            .inlineNavTitle()
+                        Group {
+                            if router.inSettings && !compact {
+                                SettingsView(tab: router.settingsTab ?? .general)
+                            } else if let id = router.selected, hub.bots.contains(where: { $0.id == id }) {
+                                ChatView(botId: id)
+                                    .id(id)
+                                    .transition(.opacity)
+                            } else {
+                                ContentUnavailableView(
+                                    hub.isConnected ? hub.t("selectBotHint") : hub.t("connectHost"),
+                                    systemImage: "bubble.left.and.bubble.right"
+                                )
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                .background(palette.page.ignoresSafeArea())
+                                .navigationTitle("")
+                                .inlineNavTitle()
+                            }
                         }
+                        .frame(minWidth: 0, minHeight: 0)
                     }
                     .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: router.selected)
                 }
@@ -984,6 +988,7 @@ struct RootView: View {
                             Color.clear
                         }
                     }
+                    .frame(minHeight: 0)
                     .inspectorColumnWidth(min: 320, ideal: 360, max: 440)
                     .overlay(alignment: .leading) {
                         if !compact {

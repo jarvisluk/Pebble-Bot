@@ -95,3 +95,21 @@ test('findLiveTurnInsertIndex never jumps above Turn N prompt when queued job is
   ];
   assert.equal(findLiveTurnInsertIndex(differentSessionTail, 's1', 3, 1), 2);
 });
+
+test('orderMessagesForDisplay and findLiveTurnInsertIndex keep role=card standalone like stage', () => {
+  const msgs = [
+    { id: 'u1', botId: 'b1', role: 'user', sessionId: 's1', turn: 1, text: 'go', createdAt: '' },
+    { id: 'c1', botId: 'b1', role: 'card', sessionId: 's1', turn: 1, text: 'Pick model', createdAt: '' },
+    { id: 'r1', botId: 'b1', role: 'agent_reply', sessionId: 's1', turn: 1, text: '', createdAt: '' },
+  ];
+  assert.deepEqual(
+    orderMessagesForDisplay(msgs).map((m) => m.id),
+    ['u1', 'r1', 'c1']
+  );
+
+  const entries = [
+    { kind: 'msg', msg: { id: 'u1', botId: 'b1', role: 'user', sessionId: 's1', turn: 2, text: '', createdAt: '' } },
+    { kind: 'msg', msg: { id: 'c1', botId: 'b1', role: 'card', sessionId: 's1', turn: 2, text: 'Pick model', createdAt: '' } },
+  ];
+  assert.equal(findLiveTurnInsertIndex(entries, 's1', 2), 1);
+});
