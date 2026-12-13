@@ -128,6 +128,7 @@ type RoutineRun struct {
 	Trigger      string  `json:"trigger"`
 	Status       string  `json:"status"`
 	Delivery     string  `json:"delivery"`
+	Harness      string  `json:"harness,omitempty"`
 	Model        string  `json:"model,omitempty"`
 	Output       string  `json:"output,omitempty"`
 	Error        string  `json:"error,omitempty"`

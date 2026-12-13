@@ -54,6 +54,8 @@ func TestRoutineCLICreateUpsertUpdateFlags(t *testing.T) {
 		"--watch-command", "df -h",
 		"--watch-timeout-sec", "45",
 		"--permission-mode", "plan",
+		"--harness", "codex",
+		"--model", "o3",
 		"--prompt", "check disk",
 	}, t.TempDir(), &out, &errBuf)
 	if code != 0 {
@@ -69,6 +71,8 @@ func TestRoutineCLICreateUpsertUpdateFlags(t *testing.T) {
 		"--timezone", "Asia/Shanghai",
 		"--watch-command", "echo check",
 		"--watch-timeout-sec", "20",
+		"--harness", "claude",
+		"--model", "claude-sonnet-4-5",
 		"--prompt", "remind",
 	}, t.TempDir(), &out, &errBuf)
 	if code != 0 {
@@ -84,6 +88,8 @@ func TestRoutineCLICreateUpsertUpdateFlags(t *testing.T) {
 		"--watch-command", "uptime",
 		"--watch-timeout-sec", "60",
 		"--run-at", "2026-12-14 09:00",
+		"--harness", "",
+		"--model", "",
 		"--clear-webhook-secret",
 		"--enabled=false",
 	}, t.TempDir(), &out, &errBuf)
@@ -110,7 +116,7 @@ func TestRoutineCLICreateUpsertUpdateFlags(t *testing.T) {
 	}
 	if r0.Body["runAt"] != "2026-12-13 02:30" || r0.Body["timezone"] != "Asia/Shanghai" ||
 		r0.Body["watchCommand"] != "df -h" || r0.Body["watchTimeoutSec"] != float64(45) ||
-		r0.Body["permissionMode"] != "plan" {
+		r0.Body["permissionMode"] != "plan" || r0.Body["harness"] != "codex" || r0.Body["model"] != "o3" {
 		t.Fatalf("unexpected create payload: %+v", r0.Body)
 	}
 
@@ -119,7 +125,8 @@ func TestRoutineCLICreateUpsertUpdateFlags(t *testing.T) {
 		t.Fatalf("unexpected upsert request: %+v", r1)
 	}
 	if r1.Body["runAt"] != "2026-12-13T02:30:00+08:00" || r1.Body["timezone"] != "Asia/Shanghai" ||
-		r1.Body["watchCommand"] != "echo check" || r1.Body["watchTimeoutSec"] != float64(20) {
+		r1.Body["watchCommand"] != "echo check" || r1.Body["watchTimeoutSec"] != float64(20) ||
+		r1.Body["harness"] != "claude" || r1.Body["model"] != "claude-sonnet-4-5" {
 		t.Fatalf("unexpected upsert payload: %+v", r1.Body)
 	}
 
@@ -129,6 +136,7 @@ func TestRoutineCLICreateUpsertUpdateFlags(t *testing.T) {
 	}
 	if r2.Body["timezone"] != "UTC" || r2.Body["watchCommand"] != "uptime" ||
 		r2.Body["watchTimeoutSec"] != float64(60) || r2.Body["runAt"] != "2026-12-14 09:00" ||
+		r2.Body["harness"] != "" || r2.Body["model"] != "" ||
 		r2.Body["clearWebhookSecret"] != true || r2.Body["enabled"] != false {
 		t.Fatalf("unexpected update payload: %+v", r2.Body)
 	}

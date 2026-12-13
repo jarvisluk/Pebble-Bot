@@ -39,6 +39,7 @@ type routineDTO struct {
 	WatchCommand     string                   `json:"watchCommand,omitempty"`
 	WatchTimeoutSec  int                      `json:"watchTimeoutSec,omitempty"`
 	Prompt           string                   `json:"prompt"`
+	Harness          string                   `json:"harness,omitempty"`
 	Model            string                   `json:"model,omitempty"`
 	PermissionMode   string                   `json:"permissionMode,omitempty"`
 	MainDelivery     string                   `json:"mainDelivery"`
@@ -74,6 +75,7 @@ func (s *HTTPServer) buildRoutineDTO(botID string, sc config.ScheduleConfig, rt 
 		WatchCommand:     sc.WatchCommand,
 		WatchTimeoutSec:  sc.WatchTimeoutSec,
 		Prompt:           sc.Prompt,
+		Harness:          sc.Harness,
 		Model:            sc.Model,
 		PermissionMode:   sc.PermissionMode,
 		MainDelivery:     sc.EffectiveMainDelivery(),

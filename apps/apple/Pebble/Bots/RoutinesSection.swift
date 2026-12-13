@@ -110,6 +110,7 @@ struct RoutinesSection: View {
             deliv,
             rtPermLabel,
             (rt.webhookUrl ?? "").isEmpty ? "" : hub.t("rtWebhookPushTag"),
+            harnessDisplayLabel(rt.harness, from: hub),
             rt.model ?? "",
         ].filter { !$0.isEmpty }.joined(separator: " · ")
 
@@ -299,7 +300,7 @@ struct RoutineRunsSheet: View {
         let stamp = formatStamp(run.startedAt ?? run.finishedAt)
         let dur = formatDurationMs(run.durationMs)
         let cost = (run.costUsd ?? 0) > 0 ? String(format: "$%.4f", run.costUsd!) : ""
-        let meta = [triggerLabel(run.trigger), run.model ?? "", dur, cost, stamp]
+        let meta = [triggerLabel(run.trigger), harnessDisplayLabel(run.harness, from: hub), run.model ?? "", dur, cost, stamp]
             .filter { !$0.isEmpty }
             .joined(separator: " · ")
         let outText = (run.output ?? "").trimmingCharacters(in: .whitespacesAndNewlines)

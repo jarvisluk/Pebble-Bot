@@ -78,6 +78,7 @@ enum RoutineContractTests {
               "webhookSecretSet": true,
               "webhookUrl": "https://example.com/hook",
               "prompt": "Investigate fleet anomalies",
+              "harness": "codex",
               "model": "claude-sonnet-4",
               "permissionMode": "plan",
               "mainDelivery": "notify",
@@ -92,6 +93,8 @@ enum RoutineContractTests {
             expectEqual(full.timezone, "Asia/Shanghai", "RoutineItem.timezone")
             expectEqual(full.watchCommand, "pebble health --only-issues", "RoutineItem.watchCommand")
             expectEqual(full.watchTimeoutSec, 45, "RoutineItem.watchTimeoutSec")
+            expectEqual(full.harness, "codex", "RoutineItem.harness")
+            expectEqual(full.model, "claude-sonnet-4", "RoutineItem.model")
             expectEqual(RoutineTriggerMode.detect(from: full), .once, "detect .once even when webhookTrigger also true")
 
             let draft = RoutineFormDraft.from(full)
@@ -100,7 +103,28 @@ enum RoutineContractTests {
             expectEqual(draft.timezone, "Asia/Shanghai", "hydrate draft timezone")
             expectEqual(draft.watchCommand, "pebble health --only-issues", "hydrate draft watchCommand")
             expectEqual(draft.watchTimeoutSec, "45", "hydrate draft watchTimeoutSec")
+            expectEqual(draft.harness, "codex", "hydrate draft harness")
+            expectEqual(draft.model, "claude-sonnet-4", "hydrate draft model")
             expectEqual(draft.webhookTrigger, true, "hydrate draft webhookTrigger")
+        }
+
+        if let run = decode(
+            RoutineRun.self,
+            """
+            {
+              "id": "tsk_1",
+              "routineId": "ops-health",
+              "status": "ok",
+              "harness": "codex",
+              "model": "o3",
+              "startedAt": "2026-12-20T01:30:00Z",
+              "finishedAt": "2026-12-20T01:30:05Z"
+            }
+            """,
+            "decode RoutineRun with harness and model"
+        ) {
+            expectEqual(run.harness, "codex", "RoutineRun.harness")
+            expectEqual(run.model, "o3", "RoutineRun.model")
         }
 
         if let legacy = decode(
@@ -121,9 +145,13 @@ enum RoutineContractTests {
             expectNil(legacy.timezone, "legacy timezone nil")
             expectNil(legacy.watchCommand, "legacy watchCommand nil")
             expectNil(legacy.watchTimeoutSec, "legacy watchTimeoutSec nil")
+            expectNil(legacy.harness, "legacy harness nil")
+            expectNil(legacy.model, "legacy model nil")
             expectEqual(RoutineTriggerMode.detect(from: legacy), .daily, "detect .daily")
             let draft = RoutineFormDraft.from(legacy)
             expectEqual(draft.watchTimeoutSec, "30", "default watchTimeoutSec is 30")
+            expectEqual(draft.harness, "", "default harness is empty")
+            expectEqual(draft.model, "", "default model is empty")
         }
 
         expectEqual(RoutineTriggerMode.detect(from: nil), .interval, "nil routine defaults to .interval")
@@ -181,6 +209,8 @@ enum RoutineContractTests {
             draft.timezone = " Asia/Shanghai "
             draft.watchCommand = " pebble health --only-issues "
             draft.watchTimeoutSec = "120"
+            draft.harness = " claude "
+            draft.model = " claude-opus-4-6 "
             let res = draft.buildPayload()
             expectNil(res.errorKey, "valid once + timezone + watch succeeds")
             if let body = res.body {
@@ -191,10 +221,14 @@ enum RoutineContractTests {
                 expectEqual(body["timezone"] as? String, "Asia/Shanghai", "once trims timezone")
                 expectEqual(body["watchCommand"] as? String, "pebble health --only-issues", "once trims watchCommand")
                 expectEqual(body["watchTimeoutSec"] as? Int, 120, "once keeps valid watchTimeoutSec")
+                expectEqual(body["harness"] as? String, "claude", "payload trims harness")
+                expectEqual(body["model"] as? String, "claude-opus-4-6", "payload trims model")
             }
 
             draft.mode = .interval
             draft.every = "30"
+            draft.harness = ""
+            draft.model = ""
             let res2 = draft.buildPayload()
             expectNil(res2.errorKey, "once -> interval valid")
             if let body = res2.body {
@@ -203,6 +237,8 @@ enum RoutineContractTests {
                 expectEqual(body["timezone"] as? String, "", "interval clears timezone")
                 expectEqual(body["watchCommand"] as? String, "pebble health --only-issues", "interval keeps watchCommand")
                 expectEqual(body["watchTimeoutSec"] as? Int, 120, "interval keeps watchTimeoutSec")
+                expectEqual(body["harness"] as? String, "", "cleared harness sends empty string")
+                expectEqual(body["model"] as? String, "", "cleared model sends empty string")
             }
 
             draft.watchCommand = "   "

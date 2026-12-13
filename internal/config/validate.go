@@ -127,6 +127,11 @@ func (s ScheduleConfig) Validate() error {
 	if _, err := NormalizeRoutinePermissionMode(s.PermissionMode); err != nil {
 		return err
 	}
+	if model := strings.TrimSpace(s.Model); model != "" && !ContainsEnvRef(model) {
+		if err := ValidateModelID(model); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -663,6 +668,7 @@ func normalizeSchedules(in []ScheduleConfig, expand bool) []ScheduleConfig {
 		sc.RunAt = strings.TrimSpace(sc.RunAt)
 		sc.Timezone = strings.TrimSpace(sc.Timezone)
 		sc.WatchCommand = strings.TrimSpace(sc.WatchCommand)
+		sc.Harness = strings.TrimSpace(sc.Harness)
 		if expand {
 			sc.WebhookSecret = strings.TrimSpace(expandEnv(sc.WebhookSecret))
 			sc.WebhookURL = strings.TrimSpace(expandEnv(sc.WebhookURL))

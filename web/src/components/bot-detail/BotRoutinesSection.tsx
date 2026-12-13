@@ -1,29 +1,43 @@
 import React, { useEffect, useState } from 'react';
-import type { ConfirmOptions, ResolvedLang, RoutineItem, RoutineRun } from '../../types';
+import type { ConfirmOptions, ResolvedLang, RoutineItem, RoutineRun, SettingsData } from '../../types';
 import { api } from '../../lib/api';
 import { normalizePermissionMode } from '../../lib/composerModel';
+import { harnessDisplayLabel } from '../../lib/harnesses';
 import { translate } from '../../lib/i18n';
 import { formatDurationMs, formatStamp, plainPreviewText } from '../../lib/theme';
+import { RoutineModelFields } from '../RoutineModelFields';
 
 type RoutineTriggerMode = 'interval' | 'daily' | 'cron' | 'once' | 'webhook';
 
 interface BotRoutinesSectionProps {
   open: boolean;
   botId: string;
+  botHarness?: string;
+  botModel?: string;
+  settings: SettingsData | null;
+  models: Record<string, string[]>;
+  modelNames?: Record<string, Record<string, string>>;
   routineRefreshSeq: number;
   lang: ResolvedLang;
   onToast: (msg: string) => void;
   onConfirm: (opts: ConfirmOptions) => void;
+  onLoadModels?: (harness: string, force?: boolean) => Promise<unknown>;
   onInspectTask?: (taskId: string) => void;
 }
 
 export const BotRoutinesSection: React.FC<BotRoutinesSectionProps> = ({
   open,
   botId,
+  botHarness = '',
+  botModel = '',
+  settings,
+  models,
+  modelNames = {},
   routineRefreshSeq,
   lang,
   onToast,
   onConfirm,
+  onLoadModels,
   onInspectTask,
 }) => {
   const t = (k: string, vars?: Record<string, string | number>) => translate(lang, k, vars);
@@ -48,6 +62,8 @@ export const BotRoutinesSection: React.FC<BotRoutinesSectionProps> = ({
   const [rtWebhookUrl, setRtWebhookUrl] = useState('');
   const [rtDelivery, setRtDelivery] = useState('receipt');
   const [rtPermMode, setRtPermMode] = useState('');
+  const [rtHarness, setRtHarness] = useState('');
+  const [rtModel, setRtModel] = useState('');
   const [rtPrompt, setRtPrompt] = useState('');
   const [rtEnabled, setRtEnabled] = useState(true);
   const [rtSaving, setRtSaving] = useState(false);
@@ -131,6 +147,8 @@ export const BotRoutinesSection: React.FC<BotRoutinesSectionProps> = ({
     setRtWebhookUrl(rt?.webhookUrl || '');
     setRtDelivery(rt?.mainDelivery || 'receipt');
     setRtPermMode(rt?.permissionMode || '');
+    setRtHarness(rt?.harness || '');
+    setRtModel(rt?.model || '');
     setRtPrompt(rt?.prompt || '');
     setRtEnabled(rt ? rt.enabled !== false : true);
     setRtFormOpen(true);
@@ -204,6 +222,8 @@ export const BotRoutinesSection: React.FC<BotRoutinesSectionProps> = ({
       watchCommand,
       watchTimeoutSec,
       prompt,
+      harness: rtHarness.trim(),
+      model: rtModel.trim(),
       mainDelivery: rtDelivery,
       permissionMode: rtPermMode,
       enabled: rtEnabled,
@@ -455,6 +475,20 @@ export const BotRoutinesSection: React.FC<BotRoutinesSectionProps> = ({
             </select>
           </div>
         </div>
+        <RoutineModelFields
+          idPrefix="pRt"
+          botHarness={botHarness}
+          botModel={botModel}
+          harness={rtHarness}
+          model={rtModel}
+          onHarnessChange={setRtHarness}
+          onModelChange={setRtModel}
+          settings={settings}
+          models={models}
+          modelNames={modelNames}
+          onLoadModels={onLoadModels}
+          lang={lang}
+        />
         <div className="fld">
           <label>{t('rtPrompt')}</label>
           <textarea
@@ -564,6 +598,7 @@ export const BotRoutinesSection: React.FC<BotRoutinesSectionProps> = ({
                 })()
               : '',
             rt.webhookUrl ? t('rtWebhookPushTag') : '',
+            rt.harness ? harnessDisplayLabel(rt.harness, settings) : '',
             rt.model,
             watchTxt,
             nextTxt,
@@ -707,6 +742,7 @@ export const BotRoutinesSection: React.FC<BotRoutinesSectionProps> = ({
                             : t('rtTriggerSchedule');
                       const runMeta = [
                         trigLbl,
+                        run.harness ? harnessDisplayLabel(run.harness, settings) : '',
                         run.model || '',
                         formatDurationMs(run.durationMs),
                         run.costUsd ? `$${Number(run.costUsd).toFixed(4)}` : '',

@@ -31,6 +31,60 @@ struct RoutineEditor: View {
         }
     }
 
+    private var activeBotId: String {
+        (routine == nil && allowBotSelection ? selectedBotId : botId)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var selectedBot: BotStatus? {
+        hub.bots.first(where: { $0.id == activeBotId })
+    }
+
+    private var botHarness: String {
+        (selectedBot?.harness ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var botModel: String {
+        (selectedBot?.model ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var isFollowingBotHarness: Bool {
+        draft.harness.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private var installedHarnesses: [HarnessInfo] {
+        installedHarnessList(from: hub)
+    }
+
+    private var effectiveHarness: String {
+        let explicit = draft.harness.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !explicit.isEmpty { return explicit }
+        if !botHarness.isEmpty { return botHarness }
+        let def = (hub.settings?.defaultHarness ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !def.isEmpty { return def }
+        return installedHarnesses.first?.id ?? ""
+    }
+
+    private var effectiveDefaultRawModel: String {
+        let harnessDefault = resolveHarnessDefaultModel(effectiveHarness, settings: hub.settings)
+        if isFollowingBotHarness && !botModel.isEmpty {
+            return botModel
+        }
+        return harnessDefault
+    }
+
+    private var followBotHarnessLabel: String {
+        let label = harnessDisplayLabel(botHarness, from: hub)
+        return label.isEmpty ? hub.t("rtHarnessFollowBotPlain") : hub.t("rtHarnessFollowBot", ["harness": label])
+    }
+
+    private var botAccentColor: Color {
+        if let idx = hub.bots.firstIndex(where: { $0.id == activeBotId }) {
+            return p.bot(activeBotId, idx, custom: selectedBot?.color).accent
+        }
+        return p.accent
+    }
+
     var body: some View {
         HubSheetScaffold(
             title: routine == nil ? hub.t("routines") : (routine?.name ?? hub.t("routines")),
@@ -46,7 +100,20 @@ struct RoutineEditor: View {
                     if allowBotSelection && routine == nil {
                         HubMenuPicker(
                             title: hub.t("rtBotField"),
-                            selection: $selectedBotId,
+                            selection: Binding(
+                                get: { selectedBotId },
+                                set: { nextBotId in
+                                    let prevH = (hub.bots.first(where: { $0.id == selectedBotId })?.harness ?? "")
+                                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                                    let nextH = (hub.bots.first(where: { $0.id == nextBotId })?.harness ?? "")
+                                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                                    selectedBotId = nextBotId
+                                    if isFollowingBotHarness && !nextH.isEmpty && nextH != prevH {
+                                        draft.model = ""
+                                        Task { _ = try? await hub.loadModels(nextH) }
+                                    }
+                                }
+                            ),
                             options: hub.bots.map { ($0.id, $0.displayName) }
                         )
                     }
@@ -138,6 +205,37 @@ struct RoutineEditor: View {
                             ]
                         )
                     }
+                    HubMenuPicker(
+                        title: hub.t("statHarness"),
+                        selection: Binding(
+                            get: { draft.harness.trimmingCharacters(in: .whitespacesAndNewlines) },
+                            set: { next in
+                                let cur = draft.harness.trimmingCharacters(in: .whitespacesAndNewlines)
+                                guard next != cur else { return }
+                                draft.harness = next
+                                draft.model = ""
+                                let loadTarget = next.isEmpty
+                                    ? (botHarness.isEmpty ? ((hub.settings?.defaultHarness ?? "").trimmingCharacters(in: .whitespacesAndNewlines)) : botHarness)
+                                    : next
+                                if !loadTarget.isEmpty {
+                                    Task { _ = try? await hub.loadModels(loadTarget) }
+                                }
+                            }
+                        ),
+                        options: [("", followBotHarnessLabel)] + installedHarnesses.map { ($0.id, $0.title) },
+                        fallbackLabel: isFollowingBotHarness ? followBotHarnessLabel : harnessLabelForSelection(draft.harness, from: hub)
+                    )
+                    HubFormField(label: hub.t("statModel")) {
+                        ModelFieldRow(
+                            title: hub.t("statModel"),
+                            harness: effectiveHarness,
+                            text: $draft.model,
+                            placeholder: isFollowingBotHarness ? hub.t("rtModelPh") : hub.t("rtModelHarnessPh"),
+                            resolvedDefaultModel: effectiveDefaultRawModel,
+                            accentColor: botAccentColor,
+                            onError: { err = $0 }
+                        )
+                    }
                     TextField(hub.t("rtPromptPh"), text: $draft.prompt, axis: .vertical).lineLimit(3...12)
                     Toggle(hub.t("rtEnabled"), isOn: $draft.enabled)
                 }
@@ -147,6 +245,14 @@ struct RoutineEditor: View {
         .onAppear {
             if selectedBotId.isEmpty, let first = hub.bots.first?.id {
                 selectedBotId = first
+            }
+        }
+        .task {
+            if hub.settings == nil {
+                _ = try? await hub.loadSettings()
+            }
+            if !effectiveHarness.isEmpty && (hub.models[effectiveHarness] ?? []).isEmpty {
+                _ = try? await hub.loadModels(effectiveHarness)
             }
         }
         .onChange(of: routine?.id) { _, _ in

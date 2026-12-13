@@ -321,10 +321,7 @@ func (s *Scheduler) prepareWatchProbe(ctx context.Context, bot config.BotConfig,
 	emptyHash := sha256Hex("")
 
 	recordSkipRun := func() *state.RoutineRun {
-		modelUsed := strings.TrimSpace(sched.Model)
-		if modelUsed == "" {
-			modelUsed = bot.Model
-		}
+		harnessUsed, modelUsed := s.resolveRoutineTarget(bot, sched)
 		recRun := state.RoutineRun{
 			BotID:       bot.ID,
 			RoutineID:   rid,
@@ -332,6 +329,7 @@ func (s *Scheduler) prepareWatchProbe(ctx context.Context, bot config.BotConfig,
 			Trigger:     trigger,
 			Status:      "silent",
 			Delivery:    sched.EffectiveMainDelivery(),
+			Harness:     harnessUsed,
 			Model:       modelUsed,
 			DurationMs:  probeDurMs,
 			StartedAt:   startedAt,
