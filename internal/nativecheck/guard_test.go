@@ -147,6 +147,7 @@ var applePlatformShellFiles = map[string]bool{
 	"apps/apple/Pebble/H264StreamView.swift":       true,
 	"apps/apple/Pebble/HubForm.swift":              true,
 	"apps/apple/Pebble/HubPrimitives.swift":        true,
+	"apps/apple/Pebble/KeyboardAvoidance.swift":    true,
 	"apps/apple/Pebble/LiveActivityManager.swift":  true,
 	"apps/apple/Pebble/MacSetupView.swift":         true,
 	"apps/apple/Pebble/Models.swift":               true,
