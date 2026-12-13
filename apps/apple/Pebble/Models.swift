@@ -20,10 +20,12 @@ struct ServerInfo: Codable, Equatable {
 
 struct SessionContextConfig: Codable, Equatable, Hashable {
     var autoRotate: Bool?
+    var warmBloatRotate: Bool?
     var recentMessages: Int?
     var minRotateTokens: Int?
     var seedMaxChars: Int?
     var fallbackTtlSec: Int?
+    var harnessDefaultTtlSec: [String: Int]?
     var showContextStats: Bool?
     var contextWindowTokens: Int?
     var autoCompact: Bool?
@@ -32,10 +34,12 @@ struct SessionContextConfig: Codable, Equatable, Hashable {
 
     var hasAnyField: Bool {
         autoRotate != nil
+            || warmBloatRotate != nil
             || recentMessages != nil
             || minRotateTokens != nil
             || seedMaxChars != nil
             || fallbackTtlSec != nil
+            || harnessDefaultTtlSec != nil
             || showContextStats != nil
             || contextWindowTokens != nil
             || autoCompact != nil
@@ -55,6 +59,7 @@ struct SessionRecord: Codable, Hashable {
     var contextWindowTokens: Int?
     var lastCacheTouchAt: String?
     var effectiveTtlSec: Int?
+    var effectiveTtlSource: String?
     var provider: String?
 }
 
@@ -67,6 +72,7 @@ struct ContextRotationRecord: Codable, Equatable, Hashable, Identifiable {
     var provider: String?
     var model: String?
     var reason: String
+    var ttlSource: String?
     var idleSec: Int
     var effectiveTtlSec: Int
     var hitProb: Double
@@ -77,6 +83,8 @@ struct ContextRotationRecord: Codable, Equatable, Hashable, Identifiable {
     var estSeedTokens: Int
     var actualFirstTurnContextTokens: Int
     var savedTokens: Int
+    var warmHit: Bool?
+    var recalledAfter: Bool
     var createdAt: String
     var completedAt: String?
 
@@ -89,6 +97,7 @@ struct ContextRotationRecord: Codable, Equatable, Hashable, Identifiable {
         provider: String? = nil,
         model: String? = nil,
         reason: String = "",
+        ttlSource: String? = nil,
         idleSec: Int = 0,
         effectiveTtlSec: Int = 0,
         hitProb: Double = 0,
@@ -99,6 +108,8 @@ struct ContextRotationRecord: Codable, Equatable, Hashable, Identifiable {
         estSeedTokens: Int = 0,
         actualFirstTurnContextTokens: Int = 0,
         savedTokens: Int = 0,
+        warmHit: Bool? = nil,
+        recalledAfter: Bool = false,
         createdAt: String = "",
         completedAt: String? = nil
     ) {
@@ -110,6 +121,7 @@ struct ContextRotationRecord: Codable, Equatable, Hashable, Identifiable {
         self.provider = provider
         self.model = model
         self.reason = reason
+        self.ttlSource = ttlSource
         self.idleSec = idleSec
         self.effectiveTtlSec = effectiveTtlSec
         self.hitProb = hitProb
@@ -120,15 +132,17 @@ struct ContextRotationRecord: Codable, Equatable, Hashable, Identifiable {
         self.estSeedTokens = estSeedTokens
         self.actualFirstTurnContextTokens = actualFirstTurnContextTokens
         self.savedTokens = savedTokens
+        self.warmHit = warmHit
+        self.recalledAfter = recalledAfter
         self.createdAt = createdAt
         self.completedAt = completedAt
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, botId, oldSessionId, newSessionId, harness, provider, model, reason
+        case id, botId, oldSessionId, newSessionId, harness, provider, model, reason, ttlSource
         case idleSec, effectiveTtlSec, hitProb, prevContextTokens
         case seedMessages, seedChars, memorySnapshotChars, estSeedTokens
-        case actualFirstTurnContextTokens, savedTokens, createdAt, completedAt
+        case actualFirstTurnContextTokens, savedTokens, warmHit, recalledAfter, createdAt, completedAt
     }
 
     init(from decoder: Decoder) throws {
@@ -147,6 +161,7 @@ struct ContextRotationRecord: Codable, Equatable, Hashable, Identifiable {
         provider = try? c.decodeIfPresent(String.self, forKey: .provider)
         model = try? c.decodeIfPresent(String.self, forKey: .model)
         reason = (try? c.decodeIfPresent(String.self, forKey: .reason)) ?? ""
+        ttlSource = try? c.decodeIfPresent(String.self, forKey: .ttlSource)
         idleSec = (try? c.decodeIfPresent(Int.self, forKey: .idleSec)) ?? 0
         effectiveTtlSec = (try? c.decodeIfPresent(Int.self, forKey: .effectiveTtlSec)) ?? 0
         hitProb = (try? c.decodeIfPresent(Double.self, forKey: .hitProb)) ?? 0
@@ -157,6 +172,8 @@ struct ContextRotationRecord: Codable, Equatable, Hashable, Identifiable {
         estSeedTokens = (try? c.decodeIfPresent(Int.self, forKey: .estSeedTokens)) ?? 0
         actualFirstTurnContextTokens = (try? c.decodeIfPresent(Int.self, forKey: .actualFirstTurnContextTokens)) ?? 0
         savedTokens = (try? c.decodeIfPresent(Int.self, forKey: .savedTokens)) ?? 0
+        warmHit = try? c.decodeIfPresent(Bool.self, forKey: .warmHit)
+        recalledAfter = (try? c.decodeIfPresent(Bool.self, forKey: .recalledAfter)) ?? false
         createdAt = (try? c.decodeIfPresent(String.self, forKey: .createdAt)) ?? ""
         completedAt = try? c.decodeIfPresent(String.self, forKey: .completedAt)
     }
@@ -258,6 +275,37 @@ struct HarnessCacheEval: Codable, Equatable, Identifiable {
     }
 }
 
+struct ContextRotationDiagnostic: Codable, Equatable, Hashable, Identifiable {
+    var code: String
+    var severity: String
+    var count: Int
+    var rate: Double
+    var tokens: Int
+
+    var id: String { code }
+
+    init(code: String = "", severity: String = "info", count: Int = 0, rate: Double = 0, tokens: Int = 0) {
+        self.code = code
+        self.severity = severity
+        self.count = count
+        self.rate = rate
+        self.tokens = tokens
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case code, severity, count, rate, tokens
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        code = (try? c.decodeIfPresent(String.self, forKey: .code)) ?? ""
+        severity = (try? c.decodeIfPresent(String.self, forKey: .severity)) ?? "info"
+        count = (try? c.decodeIfPresent(Int.self, forKey: .count)) ?? 0
+        rate = (try? c.decodeIfPresent(Double.self, forKey: .rate)) ?? 0
+        tokens = (try? c.decodeIfPresent(Int.self, forKey: .tokens)) ?? 0
+    }
+}
+
 struct ContextStatsSummary: Codable, Equatable {
     var days: Int
     var botId: String?
@@ -271,6 +319,17 @@ struct ContextStatsSummary: Codable, Equatable {
     var platformPromptChars: Int
     var platformPromptEstTokens: Int
     var harnessEvaluations: [HarnessCacheEval]
+    var effectiveSavingsRatio: Double
+    var missedColdTurns: Int
+    var missedColdTokens: Int
+    var prematureRotationCount: Int
+    var warmActionCount: Int
+    var warmTooLateCount: Int
+    var warmHitRate: Double
+    var postRotationRecallCount: Int
+    var postRotationRecallRate: Double
+    var negativeSavingsCount: Int
+    var diagnostics: [ContextRotationDiagnostic]
     var recentRotations: [ContextRotationRecord]
 
     init(
@@ -286,6 +345,17 @@ struct ContextStatsSummary: Codable, Equatable {
         platformPromptChars: Int = 0,
         platformPromptEstTokens: Int = 0,
         harnessEvaluations: [HarnessCacheEval] = [],
+        effectiveSavingsRatio: Double = 0,
+        missedColdTurns: Int = 0,
+        missedColdTokens: Int = 0,
+        prematureRotationCount: Int = 0,
+        warmActionCount: Int = 0,
+        warmTooLateCount: Int = 0,
+        warmHitRate: Double = 0,
+        postRotationRecallCount: Int = 0,
+        postRotationRecallRate: Double = 0,
+        negativeSavingsCount: Int = 0,
+        diagnostics: [ContextRotationDiagnostic] = [],
         recentRotations: [ContextRotationRecord] = []
     ) {
         self.days = days
@@ -300,6 +370,17 @@ struct ContextStatsSummary: Codable, Equatable {
         self.platformPromptChars = platformPromptChars
         self.platformPromptEstTokens = platformPromptEstTokens
         self.harnessEvaluations = harnessEvaluations
+        self.effectiveSavingsRatio = effectiveSavingsRatio
+        self.missedColdTurns = missedColdTurns
+        self.missedColdTokens = missedColdTokens
+        self.prematureRotationCount = prematureRotationCount
+        self.warmActionCount = warmActionCount
+        self.warmTooLateCount = warmTooLateCount
+        self.warmHitRate = warmHitRate
+        self.postRotationRecallCount = postRotationRecallCount
+        self.postRotationRecallRate = postRotationRecallRate
+        self.negativeSavingsCount = negativeSavingsCount
+        self.diagnostics = diagnostics
         self.recentRotations = recentRotations
     }
 
@@ -307,7 +388,10 @@ struct ContextStatsSummary: Codable, Equatable {
         case days, botId, totalCacheHitRate, cacheHitCount, cacheEvalCount
         case rotationCount, completedRotationCount, avgFirstTurnContextTokens
         case totalSavedTokens, platformPromptChars, platformPromptEstTokens
-        case harnessEvaluations, recentRotations
+        case harnessEvaluations, effectiveSavingsRatio, missedColdTurns, missedColdTokens
+        case prematureRotationCount, warmActionCount, warmTooLateCount, warmHitRate
+        case postRotationRecallCount, postRotationRecallRate, negativeSavingsCount
+        case diagnostics, recentRotations
     }
 
     init(from decoder: Decoder) throws {
@@ -324,6 +408,17 @@ struct ContextStatsSummary: Codable, Equatable {
         platformPromptChars = (try? c.decodeIfPresent(Int.self, forKey: .platformPromptChars)) ?? 0
         platformPromptEstTokens = (try? c.decodeIfPresent(Int.self, forKey: .platformPromptEstTokens)) ?? 0
         harnessEvaluations = (try? c.decodeIfPresent([HarnessCacheEval].self, forKey: .harnessEvaluations)) ?? []
+        effectiveSavingsRatio = (try? c.decodeIfPresent(Double.self, forKey: .effectiveSavingsRatio)) ?? 0
+        missedColdTurns = (try? c.decodeIfPresent(Int.self, forKey: .missedColdTurns)) ?? 0
+        missedColdTokens = (try? c.decodeIfPresent(Int.self, forKey: .missedColdTokens)) ?? 0
+        prematureRotationCount = (try? c.decodeIfPresent(Int.self, forKey: .prematureRotationCount)) ?? 0
+        warmActionCount = (try? c.decodeIfPresent(Int.self, forKey: .warmActionCount)) ?? 0
+        warmTooLateCount = (try? c.decodeIfPresent(Int.self, forKey: .warmTooLateCount)) ?? 0
+        warmHitRate = (try? c.decodeIfPresent(Double.self, forKey: .warmHitRate)) ?? 0
+        postRotationRecallCount = (try? c.decodeIfPresent(Int.self, forKey: .postRotationRecallCount)) ?? 0
+        postRotationRecallRate = (try? c.decodeIfPresent(Double.self, forKey: .postRotationRecallRate)) ?? 0
+        negativeSavingsCount = (try? c.decodeIfPresent(Int.self, forKey: .negativeSavingsCount)) ?? 0
+        diagnostics = (try? c.decodeIfPresent([ContextRotationDiagnostic].self, forKey: .diagnostics)) ?? []
         recentRotations = (try? c.decodeIfPresent([ContextRotationRecord].self, forKey: .recentRotations)) ?? []
     }
 }
@@ -2834,9 +2929,10 @@ struct ProjectSyncPolicy: Codable, Hashable {
 
     var effectiveAutoFastForward: String {
         switch (autoFastForward ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "off": return "off"
         case "non_current": return "non_current"
         case "clean_current": return "clean_current"
-        default: return "off"
+        default: return "clean_current"
         }
     }
 }
@@ -2864,7 +2960,7 @@ struct ProjectConfig: Codable, Hashable, Identifiable {
     }
 
     var effectiveSync: ProjectSyncPolicy {
-        sync ?? ProjectSyncPolicy(autoPush: true, autoFetch: true, intervalSec: 60, shadowWip: false, autoFastForward: "off")
+        sync ?? ProjectSyncPolicy(autoPush: true, autoFetch: true, intervalSec: 60, shadowWip: false, autoFastForward: "clean_current")
     }
 
     var hasUpstream: Bool {

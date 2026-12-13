@@ -809,3 +809,128 @@ func TestExtractBombCapsSymlinkProtectionAndNonRegularZipFilter(t *testing.T) {
 		t.Fatalf("non-regular FIFO zip entry must be skipped")
 	}
 }
+
+func TestSafeDialContextAllowsResolvedTunnelFakeIPAndStillBlocksUnsafe(t *testing.T) {
+	t.Parallel()
+
+	allowCases := []struct {
+		name string
+		host string
+		ips  []string
+	}{
+		{
+			name: "clash ipv4 fake-ip",
+			host: "github.com:443",
+			ips:  []string{"198.18.0.137"},
+		},
+		{
+			name: "dual-stack sing-box fake-ip",
+			host: "github.com:443",
+			ips:  []string{"fdfe:dcba:9876::59", "198.18.0.137"},
+		},
+		{
+			name: "dual-stack mihomo fc00 fake-ip paired with 198.18",
+			host: "huggingface.co:443",
+			ips:  []string{"fc00::12", "198.18.0.19"},
+		},
+	}
+
+	for _, tc := range allowCases {
+		t.Run(tc.name, func(t *testing.T) {
+			var dialed []string
+			dial := safeDialContextWithLookup(
+				func(ctx context.Context, network, addr string) (net.Conn, error) {
+					dialed = append(dialed, addr)
+					c1, c2 := net.Pipe()
+					_ = c2.Close()
+					return c1, nil
+				},
+				func(ctx context.Context, host string) ([]net.IPAddr, error) {
+					out := make([]net.IPAddr, 0, len(tc.ips))
+					for _, s := range tc.ips {
+						out = append(out, net.IPAddr{IP: net.ParseIP(s)})
+					}
+					return out, nil
+				},
+			)
+			conn, err := dial(context.Background(), "tcp", tc.host)
+			if err != nil {
+				t.Fatalf("expected allowed fake-ip dial, got %v", err)
+			}
+			_ = conn.Close()
+			if len(dialed) == 0 {
+				t.Fatalf("expected base dialer to be invoked")
+			}
+		})
+	}
+
+	blockCases := []struct {
+		name string
+		host string
+		ips  []string
+	}{
+		{
+			name: "literal fake-ip ipv4",
+			host: "198.18.0.137:443",
+		},
+		{
+			name: "literal sing-box fake-ip ipv6",
+			host: "[fdfe:dcba:9876::59]:443",
+		},
+		{
+			name: "literal mihomo fc00 ipv6",
+			host: "[fc00::12]:443",
+		},
+		{
+			name: "blocked local hostname even if fake-ip returned",
+			host: "nas.local:443",
+			ips:  []string{"198.18.0.137"},
+		},
+		{
+			name: "blocked internal hostname",
+			host: "metadata.google.internal:80",
+			ips:  []string{"198.18.0.137"},
+		},
+		{
+			name: "standalone fc00 without 198.18",
+			host: "example.com:443",
+			ips:  []string{"fc00::1"},
+		},
+		{
+			name: "mixed fake-ip and loopback",
+			host: "evil.example:443",
+			ips:  []string{"198.18.0.137", "127.0.0.1"},
+		},
+		{
+			name: "mixed fake-ip and imds",
+			host: "evil.example:443",
+			ips:  []string{"198.18.0.137", "169.254.169.254"},
+		},
+		{
+			name: "mixed fake-ip and rfc1918",
+			host: "evil.example:443",
+			ips:  []string{"198.18.0.137", "192.168.1.1"},
+		},
+	}
+
+	for _, tc := range blockCases {
+		t.Run(tc.name, func(t *testing.T) {
+			dial := safeDialContextWithLookup(
+				func(ctx context.Context, network, addr string) (net.Conn, error) {
+					t.Fatalf("base dialer must not be called for %s (dialed %s)", tc.host, addr)
+					return nil, errors.New("should not dial")
+				},
+				func(ctx context.Context, host string) ([]net.IPAddr, error) {
+					out := make([]net.IPAddr, 0, len(tc.ips))
+					for _, s := range tc.ips {
+						out = append(out, net.IPAddr{IP: net.ParseIP(s)})
+					}
+					return out, nil
+				},
+			)
+			if _, err := dial(context.Background(), "tcp", tc.host); !errors.Is(err, ErrBlockedAddress) {
+				t.Fatalf("expected ErrBlockedAddress for %s, got %v", tc.host, err)
+			}
+		})
+	}
+}

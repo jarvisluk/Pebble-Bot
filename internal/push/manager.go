@@ -124,11 +124,18 @@ type activeCloneInfo struct {
 	LastTool string
 }
 
+type DispatchGuardFunc func(ctx context.Context) bool
+
+type AlertDedupFunc func(ctx context.Context, dedupKey string, window time.Duration) bool
+
 type Manager struct {
 	store  *state.Store
 	sender Sender
 
 	mu                    sync.Mutex
+	dispatchGuard         DispatchGuardFunc
+	alertDedup            AlertDedupFunc
+	beforeDispatch        func(ctx context.Context)
 	botRuns               map[string]*botRunState
 	activeClones          map[string]map[string]*activeCloneInfo
 	activeTakeover        map[string]string
@@ -249,6 +256,63 @@ func (m *Manager) SetBotLookup(fn BotLookupFunc) {
 	m.mu.Lock()
 	m.botLookup = fn
 	m.mu.Unlock()
+}
+
+func (m *Manager) SetDispatchGuard(fn DispatchGuardFunc) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	m.dispatchGuard = fn
+	m.mu.Unlock()
+}
+
+func (m *Manager) SetAlertDedup(fn AlertDedupFunc) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	m.alertDedup = fn
+	m.mu.Unlock()
+}
+
+func (m *Manager) SetBeforeDispatch(fn func(ctx context.Context)) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	m.beforeDispatch = fn
+	m.mu.Unlock()
+}
+
+func (m *Manager) shouldDispatch(ctx context.Context) bool {
+	if m == nil {
+		return false
+	}
+	m.mu.Lock()
+	guard := m.dispatchGuard
+	before := m.beforeDispatch
+	m.mu.Unlock()
+	if guard != nil && !guard(ctx) {
+		return false
+	}
+	if before != nil {
+		before(ctx)
+	}
+	return true
+}
+
+func (m *Manager) claimAlertDedup(ctx context.Context, key string, window time.Duration) bool {
+	if m == nil || strings.TrimSpace(key) == "" {
+		return true
+	}
+	m.mu.Lock()
+	fn := m.alertDedup
+	m.mu.Unlock()
+	if fn == nil {
+		return true
+	}
+	return fn(ctx, key, window)
 }
 
 func (m *Manager) resolveBotProfile(botID, fallbackName string) BotProfile {

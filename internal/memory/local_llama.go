@@ -308,6 +308,57 @@ func (m *LocalLlamaManager) IsModelInstalled(modelID string) bool {
 	return err == nil && !info.IsDir() && info.Size() > 0
 }
 
+func (m *LocalLlamaManager) InstalledModelIDs() []string {
+	if m == nil || !m.IsRuntimeInstalled() {
+		return nil
+	}
+	var out []string
+	for _, p := range localEmbedPresetCatalog {
+		if m.isModelFilePresent(p) {
+			out = append(out, p.ID)
+		}
+	}
+	return out
+}
+
+func (m *LocalLlamaManager) IsWarm(modelID string) bool {
+	if m == nil {
+		return false
+	}
+	m.mu.Lock()
+	running := m.cmd != nil && m.procDone != nil
+	runningModel := m.runningModel
+	m.mu.Unlock()
+	if !running {
+		return false
+	}
+	want := strings.ToLower(strings.TrimSpace(modelID))
+	if want == "" {
+		return true
+	}
+	return strings.ToLower(strings.TrimSpace(runningModel)) == want
+}
+
+func (m *LocalLlamaManager) Embed(ctx context.Context, modelID string, inputs []string) ([][]float32, error) {
+	if m == nil {
+		return nil, ErrLocalEmbedNotReady
+	}
+	model := strings.TrimSpace(modelID)
+	if model == "" {
+		installed := m.InstalledModelIDs()
+		if len(installed) == 0 {
+			return nil, ErrLocalEmbedNotReady
+		}
+		model = installed[0]
+	}
+	client := NewLocalEmbeddingClient(m, EmbeddingConfig{
+		Enabled:    true,
+		Provider:   EmbedProviderLocal,
+		LocalModel: model,
+	})
+	return client.Embed(ctx, inputs)
+}
+
 func (m *LocalLlamaManager) isModelFilePresent(preset LocalEmbedPreset) bool {
 	if m == nil || m.rootDir == "" {
 		return false

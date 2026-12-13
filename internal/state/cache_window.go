@@ -29,6 +29,7 @@ type CacheWindowObservation struct {
 	ID               int64  `json:"id"`
 	ProfileKey       string `json:"profileKey"`
 	BotID            string `json:"botId,omitempty"`
+	SessionID        string `json:"sessionId,omitempty"`
 	Harness          string `json:"harness"`
 	Provider         string `json:"provider"`
 	Model            string `json:"model"`
@@ -190,10 +191,10 @@ func (s *Store) AppendCacheWindowObservation(obs CacheWindowObservation) (CacheW
 
 	res, err := tx.Exec(`
 		INSERT INTO cache_window_observations(
-			profile_key, bot_id, harness, provider, model, source,
+			profile_key, bot_id, session_id, harness, provider, model, source,
 			idle_sec, hit, context_tokens, cache_read_tokens, cache_write_tokens, created_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, obs.ProfileKey, strings.TrimSpace(obs.BotID), obs.Harness, obs.Provider, obs.Model, obs.Source,
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, obs.ProfileKey, strings.TrimSpace(obs.BotID), strings.TrimSpace(obs.SessionID), obs.Harness, obs.Provider, obs.Model, obs.Source,
 		obs.IdleSec, hitInt, obs.ContextTokens, obs.CacheReadTokens, obs.CacheWriteTokens, obs.CreatedAt)
 	if err != nil {
 		return obs, err
@@ -230,7 +231,7 @@ func (s *Store) ListCacheWindowObservations(profileKey string, limit int) ([]Cac
 		limit = MaxCacheWindowObservationsPerProfile
 	}
 	rows, err := s.reader().Query(`
-		SELECT id, profile_key, bot_id, harness, provider, model, source,
+		SELECT id, profile_key, bot_id, session_id, harness, provider, model, source,
 		       idle_sec, hit, context_tokens, cache_read_tokens, cache_write_tokens, created_at
 		FROM cache_window_observations
 		WHERE profile_key = ?
@@ -250,6 +251,7 @@ func (s *Store) ListCacheWindowObservations(profileKey string, limit int) ([]Cac
 			&obs.ID,
 			&obs.ProfileKey,
 			&obs.BotID,
+			&obs.SessionID,
 			&obs.Harness,
 			&obs.Provider,
 			&obs.Model,

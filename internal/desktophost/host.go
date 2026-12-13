@@ -2,6 +2,7 @@ package desktophost
 
 import (
 	"bot-hub/internal/harness"
+	"bot-hub/internal/memory"
 	"bot-hub/internal/node"
 	"bot-hub/internal/protocol"
 	"bot-hub/internal/tunnel"
@@ -95,6 +96,7 @@ type Host struct {
 	statusError string
 	stop        func()
 	nodeAgent   *node.Agent
+	localEmbed  *memory.LocalLlamaManager
 	tsNode      tailscaleNodeHandle
 
 	newTailscaleNodeFn func(tunnel.TailscaleOptions) tailscaleNodeHandle
@@ -444,15 +446,29 @@ func (h *Host) setActiveStartCancel(cancel context.CancelFunc) {
 	h.startCancelMu.Unlock()
 }
 
+func (h *Host) ensureLocalEmbed() *memory.LocalLlamaManager {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.localEmbed == nil && strings.TrimSpace(h.dir) != "" {
+		h.localEmbed = memory.NewLocalLlamaManager(filepath.Join(h.dir, "state", "local-embed"))
+	}
+	return h.localEmbed
+}
+
 func (h *Host) haltLocked() {
 	h.mu.Lock()
 	stop := h.stop
 	h.stop = nil
+	embedMgr := h.localEmbed
+	h.localEmbed = nil
 	h.activeURL = ""
 	h.activeToken = ""
 	h.mu.Unlock()
 	if stop != nil {
 		stop()
+	}
+	if embedMgr != nil {
+		embedMgr.Close()
 	}
 }
 

@@ -11,7 +11,7 @@ import (
 const sessionSelectCols = `
   id, bot_id, runtime_session_id, harness, provider, model, status, title,
   last_error, handoff_note, turn_count, total_cost_usd, last_input_tokens,
-  last_cache_read_tokens, last_cache_write_tokens, last_context_tokens, last_context_window_tokens, last_cache_touch_at,
+  last_cache_read_tokens, last_cache_write_tokens, last_context_tokens, last_context_window_tokens, last_cache_touch_at, last_cache_ttl_sec,
   created_at, last_active_at, ended_at
 `
 
@@ -114,6 +114,7 @@ func switchSessionHarnessTx(tx *sql.Tx, existing SessionRecord, prevHarnessFallb
 				LastContextTokens:       savedContextTokens,
 				LastContextWindowTokens: savedWindowTokens,
 				LastCacheTouchAt:        nonEmpty(existing.LastCacheTouchAt, prevBinding.LastCacheTouchAt),
+				LastCacheTTLSec:         maxIntVal(existing.LastCacheTTLSec, prevBinding.LastCacheTTLSec),
 				UpdatedAt:               now,
 			}); err != nil {
 				return SessionRecord{}, err
@@ -127,6 +128,7 @@ func switchSessionHarnessTx(tx *sql.Tx, existing SessionRecord, prevHarnessFallb
 	}
 	nextRuntime := ""
 	nextCacheTouch := ""
+	nextCacheTTL := 0
 	nextProvider := ""
 	nextContextTokens := 0
 	nextContextWindowTokens := 0
@@ -134,6 +136,7 @@ func switchSessionHarnessTx(tx *sql.Tx, existing SessionRecord, prevHarnessFallb
 	if hasIncoming {
 		nextRuntime = incoming.RuntimeSessionID
 		nextCacheTouch = incoming.LastCacheTouchAt
+		nextCacheTTL = incoming.LastCacheTTLSec
 		nextProvider = incoming.LastProvider
 		nextContextTokens = incoming.LastContextTokens
 		nextContextWindowTokens = incoming.LastContextWindowTokens
@@ -147,9 +150,9 @@ func switchSessionHarnessTx(tx *sql.Tx, existing SessionRecord, prevHarnessFallb
 		SET harness = ?, provider = ?, model = ?, runtime_session_id = ?,
 		    last_cache_read_tokens = 0, last_cache_write_tokens = 0,
 		    last_context_tokens = ?, last_context_window_tokens = ?,
-		    last_cache_touch_at = ?
+		    last_cache_touch_at = ?, last_cache_ttl_sec = ?
 		WHERE id = ?
-	`, nextHarness, nextProvider, resolvedModel, nextRuntime, nextContextTokens, nextContextWindowTokens, nextCacheTouch, existing.ID); err != nil {
+	`, nextHarness, nextProvider, resolvedModel, nextRuntime, nextContextTokens, nextContextWindowTokens, nextCacheTouch, nextCacheTTL, existing.ID); err != nil {
 		return SessionRecord{}, err
 	}
 
@@ -163,7 +166,15 @@ func switchSessionHarnessTx(tx *sql.Tx, existing SessionRecord, prevHarnessFallb
 	existing.LastContextTokens = nextContextTokens
 	existing.LastContextWindowTokens = nextContextWindowTokens
 	existing.LastCacheTouchAt = nextCacheTouch
+	existing.LastCacheTTLSec = nextCacheTTL
 	return existing, nil
+}
+
+func maxIntVal(a, b int) int {
+	if a > b {
+		return a
+	}
+	return b
 }
 
 func (s *Store) SwitchActiveSessionHarness(botID, prevHarness, nextHarness, nextModel string) (SessionRecord, bool, error) {
@@ -238,14 +249,14 @@ func (s *Store) ClearSessionHarnessRuntime(sessionID, harness string) error {
 		UPDATE harness_bindings
 		SET runtime_session_id = '', last_synced_seq = 0, last_provider = '',
 		    last_context_tokens = 0, last_context_window_tokens = 0,
-		    last_cache_touch_at = '', updated_at = ?
+		    last_cache_touch_at = '', last_cache_ttl_sec = 0, updated_at = ?
 		WHERE owner_kind = ? AND owner_id = ? AND harness = ?
 	`, now, HarnessBindingOwnerSession, sessionID, harness); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(`
 		UPDATE sessions
-		SET runtime_session_id = '', last_context_tokens = 0, last_context_window_tokens = 0, last_cache_touch_at = ''
+		SET runtime_session_id = '', last_context_tokens = 0, last_context_window_tokens = 0, last_cache_touch_at = '', last_cache_ttl_sec = 0
 		WHERE id = ? AND harness = ?
 	`, sessionID, harness); err != nil {
 		return err
@@ -253,9 +264,6 @@ func (s *Store) ClearSessionHarnessRuntime(sessionID, harness string) error {
 	return tx.Commit()
 }
 
-// InvalidateActiveSessionModelContext clears stale context-window and cache-touch
-// metadata when a bot's model changes mid-session, while preserving the last
-// actually executed provider, model, and context size for deterministic switch checks.
 func (s *Store) InvalidateActiveSessionModelContext(botID string) error {
 	if s == nil || s.db == nil {
 		return nil
@@ -266,7 +274,7 @@ func (s *Store) InvalidateActiveSessionModelContext(botID string) error {
 	}
 	_, err := s.db.Exec(`
 		UPDATE sessions
-		SET last_context_window_tokens = 0, last_cache_touch_at = ''
+		SET last_context_window_tokens = 0, last_cache_touch_at = '', last_cache_ttl_sec = 0
 		WHERE bot_id = ? AND status = 'active'
 	`, botID)
 	return err
@@ -475,6 +483,7 @@ func (s *Store) RecordTurnDetail(sessionID string, upd TurnRecordUpdate) (Sessio
 		nextContextWindow = 0
 	}
 	nextCacheTouchAt := existing.LastCacheTouchAt
+	nextCacheTTLSec := existing.LastCacheTTLSec
 	if upd.IncrementTurn {
 		nextTurns++
 		hasLLMUsage := upd.ContextTokens > 0 || upd.InputTokens > 0 || upd.CacheReadTokens > 0 || upd.CacheWriteTokens > 0
@@ -482,10 +491,16 @@ func (s *Store) RecordTurnDetail(sessionID string, upd TurnRecordUpdate) (Sessio
 			nextCacheTouchAt = ""
 			nextCacheRead = 0
 			nextCacheWrite = 0
+			nextCacheTTLSec = 0
 		} else if hasLLMUsage {
 			nextCacheTouchAt = now
 			nextCacheRead = upd.CacheReadTokens
 			nextCacheWrite = upd.CacheWriteTokens
+		}
+		if upd.ClearCacheTTLSec {
+			nextCacheTTLSec = 0
+		} else if upd.CacheTTLSec > 0 {
+			nextCacheTTLSec = upd.CacheTTLSec
 		}
 		if upd.ContextTokens > 0 {
 			nextContext = upd.ContextTokens
@@ -499,6 +514,7 @@ func (s *Store) RecordTurnDetail(sessionID string, upd TurnRecordUpdate) (Sessio
 			nextCacheTouchAt = ""
 			nextCacheRead = 0
 			nextCacheWrite = 0
+			nextCacheTTLSec = 0
 		} else {
 			if upd.CacheReadTokens > 0 {
 				nextCacheRead = upd.CacheReadTokens
@@ -506,6 +522,11 @@ func (s *Store) RecordTurnDetail(sessionID string, upd TurnRecordUpdate) (Sessio
 			if upd.CacheWriteTokens > 0 {
 				nextCacheWrite = upd.CacheWriteTokens
 			}
+		}
+		if upd.ClearCacheTTLSec {
+			nextCacheTTLSec = 0
+		} else if upd.CacheTTLSec > 0 {
+			nextCacheTTLSec = upd.CacheTTLSec
 		}
 		if upd.ContextTokens > 0 {
 			nextContext = upd.ContextTokens
@@ -524,10 +545,10 @@ func (s *Store) RecordTurnDetail(sessionID string, upd TurnRecordUpdate) (Sessio
 		SET runtime_session_id = ?, harness = ?, provider = ?, model = ?, title = ?,
 		    last_active_at = ?, turn_count = ?, total_cost_usd = ?, last_input_tokens = ?,
 		    last_cache_read_tokens = ?, last_cache_write_tokens = ?, last_context_tokens = ?,
-		    last_context_window_tokens = ?, last_cache_touch_at = ?
+		    last_context_window_tokens = ?, last_cache_touch_at = ?, last_cache_ttl_sec = ?
 		WHERE id = ?
 	`, nextRuntime, nextHarness, nextProvider, nextModel, nextTitle, now, nextTurns, nextCost, nextInput,
-		nextCacheRead, nextCacheWrite, nextContext, nextContextWindow, nextCacheTouchAt, existing.ID); err != nil {
+		nextCacheRead, nextCacheWrite, nextContext, nextContextWindow, nextCacheTouchAt, nextCacheTTLSec, existing.ID); err != nil {
 		return SessionRecord{}, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -549,6 +570,7 @@ func (s *Store) RecordTurnDetail(sessionID string, upd TurnRecordUpdate) (Sessio
 	existing.LastContextTokens = nextContext
 	existing.LastContextWindowTokens = nextContextWindow
 	existing.LastCacheTouchAt = nextCacheTouchAt
+	existing.LastCacheTTLSec = nextCacheTTLSec
 	return existing, nil
 }
 

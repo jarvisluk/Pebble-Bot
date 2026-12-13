@@ -19,8 +19,15 @@ struct StageRippleView: View {
     @State private var tab: SubTab = .board
     @State private var fallbackRipple: Ripple?
     @State private var memberFilter: String = ""
-    @State private var postDraft: String = ""
     @FocusState private var postFocused: Bool
+
+    private var rippleDraftKey: String {
+        HubStore.rippleDraftKey(rippleId)
+    }
+
+    private var postDraftText: String {
+        hub.chatDraft(for: rippleDraftKey)
+    }
     @State private var posting = false
     @State private var busyAction = false
     @State private var err = ""
@@ -413,7 +420,7 @@ struct StageRippleView: View {
         .hubFloatingComposerBar(fadeColor: pageBg) {
             if live {
                 HStack(alignment: .bottom, spacing: 8) {
-                    TextField(hub.t("ripplePostPlaceholder"), text: $postDraft, axis: .vertical)
+                    TextField(hub.t("ripplePostPlaceholder"), text: hub.chatDraftBinding(for: rippleDraftKey), axis: .vertical)
                         .lineLimit(1...4)
                         .textFieldStyle(.plain)
                         .font(AppFont.font(.body))
@@ -438,7 +445,7 @@ struct StageRippleView: View {
                     .tint(pal.accent)
                     .foregroundStyle(pal.text)
                     .controlSize(platformControlSize)
-                    .disabled(posting || postDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(posting || postDraftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 10)
@@ -1265,9 +1272,9 @@ struct StageRippleView: View {
     }
 
     private func sendBoardPost() {
-        let text = postDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = postDraftText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, !posting else { return }
-        postDraft = ""
+        hub.setChatDraft("", for: rippleDraftKey)
         posting = true
         err = ""
         conflictFiles = []
@@ -1279,7 +1286,7 @@ struct StageRippleView: View {
                 _ = try await hub.postRippleBoard(rippleId, body: text)
                 graphStep = posts.count
             } catch {
-                postDraft = text
+                hub.setChatDraft(text, for: rippleDraftKey)
                 err = errText(error, hub.t("opFailed"))
             }
         }

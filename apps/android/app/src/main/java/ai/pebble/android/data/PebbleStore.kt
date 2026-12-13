@@ -95,6 +95,10 @@ class PebbleStore(context: Context) {
     val tools = mutableStateMapOf<String, String>()
     val liveTurns = mutableStateMapOf<String, LiveTurn>()
     val expandedReplyKeys = mutableStateMapOf<String, Boolean>()
+    val chatDrafts = mutableStateMapOf<String, String>()
+    internal val chatDraftAttachments = mutableMapOf<String, MutableList<PendingAttachment>>()
+    internal var chatDraftLoadedScope: String = ""
+    internal var chatDraftPersistJob: Job? = null
     var settings by mutableStateOf<SettingsData?>(null)
         internal set
     var cacheWindowProfiles by mutableStateOf<List<CacheWindowProfile>>(emptyList())
@@ -853,6 +857,7 @@ class PebbleStore(context: Context) {
     suspend fun setDefaultRunningSendMode(mode: String) = setDefaultRunningSendModeImpl(mode)
     suspend fun saveSessionContext(
         autoRotate: Boolean,
+        warmBloatRotate: Boolean = false,
         recentMessages: Int,
         minRotateTokens: Int,
         seedMaxChars: Int,
@@ -864,6 +869,7 @@ class PebbleStore(context: Context) {
         autoCompactHarnesses: List<String> = listOf("agy"),
     ) = saveSessionContextImpl(
         autoRotate = autoRotate,
+        warmBloatRotate = warmBloatRotate,
         recentMessages = recentMessages,
         minRotateTokens = minRotateTokens,
         seedMaxChars = seedMaxChars,

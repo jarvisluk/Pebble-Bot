@@ -98,6 +98,8 @@ type WSHelloPayload struct {
 	ActiveTaskIDs       []string          `json:"activeTaskIds,omitempty"`
 	MeshPeerID          string            `json:"meshPeerId,omitempty"`
 	MeshListenAddrs     []string          `json:"meshListenAddrs,omitempty"`
+	EmbeddingModels     []string          `json:"embeddingModels,omitempty"`
+	EmbeddingWarm       bool              `json:"embeddingWarm,omitempty"`
 }
 
 type WSHelloAckPayload struct {
@@ -122,6 +124,8 @@ type WSPingPayload struct {
 	OnBattery       *bool             `json:"onBattery,omitempty"`
 	Harnesses       []NodeHarnessInfo `json:"harnesses,omitempty"`
 	HarnessesProbed *bool             `json:"harnessesProbed,omitempty"`
+	EmbeddingModels []string          `json:"embeddingModels,omitempty"`
+	EmbeddingWarm   *bool             `json:"embeddingWarm,omitempty"`
 }
 
 type ProjectSyncNotifyPayload struct {
@@ -858,7 +862,9 @@ func (r *Registry) registerWSNode(hello WSHelloPayload, wsc *wsConn, auth NodeAu
 		!equalNodeHarnesses(e.info.Harnesses, hello.Harnesses) ||
 		!equalNodeWorkspaces(e.info.Workspaces, hello.Workspaces) ||
 		e.info.MeshPeerID != strings.TrimSpace(hello.MeshPeerID) ||
-		!slices.Equal(e.info.MeshListenAddrs, hello.MeshListenAddrs)
+		!slices.Equal(e.info.MeshListenAddrs, hello.MeshListenAddrs) ||
+		!slices.Equal(e.info.EmbeddingModels, hello.EmbeddingModels) ||
+		e.info.EmbeddingWarm != hello.EmbeddingWarm
 
 	e.reportedActiveTasks = reportedActive
 	e.info = NodeInfo{
@@ -889,6 +895,8 @@ func (r *Registry) registerWSNode(hello WSHelloPayload, wsc *wsConn, auth NodeAu
 		ActiveTaskIDs:       append([]string(nil), hello.ActiveTaskIDs...),
 		MeshPeerID:          strings.TrimSpace(hello.MeshPeerID),
 		MeshListenAddrs:     append([]string(nil), hello.MeshListenAddrs...),
+		EmbeddingModels:     append([]string(nil), hello.EmbeddingModels...),
+		EmbeddingWarm:       hello.EmbeddingWarm,
 	}
 	e.connected = true
 	e.lastSeen = now
@@ -989,6 +997,19 @@ func (r *Registry) applyWSHeartbeat(nodeID string, wsc *wsConn, p WSPingPayload,
 		}
 	} else if len(p.Harnesses) > 0 && !equalNodeHarnesses(e.info.Harnesses, p.Harnesses) {
 		e.info.Harnesses = append([]NodeHarnessInfo(nil), p.Harnesses...)
+		changed = true
+	}
+	if p.EmbeddingWarm != nil {
+		if e.info.EmbeddingWarm != *p.EmbeddingWarm {
+			e.info.EmbeddingWarm = *p.EmbeddingWarm
+			changed = true
+		}
+		if !slices.Equal(e.info.EmbeddingModels, p.EmbeddingModels) {
+			e.info.EmbeddingModels = append([]string(nil), p.EmbeddingModels...)
+			changed = true
+		}
+	} else if len(p.EmbeddingModels) > 0 && !slices.Equal(e.info.EmbeddingModels, p.EmbeddingModels) {
+		e.info.EmbeddingModels = append([]string(nil), p.EmbeddingModels...)
 		changed = true
 	}
 	return changed

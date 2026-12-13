@@ -20,6 +20,8 @@ import {
   updateRipple,
 } from '../../lib/api';
 import { translate } from '../../lib/i18n';
+import { rippleDraftKey } from '../../lib/chatDrafts';
+import { useChatDraft } from '../../hooks/useChatDraft';
 import { renderMarkdownHtml } from '../../lib/markdown';
 import {
   formatTaskPlacement,
@@ -98,7 +100,7 @@ export const StageRipplePane: React.FC<StageRipplePaneProps> = ({
   const [posts, setPosts] = useState<RipplePost[]>([]);
   const [tab, setTab] = useState<RippleViewTab>('board');
   const [memberFilter, setMemberFilter] = useState('');
-  const [draft, setDraft] = useState('');
+  const [draft, setDraft] = useChatDraft(rippleDraftKey(rippleId));
   const [posting, setPosting] = useState(false);
   const [busyAction, setBusyAction] = useState(false);
   const [err, setErr] = useState('');

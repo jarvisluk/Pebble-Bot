@@ -416,11 +416,15 @@ func (h *Hub) StartMesh() error {
 	turnSrv := execplane.NewMeshTurnServer(h.ExecPlane().Local(), h.authorizeMeshAgentTurn)
 	turnSrv.AttachToNode(mn)
 
+	embedSrv := execplane.NewMeshEmbedServer(h.serveLocalMeshEmbed, h.authorizeMeshEmbedding)
+	embedSrv.AttachToNode(mn)
+
 	var hooks []func(*mesh.Node)
 	h.meshMu.Lock()
 	if h.meshClosed || h.isClosed() || h.meshNode != nil {
 		wasClosed := h.meshClosed || h.isClosed()
 		h.meshMu.Unlock()
+		embedSrv.Close()
 		turnSrv.Close()
 		sshSrv.Close()
 		ms.Close()
@@ -441,6 +445,7 @@ func (h *Hub) StartMesh() error {
 	h.meshSync = ms
 	h.meshSSH = sshSrv
 	h.meshTurnSrv = turnSrv
+	h.meshEmbedSrv = embedSrv
 	h.meshRelay = relay
 	h.meshErr = ""
 	if len(h.meshReadyHooks) > 0 {
@@ -548,17 +553,22 @@ func (h *Hub) closeMesh() {
 	ms := h.meshSync
 	sshSrv := h.meshSSH
 	turnSrv := h.meshTurnSrv
+	embedSrv := h.meshEmbedSrv
 	mn := h.meshNode
 	relay := h.meshRelay
 	h.meshSync = nil
 	h.meshSSH = nil
 	h.meshTurnSrv = nil
+	h.meshEmbedSrv = nil
 	h.meshNode = nil
 	h.meshRelay = nil
 	h.meshDevicePeers = nil
 	h.meshReadyHooks = nil
 	h.meshMu.Unlock()
 
+	if embedSrv != nil {
+		embedSrv.Close()
+	}
 	if turnSrv != nil {
 		turnSrv.Close()
 	}

@@ -675,3 +675,134 @@ func TestCheckoutFlagInjectionSelfNodeFromRefAndExactBranchMatch(t *testing.T) {
 		t.Fatal("FromRef \"bar\" must not match \"foo/bar\"")
 	}
 }
+
+func TestAutoFastForwardNewBranchAndDeletionNoResurrection(t *testing.T) {
+	ctx := context.Background()
+	bare := filepath.Join(t.TempDir(), "mirror.git")
+	testRunGit(t, "", "init", "--bare", bare)
+
+	nodeA := initTestRepo(t, map[string]string{"a.txt": "base\n"})
+	nodeB := filepath.Join(t.TempDir(), "nodeB")
+	testRunGit(t, "", "clone", nodeA, nodeB)
+
+	testRunGit(t, nodeA, "checkout", "-b", "feat/auto-sync")
+	featC1 := writeAndCommit(t, nodeA, "feat.txt", "v1\n", "feat v1")
+	testRunGit(t, nodeA, "checkout", "main")
+	if _, err := PushNodeRefs(ctx, PushOptions{Dir: nodeA, NodeID: "node-a", RemoteURL: bare}); err != nil {
+		t.Fatal(err)
+	}
+
+	resB1, err := FetchNodeRefs(ctx, FetchOptions{
+		Dir:             nodeB,
+		SelfNodeID:      "node-b",
+		RemoteURL:       bare,
+		AutoFastForward: AutoFFCleanCurrent,
+	})
+	if err != nil {
+		t.Fatalf("nodeB initial fetch failed: %v", err)
+	}
+	if len(resB1.FastForwarded) != 1 || resB1.FastForwarded[0].Branch != "feat/auto-sync" || resB1.FastForwarded[0].FromSHA != "" || resB1.FastForwarded[0].ToSHA != featC1 {
+		t.Fatalf("expected nodeB to auto-create feat/auto-sync@%s, got %+v", featC1, resB1.FastForwarded)
+	}
+	if got := testRunGit(t, nodeB, "rev-parse", "refs/heads/feat/auto-sync"); got != featC1 {
+		t.Fatalf("nodeB feat/auto-sync = %s, want %s", got, featC1)
+	}
+
+	if _, err := PushNodeRefs(ctx, PushOptions{Dir: nodeB, NodeID: "node-b", RemoteURL: bare}); err != nil {
+		t.Fatal(err)
+	}
+
+	testRunGit(t, nodeB, "branch", "-D", "feat/auto-sync")
+	resB2, err := FetchNodeRefs(ctx, FetchOptions{
+		Dir:             nodeB,
+		SelfNodeID:      "node-b",
+		RemoteURL:       bare,
+		AutoFastForward: AutoFFCleanCurrent,
+	})
+	if err != nil {
+		t.Fatalf("nodeB post-delete fetch failed: %v", err)
+	}
+	if len(resB2.FastForwarded) != 0 {
+		t.Fatalf("nodeB must not resurrect deleted branch: %+v", resB2.FastForwarded)
+	}
+	if _, err := runGitReadOnly(ctx, nodeB, "rev-parse", "--verify", "refs/heads/feat/auto-sync"); err == nil {
+		t.Fatal("deleted branch feat/auto-sync was resurrected on nodeB")
+	}
+
+	testRunGit(t, nodeA, "branch", "-D", "feat/auto-sync")
+	if _, err := PushNodeRefs(ctx, PushOptions{Dir: nodeA, NodeID: "node-a", RemoteURL: bare}); err != nil {
+		t.Fatal(err)
+	}
+	resA1, err := FetchNodeRefs(ctx, FetchOptions{
+		Dir:             nodeA,
+		SelfNodeID:      "node-a",
+		RemoteURL:       bare,
+		AutoFastForward: AutoFFCleanCurrent,
+	})
+	if err != nil {
+		t.Fatalf("nodeA post-delete fetch failed: %v", err)
+	}
+	if len(resA1.FastForwarded) != 0 {
+		t.Fatalf("nodeA must not resurrect its own deleted branch from nodeB copy: %+v", resA1.FastForwarded)
+	}
+	if _, err := runGitReadOnly(ctx, nodeA, "rev-parse", "--verify", "refs/heads/feat/auto-sync"); err == nil {
+		t.Fatal("deleted branch feat/auto-sync was resurrected on nodeA from nodeB")
+	}
+
+	testRunGit(t, nodeB, "checkout", "-b", "feat/auto-sync", featC1)
+	featC2 := writeAndCommit(t, nodeB, "feat.txt", "v2\n", "feat v2")
+	testRunGit(t, nodeB, "checkout", "main")
+	if _, err := PushNodeRefs(ctx, PushOptions{Dir: nodeB, NodeID: "node-b", RemoteURL: bare}); err != nil {
+		t.Fatal(err)
+	}
+	resA2, err := FetchNodeRefs(ctx, FetchOptions{
+		Dir:             nodeA,
+		SelfNodeID:      "node-a",
+		RemoteURL:       bare,
+		AutoFastForward: AutoFFCleanCurrent,
+	})
+	if err != nil {
+		t.Fatalf("nodeA fetch after new commit failed: %v", err)
+	}
+	if len(resA2.FastForwarded) != 1 || resA2.FastForwarded[0].Branch != "feat/auto-sync" || resA2.FastForwarded[0].ToSHA != featC2 {
+		t.Fatalf("expected nodeA to sync strictly newer commit %s on feat/auto-sync, got %+v", featC2, resA2.FastForwarded)
+	}
+
+	testRunGit(t, nodeA, "checkout", "-b", "feat/diverged")
+	writeAndCommit(t, nodeA, "d.txt", "from-a\n", "div a")
+	testRunGit(t, nodeA, "checkout", "main")
+	if _, err := PushNodeRefs(ctx, PushOptions{Dir: nodeA, NodeID: "node-a", RemoteURL: bare}); err != nil {
+		t.Fatal(err)
+	}
+	nodeC := filepath.Join(t.TempDir(), "nodeC")
+	testRunGit(t, "", "clone", nodeA, nodeC)
+	testRunGit(t, nodeC, "checkout", "-b", "feat/diverged", "main")
+	writeAndCommit(t, nodeC, "d.txt", "from-c\n", "div c")
+	testRunGit(t, nodeC, "checkout", "main")
+	if _, err := PushNodeRefs(ctx, PushOptions{Dir: nodeC, NodeID: "node-c", RemoteURL: bare}); err != nil {
+		t.Fatal(err)
+	}
+
+	resB3, err := FetchNodeRefs(ctx, FetchOptions{
+		Dir:             nodeB,
+		SelfNodeID:      "node-b",
+		RemoteURL:       bare,
+		AutoFastForward: AutoFFCleanCurrent,
+	})
+	if err != nil {
+		t.Fatalf("nodeB diverged new-branch fetch failed: %v", err)
+	}
+	if _, err := runGitReadOnly(ctx, nodeB, "rev-parse", "--verify", "refs/heads/feat/diverged"); err == nil {
+		t.Fatal("diverged new branch feat/diverged must not be auto-created on nodeB")
+	}
+	foundSkipped := false
+	for _, s := range resB3.SkippedFF {
+		if s == "feat/diverged" {
+			foundSkipped = true
+			break
+		}
+	}
+	if !foundSkipped {
+		t.Fatalf("expected feat/diverged in SkippedFF, got %+v", resB3.SkippedFF)
+	}
+}

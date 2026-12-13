@@ -79,6 +79,7 @@ fun ContextSettingsTab(
     val defaultHarness = store.settings?.defaultHarness?.takeIf { it.isNotEmpty() } ?: primaryHarness
 
     fun currentBaseAutoRotate(): Boolean = store.settings?.sessionContext?.autoRotate ?: false
+    fun currentBaseWarmBloatRotate(): Boolean = store.settings?.sessionContext?.warmBloatRotate == true
     fun currentBaseShowContextStats(): Boolean = store.settings?.sessionContext?.showContextStats == true
     fun currentBaseRecentMessages(): Int = (store.settings?.sessionContext?.recentMessages ?: 16).coerceIn(0, 100)
     fun currentBaseMinRotateTokens(): Int = (store.settings?.sessionContext?.minRotateTokens ?: 24000).coerceAtLeast(0)
@@ -100,6 +101,7 @@ fun ContextSettingsTab(
     }
 
     var autoRotate by remember { mutableStateOf(currentBaseAutoRotate()) }
+    var warmBloatRotate by remember { mutableStateOf(currentBaseWarmBloatRotate()) }
     var showContextStats by remember { mutableStateOf(currentBaseShowContextStats()) }
     var recentMessagesText by remember { mutableStateOf(currentBaseRecentMessages().toString()) }
     var minRotateTokensText by remember { mutableStateOf(currentBaseMinRotateTokens().toString()) }
@@ -139,6 +141,7 @@ fun ContextSettingsTab(
         if (store.settings == null) return
         if (!sessionCtxTouched) {
             autoRotate = currentBaseAutoRotate()
+            warmBloatRotate = currentBaseWarmBloatRotate()
             showContextStats = currentBaseShowContextStats()
             recentMessagesText = currentBaseRecentMessages().toString()
             minRotateTokensText = currentBaseMinRotateTokens().toString()
@@ -154,6 +157,7 @@ fun ContextSettingsTab(
     val dirty = run {
         if (store.settings == null || !sessionCtxTouched) return@run false
         autoRotate != currentBaseAutoRotate() ||
+            warmBloatRotate != currentBaseWarmBloatRotate() ||
             showContextStats != currentBaseShowContextStats() ||
             recentMessagesText.trim() != currentBaseRecentMessages().toString() ||
             minRotateTokensText.trim() != currentBaseMinRotateTokens().toString() ||
@@ -228,6 +232,7 @@ fun ContextSettingsTab(
         return try {
             store.saveSessionContext(
                 autoRotate = autoRotate,
+                warmBloatRotate = warmBloatRotate,
                 recentMessages = parsedRecent.coerceIn(0, 100),
                 minRotateTokens = parsedMinTok,
                 seedMaxChars = parsedSeedMax,
@@ -544,6 +549,37 @@ fun ContextSettingsTab(
                 }
                 Text(
                     text = store.t("sessionCtxAutoRotateDesc"),
+                    color = p.mute,
+                    fontSize = PebbleFont.caption,
+                )
+            }
+
+            CardDivider()
+
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = store.t("ctxWarmBloatRotateLabel"),
+                        color = p.text,
+                        fontSize = PebbleFont.body,
+                        modifier = Modifier.weight(1f),
+                    )
+                    PebbleSwitch(
+                        checked = warmBloatRotate,
+                        enabled = !saving,
+                        onCheckedChange = { next ->
+                            warmBloatRotate = next
+                            sessionCtxTouched = true
+                            onSaved("")
+                        },
+                    )
+                }
+                Text(
+                    text = store.t("ctxWarmBloatRotateHint"),
                     color = p.mute,
                     fontSize = PebbleFont.caption,
                 )

@@ -666,11 +666,41 @@ fun localizedRotationReason(t: (String) -> String, reason: String): String {
     return when (clean) {
         "cache_expired", "ttl_expired", "cold_cache" -> t("ctxRotReason_cache_expired")
         "low_hit_prob", "cost_optimal_uncertain_zone", "cost_saving" -> t("ctxRotReason_low_hit_prob")
+        "warm_bloat_cost" -> t("ctxReasonWarmBloat")
+        "warm_window_limit" -> t("ctxReasonWarmWindowLimit")
         "context_limit", "context_full", "max_tokens" -> t("ctxRotReason_context_limit")
         "auto_compact" -> t("ctxRotReason_auto_compact")
         "manual" -> t("ctxRotReason_manual")
         "auto" -> t("ctxRotReason_auto")
         "" -> t("ctxRotCleanStart")
         else -> reason.trim().replace('_', ' ')
+    }
+}
+
+fun localizedTtlSource(t: (String) -> String, source: String): String? {
+    return when (source.trim().lowercase(Locale.US)) {
+        "response_1h" -> t("ctxTtlSourceResponse1h")
+        "manual" -> t("ctxTtlSourceManual")
+        "probed" -> t("ctxTtlSourceProbed")
+        "learned" -> t("ctxTtlSourceLearned")
+        "prior" -> t("ctxTtlSourcePrior")
+        "fallback" -> t("ctxTtlSourceFallback")
+        else -> null
+    }
+}
+
+fun localizedContextDiagnostic(
+    t: (String, Map<String, Any>) -> String,
+    diag: ContextRotationDiagnostic,
+): String {
+    val pct = (diag.rate.coerceIn(0.0, 1.0) * 100.0).toInt()
+    return when (diag.code) {
+        "warm_too_late" -> t("ctxDiagWarmTooLate", mapOf("count" to diag.count, "pct" to pct))
+        "premature_rotations" -> t("ctxDiagPremature", mapOf("count" to diag.count))
+        "missed_cold_turns" -> t("ctxDiagMissedCold", mapOf("count" to diag.count, "tokens" to formatCompactTokens(diag.tokens)))
+        "negative_savings" -> t("ctxDiagNegativeSavings", mapOf("count" to diag.count))
+        "high_recall_after_rotate" -> t("ctxDiagHighRecall", mapOf("count" to diag.count, "pct" to pct))
+        "healthy" -> t("ctxDiagHealthy", emptyMap())
+        else -> diag.code
     }
 }

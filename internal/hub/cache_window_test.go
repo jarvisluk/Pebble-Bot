@@ -391,6 +391,18 @@ func TestPassiveCacheLearningUpdatesProfile(t *testing.T) {
 				text:     "miss at 400s",
 				usage:    harness.Usage{InputTokens: 15000, CacheReadTokens: 0, CacheWriteTokens: 15000},
 			},
+			{
+				provider: "openrouter",
+				model:    "anthropic/claude-sonnet-4-5",
+				text:     "session 2 warm",
+				usage:    harness.Usage{InputTokens: 8000, CacheWriteTokens: 8000},
+			},
+			{
+				provider: "openrouter",
+				model:    "anthropic/claude-sonnet-4-5",
+				text:     "session 2 miss at 400s",
+				usage:    harness.Usage{InputTokens: 15000, CacheReadTokens: 0, CacheWriteTokens: 15000},
+			},
 		},
 	}
 
@@ -434,8 +446,31 @@ func TestPassiveCacheLearningUpdatesProfile(t *testing.T) {
 	if prof.Status != cachewindow.StatusLearning {
 		t.Fatalf("expected status=learning, got %q", prof.Status)
 	}
-	if prof.LowerBoundSec != 120 || prof.UpperBoundSec != 400 || prof.SampleCount != 2 {
-		t.Fatalf("unexpected learned bounds: %+v", prof)
+	if prof.LowerBoundSec != 120 || prof.UpperBoundSec != 0 || prof.SampleCount != 2 {
+		t.Fatalf("single-session miss should hold UpperBoundSec=0 due to anti-noise: %+v", prof)
+	}
+
+	if _, archived, _ := h.store.ArchiveSessionByID(sess.ID, "reset", "", ""); !archived {
+		t.Fatalf("expected session archive")
+	}
+	if _, err := h.Send(context.Background(), "pi-bot", "session 2 turn 1", SendOptions{Source: "web"}); err != nil {
+		t.Fatal(err)
+	}
+	sess2, _ := h.store.Get("pi-bot")
+	clockMu.Lock()
+	t2 := *clock
+	*clock = t2.Add(400 * time.Second)
+	clockMu.Unlock()
+	setSessionTouchAt(t, h.store, sess2.ID, t2)
+	if _, err := h.Send(context.Background(), "pi-bot", "session 2 turn 2", SendOptions{Source: "web"}); err != nil {
+		t.Fatal(err)
+	}
+	prof, found, err = h.store.GetCacheWindowProfile(target.Key())
+	if err != nil || !found {
+		t.Fatalf("expected learned profile after 2nd session, found=%v err=%v", found, err)
+	}
+	if prof.LowerBoundSec != 120 || prof.UpperBoundSec != 400 || prof.SampleCount != 3 {
+		t.Fatalf("expected UpperBoundSec=400 after 2 distinct sessions missed: %+v", prof)
 	}
 }
 

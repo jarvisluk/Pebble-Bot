@@ -688,7 +688,60 @@ func (h *Hub) appendProbeObservation(target cachewindow.Target, o cachewindow.Ob
 	})
 }
 
-func (h *Hub) recordPassiveCacheObservation(botID string, target cachewindow.Target, idleSec int, hit bool, contextTokens, cacheRead, cacheWrite int) {
+func (h *Hub) shouldExploreCacheWindow(profileKey string, prof cachewindow.Profile) bool {
+	if profileKey == "" || prof.Status == cachewindow.StatusProbed || prof.Status == cachewindow.StatusUnsupported || prof.UpperBoundSec > 0 {
+		return false
+	}
+	h.cacheExploreMu.Lock()
+	defer h.cacheExploreMu.Unlock()
+	if h.cacheExploreCounts == nil {
+		h.cacheExploreCounts = make(map[string]int)
+	}
+	h.cacheExploreCounts[profileKey]++
+	return h.cacheExploreCounts[profileKey]%cachewindow.ExplorationCadence == 0
+}
+
+func (h *Hub) hasActiveBotSubtasks(botID string) bool {
+	if h == nil || botID == "" {
+		return false
+	}
+	h.tasksMu.Lock()
+	defer h.tasksMu.Unlock()
+	for _, run := range h.taskRuns {
+		if run != nil && run.botID == botID {
+			return true
+		}
+	}
+	return false
+}
+
+func (h *Hub) indexSessionTurnsAsync(botID, sessionID string) {
+	if h == nil || h.memory == nil || !h.memory.EmbeddingReady() {
+		return
+	}
+	botID = strings.TrimSpace(botID)
+	sessionID = strings.TrimSpace(sessionID)
+	if botID == "" || sessionID == "" {
+		return
+	}
+	h.closeMu.Lock()
+	if h.closed || h.bgCtx == nil {
+		h.closeMu.Unlock()
+		return
+	}
+	baseCtx := h.bgCtx
+	h.bgWG.Add(1)
+	h.closeMu.Unlock()
+
+	go func() {
+		defer h.bgWG.Done()
+		idxCtx, cancel := context.WithTimeout(baseCtx, 15*time.Second)
+		defer cancel()
+		_, _ = h.memory.IndexSessionTurns(idxCtx, botID, sessionID, 32)
+	}()
+}
+
+func (h *Hub) recordPassiveCacheObservation(botID, sessionID string, target cachewindow.Target, idleSec int, hit bool, contextTokens, cacheRead, cacheWrite int) {
 	if h.store == nil {
 		return
 	}
@@ -696,6 +749,7 @@ func (h *Hub) recordPassiveCacheObservation(botID string, target cachewindow.Tar
 	_, err := h.store.AppendCacheWindowObservation(state.CacheWindowObservation{
 		ProfileKey:       target.Key(),
 		BotID:            botID,
+		SessionID:        sessionID,
 		Harness:          target.Harness,
 		Provider:         target.Provider,
 		Model:            target.Model,
@@ -849,6 +903,7 @@ func cacheWindowProfileToState(p cachewindow.Profile, now time.Time) state.Cache
 func stateObsToCacheWindow(row state.CacheWindowObservation) cachewindow.Observation {
 	obs := cachewindow.Observation{
 		Source:           row.Source,
+		SessionID:        row.SessionID,
 		IdleSec:          row.IdleSec,
 		Hit:              row.Hit,
 		ContextTokens:    row.ContextTokens,

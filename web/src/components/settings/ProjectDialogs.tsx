@@ -132,7 +132,7 @@ export const ProjectFormDialog: React.FC<ProjectFormDialogProps> = ({
   const [autoPush, setAutoPush] = useState(true);
   const [autoFetch, setAutoFetch] = useState(true);
   const [syncIntervalSec, setSyncIntervalSec] = useState('60');
-  const [autoFF, setAutoFF] = useState<ProjectAutoFastForward>('off');
+  const [autoFF, setAutoFF] = useState<ProjectAutoFastForward>('clean_current');
   const [shadowWip, setShadowWip] = useState(false);
 
   const [err, setErr] = useState('');
@@ -191,7 +191,7 @@ export const ProjectFormDialog: React.FC<ProjectFormDialogProps> = ({
       setAutoPush(true);
       setAutoFetch(true);
       setSyncIntervalSec('60');
-      setAutoFF('off');
+      setAutoFF('clean_current');
       setShadowWip(false);
     }
   }, [open]);

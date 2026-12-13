@@ -125,7 +125,11 @@ final class HubStore {
     var pendingStageOpen: StageOpenEvent?
     var pendingChatInsert: PendingChatInsert?
     var toastMessage: String = ""
+    var chatDrafts: [String: String] = [:]
+    var chatDraftAttachments: [String: [PendingAttachment]] = [:]
 
+    @ObservationIgnored var chatDraftPersistTask: Task<Void, Never>? = nil
+    @ObservationIgnored var chatDraftLoadedScope: String = ""
     @ObservationIgnored var toastClearTask: Task<Void, Never>? = nil
     @ObservationIgnored var onManagedSwitchMode: (() async -> Void)? = nil
     @ObservationIgnored var onManagedRetry: (() async -> Void)? = nil

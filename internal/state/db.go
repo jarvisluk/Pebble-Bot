@@ -56,6 +56,7 @@ CREATE TABLE IF NOT EXISTS sessions (
   last_context_tokens        INTEGER NOT NULL DEFAULT 0,
   last_context_window_tokens INTEGER NOT NULL DEFAULT 0,
   last_cache_touch_at        TEXT NOT NULL DEFAULT '',
+  last_cache_ttl_sec         INTEGER NOT NULL DEFAULT 0,
   created_at              TEXT NOT NULL,
   last_active_at          TEXT NOT NULL,
   ended_at                TEXT NOT NULL DEFAULT ''
@@ -400,6 +401,7 @@ CREATE TABLE IF NOT EXISTS cache_window_observations (
   id                 INTEGER PRIMARY KEY AUTOINCREMENT,
   profile_key        TEXT NOT NULL,
   bot_id             TEXT NOT NULL DEFAULT '',
+  session_id         TEXT NOT NULL DEFAULT '',
   harness            TEXT NOT NULL,
   provider           TEXT NOT NULL DEFAULT '',
   model              TEXT NOT NULL DEFAULT '',
@@ -423,6 +425,7 @@ CREATE TABLE IF NOT EXISTS context_rotations (
   provider                         TEXT NOT NULL DEFAULT '',
   model                            TEXT NOT NULL DEFAULT '',
   reason                           TEXT NOT NULL DEFAULT '',
+  ttl_source                       TEXT NOT NULL DEFAULT '',
   idle_sec                         INTEGER NOT NULL DEFAULT 0,
   effective_ttl_sec                INTEGER NOT NULL DEFAULT 0,
   hit_prob                         REAL NOT NULL DEFAULT 0,
@@ -433,6 +436,8 @@ CREATE TABLE IF NOT EXISTS context_rotations (
   est_seed_tokens                  INTEGER NOT NULL DEFAULT 0,
   actual_first_turn_context_tokens INTEGER NOT NULL DEFAULT 0,
   saved_tokens                     INTEGER NOT NULL DEFAULT 0,
+  warm_hit                         INTEGER NOT NULL DEFAULT -1,
+  recalled_after                   INTEGER NOT NULL DEFAULT 0,
   divider_msg_uid                  TEXT NOT NULL DEFAULT '',
   created_at                       TEXT NOT NULL,
   completed_at                     TEXT NOT NULL DEFAULT ''
@@ -453,9 +458,29 @@ CREATE TABLE IF NOT EXISTS harness_bindings (
   last_context_tokens        INTEGER NOT NULL DEFAULT 0,
   last_context_window_tokens INTEGER NOT NULL DEFAULT 0,
   last_cache_touch_at        TEXT NOT NULL DEFAULT '',
+  last_cache_ttl_sec         INTEGER NOT NULL DEFAULT 0,
   updated_at                 TEXT NOT NULL DEFAULT '',
   PRIMARY KEY (owner_kind, owner_id, harness)
 );
+
+CREATE TABLE IF NOT EXISTS session_turn_embeddings (
+  msg_uid      TEXT NOT NULL,
+  session_id   TEXT NOT NULL,
+  bot_id       TEXT NOT NULL,
+  turn         INTEGER NOT NULL DEFAULT 0,
+  model        TEXT NOT NULL,
+  content_hash TEXT NOT NULL,
+  excerpt      TEXT NOT NULL DEFAULT '',
+  dims         INTEGER NOT NULL,
+  vector       BLOB NOT NULL,
+  created_at   TEXT NOT NULL,
+  updated_at   TEXT NOT NULL,
+  PRIMARY KEY (msg_uid, model)
+);
+CREATE INDEX IF NOT EXISTS idx_session_turn_embed_bot_model
+  ON session_turn_embeddings(bot_id, model, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_session_turn_embed_session
+  ON session_turn_embeddings(session_id, model);
 
 CREATE TABLE IF NOT EXISTS agent_deliveries (
   id           INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -628,6 +653,10 @@ func openSQLite(dbPath string) (*sql.DB, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("migrate cache_window_observations.bot_id: %w", err)
 	}
+	if err := ensureContextRotationEvalColumns(db); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("migrate context_rotations eval columns: %w", err)
+	}
 	if err := ensureHarnessBindingColumns(db); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("migrate harness_bindings columns: %w", err)
@@ -730,6 +759,7 @@ func ensureSessionsCacheColumns(db *sql.DB) error {
 		{"last_context_tokens", `INTEGER NOT NULL DEFAULT 0`},
 		{"last_context_window_tokens", `INTEGER NOT NULL DEFAULT 0`},
 		{"last_cache_touch_at", `TEXT NOT NULL DEFAULT ''`},
+		{"last_cache_ttl_sec", `INTEGER NOT NULL DEFAULT 0`},
 		{"provider", `TEXT NOT NULL DEFAULT ''`},
 	}
 	for _, col := range cols {
@@ -793,7 +823,7 @@ func ensureCacheWindowObservationBotIDColumn(db *sql.DB) error {
 		return err
 	}
 	defer rows.Close()
-	hasBotID := false
+	existing := make(map[string]bool)
 	for rows.Next() {
 		var (
 			cid        int
@@ -805,20 +835,65 @@ func ensureCacheWindowObservationBotIDColumn(db *sql.DB) error {
 		if err := rows.Scan(&cid, &name, &ctyp, &notnull, &dflt, &pk); err != nil {
 			return err
 		}
-		if name == "bot_id" {
-			hasBotID = true
-		}
+		existing[name] = true
 	}
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	if !hasBotID {
+	if !existing["bot_id"] {
 		if _, err := db.Exec(`ALTER TABLE cache_window_observations ADD COLUMN bot_id TEXT NOT NULL DEFAULT ''`); err != nil {
+			return err
+		}
+	}
+	if !existing["session_id"] {
+		if _, err := db.Exec(`ALTER TABLE cache_window_observations ADD COLUMN session_id TEXT NOT NULL DEFAULT ''`); err != nil {
 			return err
 		}
 	}
 	_, err = db.Exec(`CREATE INDEX IF NOT EXISTS idx_cache_window_obs_bot_created ON cache_window_observations(bot_id, created_at DESC)`)
 	return err
+}
+
+func ensureContextRotationEvalColumns(db *sql.DB) error {
+	rows, err := db.Query(`PRAGMA table_info(context_rotations)`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	existing := make(map[string]bool)
+	for rows.Next() {
+		var (
+			cid        int
+			name, ctyp string
+			notnull    int
+			dflt       sql.NullString
+			pk         int
+		)
+		if err := rows.Scan(&cid, &name, &ctyp, &notnull, &dflt, &pk); err != nil {
+			return err
+		}
+		existing[name] = true
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	cols := []struct {
+		name string
+		def  string
+	}{
+		{"ttl_source", `TEXT NOT NULL DEFAULT ''`},
+		{"warm_hit", `INTEGER NOT NULL DEFAULT -1`},
+		{"recalled_after", `INTEGER NOT NULL DEFAULT 0`},
+	}
+	for _, col := range cols {
+		if existing[col.name] {
+			continue
+		}
+		if _, err := db.Exec(`ALTER TABLE context_rotations ADD COLUMN ` + col.name + ` ` + col.def); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func ensureBotTasksWorktreeColumns(db *sql.DB) error {
@@ -912,6 +987,7 @@ func ensureHarnessBindingColumns(db *sql.DB) error {
 		{"last_provider", "TEXT NOT NULL DEFAULT ''"},
 		{"last_context_tokens", "INTEGER NOT NULL DEFAULT 0"},
 		{"last_context_window_tokens", "INTEGER NOT NULL DEFAULT 0"},
+		{"last_cache_ttl_sec", "INTEGER NOT NULL DEFAULT 0"},
 	}
 	for _, col := range cols {
 		if existing[col.name] {
@@ -1583,6 +1659,7 @@ func scanSessionRow(scanner interface{ Scan(...any) error }) (SessionRecord, err
 		&rec.LastContextTokens,
 		&rec.LastContextWindowTokens,
 		&rec.LastCacheTouchAt,
+		&rec.LastCacheTTLSec,
 		&rec.CreatedAt,
 		&rec.LastActiveAt,
 		&rec.EndedAt,

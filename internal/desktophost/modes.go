@@ -376,6 +376,7 @@ func (h *Host) startRemote(ctx context.Context, rawLink, overrideToken string, d
 		HTTPClient:      &http.Client{Transport: tr},
 		AutoUpdate:      autoUpdate,
 		UpdateStateDir:  filepath.Join(h.dir, "state"),
+		EmbedProvider:   h.ensureLocalEmbed(),
 		OnUpdateRestart: h.hooks.OnUpdateRestart,
 		OnState:         func() { h.notify() },
 		OnWorkspacesChanged: func(ws []node.NodeWorkspace) {

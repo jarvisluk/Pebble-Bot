@@ -36,7 +36,9 @@ type SessionRecord struct {
 	LastContextWindowTokens int     `json:"lastContextWindowTokens,omitempty"`
 	ContextWindowTokens     int     `json:"contextWindowTokens,omitempty"`
 	LastCacheTouchAt        string  `json:"lastCacheTouchAt,omitempty"`
+	LastCacheTTLSec         int     `json:"lastCacheTtlSec,omitempty"`
 	EffectiveTTLSec         int     `json:"effectiveTtlSec,omitempty"`
+	EffectiveTTLSource      string  `json:"effectiveTtlSource,omitempty"`
 }
 
 type SearchSnippet struct {
@@ -116,6 +118,8 @@ type TurnRecordUpdate struct {
 	ClearContextTokens  bool
 	ClearContextWindow  bool
 	ClearCacheTouchAt   bool
+	CacheTTLSec         int
+	ClearCacheTTLSec    bool
 	TouchAt             string
 	IncrementTurn       bool
 }

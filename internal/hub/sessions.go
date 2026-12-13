@@ -1,9 +1,13 @@
 package hub
 
 import (
+	"bot-hub/internal/memory"
 	"bot-hub/internal/state"
+	"context"
 	"fmt"
+	"sort"
 	"strings"
+	"time"
 )
 
 type RotateResult struct {
@@ -172,7 +176,20 @@ func (h *Hub) RecallSession(callerBotID string, opts state.RecallOptions) (*stat
 	if h.isPrivateFor(res.Session.BotID, callerBotID) {
 		return nil, fmt.Errorf("%w: bot %q sessions are private", ErrForbidden, res.Session.BotID)
 	}
+	h.trackPostRotationRecall(callerBotID, res.Session.BotID)
 	return res, nil
+}
+
+func (h *Hub) trackPostRotationRecall(callerBotID, targetBotID string) {
+	if h == nil || h.store == nil || callerBotID == "" {
+		return
+	}
+	if targetBotID != "" && targetBotID != "*" && targetBotID != callerBotID {
+		return
+	}
+	if active, ok := h.store.Get(callerBotID); ok && active.ID != "" && active.TurnCount <= 2 {
+		_ = h.store.MarkRecentRotationRecalled(callerBotID, active.ID)
+	}
 }
 
 func (h *Hub) SearchHistory(callerBotID string, opts state.HistorySearchOptions) (*state.HistorySearchResult, error) {
@@ -192,5 +209,101 @@ func (h *Hub) SearchHistory(callerBotID string, opts state.HistorySearchOptions)
 		return nil, fmt.Errorf("%w: bot %q sessions are private", ErrForbidden, botFilter)
 	}
 	opts.ExcludedBotIDs = append(opts.ExcludedBotIDs, h.privateBotIDsExcept(callerBotID)...)
-	return h.store.SearchHistory(opts)
+	h.trackPostRotationRecall(callerBotID, botFilter)
+
+	lexRes, err := h.store.SearchHistory(opts)
+	if err != nil {
+		return nil, err
+	}
+	if h.memory == nil || !h.memory.EmbeddingReady() || strings.TrimSpace(opts.Query) == "" {
+		return lexRes, nil
+	}
+
+	limit := opts.Limit
+	if limit <= 0 {
+		limit = 10
+	}
+	vecSessionID := strings.TrimSpace(opts.SessionID)
+	if vecSessionID != "" {
+		if rec, ok := h.store.GetSessionByID(vecSessionID); ok && rec.ID != "" {
+			vecSessionID = rec.ID
+		}
+	}
+	vecCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	vecHits, vecErr := h.memory.SearchHistoryVector(vecCtx, memory.SessionVectorSearchOpts{
+		Query:          opts.Query,
+		BotID:          opts.BotID,
+		ExcludedBotIDs: opts.ExcludedBotIDs,
+		SessionID:      vecSessionID,
+		Before:         opts.Before,
+		After:          opts.After,
+		Limit:          limit,
+	})
+	cancel()
+	if vecErr != nil || len(vecHits) == 0 {
+		return lexRes, nil
+	}
+
+	type fusedHit struct {
+		hit   state.HistoryHit
+		score float64
+	}
+	byID := make(map[string]*fusedHit, len(lexRes.Hits)+len(vecHits))
+	const rrfK = 40.0
+	for i, hit := range lexRes.Hits {
+		byID[hit.MessageID] = &fusedHit{
+			hit:   hit,
+			score: 1.0 / (rrfK + float64(i+1)),
+		}
+	}
+	for i, vh := range vecHits {
+		vecScore := (1.0 / (rrfK + float64(i+1))) * (0.7 + 0.6*vh.Score)
+		if existing, ok := byID[vh.MessageID]; ok {
+			existing.score += vecScore
+			continue
+		}
+		byID[vh.MessageID] = &fusedHit{
+			hit: state.HistoryHit{
+				MessageID: vh.MessageID,
+				SessionID: vh.SessionID,
+				BotID:     vh.BotID,
+				Turn:      vh.Turn,
+				Role:      "user",
+				Excerpt:   vh.Excerpt,
+				CreatedAt: vh.CreatedAt,
+			},
+			score: vecScore,
+		}
+	}
+
+	merged := make([]*fusedHit, 0, len(byID))
+	for _, item := range byID {
+		merged = append(merged, item)
+	}
+	sort.SliceStable(merged, func(i, j int) bool {
+		if merged[i].score != merged[j].score {
+			return merged[i].score > merged[j].score
+		}
+		return merged[i].hit.CreatedAt > merged[j].hit.CreatedAt
+	})
+
+	hasMore := lexRes.HasMore || len(merged) > limit
+	if len(merged) > limit {
+		merged = merged[:limit]
+	}
+	outHits := make([]state.HistoryHit, len(merged))
+	for i, m := range merged {
+		outHits[i] = m.hit
+	}
+	total := lexRes.Total
+	if len(byID) > total {
+		total = len(byID)
+	}
+	return &state.HistorySearchResult{
+		Query:    lexRes.Query,
+		Total:    total,
+		Returned: len(outHits),
+		HasMore:  hasMore,
+		Hits:     outHits,
+	}, nil
 }
