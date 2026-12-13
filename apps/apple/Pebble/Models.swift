@@ -623,6 +623,7 @@ struct QueuedItem: Codable, Identifiable, Hashable {
 struct BotStatus: Codable, Identifiable, Hashable {
     var id: String
     var name: String?
+    var tag: String?
     var description: String?
     var avatar: String?
     var color: String?
@@ -652,6 +653,7 @@ struct BotStatus: Codable, Identifiable, Hashable {
     var routineErrorCount: Int?
 
     var displayName: String { (name ?? "").isEmpty ? id : name! }
+    var trimmedTag: String { (tag ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
     var isBusy: Bool { busy ?? false }
     var isCompacting: Bool { compacting == true }
     var isWorkspaceSandboxEnabled: Bool { workspaceSandbox == true }

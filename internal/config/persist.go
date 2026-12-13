@@ -312,6 +312,11 @@ func Load(projectRoot, explicitPath string) (*HubConfig, string, error) {
 		}
 		seen[b.ID] = struct{}{}
 
+		tag, err := NormalizeBotTag(b.Tag)
+		if err != nil {
+			return nil, cfgPath, fmt.Errorf("bot %q: %w", b.ID, err)
+		}
+		b.Tag = tag
 		avatar, err := NormalizeBotAvatar(b.Avatar)
 		if err != nil {
 			return nil, cfgPath, fmt.Errorf("bot %q: %w", b.ID, err)

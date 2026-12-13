@@ -106,6 +106,7 @@ export const ChatHeader: React.FC<ChatHeaderProps> = ({
           </div>
           <div className="who">
             <h1 id={inDesktopSidebar ? undefined : 'hdName'}>{activeBot ? activeBot.name : 'Pebble'}</h1>
+            {activeBot?.tag ? <span className="bot-tag">{activeBot.tag}</span> : null}
           </div>
         </>
       )}

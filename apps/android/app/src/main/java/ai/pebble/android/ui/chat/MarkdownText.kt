@@ -28,6 +28,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
@@ -46,6 +47,7 @@ import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -70,11 +72,26 @@ fun MarkdownText(
     val p = LocalPalette.current
     val fg = color ?: p.text
     val blocks = remember(text, L.lang) { MarkdownParser.parse(text) }
+    val parentUriHandler = LocalUriHandler.current
+    val fileLinkHandler = LocalMarkdownFileLinkHandler.current
+    val interceptingUriHandler = remember(parentUriHandler, fileLinkHandler) {
+        object : UriHandler {
+            override fun openUri(uri: String) {
+                if (WorkspaceLinkResolver.classifyHref(uri, allowMailto = true) == MarkdownHrefKind.FILE) {
+                    fileLinkHandler?.invoke(uri)
+                    return
+                }
+                runCatching { parentUriHandler.openUri(uri) }
+            }
+        }
+    }
 
-    SelectionContainer(modifier = modifier) {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            blocks.forEach { block ->
-                RenderMarkdownBlock(block = block, p = p, fg = fg)
+    CompositionLocalProvider(LocalUriHandler provides interceptingUriHandler) {
+        SelectionContainer(modifier = modifier) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                blocks.forEach { block ->
+                    RenderMarkdownBlock(block = block, p = p, fg = fg)
+                }
             }
         }
     }

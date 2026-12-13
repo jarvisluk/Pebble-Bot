@@ -167,6 +167,7 @@ data class QueuedItem(
 data class BotStatus(
     val id: String,
     val name: String? = null,
+    val tag: String? = null,
     val description: String? = null,
     val avatar: String? = null,
     val color: String? = null,
@@ -196,6 +197,7 @@ data class BotStatus(
     val routineErrorCount: Int = 0,
 ) {
     val displayName: String get() = if (name.isNullOrEmpty()) id else name
+    val trimmedTag: String get() = tag?.trim().orEmpty()
     val isBusy: Boolean get() = busy == true
 }
 
@@ -204,6 +206,7 @@ data class CreateBotRequest(
     val id: String,
     val name: String,
     val harness: String,
+    val tag: String? = null,
     val description: String? = null,
     val avatar: String? = null,
     val color: String? = null,
@@ -220,6 +223,7 @@ data class CreateBotRequest(
         put("id", id.trim())
         put("name", name.trim())
         put("harness", harness.trim())
+        tag?.trim()?.takeIf { it.isNotEmpty() }?.let { put("tag", it) }
         description?.trim()?.takeIf { it.isNotEmpty() }?.let { put("description", it) }
         avatar?.trim()?.takeIf { it.isNotEmpty() }?.let { put("avatar", it) }
         color?.trim()?.takeIf { it.isNotEmpty() }?.let { put("color", it) }
@@ -239,6 +243,7 @@ data class CreateBotRequest(
 @Serializable
 data class BotUpdate(
     val name: String? = null,
+    val tag: String? = null,
     val description: String? = null,
     val avatar: String? = null,
     val color: String? = null,

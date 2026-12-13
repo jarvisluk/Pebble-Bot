@@ -238,6 +238,7 @@ export interface QueuedItem {
 export interface BotStatus {
   id: string;
   name: string;
+  tag?: string;
   description?: string;
   avatar?: string;
   color?: string;
@@ -269,6 +270,7 @@ export interface BotStatus {
 export interface CreateBotRequest {
   id: string;
   name: string;
+  tag?: string;
   description?: string;
   avatar?: string;
   color?: string;
@@ -287,6 +289,7 @@ export interface CreateBotRequest {
 
 export interface BotUpdate {
   name?: string;
+  tag?: string;
   description?: string;
   avatar?: string;
   color?: string;

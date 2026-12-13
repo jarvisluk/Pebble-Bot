@@ -4,6 +4,7 @@ import ai.pebble.android.data.BotStatus
 import ai.pebble.android.data.BotTask
 import ai.pebble.android.data.BotTaskEvent
 import ai.pebble.android.data.BotsResp
+import ai.pebble.android.data.CreateBotRequest
 import ai.pebble.android.data.CANONICAL_PERMISSION_MODES
 import ai.pebble.android.data.CLIENT_PROTOCOL
 import ai.pebble.android.data.CacheProbeCancelResp
@@ -1296,5 +1297,74 @@ class PebbleCoreTest {
         assertEquals("agy", resolvedMulti.matchedHarnessId)
         assertEquals(rawAgy, resolvedMulti.catalog)
         assertEquals(agyNames, resolvedMulti.displayNames)
+    }
+
+    @Test
+    fun workspaceLinkResolverAndBotTagWork() {
+        val ctxWorkspace = "/home/acer/srv/pebble/workspaces/mica"
+        assertEquals(
+            ai.pebble.android.ui.chat.MarkdownHrefKind.EXTERNAL,
+            ai.pebble.android.ui.chat.WorkspaceLinkResolver.classifyHref("https://example.com"),
+        )
+        assertEquals(
+            ai.pebble.android.ui.chat.MarkdownHrefKind.FILE,
+            ai.pebble.android.ui.chat.WorkspaceLinkResolver.classifyHref("file:///home/acer/srv/pebble/workspaces/_shared/a.md"),
+        )
+        assertEquals(
+            ai.pebble.android.ui.chat.MarkdownHrefKind.UNSAFE,
+            ai.pebble.android.ui.chat.WorkspaceLinkResolver.classifyHref("javascript:alert(1)"),
+        )
+        assertEquals(
+            ai.pebble.android.ui.chat.ResolvedWorkspaceLink.File("_shared/kb-repo/01_Journal-\u788e\u788e\u5ff5/2026-12/2026-12-12 Pebble.md"),
+            ai.pebble.android.ui.chat.WorkspaceLinkResolver.resolve(
+                "file:///home/acer/srv/pebble/workspaces/_shared/kb-repo/01_Journal-\u788e\u788e\u5ff5/2026-12/2026-12-12%20Pebble.md",
+                botId = "mica",
+                botWorkspace = ctxWorkspace,
+            ),
+        )
+        assertEquals(
+            ai.pebble.android.ui.chat.ResolvedWorkspaceLink.Files("_shared/kb-repo/2026-12"),
+            ai.pebble.android.ui.chat.WorkspaceLinkResolver.resolve(
+                "file:///home/acer/srv/pebble/workspaces/_shared/kb-repo/2026-12/",
+                botId = "mica",
+                botWorkspace = ctxWorkspace,
+            ),
+        )
+        assertEquals(
+            ai.pebble.android.ui.chat.ResolvedWorkspaceLink.File("_shared/kb-repo/2026-12/2026-12-12.md"),
+            ai.pebble.android.ui.chat.WorkspaceLinkResolver.resolve(
+                "./2026-12-12.md",
+                botId = "mica",
+                botWorkspace = ctxWorkspace,
+                currentFilePath = "_shared/kb-repo/2026-12/2026-12-11.md",
+            ),
+        )
+        assertEquals(
+            ai.pebble.android.ui.chat.ResolvedWorkspaceLink.UnmappedFile("/etc/hosts"),
+            ai.pebble.android.ui.chat.WorkspaceLinkResolver.resolve(
+                "file:///etc/hosts",
+                botId = "mica",
+                botWorkspace = ctxWorkspace,
+            ),
+        )
+
+        val lightPalette = ai.pebble.android.ui.theme.PebblePalette.of(false)
+        val inline = ai.pebble.android.ui.chat.buildInlineMarkdown(
+            "[2026-12-11.md](file:///home/acer/srv/pebble/workspaces/_shared/2026-12-11.md)",
+            lightPalette,
+            lightPalette.text,
+        )
+        assertEquals("2026-12-11.md", inline.text)
+        assertTrue(inline.getLinkAnnotations(0, inline.length).isNotEmpty())
+
+        val decoded = HubJson.decodeFromString<BotStatus>("""{"id":"mica","name":"Mica","tag":"Architect"}""")
+        assertEquals("Architect", decoded.trimmedTag)
+        val reqMap = CreateBotRequest(id = "mica", name = "Mica", harness = "opencode", tag = "  Ops  ").toBodyMap()
+        assertEquals("Ops", reqMap["tag"])
+        assertEquals("1234567890123456", ai.pebble.android.ui.theme.clampBotTagInput("12345678901234567890"))
+        assertEquals(
+            "See 2026-12-11.md now",
+            ai.pebble.android.data.plainPreview("See [2026-12-11.md](file:///home/acer/srv/pebble/workspaces/_shared/2026-12-11.md) now"),
+        )
     }
 }

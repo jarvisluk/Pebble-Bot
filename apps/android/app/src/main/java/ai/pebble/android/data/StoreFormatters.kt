@@ -421,6 +421,7 @@ fun parseIsoInstant(s: String?): Instant? {
 private val hhmmEnFormatter: DateTimeFormatter = DateTimeFormatter.ofPattern("h:mm a", Locale.US)
 private val hhmmZhFormatter: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm", Locale.CHINA)
 private val previewCodeRegex = Regex("```[\\s\\S]*?```")
+private val previewLinkRegex = Regex("\\[([^\\]]+)\\]\\((?:<[^>\\n]+>|[^)\\s]+(?:\\s+\"[^\"]*\")?)\\)")
 private val previewMdRegex = Regex("[#>*`_\\[\\]]")
 private val previewWsRegex = Regex("\\s+")
 
@@ -462,6 +463,7 @@ fun formatClockTime(iso: String?): String {
 
 fun plainPreview(s: String): String {
     var out = s.replace(previewCodeRegex, L.t("codeTag"))
+    out = out.replace(previewLinkRegex, "$1")
     out = out.replace(previewMdRegex, "")
     out = out.replace(previewWsRegex, " ")
     return out.trim()

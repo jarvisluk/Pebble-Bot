@@ -39,11 +39,15 @@ export function createNewTab(t: TranslateFn, idSuffix?: string): StageTab {
   };
 }
 
-export function createFilesTab(t: TranslateFn): StageTab {
+export function createFilesTab(t: TranslateFn, dirPath?: string): StageTab {
+  const clean = (dirPath || '').trim().replace(/^\/+|\/+$/g, '');
+  const base = clean ? basenameOf(clean) : '';
   return {
     id: 'files',
     kind: 'files',
-    title: t('stageFilesTab'),
+    title: base || t('stageFilesTab'),
+    subtitle: clean || undefined,
+    path: clean || undefined,
     closable: true,
   };
 }

@@ -667,7 +667,9 @@
 .md blockquote { border-left: 3px solid var(--s3); padding-left: 12px; color: var(--text-2); }
 .md blockquote > * + * { margin-top: .4em; }
 .md blockquote blockquote { margin-top: .4em; }
-.md a { color: inherit; text-decoration: underline; text-decoration-color: var(--mute); text-underline-offset: 3px; }
+.md a { color: inherit; text-decoration: underline; text-decoration-color: var(--mute); text-underline-offset: 3px; cursor: pointer; }
+.md a:hover { text-decoration-color: currentColor; }
+.md a.md-file-link { font-weight: 500; }
 .md hr { border: 0; border-top: 1px solid var(--s3); }
 .md strong { font-weight: 700; }
 .md em { font-style: italic; }
@@ -718,6 +720,7 @@
 
 .hello { margin: auto; display: flex; flex-direction: column; align-items: center; text-align: center; padding: 40px 24px; gap: 4px; }
 .hello .av { width: 72px; height: 72px; margin-bottom: 12px; }
+.hello-title { display: inline-flex; align-items: center; justify-content: center; gap: 8px; flex-wrap: wrap; max-width: 100%; }
 .hello h2 { font-size: var(--fs-xl); font-weight: 700; letter-spacing: -.01em; }
 .hello p { color: var(--mute); font-size: var(--fs-base); max-width: 420px; }
 .sugs { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 20px; }

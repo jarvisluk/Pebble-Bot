@@ -129,8 +129,8 @@ html.mac-app .standalone-grid-bar { padding-left: 84px; }
 .chat-hd, .set-hd { height: var(--bar); flex: none; display: flex; align-items: center; gap: 10px; padding: 0 var(--pad); }
 .chat-hd #hdAv { display: flex; align-items: center; flex: none; }
 .chat-hd .av { width: 28px; height: 28px; }
-.chat-hd .who { flex: 1; min-width: 0; display: flex; align-items: center; }
-.chat-hd h1, .set-hd h1 { flex: 1; min-width: 0; font-size: var(--fs-md); font-weight: 700; line-height: 1.25; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.chat-hd .who { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; }
+.chat-hd h1, .set-hd h1 { flex: 0 1 auto; min-width: 0; font-size: var(--fs-md); font-weight: 700; line-height: 1.25; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .hd-acts { display: flex; align-items: center; gap: 2px; margin-right: -4px; flex: none; }
 .menu { display: none; margin-left: -4px; }
 .app.side-collapsed:not(.in-settings) .menu { display: grid; }

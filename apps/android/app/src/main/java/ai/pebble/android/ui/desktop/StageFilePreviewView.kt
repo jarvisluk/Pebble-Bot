@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -22,7 +23,11 @@ import androidx.core.content.FileProvider
 import ai.pebble.android.data.PebbleStore
 import ai.pebble.android.data.WorkspaceFileContent
 import ai.pebble.android.data.errText
+import ai.pebble.android.ui.chat.LocalMarkdownFileLinkHandler
+import ai.pebble.android.ui.chat.ResolvedWorkspaceLink
+import ai.pebble.android.ui.chat.WorkspaceLinkResolver
 import ai.pebble.android.ui.theme.LocalPalette
+import ai.pebble.android.ui.theme.copyToClipboard
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
@@ -36,6 +41,8 @@ internal fun StageFilePreviewView(
     onQuotePath: (String) -> Unit,
     onCloseTab: () -> Unit,
     modifier: Modifier = Modifier,
+    onOpenFile: ((String) -> Unit)? = null,
+    onOpenDir: ((String) -> Unit)? = null,
 ) {
     val p = LocalPalette.current
     val context = LocalContext.current
@@ -70,8 +77,13 @@ internal fun StageFilePreviewView(
             throw e
         } catch (e: Throwable) {
             if (cur != seq) return
+            val msg = errText(e, store.t("opFailed"))
+            if (onOpenDir != null && msg.contains("path is a directory", ignoreCase = true)) {
+                onOpenDir(path)
+                return
+            }
             preview = null
-            error = errText(e, store.t("opFailed"))
+            error = msg
         }
         if (cur == seq) loading = false
     }
@@ -104,26 +116,44 @@ internal fun StageFilePreviewView(
         loadFile()
     }
 
-    Box(
-        modifier = modifier
-            .fillMaxSize()
-            .background(if (inWideStage) p.card else p.page),
-    ) {
-        WorkspacePreviewPanel(
-            store = store,
-            path = path,
-            preview = preview,
-            imageUrl = imageUrl,
-            loading = loading,
-            error = error,
-            downloading = downloading,
-            toastMsg = toastMsg,
-            isSplit = true,
-            inCard = inWideStage,
-            onBack = onCloseTab,
-            onRetry = { scope.launch { loadFile() } },
-            onQuotePath = { onQuotePath(path) },
-            onShare = { downloadAndShare() },
-        )
+    val botWorkspace = store.bots.firstOrNull { it.id == botId }?.workspace
+    val effectivePath = preview?.path?.takeIf { it.isNotBlank() } ?: path
+    val fileLinkHandler: (String) -> Unit = remember(botId, botWorkspace, effectivePath, onOpenFile, onOpenDir, context) {
+        { rawHref ->
+            when (val resolved = WorkspaceLinkResolver.resolve(rawHref, botId, botWorkspace, effectivePath)) {
+                is ResolvedWorkspaceLink.File -> onOpenFile?.invoke(resolved.relPath)
+                is ResolvedWorkspaceLink.Files -> onOpenDir?.invoke(resolved.relPath)
+                is ResolvedWorkspaceLink.UnmappedFile -> {
+                    copyToClipboard(context, resolved.path)
+                    toastMsg = store.t("filePathCopied")
+                }
+                null -> Unit
+            }
+        }
+    }
+
+    CompositionLocalProvider(LocalMarkdownFileLinkHandler provides fileLinkHandler) {
+        Box(
+            modifier = modifier
+                .fillMaxSize()
+                .background(if (inWideStage) p.card else p.page),
+        ) {
+            WorkspacePreviewPanel(
+                store = store,
+                path = path,
+                preview = preview,
+                imageUrl = imageUrl,
+                loading = loading,
+                error = error,
+                downloading = downloading,
+                toastMsg = toastMsg,
+                isSplit = true,
+                inCard = inWideStage,
+                onBack = onCloseTab,
+                onRetry = { scope.launch { loadFile() } },
+                onQuotePath = { onQuotePath(path) },
+                onShare = { downloadAndShare() },
+            )
+        }
     }
 }

@@ -183,6 +183,8 @@ func (h *Hub) resolveCardSettingSpec(key string) (cardSettingSpec, error) {
 		return cardSettingSpec{control: "bool", labelKey: "cardSettingCoordinatorCanApprove", isBotScoped: true}, nil
 	case "bot.name":
 		return cardSettingSpec{control: "text", labelKey: "cardSettingBotName", isBotScoped: true}, nil
+	case "bot.tag":
+		return cardSettingSpec{control: "text", labelKey: "botTag", allowEmpty: true, isBotScoped: true}, nil
 	case "bot.description":
 		return cardSettingSpec{control: "text", labelKey: "cardSettingBotDescription", allowEmpty: true, isBotScoped: true}, nil
 	case "bot.instructions":
@@ -473,6 +475,13 @@ func (h *Hub) coerceAndValidateSettingValue(key string, spec cardSettingSpec, ra
 		s, err := coerceCardString(raw)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", key, err)
+		}
+		if key == "bot.tag" {
+			norm, err := config.NormalizeBotTag(s)
+			if err != nil {
+				return nil, fmt.Errorf("%s: %w", key, err)
+			}
+			return norm, nil
 		}
 		if key == "bot.color" {
 			norm, err := config.NormalizeBotColor(s)

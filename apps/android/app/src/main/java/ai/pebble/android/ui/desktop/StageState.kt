@@ -47,13 +47,19 @@ object StageStateOps {
         closable = true,
     )
 
-    fun filesTab(title: String): StageTab = StageTab(
-        id = "files",
-        kind = StageKind.FILES,
-        rawKind = StageKind.FILES.raw,
-        title = title,
-        closable = true,
-    )
+    fun filesTab(title: String, path: String? = null): StageTab {
+        val clean = path?.trim().orEmpty()
+        val base = basename(clean)
+        return StageTab(
+            id = "files",
+            kind = StageKind.FILES,
+            rawKind = StageKind.FILES.raw,
+            title = if (base.isNotEmpty()) base else title,
+            subtitle = clean.ifEmpty { null },
+            path = clean.ifEmpty { null },
+            closable = true,
+        )
+    }
 
     fun fileTab(path: String, title: String? = null): StageTab {
         val clean = path.trim()
@@ -189,15 +195,20 @@ object StageStateOps {
                     closable = ref.closable ?: true,
                 )
             }
-            StageKind.FILES -> StageTab(
-                id = ref.id?.takeIf { it.isNotBlank() } ?: "files",
-                kind = StageKind.FILES,
-                rawKind = ref.kind,
-                title = rawTitle.ifEmpty { filesTitle },
-                subtitle = rawSub.ifEmpty { null },
-                botId = botId,
-                closable = ref.closable ?: true,
-            )
+            StageKind.FILES -> {
+                val cleanPath = ref.path?.trim().orEmpty()
+                val base = basename(cleanPath)
+                StageTab(
+                    id = ref.id?.takeIf { it.isNotBlank() } ?: "files",
+                    kind = StageKind.FILES,
+                    rawKind = ref.kind,
+                    title = rawTitle.ifEmpty { base.ifEmpty { filesTitle } },
+                    subtitle = rawSub.ifEmpty { cleanPath.ifEmpty { null } },
+                    botId = botId,
+                    path = cleanPath.ifEmpty { null },
+                    closable = ref.closable ?: true,
+                )
+            }
             StageKind.DESKTOP_GRID -> desktopGridTab(
                 title = rawTitle.ifEmpty { desktopTitle },
             )

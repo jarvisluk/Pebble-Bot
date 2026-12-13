@@ -3,6 +3,7 @@ import SwiftUI
 struct MarkdownText: View {
     @Environment(\.palette) private var p
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.markdownFileLinkHandler) private var markdownFileLinkHandler
     var text: String
     var color: Color?
 
@@ -53,6 +54,13 @@ struct MarkdownText: View {
             }
         }
         .textSelection(.enabled)
+        .environment(\.openURL, OpenURLAction { url in
+            if let href = WorkspaceLinkResolver.extractInternalFileHref(url) {
+                markdownFileLinkHandler?(href)
+                return .handled
+            }
+            return .systemAction
+        })
     }
 
     @ViewBuilder

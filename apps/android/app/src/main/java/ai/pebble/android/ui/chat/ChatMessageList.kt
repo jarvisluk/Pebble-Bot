@@ -90,6 +90,7 @@ import ai.pebble.android.data.formatStamp
 import ai.pebble.android.data.parseIsoInstant
 import ai.pebble.android.ui.theme.BotAccent
 import ai.pebble.android.ui.theme.BotAvatar
+import ai.pebble.android.ui.theme.BotTagBadge
 import ai.pebble.android.ui.theme.PebbleFont
 import ai.pebble.android.ui.theme.LocalPalette
 import ai.pebble.android.ui.theme.MonoFont
@@ -423,7 +424,16 @@ internal fun ChatMessageList(
                         color = bot?.color,
                         interactive = true,
                     )
-                    Text(botName, color = p.text, fontSize = PebbleFont.hero, fontWeight = FontWeight.Bold)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(botName, color = p.text, fontSize = PebbleFont.hero, fontWeight = FontWeight.Bold)
+                        val heroTag = bot?.trimmedTag.orEmpty()
+                        if (heroTag.isNotEmpty()) {
+                            BotTagBadge(tag = heroTag)
+                        }
+                    }
                     Text(
                         text = bot?.description?.takeIf { it.isNotEmpty() } ?: store.t("emptyChatHint"),
                         color = p.text2,

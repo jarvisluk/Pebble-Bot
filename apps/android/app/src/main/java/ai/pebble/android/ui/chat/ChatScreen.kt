@@ -53,6 +53,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -77,6 +78,7 @@ import ai.pebble.android.data.StageRef
 import ai.pebble.android.data.errText
 import ai.pebble.android.ui.nav.ChatScrollRequest
 import ai.pebble.android.ui.theme.LocalPalette
+import ai.pebble.android.ui.theme.copyToClipboard
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -552,6 +554,39 @@ fun ChatScreen(
         MediaPreviewDialog(store = store, media = media, onDismiss = { previewMedia = null })
     }
 
+    val markdownFileLinkHandler: (String) -> Unit = remember(botId, bot?.workspace, onOpenStageRef, context) {
+        { rawHref ->
+            when (val resolved = WorkspaceLinkResolver.resolve(rawHref, botId, bot?.workspace)) {
+                is ResolvedWorkspaceLink.File -> onOpenStageRef(
+                    botId,
+                    StageRef(
+                        id = "file:${resolved.relPath}",
+                        kind = "file",
+                        title = resolved.relPath.substringAfterLast('/').ifEmpty { resolved.relPath },
+                        subtitle = resolved.relPath,
+                        path = resolved.relPath,
+                    ),
+                )
+                is ResolvedWorkspaceLink.Files -> onOpenStageRef(
+                    botId,
+                    StageRef(
+                        id = "files",
+                        kind = "files",
+                        title = resolved.relPath.substringAfterLast('/').ifEmpty { store.t("stageFilesTab") },
+                        subtitle = resolved.relPath.ifEmpty { null },
+                        path = resolved.relPath.ifEmpty { null },
+                    ),
+                )
+                is ResolvedWorkspaceLink.UnmappedFile -> {
+                    copyToClipboard(context, resolved.path)
+                    android.widget.Toast.makeText(context, store.t("filePathCopied"), android.widget.Toast.LENGTH_SHORT).show()
+                }
+                null -> Unit
+            }
+        }
+    }
+
+    CompositionLocalProvider(LocalMarkdownFileLinkHandler provides markdownFileLinkHandler) {
     collabPeerId?.let { peerId ->
         val collabSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ModalBottomSheet(
@@ -859,5 +894,6 @@ fun ChatScreen(
                 accent = pal.accent,
             )
         }
+    }
     }
 }

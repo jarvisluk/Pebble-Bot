@@ -99,6 +99,7 @@ import ai.pebble.android.data.parseIsoInstant
 import ai.pebble.android.ui.theme.BotAccent
 import ai.pebble.android.ui.desktop.StageBotDropdownMenu
 import ai.pebble.android.ui.theme.BotAvatar
+import ai.pebble.android.ui.theme.BotTagBadge
 import ai.pebble.android.ui.theme.PebbleFont
 import ai.pebble.android.ui.theme.LocalPalette
 import ai.pebble.android.ui.theme.MonoFont
@@ -225,9 +226,10 @@ internal fun ChatTopBar(
                         busy = bot?.isBusy == true,
                         interactive = !canSwitchBot,
                     )
-                    Column(
+                    Row(
                         modifier = Modifier.weight(1f, fill = false),
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         Text(
                             text = botName,
@@ -236,7 +238,12 @@ internal fun ChatTopBar(
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
                         )
+                        val botTag = bot?.trimmedTag.orEmpty()
+                        if (botTag.isNotEmpty()) {
+                            BotTagBadge(tag = botTag)
+                        }
                     }
                     if (canSwitchBot) {
                         Icon(painterResource(PebbleIcons.KeyboardArrowDown), contentDescription = null, tint = p.mute, modifier = Modifier.size(16.dp))
@@ -295,6 +302,10 @@ internal fun ChatTopBar(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false),
                     )
+                    val topBotTag = bot?.trimmedTag.orEmpty()
+                    if (topBotTag.isNotEmpty()) {
+                        BotTagBadge(tag = topBotTag)
+                    }
                 }
             },
             actions = {

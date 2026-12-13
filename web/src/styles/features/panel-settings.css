@@ -54,11 +54,12 @@
 .p-av-btn .av { width: 64px; height: 64px; margin-bottom: 10px; }
 .p-hero h2 { font-size: var(--fs-lg); font-weight: 700; }
 .p-hero p { color: var(--mute); font-size: var(--fs-sm); }
-.p-hero-name, .p-hero-desc { width: 100%; text-align: center; border-radius: var(--r-row); border: 1px solid transparent; background: transparent; padding: 3px 10px; transition: background var(--dur-fast), border-color var(--dur-fast); }
+.p-hero-name, .p-hero-tag, .p-hero-desc { width: 100%; text-align: center; border-radius: var(--r-row); border: 1px solid transparent; background: transparent; padding: 3px 10px; transition: background var(--dur-fast), border-color var(--dur-fast); }
 .p-hero-name { font-size: var(--fs-lg); font-weight: 700; color: var(--text); }
+.p-hero-tag { width: auto; min-width: 120px; max-width: 220px; font-size: var(--fs-xs); font-weight: 500; color: var(--text-2); background: var(--s1); border-radius: 999px; padding: 3px 12px; }
 .p-hero-desc { font-size: var(--fs-sm); color: var(--mute); }
-.p-hero-name:hover, .p-hero-desc:hover { background: var(--s1); }
-.p-hero-name:focus, .p-hero-desc:focus { background: var(--s1); border-color: var(--bot-accent); color: var(--text); }
+.p-hero-name:hover, .p-hero-tag:hover, .p-hero-desc:hover { background: var(--s1); }
+.p-hero-name:focus, .p-hero-tag:focus, .p-hero-desc:focus { background: var(--s1); border-color: var(--bot-accent); color: var(--text); }
 .p-agents-in { width: 100%; min-height: 120px; resize: vertical; border: 1px solid transparent; transition: border-color var(--dur-fast); }
 .p-agents-in:focus { border-color: var(--bot-accent); }
 .stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 8px; }

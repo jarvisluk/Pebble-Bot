@@ -74,6 +74,7 @@ export const StageBotSwitcher: React.FC<StageBotSwitcherProps> = ({
           className="stage-bot-btn-av"
         />
         <span className="stage-bot-btn-name">{activeBot.name}</span>
+        {activeBot.tag ? <span className="bot-tag">{activeBot.tag}</span> : null}
         <svg
           className="stage-bot-btn-chev"
           viewBox="0 0 24 24"
@@ -117,6 +118,7 @@ export const StageBotSwitcher: React.FC<StageBotSwitcherProps> = ({
                   className="stage-bot-menu-av"
                 />
                 <span className="stage-bot-menu-name">{bot.name}</span>
+                {bot.tag ? <span className="bot-tag">{bot.tag}</span> : null}
                 {selected && (
                   <svg
                     className="stage-bot-menu-check"

@@ -12,17 +12,49 @@ private let inlineCache: NSCache<NSString, InlineAttrBox> = {
 }()
 
 private let rxSafeTag = MarkdownText.compileRegex("^<(sup|sub|u|s|del|b|strong|i|em|code|kbd|mark)>([\\s\\S]*?)</\\1>", options: [.caseInsensitive])
+private let rxSafeAnchor = MarkdownText.compileRegex("^<a\\s+[^>]*href\\s*=\\s*(?:\"([^\">]+)\"|'([^'>]+)')[^>]*>([\\s\\S]*?)</a>", options: [.caseInsensitive])
 private let rxBrTag = MarkdownText.compileRegex("^<br\\s*/?>", options: [.caseInsensitive])
-private let rxAutolink = MarkdownText.compileRegex("^<(https?://[^>\\s]+|mailto:[^>\\s]+)>", options: [.caseInsensitive])
+private let rxAutolink = MarkdownText.compileRegex("^<(https?://[^>\\s]+|mailto:[^>\\s]+|file://[^>\\s]+)>", options: [.caseInsensitive])
 private let rxFootnoteRef = MarkdownText.compileRegex("^\\[\\^([^\\]]+)\\](?!:)")
 private let rxNumericOnly = MarkdownText.compileRegex("^\\d+(?:[.,]\\d+)?$")
 private let rxBareURL = MarkdownText.compileRegex("^https?://[^\\s<]+")
 private let safeInlineTags = Set(["sup", "sub", "u", "s", "del", "b", "strong", "i", "em", "code", "kbd", "mark"])
+private let bareURLPrecedingChars: Set<Character> = Set("([:：，。、；！？（「『【《") // i18n:allow-cjk
 
 extension MarkdownText {
     private static func isWordChar(_ ch: Character?) -> Bool {
         guard let ch else { return false }
         return ch.isLetter || ch.isNumber || ch == "_"
+    }
+
+    private static func matchSafeAnchor(_ src: String) -> (href: String, inner: String, length: Int)? {
+        let ns = src as NSString
+        guard let m = rxSafeAnchor.firstMatch(in: src, options: [.anchored], range: NSRange(location: 0, length: ns.length)),
+              m.numberOfRanges >= 4 else {
+            return nil
+        }
+        let href: String
+        if m.range(at: 1).location != NSNotFound {
+            href = ns.substring(with: m.range(at: 1)).trimmingCharacters(in: .whitespacesAndNewlines)
+        } else if m.range(at: 2).location != NSNotFound {
+            href = ns.substring(with: m.range(at: 2)).trimmingCharacters(in: .whitespacesAndNewlines)
+        } else {
+            return nil
+        }
+        let inner = ns.substring(with: m.range(at: 3))
+        let full = ns.substring(with: m.range)
+        return (href, inner, full.count)
+    }
+
+    private static func resolvedLinkURL(_ rawHref: String) -> URL? {
+        switch WorkspaceLinkResolver.classifyHref(rawHref, allowMailto: true) {
+        case .external:
+            return WorkspaceLinkResolver.makeExternalURL(rawHref)
+        case .file:
+            return WorkspaceLinkResolver.makeInternalFileURL(rawHref)
+        case .unsafe:
+            return nil
+        }
     }
 
     private static func matchSafeInlineTag(_ src: String) -> (tag: String, inner: String, length: Int)? {
@@ -122,6 +154,22 @@ extension MarkdownText {
                     i += tail[m].count
                     continue
                 }
+                if let anchor = matchSafeAnchor(tail) {
+                    flushPlain()
+                    if let url = resolvedLinkURL(anchor.href) {
+                        var linkAttr = buildInlineAttributed(anchor.inner, palette: palette, baseColor: palette.accent, mathBaseSize: mathBaseSize, depth: depth + 1)
+                        for run in linkAttr.runs {
+                            linkAttr[run.range].link = url
+                            linkAttr[run.range].foregroundColor = palette.accent
+                            linkAttr[run.range].underlineStyle = .single
+                        }
+                        result.append(linkAttr)
+                    } else {
+                        result.append(buildInlineAttributed(anchor.inner, palette: palette, baseColor: baseColor, mathBaseSize: mathBaseSize, depth: depth + 1))
+                    }
+                    i += anchor.length
+                    continue
+                }
                 if let safeTag = matchSafeInlineTag(tail) {
                     flushPlain()
                     switch safeTag.tag {
@@ -162,7 +210,7 @@ extension MarkdownText {
                 if let m = firstRange(rxAutolink, in: tail, anchored: true) {
                     let matched = String(tail[m])
                     let urlStr = String(matched.dropFirst().dropLast())
-                    if let url = URL(string: urlStr) {
+                    if let url = resolvedLinkURL(urlStr) {
                         flushPlain()
                         var linkAttr = AttributedString(urlStr)
                         linkAttr.link = url
@@ -221,11 +269,9 @@ extension MarkdownText {
                    closeB + 1 < n, chars[closeB + 1] == "(",
                    let closeP = findMatchingParen(chars, openIdx: closeB + 1) {
                     let label = String(chars[(i + 1)..<closeB])
-                    let rawTarget = String(chars[(closeB + 2)..<closeP]).trimmingCharacters(in: .whitespaces)
-                    let urlStr = rawTarget.components(separatedBy: .whitespaces).first ?? ""
-                    let lower = urlStr.lowercased()
-                    if (lower.hasPrefix("http://") || lower.hasPrefix("https://") || lower.hasPrefix("mailto:")),
-                       let url = URL(string: urlStr) {
+                    let rawTarget = String(chars[(closeB + 2)..<closeP])
+                    let urlStr = WorkspaceLinkResolver.parseLinkTarget(rawTarget)
+                    if let url = resolvedLinkURL(urlStr) {
                         flushPlain()
                         var linkAttr = buildInlineAttributed(label, palette: palette, baseColor: palette.accent, mathBaseSize: mathBaseSize, depth: depth + 1)
                         for run in linkAttr.runs {
@@ -325,12 +371,12 @@ extension MarkdownText {
                 }
             }
 
-            if ch == "h", (i == 0 || chars[i - 1].isWhitespace || chars[i - 1] == "(") {
+            if ch == "h", (i == 0 || chars[i - 1].isWhitespace || bareURLPrecedingChars.contains(chars[i - 1])) {
                 let tail = String(chars[i...])
                 if let m = firstRange(rxBareURL, in: tail, anchored: true) {
                     let rawUrl = String(tail[m])
                     let (cleanUrl, trailing) = splitTrailingPunct(rawUrl)
-                    if cleanUrl.count > 8, let url = URL(string: cleanUrl) {
+                    if cleanUrl.count > 8, let url = WorkspaceLinkResolver.makeExternalURL(cleanUrl) {
                         flushPlain()
                         var linkAttr = AttributedString(cleanUrl)
                         linkAttr.link = url
