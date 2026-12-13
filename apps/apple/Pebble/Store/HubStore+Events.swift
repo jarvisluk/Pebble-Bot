@@ -36,6 +36,7 @@ extension HubStore {
         if canPersistChatCache, let scope = activeCacheScope, !scope.isEmpty {
             let cache = chatCache
             Task { await cache.deleteBot(scope: scope, botId: id) }
+            scheduleBotSnapshotPersist()
         }
         if let removedTasks = tasks.removeValue(forKey: id) {
             for t in removedTasks {
@@ -236,6 +237,9 @@ extension HubStore {
             let redundantAgentReply = isRedundantAgentReply(msg, in: list, currentLast: last[botId])
             if !redundantAgentReply {
                 last[botId] = msg
+                if !isSyntheticLocalMessage(msg) {
+                    scheduleBotSnapshotPersist()
+                }
                 if activeChat != botId { unread[botId, default: 0] += 1 }
                 if msg.role != "user" {
                     let botIdx = bots.firstIndex(where: { $0.id == botId }) ?? -1
@@ -354,20 +358,35 @@ extension HubStore {
         case "message":
             if let bid = p["botId"] as? String, let m = decodeAny(p, as: ChatMessage.self) {
                 if m.role == "agent_reply" {
-                    if let finished = liveTurns.removeValue(forKey: bid) {
-                        let key = liveTurnExpandKey(botId: bid, turnId: finished.turnId)
-                        if expandedLiveTurnIds.remove(key) != nil {
-                            expandedAgentReplyIds.insert(m.id)
+                    let matchesLive: Bool = {
+                        guard let cur = liveTurns[bid] else { return false }
+                        let turnMatch = (cur.turn ?? 0) <= 0 || (m.turn ?? 0) <= 0 || m.turn == cur.turn
+                        let sessMatch = (cur.sessionId ?? "").isEmpty || (m.sessionId ?? "").isEmpty || cur.sessionId == m.sessionId
+                        return turnMatch && sessMatch
+                    }()
+                    if matchesLive {
+                        if let finished = liveTurns.removeValue(forKey: bid) {
+                            let key = liveTurnExpandKey(botId: bid, turnId: finished.turnId)
+                            if expandedLiveTurnIds.remove(key) != nil {
+                                expandedAgentReplyIds.insert(m.id)
+                            }
                         }
+                        tools.removeValue(forKey: bid)
                     }
-                    tools.removeValue(forKey: bid)
-                } else if m.role == "assistant", let cur = liveTurns[bid],
-                          let turn = cur.turn, turn > 0, m.turn == turn,
-                          (cur.sessionId ?? "").isEmpty || cur.sessionId == m.sessionId {
-                    if let finished = liveTurns.removeValue(forKey: bid) {
-                        expandedLiveTurnIds.remove(liveTurnExpandKey(botId: bid, turnId: finished.turnId))
+                } else if m.role == "assistant" {
+                    let isTurnFinal = (m.durationMs ?? 0) > 0
+                        || (m.costUsd ?? 0) > 0
+                        || (m.contextTokens ?? 0) > 0
+                        || !(m.tools ?? []).isEmpty
+                    if isTurnFinal,
+                       let cur = liveTurns[bid],
+                       let turn = cur.turn, turn > 0, m.turn == turn,
+                       (cur.sessionId ?? "").isEmpty || cur.sessionId == m.sessionId {
+                        if let finished = liveTurns.removeValue(forKey: bid) {
+                            expandedLiveTurnIds.remove(liveTurnExpandKey(botId: bid, turnId: finished.turnId))
+                        }
+                        tools.removeValue(forKey: bid)
                     }
-                    tools.removeValue(forKey: bid)
                 }
                 pushIncoming(bid, m)
             }
@@ -442,9 +461,9 @@ extension HubStore {
                 if var cur = liveTurns[bid],
                    (cur.turnId == turnId || turnId.isEmpty || cur.turnId.isEmpty) {
                     if !turnId.isEmpty && cur.turnId.isEmpty { cur.turnId = turnId }
-                    if cur.startedAt == nil { cur.startedAt = startedAt }
-                    if cur.sessionId == nil { cur.sessionId = sessionId }
-                    if cur.turn == nil { cur.turn = turnNum }
+                    if (cur.startedAt ?? 0) <= 0, let startedAt, startedAt > 0 { cur.startedAt = startedAt }
+                    if (cur.sessionId ?? "").isEmpty, let sessionId, !sessionId.isEmpty { cur.sessionId = sessionId }
+                    if (cur.turn ?? 0) <= 0, let turnNum, turnNum > 0 { cur.turn = turnNum }
                     if !chunk.isEmpty {
                         let existing = cur.text ?? ""
                         if existing.count < maxLiveChars {

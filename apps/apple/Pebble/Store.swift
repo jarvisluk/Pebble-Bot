@@ -101,6 +101,7 @@ final class HubStore {
     var activeDesktopTarget = ActiveDesktopTarget(target: "local", name: nil, temporary: false, expiresAt: nil)
     var usingStandby = false
     var managedMode = false
+    var managedStatusText = ""
     var serverInfo: ServerInfo?
     var unsupportedCaps: Set<String> = []
     var dismissedCompatProto = 0
@@ -120,11 +121,14 @@ final class HubStore {
     var ripples: [String: [Ripple]] = [:]
     var ripplePosts: [String: [RipplePost]] = [:]
     var rippleEventSeq: [String: Int] = [:]
+    var rippleFetchedMaxSeq: [String: Int64] = [:]
     var pendingStageOpen: StageOpenEvent?
     var pendingChatInsert: PendingChatInsert?
     var toastMessage: String = ""
 
     @ObservationIgnored var toastClearTask: Task<Void, Never>? = nil
+    @ObservationIgnored var onManagedSwitchMode: (() async -> Void)? = nil
+    @ObservationIgnored var onManagedRetry: (() async -> Void)? = nil
 
     @ObservationIgnored var activeChat: String?
     @ObservationIgnored var connSeq = 0
@@ -147,6 +151,7 @@ final class HubStore {
     @ObservationIgnored var resyncInFlight = false
     @ObservationIgnored var resyncPending = false
     @ObservationIgnored var persistCacheTasks: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored var persistBotSnapshotTask: Task<Void, Never>? = nil
     #if os(iOS)
     @ObservationIgnored private var lastCachedNotificationProfiles: [PebbleNotificationBotProfile] = []
 
@@ -321,10 +326,12 @@ final class HubStore {
 
     init(
         autoConnect: Bool = true,
+        managedMode: Bool = false,
         ephemeralPrefs: Bool = false,
         initialThemePref: String? = nil,
         initialLangPref: String? = nil
     ) {
+        self.managedMode = managedMode
         self.ephemeralPrefs = ephemeralPrefs
         let d = UserDefaults.standard
         themePref = normalizeThemePref(initialThemePref ?? d.string(forKey: "bothub.theme"))
@@ -339,6 +346,16 @@ final class HubStore {
             PebbleSharedStore.setPreferredLang(lang)
         }
         #endif
+        if managedMode && !ephemeralPrefs {
+            let env = ProcessInfo.processInfo.environment
+            let customDataDir = !(env["PEBBLE_DATA_DIR"] ?? "").isEmpty || !(env["BOT_HUB_DATA_DIR"] ?? "").isEmpty
+            if !customDataDir, let savedScope = d.string(forKey: "pebble.mac.lastCacheScope"), !savedScope.isEmpty {
+                prehydrateCachedScope(savedScope)
+            }
+            if !customDataDir, let savedMode = d.string(forKey: "pebble.mac.lastMode"), !savedMode.isEmpty {
+                connState = .connecting
+            }
+        }
         if autoConnect {
             if let data = SecureStore.read("servers"), let list = try? JSONDecoder().decode([ServerProfile].self, from: data) {
                 servers = list
@@ -353,6 +370,9 @@ final class HubStore {
                 }
             }
             if let target {
+                if !ephemeralPrefs {
+                    prehydrateCachedScope("profile:\(target.id)")
+                }
                 connState = .connecting
                 Task { await connectProfile(target) }
             }

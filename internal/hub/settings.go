@@ -144,6 +144,31 @@ func (h *Hub) SetDefaultHarness(harness string) error {
 	return nil
 }
 
+func (h *Hub) DefaultRunningSendMode() string {
+	h.lanesMu.RLock()
+	defer h.lanesMu.RUnlock()
+	return h.cfg.EffectiveDefaultRunningSendMode()
+}
+
+func (h *Hub) SetDefaultRunningSendMode(mode string) error {
+	norm, err := config.NormalizeRunningSendMode(mode)
+	if err != nil {
+		return err
+	}
+	h.lanesMu.Lock()
+	defer h.lanesMu.Unlock()
+	if h.cfg.ConfigPath != "" {
+		if err := config.UpdateRaw(h.cfg, func(raw *config.HubConfig) error {
+			raw.DefaultRunningSendMode = norm
+			return nil
+		}); err != nil {
+			return fmt.Errorf("save config: %w", err)
+		}
+	}
+	h.cfg.DefaultRunningSendMode = norm
+	return nil
+}
+
 func (h *Hub) DefaultPermissionMode() string {
 	h.lanesMu.RLock()
 	defer h.lanesMu.RUnlock()

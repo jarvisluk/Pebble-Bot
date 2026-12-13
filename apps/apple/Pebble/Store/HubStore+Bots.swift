@@ -8,6 +8,7 @@ extension HubStore {
         let list = d.bots ?? []
         bots = list
         syncLiveTurns(from: list)
+        scheduleBotSnapshotPersist()
         Task { [weak self] in
             guard let self else { return }
             await withTaskGroup(of: Void.self) { group in
@@ -33,6 +34,46 @@ extension HubStore {
     func cancelAllPersistTasks() {
         for (_, task) in persistCacheTasks { task.cancel() }
         persistCacheTasks.removeAll()
+        persistBotSnapshotTask?.cancel()
+        persistBotSnapshotTask = nil
+    }
+
+    func persistBotSnapshotImmediate() {
+        guard canPersistChatCache, let scope = activeCacheScope, !scope.isEmpty else { return }
+        persistBotSnapshotTask?.cancel()
+        persistBotSnapshotTask = nil
+        let cache = chatCache
+        let snapshotBots = bots
+        let snapshotLast = last
+        Task {
+            await cache.writeBotSnapshot(scope: scope, bots: snapshotBots, last: snapshotLast)
+        }
+    }
+
+    func scheduleBotSnapshotPersist() {
+        guard canPersistChatCache, let scope = activeCacheScope, !scope.isEmpty else { return }
+        persistBotSnapshotTask?.cancel()
+        persistBotSnapshotTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 400_000_000)
+            guard !Task.isCancelled, let self else { return }
+            guard self.canPersistChatCache, self.activeCacheScope == scope else { return }
+            self.persistBotSnapshotTask = nil
+            await self.chatCache.writeBotSnapshot(scope: scope, bots: self.bots, last: self.last)
+        }
+    }
+
+    func prehydrateCachedScope(_ scope: String) {
+        guard canPersistChatCache, !scope.isEmpty else { return }
+        activeCacheScope = scope
+        guard let snap = chatCache.readBotSnapshotSync(scope: scope) else { return }
+        let cachedBots = sanitizeCachedBots(snap.bots)
+        bots = cachedBots
+        last = snap.last
+        let seq = connSeq
+        Task { [weak self] in
+            guard let self else { return }
+            await self.hydrateChatCache(scope: scope, bots: cachedBots, seq: seq)
+        }
     }
 
     func invalidateSyncedMessages() {
@@ -152,8 +193,8 @@ extension HubStore {
     }
 
     func loadMessages(_ botId: String, force: Bool = false) async throws {
-        guard !baseURL.isEmpty else { return }
         await ensureBotHydratedFromCache(botId)
+        guard !baseURL.isEmpty, isConnected || force else { return }
         if !force && online && syncedMessageBots.contains(botId) && hydratedMessageBots.contains(botId) {
             return
         }
@@ -253,10 +294,17 @@ extension HubStore {
         try await performAPI { try await $0.uploadAttachment("/api/bots/\(enc(botId))/attachments", data: data, filename: filename, mimeType: mimeType) }
     }
 
-    func sendMessage(_ botId: String, _ text: String, mediaIds: [String] = []) async throws {
+    @discardableResult
+    func sendMessage(_ botId: String, _ text: String, mediaIds: [String] = [], mode: String? = nil) async throws -> String? {
+        guard isConnected && !baseURL.isEmpty else {
+            throw HubError(message: connState == .connecting ? L.t("connectingHost") : L.t("connFailed"))
+        }
         var body: [String: Any] = ["message": text, "source": "mobile", "async": true]
         if !mediaIds.isEmpty {
             body["mediaIds"] = mediaIds
+        }
+        if let mode, !mode.isEmpty {
+            body["mode"] = mode
         }
         let d: TextResp = try await callAPI("/api/bots/\(enc(botId))/message", method: "POST", body: body, timeout: 3600)
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -269,6 +317,25 @@ extension HubStore {
                                             createdAt: ISO8601DateFormatter().string(from: Date())))
         }
         if trimmed == "/reset" || trimmed.hasPrefix("/mode ") || trimmed.hasPrefix("/project ") { try await refreshBots() }
+        return d.appliedMode
+    }
+
+    func deleteBotQueueItem(_ botId: String, itemId: Int64) async throws {
+        _ = try await rawAPI("/api/bots/\(enc(botId))/queue/\(itemId)", method: "DELETE")
+    }
+
+    func updateBotQueueItem(_ botId: String, itemId: Int64, text: String) async throws {
+        _ = try await rawAPI("/api/bots/\(enc(botId))/queue/\(itemId)", method: "PATCH", body: ["text": text])
+    }
+
+    @discardableResult
+    func steerBotQueueItem(_ botId: String, itemId: Int64) async throws -> String? {
+        let r: TextResp = try await callAPI("/api/bots/\(enc(botId))/queue/\(itemId)/steer", method: "POST")
+        return r.appliedMode
+    }
+
+    func resumeBotQueue(_ botId: String) async throws {
+        _ = try await rawAPI("/api/bots/\(enc(botId))/queue/resume", method: "POST")
     }
 
     func interruptBot(_ botId: String) async throws -> Bool {
@@ -288,6 +355,7 @@ extension HubStore {
     func createBot(_ body: [String: Any]) async throws -> BotStatus {
         let st: BotStatus = try await callAPI("/api/bots", method: "POST", body: body)
         if !bots.contains(where: { $0.id == st.id }) { bots.append(st) }
+        scheduleBotSnapshotPersist()
         return st
     }
 
@@ -321,6 +389,7 @@ extension HubStore {
         }
         let st: BotStatus = try await callAPI("/api/bots/\(enc(botId))", method: "PATCH", body: payload)
         if let i = bots.firstIndex(where: { $0.id == st.id }) { bots[i] = st }
+        scheduleBotSnapshotPersist()
         return st
     }
 
@@ -552,12 +621,43 @@ extension HubStore {
     }
 
     @discardableResult
-    func sendToTask(_ taskId: String, message: String, mediaIds: [String] = []) async throws -> BotTask {
+    func sendToTask(_ taskId: String, message: String, mediaIds: [String] = [], mode: String? = nil) async throws -> BotTask {
         var body: [String: Any] = ["message": message]
         if !mediaIds.isEmpty {
             body["mediaIds"] = mediaIds
         }
+        if let mode, !mode.isEmpty {
+            body["mode"] = mode
+        }
         let updated: BotTask = try await callAPI("/api/tasks/\(enc(taskId))/send", method: "POST", body: body)
+        upsertBotTask(updated)
+        return updated
+    }
+
+    @discardableResult
+    func deleteTaskQueueItem(_ taskId: String, itemId: Int64) async throws -> BotTask {
+        let updated: BotTask = try await callAPI("/api/tasks/\(enc(taskId))/queue/\(itemId)", method: "DELETE")
+        upsertBotTask(updated)
+        return updated
+    }
+
+    @discardableResult
+    func updateTaskQueueItem(_ taskId: String, itemId: Int64, text: String) async throws -> BotTask {
+        let res: TaskQueueUpdateResp = try await callAPI("/api/tasks/\(enc(taskId))/queue/\(itemId)", method: "PATCH", body: ["text": text])
+        upsertBotTask(res.task)
+        return res.task
+    }
+
+    @discardableResult
+    func steerTaskQueueItem(_ taskId: String, itemId: Int64) async throws -> BotTask {
+        let updated: BotTask = try await callAPI("/api/tasks/\(enc(taskId))/queue/\(itemId)/steer", method: "POST")
+        upsertBotTask(updated)
+        return updated
+    }
+
+    @discardableResult
+    func resumeTaskQueue(_ taskId: String) async throws -> BotTask {
+        let updated: BotTask = try await callAPI("/api/tasks/\(enc(taskId))/queue/resume", method: "POST")
         upsertBotTask(updated)
         return updated
     }
@@ -666,9 +766,24 @@ extension HubStore {
         if afterSeq > 0 { qs += "&afterSeq=\(afterSeq)" }
         let r: RipplePostsResp = try await callAPI("/api/ripples/\(enc(rippleId))/posts\(qs)")
         let incoming = r.posts ?? []
+        if let maxIn = incoming.map(\.seq).max(), maxIn > (rippleFetchedMaxSeq[rippleId] ?? 0) {
+            rippleFetchedMaxSeq[rippleId] = maxIn
+        }
         if afterSeq <= 0 {
-            ripplePosts[rippleId] = incoming
-            return incoming
+            let maxIn = incoming.map(\.seq).max() ?? 0
+            let extraLive = (ripplePosts[rippleId] ?? []).filter { $0.seq > maxIn }
+            if extraLive.isEmpty {
+                ripplePosts[rippleId] = incoming
+            } else {
+                var merged = incoming
+                let seen = Set(incoming.map(\.seq))
+                for p in extraLive where !seen.contains(p.seq) {
+                    merged.append(p)
+                }
+                merged.sort { $0.seq < $1.seq }
+                ripplePosts[rippleId] = merged
+            }
+            return ripplePosts[rippleId] ?? incoming
         }
         if !incoming.isEmpty {
             var existing = ripplePosts[rippleId] ?? []

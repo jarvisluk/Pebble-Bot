@@ -1145,12 +1145,7 @@ func (s *Scheduler) probeHigherPeersOnce(ctx context.Context) (anyAlive bool, mi
 
 func (s *Scheduler) shouldRunScheduled(ctx context.Context, sched config.ScheduleConfig, slotKey, slotKind string) bool {
 	if slotKey != "" {
-		if slotKind == "once" {
-			if s.hub.HasCompletedRoutineSlotKey(slotKey) {
-				log.Printf("[scheduler] skipped %s (once slotKey=%s already completed)", sched.EffectiveID(), slotKey)
-				return false
-			}
-		} else if store := s.hub.Store(); store != nil && store.HasRoutineSlotKey(slotKey) {
+		if s.hub.HasMeshRoutineSlotKey(slotKey, slotKind == "once") {
 			log.Printf("[scheduler] skipped %s (slotKey=%s already recorded)", sched.EffectiveID(), slotKey)
 			return false
 		}
@@ -1161,6 +1156,10 @@ func (s *Scheduler) shouldRunScheduled(ctx context.Context, sched config.Schedul
 	}
 	targets := higherPeerTargets(cfg)
 	if len(targets) == 0 {
+		if isLeader, leaderID, reason := s.hub.IsMeshScheduleLeader(ctx); !isLeader {
+			log.Printf("[scheduler] yielded %s to mesh leader %s (%s)", sched.EffectiveID(), leaderID, reason)
+			return false
+		}
 		return true
 	}
 	if sched.EffectiveFailoverPolicy() != config.RoutineFailoverAuto {

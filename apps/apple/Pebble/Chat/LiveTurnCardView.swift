@@ -6,6 +6,9 @@ struct DepartingInterimSnapshot: Equatable, Identifiable {
     var text: String
     var plan: LiveTurnPlan?
     var shimmer: String
+    var sessionId: String? = nil
+    var turn: Int? = nil
+    var startedAt: Int64? = nil
 }
 
 private struct DisplayedInterimState: Equatable {

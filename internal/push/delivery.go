@@ -3,12 +3,33 @@ package push
 import (
 	"bot-hub/internal/state"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"net/url"
 	"strings"
 	"time"
 )
+
+const alertDedupWindow = 30 * time.Second
+
+func buildAlertDedupKey(kind, collapseID, botID, target string, alert APSAlert) string {
+	h := sha256.New()
+	for _, part := range []string{
+		strings.TrimSpace(kind),
+		strings.TrimSpace(collapseID),
+		strings.TrimSpace(botID),
+		strings.TrimSpace(target),
+		strings.TrimSpace(alert.Title),
+		strings.TrimSpace(alert.Subtitle),
+		strings.TrimSpace(alert.Body),
+	} {
+		h.Write([]byte(part))
+		h.Write([]byte{0})
+	}
+	return hex.EncodeToString(h.Sum(nil)[:12])
+}
 
 func (m *Manager) handleTakeover(payload any) {
 	var p struct {
@@ -262,6 +283,12 @@ func (m *Manager) pushAlert(alert APSAlert, level, collapseID, deepLink, botID, 
 	if parentCtx.Err() != nil || m.store == nil || m.sender == nil {
 		return
 	}
+	if !m.shouldDispatch(parentCtx) {
+		return
+	}
+	if !m.claimAlertDedup(parentCtx, buildAlertDedupKey(kind, collapseID, botID, target, alert), alertDedupWindow) {
+		return
+	}
 	devices, err := m.store.ListPushDevices()
 	if err != nil {
 		return
@@ -331,6 +358,9 @@ func (m *Manager) sendSingleLiveActivity(
 	nowUnix int64,
 	dismissDate int64,
 ) error {
+	if !m.shouldDispatch(parentCtx) {
+		return nil
+	}
 	aps := APSBody{
 		Event:        sendEvent,
 		ContentState: &stateVal,

@@ -19,7 +19,7 @@ const (
 	MinNodeProtocol = 2
 )
 
-var AppVersion = "0.2.28"
+var AppVersion = "0.2.34"
 
 var (
 	MinPeerVersion   = "0.2.0"
@@ -88,6 +88,7 @@ const (
 	CapNodeWS                 = "node.ws"
 	CapNodeAgentExec          = "node.agent_exec"
 	CapNodeWorkspaces         = "node.workspaces"
+	CapNodeEmbedding          = "node.embedding"
 	CapNodeProjectSync        = "node.project_sync"
 	CapNodeWorktrees          = "node.worktrees"
 	CapNodeExecPlane          = "node.execplane"

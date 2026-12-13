@@ -83,6 +83,9 @@ internal data class DepartingInterimSnapshot(
     val text: String,
     val plan: LiveTurnPlan?,
     val shimmer: String,
+    val sessionId: String? = null,
+    val turn: Int? = null,
+    val startedAt: Long = 0L,
 )
 
 private data class DisplayedInterimState(

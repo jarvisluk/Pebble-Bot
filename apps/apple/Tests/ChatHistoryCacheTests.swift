@@ -144,11 +144,56 @@ enum ChatHistoryCacheTests {
         expect(await cache.readBot(scope: "profile:s1", botId: "beta") == nil, "pruneScope removes stale bot")
         expect(await cache.readBot(scope: "profile:s1", botId: "alpha") != nil, "pruneScope keeps valid bot")
 
+        let busyBot = BotStatus(
+            id: "alpha",
+            name: "Alpha",
+            busy: true,
+            compacting: true,
+            queued: 3,
+            liveTurn: LiveTurn(turnId: "t1", sessionId: "s1", turn: 1, lastTool: "bash", text: "working")
+        )
+        let sanitized = sanitizeCachedBots([busyBot])
+        expectEqual(sanitized.count, 1, "sanitizeCachedBots keeps bot count")
+        expectEqual(sanitized[0].busy, false, "sanitizeCachedBots clears busy")
+        expectEqual(sanitized[0].compacting, false, "sanitizeCachedBots clears compacting")
+        expectEqual(sanitized[0].queued, 0, "sanitizeCachedBots clears queued")
+        expect(sanitized[0].liveTurn == nil, "sanitizeCachedBots clears liveTurn")
+
+        await cache.writeBotSnapshot(
+            scope: "profile:s1",
+            bots: [busyBot],
+            last: [
+                "alpha": msg("m4"),
+                "ghost": msg("g1"),
+                "cmd": msg("cmd_1", role: "system", from: "command"),
+            ]
+        )
+        await cache.pruneScope("profile:s1", validBotIds: Set(["alpha"]))
+        let loadedSnap = cache.readBotSnapshotSync(scope: "profile:s1")
+        expect(loadedSnap != nil, "readBotSnapshotSync loads persisted snapshot after prune")
+        expectEqual(loadedSnap?.bots.map(\.id), ["alpha"], "snapshot preserves bots")
+        expectEqual(loadedSnap?.bots.first?.busy, false, "snapshot persists sanitized busy=false")
+        expectEqual(loadedSnap?.last.keys.sorted(), ["alpha"], "snapshot filters stale and synthetic last previews")
+
         await cache.deleteBot(scope: "profile:s1", botId: "alpha")
         expect(await cache.readBot(scope: "profile:s1", botId: "alpha") == nil, "deleteBot removes target bot")
 
         await cache.removeScope("profile:s2")
         expect(await cache.readBot(scope: "profile:s2", botId: "alpha") == nil, "removeScope wipes scope directory")
+
+        expectEqual(shouldShowConnectionGate(managedMode: false, hasActiveServer: false, connState: .idle), true, "fresh mobile shows gate")
+        expectEqual(shouldShowConnectionGate(managedMode: false, hasActiveServer: true, connState: .connecting), false, "configured mobile skips gate while connecting")
+        expectEqual(shouldShowConnectionGate(managedMode: false, hasActiveServer: true, connState: .error), false, "configured mobile skips gate on transient error")
+        expectEqual(shouldShowConnectionGate(managedMode: false, hasActiveServer: true, connState: .unauthorized), true, "mobile shows gate on unauthorized")
+        expectEqual(shouldShowConnectionGate(managedMode: true, hasActiveServer: false, connState: .connecting), false, "mac managed skips gate while connecting")
+        expectEqual(shouldShowConnectionGate(managedMode: true, hasActiveServer: false, connState: .error), false, "mac managed skips gate on error")
+        expectEqual(shouldShowConnectionGate(managedMode: true, hasActiveServer: false, connState: .unauthorized), true, "mac managed shows gate on unauthorized")
+
+        expectEqual(shouldShowMacSetup(isRegressionMode: false, ephemeralPrefs: false, hasReceivedStatus: false, snapshotMode: "", lastConfiguredMode: ""), true, "fresh mac shows setup before status")
+        expectEqual(shouldShowMacSetup(isRegressionMode: false, ephemeralPrefs: false, hasReceivedStatus: false, snapshotMode: "", lastConfiguredMode: "remote"), false, "returning mac skips setup before status")
+        expectEqual(shouldShowMacSetup(isRegressionMode: false, ephemeralPrefs: false, hasReceivedStatus: true, snapshotMode: "local", lastConfiguredMode: ""), false, "mac with mode skips setup even before activeUrl")
+        expectEqual(shouldShowMacSetup(isRegressionMode: false, ephemeralPrefs: false, hasReceivedStatus: true, snapshotMode: "", lastConfiguredMode: "remote"), true, "mac reset mode returns to setup")
+        expectEqual(shouldShowMacSetup(isRegressionMode: true, ephemeralPrefs: false, hasReceivedStatus: false, snapshotMode: "", lastConfiguredMode: ""), false, "regression mode never shows setup")
 
         print("ChatHistoryCacheTests: \(passed) passed, \(failed) failed")
         if failed > 0 {

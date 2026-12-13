@@ -157,20 +157,7 @@ func (h *CodexHarness) runAppServerTurn(ctx context.Context, bin string, opts Ru
 		}
 		p.needsInstructions = false
 	}
-	inputItems := []map[string]any{
-		{
-			"type": "text",
-			"text": AppendAttachmentContext(turnPrompt, opts.Attachments),
-		},
-	}
-	for _, att := range opts.Attachments {
-		if att.Kind == "image" && att.Path != "" {
-			inputItems = append(inputItems, map[string]any{
-				"type": "localImage",
-				"path": att.Path,
-			})
-		}
-	}
+	inputItems := buildCodexTurnInput(turnPrompt, opts.Attachments)
 
 	turnStartParams := map[string]any{
 		"threadId":       p.threadID,
@@ -505,6 +492,11 @@ func (h *CodexHarness) runAppServerTurn(ctx context.Context, bin string, opts Ru
 		turnID = startOut.Turn.ID
 	}
 
+	steerCh := opts.SteerCh
+	if isCompact || opts.isTextOnly() {
+		steerCh = nil
+	}
+
 	for !turnDone {
 		select {
 		case <-ctx.Done():
@@ -518,6 +510,33 @@ func (h *CodexHarness) runAppServerTurn(ctx context.Context, bin string, opts Ru
 			partial.Tools = tools
 			dropProc()
 			return partial, false, ctxErr(ctx, bot.ID, bot.TimeoutSec)
+		case req, ok := <-steerCh:
+			if !ok {
+				steerCh = nil
+				continue
+			}
+			if interrupted || turnDone || turnID == "" || p.threadID == "" {
+				if req.ResultCh != nil {
+					select {
+					case req.ResultCh <- ErrSteerTurnInactive:
+					default:
+					}
+				}
+				continue
+			}
+			steerCtx, steerCancel := context.WithTimeout(ctx, 10*time.Second)
+			_, steerErr := p.call(steerCtx, "turn/steer", map[string]any{
+				"threadId":       p.threadID,
+				"expectedTurnId": turnID,
+				"input":          buildCodexTurnInput(req.Prompt, req.Attachments),
+			}, onNotify)
+			steerCancel()
+			if req.ResultCh != nil {
+				select {
+				case req.ResultCh <- steerErr:
+				default:
+				}
+			}
 		case line, ok := <-p.lines:
 			if !ok {
 				p.cancelAllPerms()
@@ -571,6 +590,24 @@ func (h *CodexHarness) runAppServerTurn(ctx context.Context, bin string, opts Ru
 	res = finish(partial, finalText, usage, started)
 	res.Tools = tools
 	return res, false, nil
+}
+
+func buildCodexTurnInput(prompt string, attachments []Attachment) []map[string]any {
+	inputItems := []map[string]any{
+		{
+			"type": "text",
+			"text": AppendAttachmentContext(prompt, attachments),
+		},
+	}
+	for _, att := range attachments {
+		if att.Kind == "image" && att.Path != "" {
+			inputItems = append(inputItems, map[string]any{
+				"type": "localImage",
+				"path": att.Path,
+			})
+		}
+	}
+	return inputItems
 }
 
 func codexExecModeArgs(mode string) []string {

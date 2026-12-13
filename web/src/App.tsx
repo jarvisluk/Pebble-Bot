@@ -44,6 +44,7 @@ import {
   setUnauthorizedHandler,
   updateRipple,
 } from './lib/api';
+import { readCachedBotsSnapshot, writeCachedBotsSnapshot } from './lib/chatCache';
 import { DEFAULT_CONTEXT_WINDOW_TOKENS } from './lib/contextStats';
 import type { LiveTurnState } from './lib/liveTurn';
 import {
@@ -94,10 +95,19 @@ export default function App() {
     [lang]
   );
 
-  const [bots, setBots] = useState<BotStatus[]>([]);
-  const [activeBotId, setActiveBotId] = useState<string | null>(null);
+  const [initialCache] = useState(() => readCachedBotsSnapshot());
+  const [bots, setBots] = useState<BotStatus[]>(() => initialCache?.bots || []);
+  const [activeBotId, setActiveBotId] = useState<string | null>(() => {
+    const cached = initialCache?.bots || [];
+    if (cached.length === 0) return null;
+    try {
+      const saved = localStorage.getItem('bothub.active');
+      if (saved && cached.some((b) => b.id === saved)) return saved;
+    } catch {}
+    return typeof window !== 'undefined' && window.innerWidth > 820 ? cached[0].id : null;
+  });
   const [msgsMap, setMsgsMap] = useState<Record<string, ChatMessage[]>>({});
-  const [lastMap, setLastMap] = useState<Record<string, ChatMessage>>({});
+  const [lastMap, setLastMap] = useState<Record<string, ChatMessage>>(() => initialCache?.last || {});
   const [unreadMap, setUnreadMap] = useState<Record<string, number>>({});
   const [toolMap, setToolMap] = useState<Record<string, string>>({});
   const [liveTurnMap, setLiveTurnMap] = useState<Record<string, LiveTurnState>>({});
@@ -186,6 +196,7 @@ export default function App() {
   const [unboxOpen, setUnboxOpen] = useState(false);
   const [unboxStep, setUnboxStep] = useState<1 | 2 | 3>(1);
   const [bootReady, setBootReady] = useState(false);
+  const [bootError, setBootError] = useState('');
   const [loginOpen, setLoginOpen] = useState(false);
   const [loginPendingBots, setLoginPendingBots] = useState(false);
   const [confirmOpts, setConfirmOpts] = useState<ConfirmOptions | null>(null);
@@ -752,7 +763,7 @@ export default function App() {
     [openStageShell, selectBot, t]
   );
 
-  const { connectEvents, maybeAutoOpenUnbox } = useHubEvents({
+  const { connectEvents, maybeAutoOpenUnbox, retryBoot } = useHubEvents({
     esRef,
     lastEventIdRef,
     sseOnlineRef,
@@ -816,7 +827,16 @@ export default function App() {
     setUnboxStep,
     setUnboxOpen,
     setBootReady,
+    setBootError,
   });
+
+  useEffect(() => {
+    if (!bootReady || loginOpen || bots.length === 0) return;
+    const timer = window.setTimeout(() => {
+      writeCachedBotsSnapshot(botsRef.current, lastMapRef.current);
+    }, 500);
+    return () => window.clearTimeout(timer);
+  }, [bootReady, loginOpen, bots, lastMap]);
 
   const { toggleDesktopSidebar, handleSideResizeStart, handleSideResizeReset } = useAppLayout({
     sideWidth,
@@ -1213,14 +1233,6 @@ export default function App() {
     );
   }
 
-  if (!bootReady && !loginOpen) {
-    return (
-      <div className="dsetup-page">
-        <div className="dsetup-sub">{t('desktopSetupStarting')}</div>
-      </div>
-    );
-  }
-
   const compatNotice =
     serverInfo && serverInfo.protocolVersion > CLIENT_PROTOCOL
       ? (() => {
@@ -1289,6 +1301,9 @@ export default function App() {
           questions={questions}
           filter={filter}
           lang={lang}
+          connecting={!bootReady && !loginOpen}
+          connError={loginOpen ? '' : bootError}
+          onRetryConnect={retryBoot}
           compatNotice={compatNotice}
           updateNotice={updateNotice}
           filterInputRef={filterInputRef}

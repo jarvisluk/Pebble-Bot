@@ -183,6 +183,7 @@ type messageReq struct {
 	Source     string   `json:"source,omitempty"`
 	MediaIDs   []string `json:"mediaIds,omitempty"`
 	Async      bool     `json:"async,omitempty"`
+	Mode       string   `json:"mode,omitempty"`
 }
 
 func runDetached[T any](h *hub.Hub, reqCtx, workCtx context.Context, fn func(context.Context) (T, error)) (res T, err error, disconnected bool) {
@@ -245,6 +246,26 @@ func (s *HTTPServer) handleMessage(w http.ResponseWriter, r *http.Request) {
 		if callerTaskID != "" {
 			workCtx = hub.WithCallerTaskID(workCtx, callerTaskID)
 		}
+		if strings.EqualFold(strings.TrimSpace(req.Mode), hub.DeliveryModeSteer) {
+			receipt, err := s.hub.MessageBotSteer(workCtx, req.FromBotID, botID, req.Message, req.Hop)
+			if err != nil {
+				if errors.Is(err, hub.ErrHubDraining) {
+					writeHubErr(w, err)
+					return
+				}
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+				return
+			}
+			payload := map[string]any{"async": true, "accepted": true, "appliedMode": receipt.AppliedMode}
+			if receipt.MessageID != "" {
+				payload["messageId"] = receipt.MessageID
+			}
+			if receipt.QueueItemID != 0 {
+				payload["queueItemId"] = receipt.QueueItemID
+			}
+			writeJSON(w, http.StatusAccepted, payload)
+			return
+		}
 		if req.Async {
 			task, err := s.hub.MessageBotAsync(workCtx, req.FromBotID, botID, req.Message, req.Hop)
 			if err != nil {
@@ -285,11 +306,12 @@ func (s *HTTPServer) handleMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	opts := hub.SendOptions{
-		Source:   src,
-		MediaIDs: req.MediaIDs,
+		Source:       src,
+		MediaIDs:     req.MediaIDs,
+		DeliveryMode: req.Mode,
 	}
 	if req.Async {
-		res, msgID, accepted, err := s.hub.HandleInputAsync(botID, req.Message, opts)
+		res, receipt, accepted, err := s.hub.HandleInputAsyncWithReceipt(botID, req.Message, opts)
 		if err != nil {
 			if errors.Is(err, hub.ErrHubDraining) {
 				writeHubErr(w, err)
@@ -306,8 +328,14 @@ func (s *HTTPServer) handleMessage(w http.ResponseWriter, r *http.Request) {
 		}
 		if accepted {
 			payload := map[string]any{"async": true, "accepted": true}
-			if msgID != "" {
-				payload["messageId"] = msgID
+			if receipt.MessageID != "" {
+				payload["messageId"] = receipt.MessageID
+			}
+			if receipt.AppliedMode != "" {
+				payload["appliedMode"] = receipt.AppliedMode
+			}
+			if receipt.QueueItemID != 0 {
+				payload["queueItemId"] = receipt.QueueItemID
 			}
 			writeJSON(w, http.StatusAccepted, payload)
 			return
@@ -465,6 +493,109 @@ func (s *HTTPServer) handleInterrupt(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"interrupted": ok})
+}
+
+func (s *HTTPServer) ensureBotQueueAccess(w http.ResponseWriter, r *http.Request, botID string) bool {
+	if p := authPrincipalFromRequest(r); p.Kind == principalScoped && p.BotID != "" && p.BotID != botID {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "scoped token cannot manage another bot's queue"})
+		return false
+	}
+	return true
+}
+
+func (s *HTTPServer) handleBotQueueDelete(w http.ResponseWriter, r *http.Request) {
+	botID := r.PathValue("id")
+	if !s.ensureBotQueueAccess(w, r, botID) {
+		return
+	}
+	itemID, err := strconv.ParseInt(r.PathValue("itemId"), 10, 64)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid queue item id"})
+		return
+	}
+	if err := s.hub.DeleteBotQueueItem(botID, itemID); err != nil {
+		status := http.StatusBadRequest
+		if errors.Is(err, hub.ErrBotNotFound) || errors.Is(err, hub.ErrQueueItemNotFound) {
+			status = http.StatusNotFound
+		}
+		writeJSON(w, status, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *HTTPServer) handleBotQueueUpdate(w http.ResponseWriter, r *http.Request) {
+	botID := r.PathValue("id")
+	if !s.ensureBotQueueAccess(w, r, botID) {
+		return
+	}
+	itemID, err := strconv.ParseInt(r.PathValue("itemId"), 10, 64)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid queue item id"})
+		return
+	}
+	var body struct {
+		Text string `json:"text"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
+		return
+	}
+	item, err := s.hub.UpdateBotQueueItem(botID, itemID, body.Text)
+	if err != nil {
+		status := http.StatusBadRequest
+		if errors.Is(err, hub.ErrBotNotFound) || errors.Is(err, hub.ErrQueueItemNotFound) {
+			status = http.StatusNotFound
+		}
+		writeJSON(w, status, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"item": item})
+}
+
+func (s *HTTPServer) handleBotQueueSteer(w http.ResponseWriter, r *http.Request) {
+	botID := r.PathValue("id")
+	if !s.ensureBotQueueAccess(w, r, botID) {
+		return
+	}
+	itemID, err := strconv.ParseInt(r.PathValue("itemId"), 10, 64)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid queue item id"})
+		return
+	}
+	receipt, err := s.hub.SteerBotQueueItem(r.Context(), botID, itemID)
+	if err != nil {
+		status := http.StatusBadRequest
+		if errors.Is(err, hub.ErrBotNotFound) || errors.Is(err, hub.ErrQueueItemNotFound) {
+			status = http.StatusNotFound
+		}
+		writeJSON(w, status, map[string]any{"error": err.Error()})
+		return
+	}
+	payload := map[string]any{"ok": true, "appliedMode": receipt.AppliedMode}
+	if receipt.MessageID != "" {
+		payload["messageId"] = receipt.MessageID
+	}
+	if receipt.QueueItemID != 0 {
+		payload["queueItemId"] = receipt.QueueItemID
+	}
+	writeJSON(w, http.StatusOK, payload)
+}
+
+func (s *HTTPServer) handleBotQueueResume(w http.ResponseWriter, r *http.Request) {
+	botID := r.PathValue("id")
+	if !s.ensureBotQueueAccess(w, r, botID) {
+		return
+	}
+	if err := s.hub.ResumeBotQueue(botID); err != nil {
+		status := http.StatusBadRequest
+		if errors.Is(err, hub.ErrBotNotFound) {
+			status = http.StatusNotFound
+		}
+		writeJSON(w, status, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 func (s *HTTPServer) handleWebhook(w http.ResponseWriter, r *http.Request) {

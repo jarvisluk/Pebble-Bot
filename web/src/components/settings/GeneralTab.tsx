@@ -1,5 +1,5 @@
 import React from 'react';
-import type { LangPref, ResolvedLang, ServerInfo, ThemePref, UpdateStatus } from '../../types';
+import type { LangPref, ResolvedLang, RunningSendMode, ServerInfo, ThemePref, UpdateStatus } from '../../types';
 import { CLIENT_PROTOCOL, safeHttpsUrl } from '../../lib/api';
 import { translate } from '../../lib/i18n';
 
@@ -7,6 +7,7 @@ interface GeneralTabProps {
   lang: ResolvedLang;
   langPref: LangPref;
   themePref: ThemePref;
+  defaultRunningSendMode: RunningSendMode;
   serverInfo: ServerInfo | null;
   updateStatus: UpdateStatus | null;
   updateChecking: boolean;
@@ -14,6 +15,7 @@ interface GeneralTabProps {
   canApplyUpdate: boolean;
   onThemeChange: (pref: ThemePref) => void;
   onLangChange: (pref: LangPref) => void;
+  onRunningSendModeChange: (mode: RunningSendMode) => Promise<void>;
   onCheckUpdates: () => Promise<void>;
   onApplyUpdate: () => Promise<void>;
   onCancelUpdate: () => Promise<void>;
@@ -41,6 +43,7 @@ export const GeneralTab: React.FC<GeneralTabProps> = ({
   lang,
   langPref,
   themePref,
+  defaultRunningSendMode,
   serverInfo,
   updateStatus,
   updateChecking,
@@ -48,6 +51,7 @@ export const GeneralTab: React.FC<GeneralTabProps> = ({
   canApplyUpdate,
   onThemeChange,
   onLangChange,
+  onRunningSendModeChange,
   onCheckUpdates,
   onApplyUpdate,
   onCancelUpdate,
@@ -188,6 +192,27 @@ export const GeneralTab: React.FC<GeneralTabProps> = ({
                 <option value="system">{t('followSystem')}</option>
                 <option value="zh-CN">简体中文</option>{/* i18n:allow-cjk */}
                 <option value="en">English</option>
+              </select>
+            </div>
+          </div>
+
+          <div className="set-row">
+            <div className="set-row-main">
+              <label htmlFor="sRunningSendMode" className="set-row-lbl">{t('runningSendModeLabel')}</label>
+              <span className="set-row-sub">
+                {defaultRunningSendMode === 'queue'
+                  ? t('runningSendModeQueueDesc')
+                  : t('runningSendModeSteerDesc')}
+              </span>
+            </div>
+            <div className="set-row-ctrl">
+              <select
+                id="sRunningSendMode"
+                value={defaultRunningSendMode}
+                onChange={(e) => void onRunningSendModeChange(e.target.value as RunningSendMode)}
+              >
+                <option value="steer">{t('runningSendModeSteer')}</option>
+                <option value="queue">{t('runningSendModeQueue')}</option>
               </select>
             </div>
           </div>

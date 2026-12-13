@@ -17,7 +17,13 @@ import type {
   StageRef,
   TakeoverRequest,
 } from '../types';
-import { uploadBotAttachment } from '../lib/api';
+import {
+  deleteBotQueueItem,
+  resumeBotQueue,
+  steerBotQueueItem,
+  updateBotQueueItem,
+  uploadBotAttachment,
+} from '../lib/api';
 import { orderMessagesForDisplay } from '../lib/chatTimeline';
 import { countNewSince } from '../lib/chatSearch';
 import { clampPermissionMode, resolveHarnessPermissionModes } from '../lib/composerModel';
@@ -115,7 +121,7 @@ interface ChatViewProps {
   onOpenCreate: () => void;
   onSelectBot?: (id: string) => void;
   onCloseDesktopChat?: () => void;
-  onSendMessage: (text: string, mediaIds?: string[]) => Promise<boolean | void>;
+  onSendMessage: (text: string, mediaIds?: string[], mode?: 'steer' | 'queue') => Promise<boolean | void>;
   onInterrupt: () => Promise<void>;
 }
 
@@ -701,7 +707,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const stopMode = Boolean(activeBot?.busy || activeBot?.compacting) && !hasContent;
   const canSend = stopMode || (hasContent && !hasUploading && !sending && Boolean(activeBot));
 
-  const handleSend = async () => {
+  const handleSend = async (mode?: 'steer' | 'queue') => {
     if (stopMode) {
       await onInterrupt();
       return;
@@ -720,7 +726,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     setSendingByBot((prev) => ({ ...prev, [sendBotId]: (prev[sendBotId] ?? 0) + 1 }));
     let ok = false;
     try {
-      const res = await onSendMessage(text, sentMediaIds);
+      const res = await onSendMessage(text, sentMediaIds, mode);
       ok = res !== false;
     } catch {
       ok = false;
@@ -957,7 +963,40 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 />
               ) : null
             }
+            running={Boolean(activeBot?.busy || activeBot?.compacting)}
+            supportsSteer={Boolean(activeBot?.supportsSteer)}
+            queueHeld={Boolean(activeBot?.queueHeld)}
             queuedCount={activeBot?.queued ?? 0}
+            queuedItems={activeBot?.queuedItems ?? []}
+            defaultRunningSendMode={settings?.defaultRunningSendMode}
+            onResumeQueue={
+              activeBot
+                ? async () => {
+                    await resumeBotQueue(activeBot.id);
+                  }
+                : undefined
+            }
+            onSteerQueueItem={
+              activeBot
+                ? async (itemId) => {
+                    await steerBotQueueItem(activeBot.id, itemId);
+                  }
+                : undefined
+            }
+            onEditQueueItem={
+              activeBot
+                ? async (itemId, text) => {
+                    await updateBotQueueItem(activeBot.id, itemId, text);
+                  }
+                : undefined
+            }
+            onDeleteQueueItem={
+              activeBot
+                ? async (itemId) => {
+                    await deleteBotQueueItem(activeBot.id, itemId);
+                  }
+                : undefined
+            }
             composerWrapRef={composerWrapRef}
             fileInputRef={fileInputRef}
             inputRef={inputRef}

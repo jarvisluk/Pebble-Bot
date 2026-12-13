@@ -1,4 +1,4 @@
-import type { ChatMessage, ServerInfo } from '../types';
+import type { BotStatus, ChatMessage, ServerInfo } from '../types';
 import { isSyntheticLocalMessage, mergeMessageUpdate } from './hubSync.ts';
 
 export const MAX_CACHED_MESSAGES = 200;
@@ -8,6 +8,105 @@ const DB_NAME = 'pebble-chat-cache';
 const DB_VERSION = 1;
 const STORE_NAME = 'bots';
 const SCOPE_INDEX = 'by_scope';
+const BOT_SNAPSHOT_STORAGE_PREFIX = 'pebble.botsSnapshot.v1.';
+
+export interface CachedBotSnapshot {
+  version: number;
+  origin: string;
+  updatedAt: number;
+  bots: BotStatus[];
+  last: Record<string, ChatMessage>;
+}
+
+export function sanitizeCachedBots(bots: BotStatus[]): BotStatus[] {
+  if (!Array.isArray(bots)) return [];
+  return bots
+    .filter((b): b is BotStatus => Boolean(b && typeof b.id === 'string' && b.id))
+    .map((b) => ({
+      ...b,
+      busy: false,
+      compacting: false,
+      queued: 0,
+      liveTurn: undefined,
+    }));
+}
+
+function resolveSnapshotStorageKey(origin?: string): string {
+  const resolved =
+    origin ?? (typeof window !== 'undefined' && window.location?.origin ? window.location.origin : 'local');
+  return `${BOT_SNAPSHOT_STORAGE_PREFIX}${resolved}`;
+}
+
+export function readCachedBotsSnapshot(
+  origin?: string,
+  storage?: Pick<Storage, 'getItem' | 'removeItem'>
+): CachedBotSnapshot | null {
+  const store = storage ?? (typeof localStorage !== 'undefined' ? localStorage : undefined);
+  if (!store) return null;
+  const key = resolveSnapshotStorageKey(origin);
+  try {
+    const raw = store.getItem(key);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<CachedBotSnapshot>;
+    if (parsed.version !== 1 || !Array.isArray(parsed.bots)) {
+      store.removeItem(key);
+      return null;
+    }
+    const bots = sanitizeCachedBots(parsed.bots);
+    const validIds = new Set(bots.map((b) => b.id));
+    const last: Record<string, ChatMessage> = {};
+    if (parsed.last && typeof parsed.last === 'object') {
+      for (const [bid, msg] of Object.entries(parsed.last)) {
+        if (validIds.has(bid) && msg && msg.id && !isSyntheticLocalMessage(msg)) {
+          last[bid] = msg;
+        }
+      }
+    }
+    return {
+      version: 1,
+      origin: typeof parsed.origin === 'string' ? parsed.origin : '',
+      updatedAt: typeof parsed.updatedAt === 'number' ? parsed.updatedAt : 0,
+      bots,
+      last,
+    };
+  } catch {
+    try {
+      store.removeItem(key);
+    } catch {}
+    return null;
+  }
+}
+
+export function writeCachedBotsSnapshot(
+  bots: BotStatus[],
+  last: Record<string, ChatMessage>,
+  origin?: string,
+  storage?: Pick<Storage, 'setItem'>
+): void {
+  const store = storage ?? (typeof localStorage !== 'undefined' ? localStorage : undefined);
+  if (!store) return;
+  const resolved =
+    origin ?? (typeof window !== 'undefined' && window.location?.origin ? window.location.origin : 'local');
+  const key = resolveSnapshotStorageKey(resolved);
+  const cleanBots = sanitizeCachedBots(bots);
+  const validIds = new Set(cleanBots.map((b) => b.id));
+  const cleanLast: Record<string, ChatMessage> = {};
+  for (const [bid, msg] of Object.entries(last || {})) {
+    if (validIds.has(bid) && msg && msg.id && !isSyntheticLocalMessage(msg)) {
+      cleanLast[bid] = msg;
+    }
+  }
+  const snap: CachedBotSnapshot = {
+    version: 1,
+    origin: resolved,
+    updatedAt: Date.now(),
+    bots: cleanBots,
+    last: cleanLast,
+  };
+  try {
+    store.setItem(key, JSON.stringify(snap));
+  } catch {}
+}
 
 export interface CachedBotHistory {
   key: string;

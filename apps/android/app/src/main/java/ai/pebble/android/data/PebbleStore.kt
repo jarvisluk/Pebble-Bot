@@ -311,6 +311,7 @@ class PebbleStore(context: Context) {
     internal var resyncInFlight = false
     internal var resyncPending = false
     internal val persistCacheJobs = mutableMapOf<String, Job>()
+    internal var persistBotSnapshotJob: Job? = null
 
     init {
         L.lang = resolvedLang
@@ -329,6 +330,8 @@ class PebbleStore(context: Context) {
             }
         }
         if (target != null) {
+            prehydrateCachedScope("profile:${target.id}")
+            connState = ConnState.CONNECTING
             initialConnectJob = scope.launch { connectProfile(target) }
         }
     }
@@ -560,6 +563,7 @@ class PebbleStore(context: Context) {
         val scopeKey = activeCacheScope
         if (!isEphemeralSession && !scopeKey.isNullOrEmpty()) {
             scope.launch { chatCache.deleteBot(scopeKey, id) }
+            scheduleBotSnapshotPersist()
         }
         botSteps.remove(id)
         activeBusyBots.remove(id)
@@ -607,6 +611,9 @@ class PebbleStore(context: Context) {
             )
             if (!suppressed) {
                 last[botId] = msg
+                if (!isSyntheticLocalMessage(msg)) {
+                    scheduleBotSnapshotPersist()
+                }
                 if (activeChat != botId) {
                     unread[botId] = (unread[botId] ?: 0) + 1
                 }
@@ -710,7 +717,12 @@ class PebbleStore(context: Context) {
         filename: String,
         mimeType: String,
     ) : InboundAttachmentResponse = uploadAttachmentImpl(botId, bytes, filename, mimeType)
-    suspend fun sendMessage(botId: String, text: String, mediaIds: List<String> = emptyList()) = sendMessageImpl(botId, text, mediaIds)
+    suspend fun sendMessage(botId: String, text: String, mediaIds: List<String> = emptyList(), mode: String? = null): String? =
+        sendMessageImpl(botId, text, mediaIds, mode)
+    suspend fun deleteBotQueueItem(botId: String, itemId: Long) = deleteBotQueueItemImpl(botId, itemId)
+    suspend fun updateBotQueueItem(botId: String, itemId: Long, text: String) = updateBotQueueItemImpl(botId, itemId, text)
+    suspend fun steerBotQueueItem(botId: String, itemId: Long): String? = steerBotQueueItemImpl(botId, itemId)
+    suspend fun resumeBotQueue(botId: String) = resumeBotQueueImpl(botId)
     suspend fun interruptBot(botId: String) : Boolean = interruptBotImpl(botId)
     suspend fun resetBot(botId: String) = resetBotImpl(botId)
     suspend fun botDetail(botId: String) : BotStatus = botDetailImpl(botId)
@@ -780,8 +792,12 @@ class PebbleStore(context: Context) {
     ): BotTask = spawnBotTaskImpl(botId, title, prompt, kind, deviceId, harness, model, permissionMode, workdir, delivery)
     suspend fun fetchTaskEvents(taskId: String, afterSeq: Long = 0L, limit: Int = 200): List<BotTaskEvent> =
         fetchTaskEventsImpl(taskId, afterSeq, limit)
-    suspend fun sendToTask(taskId: String, message: String, mediaIds: List<String> = emptyList()): BotTask =
-        sendToTaskImpl(taskId, message, mediaIds)
+    suspend fun sendToTask(taskId: String, message: String, mediaIds: List<String> = emptyList(), mode: String? = null): BotTask =
+        sendToTaskImpl(taskId, message, mediaIds, mode)
+    suspend fun deleteTaskQueueItem(taskId: String, itemId: Long): BotTask = deleteTaskQueueItemImpl(taskId, itemId)
+    suspend fun updateTaskQueueItem(taskId: String, itemId: Long, text: String): BotTask = updateTaskQueueItemImpl(taskId, itemId, text)
+    suspend fun steerTaskQueueItem(taskId: String, itemId: Long): BotTask = steerTaskQueueItemImpl(taskId, itemId)
+    suspend fun resumeTaskQueue(taskId: String): BotTask = resumeTaskQueueImpl(taskId)
     suspend fun updateTask(taskId: String, patch: Map<String, Any?>): BotTask =
         updateTaskImpl(taskId, patch)
     suspend fun cancelTask(taskId: String): BotTask = cancelTaskImpl(taskId)
@@ -834,6 +850,7 @@ class PebbleStore(context: Context) {
         sessionContext: Map<String, Any?>? = null,
         botUpdates: List<Triple<String, String, String>>,
     ) = saveModelsSettingsImpl(changed, defaultHarness, defaultPermissionMode, defaultModel, defaultModelsPatch, sessionContext, botUpdates)
+    suspend fun setDefaultRunningSendMode(mode: String) = setDefaultRunningSendModeImpl(mode)
     suspend fun saveSessionContext(
         autoRotate: Boolean,
         warmBloatRotate: Boolean = false,

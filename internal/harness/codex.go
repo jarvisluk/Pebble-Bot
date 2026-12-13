@@ -68,6 +68,8 @@ func (h *CodexHarness) PermissionCapabilities() PermissionCapabilities {
 
 func (h *CodexHarness) SupportsCompact() bool { return true }
 
+func (h *CodexHarness) SupportsSteer() bool { return true }
+
 func (h *CodexHarness) Models(context.Context) ([]string, error) {
 	return []string{"gpt-5.4", "gpt-5.3-codex", "gpt-5.2-codex", "o3"}, nil
 }

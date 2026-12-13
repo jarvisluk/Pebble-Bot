@@ -259,17 +259,24 @@ func (h *Hub) maybeEnqueueAutoCompact(
 		respCh:                  make(chan turnResponse, 1),
 	}
 
-	lane.queued.Add(1)
-	select {
-	case <-lane.stopCh:
-		lane.queued.Add(-1)
-		lane.autoCompactQueued.Store(false)
-		return false
-	case lane.ch <- job:
-		return true
-	default:
-		lane.queued.Add(-1)
+	lane.enqueueMu.Lock()
+	if lane.stopping {
+		lane.enqueueMu.Unlock()
 		lane.autoCompactQueued.Store(false)
 		return false
 	}
+	lane.queueMu.Lock()
+	lane.nextMemSeq++
+	lane.pushQueuedLocked(&queuedBotJob{
+		id:           -lane.nextMemSeq,
+		priority:     state.DeliveryPriorityMaintenance,
+		mode:         state.DeliveryModeQueue,
+		createdAt:    now.UTC().Format(time.RFC3339Nano),
+		msgPersisted: true,
+		job:          job,
+	})
+	lane.queueMu.Unlock()
+	lane.enqueueMu.Unlock()
+	lane.signalWake()
+	return true
 }

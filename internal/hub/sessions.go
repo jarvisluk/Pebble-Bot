@@ -37,6 +37,9 @@ func (h *Hub) ResetSession(botID string) (state.SessionRecord, bool, error) {
 		cancel(errTurnUserStopped)
 		h.desktop.CancelTakeoversByBot(botID)
 	}
+	lane.enqueueMu.Lock()
+	h.drainQueuedLaneJobsWithErr(lane, errTurnUserStopped)
+	lane.enqueueMu.Unlock()
 	if h.cancelIsolatedByBot(botID) > 0 {
 		h.desktop.CancelTakeoversByBot(botID)
 	}

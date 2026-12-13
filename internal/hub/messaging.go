@@ -13,13 +13,14 @@ import (
 )
 
 type SendOptions struct {
-	Source    string
-	FromBotID string
-	Hop       int
-	MediaIDs  []string
-	Stage     *state.StageRef
-	OnText    func(chunk string)
-	OnToolUse func(toolName string)
+	Source       string
+	FromBotID    string
+	Hop          int
+	MediaIDs     []string
+	DeliveryMode string
+	Stage        *state.StageRef
+	OnText       func(chunk string)
+	OnToolUse    func(toolName string)
 
 	autoCompact bool
 	displayText string
@@ -686,9 +687,14 @@ func (h *Hub) HandleInput(ctx context.Context, botID, rawInput string, opts Send
 }
 
 func (h *Hub) HandleInputAsync(botID, rawInput string, opts SendOptions) (*harness.TurnResult, string, bool, error) {
+	res, receipt, accepted, err := h.HandleInputAsyncWithReceipt(botID, rawInput, opts)
+	return res, receipt.MessageID, accepted, err
+}
+
+func (h *Hub) HandleInputAsyncWithReceipt(botID, rawInput string, opts SendOptions) (*harness.TurnResult, SendReceipt, bool, error) {
 	input := strings.TrimSpace(rawInput)
 	if res, handled, err := h.handleInstantInput(botID, input, opts); handled {
-		return res, "", false, err
+		return res, SendReceipt{}, false, err
 	}
 
 	dispatchAsk := func(targetID, forwarded string) error {
@@ -731,22 +737,22 @@ func (h *Hub) HandleInputAsync(botID, rawInput string, opts SendOptions) (*harne
 			Goal:  goal,
 		})
 		if err != nil {
-			return nil, "", false, err
+			return nil, SendReceipt{}, false, err
 		}
 		sendOpts := opts
 		sendOpts.displayText = input
-		msgID, err := h.SendAsync(botID, buildCoordinatorDirectivePrompt(*r, goal), sendOpts)
+		receipt, err := h.SendAsyncWithReceipt(botID, buildCoordinatorDirectivePrompt(*r, goal), sendOpts)
 		if err != nil {
-			return nil, "", false, err
+			return nil, SendReceipt{}, false, err
 		}
-		return nil, msgID, true, nil
+		return nil, receipt, true, nil
 	}
 
 	if m := askCmdRe.FindStringSubmatch(input); len(m) == 3 {
 		if err := dispatchAsk(m[1], m[2]); err != nil {
-			return nil, "", false, err
+			return nil, SendReceipt{}, false, err
 		}
-		return nil, "", true, nil
+		return nil, SendReceipt{AppliedMode: AppliedDeliveryQueued}, true, nil
 	}
 
 	if m := mentionBotRe.FindStringSubmatch(input); len(m) == 3 {
@@ -755,29 +761,29 @@ func (h *Hub) HandleInputAsync(botID, rawInput string, opts SendOptions) (*harne
 		if targetID != botID {
 			if _, exists := h.GetBot(targetID); exists {
 				if err := dispatchAsk(targetID, forwarded); err != nil {
-					return nil, "", false, err
+					return nil, SendReceipt{}, false, err
 				}
-				return nil, "", true, nil
+				return nil, SendReceipt{AppliedMode: AppliedDeliveryQueued}, true, nil
 			}
 		}
 		if member, ok := h.findActiveRippleMember(botID, targetID); ok {
-			if _, err := h.SendToTask(h.TurnContext(), member.ID, forwarded); err != nil {
-				return nil, "", false, err
+			if _, err := h.SendToTaskWithOptions(h.TurnContext(), member.ID, forwarded, TaskSendOptions{Mode: opts.DeliveryMode}); err != nil {
+				return nil, SendReceipt{}, false, err
 			}
 			rec, _ := h.store.Get(botID)
 			return &harness.TurnResult{
 				BotID:     botID,
 				SessionID: rec.SessionID,
 				Text:      fmt.Sprintf("Sent directly to @%s (%s).", member.Alias, member.ID),
-			}, "", false, nil
+			}, SendReceipt{}, false, nil
 		}
 	}
 
-	msgID, err := h.SendAsync(botID, input, opts)
+	receipt, err := h.SendAsyncWithReceipt(botID, input, opts)
 	if err != nil {
-		return nil, "", false, err
+		return nil, SendReceipt{}, false, err
 	}
-	return nil, msgID, true, nil
+	return nil, receipt, true, nil
 }
 
 func (h *Hub) MessageBot(ctx context.Context, fromBotID, toBotID, message string, hop int) (*harness.TurnResult, error) {
@@ -845,6 +851,47 @@ func (h *Hub) MessageBot(ctx context.Context, fromBotID, toBotID, message string
 	}
 
 	return res, nil
+}
+
+func (h *Hub) MessageBotSteer(ctx context.Context, fromBotID, toBotID, message string, hop int) (SendReceipt, error) {
+	if fromBotID == toBotID {
+		return SendReceipt{}, fmt.Errorf("bot %q cannot message itself", fromBotID)
+	}
+	hop = h.effectiveCallerHop(fromBotID, callerTaskIDFromContext(ctx), hop)
+	if hop >= MaxBotHopDepth {
+		return SendReceipt{}, fmt.Errorf("bot-to-bot hop limit reached (%d); refusing to avoid runaway loop", MaxBotHopDepth)
+	}
+	if _, ok := h.GetBot(toBotID); !ok {
+		return SendReceipt{}, fmt.Errorf("target bot %q not found", toBotID)
+	}
+	if fromBotID != "" {
+		if _, ok := h.GetBot(fromBotID); ok {
+			var fromSessID string
+			var fromTurn int
+			if h.store != nil {
+				if rec, ok := h.store.Get(fromBotID); ok {
+					fromSessID = rec.ID
+					fromTurn = rec.TurnCount + 1
+				}
+			}
+			h.appendMessage(state.ChatMessage{
+				BotID:     fromBotID,
+				SessionID: fromSessID,
+				Turn:      fromTurn,
+				Role:      "bot_out",
+				From:      "bot:" + fromBotID,
+				To:        "bot:" + toBotID,
+				Text:      message,
+			})
+		}
+	}
+	wrappedPrompt := fmt.Sprintf("[Message from bot:%s]\n%s", fromBotID, message)
+	return h.SendAsyncWithReceipt(toBotID, wrappedPrompt, SendOptions{
+		Source:       "bot:" + fromBotID,
+		FromBotID:    fromBotID,
+		Hop:          hop + 1,
+		DeliveryMode: DeliveryModeSteer,
+	})
 }
 
 func (h *Hub) MessageBotAsync(ctx context.Context, fromBotID, toBotID, message string, hop int) (*state.BotTask, error) {
@@ -926,177 +973,15 @@ func (h *Hub) MessageBotAsyncWithDelivery(ctx context.Context, fromBotID, toBotI
 	})
 }
 
-func (h *Hub) enqueueTurnJob(ctx context.Context, botID, prompt string, opts SendOptions, withResp, blocking bool) (*botLane, turnJob, string, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	if blocking {
-		select {
-		case <-ctx.Done():
-			return nil, turnJob{}, "", ctx.Err()
-		default:
-		}
-	}
-	fromActive := opts.FromBotID != "" && h.isBotActiveForDrain(opts.FromBotID)
-	if h.IsDraining() && opts.Hop == 0 && !fromActive {
-		return nil, turnJob{}, "", ErrHubDraining
-	}
-	h.lanesMu.RLock()
-	lane, ok := h.lanes[botID]
-	laneBot := config.BotConfig{}
-	if ok {
-		laneBot = lane.bot
-	}
-	h.lanesMu.RUnlock()
-	if !ok {
-		return nil, turnJob{}, "", fmt.Errorf("bot %q not found: %w", botID, ErrBotNotFound)
-	}
-
-	select {
-	case <-lane.stopCh:
-		return nil, turnJob{}, "", ErrHubClosed
-	default:
-	}
-	if lane.slots != nil {
-		if blocking {
-			select {
-			case lane.slots <- struct{}{}:
-			case <-ctx.Done():
-				return nil, turnJob{}, "", ctx.Err()
-			case <-lane.stopCh:
-				return nil, turnJob{}, "", ErrHubClosed
-			}
-		} else {
-			select {
-			case lane.slots <- struct{}{}:
-			case <-lane.stopCh:
-				return nil, turnJob{}, "", ErrHubClosed
-			default:
-				return nil, turnJob{}, "", fmt.Errorf("bot %q: %w", botID, ErrBotQueueFull)
-			}
-		}
-	}
-	releaseSlot := func() {
-		if lane.slots != nil {
-			select {
-			case <-lane.slots:
-			default:
-			}
-		}
-	}
-
-	fromActive = opts.FromBotID != "" && h.isBotActiveForDrain(opts.FromBotID)
-
-	lane.enqueueMu.Lock()
-	if lane.stopping {
-		lane.enqueueMu.Unlock()
-		releaseSlot()
-		return nil, turnJob{}, "", ErrHubClosed
-	}
-	if blocking && ctx.Err() != nil {
-		lane.enqueueMu.Unlock()
-		releaseSlot()
-		return nil, turnJob{}, "", ctx.Err()
-	}
-	if h.IsDraining() && opts.Hop == 0 && !fromActive {
-		lane.enqueueMu.Unlock()
-		releaseSlot()
-		return nil, turnJob{}, "", ErrHubDraining
-	}
-
-	role := "user"
-	from := opts.Source
-	to := ""
-	if from == "" {
-		from = "user"
-	}
-	if opts.FromBotID != "" {
-		role = "bot_in"
-		from = "bot:" + opts.FromBotID
-		to = "bot:" + botID
-	}
-
-	var queuedSessID string
-	var queuedTurn int
-	if h.store != nil {
-		if sess, err := h.store.EnsureActiveSession(botID, laneBot.Harness, laneBot.Model); err == nil {
-			h.onActiveSessionEnsured(botID, sess, laneBot.Harness, laneBot.Model)
-			queuedSessID = sess.ID
-			queuedTurn = sess.TurnCount + 1
-		}
-	}
-	var media []state.MessageMedia
-	var atts []harness.Attachment
-	if len(opts.MediaIDs) > 0 {
-		h.inboundAttsMu.Lock()
-		for _, id := range opts.MediaIDs {
-			if entry, ok := h.inboundAtts[id]; ok {
-				media = append(media, entry.media)
-				atts = append(atts, entry.att)
-			}
-		}
-		h.inboundAttsMu.Unlock()
-	}
-
-	persistedText := prompt
-	if strings.TrimSpace(opts.displayText) != "" {
-		persistedText = opts.displayText
-	}
-
-	var userMsg state.ChatMessage
-	internalWakeup := isInternalSystemWakeupSource(opts)
-	if internalWakeup {
-		userMsg = h.appendInternalMessage(state.ChatMessage{
-			BotID:     botID,
-			SessionID: queuedSessID,
-			Turn:      queuedTurn,
-			From:      from,
-			To:        to,
-			Text:      persistedText,
-			Media:     media,
-		})
-	} else {
-		userMsg = h.appendMessage(state.ChatMessage{
-			BotID:     botID,
-			SessionID: queuedSessID,
-			Turn:      queuedTurn,
-			Role:      role,
-			From:      from,
-			To:        to,
-			Text:      persistedText,
-			Media:     media,
-		})
-	}
-
-	jobUserMsgID := userMsg.ID
-	if internalWakeup {
-		jobUserMsgID = ""
-	}
-	job := turnJob{
-		ctx:             ctx,
-		prompt:          prompt,
-		attachments:     atts,
-		opts:            opts,
-		userMsgID:       jobUserMsgID,
-		queuedSessionID: queuedSessID,
-	}
-	if withResp {
-		job.respCh = make(chan turnResponse, 1)
-	}
-	lane.queued.Add(1)
-	lane.ch <- job
-	lane.enqueueMu.Unlock()
-
-	h.emitStatus(lane)
-	h.notifyDrainState()
-	return lane, job, userMsg.ID, nil
-}
-
 func (h *Hub) Send(ctx context.Context, botID, prompt string, opts SendOptions) (*harness.TurnResult, error) {
-	lane, job, _, err := h.enqueueTurnJob(ctx, botID, prompt, opts, true, true)
+	lane, qJob, _, err := h.enqueueOrSteerBot(ctx, botID, prompt, opts, true, true)
 	if err != nil {
 		return nil, err
 	}
+	if qJob == nil {
+		return &harness.TurnResult{BotID: botID}, nil
+	}
+	job := qJob.job
 
 	select {
 	case resp := <-job.respCh:
@@ -1116,11 +1001,19 @@ func (h *Hub) Send(ctx context.Context, botID, prompt string, opts SendOptions) 
 var ErrBotQueueFull = errors.New("bot message queue is full")
 
 func (h *Hub) SendAsync(botID, prompt string, opts SendOptions) (string, error) {
-	_, _, msgID, err := h.enqueueTurnJob(h.TurnContext(), botID, prompt, opts, false, false)
+	receipt, err := h.SendAsyncWithReceipt(botID, prompt, opts)
 	if err != nil {
 		return "", err
 	}
-	return msgID, nil
+	return receipt.MessageID, nil
+}
+
+func (h *Hub) SendAsyncWithReceipt(botID, prompt string, opts SendOptions) (SendReceipt, error) {
+	_, _, receipt, err := h.enqueueOrSteerBot(h.TurnContext(), botID, prompt, opts, false, false)
+	if err != nil {
+		return SendReceipt{}, err
+	}
+	return receipt, nil
 }
 
 func (h *Hub) Interrupt(botID string) (bool, error) {
@@ -1130,6 +1023,13 @@ func (h *Hub) Interrupt(botID string) (bool, error) {
 	if !ok {
 		return false, fmt.Errorf("bot %q not found", botID)
 	}
+	lane.stopRequested.Store(true)
+	lane.steer.end()
+	lane.queueMu.Lock()
+	if len(lane.pendingJobs) > 0 {
+		lane.queueHeld.Store(true)
+	}
+	lane.queueMu.Unlock()
 	lane.cancelMu.Lock()
 	cancel := lane.cancel
 	lane.cancelMu.Unlock()
@@ -1148,6 +1048,7 @@ func (h *Hub) Interrupt(botID string) (bool, error) {
 		h.cancelMainSessionApprovalsByBot(botID)
 		h.cancelMainSessionQuestionsByBot(botID)
 	}
+	h.emitStatus(lane)
 	return interrupted, nil
 }
 

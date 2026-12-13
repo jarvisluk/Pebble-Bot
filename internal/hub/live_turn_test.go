@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -804,5 +805,182 @@ func TestLiveTurnNoReplyStaysSilent(t *testing.T) {
 	}
 	if len(msgs) != 1 || msgs[0].Role != "user" {
 		t.Fatalf("NO_REPLY turn must emit no visible assistant/agent_reply bubble, got %+v", msgs)
+	}
+}
+
+func TestQueuedSameSessionTurnReassignedAndBroadcast(t *testing.T) {
+	t.Parallel()
+	turn1Started := make(chan struct{})
+	releaseTurn1 := make(chan struct{})
+	var callNum int
+	th := &taskTestHarness{
+		kind: "queue-turn",
+		fn: func(_ context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+			callNum++
+			if callNum == 1 {
+				close(turn1Started)
+				<-releaseTurn1
+				return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "rt-1", Text: "first done"}, nil
+			}
+			return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "rt-1", Text: "second done"}, nil
+		},
+	}
+	tmp := t.TempDir()
+	store, err := state.NewStore(filepath.Join(tmp, "state", "hub.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg := harness.NewRegistry()
+	reg.Register(th)
+	cfg := &config.HubConfig{
+		ProjectRoot: tmp,
+		SharedDir:   filepath.Join(tmp, "workspaces", "_shared"),
+		StateFile:   filepath.Join(tmp, "state", "hub.db"),
+		Bots: []config.BotConfig{
+			{ID: "alpha", Name: "Alpha", Workspace: filepath.Join(tmp, "workspaces", "alpha"), Harness: "queue-turn", Model: "m1"},
+		},
+	}
+	h := New(cfg, store, nil, reg)
+	t.Cleanup(func() { h.Close() })
+
+	subID, ch := h.Subscribe()
+	defer h.Unsubscribe(subID)
+
+	done1 := make(chan error, 1)
+	go func() {
+		_, err := h.Send(context.Background(), "alpha", "first prompt", SendOptions{Source: "web"})
+		done1 <- err
+	}()
+	<-turn1Started
+
+	done2 := make(chan error, 1)
+	go func() {
+		_, err := h.Send(context.Background(), "alpha", "second prompt", SendOptions{Source: "web"})
+		done2 <- err
+	}()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		sts, _ := h.Status("alpha")
+		if len(sts) == 1 && sts[0].Queued == 1 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	close(releaseTurn1)
+	if err := <-done1; err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done2; err != nil {
+		t.Fatal(err)
+	}
+
+	msgs, err := h.Messages("alpha", 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var secondUser state.ChatMessage
+	for _, m := range msgs {
+		if m.Role == "user" && m.Text == "second prompt" {
+			secondUser = m
+			break
+		}
+	}
+	if secondUser.ID == "" || secondUser.Turn != 2 {
+		t.Fatalf("expected queued second user prompt reassigned to turn=2, got %+v", secondUser)
+	}
+
+	evts := drainEvents(ch, 200*time.Millisecond)
+	var sawTurn2 bool
+	for _, ev := range evts {
+		if ev.Type != "message_updated" && ev.Type != "message" {
+			continue
+		}
+		var m state.ChatMessage
+		if json.Unmarshal(mustJSON(ev.Payload), &m) == nil && m.ID == secondUser.ID && m.Turn == 2 {
+			sawTurn2 = true
+			break
+		}
+	}
+	if !sawTurn2 {
+		t.Fatalf("expected message or message_updated SSE for queued user prompt %s turn=2", secondUser.ID)
+	}
+}
+
+func TestResetSessionDrainsQueuedTurns(t *testing.T) {
+	t.Parallel()
+	turn1Started := make(chan struct{})
+	var executed []string
+	var mu sync.Mutex
+	th := &taskTestHarness{
+		kind: "reset-drain",
+		fn: func(ctx context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+			mu.Lock()
+			executed = append(executed, opts.Prompt)
+			mu.Unlock()
+			if opts.Prompt == "first" {
+				close(turn1Started)
+				<-ctx.Done()
+				return nil, ctx.Err()
+			}
+			return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "rt-2", Text: "ok"}, nil
+		},
+	}
+	tmp := t.TempDir()
+	store, err := state.NewStore(filepath.Join(tmp, "state", "hub.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg := harness.NewRegistry()
+	reg.Register(th)
+	cfg := &config.HubConfig{
+		ProjectRoot: tmp,
+		SharedDir:   filepath.Join(tmp, "workspaces", "_shared"),
+		StateFile:   filepath.Join(tmp, "state", "hub.db"),
+		Bots: []config.BotConfig{
+			{ID: "alpha", Name: "Alpha", Workspace: filepath.Join(tmp, "workspaces", "alpha"), Harness: "reset-drain", Model: "m1"},
+		},
+	}
+	h := New(cfg, store, nil, reg)
+	t.Cleanup(func() { h.Close() })
+
+	go func() {
+		_, _ = h.Send(context.Background(), "alpha", "first", SendOptions{Source: "web"})
+	}()
+	<-turn1Started
+
+	errCh := make(chan error, 1)
+	go func() {
+		_, err := h.Send(context.Background(), "alpha", "stale queued", SendOptions{Source: "web"})
+		errCh <- err
+	}()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		sts, _ := h.Status("alpha")
+		if len(sts) == 1 && sts[0].Queued == 1 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	if _, _, err := h.ResetSession("alpha"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-errCh:
+		if err == nil {
+			t.Fatalf("expected queued turn cancelled by ResetSession, got nil error")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for drained queued turn")
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	for _, p := range executed {
+		if p == "stale queued" {
+			t.Fatalf("queued turn from pre-reset session must not execute after ResetSession, executed=%v", executed)
+		}
 	}
 }

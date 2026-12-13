@@ -47,6 +47,9 @@ interface SidebarProps {
   questions: PendingQuestion[];
   filter: string;
   lang: ResolvedLang;
+  connecting?: boolean;
+  connError?: string;
+  onRetryConnect?: () => void;
   compatNotice?: { required: boolean; text: string } | null;
   updateNotice?: { version: string; url: string; text: string } | null;
   filterInputRef: React.RefObject<HTMLInputElement | null>;
@@ -88,6 +91,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
   questions,
   filter,
   lang,
+  connecting = false,
+  connError = '',
+  onRetryConnect,
   compatNotice,
   updateNotice,
   filterInputRef,
@@ -189,6 +195,24 @@ export const Sidebar: React.FC<SidebarProps> = ({
           />
         </label>
         <nav id="bots" className="list">
+          {(connecting || connError) && (
+            <div className={`note compat-note${connError ? ' compat-note-warn' : ''}`} data-testid="connection-banner">
+              <div className="compat-note-row">
+                <span>
+                  {connError
+                    ? connError === 'failed'
+                      ? t('offline')
+                      : connError
+                    : t('desktopSetupStarting')}
+                </span>
+                {connError && onRetryConnect && (
+                  <button type="button" className="mp" onClick={onRetryConnect}>
+                    {t('retryConnect')}
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
           {compatNotice && (
             <div className={`note compat-note${compatNotice.required ? ' compat-note-warn' : ''}`}>
               <div className="compat-note-row">
@@ -236,7 +260,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </div>
           )}
           {filteredBots.length === 0 ? (
-            <div className="none">{q ? t('noMatchedBots') : t('noBotsYetSide')}</div>
+            q || (!connecting && !connError) ? (
+              <div className="none">{q ? t('noMatchedBots') : t('noBotsYetSide')}</div>
+            ) : null
           ) : (
             filteredBots.map((b) => {
               const count = unread[b.id] || 0;

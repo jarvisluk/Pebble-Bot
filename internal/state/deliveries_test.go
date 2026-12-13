@@ -1,6 +1,7 @@
 package state
 
 import (
+	"database/sql"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -284,5 +285,46 @@ func TestRecoverInFlightDeliveriesOnStartup(t *testing.T) {
 		if err != nil || len(rem) != 0 {
 			t.Fatalf("expected 0 pending for terminal/orphan task %s, got %+v err=%v", tid, rem, err)
 		}
+	}
+}
+
+func TestLegacyAgentDeliveriesSchemaMigration(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "hub.db")
+	raw, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = raw.Exec(`
+CREATE TABLE agent_deliveries (
+  id           INTEGER PRIMARY KEY AUTOINCREMENT,
+  target_kind  TEXT NOT NULL,
+  target_id    TEXT NOT NULL,
+  source       TEXT NOT NULL DEFAULT '',
+  board_seq    INTEGER NOT NULL DEFAULT 0,
+  payload_json TEXT NOT NULL DEFAULT '{}',
+  status       TEXT NOT NULL DEFAULT 'pending',
+  dispatch_seq INTEGER NOT NULL DEFAULT 0,
+  created_at   TEXT NOT NULL,
+  updated_at   TEXT NOT NULL DEFAULT ''
+);
+INSERT INTO agent_deliveries(target_kind, target_id, source, payload_json, status, created_at, updated_at)
+VALUES ('bot', 'alpha', 'web', '{"text":"legacy"}', 'pending', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
+`)
+	_ = raw.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	st, err := NewStore(dbPath)
+	if err != nil {
+		t.Fatalf("NewStore on legacy agent_deliveries DB failed: %v", err)
+	}
+	defer st.Close()
+
+	list, err := st.ListPendingDeliveries(DeliveryTargetBot, "alpha", 10)
+	if err != nil || len(list) != 1 || list[0].Priority != DeliveryPriorityUser || list[0].Mode != "queue" {
+		t.Fatalf("unexpected migrated delivery row: %+v err=%v", list, err)
 	}
 }

@@ -518,6 +518,16 @@ struct LiveTurn: Codable, Hashable {
     }
 }
 
+struct QueuedItem: Codable, Identifiable, Hashable {
+    var id: Int64
+    var text: String
+    var mode: String
+    var priority: Int
+    var source: String?
+    var createdAt: String?
+    var mediaCount: Int?
+}
+
 struct BotStatus: Codable, Identifiable, Hashable {
     var id: String
     var name: String?
@@ -538,7 +548,10 @@ struct BotStatus: Codable, Identifiable, Hashable {
     var archivedSessions: Int?
     var busy: Bool?
     var compacting: Bool?
+    var supportsSteer: Bool?
     var queued: Int?
+    var queueHeld: Bool?
+    var queuedItems: [QueuedItem]?
     var session: SessionRecord?
     var sessionContext: SessionContextConfig?
     var liveTurn: LiveTurn?
@@ -1060,6 +1073,7 @@ struct SettingsData: Codable {
     var desktopModel: String?
     var defaultHarness: String?
     var defaultPermissionMode: String?
+    var defaultRunningSendMode: String?
     var defaultModel: String?
     var defaultModels: [String: String]?
     var sharedUserMd: String?
@@ -1763,6 +1777,12 @@ struct BotTask: Codable, Identifiable, Hashable {
     var startedAt: String?
     var finishedAt: String?
     var injectedAt: String?
+    var supportsSteer: Bool?
+    var queued: Int?
+    var queueHeld: Bool?
+    var queuedItems: [QueuedItem]?
+    var appliedMode: String?
+    var queueItemId: Int64?
 
     var displayTitle: String {
         let t = (title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1920,7 +1940,14 @@ struct ModelsResp: Decodable {
     var models: [String]?
     var modelNames: [String: String]?
 }
-struct TextResp: Decodable { var text: String? }
+struct TextResp: Decodable {
+    var text: String?
+    var appliedMode: String?
+    var queueItemId: Int64?
+}
+struct TaskQueueUpdateResp: Decodable {
+    var task: BotTask
+}
 struct InterruptResp: Decodable { var interrupted: Bool? }
 struct OkResp: Decodable { var ok: Bool?; var output: String?; var error: String? }
 struct ActiveDesktopTarget: Codable, Equatable {

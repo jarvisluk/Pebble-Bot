@@ -137,6 +137,8 @@ func (h *PiHarness) PermissionCapabilities() PermissionCapabilities {
 
 func (h *PiHarness) SupportsCompact() bool { return true }
 
+func (h *PiHarness) SupportsSteer() bool { return true }
+
 func (h *PiHarness) ListCommands(_ context.Context, bot config.BotConfig) ([]SlashCommand, error) {
 	builtins := []SlashCommand{
 		{Name: "compact", Description: "Compact current session context", Source: "harness"},
@@ -791,10 +793,30 @@ func (h *PiHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, 
 	}
 	defer cancelAllForms()
 
+	steerCh := opts.SteerCh
+	if opts.isTextOnly() {
+		steerCh = nil
+	}
+	pendingSteers := make(map[string]chan error)
+	failPendingSteers := func(err error) {
+		for id, ch := range pendingSteers {
+			if ch != nil {
+				select {
+				case ch <- err:
+				default:
+				}
+			}
+			delete(pendingSteers, id)
+		}
+	}
+	defer failPendingSteers(ErrSteerTurnInactive)
+
 	for {
 		select {
 		case <-ctxDone(ctx, interrupted):
 			interrupted = true
+			steerCh = nil
+			failPendingSteers(ErrSteerTurnInactive)
 			cancelAllForms()
 			if err := p.send(map[string]any{"type": "abort"}); err != nil {
 				partial.Text = strings.Join(texts, "\n")
@@ -812,6 +834,48 @@ func (h *PiHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, 
 				return partial, &InterruptedAfterError{Cause: fmt.Sprintf("pi interrupted after error for bot %q: %s", bot.ID, lastErr)}
 			}
 			return partial, ctxErr(ctx, bot.ID, bot.TimeoutSec)
+		case req, ok := <-steerCh:
+			if !ok {
+				steerCh = nil
+				continue
+			}
+			if interrupted {
+				if req.ResultCh != nil {
+					select {
+					case req.ResultCh <- ErrSteerTurnInactive:
+					default:
+					}
+				}
+				continue
+			}
+			p.seq++
+			reqID := fmt.Sprintf("hub-steer-%d", p.seq)
+			steerMsg := map[string]any{
+				"id":      reqID,
+				"type":    "steer",
+				"message": AppendAttachmentContext(req.Prompt, req.Attachments),
+			}
+			var sImgs []map[string]any
+			for _, img := range readImageAttachments(req.Attachments) {
+				sImgs = append(sImgs, map[string]any{
+					"type":     "image",
+					"data":     img.DataB64,
+					"mimeType": img.MimeType,
+				})
+			}
+			if len(sImgs) > 0 {
+				steerMsg["images"] = sImgs
+			}
+			if sendErr := p.send(steerMsg); sendErr != nil {
+				if req.ResultCh != nil {
+					select {
+					case req.ResultCh <- sendErr:
+					default:
+					}
+				}
+				continue
+			}
+			pendingSteers[reqID] = req.ResultCh
 		case line, ok := <-p.lines:
 			if !ok {
 				partial.Text = strings.Join(texts, "\n")
@@ -823,6 +887,27 @@ func (h *PiHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, 
 				continue
 			}
 			switch evt.Type {
+			case "response":
+				if ch, exists := pendingSteers[evt.ID]; exists {
+					delete(pendingSteers, evt.ID)
+					if ch != nil {
+						if evt.Success {
+							select {
+							case ch <- nil:
+							default:
+							}
+						} else {
+							msg := strings.TrimSpace(evt.Error)
+							if msg == "" {
+								msg = "steer rejected"
+							}
+							select {
+							case ch <- fmt.Errorf("pi steer rejected: %s", msg):
+							default:
+							}
+						}
+					}
+				}
 			case "message_update":
 				if evt.AME != nil && evt.AME.Type == "text_delta" && opts.OnText != nil {
 					opts.OnText(evt.AME.Delta)

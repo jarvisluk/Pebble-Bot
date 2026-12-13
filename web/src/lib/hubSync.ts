@@ -77,7 +77,36 @@ export function mergeFetchedMessages(
     }
   }
   if (!replacedAny && preserved.length === 0) return fetched;
-  return preserved.length === 0 ? mergedFetched : [...mergedFetched, ...preserved];
+  if (preserved.length === 0) return mergedFetched;
+  const out = [...mergedFetched];
+  for (const m of preserved) {
+    if (m.role === 'context_rotation' && m.sessionId && (m.turn ?? 0) === 0) {
+      const insertAt = out.findIndex(
+        (x) => x.sessionId === m.sessionId && x.role !== 'context_rotation'
+      );
+      if (insertAt >= 0) {
+        out.splice(insertAt, 0, m);
+        continue;
+      }
+    }
+    if (isSyntheticLocalMessage(m) && m.createdAt) {
+      const mTs = Date.parse(m.createdAt);
+      if (Number.isFinite(mTs)) {
+        let insertAt = out.length;
+        for (let i = 0; i < out.length; i += 1) {
+          const t = Date.parse(out[i].createdAt || '');
+          if (Number.isFinite(t) && t > mTs) {
+            insertAt = i;
+            break;
+          }
+        }
+        out.splice(insertAt, 0, m);
+        continue;
+      }
+    }
+    out.push(m);
+  }
+  return out;
 }
 
 export function appendBoundedTaskChunk(

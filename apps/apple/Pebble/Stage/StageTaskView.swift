@@ -408,7 +408,29 @@ struct StageTaskView: View {
                         }
                         worktreeFeedbackBanner(inForm: false)
 
+                        let subBotLiveIdx: Int = running
+                            ? findSubBotLiveInsertIndex(
+                                count: items.count,
+                                isUserAt: { if case .user = items[$0] { return true }; return false },
+                                isRunContentAt: { if case .steps = items[$0] { return true }; return false },
+                                isBarrierAt: {
+                                    switch items[$0] {
+                                    case .assistant, .error: return true
+                                    case .user, .steps: return false
+                                    }
+                                }
+                            )
+                            : items.count
+
                         ForEach(Array(items.enumerated()), id: \.element.id) { idx, item in
+                            if running && idx == subBotLiveIdx {
+                                subBotLiveStatusView(
+                                    avatarSeed: avatarSeed,
+                                    parentColorHex: parentColorHex,
+                                    liveTool: liveTool,
+                                    liveStream: liveStream
+                                )
+                            }
                             if let stamp = stampText(at: idx, in: items) {
                                 Text(stamp)
                                     .font(AppFont.font(.caption))
@@ -590,24 +612,13 @@ struct StageTaskView: View {
                             }
                         }
 
-                        if running {
-                            VStack(alignment: .leading, spacing: 8) {
-                                HStack(spacing: 8) {
-                                    BotAvatar(id: avatarSeed, size: 24, color: parentColorHex, busy: true, subBot: true)
-                                    ProgressView()
-                                        .controlSize(platformInlineProgressControlSize)
-                                        .fixedSize()
-                                    Text(!liveTool.isEmpty ? hub.t("callingTool", ["tool": liveTool]) : hub.t("subBotWorking"))
-                                        .font(AppFont.font(.secondary, weight: .semibold))
-                                        .foregroundStyle(p.busyInk)
-                                        .lineLimit(1)
-                                }
-                                if !liveStream.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                                    MarkdownText(text: liveStream)
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                }
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                        if running && subBotLiveIdx >= items.count {
+                            subBotLiveStatusView(
+                                avatarSeed: avatarSeed,
+                                parentColorHex: parentColorHex,
+                                liveTool: liveTool,
+                                liveStream: liveStream
+                            )
                         }
 
                         if let apr = matchingApproval {
@@ -652,6 +663,7 @@ struct StageTaskView: View {
                 }
                 .hubChatScrollAnchor()
                 .scrollDismissesKeyboard(.interactively)
+                .hubDismissKeyboardOnTap()
                 .hubSmoothScrollToBottom(
                     trigger: jumpToBottomSeq,
                     reduceMotion: reduceMotion,
@@ -763,8 +775,12 @@ struct StageTaskView: View {
                             runtimeOverride: runtimeOverride,
                             placeholderOverride: hub.t("subBotComposerPh", ["name": displayName]),
                             openSettingsTrigger: openSettingsTrigger,
-                            onCustomSend: { text, mediaIds in
-                                let updated = try await hub.sendToTask(taskId, message: text, mediaIds: mediaIds)
+                            supportsSteerOverride: t?.supportsSteer == true,
+                            queuedCountOverride: t?.queued ?? 0,
+                            queueHeldOverride: t?.queueHeld == true,
+                            queuedItemsOverride: t?.queuedItems ?? [],
+                            onCustomSend: { text, mediaIds, mode in
+                                let updated = try await hub.sendToTask(taskId, message: text, mediaIds: mediaIds, mode: mode)
                                 fallbackTask = updated
                                 await refreshEventsIncremental()
                             },
@@ -772,6 +788,24 @@ struct StageTaskView: View {
                                 let updated = try await hub.cancelTask(taskId)
                                 fallbackTask = updated
                                 await refreshEventsIncremental()
+                            },
+                            onCustomResumeQueue: {
+                                let updated = try await hub.resumeTaskQueue(taskId)
+                                fallbackTask = updated
+                                await refreshEventsIncremental()
+                            },
+                            onCustomSteerQueueItem: { itemId in
+                                let updated = try await hub.steerTaskQueueItem(taskId, itemId: itemId)
+                                fallbackTask = updated
+                                await refreshEventsIncremental()
+                            },
+                            onCustomEditQueueItem: { itemId, text in
+                                let updated = try await hub.updateTaskQueueItem(taskId, itemId: itemId, text: text)
+                                fallbackTask = updated
+                            },
+                            onCustomDeleteQueueItem: { itemId in
+                                let updated = try await hub.deleteTaskQueueItem(taskId, itemId: itemId)
+                                fallbackTask = updated
                             },
                             onCustomUpdateRuntime: { patch in
                                 let updated = try await hub.updateTask(taskId, patch)
@@ -1434,6 +1468,32 @@ struct StageTaskView: View {
             )
         }
         return out
+    }
+
+    @ViewBuilder
+    private func subBotLiveStatusView(
+        avatarSeed: String,
+        parentColorHex: String?,
+        liveTool: String,
+        liveStream: String
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                BotAvatar(id: avatarSeed, size: 24, color: parentColorHex, busy: true, subBot: true)
+                ProgressView()
+                    .controlSize(platformInlineProgressControlSize)
+                    .fixedSize()
+                Text(!liveTool.isEmpty ? hub.t("callingTool", ["tool": liveTool]) : hub.t("subBotWorking"))
+                    .font(AppFont.font(.secondary, weight: .semibold))
+                    .foregroundStyle(p.busyInk)
+                    .lineLimit(1)
+            }
+            if !liveStream.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                MarkdownText(text: liveStream)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func formatStep(_ ev: BotTaskEvent) -> (String, String?) {

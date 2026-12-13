@@ -63,7 +63,14 @@ type AgentOptions struct {
 	VersionOverride              string
 	MeshPeerID                   string
 	MeshListenAddrs              []string
+	EmbedProvider                EmbedProvider
 	OnUpdateRestart              func(update.RestartRequest)
+}
+
+type EmbedProvider interface {
+	InstalledModelIDs() []string
+	IsWarm(modelID string) bool
+	Embed(ctx context.Context, modelID string, inputs []string) ([][]float32, error)
 }
 
 type AgentStatus struct {
@@ -147,6 +154,7 @@ type Agent struct {
 	mu                sync.Mutex
 	enabled           bool
 	name              string
+	embedProvider     EmbedProvider
 	priorityTier      string
 	priorityWeight    int
 	onBatteryFunc     func() bool
@@ -238,6 +246,7 @@ func NewAgent(opts AgentOptions) *Agent {
 		onUpdateRestart:       opts.OnUpdateRestart,
 		enabled:               opts.Enabled,
 		name:                  name,
+		embedProvider:         opts.EmbedProvider,
 		priorityTier:          prioTier,
 		priorityWeight:        prioWeight,
 		onBatteryFunc:         opts.OnBatteryFunc,
@@ -857,7 +866,30 @@ func (a *Agent) capabilities() []string {
 	if a.autoUpdate && a.nodeInstallTarget().Supported {
 		caps = append(caps, protocol.CapNodeSelfUpdate)
 	}
+	if models, _ := a.snapshotEmbedding(); len(models) > 0 {
+		caps = append(caps, protocol.CapNodeEmbedding)
+	}
 	return protocol.NormalizeCapabilities(caps)
+}
+
+func (a *Agent) SetEmbedProvider(p EmbedProvider) {
+	a.mu.Lock()
+	a.embedProvider = p
+	a.mu.Unlock()
+}
+
+func (a *Agent) snapshotEmbedding() ([]string, bool) {
+	a.mu.Lock()
+	p := a.embedProvider
+	a.mu.Unlock()
+	if p == nil {
+		return nil, false
+	}
+	models := p.InstalledModelIDs()
+	if len(models) == 0 {
+		return nil, false
+	}
+	return append([]string(nil), models...), p.IsWarm("")
 }
 
 func (a *Agent) pollOnce(ctx context.Context) (*Command, int, error) {
@@ -879,6 +911,7 @@ func (a *Agent) pollOnce(ctx context.Context) (*Command, int, error) {
 	if ver == "" {
 		ver = protocol.AppVersion
 	}
+	embedModels, embedWarm := a.snapshotEmbedding()
 	payload, _ := json.Marshal(PollRequest{
 		ID:                  a.nodeID,
 		Name:                name,
@@ -902,6 +935,8 @@ func (a *Agent) pollOnce(ctx context.Context) (*Command, int, error) {
 		Workspaces:          a.snapshotWorkspaces(),
 		MeshPeerID:          meshPeerID,
 		MeshListenAddrs:     meshListenAddrs,
+		EmbeddingModels:     embedModels,
+		EmbeddingWarm:       embedWarm,
 	})
 	reqCtx, cancel := context.WithTimeout(ctx, 35*time.Second)
 	defer cancel()
@@ -1001,11 +1036,13 @@ func (a *Agent) execute(ctx context.Context, cmd Command) Result {
 	if err != nil {
 		return Result{OK: false, Error: err.Error()}
 	}
-	if !a.hasPerm(reqPerm) {
+	if reqPerm != "" && !a.hasPerm(reqPerm) {
 		return Result{OK: false, Error: fmt.Sprintf("%q permission is not enabled on this host", PermLabel(reqPerm))}
 	}
 
 	switch cmd.Action {
+	case "embed":
+		return a.execEmbed(ctx, cmd.Args)
 	case "exec":
 		return a.execShell(ctx, cmd.Args)
 	case "file_read":

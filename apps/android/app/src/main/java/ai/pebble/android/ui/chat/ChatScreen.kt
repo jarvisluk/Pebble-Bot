@@ -232,6 +232,10 @@ fun ChatScreen(
         runCatching { store.loadMessages(botId) }
         runCatching { store.fetchBotTasks(botId) }
         runCatching { store.fetchBotRipples(botId) }
+    }
+
+    LaunchedEffect(botId, store.isConnected) {
+        if (!store.isConnected) return@LaunchedEffect
         commands = runCatching { store.fetchCommands(botId) }.getOrDefault(emptyList())
     }
 
@@ -383,7 +387,7 @@ fun ChatScreen(
         mentions = runCatching { store.fetchMentions(botId, mentionQuery) }.getOrDefault(emptyList())
     }
 
-    fun submit() {
+    fun submit(mode: String? = null) {
         if (sending || pendingAttachments.any { it.uploading }) return
         val text = textFieldState.text.toString()
         val readyAttachments = pendingAttachments.filter { !it.uploading && it.error == null && it.media != null }
@@ -399,7 +403,7 @@ fun ChatScreen(
         userSendSeq += 1
         scope.launch {
             try {
-                store.sendMessage(botId, trimmed, readyMediaIds)
+                store.sendMessage(botId, trimmed, readyMediaIds, mode)
             } catch (e: Throwable) {
                 val msg = errText(e, store.t("sendFailed"))
                 if (!msg.endsWith("interrupted")) {
@@ -447,14 +451,16 @@ fun ChatScreen(
         focusManager.clearFocus()
         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         val live = if (bot?.compacting == true) null else store.liveTurns[botId]
-        val liveIdx = live?.let {
-            findLiveTurnInsertIndex(
+        val queuedCount = (bot?.queued ?: 0).coerceAtLeast(0)
+        val liveIdx = when {
+            live != null -> findLiveTurnInsertIndex(
                 entries = timelineEntries,
-                sessionId = it.sessionId,
-                turn = it.turn,
-                queuedCount = (bot?.queued ?: 0).coerceAtLeast(0),
-                liveStartedAtMs = it.startedAt,
+                sessionId = live.sessionId,
+                turn = live.turn,
+                queuedCount = 0,
+                liveStartedAtMs = live.startedAt,
             )
+            else -> null
         }
         val lazyIdx = lazyIndexForEntry(entryIdx, liveIdx, timelineEntries.size)
         jumpToLatestJob?.cancel()
@@ -602,6 +608,7 @@ fun ChatScreen(
             store = store,
             pal = pal,
             botId = botId,
+            compact = compact,
             inDesktopSidebar = inDesktopSidebar,
             onOpenDesktop = onOpenDesktop,
         )
@@ -729,7 +736,7 @@ fun ChatScreen(
                 onPickPhotos = { photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
                 onPickFiles = { filePicker.launch(arrayOf("*/*")) },
                 onInterrupt = ::interrupt,
-                onSubmit = ::submit,
+                onSubmit = { mode -> submit(mode) },
                 onError = { sendErr = it },
                 topDock = if (!inDesktopSidebar) {
                     {

@@ -1144,6 +1144,15 @@ extension View {
     }
 
     @ViewBuilder
+    func hubTrackCommandModifier(_ isHeld: Binding<Bool>) -> some View {
+        #if os(macOS)
+        self.modifier(MacCommandModifierTracker(isHeld: isHeld))
+        #else
+        self
+        #endif
+    }
+
+    @ViewBuilder
     func hubClearInitialFocus() -> some View {
         #if os(macOS)
         self.background(MacClearInitialFocusBridge())
@@ -1869,7 +1878,7 @@ struct HubComposerTextView: View {
     var minHeight: CGFloat = composerControlHeight
     var maxHeight: CGFloat = hubComposerMaxInputHeight
     var canSubmit: () -> Bool = { false }
-    var onSubmit: () -> Void = {}
+    var onSubmit: (Bool) -> Void = { _ in }
     var onPasteAttachments: (([URL], [Data], Int?) -> Void)? = nil
 
     @Environment(\.palette) private var p
@@ -1955,7 +1964,7 @@ private struct HubMacComposerText: NSViewRepresentable {
     var minHeight: CGFloat
     var maxHeight: CGFloat
     var canSubmit: () -> Bool
-    var onSubmit: () -> Void
+    var onSubmit: (Bool) -> Void
     var onPasteAttachments: (([URL], [Data], Int?) -> Void)?
     var onMarkedTextChange: (Bool) -> Void
     var onHeightChange: (CGFloat) -> Void
@@ -2164,7 +2173,7 @@ final class HubComposerTextContainer: NSView, NSTextViewDelegate {
 
 final class HubNSComposerTextView: NSTextView {
     var canSubmit: () -> Bool = { false }
-    var onSubmit: () -> Void = {}
+    var onSubmit: (Bool) -> Void = { _ in }
     var onPasteAttachments: (([URL], [Data], Int?) -> Void)?
     var onCompositionChange: (() -> Void)?
 
@@ -2197,7 +2206,7 @@ final class HubNSComposerTextView: NSTextView {
            !modifiers.contains(.option),
            !modifiers.contains(.control) {
             if canSubmit() {
-                onSubmit()
+                onSubmit(modifiers.contains(.command))
             }
             return
         }
@@ -2231,7 +2240,7 @@ private struct HubIOSComposerText: UIViewRepresentable {
     var minHeight: CGFloat
     var maxHeight: CGFloat
     var canSubmit: () -> Bool
-    var onSubmit: () -> Void
+    var onSubmit: (Bool) -> Void
     var onPasteAttachments: (([URL], [Data], Int?) -> Void)?
     var onHeightChange: (CGFloat) -> Void
 
@@ -2363,7 +2372,7 @@ final class HubUIComposerContainer: UIView, UITextViewDelegate {
 
 final class HubUIComposerTextView: UITextView {
     var canSubmit: () -> Bool = { false }
-    var onSubmit: () -> Void = {}
+    var onSubmit: (Bool) -> Void = { _ in }
     var onPasteAttachments: (([URL], [Data], Int?) -> Void)?
 
     override var keyCommands: [UIKeyCommand]? {
@@ -2371,12 +2380,21 @@ final class HubUIComposerTextView: UITextView {
         let sendCmd = UIKeyCommand(input: "\r", modifierFlags: .command, action: #selector(handleCmdReturn))
         sendCmd.wantsPriorityOverSystemBehavior = true
         cmds.append(sendCmd)
+        let altSendCmd = UIKeyCommand(input: "\r", modifierFlags: [.command, .alternate], action: #selector(handleAltCmdReturn))
+        altSendCmd.wantsPriorityOverSystemBehavior = true
+        cmds.append(altSendCmd)
         return cmds
     }
 
     @objc private func handleCmdReturn() {
         if canSubmit() {
-            onSubmit()
+            onSubmit(false)
+        }
+    }
+
+    @objc private func handleAltCmdReturn() {
+        if canSubmit() {
+            onSubmit(true)
         }
     }
 
@@ -2399,6 +2417,34 @@ final class HubUIComposerTextView: UITextView {
 #endif
 
 #if canImport(AppKit)
+private struct MacCommandModifierTracker: ViewModifier {
+    @Binding var isHeld: Bool
+    @State private var monitor: Any? = nil
+
+    func body(content: Content) -> some View {
+        content
+            .onAppear {
+                guard monitor == nil else { return }
+                monitor = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { event in
+                    let held = event.modifierFlags.contains(.command)
+                    if held != isHeld {
+                        Task { @MainActor in
+                            isHeld = held
+                        }
+                    }
+                    return event
+                }
+            }
+            .onDisappear {
+                if let m = monitor {
+                    NSEvent.removeMonitor(m)
+                    monitor = nil
+                }
+                isHeld = false
+            }
+    }
+}
+
 private struct MacPasteboardTracker: ViewModifier {
     @Environment(\.hubWindowVisible) private var windowVisible
     @Binding var has: Bool

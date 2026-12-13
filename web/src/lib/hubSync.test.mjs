@@ -77,6 +77,42 @@ test('mergeFetchedMessages preserves synthetic local command/error replies even 
     merged.map((m) => m.id),
     ['m2', cmd.id, err.id, localPrefixed.id]
   );
+
+  const newerServer = { ...msg('m3', 'later'), createdAt: '2026-01-01T00:05:00Z' };
+  const mergedChrono = mergeFetchedMessages(
+    [msg('m2'), newerServer],
+    [msg('m2'), cmd, newerServer],
+    new Set(['m2', cmd.id])
+  );
+  assert.deepEqual(
+    mergedChrono.map((m) => m.id),
+    ['m2', cmd.id, 'm3']
+  );
+
+  const rot = {
+    id: 'rot1',
+    botId: 'bot1',
+    sessionId: 's2',
+    turn: 0,
+    role: 'context_rotation',
+    text: 'Rotated',
+    createdAt: '2026-01-01T00:06:00Z',
+  };
+  const s2Msg = {
+    ...msg('m_s2', 'hello'),
+    sessionId: 's2',
+    turn: 1,
+    createdAt: '2026-01-01T00:05:30Z',
+  };
+  const mergedRot = mergeFetchedMessages(
+    [msg('m2'), s2Msg],
+    [msg('m2'), s2Msg, rot],
+    new Set(['m2'])
+  );
+  assert.deepEqual(
+    mergedRot.map((m) => m.id),
+    ['m2', 'rot1', 'm_s2']
+  );
 });
 
 test('mergeFetchedMessages keeps newer SSE message_updated payloads over stale fetched snapshots', () => {

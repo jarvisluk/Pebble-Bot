@@ -1,0 +1,1324 @@
+package hub
+
+import (
+	"bot-hub/internal/config"
+	"bot-hub/internal/harness"
+	"bot-hub/internal/state"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+)
+
+const (
+	DeliveryModeAuto  = "auto"
+	DeliveryModeSteer = "steer"
+	DeliveryModeQueue = "queue"
+
+	AppliedDeliveryStarted     = "started"
+	AppliedDeliverySteered     = "steered"
+	AppliedDeliveryQueued      = "queued"
+	AppliedDeliveryQueuedFront = "queued_front"
+
+	defaultTaskWakeCoalesceWindow = 600 * time.Millisecond
+)
+
+var (
+	ErrQueueItemNotFound = errors.New("queued item not found")
+)
+
+type SendReceipt struct {
+	MessageID   string `json:"messageId,omitempty"`
+	AppliedMode string `json:"appliedMode"`
+	QueueItemID int64  `json:"queueItemId,omitempty"`
+}
+
+func normalizeDeliveryMode(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case DeliveryModeSteer:
+		return DeliveryModeSteer
+	case DeliveryModeQueue:
+		return DeliveryModeQueue
+	case DeliveryModeAuto:
+		return DeliveryModeAuto
+	default:
+		return ""
+	}
+}
+
+func isSlashPrompt(prompt string) bool {
+	return strings.HasPrefix(strings.TrimSpace(prompt), "/")
+}
+
+func deliveryPriorityForBot(opts SendOptions, mode string) int {
+	if mode == state.DeliveryModeQueuedFront {
+		return state.DeliveryPriorityFront
+	}
+	if opts.autoCompact {
+		return state.DeliveryPriorityMaintenance
+	}
+	src := strings.TrimSpace(opts.Source)
+	if src == "routine" || strings.HasPrefix(src, "routine:") {
+		return state.DeliveryPriorityMaintenance
+	}
+	if opts.FromBotID != "" || isInternalSystemWakeupSource(opts) {
+		return state.DeliveryPriorityAgent
+	}
+	return state.DeliveryPriorityUser
+}
+
+func deliveryPriorityForTask(source, mode string) int {
+	if mode == state.DeliveryModeQueuedFront {
+		return state.DeliveryPriorityFront
+	}
+	src := strings.TrimSpace(source)
+	if strings.HasPrefix(src, "ripple:") || strings.HasPrefix(src, "bot:") || strings.HasPrefix(src, "bot_reply:") || src == "mcp" {
+		return state.DeliveryPriorityAgent
+	}
+	return state.DeliveryPriorityUser
+}
+
+type activeSteerHandle struct {
+	mu        sync.Mutex
+	active    bool
+	ch        chan harness.SteerRequest
+	done      chan struct{}
+	sessionID string
+	turn      int
+}
+
+func (a *activeSteerHandle) begin(allowed bool, sessionID string, turn int) <-chan harness.SteerRequest {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if !allowed {
+		a.active = false
+		a.ch = nil
+		a.done = nil
+		a.sessionID = ""
+		a.turn = 0
+		return nil
+	}
+	ch := make(chan harness.SteerRequest, 1)
+	done := make(chan struct{})
+	a.active = true
+	a.ch = ch
+	a.done = done
+	a.sessionID = sessionID
+	a.turn = turn
+	return ch
+}
+
+func (a *activeSteerHandle) end() {
+	a.mu.Lock()
+	done := a.done
+	a.active = false
+	a.ch = nil
+	a.done = nil
+	a.sessionID = ""
+	a.turn = 0
+	a.mu.Unlock()
+	if done != nil {
+		close(done)
+	}
+}
+
+func (a *activeSteerHandle) trySteer(ctx context.Context, prompt string, atts []harness.Attachment) (bool, string, int, error) {
+	a.mu.Lock()
+	active := a.active
+	ch := a.ch
+	done := a.done
+	sessID := a.sessionID
+	turn := a.turn
+	a.mu.Unlock()
+	if !active || ch == nil || done == nil {
+		return false, "", 0, nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	req := harness.SteerRequest{
+		Prompt:      prompt,
+		Attachments: atts,
+		ResultCh:    make(chan error, 1),
+	}
+	timer := time.NewTimer(8 * time.Second)
+	defer timer.Stop()
+	select {
+	case ch <- req:
+	case <-done:
+		return false, "", 0, harness.ErrSteerTurnInactive
+	case <-ctx.Done():
+		return false, "", 0, ctx.Err()
+	case <-timer.C:
+		return false, "", 0, harness.ErrSteerTurnInactive
+	}
+	select {
+	case err := <-req.ResultCh:
+		if err != nil {
+			return false, "", 0, err
+		}
+		return true, sessID, turn, nil
+	case <-done:
+		return false, "", 0, harness.ErrSteerTurnInactive
+	case <-ctx.Done():
+		return false, "", 0, ctx.Err()
+	case <-timer.C:
+		return false, "", 0, harness.ErrSteerTurnInactive
+	}
+}
+
+type botQueuePayload struct {
+	Prompt      string               `json:"prompt"`
+	DisplayText string               `json:"displayText,omitempty"`
+	Source      string               `json:"source,omitempty"`
+	FromBotID   string               `json:"fromBotId,omitempty"`
+	Hop         int                  `json:"hop,omitempty"`
+	Media       []state.MessageMedia `json:"media,omitempty"`
+	Attachments []harness.Attachment `json:"attachments,omitempty"`
+	Stage       *state.StageRef      `json:"stage,omitempty"`
+}
+
+func encodeBotQueuePayload(p botQueuePayload) string {
+	b, err := json.Marshal(p)
+	if err != nil {
+		return "{}"
+	}
+	return string(b)
+}
+
+func decodeBotQueuePayload(raw string) botQueuePayload {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || raw == "{}" || raw == "null" {
+		return botQueuePayload{}
+	}
+	var p botQueuePayload
+	if json.Unmarshal([]byte(raw), &p) != nil {
+		return botQueuePayload{}
+	}
+	if p.Prompt == "" {
+		var alt struct {
+			Text string `json:"text"`
+		}
+		if json.Unmarshal([]byte(raw), &alt) == nil && alt.Text != "" {
+			p.Prompt = alt.Text
+		}
+	}
+	return p
+}
+
+type queuedBotJob struct {
+	id         int64
+	priority   int
+	mode       string
+	createdAt  string
+	persisted  bool
+	msgPersisted bool
+	media      []state.MessageMedia
+	job        turnJob
+}
+
+func (q *queuedBotJob) toQueuedItem() state.QueuedItem {
+	txt := strings.TrimSpace(q.job.opts.displayText)
+	if txt == "" {
+		txt = strings.TrimSpace(q.job.prompt)
+	}
+	return state.QueuedItem{
+		ID:        q.id,
+		Text:      txt,
+		Preview:   firstLineSummary(txt, 140),
+		Source:    q.job.opts.Source,
+		FromBotID: q.job.opts.FromBotID,
+		Mode:      q.mode,
+		Priority:  q.priority,
+		Media:     append([]state.MessageMedia(nil), q.media...),
+		CreatedAt: q.createdAt,
+	}
+}
+
+func (l *botLane) signalWake() {
+	select {
+	case l.wakeCh <- struct{}{}:
+	default:
+	}
+}
+
+func (l *botLane) pushQueuedLocked(item *queuedBotJob) {
+	l.pendingJobs = append(l.pendingJobs, item)
+	sort.SliceStable(l.pendingJobs, func(i, j int) bool {
+		if l.pendingJobs[i].priority != l.pendingJobs[j].priority {
+			return l.pendingJobs[i].priority < l.pendingJobs[j].priority
+		}
+		return l.pendingJobs[i].id < l.pendingJobs[j].id
+	})
+	l.queued.Store(int64(len(l.pendingJobs)))
+}
+
+func (l *botLane) popNextQueuedLocked() *queuedBotJob {
+	if len(l.pendingJobs) == 0 {
+		return nil
+	}
+	item := l.pendingJobs[0]
+	l.pendingJobs = l.pendingJobs[1:]
+	l.queued.Store(int64(len(l.pendingJobs)))
+	return item
+}
+
+func (l *botLane) snapshotQueuedItems() []state.QueuedItem {
+	l.queueMu.Lock()
+	defer l.queueMu.Unlock()
+	if len(l.pendingJobs) == 0 {
+		return nil
+	}
+	out := make([]state.QueuedItem, 0, len(l.pendingJobs))
+	for _, q := range l.pendingJobs {
+		if isAutoCompactSource(q.job.opts) {
+			continue
+		}
+		out = append(out, q.toQueuedItem())
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func (h *Hub) botSupportsSteer(bot config.BotConfig) bool {
+	if h == nil || h.registry == nil {
+		return false
+	}
+	runner, err := h.registry.Get(bot.Harness)
+	if err != nil {
+		return false
+	}
+	return harness.SupportsSteer(runner)
+}
+
+func (h *Hub) taskSupportsSteer(t state.BotTask) bool {
+	if h == nil || h.registry == nil || t.Kind != state.TaskKindWorker {
+		return false
+	}
+	if isRemoteAgentTask(t.Kind, t.DeviceID) {
+		return false
+	}
+	hk := h.resolveTaskHarness(t)
+	if hk == "" {
+		return false
+	}
+	runner, err := h.registry.Get(hk)
+	if err != nil {
+		return false
+	}
+	return harness.SupportsSteer(runner)
+}
+
+func (h *Hub) hydrateLanePendingFromStore(lane *botLane) {
+	if h.store == nil || lane == nil {
+		return
+	}
+	pending, err := h.store.ListPendingDeliveries(state.DeliveryTargetBot, lane.bot.ID, botLaneQueueCap)
+	if err != nil || len(pending) == 0 {
+		return
+	}
+	lane.queueMu.Lock()
+	for _, d := range pending {
+		p := decodeBotQueuePayload(d.PayloadJSON)
+		if strings.TrimSpace(p.Prompt) == "" && len(p.Attachments) == 0 {
+			continue
+		}
+		opts := SendOptions{
+			Source:      p.Source,
+			FromBotID:   p.FromBotID,
+			Hop:         p.Hop,
+			Stage:       p.Stage,
+			displayText: p.DisplayText,
+		}
+		mode := d.Mode
+		if mode == "" {
+			mode = state.DeliveryModeQueue
+		}
+		prio := d.Priority
+		if prio <= 0 {
+			prio = deliveryPriorityForBot(opts, mode)
+		}
+		lane.pushQueuedLocked(&queuedBotJob{
+			id:        d.ID,
+			priority:  prio,
+			mode:      mode,
+			createdAt: d.CreatedAt,
+			persisted: true,
+			media:     p.Media,
+			job: turnJob{
+				ctx:         h.TurnContext(),
+				prompt:      p.Prompt,
+				attachments: p.Attachments,
+				opts:        opts,
+			},
+		})
+	}
+	if len(lane.pendingJobs) > 0 {
+		lane.queueHeld.Store(true)
+	}
+	lane.queueMu.Unlock()
+}
+
+func (h *Hub) persistUserMessageForTurn(botID string, bot config.BotConfig, prompt string, media []state.MessageMedia, opts SendOptions, sessionOverride string, turnOverride int) (state.ChatMessage, string, bool) {
+	role := "user"
+	from := opts.Source
+	to := ""
+	if from == "" {
+		from = "user"
+	}
+	if opts.FromBotID != "" {
+		role = "bot_in"
+		from = "bot:" + opts.FromBotID
+		to = "bot:" + botID
+	}
+
+	sessID := sessionOverride
+	turnNum := turnOverride
+	if sessID == "" && h.store != nil {
+		if sess, err := h.store.EnsureActiveSession(botID, bot.Harness, bot.Model); err == nil {
+			h.onActiveSessionEnsured(botID, sess, bot.Harness, bot.Model)
+			sessID = sess.ID
+			turnNum = sess.TurnCount + 1
+		}
+	}
+
+	persistedText := prompt
+	if strings.TrimSpace(opts.displayText) != "" {
+		persistedText = opts.displayText
+	}
+
+	internalWakeup := isInternalSystemWakeupSource(opts)
+	var userMsg state.ChatMessage
+	if internalWakeup {
+		userMsg = h.appendInternalMessage(state.ChatMessage{
+			BotID:     botID,
+			SessionID: sessID,
+			Turn:      turnNum,
+			From:      from,
+			To:        to,
+			Text:      persistedText,
+			Media:     media,
+		})
+	} else {
+		userMsg = h.appendMessage(state.ChatMessage{
+			BotID:     botID,
+			SessionID: sessID,
+			Turn:      turnNum,
+			Role:      role,
+			From:      from,
+			To:        to,
+			Text:      persistedText,
+			Media:     media,
+		})
+	}
+	return userMsg, sessID, internalWakeup
+}
+
+func (h *Hub) enqueueOrSteerBot(ctx context.Context, botID, prompt string, opts SendOptions, withResp, blocking bool) (*botLane, *queuedBotJob, SendReceipt, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if blocking {
+		select {
+		case <-ctx.Done():
+			return nil, nil, SendReceipt{}, ctx.Err()
+		default:
+		}
+	}
+	fromActive := opts.FromBotID != "" && h.isBotActiveForDrain(opts.FromBotID)
+	if h.IsDraining() && opts.Hop == 0 && !fromActive {
+		return nil, nil, SendReceipt{}, ErrHubDraining
+	}
+	h.lanesMu.RLock()
+	lane, ok := h.lanes[botID]
+	laneBot := config.BotConfig{}
+	if ok {
+		laneBot = lane.bot
+	}
+	h.lanesMu.RUnlock()
+	if !ok {
+		return nil, nil, SendReceipt{}, fmt.Errorf("bot %q not found: %w", botID, ErrBotNotFound)
+	}
+	select {
+	case <-lane.stopCh:
+		return nil, nil, SendReceipt{}, ErrHubClosed
+	default:
+	}
+
+	var media []state.MessageMedia
+	var atts []harness.Attachment
+	if len(opts.MediaIDs) > 0 {
+		h.inboundAttsMu.Lock()
+		for _, id := range opts.MediaIDs {
+			if entry, exists := h.inboundAtts[id]; exists {
+				media = append(media, entry.media)
+				atts = append(atts, entry.att)
+			}
+		}
+		h.inboundAttsMu.Unlock()
+	}
+
+	reqMode := normalizeDeliveryMode(opts.DeliveryMode)
+	if reqMode == DeliveryModeAuto {
+		if opts.FromBotID != "" || isInternalSystemWakeupSource(opts) {
+			reqMode = DeliveryModeQueue
+		} else {
+			reqMode = h.DefaultRunningSendMode()
+		}
+	}
+	slash := isSlashPrompt(prompt)
+	wantsSteer := !withResp && !opts.autoCompact && !slash && reqMode == DeliveryModeSteer
+
+	if wantsSteer && lane.busy.Load() && !lane.compacting.Load() && !lane.stopRequested.Load() {
+		if h.botSupportsSteer(laneBot) {
+			if steered, sessID, turnNum, _ := lane.steer.trySteer(ctx, prompt, atts); steered {
+				userMsg, _, _ := h.persistUserMessageForTurn(botID, laneBot, prompt, media, opts, sessID, turnNum)
+				h.broadcast(Event{
+					Type:  "turn_steered",
+					BotID: botID,
+					Payload: map[string]any{
+						"botId":     botID,
+						"messageId": userMsg.ID,
+						"sessionId": sessID,
+						"turn":      turnNum,
+						"text":      userMsg.Text,
+					},
+				})
+				return lane, nil, SendReceipt{
+					MessageID:   userMsg.ID,
+					AppliedMode: AppliedDeliverySteered,
+				}, nil
+			}
+		}
+	}
+
+	if lane.slots != nil {
+		if blocking {
+			select {
+			case lane.slots <- struct{}{}:
+			case <-ctx.Done():
+				return nil, nil, SendReceipt{}, ctx.Err()
+			case <-lane.stopCh:
+				return nil, nil, SendReceipt{}, ErrHubClosed
+			}
+		} else {
+			select {
+			case lane.slots <- struct{}{}:
+			case <-lane.stopCh:
+				return nil, nil, SendReceipt{}, ErrHubClosed
+			default:
+				return nil, nil, SendReceipt{}, fmt.Errorf("bot %q: %w", botID, ErrBotQueueFull)
+			}
+		}
+	}
+	releaseSlot := func() {
+		if lane.slots != nil {
+			select {
+			case <-lane.slots:
+			default:
+			}
+		}
+	}
+
+	fromActive = opts.FromBotID != "" && h.isBotActiveForDrain(opts.FromBotID)
+
+	lane.enqueueMu.Lock()
+	if lane.stopping {
+		lane.enqueueMu.Unlock()
+		releaseSlot()
+		return nil, nil, SendReceipt{}, ErrHubClosed
+	}
+	if blocking && ctx.Err() != nil {
+		lane.enqueueMu.Unlock()
+		releaseSlot()
+		return nil, nil, SendReceipt{}, ctx.Err()
+	}
+	if h.IsDraining() && opts.Hop == 0 && !fromActive {
+		lane.enqueueMu.Unlock()
+		releaseSlot()
+		return nil, nil, SendReceipt{}, ErrHubDraining
+	}
+
+	lane.queueMu.Lock()
+	busyNow := lane.busy.Load()
+	heldNow := lane.queueHeld.Load()
+	hasPending := len(lane.pendingJobs) > 0
+
+	fastStart := !busyNow && !heldNow && !hasPending
+
+	deliveryMode := state.DeliveryModeQueue
+	appliedMode := AppliedDeliveryQueued
+	if fastStart {
+		appliedMode = AppliedDeliveryStarted
+	} else if reqMode == DeliveryModeSteer && !slash && !lane.compacting.Load() {
+		deliveryMode = state.DeliveryModeQueuedFront
+		appliedMode = AppliedDeliveryQueuedFront
+	}
+	priority := deliveryPriorityForBot(opts, deliveryMode)
+
+	var (
+		userMsgID    string
+		queuedSessID string
+		msgPersisted bool
+	)
+	if fastStart {
+		userMsg, sessID, internalWakeup := h.persistUserMessageForTurn(botID, laneBot, prompt, media, opts, "", 0)
+		queuedSessID = sessID
+		if !internalWakeup {
+			userMsgID = userMsg.ID
+		}
+		msgPersisted = true
+	}
+
+	job := turnJob{
+		ctx:             ctx,
+		prompt:          prompt,
+		attachments:     atts,
+		opts:            opts,
+		userMsgID:       userMsgID,
+		queuedSessionID: queuedSessID,
+	}
+	if withResp {
+		job.respCh = make(chan turnResponse, 1)
+	}
+
+	nowStr := time.Now().UTC().Format(time.RFC3339Nano)
+	var itemID int64
+	persisted := false
+	if !fastStart && h.store != nil && !opts.autoCompact {
+		d, enqErr := h.store.EnqueueAgentDelivery(state.AgentDelivery{
+			TargetKind: state.DeliveryTargetBot,
+			TargetID:   botID,
+			Source:     opts.Source,
+			Priority:   priority,
+			Mode:       deliveryMode,
+			PayloadJSON: encodeBotQueuePayload(botQueuePayload{
+				Prompt:      prompt,
+				DisplayText: opts.displayText,
+				Source:      opts.Source,
+				FromBotID:   opts.FromBotID,
+				Hop:         opts.Hop,
+				Media:       media,
+				Attachments: atts,
+				Stage:       opts.Stage,
+			}),
+		})
+		if enqErr != nil {
+			lane.queueMu.Unlock()
+			lane.enqueueMu.Unlock()
+			releaseSlot()
+			return nil, nil, SendReceipt{}, enqErr
+		}
+		itemID = d.ID
+		nowStr = d.CreatedAt
+		persisted = true
+	} else {
+		lane.nextMemSeq++
+		itemID = -lane.nextMemSeq
+	}
+
+	qJob := &queuedBotJob{
+		id:           itemID,
+		priority:     priority,
+		mode:         deliveryMode,
+		createdAt:    nowStr,
+		persisted:    persisted,
+		msgPersisted: msgPersisted,
+		media:        media,
+		job:          job,
+	}
+	lane.pushQueuedLocked(qJob)
+	lane.queueMu.Unlock()
+	lane.enqueueMu.Unlock()
+
+	lane.signalWake()
+	h.emitStatus(lane)
+	h.notifyDrainState()
+
+	receipt := SendReceipt{
+		MessageID:   userMsgID,
+		AppliedMode: appliedMode,
+	}
+	if !fastStart && itemID != 0 {
+		receipt.QueueItemID = itemID
+	}
+	return lane, qJob, receipt, nil
+}
+
+func (h *Hub) DeleteBotQueueItem(botID string, itemID int64) error {
+	h.lanesMu.RLock()
+	lane, ok := h.lanes[botID]
+	h.lanesMu.RUnlock()
+	if !ok {
+		return fmt.Errorf("bot %q not found: %w", botID, ErrBotNotFound)
+	}
+	lane.queueMu.Lock()
+	idx := -1
+	var removed *queuedBotJob
+	for i, q := range lane.pendingJobs {
+		if q.id == itemID {
+			idx = i
+			removed = q
+			break
+		}
+	}
+	if idx < 0 {
+		lane.queueMu.Unlock()
+		return ErrQueueItemNotFound
+	}
+	lane.pendingJobs = append(lane.pendingJobs[:idx], lane.pendingJobs[idx+1:]...)
+	lane.queued.Store(int64(len(lane.pendingJobs)))
+	if len(lane.pendingJobs) == 0 {
+		lane.queueHeld.Store(false)
+	}
+	lane.queueMu.Unlock()
+
+	if !isAutoCompactSource(removed.job.opts) && lane.slots != nil {
+		select {
+		case <-lane.slots:
+		default:
+		}
+	}
+	if removed.persisted && h.store != nil {
+		_, _, _ = h.store.DeletePendingDelivery(state.DeliveryTargetBot, botID, itemID)
+	}
+	if removed.job.respCh != nil {
+		select {
+		case removed.job.respCh <- turnResponse{err: errTurnUserStopped}:
+		default:
+		}
+	}
+	h.emitStatus(lane)
+	h.notifyDrainState()
+	return nil
+}
+
+func (h *Hub) UpdateBotQueueItem(botID string, itemID int64, text string) (state.QueuedItem, error) {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return state.QueuedItem{}, errors.New("message text is required")
+	}
+	h.lanesMu.RLock()
+	lane, ok := h.lanes[botID]
+	h.lanesMu.RUnlock()
+	if !ok {
+		return state.QueuedItem{}, fmt.Errorf("bot %q not found: %w", botID, ErrBotNotFound)
+	}
+	lane.queueMu.Lock()
+	var target *queuedBotJob
+	for _, q := range lane.pendingJobs {
+		if q.id == itemID {
+			target = q
+			break
+		}
+	}
+	if target == nil {
+		lane.queueMu.Unlock()
+		return state.QueuedItem{}, ErrQueueItemNotFound
+	}
+	target.job.prompt = text
+	if strings.TrimSpace(target.job.opts.displayText) != "" {
+		target.job.opts.displayText = text
+	}
+	persisted := target.persisted
+	payload := encodeBotQueuePayload(botQueuePayload{
+		Prompt:      target.job.prompt,
+		DisplayText: target.job.opts.displayText,
+		Source:      target.job.opts.Source,
+		FromBotID:   target.job.opts.FromBotID,
+		Hop:         target.job.opts.Hop,
+		Media:       target.media,
+		Attachments: target.job.attachments,
+		Stage:       target.job.opts.Stage,
+	})
+	item := target.toQueuedItem()
+	lane.queueMu.Unlock()
+
+	if persisted && h.store != nil {
+		if _, _, err := h.store.UpdatePendingDeliveryPayload(state.DeliveryTargetBot, botID, itemID, payload); err != nil {
+			return state.QueuedItem{}, err
+		}
+	}
+	h.emitStatus(lane)
+	return item, nil
+}
+
+func (h *Hub) SteerBotQueueItem(ctx context.Context, botID string, itemID int64) (SendReceipt, error) {
+	h.lanesMu.RLock()
+	lane, ok := h.lanes[botID]
+	laneBot := config.BotConfig{}
+	if ok {
+		laneBot = lane.bot
+	}
+	h.lanesMu.RUnlock()
+	if !ok {
+		return SendReceipt{}, fmt.Errorf("bot %q not found: %w", botID, ErrBotNotFound)
+	}
+
+	lane.queueMu.Lock()
+	idx := -1
+	var target *queuedBotJob
+	for i, q := range lane.pendingJobs {
+		if q.id == itemID {
+			idx = i
+			target = q
+			break
+		}
+	}
+	if idx < 0 {
+		lane.queueMu.Unlock()
+		return SendReceipt{}, ErrQueueItemNotFound
+	}
+
+	slash := isSlashPrompt(target.job.prompt)
+	canTrySteer := !slash && lane.busy.Load() && !lane.compacting.Load() && !lane.stopRequested.Load() && h.botSupportsSteer(laneBot)
+	if !canTrySteer {
+		target.priority = state.DeliveryPriorityFront
+		target.mode = state.DeliveryModeQueuedFront
+		sort.SliceStable(lane.pendingJobs, func(i, j int) bool {
+			if lane.pendingJobs[i].priority != lane.pendingJobs[j].priority {
+				return lane.pendingJobs[i].priority < lane.pendingJobs[j].priority
+			}
+			return lane.pendingJobs[i].id < lane.pendingJobs[j].id
+		})
+		persisted := target.persisted
+		if !lane.busy.Load() && lane.queueHeld.Load() {
+			lane.queueHeld.Store(false)
+		}
+		lane.queueMu.Unlock()
+		if persisted && h.store != nil {
+			_, _, _ = h.store.PromotePendingDelivery(state.DeliveryTargetBot, botID, itemID, state.DeliveryPriorityFront, state.DeliveryModeQueuedFront)
+		}
+		lane.signalWake()
+		h.emitStatus(lane)
+		return SendReceipt{AppliedMode: AppliedDeliveryQueuedFront, QueueItemID: itemID}, nil
+	}
+
+	lane.pendingJobs = append(lane.pendingJobs[:idx], lane.pendingJobs[idx+1:]...)
+	lane.queued.Store(int64(len(lane.pendingJobs)))
+	lane.queueMu.Unlock()
+
+	if steered, sessID, turnNum, _ := lane.steer.trySteer(ctx, target.job.prompt, target.job.attachments); steered {
+		if !isAutoCompactSource(target.job.opts) && lane.slots != nil {
+			select {
+			case <-lane.slots:
+			default:
+			}
+		}
+		if target.persisted && h.store != nil {
+			_ = h.store.AckDeliveryByID(target.id)
+		}
+		userMsg, _, _ := h.persistUserMessageForTurn(botID, laneBot, target.job.prompt, target.media, target.job.opts, sessID, turnNum)
+		h.broadcast(Event{
+			Type:  "turn_steered",
+			BotID: botID,
+			Payload: map[string]any{
+				"botId":       botID,
+				"messageId":   userMsg.ID,
+				"queueItemId": target.id,
+				"sessionId":   sessID,
+				"turn":        turnNum,
+				"text":        userMsg.Text,
+			},
+		})
+		h.emitStatus(lane)
+		h.notifyDrainState()
+		return SendReceipt{MessageID: userMsg.ID, AppliedMode: AppliedDeliverySteered}, nil
+	}
+
+	target.priority = state.DeliveryPriorityFront
+	target.mode = state.DeliveryModeQueuedFront
+	lane.queueMu.Lock()
+	lane.pushQueuedLocked(target)
+	if !lane.busy.Load() && lane.queueHeld.Load() {
+		lane.queueHeld.Store(false)
+	}
+	lane.queueMu.Unlock()
+	if target.persisted && h.store != nil {
+		_, _, _ = h.store.PromotePendingDelivery(state.DeliveryTargetBot, botID, itemID, state.DeliveryPriorityFront, state.DeliveryModeQueuedFront)
+	}
+	lane.signalWake()
+	h.emitStatus(lane)
+	return SendReceipt{AppliedMode: AppliedDeliveryQueuedFront, QueueItemID: itemID}, nil
+}
+
+func (h *Hub) ResumeBotQueue(botID string) error {
+	h.lanesMu.RLock()
+	lane, ok := h.lanes[botID]
+	h.lanesMu.RUnlock()
+	if !ok {
+		return fmt.Errorf("bot %q not found: %w", botID, ErrBotNotFound)
+	}
+	lane.queueMu.Lock()
+	lane.queueHeld.Store(false)
+	lane.queueMu.Unlock()
+	lane.signalWake()
+	h.emitStatus(lane)
+	return nil
+}
+
+func (h *Hub) hydrateTaskQueueState(t *state.BotTask) {
+	if t == nil {
+		return
+	}
+	t.SupportsSteer = h.taskSupportsSteer(*t)
+	if h.store == nil || t.Kind != state.TaskKindWorker {
+		return
+	}
+	pending, err := h.store.ListPendingDeliveries(state.DeliveryTargetTask, t.ID, 50)
+	if err != nil || len(pending) == 0 {
+		t.Queued = 0
+		t.QueuedItems = nil
+		return
+	}
+	items := make([]state.QueuedItem, 0, len(pending))
+	for _, d := range pending {
+		p := decodeTaskDeliveryPayload(d.PayloadJSON)
+		txt := strings.TrimSpace(p.Text)
+		if txt == "" && strings.HasPrefix(d.Source, "ripple:") && d.BoardSeq > 0 {
+			txt = fmt.Sprintf("Board update #%d", d.BoardSeq)
+		}
+		mode := d.Mode
+		if mode == "" {
+			mode = state.DeliveryModeQueue
+		}
+		items = append(items, state.QueuedItem{
+			ID:        d.ID,
+			Text:      txt,
+			Preview:   firstLineSummary(txt, 140),
+			Source:    d.Source,
+			Mode:      mode,
+			Priority:  d.Priority,
+			Media:     append([]state.MessageMedia(nil), p.Media...),
+			CreatedAt: d.CreatedAt,
+		})
+	}
+	t.Queued = len(items)
+	t.QueuedItems = items
+	if h.isTaskQueueHeld(t.ID) {
+		t.QueueHeld = true
+	}
+}
+
+func (h *Hub) isTaskQueueHeld(taskID string) bool {
+	if h == nil {
+		return false
+	}
+	h.tasksMu.Lock()
+	defer h.tasksMu.Unlock()
+	return h.taskQueueHeld[taskID]
+}
+
+func (h *Hub) setTaskQueueHeld(taskID string, held bool) {
+	if h == nil || strings.TrimSpace(taskID) == "" {
+		return
+	}
+	h.tasksMu.Lock()
+	if h.taskQueueHeld == nil {
+		h.taskQueueHeld = make(map[string]bool)
+	}
+	if held {
+		h.taskQueueHeld[taskID] = true
+	} else {
+		delete(h.taskQueueHeld, taskID)
+	}
+	h.tasksMu.Unlock()
+}
+
+func (h *Hub) DeleteTaskQueueItem(taskID string, itemID int64) (*state.BotTask, error) {
+	if h.store == nil {
+		return nil, errors.New("state store unavailable")
+	}
+	taskID = strings.TrimSpace(taskID)
+	task, ok, err := h.store.GetBotTask(taskID)
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return nil, fmt.Errorf("task %q not found: %w", taskID, state.ErrTaskNotFound)
+	}
+	_, deleted, err := h.store.DeletePendingDelivery(state.DeliveryTargetTask, taskID, itemID)
+	if err != nil {
+		return nil, err
+	}
+	if !deleted {
+		return nil, ErrQueueItemNotFound
+	}
+	if n, _ := h.store.CountPendingDeliveries(state.DeliveryTargetTask, taskID); n == 0 {
+		h.setTaskQueueHeld(taskID, false)
+	}
+	h.hydrateTaskLiveState(&task)
+	h.broadcast(Event{
+		Type:    "task_updated",
+		BotID:   task.BotID,
+		Payload: task,
+	})
+	return &task, nil
+}
+
+func (h *Hub) UpdateTaskQueueItem(taskID string, itemID int64, text string) (*state.BotTask, state.QueuedItem, error) {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return nil, state.QueuedItem{}, errors.New("message text is required")
+	}
+	if h.store == nil {
+		return nil, state.QueuedItem{}, errors.New("state store unavailable")
+	}
+	taskID = strings.TrimSpace(taskID)
+	task, ok, err := h.store.GetBotTask(taskID)
+	if err != nil {
+		return nil, state.QueuedItem{}, err
+	}
+	if !ok {
+		return nil, state.QueuedItem{}, fmt.Errorf("task %q not found: %w", taskID, state.ErrTaskNotFound)
+	}
+	cur, found, err := h.store.GetPendingDelivery(state.DeliveryTargetTask, taskID, itemID)
+	if err != nil {
+		return nil, state.QueuedItem{}, err
+	}
+	if !found {
+		return nil, state.QueuedItem{}, ErrQueueItemNotFound
+	}
+	p := decodeTaskDeliveryPayload(cur.PayloadJSON)
+	p.Text = text
+	updated, ok2, err := h.store.UpdatePendingDeliveryPayload(state.DeliveryTargetTask, taskID, itemID, encodeTaskDeliveryPayload(p))
+	if err != nil {
+		return nil, state.QueuedItem{}, err
+	}
+	if !ok2 {
+		return nil, state.QueuedItem{}, ErrQueueItemNotFound
+	}
+	h.hydrateTaskLiveState(&task)
+	h.broadcast(Event{
+		Type:    "task_updated",
+		BotID:   task.BotID,
+		Payload: task,
+	})
+	item := state.QueuedItem{
+		ID:        updated.ID,
+		Text:      text,
+		Preview:   firstLineSummary(text, 140),
+		Source:    updated.Source,
+		Mode:      updated.Mode,
+		Priority:  updated.Priority,
+		Media:     append([]state.MessageMedia(nil), p.Media...),
+		CreatedAt: updated.CreatedAt,
+	}
+	return &task, item, nil
+}
+
+func (h *Hub) SteerTaskQueueItem(ctx context.Context, taskID string, itemID int64) (*state.BotTask, SendReceipt, error) {
+	if h.store == nil {
+		return nil, SendReceipt{}, errors.New("state store unavailable")
+	}
+	taskID = strings.TrimSpace(taskID)
+	task, ok, err := h.store.GetBotTask(taskID)
+	if err != nil {
+		return nil, SendReceipt{}, err
+	}
+	if !ok {
+		return nil, SendReceipt{}, fmt.Errorf("task %q not found: %w", taskID, state.ErrTaskNotFound)
+	}
+	cur, found, err := h.store.GetPendingDelivery(state.DeliveryTargetTask, taskID, itemID)
+	if err != nil {
+		return nil, SendReceipt{}, err
+	}
+	if !found {
+		return nil, SendReceipt{}, ErrQueueItemNotFound
+	}
+	p := decodeTaskDeliveryPayload(cur.PayloadJSON)
+
+	run := h.lookupTaskRun(taskID)
+	canTrySteer := run != nil && !isSlashPrompt(p.Text) && h.taskSupportsSteer(task)
+	if canTrySteer {
+		if steered, _, _, _ := run.steer.trySteer(ctx, p.Text, p.Attachments); steered {
+			_ = h.store.AckDeliveryByID(itemID)
+			evPayload := map[string]any{
+				"role":   "user",
+				"text":   p.Text,
+				"intent": "steer",
+			}
+			if len(p.Media) > 0 {
+				evPayload["media"] = p.Media
+			}
+			ev, _ := h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventMessage, evPayload)
+			h.hydrateTaskLiveState(&task)
+			h.broadcast(Event{
+				Type:    "task_event",
+				BotID:   task.BotID,
+				Payload: ev,
+			})
+			h.broadcast(Event{
+				Type:  "turn_steered",
+				BotID: task.BotID,
+				Payload: map[string]any{
+					"botId":       task.BotID,
+					"taskId":      task.ID,
+					"queueItemId": itemID,
+					"text":        p.Text,
+				},
+			})
+			h.broadcast(Event{
+				Type:    "task_updated",
+				BotID:   task.BotID,
+				Payload: task,
+			})
+			return &task, SendReceipt{AppliedMode: AppliedDeliverySteered}, nil
+		}
+	}
+
+	_, _, _ = h.store.PromotePendingDelivery(state.DeliveryTargetTask, taskID, itemID, state.DeliveryPriorityFront, state.DeliveryModeQueuedFront)
+	if run == nil {
+		h.setTaskQueueHeld(taskID, false)
+		woken, wErr := h.wakeTaskForDeliveries(ctx, taskID)
+		if wErr == nil && woken != nil {
+			task = *woken
+		}
+	}
+	h.hydrateTaskLiveState(&task)
+	h.broadcast(Event{
+		Type:    "task_updated",
+		BotID:   task.BotID,
+		Payload: task,
+	})
+	return &task, SendReceipt{AppliedMode: AppliedDeliveryQueuedFront, QueueItemID: itemID}, nil
+}
+
+func (h *Hub) ResumeTaskQueue(ctx context.Context, taskID string) (*state.BotTask, error) {
+	if h.store == nil {
+		return nil, errors.New("state store unavailable")
+	}
+	taskID = strings.TrimSpace(taskID)
+	h.setTaskQueueHeld(taskID, false)
+	task, err := h.wakeTaskForDeliveries(ctx, taskID)
+	if err != nil {
+		return nil, err
+	}
+	h.hydrateTaskLiveState(task)
+	h.broadcast(Event{
+		Type:    "task_updated",
+		BotID:   task.BotID,
+		Payload: *task,
+	})
+	return task, nil
+}
+
+type pendingTaskWakeEntry struct {
+	taskID  string
+	summary string
+	stage   *state.StageRef
+	hop     int
+}
+
+type pendingTaskWakeBatch struct {
+	botID      string
+	entries    []pendingTaskWakeEntry
+	cancelCh   chan struct{}
+	cancelOnce sync.Once
+}
+
+func (b *pendingTaskWakeBatch) cancel() {
+	if b != nil {
+		b.cancelOnce.Do(func() {
+			close(b.cancelCh)
+		})
+	}
+}
+
+type taskWakeCoalescer struct {
+	mu      sync.Mutex
+	pending map[string]*pendingTaskWakeBatch
+	window  time.Duration
+}
+
+var (
+	taskWakeCoalescersMu sync.Mutex
+	taskWakeCoalescers   = make(map[*Hub]*taskWakeCoalescer)
+)
+
+func (h *Hub) taskWakeReg(create bool) *taskWakeCoalescer {
+	if h == nil {
+		return nil
+	}
+	taskWakeCoalescersMu.Lock()
+	defer taskWakeCoalescersMu.Unlock()
+	reg, ok := taskWakeCoalescers[h]
+	if !ok && create {
+		reg = &taskWakeCoalescer{
+			pending: make(map[string]*pendingTaskWakeBatch),
+		}
+		taskWakeCoalescers[h] = reg
+	}
+	return reg
+}
+
+func (h *Hub) setTaskWakeCoalesceWindow(d time.Duration) {
+	if h == nil {
+		return
+	}
+	reg := h.taskWakeReg(true)
+	reg.mu.Lock()
+	reg.window = d
+	reg.mu.Unlock()
+}
+
+func (h *Hub) cleanupTaskWakeCoalescer() {
+	if h == nil {
+		return
+	}
+	taskWakeCoalescersMu.Lock()
+	reg := taskWakeCoalescers[h]
+	delete(taskWakeCoalescers, h)
+	taskWakeCoalescersMu.Unlock()
+	if reg == nil {
+		return
+	}
+	reg.mu.Lock()
+	for botID, batch := range reg.pending {
+		batch.cancel()
+		delete(reg.pending, botID)
+	}
+	reg.mu.Unlock()
+}
+
+func (h *Hub) enqueueTaskWakeCoalesced(task state.BotTask, summary string, nextHop int) {
+	if h == nil || h.isClosed() || h.IsDraining() {
+		return
+	}
+	entry := pendingTaskWakeEntry{
+		taskID:  task.ID,
+		summary: summary,
+		stage:   TaskStageRef(task),
+		hop:     nextHop,
+	}
+	if h.bgCtx == nil {
+		h.flushTaskWakeEntries(task.BotID, []pendingTaskWakeEntry{entry})
+		return
+	}
+	reg := h.taskWakeReg(true)
+	reg.mu.Lock()
+	delay := reg.window
+	if delay == 0 {
+		delay = defaultTaskWakeCoalesceWindow
+	}
+	if delay < 0 {
+		reg.mu.Unlock()
+		h.flushTaskWakeEntries(task.BotID, []pendingTaskWakeEntry{entry})
+		return
+	}
+	if existing, ok := reg.pending[task.BotID]; ok {
+		existing.entries = append(existing.entries, entry)
+		reg.mu.Unlock()
+		return
+	}
+	batch := &pendingTaskWakeBatch{
+		botID:    task.BotID,
+		entries:  []pendingTaskWakeEntry{entry},
+		cancelCh: make(chan struct{}),
+	}
+	reg.pending[task.BotID] = batch
+	reg.mu.Unlock()
+
+	if !h.GoBackground(func() {
+		timer := time.NewTimer(delay)
+		defer timer.Stop()
+		select {
+		case <-h.bgCtx.Done():
+			reg.mu.Lock()
+			if reg.pending[task.BotID] == batch {
+				delete(reg.pending, task.BotID)
+			}
+			reg.mu.Unlock()
+			return
+		case <-batch.cancelCh:
+			reg.mu.Lock()
+			if reg.pending[task.BotID] == batch {
+				delete(reg.pending, task.BotID)
+			}
+			reg.mu.Unlock()
+			return
+		case <-timer.C:
+		}
+		reg.mu.Lock()
+		entries := append([]pendingTaskWakeEntry(nil), batch.entries...)
+		if reg.pending[task.BotID] == batch {
+			delete(reg.pending, task.BotID)
+		}
+		reg.mu.Unlock()
+		if len(entries) > 0 && !h.isClosed() && !h.IsDraining() {
+			h.flushTaskWakeEntries(task.BotID, entries)
+		}
+	}) {
+		reg.mu.Lock()
+		if reg.pending[task.BotID] == batch {
+			delete(reg.pending, task.BotID)
+		}
+		reg.mu.Unlock()
+		batch.cancel()
+	}
+}
+
+func (h *Hub) flushTaskWakeEntries(botID string, entries []pendingTaskWakeEntry) {
+	if len(entries) == 0 || h.isClosed() || h.IsDraining() {
+		return
+	}
+	if !h.tryAddTask() {
+		return
+	}
+	go func() {
+		defer h.taskWg.Done()
+		ctx := h.taskBaseCtx
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		var (
+			prompt  string
+			source  string
+			stage   *state.StageRef
+			maxHop  int
+			taskIDs = make([]string, 0, len(entries))
+		)
+		if len(entries) == 1 {
+			prompt = entries[0].summary
+			source = "task:" + entries[0].taskID
+			stage = entries[0].stage
+			maxHop = entries[0].hop
+			taskIDs = append(taskIDs, entries[0].taskID)
+		} else {
+			parts := make([]string, 0, len(entries)+1)
+			parts = append(parts, fmt.Sprintf("[Coalesced task completions (%d)]", len(entries)))
+			for _, e := range entries {
+				parts = append(parts, e.summary)
+				taskIDs = append(taskIDs, e.taskID)
+				if e.hop > maxHop {
+					maxHop = e.hop
+				}
+				if e.stage != nil {
+					stage = e.stage
+				}
+			}
+			prompt = strings.Join(parts, "\n\n")
+			source = "task:batch"
+		}
+		if _, err := h.Send(ctx, botID, prompt, SendOptions{
+			Source: source,
+			Hop:    maxHop,
+			Stage:  stage,
+		}); err != nil {
+			if !errors.Is(err, context.Canceled) {
+				log.Printf("[tasks] wake bot=%s for tasks=%v failed: %v", botID, taskIDs, err)
+			}
+			return
+		}
+		if h.store != nil {
+			_ = h.store.MarkReceiptsInjected(taskIDs)
+		}
+	}()
+}

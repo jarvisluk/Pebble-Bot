@@ -55,14 +55,6 @@ private struct ActivityModel {
 
     var isDesktop: Bool { context.attributes.kind == "desktop" }
     var phase: String { context.state.phase }
-    var timerRange: ClosedRange<Date> {
-        let now = Date()
-        let rawSec = context.state.startedAt
-        let normalizedSec = rawSec > 100_000_000_000 ? rawSec / 1000.0 : rawSec
-        let raw = Date(timeIntervalSince1970: normalizedSec)
-        let start = (normalizedSec > 1_000_000_000 && raw <= now) ? raw : now
-        return start...now.addingTimeInterval(12 * 3600)
-    }
 
     var isActive: Bool {
         phase == "running" || phase == "takeover" || phase == "approval"
@@ -146,12 +138,22 @@ private struct ActivityModel {
         return primaryBotName ?? primaryBotId ?? "Pebble"
     }
 
-    var phasePrefix: String? {
+    var phaseLabel: String {
         switch phase {
         case "approval": return LiveActivityL10n.t("la.phase.approval")
         case "takeover": return LiveActivityL10n.t("la.phase.takeover")
+        case "completed": return LiveActivityL10n.t("la.phase.completed")
         case "error": return LiveActivityL10n.t("la.phase.error")
-        default: return nil
+        default: return LiveActivityL10n.t("la.phase.running")
+        }
+    }
+
+    func phaseTextColor(tokens: PebbleSurfaceTokens) -> Color {
+        switch phase {
+        case "takeover", "approval": return tokens.busyInk
+        case "completed": return tokens.sageInk
+        case "error": return tokens.danger
+        default: return tokens.text2
         }
     }
 
@@ -243,35 +245,92 @@ private struct ActivityModel {
     }
 }
 
-private struct PebbleActivityTimerBadge: View {
-    let range: ClosedRange<Date>
-    let phase: String
-    let textColor: Color
-    let indicatorColor: Color
+private struct PebbleRunningDots: View {
+    let color: Color
     let compact: Bool
 
     var body: some View {
-        HStack(spacing: compact ? 3 : 5) {
-            Text(timerInterval: range, countsDown: false)
-                .font((compact ? Font.caption2 : Font.subheadline).monospacedDigit().weight(.medium))
-                .foregroundStyle(textColor)
-                .multilineTextAlignment(.trailing)
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
-                .frame(maxWidth: compact ? 38 : 64, alignment: .trailing)
+        let dotSize: CGFloat = compact ? 4 : 5
+        HStack(spacing: compact ? 2.5 : 3.5) {
+            Circle()
+                .fill(color)
+                .frame(width: dotSize, height: dotSize)
+            Circle()
+                .fill(color.opacity(0.62))
+                .frame(width: dotSize, height: dotSize)
+            Circle()
+                .fill(color.opacity(0.32))
+                .frame(width: dotSize, height: dotSize)
+        }
+        .accessibilityHidden(true)
+    }
+}
 
-            if phase == "approval" {
-                Image(systemName: "checkmark.shield.fill")
-                    .font(compact ? .caption2 : .caption)
-                    .foregroundStyle(indicatorColor)
-            } else if compact && phase == "takeover" {
-                Image(systemName: "display")
-                    .font(.caption2)
-                    .foregroundStyle(indicatorColor)
-            } else {
-                Circle()
-                    .fill(indicatorColor)
-                    .frame(width: compact ? 5 : 6, height: compact ? 5 : 6)
+private struct PebbleCompactTrailingIndicator: View {
+    let model: ActivityModel
+    let tokens: PebbleSurfaceTokens
+
+    var body: some View {
+        switch model.phase {
+        case "approval":
+            Image(systemName: "checkmark.shield.fill")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(tokens.busy)
+        case "takeover":
+            Image(systemName: "display")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(tokens.busy)
+        case "completed":
+            Image(systemName: "checkmark.circle.fill")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(tokens.sageInk)
+        case "error":
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(tokens.danger)
+        default:
+            PebbleRunningDots(color: model.botAccent, compact: true)
+        }
+    }
+}
+
+private struct PebbleActivityStatusBadge: View {
+    let model: ActivityModel
+    let tokens: PebbleSurfaceTokens
+
+    var body: some View {
+        if model.isMultiBot && model.phase == "running" {
+            PebbleRunningDots(color: model.botAccent, compact: false)
+        } else {
+            HStack(spacing: 5) {
+                switch model.phase {
+                case "approval":
+                    Image(systemName: "checkmark.shield.fill")
+                        .font(.caption)
+                        .foregroundStyle(tokens.busyInk)
+                case "takeover":
+                    Image(systemName: "display")
+                        .font(.caption)
+                        .foregroundStyle(tokens.busyInk)
+                case "completed":
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.caption)
+                        .foregroundStyle(tokens.sageInk)
+                case "error":
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.caption)
+                        .foregroundStyle(tokens.danger)
+                default:
+                    Circle()
+                        .fill(model.botAccent)
+                        .frame(width: 6, height: 6)
+                }
+
+                Text(model.phaseLabel)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(model.phaseTextColor(tokens: tokens))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
             }
         }
     }
@@ -308,7 +367,7 @@ private struct PebbleMultiBotRow: View {
                 if isApproval {
                     Text("\(LiveActivityL10n.t("la.phase.approval")) · ")
                         .font(.subheadline.weight(.medium))
-                        .foregroundStyle(tokens.busy)
+                        .foregroundStyle(tokens.busyInk)
                     + Text(statusText)
                         .font(.subheadline)
                         .foregroundStyle(tokens.text2)
@@ -325,7 +384,7 @@ private struct PebbleMultiBotRow: View {
             if isApproval {
                 Image(systemName: "checkmark.shield.fill")
                     .font(.caption2)
-                    .foregroundStyle(tokens.busy)
+                    .foregroundStyle(tokens.busyInk)
             } else {
                 Circle()
                     .fill(PebbleBrand.color(hex))
@@ -346,7 +405,6 @@ struct PebbleLiveActivityWidget: Widget {
         } dynamicIsland: { context in
             let model = ActivityModel(context: context)
             let darkTokens = PebbleSurfaceTokens(dark: true)
-            let dotColor = model.phaseDotColor(tokens: darkTokens)
 
             return DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
@@ -374,41 +432,16 @@ struct PebbleLiveActivityWidget: Widget {
                 }
 
                 DynamicIslandExpandedRegion(.trailing) {
-                    Group {
-                        if model.isActive {
-                            PebbleActivityTimerBadge(
-                                range: model.timerRange,
-                                phase: model.phase,
-                                textColor: darkTokens.text,
-                                indicatorColor: model.phase == "approval" ? darkTokens.busy : dotColor,
-                                compact: false
-                            )
-                        } else {
-                            Image(systemName: model.phase == "error" ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
-                                .font(.body.weight(.semibold))
-                                .foregroundStyle(dotColor)
-                        }
-                    }
-                    .padding(.trailing, 4)
+                    PebbleActivityStatusBadge(model: model, tokens: darkTokens)
+                        .padding(.trailing, 4)
                 }
 
                 DynamicIslandExpandedRegion(.bottom) {
                     VStack(alignment: .leading, spacing: model.isMultiBot ? 6 : 5) {
-                        HStack(alignment: .firstTextBaseline, spacing: 8) {
-                            Text(model.title)
-                                .font(.headline)
-                                .foregroundStyle(darkTokens.text)
-                                .lineLimit(1)
-
-                            Spacer(minLength: 6)
-
-                            if let prefix = model.phasePrefix {
-                                Text(prefix)
-                                    .font(.caption.weight(.medium))
-                                    .foregroundStyle(dotColor)
-                                    .fixedSize()
-                            }
-                        }
+                        Text(model.title)
+                            .font(.headline)
+                            .foregroundStyle(darkTokens.text)
+                            .lineLimit(1)
 
                         if model.isMultiBot {
                             VStack(alignment: .leading, spacing: 5) {
@@ -480,19 +513,8 @@ struct PebbleLiveActivityWidget: Widget {
                     )
                 }
             } compactTrailing: {
-                if model.isActive {
-                    PebbleActivityTimerBadge(
-                        range: model.timerRange,
-                        phase: model.phase,
-                        textColor: darkTokens.text,
-                        indicatorColor: (model.phase == "approval" || model.phase == "takeover") ? darkTokens.busy : model.botAccent,
-                        compact: true
-                    )
-                } else {
-                    Image(systemName: model.phase == "error" ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(model.phaseDotColor(tokens: darkTokens))
-                }
+                PebbleCompactTrailingIndicator(model: model, tokens: darkTokens)
+                    .padding(.trailing, 2)
             } minimal: {
                 ZStack(alignment: .bottomTrailing) {
                     if model.isMultiBot, model.clusterEntries.count >= 2 {
@@ -560,7 +582,6 @@ private struct PebbleLockScreenView: View {
 
     var body: some View {
         let context = model.context
-        let dotColor = model.phaseDotColor(tokens: tokens)
 
         if model.isMultiBot {
             VStack(alignment: .leading, spacing: 10) {
@@ -579,13 +600,7 @@ private struct PebbleLockScreenView: View {
 
                     Spacer(minLength: 8)
 
-                    PebbleActivityTimerBadge(
-                        range: model.timerRange,
-                        phase: model.phase,
-                        textColor: tokens.text,
-                        indicatorColor: model.phase == "approval" ? tokens.busy : dotColor,
-                        compact: false
-                    )
+                    PebbleActivityStatusBadge(model: model, tokens: tokens)
                 }
 
                 VStack(alignment: .leading, spacing: 7) {
@@ -622,7 +637,7 @@ private struct PebbleLockScreenView: View {
                 )
 
                 VStack(alignment: .leading, spacing: 4) {
-                    HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    HStack(alignment: .center, spacing: 10) {
                         Text(model.title)
                             .font(.headline)
                             .foregroundStyle(tokens.text)
@@ -630,36 +645,13 @@ private struct PebbleLockScreenView: View {
 
                         Spacer(minLength: 8)
 
-                        if model.isActive {
-                            PebbleActivityTimerBadge(
-                                range: model.timerRange,
-                                phase: model.phase,
-                                textColor: tokens.text,
-                                indicatorColor: model.phase == "approval" ? tokens.busy : dotColor,
-                                compact: false
-                            )
-                        } else {
-                            Image(systemName: model.phase == "error" ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
-                                .font(.body.weight(.semibold))
-                                .foregroundStyle(dotColor)
-                        }
+                        PebbleActivityStatusBadge(model: model, tokens: tokens)
                     }
 
-                    Group {
-                        if let prefix = model.phasePrefix {
-                            Text("\(prefix) · ")
-                                .font(.subheadline.weight(.medium))
-                                .foregroundStyle(dotColor)
-                            + Text(model.statusLine)
-                                .font(.subheadline)
-                                .foregroundStyle(tokens.text2)
-                        } else {
-                            Text(model.statusLine)
-                                .font(.subheadline)
-                                .foregroundStyle(tokens.text2)
-                        }
-                    }
-                    .lineLimit(1)
+                    Text(model.statusLine)
+                        .font(.subheadline)
+                        .foregroundStyle(tokens.text2)
+                        .lineLimit(1)
 
                     if !model.recentToolTrail.isEmpty {
                         HStack(spacing: 6) {
