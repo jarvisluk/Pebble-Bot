@@ -312,3 +312,7 @@ if [ "$WARM_XCODE" = "1" ]; then
     fi
   done
 fi
+
+if [ "${PEBBLE_DISABLE_AUTO_GC:-0}" != "1" ] && [ -f "$ROOT/scripts/build-gc.py" ] && command -v python3 >/dev/null 2>&1; then
+  (nohup nice -n 15 python3 "$ROOT/scripts/build-gc.py" --root "$MAIN_ROOT" --auto-throttle-hours 24 >/dev/null 2>&1 </dev/null &)
+fi
