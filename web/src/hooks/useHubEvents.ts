@@ -345,16 +345,34 @@ export function useHubEvents(opts: UseHubEventsOpts) {
       });
       cur.onBotMessagesMutated?.(m.botId);
       if (m.role === 'agent_reply') {
-        cur.setLiveTurnMap((prev) => clearLiveTurn(prev, m.botId));
-      } else if (m.role === 'assistant') {
         cur.setLiveTurnMap((prev) => {
           const lt = prev[m.botId];
-          if (!lt || !lt.turn || m.turn !== lt.turn) return prev;
+          if (!lt) return prev;
+          if (lt.turn && m.turn && m.turn !== lt.turn) return prev;
           if (lt.sessionId && m.sessionId && lt.sessionId !== m.sessionId) return prev;
           return clearLiveTurn(prev, m.botId);
         });
+      } else if (m.role === 'assistant') {
+        const isTurnFinal =
+          (m.durationMs ?? 0) > 0 ||
+          (m.costUsd ?? 0) > 0 ||
+          (m.contextTokens ?? 0) > 0 ||
+          Boolean(m.tools && m.tools.length > 0);
+        if (isTurnFinal) {
+          cur.setLiveTurnMap((prev) => {
+            const lt = prev[m.botId];
+            if (!lt || !lt.turn || m.turn !== lt.turn) return prev;
+            if (lt.sessionId && m.sessionId && lt.sessionId !== m.sessionId) return prev;
+            return clearLiveTurn(prev, m.botId);
+          });
+        }
       }
-      if (m.role === 'assistant') {
+      if (m.role === 'user' || m.role === 'system' || m.role === 'context_rotation') {
+        const prefix = `${m.botId}:`;
+        for (const k of seenAssistantTurnsRef.current) {
+          if (k.startsWith(prefix)) seenAssistantTurnsRef.current.delete(k);
+        }
+      } else if (m.role === 'assistant') {
         const key = messageTurnKey(m);
         if (key) {
           const turns = seenAssistantTurnsRef.current;

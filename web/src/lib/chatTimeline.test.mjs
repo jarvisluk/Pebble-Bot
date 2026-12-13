@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { findLiveTurnInsertIndex, orderMessagesForDisplay } from './chatTimeline.ts';
+import { findLiveTurnInsertIndex, findSubBotLiveInsertIndex, orderMessagesForDisplay } from './chatTimeline.ts';
 
 test('orderMessagesForDisplay places same-turn agent_reply above assistant and stage bubbles', () => {
   const msgs = [
@@ -140,4 +140,60 @@ test('orderMessagesForDisplay and findLiveTurnInsertIndex keep role=card standal
     { kind: 'msg', msg: { id: 'c1', botId: 'b1', role: 'card', sessionId: 's1', turn: 2, text: 'Pick model', createdAt: '' } },
   ];
   assert.equal(findLiveTurnInsertIndex(entries, 's1', 2), 1);
+});
+
+test('orderMessagesForDisplay floats agent_reply above queued user messages and same-turn collab without crossing barriers or turn=0', () => {
+  const interleaved = [
+    { id: 'u1', botId: 'b1', role: 'user', sessionId: 's1', turn: 3, text: 'first', createdAt: '' },
+    { id: 'a1', botId: 'b1', role: 'assistant', sessionId: 's1', turn: 3, text: 'interim', createdAt: '' },
+    { id: 'uq', botId: 'b1', role: 'user', sessionId: 's1', turn: 3, text: 'queued', createdAt: '' },
+    { id: 'a2', botId: 'b1', role: 'assistant', sessionId: 's1', turn: 3, text: 'final', createdAt: '' },
+    { id: 'r1', botId: 'b1', role: 'agent_reply', sessionId: 's1', turn: 3, text: '', createdAt: '' },
+  ];
+  assert.deepEqual(
+    orderMessagesForDisplay(interleaved).map((m) => m.id),
+    ['u1', 'r1', 'a1', 'uq', 'a2']
+  );
+
+  const afterInterrupted = [
+    { id: 'u_fail', botId: 'b1', role: 'user', sessionId: 's1', turn: 3, text: 'failed', createdAt: '' },
+    { id: 'a_fail', botId: 'b1', role: 'assistant', sessionId: 's1', turn: 3, text: 'partial', createdAt: '' },
+    { id: 'err', botId: 'b1', role: 'system', from: 'error', sessionId: 's1', turn: 3, text: 'interrupted', createdAt: '' },
+    { id: 'u_retry', botId: 'b1', role: 'user', sessionId: 's1', turn: 3, text: 'retry', createdAt: '' },
+    { id: 'a_retry', botId: 'b1', role: 'assistant', sessionId: 's1', turn: 3, text: 'done', createdAt: '' },
+    { id: 'r_retry', botId: 'b1', role: 'agent_reply', sessionId: 's1', turn: 3, text: '', createdAt: '' },
+  ];
+  assert.deepEqual(
+    orderMessagesForDisplay(afterInterrupted).map((m) => m.id),
+    ['u_fail', 'a_fail', 'err', 'u_retry', 'r_retry', 'a_retry']
+  );
+
+  const turnZero = [
+    { id: 'a0', botId: 'b1', role: 'assistant', sessionId: '', turn: 0, text: 'old', createdAt: '' },
+    { id: 'r0', botId: 'b1', role: 'agent_reply', sessionId: '', turn: 0, text: 'unnumbered', createdAt: '' },
+  ];
+  assert.deepEqual(
+    orderMessagesForDisplay(turnZero).map((m) => m.id),
+    ['a0', 'r0']
+  );
+});
+
+test('findLiveTurnInsertIndex handles same-turn collab and fallback without turn, and findSubBotLiveInsertIndex anchors above queued follow-ups', () => {
+  const withCollab = [
+    { kind: 'msg', msg: { id: 'u1', botId: 'b1', role: 'user', sessionId: 's1', turn: 3, text: 'go', createdAt: '' } },
+    { kind: 'collab', items: [{ id: 'c1', botId: 'b1', role: 'bot_out', sessionId: 's1', turn: 3, text: 'ask', createdAt: '' }] },
+    { kind: 'msg', msg: { id: 'uq1', botId: 'b1', role: 'user', sessionId: 's1', turn: 3, text: 'queued', createdAt: '' } },
+  ];
+  assert.equal(findLiveTurnInsertIndex(withCollab, 's1', 3, 1), 1);
+
+  const noTurnQueued = [
+    { kind: 'msg', msg: { id: 'u1', botId: 'b1', role: 'user', sessionId: 's1', turn: 0, text: 'first', createdAt: '' } },
+    { kind: 'msg', msg: { id: 'u2', botId: 'b1', role: 'user', sessionId: 's1', turn: 0, text: 'queued', createdAt: '' } },
+  ];
+  assert.equal(findLiveTurnInsertIndex(noTurnQueued, 's1', 0, 1), 1);
+
+  assert.equal(findSubBotLiveInsertIndex([{ kind: 'user' }]), 1);
+  assert.equal(findSubBotLiveInsertIndex([{ kind: 'user' }, { kind: 'steps' }, { kind: 'user' }]), 2);
+  assert.equal(findSubBotLiveInsertIndex([{ kind: 'user' }, { kind: 'assistant' }, { kind: 'user' }]), 3);
+  assert.equal(findSubBotLiveInsertIndex([{ kind: 'user' }, { kind: 'error' }, { kind: 'user' }]), 3);
 });
