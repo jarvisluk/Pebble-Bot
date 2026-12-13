@@ -604,6 +604,7 @@ struct ChatView: View {
                         .frame(maxWidth: .infinity, minHeight: max(0, geo.size.height - 96))
                         .padding(.horizontal, 24)
                 }
+                .hubChatTopScrollEdge(fadeColor: composerFade)
                 .scrollDismissesKeyboard(.interactively)
             }
             .hubFloatingComposerBar(fadeColor: composerFade) {
