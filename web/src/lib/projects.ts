@@ -90,12 +90,14 @@ export function effectiveRelayMode(mode?: string): ProjectRelayMode {
 
 export function effectiveAutoFastForward(mode?: string): ProjectAutoFastForward {
   switch ((mode || '').trim().toLowerCase()) {
+    case 'off':
+      return 'off';
     case 'non_current':
       return 'non_current';
     case 'clean_current':
       return 'clean_current';
     default:
-      return 'off';
+      return 'clean_current';
   }
 }
 

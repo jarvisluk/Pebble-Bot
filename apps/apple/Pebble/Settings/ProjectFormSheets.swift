@@ -37,7 +37,7 @@ struct ProjectAddSheet: View {
     @State private var autoPush = true
     @State private var autoFetch = true
     @State private var syncIntervalSec = "60"
-    @State private var autoFastForward = "off"
+    @State private var autoFastForward = "clean_current"
     @State private var shadowWip = false
 
     @State private var submitting = false

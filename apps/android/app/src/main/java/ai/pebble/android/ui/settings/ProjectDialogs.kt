@@ -354,7 +354,7 @@ internal fun ProjectFormSheet(
         mutableStateOf((initial?.sync?.effectiveIntervalSec ?: 60).toString())
     }
     var autoFastForward by remember(initial?.id) {
-        mutableStateOf(initial?.sync?.effectiveAutoFastForward ?: "off")
+        mutableStateOf(initial?.sync?.effectiveAutoFastForward ?: "clean_current")
     }
     var shadowWip by remember(initial?.id) { mutableStateOf(initial?.sync?.shadowWip ?: false) }
 
