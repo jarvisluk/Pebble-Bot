@@ -1,5 +1,37 @@
 import SwiftUI
 
+private struct HubAppCommands: Commands {
+    var hub: HubStore
+
+    var body: some Commands {
+        SidebarCommands()
+        CommandGroup(replacing: .appSettings) {
+            Button(hub.t("settings")) {
+                NotificationCenter.default.post(name: .hubOpenSettings, object: nil)
+            }
+            .keyboardShortcut(",", modifiers: .command)
+        }
+        CommandGroup(replacing: .newItem) {
+            Button(hub.t("newBot")) {
+                NotificationCenter.default.post(name: .hubNewBot, object: nil)
+            }
+            .keyboardShortcut("n", modifiers: .command)
+            .disabled(!hub.isConnected)
+
+            Button(hub.t("searchBot")) {
+                NotificationCenter.default.post(name: .hubFocusSearch, object: nil)
+            }
+            .keyboardShortcut("k", modifiers: .command)
+        }
+        CommandGroup(after: .textEditing) {
+            Button(hub.t("chatSearch")) {
+                NotificationCenter.default.post(name: .hubFocusChatSearch, object: nil)
+            }
+            .keyboardShortcut("f", modifiers: .command)
+        }
+    }
+}
+
 @main
 struct PebbleApp: App {
     #if os(iOS)
@@ -15,6 +47,9 @@ struct PebbleApp: App {
                 .hubApplyTheme(hub.themePref)
                 .environment(hub)
                 .environment(router)
+        }
+        .commands {
+            HubAppCommands(hub: hub)
         }
     }
     #elseif os(macOS)
@@ -53,28 +88,7 @@ struct PebbleApp: App {
         }
         .defaultSize(width: 1220, height: 780)
         .commands {
-            CommandGroup(replacing: .appSettings) {
-                Button(hub.t("settings")) {
-                    NotificationCenter.default.post(name: .hubOpenSettings, object: nil)
-                }
-                .keyboardShortcut(",", modifiers: .command)
-            }
-            CommandGroup(after: .newItem) {
-                Button(hub.t("newBot")) {
-                    NotificationCenter.default.post(name: .hubNewBot, object: nil)
-                }
-                .keyboardShortcut("n", modifiers: .command)
-
-                Button(hub.t("searchBot")) {
-                    NotificationCenter.default.post(name: .hubFocusSearch, object: nil)
-                }
-                .keyboardShortcut("k", modifiers: .command)
-
-                Button(hub.t("chatSearch")) {
-                    NotificationCenter.default.post(name: .hubFocusChatSearch, object: nil)
-                }
-                .keyboardShortcut("f", modifiers: .command)
-            }
+            HubAppCommands(hub: hub)
         }
 
         MenuBarExtra {
@@ -826,9 +840,14 @@ final class Router {
     }
 
     func closeStage() {
-        withAnimation(.easeInOut(duration: 0.22)) {
+        #if os(macOS)
+        let reduce = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        withAnimation(reduce ? nil : .easeInOut(duration: 0.22)) {
             desktop = nil
         }
+        #else
+        desktop = nil
+        #endif
     }
 }
 
@@ -868,6 +887,7 @@ struct RootView: View {
     @Environment(\.horizontalSizeClass) private var hsc
     @Environment(\.scenePhase) private var phase
     @Environment(\.hubWindowVisible) private var windowVisible
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var resumingFromBackground = false
     @State private var resumeTracker = ForegroundResumeTracker()
 
@@ -903,6 +923,8 @@ struct RootView: View {
                             Task { await hub.reconnect() }
                         }
                         .buttonStyle(.borderedProminent)
+                        .tint(palette.accent)
+                        .hubProminentForeground()
                         Button(hub.t("macSwitchMode")) {
                             Task { await DesktopHostManager.shared.resetMode() }
                         }
@@ -951,7 +973,7 @@ struct RootView: View {
                             .inlineNavTitle()
                         }
                     }
-                    .animation(.easeInOut(duration: 0.2), value: router.selected)
+                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: router.selected)
                 }
                 .hubSplitInspector(isPresented: $r.detailOpen) {
                     Group {
@@ -964,10 +986,12 @@ struct RootView: View {
                     }
                     .inspectorColumnWidth(min: 320, ideal: 360, max: 440)
                     .overlay(alignment: .leading) {
-                        Rectangle()
-                            .fill(platformSeparatorColor)
-                            .frame(width: 0.5)
-                            .ignoresSafeArea()
+                        if !compact {
+                            Rectangle()
+                                .fill(platformSeparatorColor)
+                                .frame(width: 0.5)
+                                .ignoresSafeArea()
+                        }
                     }
                     .environment(\.palette, palette)
                     .environment(\.hubCompact, compact)
@@ -977,6 +1001,7 @@ struct RootView: View {
                     .tint(palette.accent)
                     .buttonBorderShape(.capsule)
                     .font(AppFont.font(.body))
+                    .dynamicTypeSize(...DynamicTypeSize.accessibility3)
                     .environment(\.colorScheme, resolvedScheme)
                 }
             }
@@ -984,6 +1009,7 @@ struct RootView: View {
         .tint(palette.accent)
         .buttonBorderShape(.capsule)
         .font(AppFont.font(.body))
+        .dynamicTypeSize(...DynamicTypeSize.accessibility3)
         .environment(\.palette, palette)
         .environment(\.hubCompact, compact)
         .environment(\.colorScheme, resolvedScheme)
@@ -1003,6 +1029,7 @@ struct RootView: View {
                 .tint(palette.accent)
                 .buttonBorderShape(.capsule)
                 .font(AppFont.font(.body))
+                .dynamicTypeSize(...DynamicTypeSize.accessibility3)
                 .environment(\.colorScheme, resolvedScheme)
         }
         .onChange(of: router.selected) { _, id in
@@ -1023,6 +1050,8 @@ struct RootView: View {
             .environment(hub)
             .tint(palette.accent)
             .buttonBorderShape(.capsule)
+            .font(AppFont.font(.body))
+            .dynamicTypeSize(...DynamicTypeSize.accessibility3)
             .environment(\.colorScheme, resolvedScheme)
         }
         #endif
@@ -1089,6 +1118,14 @@ struct RootView: View {
             _ = handleAppDeepLink(url, hub: hub, router: router, compact: compact)
         }
         #endif
+        .onReceive(NotificationCenter.default.publisher(for: .hubOpenSettings)) { _ in
+            router.openSettings(compact: compact)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .hubNewBot)) { _ in
+            if hub.isConnected {
+                router.sheet = .createBot
+            }
+        }
         .onChange(of: hub.bots.map(\.id)) { _, _ in
             if hub.connState == .connected {
                 router.consumePendingBotIfAvailable(bots: hub.bots)
@@ -1510,6 +1547,6 @@ struct SheetHost: View {
             }
         }
         .hubSheetFrame(width: frameSize.0, height: frameSize.1)
-        .background(p.page)
+        .background(p.page.ignoresSafeArea())
     }
 }

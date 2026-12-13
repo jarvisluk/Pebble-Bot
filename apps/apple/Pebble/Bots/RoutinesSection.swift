@@ -11,18 +11,23 @@ struct RoutinesSection: View {
     @State private var creating = false
     @State private var err = ""
     @State private var confirm: ConfirmItem?
+    @State private var copyFeedbackSeq = 0
 
     private var list: [RoutineItem] { hub.routines[botId] ?? [] }
 
     var body: some View {
-        let cardFill = p.dark ? Color(hex: "#1c1c1e") : p.card
         VStack(alignment: .leading, spacing: 6) {
             HStack {
                 Text(hub.t("routines"))
                 Spacer()
-                Button { creating = true } label: { Label(hub.t("addShort"), systemImage: "plus") }
-                    .labelStyle(.iconOnly)
-                    .buttonStyle(.borderless)
+                Button { creating = true } label: {
+                    Label(hub.t("addShort"), systemImage: "plus")
+                        .labelStyle(.iconOnly)
+                        .hubTouchTarget()
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel(hub.t("addShort"))
+                .help(hub.t("addShort"))
             }
             .font(AppFont.font(.secondary))
             .foregroundStyle(p.mute)
@@ -56,8 +61,9 @@ struct RoutinesSection: View {
                 }
             }
             .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-            .background(cardFill, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .background(p.formCard, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
         }
+        .sensoryFeedback(.success, trigger: copyFeedbackSeq)
         .confirmAlert($confirm)
         .sheet(isPresented: $creating) {
             RoutineEditor(botId: botId, routine: nil)
@@ -140,12 +146,14 @@ struct RoutinesSection: View {
                         .foregroundStyle(rt.lastRun?.status == "error" && !running ? p.danger : p.sageInk)
                 }
                 Spacer()
-                Toggle("", isOn: Binding(get: { rt.enabled ?? false }, set: { v in
+                Toggle(rt.name ?? rt.id, isOn: Binding(get: { rt.enabled ?? false }, set: { v in
                     Task { do { try await hub.updateRoutine(botId, rt.id, ["enabled": v]) } catch { err = errText(error, hub.t("rtStatusUpdateFailed")) } }
                 }))
                 .labelsHidden()
                 .toggleStyle(.switch)
-                .controlSize(.small)
+                .controlSize(platformSwitchControlSize)
+                .tint(p.sageInk)
+                .accessibilityLabel(rt.name ?? rt.id)
             }
             Text(meta).font(AppFont.font(.caption)).foregroundStyle(.secondary)
             if !activityLine.isEmpty {
@@ -166,7 +174,7 @@ struct RoutinesSection: View {
                     .lineLimit(2)
             }
             Text(rt.prompt ?? "").font(AppFont.font(.secondary)).lineLimit(3)
-            HStack(spacing: 8) {
+            FlowLayout(spacing: 8) {
                 Button(running ? hub.t("rtRunningBtn") : hub.t("rtRunNow")) {
                     err = ""
                     Task { do { try await hub.runRoutine(botId, rt.id) } catch { err = errText(error, hub.t("rtRunFailed")) } }
@@ -182,6 +190,7 @@ struct RoutinesSection: View {
                             var base = hub.baseURL
                             if base.hasSuffix("/") { base.removeLast() }
                             copyToClipboard(base + path)
+                            copyFeedbackSeq += 1
                         }
                     }
                     Divider()
@@ -191,13 +200,15 @@ struct RoutinesSection: View {
                         }
                     }
                 } label: {
-                    Label(hub.t("edit"), systemImage: "ellipsis.circle").labelStyle(.iconOnly)
+                    Label(hub.t("moreActions"), systemImage: "ellipsis.circle").labelStyle(.iconOnly)
                 }
                 .menuIndicator(.hidden)
+                .accessibilityLabel(hub.t("moreActions"))
+                .help(hub.t("moreActions"))
                 .fixedSize()
             }
             .buttonStyle(.bordered)
-            .controlSize(.small)
+            .controlSize(platformControlSize)
         }
         .padding(.vertical, 4)
     }
@@ -257,10 +268,8 @@ struct RoutineRunsSheet: View {
                             .frame(maxWidth: .infinity, alignment: .center)
                             .padding(.vertical, 24)
                     } else if runs.isEmpty {
-                        Text(hub.t("rtRunsEmpty"))
-                            .font(AppFont.font(.secondary))
-                            .foregroundStyle(.secondary)
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                        ContentUnavailableView(hub.t("rtRunsEmpty"), systemImage: "clock")
+                            .frame(maxWidth: .infinity)
                             .padding(16)
                             .background(p.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                     } else {
@@ -323,7 +332,7 @@ struct RoutineRunsSheet: View {
                         onSelectTask?(run.id, latestRoutine.name ?? latestRoutine.id)
                     }
                     .buttonStyle(.bordered)
-                    .controlSize(.small)
+                    .controlSize(platformControlSize)
                 }
             }
             if !errText.isEmpty {

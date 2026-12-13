@@ -530,7 +530,6 @@ fun RoutinesSettingsTab(
                     onClick = {
                         editTarget = RoutineEditTarget(botId = group.botId, routine = null, allowBotSelection = false)
                     },
-                    modifier = Modifier.size(28.dp),
                 ) {
                     Icon(
                         painterResource(PebbleIcons.Add),
@@ -702,7 +701,7 @@ fun RoutinesSettingsTab(
                                     Text(store.t("rtRunsBtn"), fontSize = PebbleFont.secondary, color = p.text)
                                 }
                                 Box {
-                                    IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(32.dp)) {
+                                    IconButton(onClick = { menuOpen = true }) {
                                         Icon(painterResource(PebbleIcons.MoreVert), contentDescription = store.t("moreActions"), tint = p.text2)
                                     }
                                     DropdownMenu(

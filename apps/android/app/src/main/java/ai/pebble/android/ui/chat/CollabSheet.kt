@@ -41,10 +41,9 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -59,6 +58,7 @@ import ai.pebble.android.ui.theme.BotAvatar
 import ai.pebble.android.ui.theme.LocalPalette
 import ai.pebble.android.ui.theme.PebbleFont
 import ai.pebble.android.ui.theme.PebbleIcons
+import ai.pebble.android.ui.theme.copyToClipboard
 import ai.pebble.android.ui.theme.scaledIconDp
 import kotlinx.coroutines.delay
 
@@ -279,7 +279,7 @@ private fun CollabEntryItem(
     onPreviewMedia: (MessageMedia) -> Unit,
 ) {
     val p = LocalPalette.current
-    val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     var copied by remember(msg.id) { mutableStateOf(false) }
 
@@ -357,11 +357,10 @@ private fun CollabEntryItem(
             if (displayText.isNotEmpty()) {
                 IconButton(
                     onClick = {
-                        clipboard.setText(AnnotatedString(displayText))
+                        copyToClipboard(context, displayText)
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         copied = true
                     },
-                    modifier = Modifier.size(32.dp),
                 ) {
                     Icon(
                         painter = painterResource(if (copied) PebbleIcons.Check else PebbleIcons.ContentPaste),

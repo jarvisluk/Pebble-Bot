@@ -115,7 +115,7 @@ internal fun formatClusterJoinSuccessMessage(
 
 private fun classificationBadgeColors(classification: String, p: PebblePalette): Pair<Color, Color> = when (classification) {
     "add_from_remote", "update_from_remote" -> p.sage to p.sageInk
-    "collision", "id_collision_different_repo", "same_repo_different_id" -> p.busy.copy(alpha = 0.16f) to p.busy
+    "collision", "id_collision_different_repo", "same_repo_different_id" -> p.busy.copy(alpha = 0.16f) to p.busyInk
     else -> p.s1 to p.text2
 }
 
@@ -476,7 +476,7 @@ internal fun ClusterJoinWizardSheet(
                             Icon(
                                 painter = painterResource(if (hasConflicts) PebbleIcons.Warning else PebbleIcons.CheckCircle),
                                 contentDescription = null,
-                                tint = if (hasConflicts) p.busy else p.sageInk,
+                                tint = if (hasConflicts) p.busyInk else p.sageInk,
                                 modifier = Modifier.size(16.dp),
                             )
                             Text(

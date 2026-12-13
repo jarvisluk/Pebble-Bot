@@ -74,7 +74,8 @@ struct HubFormField<Field: View>: View {
                 .foregroundStyle(p.mute)
             field()
                 .labelsHidden()
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(maxWidth: .infinity, minHeight: platformIsTouch ? 44 : 0, alignment: .leading)
+                .accessibilityLabel(label)
         }
     }
 }
@@ -90,7 +91,7 @@ struct HubInlineField<Field: View>: View {
                 .labelsHidden()
                 .multilineTextAlignment(.trailing)
                 .foregroundStyle(p.text)
-                .frame(minWidth: 56, maxWidth: 112, alignment: .trailing)
+                .frame(minWidth: 56, maxWidth: platformIsTouch ? 160 : 112, minHeight: platformIsTouch ? 44 : 0, alignment: .trailing)
         } label: {
             Text(label)
                 .layoutPriority(1)
@@ -126,6 +127,7 @@ struct HubSwitchToggleStyle: ToggleStyle {
                 .toggleStyle(.switch)
                 .controlSize(platformSwitchControlSize)
         }
+        .frame(minHeight: platformIsTouch ? 44 : 0)
     }
 }
 
@@ -137,7 +139,7 @@ struct HubRowButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         let fg: Color = configuration.role == .destructive ? p.danger : (isEnabled ? p.text : p.mute)
         configuration.label
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(maxWidth: .infinity, minHeight: platformIsTouch ? 44 : 0, alignment: .leading)
             .foregroundStyle(fg)
             .padding(.vertical, 2)
             .background(
@@ -172,7 +174,7 @@ struct HubFormStyle: FormStyle {
     var maxWidth: CGFloat? = nil
 
     func makeBody(configuration: Configuration) -> some View {
-        let cardFill = p.dark ? Color(hex: "#1c1c1e") : p.card
+        let cardFill = p.formCard
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
                 Group(sections: configuration.content) { sections in
@@ -196,9 +198,9 @@ struct HubFormStyle: FormStyle {
                                                     .padding(.leading, flush ? 0 : 16)
                                             }
                                             subview
-                                                .frame(maxWidth: .infinity, alignment: .leading)
+                                                .frame(maxWidth: .infinity, minHeight: flush ? 0 : (platformIsTouch ? 40 : 0), alignment: .leading)
                                                 .padding(.horizontal, flush ? 0 : 16)
-                                                .padding(.vertical, flush ? 0 : 11)
+                                                .padding(.vertical, flush ? 0 : (platformIsTouch ? 4 : 11))
                                         }
                                     }
                                     .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
@@ -240,12 +242,14 @@ struct HubSurface: ViewModifier {
                 .textFieldStyle(.plain)
                 .formStyle(HubFormStyle(maxWidth: maxWidth))
                 .scrollDismissesKeyboard(.interactively)
+                .hubKeyboardDoneToolbar()
                 .background(p.page.ignoresSafeArea())
                 .font(AppFont.font(.body))
         } else {
             content
                 .formStyle(.grouped)
                 .scrollContentBackground(.hidden)
+                .hubKeyboardDoneToolbar()
                 .background(p.page.ignoresSafeArea())
                 .font(AppFont.font(.body))
         }

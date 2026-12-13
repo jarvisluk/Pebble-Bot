@@ -6,6 +6,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -69,6 +71,7 @@ import kotlinx.coroutines.launch
 @Composable
 fun CreateBotSheet(
     store: PebbleStore,
+    inSheet: Boolean = false,
     onClose: () -> Unit,
     onCreated: (String) -> Unit,
 ) {
@@ -207,6 +210,7 @@ fun CreateBotSheet(
         topBar = {
             TopAppBar(
                 scrollBehavior = scrollBehavior,
+                windowInsets = if (inSheet) WindowInsets(0) else TopAppBarDefaults.windowInsets,
                 colors = pebbleTopAppBarColors(containerColor = p.page, scrolledContainerColor = p.card),
                 navigationIcon = {
                     IconButton(onClick = onClose) {
@@ -230,6 +234,7 @@ fun CreateBotSheet(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
+                .consumeWindowInsets(innerPadding)
                 .imePadding(),
             contentAlignment = Alignment.TopCenter,
         ) {

@@ -12,6 +12,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -26,6 +28,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -75,7 +79,7 @@ import ai.pebble.android.ui.theme.TagPill
 import ai.pebble.android.ui.theme.colorFromHex
 import kotlinx.coroutines.launch
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun DevicesMatrixCard(
     store: PebbleStore,
@@ -172,22 +176,24 @@ fun DevicesMatrixCard(
         trailing = {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 if (conflictCount > 0) {
-                    Surface(
-                        color = p.pink,
-                        shape = CircleShape,
-                        modifier = Modifier.clickable {
+                    AssistChip(
+                        onClick = {
                             showConflicts = true
                             scope.launch { runCatching { store.refreshSyncConflicts(diff = true) } }
                         },
-                    ) {
-                        Text(
-                            text = store.t("devicesConflictBanner", mapOf("n" to conflictCount)),
-                            color = p.pinkInk,
-                            fontSize = PebbleFont.caption,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                        )
-                    }
+                        label = {
+                            Text(
+                                text = store.t("devicesConflictBanner", mapOf("n" to conflictCount)),
+                                fontSize = PebbleFont.caption,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        },
+                        colors = AssistChipDefaults.assistChipColors(
+                            containerColor = p.pink,
+                            labelColor = p.pinkInk,
+                        ),
+                        border = null,
+                    )
                 }
                 IconButton(
                     onClick = {
@@ -203,7 +209,6 @@ fun DevicesMatrixCard(
                             busy = false
                         }
                     },
-                    modifier = Modifier.size(28.dp),
                 ) {
                     Icon(
                         painter = painterResource(PebbleIcons.Refresh),
@@ -231,7 +236,7 @@ fun DevicesMatrixCard(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Icon(painterResource(PebbleIcons.Warning), contentDescription = null, tint = p.busy, modifier = Modifier.size(16.dp))
+                    Icon(painterResource(PebbleIcons.Warning), contentDescription = null, tint = p.busyInk, modifier = Modifier.size(16.dp))
                     Text(
                         text = store.t("devicesRunningOffline"),
                         color = p.text2,
@@ -580,7 +585,10 @@ fun DevicesMatrixCard(
                     PebbleStore.isSemVerNewer(peerVer, selfVersion)
 
                 val targetId = if (host.isSelf) "local" else "host:${host.hostId}"
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     Button(
                         onClick = {
                             selectedHost = null
@@ -904,13 +912,13 @@ private fun HostMatrixPill(
         if (canMoveUp || canMoveDown) {
             Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                 if (canMoveUp) {
-                    IconButton(onClick = { onMove(-1) }, modifier = Modifier.size(26.dp)) {
-                        Icon(painterResource(PebbleIcons.ArrowUpward), contentDescription = null, tint = p.text2, modifier = Modifier.size(14.dp))
+                    IconButton(onClick = { onMove(-1) }) {
+                        Icon(painterResource(PebbleIcons.ArrowUpward), contentDescription = store.t("moveUp"), tint = p.text2, modifier = Modifier.size(16.dp))
                     }
                 }
                 if (canMoveDown) {
-                    IconButton(onClick = { onMove(1) }, modifier = Modifier.size(26.dp)) {
-                        Icon(painterResource(PebbleIcons.ArrowDownward), contentDescription = null, tint = p.text2, modifier = Modifier.size(14.dp))
+                    IconButton(onClick = { onMove(1) }) {
+                        Icon(painterResource(PebbleIcons.ArrowDownward), contentDescription = store.t("moveDown"), tint = p.text2, modifier = Modifier.size(16.dp))
                     }
                 }
             }
@@ -985,6 +993,7 @@ private fun NodeMatrixPill(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ConflictItemCard(
     store: PebbleStore,
@@ -1018,7 +1027,10 @@ private fun ConflictItemCard(
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
             OutlinedButton(
                 onClick = { onResolve("keep_local") },
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),

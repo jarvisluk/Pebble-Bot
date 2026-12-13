@@ -1,0 +1,714 @@
+package nativecheck
+
+import (
+	"fmt"
+	"math"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"testing"
+)
+
+var (
+	reRawSmallMiniControlSize = regexp.MustCompile(`\.controlSize\s*\(\s*\.(?:small|mini)\b`)
+	reProgressViewContext     = regexp.MustCompile(`\bProgressView\s*\(`)
+	reHandDrawnPrimaryStyle   = regexp.MustCompile(`\bHubPrimaryButtonStyle\b`)
+	rePresentationDetentsCall = regexp.MustCompile(`\.presentationDetents\s*\(`)
+	reMediumDetent            = regexp.MustCompile(`\.medium\b`)
+	reCompactGuard            = regexp.MustCompile(`(?i)compact|platformSheetDetents`)
+	reBorderedProminent       = regexp.MustCompile(`\.buttonStyle\s*\(\s*\.borderedProminent\b`)
+	reBorderedButtonStyle     = regexp.MustCompile(`\.buttonStyle\s*\(\s*\.bordered(?:Prominent)?\b`)
+	reHubTouchTargetCall      = regexp.MustCompile(`\.hubTouchTarget\s*\(`)
+	reSafeProminentContrast   = regexp.MustCompile(`\.hubProminentForeground\s*\(|\.foregroundStyle\s*\(|p\.danger|role:\s*\.destructive`)
+	reSafeProminentTint       = regexp.MustCompile(`\.tint\s*\(|p\.danger|role:\s*\.destructive`)
+	reInteractiveStarter      = regexp.MustCompile(`(?:^|(?:=|return)\s+)(?:Button|Menu)(?:\s*\(|\s*\{)`)
+	reFixedFrameDims          = regexp.MustCompile(`\.frame\s*\(([^)]*)\)`)
+	reWidthOrHeightNum        = regexp.MustCompile(`\b(?:width|height)\s*:\s*([0-9]+(?:\.[0-9]+)?)`)
+	reHitTargetGuard          = regexp.MustCompile(`platformMinHitTarget|\.hubTouchTarget\s*\(|\.hubCompactPillHitTarget\s*\(|min(?:Width|Height)\s*:\s*4[4-9]|min(?:Width|Height)\s*:\s*[5-9][0-9]`)
+	reBannedPaletteHex        = regexp.MustCompile(`Color\s*\(\s*hex\s*:\s*"#[0-9a-fA-F]{3,8}"\s*\)`)
+	reAndroidIconBtn          = regexp.MustCompile(`\b(?:Filled|Outlined|FilledTonal)?IconButton\s*\(`)
+	reAndroidDPSize           = regexp.MustCompile(`\.(?:size|width|height)\s*\(\s*([0-9]+(?:\.[0-9]+)?)\.dp`)
+	reThemeDarkInit           = regexp.MustCompile(`^\s*(?:self\.)?([a-zA-Z0-9_]+)\s*=.*dark\s*\?\s*(?:Color\s*\(\s*hex:\s*)?"(#[0-9a-fA-F]{6})"\s*\)?\s*:\s*(?:Color\s*\(\s*hex:\s*)?"(#[0-9a-fA-F]{6})"`)
+	reThemeDarkCardInit       = regexp.MustCompile(`^\s*(?:self\.)?([a-zA-Z0-9_]+)\s*=.*dark\s*\?\s*(?:Color\s*\(\s*hex:\s*)?"(#[0-9a-fA-F]{6})"\s*\)?\s*:\s*card\b`)
+	reThemeFixedInit          = regexp.MustCompile(`^\s*(?:self\.)?([a-zA-Z0-9_]+)\s*=\s*Color\s*\(\s*hex:\s*"(#[0-9a-fA-F]{6})"\s*\)`)
+	reThemePebbleColor        = regexp.MustCompile(`let\s+pebbleColor\s*=\s*"(#[0-9a-fA-F]{6})"`)
+	reThemeBotColors          = regexp.MustCompile(`botColors\s*(?::\s*\[String\])?\s*=\s*\[([^\]]+)\]`)
+	reHexLiteral              = regexp.MustCompile(`"(#[0-9a-fA-F]{6})"`)
+)
+
+var appleSmallControlExemptFiles = map[string]bool{
+	"apps/apple/Pebble/HubPrimitives.swift":  true,
+	"apps/apple/Pebble/ComposerStyles.swift": true,
+	"apps/apple/Pebble/Platform.swift":       true,
+}
+
+func checkAppleNoRawSmallOrMiniControlSize(rel, src string) []string {
+	if isApplePlatformOrShellFile(rel) || appleSmallControlExemptFiles[rel] {
+		return nil
+	}
+	lines := stripCommentsLineByLine(src)
+	var violations []string
+	for i, line := range lines {
+		if !reRawSmallMiniControlSize.MatchString(line) {
+			continue
+		}
+		if hasPatternInWindow(lines, i, 2, 1, reProgressViewContext) {
+			continue
+		}
+		violations = append(violations, fmt.Sprintf("%s:%d: raw .controlSize(.small/.mini) in shared Apple view (use platformControlSize / platformSwitchControlSize / platformInlineProgressControlSize): %s", rel, i+1, strings.TrimSpace(line)))
+	}
+	return violations
+}
+
+func checkAppleNoHandDrawnPrimaryButtonStyle(rel, src string) []string {
+	lines := stripCommentsLineByLine(src)
+	var violations []string
+	for i, line := range lines {
+		if reHandDrawnPrimaryStyle.MatchString(line) {
+			violations = append(violations, fmt.Sprintf("%s:%d: banned HubPrimaryButtonStyle (use native .buttonStyle(.borderedProminent).tint(p.accent).hubProminentForeground()): %s", rel, i+1, strings.TrimSpace(line)))
+		}
+	}
+	return violations
+}
+
+func checkAppleNoUnconditionalMediumDetents(rel, src string) []string {
+	if isApplePlatformOrShellFile(rel) || rel == "apps/apple/Pebble/Platform.swift" {
+		return nil
+	}
+	lines := stripCommentsLineByLine(src)
+	var violations []string
+	for i, line := range lines {
+		if !rePresentationDetentsCall.MatchString(line) {
+			continue
+		}
+		callWindow := linesRange(lines, i, 0, 4)
+		if !reMediumDetent.MatchString(callWindow) {
+			continue
+		}
+		guardWindow := linesRange(lines, i, 6, 4)
+		if reCompactGuard.MatchString(guardWindow) {
+			continue
+		}
+		violations = append(violations, fmt.Sprintf("%s:%d: unconditional .presentationDetents([.medium, ...]) (use platformSheetDetents or guard with compact check): %s", rel, i+1, strings.TrimSpace(line)))
+	}
+	return violations
+}
+
+func checkAppleProminentButtonContrast(rel, src string) []string {
+	if isApplePlatformOrShellFile(rel) && rel != "apps/apple/Pebble/MacSetupView.swift" {
+		return nil
+	}
+	lines := stripCommentsLineByLine(src)
+	var violations []string
+	for i, line := range lines {
+		if !reBorderedProminent.MatchString(line) {
+			continue
+		}
+		window := linesRange(lines, i, 12, 8)
+		if !reSafeProminentTint.MatchString(window) {
+			violations = append(violations, fmt.Sprintf("%s:%d: .borderedProminent button missing explicit .tint(...) or .destructive role: %s", rel, i+1, strings.TrimSpace(line)))
+		}
+		if !reSafeProminentContrast.MatchString(window) {
+			violations = append(violations, fmt.Sprintf("%s:%d: .borderedProminent button missing explicit foreground contrast (.hubProminentForeground / .foregroundStyle / .destructive): %s", rel, i+1, strings.TrimSpace(line)))
+		}
+	}
+	return violations
+}
+
+func checkAppleNoTinyFixedInteractiveFrames(rel, src string) []string {
+	if isApplePlatformOrShellFile(rel) || appleSmallControlExemptFiles[rel] {
+		return nil
+	}
+	lines := stripCommentsLineByLine(src)
+	var violations []string
+	for i, line := range lines {
+		if !reInteractiveStarter.MatchString(strings.TrimSpace(line)) {
+			continue
+		}
+		end := braceBlockEnd(lines, i)
+		if end == -1 {
+			continue
+		}
+		end = advanceTrailingClosures(lines, end)
+		chainEnd := modifierChainEnd(lines, end)
+		fullBlock := linesRange(lines, i, 0, chainEnd-i)
+		hasHitGuard := reHitTargetGuard.MatchString(fullBlock)
+		for j := i; j <= chainEnd; j++ {
+			m := reFixedFrameDims.FindStringSubmatch(lines[j])
+			if len(m) < 2 {
+				continue
+			}
+			isOuterChain := j > end
+			for _, dm := range reWidthOrHeightNum.FindAllStringSubmatch(m[1], -1) {
+				v, err := strconv.ParseFloat(dm[1], 64)
+				if err != nil || v >= 44 {
+					continue
+				}
+				if isOuterChain {
+					tail := linesRange(lines, j, 0, chainEnd-j)
+					if reHitTargetGuard.MatchString(tail) {
+						continue
+					}
+					violations = append(violations, fmt.Sprintf("%s:%d: Button/Menu outer frame dim %.0fpt < 44pt (use platformMinHitTarget or .hubTouchTarget()): %s", rel, j+1, v, strings.TrimSpace(lines[j])))
+					break
+				}
+				if v >= 8 && !hasHitGuard {
+					violations = append(violations, fmt.Sprintf("%s:%d: Button/Menu inner frame dim %.0fpt < 44pt without hit-target guard: %s", rel, j+1, v, strings.TrimSpace(lines[j])))
+					break
+				}
+			}
+		}
+	}
+	return violations
+}
+
+func checkAppleNoBorderedLabelHubTouchTarget(rel, src string) []string {
+	if isApplePlatformOrShellFile(rel) || rel == "apps/apple/Pebble/Platform.swift" || rel == "apps/apple/Pebble/HubPrimitives.swift" {
+		return nil
+	}
+	lines := stripCommentsLineByLine(src)
+	var violations []string
+	for i, line := range lines {
+		if !reInteractiveStarter.MatchString(strings.TrimSpace(line)) {
+			continue
+		}
+		end := braceBlockEnd(lines, i)
+		if end == -1 {
+			continue
+		}
+		end = advanceTrailingClosures(lines, end)
+		hitLine := -1
+		for j := i; j <= end; j++ {
+			if reHubTouchTargetCall.MatchString(lines[j]) {
+				hitLine = j
+				break
+			}
+		}
+		if hitLine == -1 {
+			continue
+		}
+		chainEnd := modifierChainEnd(lines, end)
+		bordered := false
+		for k := end + 1; k <= chainEnd; k++ {
+			if reBorderedButtonStyle.MatchString(lines[k]) {
+				bordered = true
+				break
+			}
+		}
+		if !bordered {
+			for k := chainEnd + 1; k < len(lines) && k <= chainEnd+6; k++ {
+				tr := strings.TrimSpace(lines[k])
+				if tr == "" || tr == "}" || tr == ")" || strings.HasPrefix(tr, ".") {
+					if reBorderedButtonStyle.MatchString(lines[k]) {
+						bordered = true
+						break
+					}
+					continue
+				}
+				break
+			}
+		}
+		if bordered {
+			violations = append(violations, fmt.Sprintf("%s:%d: .hubTouchTarget() inside .bordered/.borderedProminent button label inflates iOS 26 bordered capsule (remove from label)", rel, hitLine+1))
+		}
+	}
+	return violations
+}
+
+func checkAppleNoHardcodedPaletteHex(rel, src string) []string {
+	if rel == "apps/apple/Pebble/Theme.swift" || rel == "apps/apple/Pebble/BotAvatar.swift" {
+		return nil
+	}
+	lines := stripCommentsLineByLine(src)
+	var violations []string
+	for i, line := range lines {
+		if reBannedPaletteHex.MatchString(line) {
+			violations = append(violations, fmt.Sprintf("%s:%d: hardcoded palette hex literal (use Palette semantic token from Theme.swift): %s", rel, i+1, strings.TrimSpace(line)))
+		}
+	}
+	return violations
+}
+
+func checkAndroidNoShrunkenIconButtons(rel, src string) []string {
+	lines := stripCommentsLineByLine(src)
+	clean := strings.Join(lines, "\n")
+	var violations []string
+	for _, loc := range reAndroidIconBtn.FindAllStringIndex(clean, -1) {
+		openIdx := loc[1] - 1
+		closeIdx := parenMatchEnd(clean, openIdx)
+		if closeIdx == -1 {
+			continue
+		}
+		call := clean[loc[0] : closeIdx+1]
+		for _, m := range reAndroidDPSize.FindAllStringSubmatch(call, -1) {
+			v, err := strconv.ParseFloat(m[1], 64)
+			if err == nil && v < 48 {
+				lineNum := strings.Count(clean[:loc[0]], "\n") + 1
+				violations = append(violations, fmt.Sprintf("%s:%d: Material 3 IconButton constrained below 48.dp (%.0f.dp); move visual sizing to inner child", rel, lineNum, v))
+				break
+			}
+		}
+	}
+	return violations
+}
+
+func checkThemeWCAGContrast(themeSrc string) []string {
+	lines := stripCommentsLineByLine(themeSrc)
+	darkHex := map[string]string{}
+	lightHex := map[string]string{}
+	for _, line := range lines {
+		if m := reThemeDarkInit.FindStringSubmatch(line); len(m) == 4 {
+			darkHex[m[1]] = m[2]
+			lightHex[m[1]] = m[3]
+			continue
+		}
+		if m := reThemeDarkCardInit.FindStringSubmatch(line); len(m) == 3 {
+			darkHex[m[1]] = m[2]
+			continue
+		}
+		if m := reThemeFixedInit.FindStringSubmatch(line); len(m) == 3 {
+			darkHex[m[1]] = m[2]
+			lightHex[m[1]] = m[2]
+		}
+	}
+	lightHex["formCard"] = lightHex["card"]
+	if darkHex["accent"] == "" || lightHex["accent"] == "" {
+		return []string{"failed to parse Palette tokens from Theme.swift"}
+	}
+	var violations []string
+	pairs := [][3]string{
+		{"onAccent", "accent", "primary button foreground/background"},
+		{"text", "page", "body text on page"},
+		{"text", "card", "body text on card"},
+		{"text", "formCard", "body text on formCard"},
+		{"text2", "page", "secondary text on page"},
+		{"text2", "card", "secondary text on card"},
+		{"busyInk", "s1", "busy status badge on s1"},
+		{"busyInk", "card", "busy status badge on card"},
+		{"stageText", "stagePill", "stage chrome text on stagePill"},
+		{"stageText", "stage", "stage chrome text on stage"},
+		{"danger", "page", "danger ink on page"},
+	}
+	for mode, pal := range map[string]map[string]string{"dark": darkHex, "light": lightHex} {
+		for _, pair := range pairs {
+			fg := pal[pair[0]]
+			bg := pal[pair[1]]
+			if fg == "" || bg == "" {
+				violations = append(violations, fmt.Sprintf("missing %s theme token in %s/%s", mode, pair[0], pair[1]))
+				continue
+			}
+			if ratio := wcagContrastRatio(fg, bg); ratio < 4.5 {
+				violations = append(violations, fmt.Sprintf("%s palette %s (%s on %s) contrast %.2f < 4.50 WCAG AA", mode, pair[2], fg, bg, ratio))
+			}
+		}
+		if swipe := pal["swipePinTint"]; swipe == "" {
+			violations = append(violations, fmt.Sprintf("missing %s swipePinTint", mode))
+		} else if ratio := wcagContrastRatio("#ffffff", swipe); ratio < 4.5 {
+			violations = append(violations, fmt.Sprintf("%s palette swipePinTint (#ffffff on %s) contrast %.2f < 4.50 WCAG AA", mode, swipe, ratio))
+		}
+		if danger := pal["danger"]; danger == "" {
+			violations = append(violations, fmt.Sprintf("missing %s danger", mode))
+		} else if ratio := wcagContrastRatio("#ffffff", danger); ratio < 3.0 {
+			violations = append(violations, fmt.Sprintf("%s palette destructive button (#ffffff on %s) contrast %.2f < 3.00", mode, danger, ratio))
+		}
+	}
+	if fg := swiftContrastTextHex("#ffffff"); fg != "#171717" {
+		violations = append(violations, fmt.Sprintf("contrastText(#ffffff) = %s, expected #171717", fg))
+	}
+	if fg := swiftContrastTextHex("#171717"); fg != "#ffffff" {
+		violations = append(violations, fmt.Sprintf("contrastText(#171717) = %s, expected #ffffff", fg))
+	}
+	joined := strings.Join(lines, "\n")
+	pebbleHex := ""
+	if pm := reThemePebbleColor.FindStringSubmatch(joined); len(pm) == 2 {
+		pebbleHex = pm[1]
+	}
+	if m := reThemeBotColors.FindStringSubmatch(joined); len(m) == 2 {
+		var resolved []string
+		for _, part := range strings.Split(m[1], ",") {
+			tok := strings.TrimSpace(part)
+			if tok == "" {
+				continue
+			}
+			if tok == "pebbleColor" && pebbleHex != "" {
+				resolved = append(resolved, pebbleHex)
+				continue
+			}
+			if hm := reHexLiteral.FindStringSubmatch(tok); len(hm) == 2 {
+				resolved = append(resolved, hm[1])
+			}
+		}
+		if len(resolved) != 7 {
+			violations = append(violations, fmt.Sprintf("expected 7 resolved botColors, got %d (%v)", len(resolved), resolved))
+		}
+		for _, hex := range resolved {
+			fg := swiftContrastTextHex(hex)
+			if ratio := wcagContrastRatio(fg, hex); ratio < 2.9 {
+				violations = append(violations, fmt.Sprintf("botColor %s contrastText %s ratio %.2f < 2.90", hex, fg, ratio))
+			}
+		}
+	} else {
+		violations = append(violations, "failed to parse botColors from Theme.swift")
+	}
+	return violations
+}
+
+func swiftContrastTextHex(hex string) string {
+	r, g, b := parseHexRGB(hex)
+	lum := (0.2126*r*255.0 + 0.7152*g*255.0 + 0.0722*b*255.0) / 255.0
+	if lum > 0.62 {
+		return "#171717"
+	}
+	return "#ffffff"
+}
+
+func wcagContrastRatio(hexA, hexB string) float64 {
+	l1 := relativeLuminance(hexA)
+	l2 := relativeLuminance(hexB)
+	if l1 < l2 {
+		l1, l2 = l2, l1
+	}
+	return (l1 + 0.05) / (l2 + 0.05)
+}
+
+func relativeLuminance(hex string) float64 {
+	r, g, b := parseHexRGB(hex)
+	return 0.2126*linearizeChannel(r) + 0.7152*linearizeChannel(g) + 0.0722*linearizeChannel(b)
+}
+
+func linearizeChannel(c float64) float64 {
+	if c <= 0.03928 {
+		return c / 12.92
+	}
+	return math.Pow((c+0.055)/1.055, 2.4)
+}
+
+func parseHexRGB(hex string) (float64, float64, float64) {
+	h := strings.TrimPrefix(strings.TrimSpace(hex), "#")
+	if len(h) != 6 {
+		return 0, 0, 0
+	}
+	v, err := strconv.ParseUint(h, 16, 32)
+	if err != nil {
+		return 0, 0, 0
+	}
+	return float64((v>>16)&0xff) / 255.0, float64((v>>8)&0xff) / 255.0, float64(v&0xff) / 255.0
+}
+
+func advanceTrailingClosures(lines []string, end int) int {
+	for end < len(lines) {
+		cur := lines[end]
+		if idx := strings.LastIndex(cur, "}"); idx != -1 && strings.Contains(cur[idx+1:], "{") {
+			if next := braceBlockEndFromCol(lines, end, idx+1); next > end {
+				end = next
+				continue
+			}
+		}
+		if end+1 < len(lines) && strings.Contains(lines[end+1], "label:") && strings.Contains(lines[end+1], "{") {
+			if next := braceBlockEnd(lines, end+1); next > end {
+				end = next
+				continue
+			}
+		}
+		break
+	}
+	return end
+}
+
+func braceBlockEndFromCol(lines []string, startLine, startCol int) int {
+	depth := 0
+	seen := false
+	for i := startLine; i < len(lines); i++ {
+		col := 0
+		if i == startLine {
+			col = startCol
+		}
+		line := lines[i]
+		for ; col < len(line); col++ {
+			if line[col] == '{' {
+				depth++
+				seen = true
+			} else if line[col] == '}' && seen {
+				depth--
+				if depth == 0 {
+					return i
+				}
+			}
+		}
+	}
+	return -1
+}
+
+func modifierChainEnd(lines []string, blockEndLine int) int {
+	end := blockEndLine
+	for k := blockEndLine + 1; k < len(lines) && k <= blockEndLine+14; k++ {
+		tr := strings.TrimSpace(lines[k])
+		if tr == "" || strings.HasPrefix(tr, ".") || strings.HasPrefix(tr, ")") {
+			end = k
+			continue
+		}
+		break
+	}
+	return end
+}
+
+func parenMatchEnd(src string, openIdx int) int {
+	depth := 0
+	inStr := false
+	esc := false
+	for i := openIdx; i < len(src); i++ {
+		c := src[i]
+		if esc {
+			esc = false
+			continue
+		}
+		if inStr {
+			if c == '\\' {
+				esc = true
+			} else if c == '"' {
+				inStr = false
+			}
+			continue
+		}
+		if c == '"' {
+			inStr = true
+			continue
+		}
+		if c == '(' {
+			depth++
+		} else if c == ')' {
+			depth--
+			if depth == 0 {
+				return i
+			}
+		}
+	}
+	return -1
+}
+
+func linesRange(lines []string, center, before, after int) string {
+	start := center - before
+	if start < 0 {
+		start = 0
+	}
+	end := center + after
+	if end >= len(lines) {
+		end = len(lines) - 1
+	}
+	return strings.Join(lines[start:end+1], "\n")
+}
+
+func hasPatternInWindow(lines []string, center, before, after int, re *regexp.Regexp) bool {
+	return re.MatchString(linesRange(lines, center, before, after))
+}
+
+func TestAppleNoRawSmallOrMiniControlSize(t *testing.T) {
+	t.Parallel()
+	root := repoRoot(t)
+	var all []string
+	for _, abs := range walkSourceFiles(t, root, "apps/apple/Pebble", ".swift") {
+		raw, err := os.ReadFile(abs)
+		if err != nil {
+			t.Fatalf("read %s: %v", abs, err)
+		}
+		rel, _ := filepath.Rel(root, abs)
+		all = append(all, checkAppleNoRawSmallOrMiniControlSize(filepath.ToSlash(rel), string(raw))...)
+	}
+	if len(all) > 0 {
+		t.Fatalf("iOS HIG controlSize violations:\n%s", strings.Join(all, "\n"))
+	}
+}
+
+func TestAppleNoHandDrawnPrimaryButtonStyle(t *testing.T) {
+	t.Parallel()
+	root := repoRoot(t)
+	var all []string
+	for _, abs := range walkSourceFiles(t, root, "apps/apple/Pebble", ".swift") {
+		raw, err := os.ReadFile(abs)
+		if err != nil {
+			t.Fatalf("read %s: %v", abs, err)
+		}
+		rel, _ := filepath.Rel(root, abs)
+		all = append(all, checkAppleNoHandDrawnPrimaryButtonStyle(filepath.ToSlash(rel), string(raw))...)
+	}
+	if len(all) > 0 {
+		t.Fatalf("banned HubPrimaryButtonStyle violations:\n%s", strings.Join(all, "\n"))
+	}
+}
+
+func TestAppleNoUnconditionalMediumDetents(t *testing.T) {
+	t.Parallel()
+	root := repoRoot(t)
+	var all []string
+	for _, abs := range walkSourceFiles(t, root, "apps/apple/Pebble", ".swift") {
+		raw, err := os.ReadFile(abs)
+		if err != nil {
+			t.Fatalf("read %s: %v", abs, err)
+		}
+		rel, _ := filepath.Rel(root, abs)
+		all = append(all, checkAppleNoUnconditionalMediumDetents(filepath.ToSlash(rel), string(raw))...)
+	}
+	if len(all) > 0 {
+		t.Fatalf("unconditional medium detent violations:\n%s", strings.Join(all, "\n"))
+	}
+}
+
+func TestAppleProminentButtonContrast(t *testing.T) {
+	t.Parallel()
+	root := repoRoot(t)
+	var all []string
+	for _, abs := range walkSourceFiles(t, root, "apps/apple/Pebble", ".swift") {
+		raw, err := os.ReadFile(abs)
+		if err != nil {
+			t.Fatalf("read %s: %v", abs, err)
+		}
+		rel, _ := filepath.Rel(root, abs)
+		all = append(all, checkAppleProminentButtonContrast(filepath.ToSlash(rel), string(raw))...)
+	}
+	if len(all) > 0 {
+		t.Fatalf("prominent button contrast violations:\n%s", strings.Join(all, "\n"))
+	}
+}
+
+func TestAppleNoTinyFixedInteractiveFrames(t *testing.T) {
+	t.Parallel()
+	root := repoRoot(t)
+	var all []string
+	for _, abs := range walkSourceFiles(t, root, "apps/apple/Pebble", ".swift") {
+		raw, err := os.ReadFile(abs)
+		if err != nil {
+			t.Fatalf("read %s: %v", abs, err)
+		}
+		rel, _ := filepath.Rel(root, abs)
+		all = append(all, checkAppleNoTinyFixedInteractiveFrames(filepath.ToSlash(rel), string(raw))...)
+	}
+	if len(all) > 0 {
+		t.Fatalf("tiny fixed interactive frame violations:\n%s", strings.Join(all, "\n"))
+	}
+}
+
+func TestAppleNoBorderedLabelHubTouchTarget(t *testing.T) {
+	t.Parallel()
+	root := repoRoot(t)
+	var all []string
+	for _, abs := range walkSourceFiles(t, root, "apps/apple/Pebble", ".swift") {
+		raw, err := os.ReadFile(abs)
+		if err != nil {
+			t.Fatalf("read %s: %v", abs, err)
+		}
+		rel, _ := filepath.Rel(root, abs)
+		all = append(all, checkAppleNoBorderedLabelHubTouchTarget(filepath.ToSlash(rel), string(raw))...)
+	}
+	if len(all) > 0 {
+		t.Fatalf("bordered button label .hubTouchTarget() violations:\n%s", strings.Join(all, "\n"))
+	}
+}
+
+func TestAppleNoHardcodedPaletteHex(t *testing.T) {
+	t.Parallel()
+	root := repoRoot(t)
+	var all []string
+	for _, abs := range walkSourceFiles(t, root, "apps/apple/Pebble", ".swift") {
+		raw, err := os.ReadFile(abs)
+		if err != nil {
+			t.Fatalf("read %s: %v", abs, err)
+		}
+		rel, _ := filepath.Rel(root, abs)
+		all = append(all, checkAppleNoHardcodedPaletteHex(filepath.ToSlash(rel), string(raw))...)
+	}
+	if len(all) > 0 {
+		t.Fatalf("hardcoded palette hex violations:\n%s", strings.Join(all, "\n"))
+	}
+}
+
+func TestAndroidNoShrunkenIconButtons(t *testing.T) {
+	t.Parallel()
+	root := repoRoot(t)
+	var all []string
+	for _, abs := range walkSourceFiles(t, root, "apps/android/app/src/main/java/ai/pebble/android/ui", ".kt") {
+		raw, err := os.ReadFile(abs)
+		if err != nil {
+			t.Fatalf("read %s: %v", abs, err)
+		}
+		rel, _ := filepath.Rel(root, abs)
+		all = append(all, checkAndroidNoShrunkenIconButtons(filepath.ToSlash(rel), string(raw))...)
+	}
+	if len(all) > 0 {
+		t.Fatalf("Android Material 3 IconButton violations:\n%s", strings.Join(all, "\n"))
+	}
+}
+
+func TestApplePaletteWCAGContrast(t *testing.T) {
+	t.Parallel()
+	root := repoRoot(t)
+	raw, err := os.ReadFile(filepath.Join(root, "apps/apple/Pebble/Theme.swift"))
+	if err != nil {
+		t.Fatalf("read Theme.swift: %v", err)
+	}
+	if violations := checkThemeWCAGContrast(string(raw)); len(violations) > 0 {
+		t.Fatalf("Apple Palette WCAG AA contrast violations:\n%s", strings.Join(violations, "\n"))
+	}
+}
+
+func TestIOSHIGMatchersCatchRegressions(t *testing.T) {
+	t.Parallel()
+	if got := checkAppleNoRawSmallOrMiniControlSize("apps/apple/Pebble/Settings/Foo.swift", "Button(\"OK\") {}.controlSize(.small)"); len(got) != 1 {
+		t.Fatalf("expected small controlSize catch, got %v", got)
+	}
+	if got := checkAppleNoRawSmallOrMiniControlSize("apps/apple/Pebble/Settings/Foo.swift", "ProgressView().controlSize(.small)"); len(got) != 0 {
+		t.Fatalf("expected ProgressView exemption, got %v", got)
+	}
+	if got := checkAppleNoHandDrawnPrimaryButtonStyle("apps/apple/Pebble/Settings/Foo.swift", "Button(\"Go\") {}.buttonStyle(HubPrimaryButtonStyle(p: p))"); len(got) != 1 {
+		t.Fatalf("expected HubPrimaryButtonStyle catch, got %v", got)
+	}
+	if got := checkAppleNoUnconditionalMediumDetents("apps/apple/Pebble/Settings/Foo.swift", "Text(\"Hi\").presentationDetents([.medium, .large])"); len(got) != 1 {
+		t.Fatalf("expected medium detent catch, got %v", got)
+	}
+	if got := checkAppleNoUnconditionalMediumDetents("apps/apple/Pebble/Settings/Foo.swift", "if compact {\n .presentationDetents([.medium])\n}"); len(got) != 0 {
+		t.Fatalf("expected compact medium detent exemption, got %v", got)
+	}
+	if got := checkAppleProminentButtonContrast("apps/apple/Pebble/Settings/Foo.swift", "Button(\"Save\") {}\n.buttonStyle(.borderedProminent)\n.tint(p.accent)"); len(got) != 1 {
+		t.Fatalf("expected missing prominent contrast catch, got %v", got)
+	}
+	if got := checkAppleProminentButtonContrast("apps/apple/Pebble/Settings/Foo.swift", "Button(\"Save\") {}\n.buttonStyle(.borderedProminent)\n.hubProminentForeground()"); len(got) != 1 {
+		t.Fatalf("expected missing prominent .tint catch, got %v", got)
+	}
+	if got := checkAppleProminentButtonContrast("apps/apple/Pebble/MacSetupView.swift", "Button(\"Save\") {}\n.buttonStyle(.borderedProminent)\n.tint(p.accent)"); len(got) != 1 {
+		t.Fatalf("expected MacSetupView no longer exempt from prominent contrast check, got %v", got)
+	}
+	if got := checkAppleProminentButtonContrast("apps/apple/Pebble/Settings/Foo.swift", "Button(\"Save\") {}\n.buttonStyle(.borderedProminent)\n.tint(p.accent)\n.hubProminentForeground()"); len(got) != 0 {
+		t.Fatalf("expected hubProminentForeground pass, got %v", got)
+	}
+	if got := checkAppleNoTinyFixedInteractiveFrames("apps/apple/Pebble/ChatView.swift", "Button {\n} label: {\n  Image(systemName: \"xmark\")\n}\n.frame(width: 28, height: 28)"); len(got) != 1 {
+		t.Fatalf("expected tiny outer button frame catch, got %v", got)
+	}
+	if got := checkAppleNoTinyFixedInteractiveFrames("apps/apple/Pebble/ChatView.swift", "let btn = Button {\n  Image(systemName: \"xmark\")\n}\n.frame(width: 28, height: 28)"); len(got) != 1 {
+		t.Fatalf("expected tiny let-bound button frame catch, got %v", got)
+	}
+	if got := checkAppleNoTinyFixedInteractiveFrames("apps/apple/Pebble/BotAvatar.swift", "Button {\n} label: {\n  Circle().frame(width: 28, height: 28)\n    .frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget)\n}"); len(got) != 0 {
+		t.Fatalf("expected hit-guarded swatch pass, got %v", got)
+	}
+	if got := checkAppleNoBorderedLabelHubTouchTarget("apps/apple/Pebble/Stage/StageTaskView.swift", "Button {\n} label: {\n  Image(systemName: \"info.circle\").hubTouchTarget()\n}\n.buttonStyle(.bordered)"); len(got) != 1 {
+		t.Fatalf("expected bordered label hubTouchTarget catch, got %v", got)
+	}
+	if got := checkAppleNoBorderedLabelHubTouchTarget("apps/apple/Pebble/Settings/SettingsRoutinesTab.swift", "FlowLayout {\n  Menu {\n  } label: {\n    Image(systemName: \"ellipsis.circle\").hubTouchTarget()\n  }\n  .fixedSize()\n}\n.buttonStyle(.bordered)"); len(got) != 1 {
+		t.Fatalf("expected container-bordered label hubTouchTarget catch, got %v", got)
+	}
+	if got := checkAppleNoBorderedLabelHubTouchTarget("apps/apple/Pebble/ChatView.swift", "Button {\n} label: {\n  Image(systemName: \"xmark\").hubTouchTarget()\n}\n.buttonStyle(.plain)"); len(got) != 0 {
+		t.Fatalf("expected plain icon button hubTouchTarget pass, got %v", got)
+	}
+	if got := checkAppleNoHardcodedPaletteHex("apps/apple/Pebble/Settings/Foo.swift", "Color(hex: \"#1c1c1e\")"); len(got) != 1 {
+		t.Fatalf("expected hardcoded palette hex catch, got %v", got)
+	}
+	if got := checkAppleNoHardcodedPaletteHex("apps/apple/Pebble/ComposerStyles.swift", "Color(hex: \"#ffffff\")"); len(got) != 1 {
+		t.Fatalf("expected hardcoded white literal hex catch, got %v", got)
+	}
+	if got := checkAndroidNoShrunkenIconButtons("apps/android/app/src/main/java/ai/pebble/android/ui/Foo.kt", "IconButton(onClick = {}, modifier = Modifier.size(32.dp)) { Icon(...) }"); len(got) != 1 {
+		t.Fatalf("expected shrunken Android IconButton catch, got %v", got)
+	}
+	if got := checkAndroidNoShrunkenIconButtons("apps/android/app/src/main/java/ai/pebble/android/ui/Foo.kt", "IconButton(onClick = {}, modifier = Modifier.size(48.dp)) { Icon(...) }"); len(got) != 0 {
+		t.Fatalf("expected 48dp IconButton pass, got %v", got)
+	}
+}

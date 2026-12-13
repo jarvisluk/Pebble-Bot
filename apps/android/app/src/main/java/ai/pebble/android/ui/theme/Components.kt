@@ -8,6 +8,10 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -133,7 +137,7 @@ fun TagPill(
         Text(
             text = text,
             color = fg,
-            fontSize = PebbleFont.secondary,
+            fontSize = PebbleFont.caption,
             fontWeight = FontWeight.SemiBold,
             maxLines = 1,
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
@@ -385,6 +389,7 @@ fun BotAppearancePicker(
                 ) {
                     rowItems.forEach { kind ->
                         val active = effectiveAvatar == kind
+                        val avatarLabel = if (kind == "blob") L.t("avBlob") else L.t("av" + kind.replace("pebble-", "Pebble"))
                         Box(
                             modifier = Modifier
                                 .weight(1f)
@@ -394,7 +399,12 @@ fun BotAppearancePicker(
                                     if (active) Modifier.border(2.dp, ring, RoundedCornerShape(10.dp))
                                     else Modifier
                                 )
-                                .clickable { onAvatarChange(if (kind == "blob") "" else kind) }
+                                .semantics { contentDescription = avatarLabel }
+                                .selectable(
+                                    selected = active,
+                                    role = Role.RadioButton,
+                                    onClick = { onAvatarChange(if (kind == "blob") "" else kind) },
+                                )
                                 .padding(vertical = 8.dp),
                             contentAlignment = Alignment.Center,
                         ) {
@@ -418,26 +428,38 @@ fun BotAppearancePicker(
         )
 
         FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             BotColors.forEach { hex ->
                 val active = normalizeBotHex(color) == hex
                 Box(
                     modifier = Modifier
-                        .size(28.dp)
+                        .size(48.dp)
                         .clip(CircleShape)
-                        .background(colorFromHex(hex))
-                        .clickable { onColorChange(hex) },
+                        .semantics { contentDescription = hex }
+                        .selectable(
+                            selected = active,
+                            role = Role.RadioButton,
+                            onClick = { onColorChange(hex) },
+                        ),
                     contentAlignment = Alignment.Center,
                 ) {
-                    if (active) {
-                        Icon(
-                            painter = painterResource( PebbleIcons.Check),
-                            contentDescription = null,
-                            tint = Color.White,
-                            modifier = Modifier.size(16.dp),
-                        )
+                    Box(
+                        modifier = Modifier
+                            .size(28.dp)
+                            .clip(CircleShape)
+                            .background(colorFromHex(hex)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (active) {
+                            Icon(
+                                painter = painterResource(PebbleIcons.Check),
+                                contentDescription = null,
+                                tint = contrastText(hex),
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
                     }
                 }
             }

@@ -21,10 +21,10 @@
 |---|---|---|---|
 | **纯文档 / 规则**（`*.md`） | 核对引用路径、链接与命令准确性 | 不编包、不跑单测、不做视觉回归 | — |
 | **Go 后端 / 协议 / 性能优化 / 构建脚本**（`cmd/`、`internal/`、`Makefile`、`scripts/`） | 受影响模块的 `make build && make test`、`make check-arch`、`make check-i18n`、benchmark 或隔离性能对比（避开 `3789`） | **不做视觉回归、不截屏、不启模拟器** | `docs/rules/local-dev-and-release.md`；按命中包按需加读 `docs/rules/orchestration-and-context.md`、`docs/rules/distributed-and-desktop.md` |
-| **Web 前端 UI / 交互**（`web/`） | `make web && make build`；仅对改动涉及的页面/状态做浅/深色 + 宽/窄屏截图并输出画廊报告（仅改 legacy Wails 壳层时加测 Wails 窗口） | 未改动页面不截屏；不强制启动 Android / iOS 模拟器 | `docs/rules/visual-regression.md`、`docs/rules/local-dev-and-release.md` |
+| **Web 前端 UI / 交互**（`web/`） | `make check-web && make check-i18n && make web && make build`；仅对改动涉及的页面/状态做浅/深色 + 宽/窄屏截图并输出画廊报告（仅改 legacy Wails 壳层时加测 Wails 窗口） | 未改动页面不截屏；不强制启动 Android / iOS 模拟器 | `docs/rules/visual-regression.md`、`docs/rules/local-dev-and-release.md` |
 | **原生客户端非 UI 底层改动**（`apps/apple`、`apps/android` 纯网络/隧道/存储/性能/编译优化，零布局与样式变动） | 仅跑受影响端的编译、单测与对应能力验证 | **不做视觉回归、不截屏、不强绑另一端同步** | `docs/rules/local-dev-and-release.md` |
-| **原生客户端 UI / 布局 / 视觉 / 导航**（`apps/apple`、`apps/android`） | Apple & Android 双端同步更新 + 提交前静态门禁（`make check-native`、`make check-i18n` / `make test`）+ 改动部分实机截图自审并输出画廊报告 | 未改动页面不截屏 | `docs/rules/native-clients.md`、`docs/rules/visual-regression.md`、`docs/rules/local-dev-and-release.md` |
-| **合并入 `main` 分支**（交付阶段） | 在主仓库 `main` 分支按**本次实际受影响的端**重编安装包并覆盖安装/平滑重启 `Pebble.app`（`open -g`） | 未受影响端不重编；非 `main` 合并提交不重装宿主机应用 | `docs/rules/local-dev-and-release.md` |
+| **原生客户端 UI / 布局 / 视觉 / 导航**（`apps/apple`、`apps/android`） | Apple & Android 双端同步更新 + 提交前静态门禁（`make check-ui` 含 `check-native`/`check-web`/`check-i18n`，或跑 `make check-native && make check-i18n`）+ 改动部分实机截图自审并输出画廊报告 | 未改动页面不截屏 | `docs/rules/native-clients.md`、`docs/rules/visual-regression.md`、`docs/rules/local-dev-and-release.md` |
+| **合并入 `main` 分支**（交付阶段） | 在主仓库 `main` 分支按**本次实际受影响的端**重编安装包并覆盖安装/平滑重启本机 `Pebble.app`（`open -g`）；涉及 Go/`web/`/macOS 时同步执行 `make deploy-mac-mini` 更新并重启 Mac mini `/Applications/Pebble.app` | 未受影响端不重编；非 `main` 合并提交不重装宿主机与远端应用 | `docs/rules/local-dev-and-release.md` |
 
 ## 按需参考文档（Reference）
 

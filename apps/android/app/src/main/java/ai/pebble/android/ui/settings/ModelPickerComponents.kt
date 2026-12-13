@@ -164,7 +164,12 @@ internal fun ModelPickerSheet(
     val scope = rememberCoroutineScope()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val accent = accentColor ?: p.accent
-    val onAccent = if (accentColor != null) Color.White else p.onAccent
+    val onAccent = if (accentColor != null) {
+        val luminance = 0.2126f * accentColor.red + 0.7152f * accentColor.green + 0.0722f * accentColor.blue
+        if (luminance > 0.62f) p.eye else Color.White
+    } else {
+        p.onAccent
+    }
 
     val orderedHarnesses = remember(harnesses, initialHarness, store.settings?.harnesses) {
         buildList {
@@ -634,7 +639,6 @@ internal fun ModelPickerSheet(
                                         IconButton(
                                             onClick = { loadHarnessModels(harnessInfo.id, force = true) },
                                             enabled = !isLoading,
-                                            modifier = Modifier.size(32.dp),
                                         ) {
                                             LoadingContent(loading = isLoading, color = p.mute) {
                                                 Icon(
@@ -994,7 +998,6 @@ private fun ModelSelectorTriggerRow(
             if (hasValue) {
                 IconButton(
                     onClick = onClear,
-                    modifier = Modifier.size(36.dp),
                 ) {
                     Icon(
                         painter = painterResource(PebbleIcons.Close),

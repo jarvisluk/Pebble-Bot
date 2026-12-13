@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -20,6 +21,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -63,7 +65,7 @@ internal fun StageTabBar(
             state = listState,
             modifier = Modifier
                 .fillMaxWidth()
-                .height(44.dp),
+                .heightIn(min = 48.dp),
             contentPadding = PaddingValues(horizontal = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(2.dp),
@@ -86,10 +88,11 @@ internal fun StageTabBar(
                         Row(
                             modifier = Modifier
                                 .weight(1f, fill = false)
+                                .heightIn(min = 48.dp)
                                 .clickable { onSelect(tab.id) }
                                 .padding(
                                     start = 10.dp,
-                                    end = if (tab.closable) 2.dp else 10.dp,
+                                    end = if (tab.closable) 0.dp else 10.dp,
                                     top = 5.dp,
                                     bottom = 5.dp,
                                 ),
@@ -112,13 +115,8 @@ internal fun StageTabBar(
                             )
                         }
                         if (tab.closable) {
-                            Box(
-                                modifier = Modifier
-                                    .padding(end = 2.dp)
-                                    .size(28.dp)
-                                    .clip(CircleShape)
-                                    .clickable { onClose(tab.id) },
-                                contentAlignment = Alignment.Center,
+                            IconButton(
+                                onClick = { onClose(tab.id) },
                             ) {
                                 Icon(
                                     painter = painterResource(PebbleIcons.Close),
@@ -143,13 +141,8 @@ internal fun StageTabBar(
             }
 
             item(key = "stage_new_tab_btn") {
-                Box(
-                    modifier = Modifier
-                        .padding(start = 2.dp)
-                        .size(28.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable(onClick = onNewTab),
-                    contentAlignment = Alignment.Center,
+                IconButton(
+                    onClick = onNewTab,
                 ) {
                     Icon(
                         painter = painterResource(PebbleIcons.Add),

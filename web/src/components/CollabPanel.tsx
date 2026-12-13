@@ -305,6 +305,7 @@ export const CollabPanel: React.FC<CollabPanelProps> = ({
           className="img-lightbox"
           role="dialog"
           aria-modal="true"
+          aria-label={previewImg.alt || previewImg.name || t('imageAltFallback')}
           onClick={() => setPreviewImg(null)}
         >
           <img

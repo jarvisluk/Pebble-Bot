@@ -6,6 +6,7 @@ struct ConnectView: View {
     @Environment(HubStore.self) private var hub
     @Environment(Router.self) private var router
     @Environment(\.palette) private var p
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var startScan: Bool
     var isGate = false
 
@@ -51,7 +52,7 @@ struct ConnectView: View {
                 freshHeroContent
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(p.page)
-                    .transition(.asymmetric(
+                    .transition(reduceMotion ? .opacity : .asymmetric(
                         insertion: .move(edge: .leading).combined(with: .opacity),
                         removal: .move(edge: .leading).combined(with: .opacity)
                     ))
@@ -64,7 +65,7 @@ struct ConnectView: View {
                     HubSheetScaffold(
                         title: "Pebble",
                         closeTitle: hub.t("backBtn"),
-                        onClose: (isFreshOnboarding && manualOpen) ? { withAnimation { manualOpen = false } } : nil,
+                        onClose: (isFreshOnboarding && manualOpen) ? { withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) { manualOpen = false } } : nil,
                         enableCancelShortcut: false,
                         actionTitle: hub.t("connect"),
                         loading: submitting,
@@ -72,7 +73,7 @@ struct ConnectView: View {
                     ) {
                         inner
                     }
-                    .transition(.asymmetric(
+                    .transition(reduceMotion ? .opacity : .asymmetric(
                         insertion: .move(edge: .trailing).combined(with: .opacity),
                         removal: .move(edge: .trailing).combined(with: .opacity)
                     ))
@@ -86,15 +87,15 @@ struct ConnectView: View {
                     ) {
                         inner
                     }
-                    .transition(.asymmetric(
+                    .transition(reduceMotion ? .opacity : .asymmetric(
                         insertion: .move(edge: .trailing).combined(with: .opacity),
                         removal: .move(edge: .trailing).combined(with: .opacity)
                     ))
                 }
             }
         }
-        .animation(.spring(response: 0.34, dampingFraction: 0.88), value: showFreshHero)
-        .animation(.easeOut(duration: 0.22), value: isConnectingGate)
+        .animation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.88), value: showFreshHero)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: isConnectingGate)
         .confirmAlert($confirm)
         .task(id: isFreshOnboarding) {
             guard isFreshOnboarding, !perms.unboxDone else { return }
@@ -160,6 +161,7 @@ struct ConnectView: View {
 
                     Button(hub.t("switchHost")) { showFormWhileConnecting = true }
                         .buttonStyle(.bordered)
+                        .controlSize(platformIsTouch ? .large : .regular)
                         .padding(.bottom, 24)
                 }
                 .padding(.horizontal, 24)
@@ -171,7 +173,7 @@ struct ConnectView: View {
 
     private var freshHeroContent: some View {
         GeometryReader { geo in
-            let heroScannerHeight = min(max(geo.size.height - 210, 380), 600)
+            let heroScannerHeight = min(max(geo.size.height - 260, 280), 560)
             ScrollView {
                 VStack(spacing: 0) {
                     if !scanning {
@@ -187,7 +189,7 @@ struct ConnectView: View {
                                 .foregroundStyle(p.text2)
                                 .multilineTextAlignment(.center)
                         }
-                        .transition(.opacity.combined(with: .scale(scale: 0.92)))
+                        .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.92)))
 
                         Spacer(minLength: 24)
                     } else {
@@ -202,14 +204,14 @@ struct ConnectView: View {
                         .frame(height: heroScannerHeight)
                         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                         .padding(.bottom, 14)
-                        .transition(.opacity.combined(with: .scale(scale: 0.96)))
+                        .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.96)))
                     }
 
                     VStack(spacing: 10) {
                         if platformSupportsQRScanner {
                             Button {
                                 err = ""
-                                withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) {
+                                withAnimation(reduceMotion ? nil : .spring(response: 0.32, dampingFraction: 0.86)) {
                                     scanning.toggle()
                                 }
                             } label: {
@@ -219,30 +221,28 @@ struct ConnectView: View {
                                     Text(scanning ? hub.t("collapse") : hub.t("scanConnect"))
                                         .font(AppFont.font(.body, weight: .semibold))
                                 }
-                                .padding(.horizontal, 16)
-                                .padding(.vertical, 12)
-                                .frame(maxWidth: .infinity, minHeight: 48)
-                                .background(p.accent, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                                .foregroundStyle(p.card)
+                                .frame(maxWidth: .infinity)
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(.borderedProminent)
+                            .buttonBorderShape(.roundedRectangle(radius: 14))
+                            .controlSize(platformIsTouch ? .large : .regular)
+                            .tint(p.accent)
+                            .hubProminentForeground()
                         }
 
                         Button {
                             scanning = false
-                            withAnimation(.spring(response: 0.34, dampingFraction: 0.88)) {
+                            withAnimation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.88)) {
                                 manualOpen = true
                             }
                         } label: {
                             Text(hub.t("manualPairingBtn"))
                                 .font(AppFont.font(.body, weight: .medium))
-                                .padding(.horizontal, 16)
-                                .padding(.vertical, 12)
-                                .frame(maxWidth: .infinity, minHeight: 48)
-                                .background(p.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                                .foregroundStyle(p.text)
+                                .frame(maxWidth: .infinity)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.bordered)
+                        .buttonBorderShape(.roundedRectangle(radius: 14))
+                        .controlSize(platformIsTouch ? .large : .regular)
                     }
 
                     if !err.isEmpty {
@@ -263,11 +263,17 @@ struct ConnectView: View {
                         Text(hub.t("noDesktopYet"))
                             .font(AppFont.font(.caption))
                             .foregroundStyle(p.mute)
-                        HStack(spacing: 10) {
-                            Button(hub.t("downloadDesktop")) { openExternalURL(desktopDownloadURL) }
-                            Text("·").foregroundStyle(p.mute)
-                            ShareLink(item: desktopDownloadURL) {
-                                Text(hub.t("sendToComputer"))
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 4) {
+                                downloadDesktopButton
+                                Text("·")
+                                    .foregroundStyle(p.mute)
+                                    .accessibilityHidden(true)
+                                sendToComputerLink
+                            }
+                            VStack(spacing: 2) {
+                                downloadDesktopButton
+                                sendToComputerLink
                             }
                         }
                         .font(AppFont.font(.caption, weight: .medium))
@@ -302,7 +308,7 @@ struct ConnectView: View {
                 Section {
                     Button {
                         err = ""
-                        withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) {
+                        withAnimation(reduceMotion ? nil : .spring(response: 0.32, dampingFraction: 0.86)) {
                             scanning.toggle()
                         }
                     } label: {
@@ -313,7 +319,7 @@ struct ConnectView: View {
                             onCode: { onScanned($0) },
                             onMessage: { err = $0 }
                         )
-                        .frame(height: 420)
+                        .frame(height: platformIsTouch ? 340 : 420)
                         .hubFlushFormRow()
                     }
                 } header: {
@@ -323,8 +329,9 @@ struct ConnectView: View {
                 }
             }
             Section {
-                TextField("", text: $address, prompt: Text(hub.t("pairingLinkPh")), axis: .vertical)
+                TextField(hub.t("manualPairingBtn"), text: $address, prompt: Text(hub.t("pairingLinkPh")), axis: .vertical)
                     .monoInput()
+                    .urlKeyboard()
                     .lineLimit(3...6)
                     .accessibilityLabel(hub.t("manualPairingBtn"))
                 Button {
@@ -333,10 +340,26 @@ struct ConnectView: View {
                     Label(hub.t("pasteLinkBtn"), systemImage: "doc.on.clipboard")
                 }
                 DisclosureGroup(hub.t("moreOptions"), isExpanded: $manualAdvOpen) {
-                    TextField(hub.t("labelOptional"), text: $label, prompt: Text(hub.t("labelExamplePh")))
-                    SecureField(hub.t("tokenOptionalLbl"), text: $token, prompt: Text(hub.t("tokenFillHint")))
-                    TextField(hub.t("standbyAddress"), text: $standbyAddress, prompt: Text("tailcat://… / 192.168.x.x:3789")).monoInput()
-                    SecureField(hub.t("standbyToken"), text: $standbyToken, prompt: Text(hub.t("tokenFillHint")))
+                    VStack(alignment: .leading, spacing: 10) {
+                        HubFormField(label: hub.t("labelOptional")) {
+                            TextField(hub.t("labelOptional"), text: $label, prompt: Text(hub.t("labelExamplePh")))
+                        }
+                        Rectangle().fill(p.s2).frame(height: 0.5)
+                        HubFormField(label: hub.t("tokenOptionalLbl")) {
+                            SecureField(hub.t("tokenOptionalLbl"), text: $token, prompt: Text(hub.t("tokenFillHint")))
+                        }
+                        Rectangle().fill(p.s2).frame(height: 0.5)
+                        HubFormField(label: hub.t("standbyAddress")) {
+                            TextField(hub.t("standbyAddress"), text: $standbyAddress, prompt: Text("tailcat://… / 192.168.x.x:3789"))
+                                .monoInput()
+                                .urlKeyboard()
+                        }
+                        Rectangle().fill(p.s2).frame(height: 0.5)
+                        HubFormField(label: hub.t("standbyToken")) {
+                            SecureField(hub.t("standbyToken"), text: $standbyToken, prompt: Text(hub.t("tokenFillHint")))
+                        }
+                    }
+                    .padding(.top, 6)
                 }
             } header: {
                 Text(hub.t("manualPairingBtn"))
@@ -349,28 +372,35 @@ struct ConnectView: View {
             if !hub.servers.isEmpty {
                 Section(hub.t("savedHosts")) {
                     ForEach(hub.servers) { s in
-                        Button {
-                            err = ""
-                            submitting = true
-                            Task { await hub.selectServer(s.id) }
-                        } label: {
-                            HStack {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(s.label).foregroundStyle(.primary)
-                                    Text(s.address).font(AppFont.font(.secondary, design: .monospaced)).foregroundStyle(.secondary)
-                                        .lineLimit(1).truncationMode(.middle)
-                                }
-                                Spacer()
-                                if s.id == hub.activeServerId {
-                                    Image(systemName: "checkmark").foregroundStyle(.tint)
-                                        .accessibilityLabel(hub.t("current"))
+                        HStack(spacing: 8) {
+                            Button {
+                                err = ""
+                                submitting = true
+                                Task { await hub.selectServer(s.id) }
+                            } label: {
+                                HStack {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(s.label).foregroundStyle(.primary)
+                                        Text(s.address).font(AppFont.font(.secondary, design: .monospaced)).foregroundStyle(.secondary)
+                                            .lineLimit(1).truncationMode(.middle)
+                                    }
+                                    Spacer()
+                                    if s.id == hub.activeServerId {
+                                        Image(systemName: "checkmark").foregroundStyle(.tint)
+                                            .accessibilityLabel(hub.t("current"))
+                                    }
                                 }
                             }
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .swipeActions {
-                            Button(hub.t("removeBtn"), role: .destructive) { askRemove(s) }
+                            Button(role: .destructive) {
+                                askRemove(s)
+                            } label: {
+                                Image(systemName: "trash")
+                                    .foregroundStyle(p.danger)
+                                    .hubTouchTarget()
+                            }
+                            .buttonStyle(.borderless)
+                            .accessibilityLabel(hub.t("removeBtn"))
+                            .help(hub.t("removeBtn"))
                         }
                         .contextMenu {
                             Button(hub.t("removeBtn"), systemImage: "trash", role: .destructive) { askRemove(s) }
@@ -444,26 +474,20 @@ struct ConnectView: View {
         let state = ts?.state ?? "disabled"
         Section(hub.t("tsNetwork")) {
             if state == "running" {
-                HStack {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(hub.t("tsBoundReady", ["tailnet": ts?.tailnet ?? "Tailscale"]))
-                            .font(AppFont.font(.body, weight: .semibold))
-                            .foregroundStyle(p.sageInk)
-                        if let ip = ts?.ip, !ip.isEmpty {
-                            Text(ip).font(AppFont.font(.secondary, design: .monospaced)).foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 8) {
+                    ViewThatFits(in: .horizontal) {
+                        HStack {
+                            tailscaleStatusSummary(ts)
+                            Spacer()
+                            tailscaleRunningButtons
+                        }
+                        VStack(alignment: .leading, spacing: 8) {
+                            tailscaleStatusSummary(ts)
+                            FlowLayout(spacing: 8) {
+                                tailscaleRunningButtons
+                            }
                         }
                     }
-                    Spacer()
-                    Button(hub.t("tsRefreshPeers")) {
-                        Task { await hub.refreshMobileTailscale(includePeers: true) }
-                    }
-                    .buttonStyle(.bordered).controlSize(.small)
-                    Button(hub.t("tsUnlink"), role: .destructive) {
-                        confirm = ConfirmItem(title: hub.t("tsUnlinkTitle"), message: hub.t("tsUnlinkDesc")) {
-                            await hub.logoutTailscale()
-                        }
-                    }
-                    .buttonStyle(.bordered).controlSize(.small)
                 }
                 let peers = (ts?.peers ?? []).filter { $0.online }
                 if peers.isEmpty {
@@ -487,21 +511,25 @@ struct ConnectView: View {
                                         .lineLimit(1).truncationMode(.middle)
                                 }
                                 Spacer()
-                                Image(systemName: "arrow.up.right.circle").foregroundStyle(.tint)
+                                Image(systemName: "arrow.up.right.circle")
+                                    .foregroundStyle(.tint)
+                                    .accessibilityHidden(true)
                             }
-                            .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
                     }
                 }
             } else if state == "needs_login" {
-                HStack {
-                    Label(hub.t("tsNeedsLogin"), systemImage: "person.badge.key")
-                        .foregroundStyle(p.accent)
-                    Spacer()
-                    if let auth = ts?.authUrl, let url = validatedExternalWebURL(auth) {
-                        Button(hub.t("tsOpenLogin")) { openExternalURL(url) }
-                            .buttonStyle(.borderedProminent).controlSize(.small)
+                ViewThatFits(in: .horizontal) {
+                    HStack {
+                        Label(hub.t("tsNeedsLogin"), systemImage: "person.badge.key")
+                            .foregroundStyle(p.accent)
+                        Spacer()
+                        tailscaleLoginButton(ts)
+                    }
+                    VStack(alignment: .leading, spacing: 8) {
+                        Label(hub.t("tsNeedsLogin"), systemImage: "person.badge.key")
+                            .foregroundStyle(p.accent)
+                        tailscaleLoginButton(ts)
                     }
                 }
             } else if state == "starting" || hub.tsBinding {
@@ -522,10 +550,78 @@ struct ConnectView: View {
                     Label(hub.t("tsBindAccount"), systemImage: "network")
                 }
                 DisclosureGroup(hub.t("tsAdvanced"), isExpanded: $tsAdvOpen) {
-                    SecureField(hub.t("tsAuthKeyPh"), text: $tsAuthKey).monoInput()
-                    TextField(hub.t("tsControlUrlPh"), text: $tsControlUrl).monoInput()
+                    VStack(alignment: .leading, spacing: 10) {
+                        HubFormField(label: hub.t("tsAuthKeyLabel")) {
+                            SecureField(hub.t("tsAuthKeyLabel"), text: $tsAuthKey, prompt: Text(hub.t("tsAuthKeyPh")))
+                                .monoInput()
+                        }
+                        Rectangle().fill(p.s2).frame(height: 0.5)
+                        HubFormField(label: hub.t("tsControlUrlLabel")) {
+                            TextField(hub.t("tsControlUrlLabel"), text: $tsControlUrl, prompt: Text(hub.t("tsControlUrlPh")))
+                                .monoInput()
+                                .urlKeyboard()
+                        }
+                    }
+                    .padding(.top, 6)
                 }
             }
+        }
+    }
+
+    private var downloadDesktopButton: some View {
+        Button {
+            openExternalURL(desktopDownloadURL)
+        } label: {
+            Text(hub.t("downloadDesktop"))
+                .frame(minHeight: platformMinHitTarget)
+                .padding(.horizontal, 8)
+                .contentShape(Rectangle())
+        }
+    }
+
+    private var sendToComputerLink: some View {
+        ShareLink(item: desktopDownloadURL) {
+            Text(hub.t("sendToComputer"))
+                .frame(minHeight: platformMinHitTarget)
+                .padding(.horizontal, 8)
+                .contentShape(Rectangle())
+        }
+    }
+
+    @ViewBuilder
+    private func tailscaleStatusSummary(_ ts: MobileTailscaleStatus?) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(hub.t("tsBoundReady", ["tailnet": ts?.tailnet ?? "Tailscale"]))
+                .font(AppFont.font(.body, weight: .semibold))
+                .foregroundStyle(p.sageInk)
+            if let ip = ts?.ip, !ip.isEmpty {
+                Text(ip).font(AppFont.font(.secondary, design: .monospaced)).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var tailscaleRunningButtons: some View {
+        Button(hub.t("tsRefreshPeers")) {
+            Task { await hub.refreshMobileTailscale(includePeers: true) }
+        }
+        .buttonStyle(.bordered).controlSize(platformControlSize)
+        Button(hub.t("tsUnlink"), role: .destructive) {
+            confirm = ConfirmItem(title: hub.t("tsUnlinkTitle"), message: hub.t("tsUnlinkDesc")) {
+                await hub.logoutTailscale()
+            }
+        }
+        .buttonStyle(.bordered).controlSize(platformControlSize)
+    }
+
+    @ViewBuilder
+    private func tailscaleLoginButton(_ ts: MobileTailscaleStatus?) -> some View {
+        if let auth = ts?.authUrl, let url = validatedExternalWebURL(auth) {
+            Button(hub.t("tsOpenLogin")) { openExternalURL(url) }
+                .buttonStyle(.borderedProminent)
+                .tint(p.accent)
+                .hubProminentForeground()
+                .controlSize(platformControlSize)
         }
     }
 

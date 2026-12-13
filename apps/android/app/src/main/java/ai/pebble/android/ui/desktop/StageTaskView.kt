@@ -31,14 +31,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.ime
-import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
@@ -74,11 +71,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -130,6 +125,7 @@ import ai.pebble.android.ui.chat.taskStatusText
 import ai.pebble.android.ui.theme.BotAvatar
 import ai.pebble.android.ui.theme.LocalPalette
 import ai.pebble.android.ui.theme.MonoFont
+import ai.pebble.android.ui.theme.copyToClipboard
 import ai.pebble.android.ui.theme.PebbleFont
 import ai.pebble.android.ui.theme.PebbleIcons
 import ai.pebble.android.ui.theme.StatusTextBanner
@@ -198,7 +194,6 @@ internal fun StageTaskView(
     val p = LocalPalette.current
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
-    val clipboard = LocalClipboardManager.current
 
     val botIndex = store.bots.indexOfFirst { it.id == botId }
     val bot = if (botIndex >= 0) store.bots[botIndex] else null
@@ -742,7 +737,7 @@ internal fun StageTaskView(
                                 if (subtitle.isNotEmpty()) {
                                     Text(
                                         text = subtitle,
-                                        color = if (liveTool.isNotEmpty()) p.busy else p.mute,
+                                        color = if (liveTool.isNotEmpty()) p.busyInk else p.mute,
                                         fontSize = PebbleFont.caption,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
@@ -757,7 +752,6 @@ internal fun StageTaskView(
                 if (task != null) {
                     IconButton(
                         onClick = { inspectorOpen = true },
-                        modifier = Modifier.size(34.dp),
                     ) {
                         Icon(
                             painter = painterResource(PebbleIcons.Tune),
@@ -778,8 +772,7 @@ internal fun StageTaskView(
                     task.rippleId?.takeIf { it.isNotEmpty() }?.let { rid ->
                         OutlinedButton(
                             onClick = { onOpenRipple(rid) },
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
-                            modifier = Modifier.height(30.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                         ) {
                             Text(store.t("subBotOpenRipple"), color = p.text, fontSize = PebbleFont.caption)
                         }
@@ -788,8 +781,7 @@ internal fun StageTaskView(
                     if (hasWorktreeInfo) {
                         OutlinedButton(
                             onClick = { inspectorOpen = true },
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
-                            modifier = Modifier.height(30.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                         ) {
                             Text(
                                 text = if (diffCount > 0) {
@@ -808,8 +800,7 @@ internal fun StageTaskView(
                             onClick = ::openLandConfirm,
                             enabled = !landing,
                             colors = ButtonDefaults.buttonColors(containerColor = subPal.accent, contentColor = subPal.onAccent),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp),
-                            modifier = Modifier.height(30.dp),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                         ) {
                             Text(store.t("taskLandBtn"), fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold)
                         }
@@ -819,8 +810,7 @@ internal fun StageTaskView(
                         OutlinedButton(
                             onClick = { cancelCurrentTask() },
                             enabled = !cancelling,
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
-                            modifier = Modifier.height(30.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                         ) {
                             Text(store.t("taskCancelBtn"), color = p.danger, fontSize = PebbleFont.caption)
                         }
@@ -858,7 +848,7 @@ internal fun StageTaskView(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))
+                .imePadding()
                 .dragAndDropTarget(
                     shouldStartDragAndDrop = { event ->
                         event.mimeTypes().isNotEmpty() || event.toAndroidDragEvent().clipDescription != null
@@ -1011,8 +1001,7 @@ internal fun StageTaskView(
                                         onClick = {
                                             expandedSteps = if (open) expandedSteps - item.id else expandedSteps + item.id
                                         },
-                                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
-                                        modifier = Modifier.height(28.dp),
+                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
                                     ) {
                                         Icon(
                                             painter = painterResource(if (open) PebbleIcons.ExpandMore else PebbleIcons.ChevronRight),
@@ -1104,15 +1093,14 @@ internal fun StageTaskView(
                                             if (item.text.isNotEmpty()) {
                                                 TextButton(
                                                     onClick = {
-                                                        clipboard.setText(AnnotatedString(item.text))
+                                                        copyToClipboard(context, item.text)
                                                         copiedId = item.id
                                                         scope.launch {
                                                             delay(1200)
                                                             if (copiedId == item.id) copiedId = null
                                                         }
                                                     },
-                                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
-                                                    modifier = Modifier.height(24.dp),
+                                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                                                 ) {
                                                     Text(
                                                         text = store.t(if (copiedId == item.id) "copied" else "copy"),
@@ -1250,7 +1238,6 @@ internal fun StageTaskView(
                             containerColor = p.card,
                             contentColor = p.text2,
                         ),
-                        modifier = Modifier.size(36.dp),
                     ) {
                         Icon(
                             painter = painterResource(PebbleIcons.ArrowDownward),

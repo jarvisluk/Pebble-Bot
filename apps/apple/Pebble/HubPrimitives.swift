@@ -1,9 +1,12 @@
 import SwiftUI
 
 struct PressStyle: ButtonStyle {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label.scaleEffect(configuration.isPressed ? 0.97 : 1)
-            .animation(.easeOut(duration: 0.15), value: configuration.isPressed)
+        configuration.label
+            .scaleEffect(!reduceMotion && configuration.isPressed ? 0.97 : 1)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: configuration.isPressed)
     }
 }
 
@@ -13,8 +16,10 @@ struct Tag: View {
     var fg: Color
     var body: some View {
         Text(text)
-            .font(AppFont.font(.secondary, weight: .semibold))
+            .font(AppFont.font(.caption, weight: .semibold))
             .foregroundStyle(fg)
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
             .padding(.horizontal, 8)
             .padding(.vertical, 3)
             .background(bg, in: Capsule())
@@ -91,6 +96,15 @@ struct HubSegmentedPicker<Selection: Hashable>: View {
     var options: [(Selection, String)]
 
     var body: some View {
+        #if os(iOS)
+        Picker("", selection: $selection) {
+            ForEach(Array(options.enumerated()), id: \.offset) { _, opt in
+                Text(opt.1).tag(opt.0)
+            }
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        #else
         HStack(spacing: 2) {
             ForEach(Array(options.enumerated()), id: \.offset) { _, opt in
                 let active = selection == opt.0
@@ -108,18 +122,20 @@ struct HubSegmentedPicker<Selection: Hashable>: View {
                         .background {
                             if active {
                                 Capsule()
-                                    .fill(p.dark ? Color(hex: "#525256") : Color.white)
+                                    .fill(p.segmentThumb)
                                     .shadow(color: p.dark ? .clear : Color.black.opacity(0.08), radius: 2, y: 1)
                             }
                         }
                         .contentShape(Capsule())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.plain) // nativecheck:allow
+                .accessibilityAddTraits(active ? .isSelected : [])
             }
         }
         .padding(3)
         .background(Capsule().fill(p.dark ? Color.white.opacity(0.09) : Color.black.opacity(0.07)))
         .frame(maxWidth: .infinity)
+        #endif
     }
 }
 
@@ -136,13 +152,21 @@ struct HubMenuPicker<Selection: Hashable>: View {
     }
 
     var body: some View {
-        LabeledContent {
-            if disabled || options.isEmpty {
+        if disabled || options.isEmpty {
+            LabeledContent {
                 Text(currentLabel)
                     .foregroundStyle(p.mute)
                     .lineLimit(1)
                     .truncationMode(.middle)
-            } else {
+            } label: {
+                Text(title)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .layoutPriority(1)
+            }
+            .frame(minHeight: platformIsTouch ? platformMinHitTarget : 0, alignment: .leading)
+        } else {
+            LabeledContent {
                 Menu {
                     ForEach(Array(options.enumerated()), id: \.offset) { _, opt in
                         Button {
@@ -156,24 +180,29 @@ struct HubMenuPicker<Selection: Hashable>: View {
                         }
                     }
                 } label: {
-                    (Text(currentLabel).foregroundStyle(p.text2)
-                        + Text(" ")
-                        + Text(Image(systemName: "chevron.up.chevron.down"))
+                    HStack(alignment: .center, spacing: 4) {
+                        Text(currentLabel)
+                            .foregroundStyle(p.text2)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        Image(systemName: "chevron.up.chevron.down")
                             .font(AppFont.font(.caption, weight: .medium))
-                            .foregroundStyle(p.mute))
-                    .lineLimit(1)
-                    .truncationMode(.middle)
+                            .foregroundStyle(p.mute)
+                    }
+                    .frame(minHeight: platformIsTouch ? platformMinHitTarget : 0, alignment: .trailing)
+                    .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
                 .hubBorderlessMenu()
                 .menuIndicator(.hidden)
-                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityLabel(title)
+                .help(title)
+                .accessibilityValue(currentLabel)
+            } label: {
+                Text(title)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .layoutPriority(1)
             }
-        } label: {
-            Text(title)
-                .lineLimit(1)
-                .fixedSize(horizontal: true, vertical: false)
-                .layoutPriority(1)
         }
     }
 }
@@ -188,6 +217,7 @@ struct HubSheetScaffold<Content: View>: View {
     var onClose: (() -> Void)? = nil
     var enableCancelShortcut = true
     var actionTitle: String? = nil
+    var actionRole: ButtonRole? = nil
     var actionDisabled = false
     var loading = false
     var onAction: (() -> Void)? = nil
@@ -202,46 +232,57 @@ struct HubSheetScaffold<Content: View>: View {
     @ViewBuilder
     private var macHeaderBar: some View {
         VStack(spacing: 0) {
-            ZStack {
-                Text(title)
-                    .font(AppFont.font(.cardTitle, weight: .semibold))
-                    .foregroundStyle(p.text)
-                    .lineLimit(1)
-                    .padding(.horizontal, 92)
-
-                HStack {
+            HStack(spacing: 8) {
+                Group {
                     if let onClose {
                         let closeBtn = Button(closeTitle, action: onClose)
                             .buttonStyle(.bordered)
                             .buttonBorderShape(.capsule)
-                            .controlSize(.regular)
+                            .controlSize(platformControlSize)
                         if enableCancelShortcut {
                             closeBtn.keyboardShortcut(.cancelAction)
                         } else {
                             closeBtn
                         }
+                    } else {
+                        Color.clear.frame(width: 68, height: 1)
                     }
-                    Spacer()
+                }
+                .frame(minWidth: 68, alignment: .leading)
+
+                Text(title)
+                    .font(AppFont.font(.cardTitle, weight: .semibold))
+                    .foregroundStyle(p.text)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .frame(maxWidth: .infinity)
+
+                Group {
                     if let actionTitle, let onAction {
                         let isDisabled = actionDisabled || loading
-                        Button(action: onAction) {
+                        let fg: Color = isDisabled ? p.mute : (actionRole == .destructive ? .white : (controlActiveState == .inactive ? p.text : p.onAccent))
+                        let actionBtn = Button(role: actionRole, action: onAction) {
                             HubLoadingLabel(loading: loading) {
                                 Text(actionTitle)
-                                    .foregroundStyle(
-                                        isDisabled
-                                            ? p.mute
-                                            : (controlActiveState == .inactive ? p.text : p.card)
-                                    )
+                                    .foregroundStyle(fg)
                             }
                         }
                         .buttonStyle(.borderedProminent)
                         .buttonBorderShape(.capsule)
-                        .controlSize(.regular)
-                        .tint(p.accent)
+                        .controlSize(platformControlSize)
+                        .tint(actionRole == .destructive ? p.danger : p.accent)
                         .disabled(isDisabled)
                         .accessibilityIdentifier(actionIdentifier ?? "")
+                        if actionRole == .destructive {
+                            actionBtn
+                        } else {
+                            actionBtn.keyboardShortcut(.defaultAction)
+                        }
+                    } else {
+                        Color.clear.frame(width: 68, height: 1)
                     }
                 }
+                .frame(minWidth: 68, alignment: .trailing)
             }
             .padding(.horizontal, 16)
             .padding(.top, 14)
@@ -283,9 +324,10 @@ struct HubSheetScaffold<Content: View>: View {
                     }
                     if let actionTitle, let onAction {
                         ToolbarItem(placement: .confirmationAction) {
-                            Button(action: onAction) {
+                            Button(role: actionRole, action: onAction) {
                                 HubLoadingLabel(loading: loading) { Text(actionTitle) }
                             }
+                            .tint(actionRole == .destructive ? p.danger : nil)
                             .disabled(actionDisabled || loading)
                             .accessibilityIdentifier(actionIdentifier ?? "")
                         }
@@ -565,7 +607,7 @@ struct HubSearchBar: View {
     var placeholder: String
     var identifier: String? = nil
     var floatingGlass: Bool = false
-    var height: CGFloat = 32
+    var height: CGFloat = platformSearchBarHeight
     var focusOnGlobalShortcut: Bool = false
     var focusTrigger: Int = 0
     var onSubmit: (() -> Void)? = nil
@@ -607,17 +649,21 @@ struct HubSearchBar: View {
                     Image(systemName: "xmark.circle.fill")
                         .font(AppFont.font(.secondary))
                         .foregroundStyle(.secondary)
-                        .padding(4)
+                        .frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget)
                         .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
+                .padding(.horizontal, platformIsTouch ? -10 : -4)
+                .padding(.vertical, platformIsTouch ? -6 : -4)
+                .help(L.t("clear"))
+                .accessibilityLabel(L.t("clear"))
                 .transition(.opacity.combined(with: .scale(scale: 0.85)))
             }
         }
         .animation(.easeOut(duration: 0.12), value: text.isEmpty)
         .padding(.horizontal, 10)
         .padding(.vertical, 4)
-        .frame(minHeight: height)
+        .frame(minHeight: max(height, platformSearchBarHeight))
         .onReceive(NotificationCenter.default.publisher(for: .hubFocusSearch)) { _ in
             if focusOnGlobalShortcut {
                 isFocused = true
@@ -685,7 +731,7 @@ struct HubLoadingLabel<Label: View>: View {
             .opacity(loading ? 0 : 1)
             .overlay {
                 if loading {
-                    ProgressView().controlSize(.mini)
+                    ProgressView().controlSize(platformInlineProgressControlSize)
                 }
             }
     }
@@ -702,9 +748,9 @@ private struct HubProminentForegroundModifier: ViewModifier {
     func body(content: Content) -> some View {
         let off = disabled || !isEnabled
         #if os(macOS)
-        let fg: Color = off ? p.mute : (controlActiveState == .inactive ? p.text : p.card)
+        let fg: Color = off ? p.mute : (controlActiveState == .inactive ? p.text : p.onAccent)
         #else
-        let fg: Color = off ? p.mute : p.card
+        let fg: Color = off ? p.mute : p.onAccent
         #endif
         content.foregroundStyle(fg)
     }
@@ -713,21 +759,5 @@ private struct HubProminentForegroundModifier: ViewModifier {
 extension View {
     func hubProminentForeground(disabled: Bool = false) -> some View {
         modifier(HubProminentForegroundModifier(disabled: disabled))
-    }
-}
-
-struct HubPrimaryButtonStyle: ButtonStyle {
-    @Environment(\.palette) private var p
-    @Environment(\.isEnabled) private var isEnabled
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(AppFont.font(.secondary, weight: .semibold))
-            .foregroundStyle(isEnabled ? p.card : p.mute)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 5)
-            .background(Capsule().fill(isEnabled ? p.accent : p.s1))
-            .opacity(configuration.isPressed ? 0.82 : 1)
-            .contentShape(Capsule())
     }
 }

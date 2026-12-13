@@ -20,6 +20,8 @@ struct ClusterJoinSheet: View {
     @State private var botRenameIds: [String: String] = [:]
     @State private var projectStrategies: [String: String] = [:]
     @State private var projectRenameIds: [String: String] = [:]
+    @State private var feedbackSeq = 0
+    @State private var joinedFeedbackSeq = 0
 
     private var remoteHostDisplay: String {
         let lbl = peerLabel.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -86,37 +88,42 @@ struct ClusterJoinSheet: View {
     }
 
     var body: some View {
-        if let resp = previewResp {
-            HubSheetScaffold(
-                title: hub.t("clusterJoinTitle"),
-                closeTitle: hub.t("clusterJoinBackBtn"),
-                onClose: {
+        let isPreview = previewResp != nil
+        HubSheetScaffold(
+            title: hub.t("clusterJoinTitle"),
+            closeTitle: isPreview ? hub.t("clusterJoinBackBtn") : hub.t("cancel"),
+            onClose: {
+                if isPreview {
                     previewResp = nil
                     err = ""
-                },
-                enableCancelShortcut: false,
-                actionTitle: joining ? hub.t("clusterJoinJoining") : hub.t("clusterJoinConfirmBtn"),
-                actionDisabled: joining || !canConfirmJoin,
-                loading: joining,
-                onAction: { Task { await runJoin() } },
-                actionIdentifier: "clusterJoin.confirm"
-            ) {
+                } else {
+                    onClose()
+                }
+            },
+            enableCancelShortcut: !isPreview,
+            actionTitle: isPreview ? hub.t("clusterJoinConfirmBtn") : hub.t("clusterJoinPreviewBtn"),
+            actionDisabled: isPreview
+                ? (joining || !canConfirmJoin)
+                : (previewing || peerUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty),
+            loading: isPreview ? joining : previewing,
+            onAction: {
+                feedbackSeq += 1
+                if isPreview {
+                    Task { await runJoin() }
+                } else {
+                    Task { await runPreview() }
+                }
+            },
+            actionIdentifier: isPreview ? "clusterJoin.confirm" : "clusterJoin.preview"
+        ) {
+            if let resp = previewResp {
                 previewForm(resp.plan)
-            }
-        } else {
-            HubSheetScaffold(
-                title: hub.t("clusterJoinTitle"),
-                closeTitle: hub.t("cancel"),
-                onClose: onClose,
-                actionTitle: previewing ? hub.t("clusterJoinPreviewing") : hub.t("clusterJoinPreviewBtn"),
-                actionDisabled: previewing || peerUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                loading: previewing,
-                onAction: { Task { await runPreview() } },
-                actionIdentifier: "clusterJoin.preview"
-            ) {
+            } else {
                 inputForm
             }
         }
+        .sensoryFeedback(.selection, trigger: feedbackSeq)
+        .sensoryFeedback(.success, trigger: joinedFeedbackSeq)
     }
 
     private var inputForm: some View {
@@ -129,15 +136,16 @@ struct ClusterJoinSheet: View {
 
             Section {
                 HubFormField(label: hub.t("clusterJoinUrlLabel")) {
-                    TextField("", text: $peerUrl, prompt: Text(hub.t("clusterJoinUrlPh")))
+                    TextField(hub.t("clusterJoinUrlLabel"), text: $peerUrl, prompt: Text(hub.t("clusterJoinUrlPh")))
                         .monoInput()
+                        .urlKeyboard()
                 }
                 HubFormField(label: hub.t("clusterJoinTokenLabel")) {
-                    SecureField("", text: $peerToken, prompt: Text(hub.t("clusterJoinTokenPh")))
+                    SecureField(hub.t("clusterJoinTokenLabel"), text: $peerToken, prompt: Text(hub.t("clusterJoinTokenPh")))
                         .monoInput()
                 }
                 HubFormField(label: hub.t("clusterJoinLabelField")) {
-                    TextField("", text: $peerLabel, prompt: Text(hub.t("clusterJoinLabelPh")))
+                    TextField(hub.t("clusterJoinLabelField"), text: $peerLabel, prompt: Text(hub.t("clusterJoinLabelPh")))
                 }
             } footer: {
                 Text(hub.t("clusterJoinDesc"))
@@ -176,7 +184,7 @@ struct ClusterJoinSheet: View {
                     .foregroundStyle(p.text2)
                     Text(hub.t(summary.requiresResolution ? "clusterJoinCollisionsHint" : "clusterJoinNoCollisions"))
                         .font(AppFont.font(.caption))
-                        .foregroundStyle(summary.requiresResolution ? p.busy : p.sageInk)
+                        .foregroundStyle(summary.requiresResolution ? p.busyInk : p.sageInk)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -246,17 +254,14 @@ struct ClusterJoinSheet: View {
                         : "\(item.botId)-local"
                     HubFormField(label: hub.t("clusterJoinRenameIdLabel")) {
                         TextField(
-                            "",
+                            hub.t("clusterJoinRenameIdLabel"),
                             text: botRenameBinding(for: item),
                             prompt: Text(hub.t("clusterJoinRenameIdPh", ["id": placeholderId]))
                         )
                         .monoInput()
                         .padding(.horizontal, 10)
-                        .padding(.vertical, 7)
-                        .background(
-                            Color.primary.opacity(p.dark ? 0.07 : 0.045),
-                            in: RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        )
+                        .padding(.vertical, 6)
+                        .background(p.s1, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                     }
                 }
             }
@@ -302,17 +307,14 @@ struct ClusterJoinSheet: View {
                         : "\(item.projectId)-local"
                     HubFormField(label: hub.t("clusterJoinRenameIdLabel")) {
                         TextField(
-                            "",
+                            hub.t("clusterJoinRenameIdLabel"),
                             text: projectRenameBinding(for: item),
                             prompt: Text(hub.t("clusterJoinRenameIdPh", ["id": placeholderId]))
                         )
                         .monoInput()
                         .padding(.horizontal, 10)
-                        .padding(.vertical, 7)
-                        .background(
-                            Color.primary.opacity(p.dark ? 0.07 : 0.045),
-                            in: RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        )
+                        .padding(.vertical, 6)
+                        .background(p.s1, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                     }
                 }
             }
@@ -337,18 +339,12 @@ struct ClusterJoinSheet: View {
             case "add_from_remote", "update_from_remote":
                 return (p.sage, p.sageInk)
             case "collision", "id_collision_different_repo", "same_repo_different_id":
-                return (p.busy.opacity(0.16), p.busy)
+                return (p.busy.opacity(0.16), p.busyInk)
             default:
                 return (p.s1, p.text2)
             }
         }()
-        return Text(label)
-            .font(AppFont.font(.caption, weight: .semibold))
-            .foregroundStyle(colors.fg)
-            .lineLimit(1)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 3)
-            .background(colors.bg, in: Capsule())
+        return Tag(text: label, bg: colors.bg, fg: colors.fg)
     }
 
     private func strategyLabel(_ strategy: String) -> String {
@@ -558,6 +554,7 @@ struct ClusterJoinSheet: View {
             } else {
                 toast = hub.t("clusterJoinSuccessToast", ["host": hostName])
             }
+            joinedFeedbackSeq += 1
             onJoined(toast)
         } catch {
             err = errText(error, hub.t("clusterJoinFailed"))

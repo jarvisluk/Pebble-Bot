@@ -365,8 +365,8 @@ private fun VaporizingInterimBubble(
         }
 
         if (active && !reducedMotion) {
-            val textColor = if (isDark) Color(0xFFE2DDD6) else Color(0xFF242429)
-            val surfaceColor = if (isDark) Color(0xFF6B6966) else Color(0xFFB8B8C2)
+            val textColor = p.dustMoteText
+            val surfaceColor = p.dustMoteSurface
             Canvas(modifier = Modifier.matchParentSize()) {
                 val w = size.width
                 val h = size.height

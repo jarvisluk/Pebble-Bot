@@ -21,22 +21,28 @@ struct DetailsBlockView<Content: View>: View {
                     Image(systemName: expanded ? "chevron.down" : "chevron.right")
                         .font(AppFont.font(.caption, weight: .semibold))
                         .foregroundStyle(p.mute)
+                        .accessibilityHidden(true)
                     Text(summary)
                         .font(AppFont.font(.body, weight: .semibold))
                         .foregroundStyle(p.text)
                     Spacer(minLength: 0)
                 }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 9)
+                .frame(maxWidth: .infinity, minHeight: platformIsTouch ? platformMinHitTarget : 0, alignment: .leading)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .sensoryFeedback(.selection, trigger: expanded)
+            .accessibilityHint(L.t(expanded ? "agentReplyCollapseHint" : "agentReplyExpandHint"))
 
             if expanded {
-                Rectangle().fill(p.s2).frame(height: 1).padding(.vertical, 8)
+                Rectangle().fill(p.s2).frame(height: 0.5).padding(.bottom, 8)
                 content()
+                    .padding(.horizontal, 12)
+                    .padding(.bottom, 9)
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 9)
         .background(p.s1, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 }
@@ -57,40 +63,40 @@ struct TableBlockView<Cell: View>: View {
                         let align = col < aligns.count ? aligns[col] : .left
                         inlineBuilder(col < headers.count ? headers[col] : "", true)
                             .multilineTextAlignment(align.swiftUI)
-                            .frame(maxWidth: 260, alignment: align.frameAlign)
+                            .frame(maxWidth: 240, alignment: align.frameAlign)
                             .padding(.horizontal, 10)
                             .padding(.vertical, 7)
                             .background(p.s1)
                             .overlay(alignment: .trailing) {
                                 if col < colCount - 1 {
-                                    Rectangle().fill(p.s2).frame(width: 1)
+                                    Rectangle().fill(p.s2).frame(width: 0.5)
                                 }
                             }
                     }
                 }
-                Rectangle().fill(p.s2).frame(height: 1)
+                Rectangle().fill(p.s2).frame(height: 0.5)
                 ForEach(Array(rows.enumerated()), id: \.offset) { rIdx, row in
                     GridRow {
                         ForEach(0..<colCount, id: \.self) { col in
                             let align = col < aligns.count ? aligns[col] : .left
                             inlineBuilder(col < row.count ? row[col] : "", false)
                                 .multilineTextAlignment(align.swiftUI)
-                                .frame(maxWidth: 260, alignment: align.frameAlign)
+                                .frame(maxWidth: 240, alignment: align.frameAlign)
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 7)
                                 .overlay(alignment: .trailing) {
                                     if col < colCount - 1 {
-                                        Rectangle().fill(p.s2).frame(width: 1)
+                                        Rectangle().fill(p.s2).frame(width: 0.5)
                                     }
                                 }
                         }
                     }
                     if rIdx < rows.count - 1 {
-                        Rectangle().fill(p.s2).frame(height: 1)
+                        Rectangle().fill(p.s2).frame(height: 0.5)
                     }
                 }
             }
-            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(p.s2, lineWidth: 1))
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(p.s2, lineWidth: 0.5))
             .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
     }
@@ -112,6 +118,7 @@ struct MarkdownImageView: View {
                         .scaledToFit()
                         .frame(maxHeight: 280)
                         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .accessibilityLabel(alt.isEmpty ? L.t("mdImageFallback") : alt)
                 case .failure:
                     fallbackChip(link: url)
                 default:
@@ -130,12 +137,16 @@ struct MarkdownImageView: View {
     private func fallbackChip(link: URL?) -> some View {
         let label = alt.isEmpty ? L.t("mdImageFallback") : L.t("mdImageFallbackAlt", ["alt": alt])
         if let link {
-            Link(label, destination: link)
-                .font(AppFont.font(.secondary))
-                .foregroundStyle(p.accent)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background(p.s1, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            Link(destination: link) {
+                Text(label)
+                    .font(AppFont.font(.secondary))
+                    .foregroundStyle(p.accent)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .frame(minHeight: platformIsTouch ? platformMinHitTarget : 0)
+                    .background(p.s1, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            }
         } else {
             Text(label)
                 .font(AppFont.font(.secondary))
@@ -159,15 +170,21 @@ struct CodeCard: View {
             HStack {
                 Text(lang.isEmpty ? "code" : lang).font(AppFont.font(.caption)).foregroundStyle(p.mute)
                 Spacer()
-                Button(copied ? L.t("copied") : L.t("copy")) {
+                Button {
                     copyToClipboard(code)
                     copyFeedbackSeq += 1
                     copied = true
                     DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { copied = false }
+                } label: {
+                    Text(copied ? L.t("copied") : L.t("copy"))
+                        .font(AppFont.font(.caption, weight: .semibold))
+                        .foregroundStyle(p.text2)
+                        .padding(.horizontal, 8)
+                        .frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget)
+                        .contentShape(Rectangle())
                 }
-                .font(AppFont.font(.caption, weight: .semibold))
-                .foregroundStyle(p.text2)
                 .buttonStyle(.plain)
+                .padding(.vertical, platformIsTouch ? -8 : -4)
                 .sensoryFeedback(.success, trigger: copyFeedbackSeq)
             }
             .padding(.horizontal, 12)

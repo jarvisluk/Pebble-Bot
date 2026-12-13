@@ -9,6 +9,7 @@ struct ProjectDetailSection: View {
     var status: ProjectStatus?
     var isSyncing: Bool
     var isFetchingUpstream: Bool
+    var pushedInNav: Bool = false
 
     var onBack: () -> Void
     var onRefresh: () -> Void
@@ -22,6 +23,8 @@ struct ProjectDetailSection: View {
     var onCopyText: (String, String) -> Void
 
     @State private var syncDirection = "both"
+    @State private var copyFeedbackSeq = 0
+    @ScaledMetric(relativeTo: .caption) private var dotSize: CGFloat = 8
 
     private var effectiveStatusKey: String {
         isSyncing ? "busy" : item.overallStatus(mirrorOverride: status)
@@ -41,34 +44,42 @@ struct ProjectDetailSection: View {
         }
     }
 
+    private func triggerCopy(_ value: String, toastKey: String) {
+        copyFeedbackSeq += 1
+        onCopyText(value, toastKey)
+    }
+
     private var headerSection: some View {
         let colors = ProjectUI.statusColors(effectiveStatusKey, palette: p)
         let relayMode = item.config.effectiveRelay.effectiveMode
 
         return Section {
             VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 8) {
-                    Button {
-                        onBack()
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "chevron.left")
-                            Text(hub.t("projectBackToList"))
+                if !pushedInNav {
+                    HStack(spacing: 8) {
+                        Button {
+                            onBack()
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "chevron.left")
+                                Text(hub.t("projectBackToList"))
+                            }
                         }
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
+                        .buttonStyle(.bordered)
+                        .controlSize(platformControlSize)
 
-                    Spacer()
+                        Spacer()
 
-                    Button {
-                        onRefresh()
-                    } label: {
-                        Image(systemName: "arrow.clockwise")
+                        Button {
+                            onRefresh()
+                        } label: {
+                            Image(systemName: "arrow.clockwise")
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(platformControlSize)
+                        .accessibilityLabel(hub.t("refresh"))
+                        .help(hub.t("refresh"))
                     }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .accessibilityLabel(hub.t("refresh"))
                 }
 
                 HStack(alignment: .center, spacing: 8) {
@@ -136,12 +147,12 @@ struct ProjectDetailSection: View {
                 } label: {
                     HubLoadingLabel(loading: isSyncing) {
                         Label(hub.t("projectSyncNow"), systemImage: "arrow.triangle.2.circlepath")
-                            .foregroundStyle(isSyncing ? p.mute : p.card)
                     }
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(p.accent)
-                .controlSize(.small)
+                .hubProminentForeground(disabled: isSyncing)
+                .controlSize(platformControlSize)
                 .disabled(isSyncing)
 
                 if item.config.hasUpstream {
@@ -149,14 +160,11 @@ struct ProjectDetailSection: View {
                         onFetchUpstream()
                     } label: {
                         HubLoadingLabel(loading: isFetchingUpstream) {
-                            Label(
-                                isFetchingUpstream ? hub.t("projectFetchingUpstream") : hub.t("projectFetchUpstream"),
-                                systemImage: "arrow.down.circle"
-                            )
+                            Label(hub.t("projectFetchUpstream"), systemImage: "arrow.down.circle")
                         }
                     }
                     .buttonStyle(.bordered)
-                    .controlSize(.small)
+                    .controlSize(platformControlSize)
                     .disabled(isFetchingUpstream || isSyncing)
                 }
 
@@ -166,7 +174,7 @@ struct ProjectDetailSection: View {
                     Label(hub.t("projectAttachNode"), systemImage: "link.badge.plus")
                 }
                 .buttonStyle(.bordered)
-                .controlSize(.small)
+                .controlSize(platformControlSize)
 
                 Button {
                     onCheckout()
@@ -174,7 +182,7 @@ struct ProjectDetailSection: View {
                     Label(hub.t("projectCheckoutNode"), systemImage: "arrow.down.doc")
                 }
                 .buttonStyle(.bordered)
-                .controlSize(.small)
+                .controlSize(platformControlSize)
 
                 Button {
                     onHistory()
@@ -182,7 +190,7 @@ struct ProjectDetailSection: View {
                     Label(hub.t("projectInspectHistory"), systemImage: "clock.arrow.circlepath")
                 }
                 .buttonStyle(.bordered)
-                .controlSize(.small)
+                .controlSize(platformControlSize)
 
                 Button {
                     onEdit()
@@ -190,7 +198,7 @@ struct ProjectDetailSection: View {
                     Label(hub.t("projectEditSettings"), systemImage: "slider.horizontal.3")
                 }
                 .buttonStyle(.bordered)
-                .controlSize(.small)
+                .controlSize(platformControlSize)
 
                 Button(role: .destructive) {
                     onRemove()
@@ -199,7 +207,7 @@ struct ProjectDetailSection: View {
                 }
                 .buttonStyle(.bordered)
                 .tint(p.danger)
-                .controlSize(.small)
+                .controlSize(platformControlSize)
             }
             .padding(.vertical, 2)
         }
@@ -222,13 +230,15 @@ struct ProjectDetailSection: View {
                             .font(AppFont.font(.secondary, design: .monospaced))
                             .foregroundStyle(p.text2)
                         Button {
-                            onCopyText(rootSha, "projectShaCopied")
+                            triggerCopy(rootSha, toastKey: "projectShaCopied")
                         } label: {
                             Image(systemName: "doc.on.doc")
                                 .font(AppFont.font(.caption))
+                                .hubTouchTarget()
                         }
                         .buttonStyle(.borderless)
                         .accessibilityLabel(hub.t("projectCopySha"))
+                        .help(hub.t("projectCopySha"))
                     }
                 }
             }
@@ -322,7 +332,8 @@ struct ProjectDetailSection: View {
                         HStack(spacing: 8) {
                             Circle()
                                 .fill(mount.isOnline ? p.sageInk : p.mute)
-                                .frame(width: 8, height: 8)
+                                .frame(width: dotSize, height: dotSize)
+                                .accessibilityHidden(true)
                             Text(mount.displayNodeName)
                                 .font(AppFont.font(.body, weight: .semibold))
                                 .foregroundStyle(p.text)
@@ -409,13 +420,13 @@ struct ProjectDetailSection: View {
                     }
                     Spacer(minLength: 8)
                     Button {
-                        onCopyText(ref.sha, "projectShaCopied")
+                        triggerCopy(ref.sha, toastKey: "projectShaCopied")
                     } label: {
                         Text(ref.displayShortSha)
                             .font(AppFont.font(.caption, design: .monospaced))
                     }
                     .buttonStyle(.bordered)
-                    .controlSize(.mini)
+                    .controlSize(platformControlSize)
                     .accessibilityLabel(hub.t("projectCopySha"))
                 }
             }
@@ -490,13 +501,14 @@ struct ProjectDetailSection: View {
                         }
                         HStack(spacing: 8) {
                             Button {
-                                onCopyText(nodeRow.sha, "projectShaCopied")
+                                triggerCopy(nodeRow.sha, toastKey: "projectShaCopied")
                             } label: {
                                 Text(nodeRow.displayShortSha)
                                     .font(AppFont.font(.caption, design: .monospaced))
                             }
                             .buttonStyle(.bordered)
-                            .controlSize(.mini)
+                            .controlSize(platformControlSize)
+                            .accessibilityLabel(hub.t("projectCopySha"))
 
                             Text(delta)
                                 .font(AppFont.font(.caption, design: .monospaced))
@@ -505,13 +517,15 @@ struct ProjectDetailSection: View {
                             Spacer()
 
                             Button {
-                                onCopyText(nodeRow.fullRef, "projectRefCopied")
+                                triggerCopy(nodeRow.fullRef, toastKey: "projectRefCopied")
                             } label: {
                                 Image(systemName: "doc.on.doc")
                                     .font(AppFont.font(.caption))
+                                    .hubTouchTarget()
                             }
                             .buttonStyle(.borderless)
                             .accessibilityLabel(hub.t("projectCopyRef"))
+                            .help(hub.t("projectCopyRef"))
                         }
                     }
                     .padding(8)
@@ -525,13 +539,13 @@ struct ProjectDetailSection: View {
                             .lineLimit(1)
 
                         Button {
-                            onCopyText(nodeRow.sha, "projectShaCopied")
+                            triggerCopy(nodeRow.sha, toastKey: "projectShaCopied")
                         } label: {
                             Text(nodeRow.displayShortSha)
                                 .font(AppFont.font(.caption, design: .monospaced))
                         }
                         .buttonStyle(.bordered)
-                        .controlSize(.mini)
+                        .controlSize(platformControlSize)
                         .accessibilityLabel(hub.t("projectCopySha"))
 
                         Text(delta)
@@ -544,13 +558,15 @@ struct ProjectDetailSection: View {
                         Tag(text: ProjectUI.statusLabel(nodeRow.status, hub: hub), bg: colors.bg, fg: colors.fg)
 
                         Button {
-                            onCopyText(nodeRow.fullRef, "projectRefCopied")
+                            triggerCopy(nodeRow.fullRef, toastKey: "projectRefCopied")
                         } label: {
                             Image(systemName: "doc.on.doc")
                                 .font(AppFont.font(.caption))
+                                .hubTouchTarget()
                         }
                         .buttonStyle(.borderless)
                         .accessibilityLabel(hub.t("projectCopyRef"))
+                        .help(hub.t("projectCopyRef"))
                     }
                     .padding(.vertical, 3)
                 }
@@ -574,13 +590,14 @@ struct ProjectDetailSection: View {
             }
             Spacer()
             Button {
-                onCopyText(ref.sha, "projectShaCopied")
+                triggerCopy(ref.sha, toastKey: "projectShaCopied")
             } label: {
                 Text(ref.displayShortSha)
                     .font(AppFont.font(.caption, design: .monospaced))
             }
             .buttonStyle(.bordered)
-            .controlSize(.mini)
+            .controlSize(platformControlSize)
+            .accessibilityLabel(hub.t("projectCopySha"))
         }
     }
 
@@ -613,13 +630,14 @@ struct ProjectDetailSection: View {
                                     .lineLimit(1)
                                 Spacer()
                                 Button {
-                                    onCopyText(wip.fullRef, "projectRefCopied")
+                                    triggerCopy(wip.fullRef, toastKey: "projectRefCopied")
                                 } label: {
                                     Text(wip.displayShortSha)
                                         .font(AppFont.font(.caption, design: .monospaced))
                                 }
                                 .buttonStyle(.bordered)
-                                .controlSize(.mini)
+                                .controlSize(platformControlSize)
+                                .accessibilityLabel(hub.t("projectCopyRef"))
                             }
                         }
                     }
@@ -629,5 +647,6 @@ struct ProjectDetailSection: View {
         } header: {
             Text(hub.t("projectWipRefsLabel"))
         }
+        .sensoryFeedback(.success, trigger: copyFeedbackSeq)
     }
 }

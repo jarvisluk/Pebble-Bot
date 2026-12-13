@@ -220,7 +220,7 @@
   padding: 10px 12px;
   border-radius: var(--r-row);
   background: color-mix(in srgb, var(--busy) 16%, var(--card));
-  color: color-mix(in srgb, var(--busy) 82%, var(--text));
+  color: var(--busy-ink);
   font-size: var(--fs-sm);
   font-weight: 600;
 }

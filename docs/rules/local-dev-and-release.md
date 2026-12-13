@@ -36,7 +36,7 @@
 - **触发时机**：**仅在将已验证的提交合并入 `main` 分支，或用户明确要求更新本机运行包时执行**；普通 worktree 开发、阶段性提交或纯文档/脚本改动，不操作主仓库，也不重启本机常驻应用。
 - **单调版本号递增**：向 `main` 合入包含代码/功能/修复的变更并准备更新本机与同构节点时，先在 `main` 运行 `make bump`（默认递增 `patch` 与 `build`；需要抬升互联兼容下限时可加 `BUMP=minor BUMP_ARGS="--raise-compat"`）并提交，使本机新包版本号严格大于旧包，节点网络可自动拉取副本更新；后续 CI 发版会自动复用已递增的版本号（`already_bumped`），不会重复跳号。
 - **按受影响端重装**（必须在主仓库 `main` 分支构建，不能只在临时 worktree 内构建或忘记重启主仓库应用，确保实际运行的始终是最新包）：
-  - **涉及 Go 后端（`cmd/`、`internal/`）、`web/` 或 macOS 端（`apps/apple`）**：若改了 `web/` 先执行 `make web`，再执行 `make build && make app`，完成本机 `Pebble.app` 的覆盖安装，并使用 `open -g` 平滑重启（不抢焦点）。
+  - **涉及 Go 后端（`cmd/`、`internal/`）、`web/` 或 macOS 端（`apps/apple`）**：若改了 `web/` 先执行 `make web`，再执行 `make build && make app`，完成本机 `Pebble.app` 的覆盖安装，并使用 `open -g` 平滑重启（不抢焦点）；随后**必须同步更新 Mac mini**（执行 `make deploy-mac-mini`，将已签名的 `bin/Pebble.app` 原子同步至 `mac-mini:/Applications/Pebble.app`，保留 `Apple Development` 签名与 TCC 权限并平滑重启，确认其 sidecar 版本号与本机提交一致）。
   - **涉及 Android 端（`apps/android`）**：重新构建最新全量 Release APK（`make android-native`，不使用 `android-fast`），并通过 `adb install -r` 覆盖安装到已连接的调试真机。
   - **涉及 iOS / iPadOS 端（`apps/apple`）**：编译真机包并通过 `xcrun devicectl device install app` 覆盖安装到已配对/连接的 iOS 真机。当前有效真机目标为新机 **`iPhone Air`** 与 **`Lu’s iPad`**（`iPad Pro 11-inch (M4)`，`00008132-000244400E99001C`）；**跳过已报废坏屏的旧 `Lu’s iPhone`**（`iPhone 15 Pro`，UDID `00008130-000C58C236F0001C`）。
 

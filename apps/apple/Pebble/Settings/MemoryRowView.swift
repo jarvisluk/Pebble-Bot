@@ -15,6 +15,9 @@ struct MemoryRow: View {
     var onArchive: (() -> Void)? = nil
     var onRestore: (() -> Void)? = nil
     var onDelete: () -> Void
+    @State private var successFeedback = 0
+    @State private var selectionFeedback = 0
+    @State private var warningFeedback = 0
 
     private var isSessionHit: Bool { item.origin == "session" }
     private var status: String { item.effectiveStatus }
@@ -58,15 +61,9 @@ struct MemoryRow: View {
                 actionBar
             }
         }
-        .swipeActions {
-            if !isSessionHit {
-                Button(hub.t("delete"), role: .destructive, action: onDelete)
-                if status == "candidate", let onApprove {
-                    Button(hub.t("memApprove"), action: onApprove)
-                        .tint(p.sageInk)
-                }
-            }
-        }
+        .sensoryFeedback(.success, trigger: successFeedback)
+        .sensoryFeedback(.selection, trigger: selectionFeedback)
+        .sensoryFeedback(.warning, trigger: warningFeedback)
         .contextMenu {
             if !isSessionHit {
                 if status == "candidate" {
@@ -101,7 +98,7 @@ struct MemoryRow: View {
     private var metadataBar: some View {
         FlowLayout(spacing: 6) {
             if isSessionHit {
-                badge(hub.t("memOriginSession"), bg: p.s1, fg: p.text2)
+                Tag(text: hub.t("memOriginSession"), bg: p.s1, fg: p.text2)
             } else {
                 Text(localizedMemoryKind(item.kind, hub: hub))
                     .font(AppFont.font(.caption, weight: .semibold))
@@ -111,6 +108,7 @@ struct MemoryRow: View {
             if item.isPinned {
                 HStack(spacing: 3) {
                     Image(systemName: "pin.fill")
+                        .accessibilityHidden(true)
                     Text(hub.t("memPinnedTag"))
                 }
                 .font(AppFont.font(.caption, weight: .semibold))
@@ -119,8 +117,8 @@ struct MemoryRow: View {
 
             if status != "active" {
                 let isCand = status == "candidate"
-                badge(
-                    statusBadgeText(status),
+                Tag(
+                    text: statusBadgeText(status),
                     bg: isCand ? p.lilac : p.s1,
                     fg: isCand ? p.lilacInk : p.mute
                 )
@@ -136,48 +134,54 @@ struct MemoryRow: View {
                     }
                     return hub.t("memScopeBot")
                 }()
-                badge(scopeText, bg: p.s1, fg: p.text2)
+                Tag(text: scopeText, bg: p.s1, fg: p.text2)
             }
         }
     }
 
     private var actionBar: some View {
-        FlowLayout(spacing: 6) {
-            if status == "candidate" {
-                if let onApprove {
-                    MemoryChipButton(
-                        title: hub.t("memApprove"),
-                        systemImage: "checkmark",
-                        bg: p.sage,
-                        fg: p.sageInk,
-                        disabled: busy,
-                        action: onApprove
-                    )
+        let primary: String = {
+            if status == "candidate", onApprove != nil { return "approve" }
+            if isMutedStatus, onRestore != nil { return "restore" }
+            if onTogglePin != nil { return "pin" }
+            if onEdit != nil { return "edit" }
+            return ""
+        }()
+        return FlowLayout(spacing: 8) {
+            if primary == "approve", let onApprove {
+                MemoryChipButton(
+                    title: hub.t("memApprove"),
+                    systemImage: "checkmark",
+                    bg: p.sage,
+                    fg: p.sageInk,
+                    disabled: busy
+                ) {
+                    successFeedback += 1
+                    onApprove()
                 }
-                if let onDismiss {
-                    MemoryChipButton(
-                        title: hub.t("memDismiss"),
-                        systemImage: "xmark",
-                        bg: p.pink,
-                        fg: p.pinkInk,
-                        disabled: busy,
-                        action: onDismiss
-                    )
+            } else if primary == "restore", let onRestore {
+                MemoryChipButton(
+                    title: hub.t("memRestore"),
+                    systemImage: "arrow.uturn.backward",
+                    bg: p.sage,
+                    fg: p.sageInk,
+                    disabled: busy
+                ) {
+                    selectionFeedback += 1
+                    onRestore()
                 }
-            }
-
-            if let onTogglePin {
+            } else if primary == "pin", let onTogglePin {
                 MemoryChipButton(
                     title: hub.t(item.isPinned ? "memUnpin" : "memPin"),
                     systemImage: item.isPinned ? "pin.fill" : "pin",
                     bg: item.isPinned ? p.accentSoft : p.s1,
                     fg: item.isPinned ? p.text : p.text2,
-                    disabled: busy,
-                    action: onTogglePin
-                )
-            }
-
-            if let onEdit {
+                    disabled: busy
+                ) {
+                    selectionFeedback += 1
+                    onTogglePin()
+                }
+            } else if primary == "edit", let onEdit {
                 MemoryChipButton(
                     title: hub.t("edit"),
                     systemImage: "pencil",
@@ -186,44 +190,50 @@ struct MemoryRow: View {
                 )
             }
 
-            if status == "active", let onArchive {
-                MemoryChipButton(
-                    title: hub.t("memArchive"),
-                    systemImage: "archivebox",
-                    disabled: busy,
-                    action: onArchive
-                )
+            Menu {
+                if status == "candidate", let onDismiss {
+                    Button(hub.t("memDismiss"), systemImage: "xmark", role: .destructive) {
+                        warningFeedback += 1
+                        onDismiss()
+                    }
+                }
+                if primary != "pin", let onTogglePin {
+                    Button(
+                        hub.t(item.isPinned ? "memUnpin" : "memPin"),
+                        systemImage: item.isPinned ? "pin.slash" : "pin"
+                    ) {
+                        selectionFeedback += 1
+                        onTogglePin()
+                    }
+                }
+                if primary != "edit", let onEdit {
+                    Button(hub.t("edit"), systemImage: "pencil", action: onEdit)
+                }
+                if status == "active", let onArchive {
+                    Button(hub.t("memArchive"), systemImage: "archivebox") {
+                        selectionFeedback += 1
+                        onArchive()
+                    }
+                }
+                if primary != "restore", isMutedStatus, let onRestore {
+                    Button(hub.t("memRestore"), systemImage: "arrow.uturn.backward") {
+                        selectionFeedback += 1
+                        onRestore()
+                    }
+                }
+                Button(hub.t("delete"), systemImage: "trash", role: .destructive) {
+                    warningFeedback += 1
+                    onDelete()
+                }
+            } label: {
+                Label(hub.t("moreActions"), systemImage: "ellipsis")
+                    .lineLimit(1)
             }
-
-            if isMutedStatus, let onRestore {
-                MemoryChipButton(
-                    title: hub.t("memRestore"),
-                    systemImage: "arrow.uturn.backward",
-                    bg: p.sage,
-                    fg: p.sageInk,
-                    disabled: busy,
-                    action: onRestore
-                )
-            }
-
-            MemoryChipButton(
-                title: hub.t("delete"),
-                systemImage: "trash",
-                fg: p.danger,
-                disabled: busy,
-                action: onDelete
-            )
+            .buttonStyle(.bordered)
+            .controlSize(platformControlSize)
+            .disabled(busy)
         }
         .padding(.top, 2)
-    }
-
-    private func badge(_ text: String, bg: Color, fg: Color) -> some View {
-        Text(text)
-            .font(AppFont.font(.caption, weight: .medium))
-            .foregroundStyle(fg)
-            .padding(.horizontal, 7)
-            .padding(.vertical, 2)
-            .background(bg, in: Capsule())
     }
 
     private func statusBadgeText(_ s: String) -> String {

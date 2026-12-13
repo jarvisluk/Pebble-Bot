@@ -191,7 +191,6 @@ fun DesktopSettingsTab(
             IconButton(
                 onClick = { scope.launch { loadPerms(permTarget) } },
                 enabled = !deskPermsLoading,
-                modifier = Modifier.size(28.dp),
             ) {
                 Icon(painterResource(PebbleIcons.Refresh), contentDescription = store.t("refresh"), tint = p.accent, modifier = Modifier.size(18.dp))
             }

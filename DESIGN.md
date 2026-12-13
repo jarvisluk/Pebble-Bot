@@ -25,10 +25,10 @@
 | `--pink` / `--pink-ink` | `#feecec` / `#dc2626` | `#2c1616` / `#ff6961` | 异常胶囊、`/status` |
 | `--lilac` / `--lilac-ink` | `#ebe7fe` / `#6a55c9` | `#24203a` / `#b7aaf5` | 全局未读数角标、设备标签 |
 | `--sage` / `--sage-ink` | `#e6f6ec` / `#16a34a` | `#14261c` / `#30d158` | 成功、运行中、`/bots` |
-| `--busy` / `--danger` | `#f59e0b` / `#dc2626` | `#ff9f0a` / `#ff453a` | 工作中、警告 / 删除、错误 |
+| `--busy` / `--busy-ink` / `--danger` | `#f59e0b` / `#92400e` / `#dc2626` | `#ff9f0a` / `#ff9f0a` / `#ff453a` | 工作中、警告 / 工作中深色高对比文字 / 删除、错误 |
 | `--stage` / `--stage-pill` / `--stage-text` / `--stage-mute` | `#111110` / `#1f1d1b` / `#f3f1ee` / `#a6a09a` | `#050505` / `#232323` / `#f3f1ee` / `#9b958f` | 远程桌面舞台与悬浮胶囊 |
 
-深色模式下 `--pink` / `--sage` 底等于 `--card`，只保留彩色文字；通过 `html[data-theme="light"|"dark"]` 覆盖系统 `prefers-color-scheme`。
+深色模式下 `--pink` / `--sage` / `--lilac` 采用表格中的深色微着色底搭配高对比亮色文字；通过 `html[data-theme="light"|"dark"]` 覆盖系统 `prefers-color-scheme`。
 
 ## 3. 字体
 

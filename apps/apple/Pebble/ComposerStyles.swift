@@ -22,7 +22,7 @@ extension View {
     @ViewBuilder
     func composerInlineIconButton(onCard: Bool = false) -> some View {
         #if os(iOS)
-        self.modifier(IOSComposerInlineIconModifier())
+        self.buttonStyle(IOSComposerInlineIconButtonStyle())
         #else
         self.buttonStyle(MacComposerInlineIconButtonStyle(onCard: onCard))
         #endif
@@ -49,7 +49,7 @@ extension View {
     @ViewBuilder
     func composerGlassButton(onCard: Bool = false) -> some View {
         #if os(iOS)
-        self.modifier(IOSComposerCircleModifier(onCard: onCard))
+        self.buttonStyle(IOSComposerCircleButtonStyle(onCard: onCard))
         #else
         self.buttonStyle(MacComposerCircleButtonStyle(onCard: onCard))
         #endif
@@ -84,6 +84,19 @@ extension View {
         self.buttonStyle(MacComposerSendButtonStyle(accent: accent))
         #endif
     }
+
+    @ViewBuilder
+    func composerCircleFloatShadow(dark: Bool) -> some View {
+        #if os(iOS)
+        if #available(iOS 26.0, *) {
+            self
+        } else {
+            self.shadow(color: .black.opacity(dark ? 0.45 : 0.14), radius: 10, y: 3)
+        }
+        #else
+        self.shadow(color: .black.opacity(dark ? 0.45 : 0.14), radius: 10, y: 3)
+        #endif
+    }
 }
 
 #if os(macOS)
@@ -93,7 +106,7 @@ private struct MacComposerCardSurfaceModifier: ViewModifier {
 
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: 24, style: .continuous)
-        let floatFill = p.dark ? p.card : Color(hex: "#ffffff")
+        let floatFill = p.float
         content
             .background(onCard ? p.s1 : floatFill, in: shape)
             .overlay(shape.stroke(p.s2, lineWidth: 1))
@@ -165,7 +178,7 @@ private struct MacComposerCircleButtonStyle: ButtonStyle {
     var onCard: Bool = false
 
     func makeBody(configuration: Configuration) -> some View {
-        let floatFill = p.dark ? p.card : Color(hex: "#ffffff")
+        let floatFill = p.float
         let idleFill = onCard ? p.s1 : floatFill
         let hoverFill = onCard ? p.s2 : p.s1
         configuration.label
@@ -188,7 +201,7 @@ private struct MacComposerPillButtonStyle: ButtonStyle {
     var onCard: Bool = false
 
     func makeBody(configuration: Configuration) -> some View {
-        let floatFill = p.dark ? p.card : Color(hex: "#ffffff")
+        let floatFill = p.float
         let idleFill = isPlan ? p.lilac : (onCard ? p.s1 : floatFill)
         let hoverFill = isPlan ? p.lilac : (onCard ? p.s2 : p.s1)
         let pressFill = isPlan ? p.lilac.opacity(0.85) : p.s2
@@ -213,7 +226,7 @@ private struct MacComposerFieldModifier: ViewModifier {
 
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: composerFieldCornerRadius, style: .continuous)
-        let floatFill = p.dark ? p.card : Color(hex: "#ffffff")
+        let floatFill = p.float
         content
             .frame(minHeight: composerControlHeight, alignment: .center)
             .background(onCard ? p.s1 : floatFill, in: shape)
@@ -269,16 +282,17 @@ private struct IOSComposerCardSurfaceModifier: ViewModifier {
     }
 }
 
-private struct IOSComposerInlineIconModifier: ViewModifier {
+private struct IOSComposerInlineIconButtonStyle: ButtonStyle {
     @Environment(\.palette) private var p
     @Environment(\.isEnabled) private var isEnabled
 
-    func body(content: Content) -> some View {
-        content
-            .buttonStyle(.plain)
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
             .foregroundStyle(isEnabled ? p.text : p.mute)
-            .frame(minWidth: 44, minHeight: 44)
+            .frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget)
+            .background(Circle().fill(configuration.isPressed ? p.s1 : .clear))
             .contentShape(Rectangle())
+            .hubHoverEffect()
     }
 }
 
@@ -290,11 +304,12 @@ private struct IOSComposerModelTriggerButtonStyle: ButtonStyle {
         configuration.label
             .foregroundStyle(isEnabled ? p.text : p.mute)
             .padding(.horizontal, 8)
-            .frame(minHeight: 40)
+            .frame(minHeight: platformMinHitTarget)
             .background(
                 Capsule().fill(configuration.isPressed ? p.s1 : .clear)
             )
             .contentShape(Capsule())
+            .hubHoverEffect()
     }
 }
 
@@ -309,29 +324,32 @@ private struct IOSComposerInlineSendButtonStyle: ButtonStyle {
         let base = configuration.label
             .frame(width: composerInlineActionSize, height: composerInlineActionSize)
             .foregroundStyle(fg)
-            .contentShape(Circle())
-        if #available(iOS 26.0, *) {
-            if isEnabled {
-                base.glassEffect(.regular.tint(bg).interactive(), in: Circle())
+        Group {
+            if #available(iOS 26.0, *) {
+                if isEnabled {
+                    base.glassEffect(.regular.tint(bg).interactive(), in: Circle())
+                } else {
+                    base.background(Circle().fill(p.s2))
+                }
             } else {
-                base.background(Circle().fill(p.s2))
+                base.background(Circle().fill(bg))
             }
-        } else {
-            base.background(Circle().fill(bg))
         }
+        .frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget)
+        .contentShape(Rectangle())
     }
 }
 
-private struct IOSComposerCircleModifier: ViewModifier {
+private struct IOSComposerCircleButtonStyle: ButtonStyle {
     @Environment(\.palette) private var p
     var onCard: Bool = false
 
-    func body(content: Content) -> some View {
-        let styled = content
-            .buttonStyle(.plain)
+    func makeBody(configuration: Configuration) -> some View {
+        let styled = configuration.label
             .foregroundStyle(p.text)
             .frame(width: composerControlHeight, height: composerControlHeight)
             .contentShape(Circle())
+            .opacity(configuration.isPressed ? 0.82 : 1)
         if #available(iOS 26.0, *) {
             styled.glassEffect(.regular.interactive(), in: Circle())
         } else {
@@ -369,8 +387,9 @@ private struct IOSComposerPillModifier: ViewModifier {
             .buttonStyle(.plain)
             .foregroundStyle(isPlan ? p.lilacInk : p.text2)
             .padding(.horizontal, 12)
-            .frame(height: composerControlHeight)
+            .frame(minHeight: composerControlHeight)
             .contentShape(Capsule())
+            .hubHoverEffect()
         Group {
             if #available(iOS 26.0, *) {
                 styled

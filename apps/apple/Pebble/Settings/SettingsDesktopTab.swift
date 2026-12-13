@@ -17,6 +17,7 @@ struct SettingsDesktopTab: View {
     @State private var deskModel = ""
     @State private var deskTouched = false
     @State private var deskSaving = false
+    @State private var saveFeedbackSeq = 0
 
     private var nonVirtualTargets: [DesktopTarget] {
         hub.desktopTargets.filter { $0.virtual != true }
@@ -76,6 +77,7 @@ struct SettingsDesktopTab: View {
                     router.updateSettingsDirty(for: .desktop, dirty: false)
                 }
             }
+            .sensoryFeedback(.success, trigger: saveFeedbackSeq)
     }
 
     private var desktopPermissionsSection: some View {
@@ -108,7 +110,7 @@ struct SettingsDesktopTab: View {
                         : item.status == "unsupported" ? hub.t("deskPermUnsupported")
                         : hub.t("deskPermNotDetermined")
                     let bg = item.status == "granted" ? p.sage : item.status == "denied" ? p.pink : p.s1
-                    let fg: Color = item.status == "granted" ? p.sageInk : item.status == "denied" ? p.danger : .secondary
+                    let fg: Color = item.status == "granted" ? p.sageInk : item.status == "denied" ? p.pinkInk : .secondary
                     VStack(alignment: .leading, spacing: 6) {
                         HStack(spacing: 8) {
                             Text(permText("deskPermName_\(item.id)", item.name))
@@ -120,16 +122,19 @@ struct SettingsDesktopTab: View {
                             .font(AppFont.font(.secondary))
                             .foregroundStyle(.secondary)
                         if (item.canPrompt == true && item.status != "granted") || item.canOpenSettings == true {
-                            HStack(spacing: 8) {
+                            FlowLayout(spacing: 8) {
                                 if item.canPrompt == true && item.status != "granted" {
                                     Button(hub.t("deskPermRequest")) { reqPerm(item.id, openSettings: false) }
-                                        .buttonStyle(HubPrimaryButtonStyle())
+                                        .buttonStyle(.borderedProminent)
+                                        .tint(p.accent)
+                                        .hubProminentForeground(disabled: permBusyId == item.id)
+                                        .controlSize(platformControlSize)
                                         .disabled(permBusyId == item.id)
                                 }
                                 if item.canOpenSettings == true {
                                     Button(hub.t("deskPermOpenSettings")) { reqPerm(item.id, openSettings: true) }
                                         .buttonStyle(.bordered)
-                                        .controlSize(.small)
+                                        .controlSize(platformControlSize)
                                         .disabled(permBusyId == item.id)
                                 }
                             }
@@ -148,8 +153,11 @@ struct SettingsDesktopTab: View {
                 Spacer()
                 Button { Task { await loadPerms(for: permTarget) } } label: {
                     Image(systemName: "arrow.clockwise")
+                        .hubTouchTarget()
                 }
                 .buttonStyle(.borderless)
+                .accessibilityLabel(hub.t("refresh"))
+        .help(hub.t("refresh"))
                 .disabled(deskPermsLoading)
             }
         } footer: {
@@ -221,7 +229,10 @@ struct SettingsDesktopTab: View {
                 } label: {
                     HubLoadingLabel(loading: deskSaving) { Text(hub.t("save")) }
                 }
-                .buttonStyle(HubPrimaryButtonStyle())
+                .buttonStyle(.borderedProminent)
+                .tint(p.accent)
+                .hubProminentForeground(disabled: !deskDirty || deskSaving)
+                .controlSize(platformControlSize)
                 .disabled(!deskDirty || deskSaving)
             }
         } header: {
@@ -254,6 +265,7 @@ struct SettingsDesktopTab: View {
     }
 
     private func saveWorker() async -> Bool {
+        hubDismissKeyboard()
         error = ""
         saved = ""
         deskSaving = true
@@ -265,6 +277,7 @@ struct SettingsDesktopTab: View {
             deskModel = hub.settings?.desktopModel ?? ""
             router.updateSettingsDirty(for: .desktop, dirty: false)
             saved = hub.t("deskWorkerSaved")
+            saveFeedbackSeq += 1
             return true
         } catch {
             self.error = errText(error, hub.t("saveFailed"))

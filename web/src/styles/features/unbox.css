@@ -18,7 +18,7 @@
 .unbox-install { display: flex; flex-direction: column; gap: 6px; padding-top: 4px; }
 .unbox-install a { color: var(--accent); font-size: var(--fs-xs); font-weight: 600; align-self: flex-start; }
 .unbox-item-err { font-size: var(--fs-xs); color: var(--danger); line-height: 1.4; word-break: break-word; }
-.unbox-qr { width: 180px; align-self: center; border-radius: 12px; background: #fff; padding: 8px; }
+.unbox-qr { width: 180px; align-self: center; border-radius: 12px; background: var(--qr-bg); padding: 8px; }
 .unbox-group-hd { font-size: var(--fs-xs); font-weight: 600; color: var(--mute); text-transform: uppercase; letter-spacing: 0.04em; margin-top: 4px; }
 .unbox-more-btn { align-self: flex-start; font-size: var(--fs-xs); padding: 2px 0; }
 .unbox-item-main-row { flex-direction: row; align-items: center; gap: 10px; }
@@ -71,7 +71,7 @@
   .q-badge {
     font-size: var(--fs-xs);
     font-weight: 600;
-    color: var(--busy);
+    color: var(--busy-ink);
     background: var(--s1);
     padding: 2px 8px;
     border-radius: 999px;
@@ -164,7 +164,6 @@
   .q-input:focus, .q-input.on {
     border-color: var(--bot-accent, var(--accent));
     background: var(--card);
-    outline: none;
   }
   .q-acts {
     display: flex;
@@ -203,7 +202,7 @@
     flex: none;
   }
   .apr-kind.kind-shell {
-    color: var(--busy);
+    color: var(--busy-ink);
   }
   .apr-kind.kind-write {
     color: var(--bot-accent, var(--accent));
@@ -274,10 +273,13 @@
 .dsetup-drag {
   position: fixed;
   top: 8px;
-  left: 76px;
+  left: 84px;
   right: 8px;
   height: 36px;
   --wails-draggable: drag;
+}
+html:not(.mac-app) .dsetup-drag {
+  display: none;
 }
 .dsetup-main {
   width: min(560px, 100%);
@@ -365,7 +367,6 @@
   border-radius: var(--r-row);
   padding: 8px 12px;
   font: var(--fs-sm)/1.5 var(--mono);
-  outline: none;
   transition: border-color var(--dur-fast) ease;
 }
 .dsetup-textarea::placeholder {

@@ -41,6 +41,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -103,7 +104,7 @@ fun GeneralSettingsTab(store: PebbleStore) {
                         selected = store.themePref == key,
                         onClick = { store.updateThemePref(key) },
                         shape = SegmentedButtonDefaults.itemShape(idx, themes.size),
-                        label = { Text(lbl, fontSize = PebbleFont.secondary, maxLines = 1) },
+                        label = { Text(lbl, fontSize = PebbleFont.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     )
                 }
             }
@@ -122,7 +123,7 @@ fun GeneralSettingsTab(store: PebbleStore) {
                         selected = store.langPref == key,
                         onClick = { store.updateLangPref(key) },
                         shape = SegmentedButtonDefaults.itemShape(idx, langs.size),
-                        label = { Text(lbl, fontSize = PebbleFont.secondary, maxLines = 1) },
+                        label = { Text(lbl, fontSize = PebbleFont.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     )
                 }
             }
@@ -429,7 +430,7 @@ fun GeneralSettingsTab(store: PebbleStore) {
                                 selected = channel == key,
                                 onClick = { scope.launch { store.saveUpdateConfig(channel = key) } },
                                 shape = SegmentedButtonDefaults.itemShape(idx, channels.size),
-                                label = { Text(lbl, fontSize = PebbleFont.secondary, maxLines = 1) },
+                                label = { Text(lbl, fontSize = PebbleFont.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                             )
                         }
                     }

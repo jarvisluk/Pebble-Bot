@@ -238,24 +238,18 @@ export const DesktopGridPane: React.FC<DesktopGridPaneProps> = ({
           const isAi = sc.owner === 'ai';
 
           return (
-            <div
-              key={sc.id}
-              role="button"
-              tabIndex={0}
-              className="stage-screen-tile"
-              onClick={() => onOpenScreen(sc.id, sc.name)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' || e.key === ' ') {
-                  e.preventDefault();
-                  onOpenScreen(sc.id, sc.name);
-                }
-              }}
-            >
+            <div key={sc.id} className="stage-screen-tile">
               <canvas
                 ref={(el) => {
                   canvasMapRef.current[sc.id] = el;
                 }}
                 className="stage-screen-canvas"
+              />
+              <button
+                type="button"
+                className="stage-screen-open"
+                aria-label={sc.name}
+                onClick={() => onOpenScreen(sc.id, sc.name)}
               />
 
               {(isAsleep || isOffline || isPermDenied) && (

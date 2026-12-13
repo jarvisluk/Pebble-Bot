@@ -23,9 +23,5 @@
           ? 'zh-CN'
           : 'en';
     document.documentElement.lang = resolvedLang;
-    var ac = localStorage.getItem('bothub.accent');
-    if (ac && /^#[0-9a-fA-F]{6}$/.test(ac)) {
-      document.documentElement.style.setProperty('--accent', ac);
-    }
   } catch {}
 })();

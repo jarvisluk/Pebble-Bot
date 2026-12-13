@@ -117,7 +117,7 @@ internal fun projectStatusColors(status: String, p: PebblePalette): Pair<Color, 
     "synced" -> p.sage to p.sageInk
     "ahead", "behind" -> p.lilac to p.lilacInk
     "diverged", "error" -> p.pink to p.pinkInk
-    "busy", "deferred" -> p.s1 to p.busy
+    "busy", "deferred" -> p.s1 to p.busyInk
     "offline" -> p.s2 to p.text2
     else -> p.s1 to p.text2
 }
@@ -397,7 +397,6 @@ fun ProjectsSettingsTab(
                             scope.launch { loadAll(showError = true) }
                         },
                         enabled = !store.projectsLoading,
-                        modifier = Modifier.size(28.dp),
                     ) {
                         Icon(
                             painter = painterResource(PebbleIcons.Refresh),
@@ -782,7 +781,7 @@ private fun ProjectListRow(
                 TagPill(
                     text = store.t("projectBadgeDirty"),
                     bg = p.s1,
-                    fg = p.busy,
+                    fg = p.busyInk,
                 )
             }
             if (hasWip) {

@@ -11,7 +11,10 @@ extension SettingsContextTab {
         Button {
             refreshCacheWindows()
         } label: {
-            HubLoadingLabel(loading: busy == "cache:refresh") { Text(hub.t("refresh")) }
+            HubLoadingLabel(loading: busy == "cache:refresh") {
+                Text(hub.t("refresh"))
+                    .hubTouchTarget()
+            }
         }
         .buttonStyle(.borderless)
         .font(AppFont.font(.secondary))
@@ -62,7 +65,7 @@ extension SettingsContextTab {
         VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .center, spacing: 8) {
                 ProgressView()
-                    .controlSize(.small)
+                    .controlSize(platformInlineProgressControlSize)
                 FlowLayout(spacing: 6) {
                     Tag(text: job.harness, bg: p.s1, fg: p.text2)
                     Tag(text: cacheProbePhaseLabel(job.effectivePhase), bg: p.lilac, fg: p.lilacInk)
@@ -74,7 +77,7 @@ extension SettingsContextTab {
                     HubLoadingLabel(loading: busy == stopKey) { Text(hub.t("cacheProbeStop")) }
                 }
                 .buttonStyle(.bordered)
-                .controlSize(.small)
+                .controlSize(platformControlSize)
                 .disabled(busy == stopKey)
             }
 
@@ -138,7 +141,7 @@ extension SettingsContextTab {
                         HubLoadingLabel(loading: busy == stopKey) { Text(hub.t("cacheProbeStop")) }
                     }
                     .buttonStyle(.bordered)
-                    .controlSize(.small)
+                    .controlSize(platformControlSize)
                     .disabled(busy == stopKey)
                 } else {
                     Button {
@@ -152,7 +155,7 @@ extension SettingsContextTab {
                         HubLoadingLabel(loading: busy == probeKey) { Text(hub.t("cacheProbeBtn")) }
                     }
                     .buttonStyle(.bordered)
-                    .controlSize(.small)
+                    .controlSize(platformControlSize)
                     .disabled(!busy.isEmpty)
                 }
 
@@ -162,7 +165,7 @@ extension SettingsContextTab {
                     HubLoadingLabel(loading: busy == deleteKey) { Text(hub.t("cacheProfileReset")) }
                 }
                 .buttonStyle(.bordered)
-                .controlSize(.small)
+                .controlSize(platformControlSize)
                 .disabled(runningJob != nil || !busy.isEmpty)
 
                 Spacer(minLength: 0)
@@ -205,12 +208,10 @@ extension SettingsContextTab {
                     prompt: Text(hub.t("cacheProbeProviderPh"))
                 )
                 .monoInput()
+                .frame(minHeight: platformMinHitTarget)
                 .padding(.horizontal, 10)
-                .padding(.vertical, 7)
-                .background(
-                    Color.primary.opacity(p.dark ? 0.07 : 0.045),
-                    in: RoundedRectangle(cornerRadius: 10, style: .continuous)
-                )
+                .padding(.vertical, 6)
+                .background(p.s1, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
             }
 
             HubFormField(label: hub.t("cacheProbeModel")) {
@@ -236,7 +237,10 @@ extension SettingsContextTab {
                 } label: {
                     HubLoadingLabel(loading: busy == "cache:probe") { Text(hub.t("cacheProbeStart")) }
                 }
-                .buttonStyle(HubPrimaryButtonStyle())
+                .buttonStyle(.borderedProminent)
+                .tint(p.accent)
+                .hubProminentForeground(disabled: !canStart)
+                .controlSize(platformControlSize)
                 .disabled(!canStart)
             }
         }

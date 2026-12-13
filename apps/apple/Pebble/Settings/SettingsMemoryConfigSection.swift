@@ -80,8 +80,10 @@ extension SettingsMemoryTab {
                         HubFormField(label: hub.t("memEmbeddingBaseUrl")) {
                             TextField(hub.t("memEmbeddingBaseUrl"), text: cfgBinding($cfgEmbedBaseUrl), prompt: Text(hub.t("memEmbeddingBaseUrlPh")))
                                 .monoInput()
+                                .urlKeyboard()
+                                .frame(minHeight: platformMinHitTarget)
                                 .padding(.horizontal, 10)
-                                .padding(.vertical, 7)
+                                .padding(.vertical, 6)
                                 .background(p.s1, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                         }
                         HubFormField(label: hub.t("memEmbeddingApiKey")) {
@@ -100,15 +102,17 @@ extension SettingsMemoryTab {
                                 prompt: Text(hub.t(hasSavedEmbedKey ? "memEmbeddingApiKeySetPh" : "memEmbeddingApiKeyPh"))
                             )
                             .monoInput()
+                            .frame(minHeight: platformMinHitTarget)
                             .padding(.horizontal, 10)
-                            .padding(.vertical, 7)
+                            .padding(.vertical, 6)
                             .background(p.s1, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                         }
                         HubFormField(label: hub.t("memEmbeddingModel")) {
                             TextField(hub.t("memEmbeddingModel"), text: cfgBinding($cfgEmbedModel), prompt: Text(hub.t("memEmbeddingModelPh")))
                                 .monoInput()
+                                .frame(minHeight: platformMinHitTarget)
                                 .padding(.horizontal, 10)
-                                .padding(.vertical, 7)
+                                .padding(.vertical, 6)
                                 .background(p.s1, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                         }
                     }
@@ -144,7 +148,9 @@ extension SettingsMemoryTab {
 
                     let legacyCount = effectiveMagpie?.legacyCount ?? 0
                     if effectiveMagpie?.hasLegacyItems == true || legacyCount > 0 {
-                        Divider()
+                        Rectangle()
+                            .fill(p.s2)
+                            .frame(height: 0.5)
                         HStack(alignment: .center, spacing: 8) {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(hub.t("memLegacyImportLabel"))
@@ -170,7 +176,7 @@ extension SettingsMemoryTab {
                                 }
                             }
                             .buttonStyle(.bordered)
-                            .controlSize(.small)
+                            .controlSize(platformControlSize)
                             .disabled(!busy.isEmpty)
                         }
                     }
@@ -178,41 +184,55 @@ extension SettingsMemoryTab {
                 .padding(.top, 8)
             }
 
-            HStack {
-                FlowLayout(spacing: 8) {
-                    MemoryChipButton(
-                        title: busy == "mem:dream" ? hub.t("memDreamRunning") : hub.t("memDreamRun"),
-                        systemImage: "sparkles",
-                        disabled: !busy.isEmpty,
-                        action: {
-                            run("mem:dream", "opFailed") {
-                                _ = try await hub.triggerMemoryDream()
-                                await reloadAll()
-                                return hub.t("memDreamDone")
-                            }
+            let chips = FlowLayout(spacing: 8) {
+                MemoryChipButton(
+                    title: busy == "mem:dream" ? hub.t("memDreamRunning") : hub.t("memDreamRun"),
+                    systemImage: "sparkles",
+                    disabled: !busy.isEmpty,
+                    action: {
+                        run("mem:dream", "opFailed") {
+                            _ = try await hub.triggerMemoryDream()
+                            await reloadAll()
+                            return hub.t("memDreamDone")
                         }
-                    )
-                    MemoryChipButton(
-                        title: busy == "mem:reindex" ? hub.t("memReindexing") : hub.t("memReindex"),
-                        systemImage: "arrow.triangle.2.circlepath",
-                        disabled: !busy.isEmpty,
-                        action: {
-                            run("mem:reindex", "opFailed") {
-                                _ = try await hub.triggerMemoryReindex()
-                                await reloadAll()
-                                return hub.t("memReindexDone")
-                            }
+                    }
+                )
+                MemoryChipButton(
+                    title: busy == "mem:reindex" ? hub.t("memReindexing") : hub.t("memReindex"),
+                    systemImage: "arrow.triangle.2.circlepath",
+                    disabled: !busy.isEmpty,
+                    action: {
+                        run("mem:reindex", "opFailed") {
+                            _ = try await hub.triggerMemoryReindex()
+                            await reloadAll()
+                            return hub.t("memReindexDone")
                         }
-                    )
+                    }
+                )
+            }
+            let saveDisabled = !cfgTouched || !busy.isEmpty || cfgSaving
+            let saveBtn = Button {
+                Task { _ = await saveMemorySettings() }
+            } label: {
+                HubLoadingLabel(loading: cfgSaving) { Text(hub.t("save")) }
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(p.accent)
+            .hubProminentForeground(disabled: saveDisabled)
+            .controlSize(platformControlSize)
+            .disabled(saveDisabled)
+
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .center, spacing: 8) {
+                    chips
+                    Spacer(minLength: 8)
+                    saveBtn
                 }
-                Spacer(minLength: 8)
-                Button {
-                    Task { _ = await saveMemorySettings() }
-                } label: {
-                    HubLoadingLabel(loading: cfgSaving) { Text(hub.t("save")) }
+                VStack(alignment: .leading, spacing: 8) {
+                    chips
+                    saveBtn
                 }
-                .buttonStyle(HubPrimaryButtonStyle())
-                .disabled(!cfgTouched || !busy.isEmpty || cfgSaving)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
         } header: {
             Text(hub.t("memSettingsTitle"))
@@ -254,7 +274,7 @@ extension SettingsMemoryTab {
                             }
                         }
                         .buttonStyle(.bordered)
-                        .controlSize(.small)
+                        .controlSize(platformControlSize)
                         .disabled(!busy.isEmpty)
                     }
                 }
@@ -262,7 +282,7 @@ extension SettingsMemoryTab {
                 if localStatus.supported != true {
                     Text(hub.t("memLocalUnsupported"))
                         .font(AppFont.font(.caption))
-                        .foregroundStyle(p.busy)
+                        .foregroundStyle(p.busyInk)
                         .fixedSize(horizontal: false, vertical: true)
                 }
 
@@ -282,7 +302,7 @@ extension SettingsMemoryTab {
                         .fixedSize(horizontal: false, vertical: true)
                 }
             } else {
-                ProgressView().controlSize(.small)
+                ProgressView().controlSize(platformInlineProgressControlSize)
             }
 
             HubFormField(label: hub.t("memLocalIdleSec")) {
@@ -293,8 +313,9 @@ extension SettingsMemoryTab {
                 )
                 .monoInput()
                 .numberPadKeyboard()
+                .frame(minHeight: platformMinHitTarget)
                 .padding(.horizontal, 10)
-                .padding(.vertical, 7)
+                .padding(.vertical, 6)
                 .background(p.s1, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
             }
 
@@ -305,8 +326,10 @@ extension SettingsMemoryTab {
                     prompt: Text(hub.t("memLocalMirrorUrlPh"))
                 )
                 .monoInput()
+                .urlKeyboard()
+                .frame(minHeight: platformMinHitTarget)
                 .padding(.horizontal, 10)
-                .padding(.vertical, 7)
+                .padding(.vertical, 6)
                 .background(p.s1, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
             }
         }
@@ -363,7 +386,7 @@ extension SettingsMemoryTab {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(alignment: .center, spacing: 6) {
                         if showSpinner {
-                            ProgressView().controlSize(.mini)
+                            ProgressView().controlSize(platformInlineProgressControlSize)
                         }
                         Text(localEmbedStageLabel(stage))
                             .font(AppFont.font(.caption))
@@ -390,7 +413,7 @@ extension SettingsMemoryTab {
                             }
                         }
                         .buttonStyle(.bordered)
-                        .controlSize(.small)
+                        .controlSize(platformControlSize)
                         .disabled(busy == "embed:cancel")
                         Spacer(minLength: 0)
                     }
@@ -404,12 +427,12 @@ extension SettingsMemoryTab {
                         } label: {
                             HubLoadingLabel(loading: busy == installKey) {
                                 Text(hub.t("memLocalInstallEnable"))
-                                    .foregroundStyle(installDisabled ? p.mute : p.card)
                             }
                         }
                         .buttonStyle(.borderedProminent)
                         .tint(p.accent)
-                        .controlSize(.small)
+                        .hubProminentForeground(disabled: installDisabled)
+                        .controlSize(platformControlSize)
                         .disabled(installDisabled)
                     } else if !isActive {
                         Button {
@@ -420,7 +443,7 @@ extension SettingsMemoryTab {
                             }
                         }
                         .buttonStyle(.bordered)
-                        .controlSize(.small)
+                        .controlSize(platformControlSize)
                         .disabled(anyInstalling || !busy.isEmpty)
                     }
 
@@ -433,7 +456,7 @@ extension SettingsMemoryTab {
                             }
                         }
                         .buttonStyle(.bordered)
-                        .controlSize(.small)
+                        .controlSize(platformControlSize)
                         .disabled(anyInstalling || !busy.isEmpty)
                     }
                 }
@@ -639,6 +662,7 @@ extension SettingsMemoryTab {
     }
 
     func saveMemorySettings() async -> Bool {
+        hubDismissKeyboard()
         error = ""
         saved = ""
         cfgSaving = true
@@ -694,6 +718,7 @@ extension SettingsMemoryTab {
             syncMemoryConfig()
             await loadStatus()
             saved = hub.t("memConfigSaved")
+            saveFeedbackSeq += 1
             return true
         } catch {
             self.error = errText(error, hub.t("saveFailed"))

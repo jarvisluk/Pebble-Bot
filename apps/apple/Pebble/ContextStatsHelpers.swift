@@ -416,9 +416,9 @@ struct ContextRotationDivider: View {
                     .padding(.horizontal, 10)
                     .padding(.vertical, 4)
                     .background(inSidebar ? p.s2 : p.s1, in: Capsule())
-                    .contentShape(Capsule())
+                    .hubCompactPillHitTarget()
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(PressStyle())
                 .disabled(msg.rotation == nil)
                 .layoutPriority(1)
 

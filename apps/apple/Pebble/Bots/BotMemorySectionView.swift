@@ -29,6 +29,8 @@ struct BotMemorySectionView: View {
     @State private var addDaily = false
 
     @State private var busy = ""
+    @State private var saveFeedback = 0
+    @State private var errorFeedback = 0
 
     private static let botStatuses = ["active", "candidate", "all"]
 
@@ -79,11 +81,10 @@ struct BotMemorySectionView: View {
             }
 
             if memLoading && mem == nil {
-                ProgressView().controlSize(.small)
+                ProgressView().controlSize(platformProgressControlSize)
             } else if mem?.available == false {
                 let detail = (mem?.error ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                Text(detail.isEmpty ? hub.t("memUnavailable") : "\(hub.t("memUnavailable")): \(detail)")
-                    .foregroundStyle(p.danger)
+                StatusText(text: detail.isEmpty ? hub.t("memUnavailable") : "\(hub.t("memUnavailable")): \(detail)")
             } else if items.isEmpty {
                 Text(hub.t(statusFilter == "active" ? "noBotMemories" : "memNoItems"))
                     .foregroundStyle(.secondary)
@@ -143,14 +144,17 @@ struct BotMemorySectionView: View {
                         pin: $addPin,
                         daily: $addDaily,
                         contentPlaceholder: hub.t("botMemPh"),
-                        toggleTint: accent
+                        toggleTint: p.sageInk
                     )
                     HStack {
                         Spacer()
                         Button { addMem() } label: {
                             HubLoadingLabel(loading: busy == "save") { Text(hub.t("saveMemory")) }
                         }
-                        .buttonStyle(HubPrimaryButtonStyle())
+                        .buttonStyle(.borderedProminent)
+                        .tint(p.accent)
+                        .hubProminentForeground(disabled: addText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !busy.isEmpty)
+                        .controlSize(platformControlSize)
                         .disabled(addText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !busy.isEmpty)
                     }
                 }
@@ -159,6 +163,8 @@ struct BotMemorySectionView: View {
         } header: {
             Text(hub.t("botMemory"))
         }
+        .sensoryFeedback(.success, trigger: saveFeedback)
+        .sensoryFeedback(.error, trigger: errorFeedback)
         .task(id: botId) {
             await reloadAll()
         }
@@ -196,8 +202,10 @@ struct BotMemorySectionView: View {
             indexDraft = savedDoc.content ?? indexDraft
             indexTouched = false
             notice = hub.t("memIndexSaved")
+            saveFeedback += 1
         } catch {
             self.error = errText(error, hub.t("saveFailed"))
+            errorFeedback += 1
         }
     }
 
@@ -268,8 +276,10 @@ struct BotMemorySectionView: View {
         Task {
             do {
                 if let msg = try await op() { notice = msg }
+                saveFeedback += 1
             } catch {
                 self.error = errText(error, hub.t(fail))
+                errorFeedback += 1
             }
             busy = ""
         }

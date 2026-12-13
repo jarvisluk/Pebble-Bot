@@ -64,6 +64,7 @@ struct CollabPillRow: View {
             .padding(.horizontal, 12)
             .padding(.vertical, 7)
             .background(peerCollab.bg, in: Capsule())
+            .hubCompactPillHitTarget()
         }
         .buttonStyle(PressStyle())
         .accessibilityIdentifier("chat.collab.pill.\(peerId)")
@@ -81,6 +82,7 @@ struct CollabPillRow: View {
             .environment(\.palette, p)
             .environment(\.hubCompact, compact)
             .environment(\.colorScheme, p.dark ? .dark : .light)
+            .presentationCompactAdaptation(.popover)
         }
         .onChange(of: showDetail) { _, open in
             if !open { hasExpandedItem = false }
@@ -142,7 +144,6 @@ struct CollabSheetView: View {
         let list = items
         let botCollab = p.botCollab(botId, botIdx, custom: botObj?.color)
         let peerCollab = p.botCollab(peerId, peerIdx, custom: peerObj?.color)
-
         HubSheetScaffold(
             title: "\(botName) ↔ \(peerName)",
             closeTitle: hub.t("close"),
@@ -156,6 +157,7 @@ struct CollabSheetView: View {
                     LazyVStack(alignment: .leading, spacing: 14) {
                         if loading && list.isEmpty {
                             ProgressView()
+                                .controlSize(platformProgressControlSize)
                                 .frame(maxWidth: .infinity)
                                 .padding(.top, 40)
                         } else if list.isEmpty {
@@ -211,8 +213,11 @@ struct CollabSheetView: View {
                 }
             }
         }
+        .hubSheetFrame(width: 520, height: 560)
         .sheet(item: $previewMedia) { media in
             MediaPreviewSheet(media: media)
+                .environment(\.palette, p)
+                .environment(\.colorScheme, p.dark ? .dark : .light)
         }
         .task(id: "\(botId)-\(peerId)") {
             loading = true
