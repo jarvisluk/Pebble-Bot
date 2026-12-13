@@ -8,8 +8,8 @@
   <key>CFBundleExecutable</key><string>bot-hub-desktop</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>0.2.39</string>
-  <key>CFBundleVersion</key><string>41</string>
+  <key>CFBundleShortVersionString</key><string>0.2.40</string>
+  <key>CFBundleVersion</key><string>42</string>
   <key>CFBundleDevelopmentRegion</key><string>en</string>
   <key>CFBundleLocalizations</key>
   <array>
