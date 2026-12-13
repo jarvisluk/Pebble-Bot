@@ -687,7 +687,7 @@ struct ChatView: View {
                     .frame(maxWidth: .infinity)
                 }
                 .hubChatScrollAnchor()
-                .hubChatTopScrollEdge()
+                .hubChatTopScrollEdge(fadeColor: composerFade)
                 .scrollDismissesKeyboard(.interactively)
                 .hubSmoothScrollToBottom(
                     trigger: jumpToBottomSeq,
