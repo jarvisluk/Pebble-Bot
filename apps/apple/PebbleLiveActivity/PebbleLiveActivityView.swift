@@ -59,15 +59,71 @@ private struct ActivityModel {
         phase == "running" || phase == "takeover" || phase == "approval"
     }
 
+    var activeBots: [PebbleActivityAttributes.BotItem] {
+        guard !isDesktop else { return [] }
+        return context.state.bots ?? []
+    }
+
+    var activeBotCount: Int {
+        max(context.state.totalActiveBots ?? 0, activeBots.count)
+    }
+
+    var isMultiBot: Bool {
+        !isDesktop && isActive && activeBotCount >= 2 && activeBots.count >= 2
+    }
+
+    var primaryBotId: String? {
+        if let id = context.state.botId, !id.isEmpty { return id }
+        if let first = activeBots.first, !first.botId.isEmpty { return first.botId }
+        return context.attributes.botId
+    }
+
+    var primaryBotName: String? {
+        if let name = context.state.botName, !name.isEmpty { return name }
+        if let first = activeBots.first, !first.botName.isEmpty { return first.botName }
+        return context.attributes.botName
+    }
+
+    var primaryBotAvatar: String? {
+        if let avatar = context.state.botAvatar, !avatar.isEmpty { return avatar }
+        if let first = activeBots.first, let avatar = first.botAvatar, !avatar.isEmpty { return avatar }
+        return context.attributes.botAvatar
+    }
+
+    var primaryBotColor: String? {
+        if let color = context.state.botColor, !color.isEmpty { return color }
+        if let first = activeBots.first, let color = first.botColor, !color.isEmpty { return color }
+        return context.attributes.botColor
+    }
+
     var botHex: String {
         if isDesktop { return PebbleBrand.brandHex }
         return PebbleBrand.resolvedBotHex(
-            botId: context.attributes.botId,
-            customColor: context.attributes.botColor
+            botId: primaryBotId,
+            customColor: primaryBotColor
         )
     }
 
     var botAccent: Color { PebbleBrand.color(botHex) }
+
+    var clusterEntries: [PebbleActivityAvatarCluster.Entry] {
+        activeBots.map { bot in
+            PebbleActivityAvatarCluster.Entry(
+                id: bot.botId,
+                botId: bot.botId,
+                botAvatar: bot.botAvatar,
+                botColorHex: PebbleBrand.resolvedBotHex(botId: bot.botId, customColor: bot.botColor)
+            )
+        }
+    }
+
+    var visibleMultiBots: [PebbleActivityAttributes.BotItem] {
+        Array(activeBots.prefix(3))
+    }
+
+    var overflowBotCount: Int {
+        max(0, activeBotCount - visibleMultiBots.count)
+    }
 
     var title: String {
         if isDesktop {
@@ -75,7 +131,10 @@ private struct ActivityModel {
             let base = LiveActivityL10n.t("la.desktop.title")
             return resolved.isEmpty || resolved == "local" ? base : "\(base) · \(resolved)"
         }
-        return context.attributes.botName ?? context.attributes.botId ?? "Pebble"
+        if isMultiBot {
+            return LiveActivityL10n.format("la.multi.working", activeBotCount)
+        }
+        return primaryBotName ?? primaryBotId ?? "Pebble"
     }
 
     var phasePrefix: String? {
@@ -100,8 +159,17 @@ private struct ActivityModel {
         return LiveActivityL10n.localizeStatus(context.state.statusText)
     }
 
+    func rowStatusText(for item: PebbleActivityAttributes.BotItem) -> String {
+        if item.phase == "approval" {
+            let sum = (item.summary ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !sum.isEmpty { return sum }
+            return LiveActivityL10n.t("la.status.approval")
+        }
+        return LiveActivityL10n.localizeStatus(item.statusText)
+    }
+
     var recentToolTrail: String {
-        guard !isDesktop, phase != "completed" else { return "" }
+        guard !isDesktop, !isMultiBot, phase != "completed" else { return "" }
         var items = (context.state.recentTools ?? [])
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
@@ -146,11 +214,76 @@ private struct ActivityModel {
             let target = rawTarget.addingPercentEncoding(withAllowedCharacters: Self.uriComponentAllowed) ?? "local"
             return URL(string: "pebble://desktop?target=\(target)")
         }
-        if let botId = context.attributes.botId, !botId.isEmpty {
+        if isMultiBot {
+            if let approvalBot = activeBots.first(where: { $0.phase == "approval" }), !approvalBot.botId.isEmpty {
+                let encId = approvalBot.botId.addingPercentEncoding(withAllowedCharacters: Self.uriComponentAllowed) ?? approvalBot.botId
+                return URL(string: "pebble://bot/\(encId)")
+            }
+            return nil
+        }
+        if let botId = primaryBotId, !botId.isEmpty {
             let encId = botId.addingPercentEncoding(withAllowedCharacters: Self.uriComponentAllowed) ?? botId
             return URL(string: "pebble://bot/\(encId)")
         }
         return nil
+    }
+}
+
+private struct PebbleMultiBotRow: View {
+    let item: PebbleActivityAttributes.BotItem
+    let tokens: PebbleSurfaceTokens
+    let statusText: String
+    let avatarSize: CGFloat
+
+    var body: some View {
+        let hex = PebbleBrand.resolvedBotHex(botId: item.botId, customColor: item.botColor)
+        let isApproval = item.phase == "approval"
+        HStack(alignment: .center, spacing: 8) {
+            PebbleActivityAvatar(
+                kind: "bot",
+                botId: item.botId,
+                botAvatar: item.botAvatar,
+                botColorHex: hex,
+                phase: item.phase,
+                size: avatarSize,
+                compact: true,
+                badgeRingColor: nil
+            )
+
+            Text(item.botName.isEmpty ? item.botId : item.botName)
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(tokens.text)
+                .lineLimit(1)
+                .layoutPriority(1)
+
+            Group {
+                if isApproval {
+                    Text("\(LiveActivityL10n.t("la.phase.approval")) · ")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(tokens.busy)
+                    + Text(statusText)
+                        .font(.subheadline)
+                        .foregroundStyle(tokens.text2)
+                } else {
+                    Text(statusText)
+                        .font(.subheadline)
+                        .foregroundStyle(tokens.text2)
+                }
+            }
+            .lineLimit(1)
+            .truncationMode(.tail)
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            if isApproval {
+                Image(systemName: "checkmark.shield.fill")
+                    .font(.caption2)
+                    .foregroundStyle(tokens.busy)
+            } else {
+                Circle()
+                    .fill(PebbleBrand.color(hex))
+                    .frame(width: 5, height: 5)
+            }
+        }
     }
 }
 
@@ -169,26 +302,42 @@ struct PebbleLiveActivityWidget: Widget {
 
             return DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
-                    PebbleActivityAvatar(
-                        kind: context.attributes.kind,
-                        botId: context.attributes.botId,
-                        botAvatar: context.attributes.botAvatar,
-                        botColorHex: model.botHex,
-                        phase: model.phase,
-                        size: 32,
-                        compact: false,
-                        badgeRingColor: .black
-                    )
-                    .padding(.leading, 4)
+                    if model.isMultiBot {
+                        PebbleActivityAvatarCluster(
+                            entries: model.clusterEntries,
+                            size: 26,
+                            overlap: 9,
+                            maxVisible: 3
+                        )
+                        .padding(.leading, 4)
+                    } else {
+                        PebbleActivityAvatar(
+                            kind: context.attributes.kind,
+                            botId: model.primaryBotId,
+                            botAvatar: model.primaryBotAvatar,
+                            botColorHex: model.botHex,
+                            phase: model.phase,
+                            size: 32,
+                            compact: false,
+                            badgeRingColor: .black
+                        )
+                        .padding(.leading, 4)
+                    }
                 }
 
                 DynamicIslandExpandedRegion(.trailing) {
                     Group {
                         if model.isActive {
                             HStack(spacing: 5) {
-                                Circle()
-                                    .fill(dotColor)
-                                    .frame(width: 6, height: 6)
+                                if model.phase == "approval" {
+                                    Image(systemName: "checkmark.shield.fill")
+                                        .font(.caption)
+                                        .foregroundStyle(darkTokens.busy)
+                                } else {
+                                    Circle()
+                                        .fill(dotColor)
+                                        .frame(width: 6, height: 6)
+                                }
                                 Text(timerInterval: context.state.startedDate...Date.distantFuture, countsDown: false)
                                     .font(.subheadline.monospacedDigit().weight(.medium))
                                     .foregroundStyle(darkTokens.text)
@@ -205,7 +354,7 @@ struct PebbleLiveActivityWidget: Widget {
                 }
 
                 DynamicIslandExpandedRegion(.bottom) {
-                    VStack(alignment: .leading, spacing: 5) {
+                    VStack(alignment: .leading, spacing: model.isMultiBot ? 6 : 5) {
                         HStack(alignment: .firstTextBaseline, spacing: 8) {
                             Text(model.title)
                                 .font(.headline)
@@ -222,24 +371,43 @@ struct PebbleLiveActivityWidget: Widget {
                             }
                         }
 
-                        Text(model.statusLine)
-                            .font(.subheadline)
-                            .foregroundStyle(darkTokens.text2)
-                            .lineLimit(1)
-
-                        if !model.recentToolTrail.isEmpty {
-                            HStack(spacing: 6) {
-                                Text(LiveActivityL10n.t("la.recentTools"))
-                                    .font(.caption2.weight(.medium))
-                                    .foregroundStyle(darkTokens.mute)
-                                    .fixedSize()
-                                Text(model.recentToolTrail)
-                                    .font(.caption2.monospaced())
+                        if model.isMultiBot {
+                            VStack(alignment: .leading, spacing: 5) {
+                                ForEach(model.visibleMultiBots, id: \.botId) { bot in
+                                    PebbleMultiBotRow(
+                                        item: bot,
+                                        tokens: darkTokens,
+                                        statusText: model.rowStatusText(for: bot),
+                                        avatarSize: 16
+                                    )
+                                }
+                            }
+                            if model.overflowBotCount > 0 {
+                                Text(LiveActivityL10n.format("la.multi.more", model.overflowBotCount))
+                                    .font(.caption2)
                                     .foregroundStyle(darkTokens.mute)
                                     .lineLimit(1)
-                                    .truncationMode(.head)
                             }
-                            .padding(.top, 1)
+                        } else {
+                            Text(model.statusLine)
+                                .font(.subheadline)
+                                .foregroundStyle(darkTokens.text2)
+                                .lineLimit(1)
+
+                            if !model.recentToolTrail.isEmpty {
+                                HStack(spacing: 6) {
+                                    Text(LiveActivityL10n.t("la.recentTools"))
+                                        .font(.caption2.weight(.medium))
+                                        .foregroundStyle(darkTokens.mute)
+                                        .fixedSize()
+                                    Text(model.recentToolTrail)
+                                        .font(.caption2.monospaced())
+                                        .foregroundStyle(darkTokens.mute)
+                                        .lineLimit(1)
+                                        .truncationMode(.head)
+                                }
+                                .padding(.top, 1)
+                            }
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -248,16 +416,30 @@ struct PebbleLiveActivityWidget: Widget {
                     .padding(.bottom, 4)
                 }
             } compactLeading: {
-                PebbleActivityAvatar(
-                    kind: context.attributes.kind,
-                    botId: context.attributes.botId,
-                    botAvatar: context.attributes.botAvatar,
-                    botColorHex: model.botHex,
-                    phase: model.phase,
-                    size: 21,
-                    compact: true,
-                    badgeRingColor: nil
-                )
+                if model.isMultiBot {
+                    HStack(spacing: 4) {
+                        PebbleActivityAvatarCluster(
+                            entries: model.clusterEntries,
+                            size: 19,
+                            overlap: 8,
+                            maxVisible: 2
+                        )
+                        Text("\(model.activeBotCount)")
+                            .font(.caption2.monospacedDigit().weight(.semibold))
+                            .foregroundStyle(darkTokens.text2)
+                    }
+                } else {
+                    PebbleActivityAvatar(
+                        kind: context.attributes.kind,
+                        botId: model.primaryBotId,
+                        botAvatar: model.primaryBotAvatar,
+                        botColorHex: model.botHex,
+                        phase: model.phase,
+                        size: 21,
+                        compact: true,
+                        badgeRingColor: nil
+                    )
+                }
             } compactTrailing: {
                 if model.isActive {
                     HStack(spacing: 3) {
@@ -286,16 +468,46 @@ struct PebbleLiveActivityWidget: Widget {
                 }
             } minimal: {
                 ZStack(alignment: .bottomTrailing) {
-                    PebbleActivityAvatar(
-                        kind: context.attributes.kind,
-                        botId: context.attributes.botId,
-                        botAvatar: context.attributes.botAvatar,
-                        botColorHex: model.botHex,
-                        phase: model.phase,
-                        size: 20,
-                        compact: true,
-                        badgeRingColor: nil
-                    )
+                    if model.isMultiBot, model.clusterEntries.count >= 2 {
+                        let first = model.clusterEntries[0]
+                        let second = model.clusterEntries[1]
+                        ZStack {
+                            PebbleActivityAvatar(
+                                kind: "bot",
+                                botId: second.botId,
+                                botAvatar: second.botAvatar,
+                                botColorHex: second.botColorHex,
+                                phase: "running",
+                                size: 14,
+                                compact: true,
+                                badgeRingColor: nil
+                            )
+                            .offset(x: 3, y: 2)
+                            PebbleActivityAvatar(
+                                kind: "bot",
+                                botId: first.botId,
+                                botAvatar: first.botAvatar,
+                                botColorHex: first.botColorHex,
+                                phase: "running",
+                                size: 14,
+                                compact: true,
+                                badgeRingColor: nil
+                            )
+                            .offset(x: -3, y: -2)
+                        }
+                        .frame(width: 20, height: 20)
+                    } else {
+                        PebbleActivityAvatar(
+                            kind: context.attributes.kind,
+                            botId: model.primaryBotId,
+                            botAvatar: model.primaryBotAvatar,
+                            botColorHex: model.botHex,
+                            phase: model.phase,
+                            size: 20,
+                            compact: true,
+                            badgeRingColor: nil
+                        )
+                    }
                     if model.phase != "running" {
                         Circle()
                             .fill(model.phaseDotColor(tokens: darkTokens))
@@ -323,20 +535,16 @@ private struct PebbleLockScreenView: View {
         let context = model.context
         let dotColor = model.phaseDotColor(tokens: tokens)
 
-        HStack(alignment: .center, spacing: 14) {
-            PebbleActivityAvatar(
-                kind: context.attributes.kind,
-                botId: context.attributes.botId,
-                botAvatar: context.attributes.botAvatar,
-                botColorHex: model.botHex,
-                phase: model.phase,
-                size: 44,
-                compact: false,
-                badgeRingColor: tokens.card
-            )
+        if model.isMultiBot {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(alignment: .center, spacing: 10) {
+                    PebbleActivityAvatarCluster(
+                        entries: model.clusterEntries,
+                        size: 24,
+                        overlap: 8,
+                        maxVisible: 3
+                    )
 
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(alignment: .firstTextBaseline, spacing: 10) {
                     Text(model.title)
                         .font(.headline)
                         .foregroundStyle(tokens.text)
@@ -344,58 +552,119 @@ private struct PebbleLockScreenView: View {
 
                     Spacer(minLength: 8)
 
-                    if model.isActive {
-                        HStack(spacing: 5) {
+                    HStack(spacing: 5) {
+                        if model.phase == "approval" {
+                            Image(systemName: "checkmark.shield.fill")
+                                .font(.caption)
+                                .foregroundStyle(tokens.busy)
+                        } else {
                             Circle()
                                 .fill(dotColor)
                                 .frame(width: 6, height: 6)
-                            Text(timerInterval: context.state.startedDate...Date.distantFuture, countsDown: false)
-                                .font(.subheadline.monospacedDigit().weight(.medium))
-                                .foregroundStyle(tokens.text)
-                                .multilineTextAlignment(.trailing)
                         }
-                        .fixedSize()
-                    } else {
-                        Image(systemName: model.phase == "error" ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
-                            .font(.body.weight(.semibold))
-                            .foregroundStyle(dotColor)
+                        Text(timerInterval: context.state.startedDate...Date.distantFuture, countsDown: false)
+                            .font(.subheadline.monospacedDigit().weight(.medium))
+                            .foregroundStyle(tokens.text)
+                            .multilineTextAlignment(.trailing)
+                    }
+                    .fixedSize()
+                }
+
+                VStack(alignment: .leading, spacing: 7) {
+                    ForEach(model.visibleMultiBots, id: \.botId) { bot in
+                        PebbleMultiBotRow(
+                            item: bot,
+                            tokens: tokens,
+                            statusText: model.rowStatusText(for: bot),
+                            avatarSize: 18
+                        )
                     }
                 }
 
-                Group {
-                    if let prefix = model.phasePrefix {
-                        Text("\(prefix) · ")
-                            .font(.subheadline.weight(.medium))
-                            .foregroundStyle(dotColor)
-                        + Text(model.statusLine)
-                            .font(.subheadline)
-                            .foregroundStyle(tokens.text2)
-                    } else {
-                        Text(model.statusLine)
-                            .font(.subheadline)
-                            .foregroundStyle(tokens.text2)
-                    }
-                }
-                .lineLimit(1)
-
-                if !model.recentToolTrail.isEmpty {
-                    HStack(spacing: 6) {
-                        Text(LiveActivityL10n.t("la.recentTools"))
-                            .font(.caption2.weight(.medium))
-                            .foregroundStyle(tokens.mute)
-                            .fixedSize()
-                        Text(model.recentToolTrail)
-                            .font(.caption2.monospaced())
-                            .foregroundStyle(tokens.mute)
-                            .lineLimit(1)
-                            .truncationMode(.head)
-                    }
-                    .padding(.top, 1)
+                if model.overflowBotCount > 0 {
+                    Text(LiveActivityL10n.format("la.multi.more", model.overflowBotCount))
+                        .font(.caption2)
+                        .foregroundStyle(tokens.mute)
+                        .lineLimit(1)
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 18)
+            .padding(.vertical, 15)
+        } else {
+            HStack(alignment: .center, spacing: 14) {
+                PebbleActivityAvatar(
+                    kind: context.attributes.kind,
+                    botId: model.primaryBotId,
+                    botAvatar: model.primaryBotAvatar,
+                    botColorHex: model.botHex,
+                    phase: model.phase,
+                    size: 44,
+                    compact: false,
+                    badgeRingColor: tokens.card
+                )
+
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(alignment: .firstTextBaseline, spacing: 10) {
+                        Text(model.title)
+                            .font(.headline)
+                            .foregroundStyle(tokens.text)
+                            .lineLimit(1)
+
+                        Spacer(minLength: 8)
+
+                        if model.isActive {
+                            HStack(spacing: 5) {
+                                Circle()
+                                    .fill(dotColor)
+                                    .frame(width: 6, height: 6)
+                                Text(timerInterval: context.state.startedDate...Date.distantFuture, countsDown: false)
+                                    .font(.subheadline.monospacedDigit().weight(.medium))
+                                    .foregroundStyle(tokens.text)
+                                    .multilineTextAlignment(.trailing)
+                            }
+                            .fixedSize()
+                        } else {
+                            Image(systemName: model.phase == "error" ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                                .font(.body.weight(.semibold))
+                                .foregroundStyle(dotColor)
+                        }
+                    }
+
+                    Group {
+                        if let prefix = model.phasePrefix {
+                            Text("\(prefix) · ")
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(dotColor)
+                            + Text(model.statusLine)
+                                .font(.subheadline)
+                                .foregroundStyle(tokens.text2)
+                        } else {
+                            Text(model.statusLine)
+                                .font(.subheadline)
+                                .foregroundStyle(tokens.text2)
+                        }
+                    }
+                    .lineLimit(1)
+
+                    if !model.recentToolTrail.isEmpty {
+                        HStack(spacing: 6) {
+                            Text(LiveActivityL10n.t("la.recentTools"))
+                                .font(.caption2.weight(.medium))
+                                .foregroundStyle(tokens.mute)
+                                .fixedSize()
+                            Text(model.recentToolTrail)
+                                .font(.caption2.monospaced())
+                                .foregroundStyle(tokens.mute)
+                                .lineLimit(1)
+                                .truncationMode(.head)
+                        }
+                        .padding(.top, 1)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(.horizontal, 18)
+            .padding(.vertical, 16)
         }
-        .padding(.horizontal, 18)
-        .padding(.vertical, 16)
     }
 }
