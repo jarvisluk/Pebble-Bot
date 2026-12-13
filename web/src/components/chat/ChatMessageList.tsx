@@ -1,11 +1,13 @@
 import React, { useEffect, useRef, useState } from 'react';
 import type {
   BotStatus,
+  BotTask,
   ChatMessage,
   HarnessInfo,
   PendingApproval,
   PendingQuestion,
   ResolvedLang,
+  Ripple,
   SettingsData,
   StageRef,
 } from '../../types';
@@ -26,9 +28,10 @@ import { ActionCard } from '../ActionCard';
 import { BotAvatar } from '../BotAvatar';
 import { QuestionCard } from '../QuestionCard';
 import { StageJumpCard } from '../stage/StageJumpCard';
-import { taskStatusTone } from '../../lib/tasks';
+import { isSubBotLive, taskStatusTone } from '../../lib/tasks';
 import { ChatErrorCard } from './ChatErrorCard';
 import { DepartingInterimVapor, LiveTurnCard, type InterimSnapshot } from './LiveTurnCard';
+import { SubBotCard } from './SubBotCard';
 import { useSearchHighlight } from './useSearchHighlight';
 import {
   isImageMedia,
@@ -49,6 +52,9 @@ interface ChatMessageListProps {
   bots: BotStatus[];
   activeBot?: BotStatus;
   messages: ChatMessage[];
+  tasks?: BotTask[];
+  ripples?: Ripple[];
+  taskToolMap?: Record<string, string>;
   timelineItems: TimelineEntry[];
   seenIds: Set<string>;
   approvals: PendingApproval[];
@@ -60,6 +66,9 @@ interface ChatMessageListProps {
   onOpenCreate: () => void;
   onOpenCollab?: (peerId: string) => void;
   onOpenStageRef?: (ref: StageRef) => void;
+  onInspectTask?: (taskId: string) => void;
+  onInspectRipple?: (rippleId: string) => void;
+  onCloseRipple?: (rippleId: string) => void | Promise<void>;
   onPreviewImage: (media: import('../../types').MessageMedia) => void;
   onReplyApproval: (
     id: string,
@@ -91,6 +100,9 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
   bots,
   activeBot,
   messages,
+  tasks = [],
+  ripples = [],
+  taskToolMap = {},
   timelineItems,
   seenIds,
   approvals,
@@ -102,6 +114,9 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
   onOpenCreate,
   onOpenCollab,
   onOpenStageRef,
+  onInspectTask,
+  onInspectRipple,
+  onCloseRipple,
   onPreviewImage,
   onReplyApproval,
   onRespondCard,
@@ -266,7 +281,21 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
 
   const isMessageVisible = (m: ChatMessage): boolean =>
     m.role !== 'context_rotation' || showContextStats || m.rotation?.reason === 'auto_compact';
-  const hasVisibleMessages = messages.some(isMessageVisible);
+  const taskById = new Map<string, BotTask>();
+  for (const tk of tasks) taskById.set(tk.id, tk);
+  const rippleById = new Map<string, Ripple>();
+  for (const rp of ripples) rippleById.set(rp.id, rp);
+  const stageTaskIds = new Set<string>();
+  const stageRippleIds = new Set<string>();
+  for (const m of messages) {
+    if (m.role !== 'stage' || !m.stage) continue;
+    if (m.stage.kind === 'task' && m.stage.taskId) stageTaskIds.add(m.stage.taskId);
+    if (m.stage.kind === 'ripple' && m.stage.rippleId) stageRippleIds.add(m.stage.rippleId);
+  }
+  const trailingLiveTasks = tasks.filter(
+    (tk) => !tk.rippleId && isSubBotLive(tk.status) && !stageTaskIds.has(tk.id)
+  );
+  const hasVisibleMessages = messages.some(isMessageVisible) || trailingLiveTasks.length > 0;
   const liveInsertIdx =
     liveTurn && !activeBot?.compacting
       ? findLiveTurnInsertIndex(
@@ -603,7 +632,12 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
                     <div className="label">{t('routineReceiptFrom', { name: m.from.slice(8) })}</div>
                   ) : null;
                 const taskStage =
-                  m.stage && m.stage.kind === 'task' && m.stage.taskId ? m.stage : null;
+                  m.stage &&
+                  m.stage.kind === 'task' &&
+                  m.stage.taskId &&
+                  !stageTaskIds.has(m.stage.taskId)
+                    ? m.stage
+                    : null;
                 const taskStageStatus = taskStage?.subtitle || 'completed';
                 const taskStageStatusKey = `taskStatus_${taskStageStatus}`;
                 const taskStageStatusLabel =
@@ -757,13 +791,33 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
                   </div>
                 );
               } else if (m.role === 'stage' && m.stage) {
+                const isSubCard =
+                  (m.stage.kind === 'task' && Boolean(m.stage.taskId)) ||
+                  (m.stage.kind === 'ripple' && Boolean(m.stage.rippleId));
                 body = (
                   <div className={`msg bot stage-jump-row${fresh}`}>
-                    <StageJumpCard
-                      stageRef={m.stage}
-                      lang={lang}
-                      onOpen={(ref) => onOpenStageRef?.(ref)}
-                    />
+                    {isSubCard ? (
+                      <SubBotCard
+                        botId={activeBot.id}
+                        bots={bots}
+                        stageRef={m.stage}
+                        task={m.stage.taskId ? taskById.get(m.stage.taskId) : undefined}
+                        ripple={m.stage.rippleId ? rippleById.get(m.stage.rippleId) : undefined}
+                        tasks={tasks}
+                        taskToolMap={taskToolMap}
+                        lang={lang}
+                        onOpenStageRef={onOpenStageRef}
+                        onInspectTask={onInspectTask}
+                        onInspectRipple={onInspectRipple}
+                        onCloseRipple={onCloseRipple}
+                      />
+                    ) : (
+                      <StageJumpCard
+                        stageRef={m.stage}
+                        lang={lang}
+                        onOpen={(ref) => onOpenStageRef?.(ref)}
+                      />
+                    )}
                   </div>
                 );
               } else if (m.role === 'card' && m.card) {
@@ -835,6 +889,20 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
                 </span>
               </div>
             )}
+            {trailingLiveTasks.map((tk) => (
+              <div key={`live-task-${tk.id}`} className="msg bot stage-jump-row">
+                <SubBotCard
+                  botId={activeBot.id}
+                  bots={bots}
+                  task={tk}
+                  tasks={tasks}
+                  taskToolMap={taskToolMap}
+                  lang={lang}
+                  onInspectTask={onInspectTask}
+                  onInspectRipple={onInspectRipple}
+                />
+              </div>
+            ))}
             {approvals.map((apr) => (
               <ApprovalCard key={apr.id} approval={apr} lang={lang} onReply={onReplyApproval} />
             ))}

@@ -407,10 +407,11 @@ fun ActionCardSettingsSection(
                     val cur = curVal?.toString().orEmpty()
                     val botId = item.target?.trim().orEmpty()
                     val seen = mutableSetOf("", "local")
+                    val localEntry = store.desktopTargets.firstOrNull { it.id == "local" }
+                    val localLabel = localEntry?.let { store.desktopTargetDisplayName(it) } ?: store.t("localDesktopName")
                     val opts = buildList {
                         add("" to store.t("deskBindDefault"))
-                        add("local" to store.t("localDesktopName"))
-                        val localEntry = store.desktopTargets.firstOrNull { it.id == "local" }
+                        add("local" to localLabel)
                         if (localEntry?.virtualSupported == true && botId.isNotEmpty()) {
                             val vId = "virtual:$botId"
                             seen.add(vId)

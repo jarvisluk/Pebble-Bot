@@ -2,6 +2,7 @@ package ai.pebble.android.ui.desktop
 
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
@@ -12,8 +13,10 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -33,23 +36,46 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -60,6 +86,9 @@ import ai.pebble.android.data.TakeoverRequest
 import ai.pebble.android.ui.theme.LocalPalette
 import ai.pebble.android.ui.theme.PebbleFont
 import ai.pebble.android.ui.theme.PebbleIcons
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.hypot
 
@@ -144,16 +173,23 @@ internal fun StageDesktopCanvas(
     errorMessage: String,
     activeTakeover: TakeoverRequest?,
     inputMode: DesktopInputMode = DesktopInputMode.DIRECT_TOUCH,
+    remotePlatform: String = "",
+    localHintText: String = "",
     showText: Boolean,
     draft: String,
     isFullscreen: Boolean = false,
+    isCompact: Boolean = false,
     streaming: Boolean = false,
     onToggleStreaming: () -> Unit = {},
     onToggleText: () -> Unit = {},
+    onToggleInputMode: () -> Unit = {},
+    onEnterFullscreen: () -> Unit = {},
     onExitFullscreen: () -> Unit = {},
     onDraftChange: (String) -> Unit,
     onCloseText: () -> Unit,
     onSendText: () -> Unit,
+    onSendKeyEvent: (key: String, code: String, modifiers: DesktopStickyModifiers) -> Unit = { _, _, _ -> },
+    onPasteClipboard: () -> Unit = {},
     onSendControlMove: (DesktopControlInputEvent) -> Unit,
     onSendControlEvent: (DesktopControlInputEvent) -> Unit,
     onSendLegacyInput: (Map<String, Any?>) -> Unit,
@@ -175,10 +211,63 @@ internal fun StageDesktopCanvas(
     modifier: Modifier = Modifier,
 ) {
     val p = LocalPalette.current
-    val stageBg = Color.Black
+    val stageBg = p.stage
     val pillBg = p.stagePill
     val pillText = p.stageText
     val pillMute = p.stageMute
+    val haptic = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
+    val focusRequester = remember { FocusRequester() }
+    val keyboardController = LocalSoftwareKeyboardController.current
+
+    var viewport by remember(target) { mutableStateOf(DesktopViewportState()) }
+    var virtualCursor by remember(target) { mutableStateOf(DesktopVirtualCursorState()) }
+    var stickyMods by remember(target) { mutableStateOf(DesktopStickyModifiers()) }
+    var tapRipple by remember { mutableStateOf<DesktopTapRipple?>(null) }
+    var rippleSeq by remember { mutableLongStateOf(0L) }
+
+    LaunchedEffect(showText) {
+        if (showText) {
+            runCatching { focusRequester.requestFocus() }
+            keyboardController?.show()
+        } else {
+            stickyMods = DesktopStickyModifiers()
+            keyboardController?.hide()
+        }
+    }
+
+    fun triggerRipple(pos: Offset, isRightClick: Boolean) {
+        val nextId = rippleSeq + 1L
+        rippleSeq = nextId
+        tapRipple = DesktopTapRipple(id = nextId, pos = pos, isRightClick = isRightClick)
+        scope.launch {
+            delay(320L)
+            if (tapRipple?.id == nextId) {
+                tapRipple = null
+            }
+        }
+    }
+
+    fun dispatchKeyWithSticky(keyName: String, codeName: String) {
+        val mods = stickyMods
+        if (mods.hasAny) {
+            stickyMods = DesktopStickyModifiers()
+        }
+        onSendKeyEvent(keyName, codeName, mods)
+    }
+
+    fun dispatchCombo(keyName: String, codeName: String, ctrl: Boolean, meta: Boolean) {
+        val mods = DesktopStickyModifiers(
+            ctrl = ctrl || stickyMods.ctrl,
+            alt = stickyMods.alt,
+            meta = meta || stickyMods.meta,
+            shift = stickyMods.shift,
+        )
+        if (stickyMods.hasAny) {
+            stickyMods = DesktopStickyModifiers()
+        }
+        onSendKeyEvent(keyName, codeName, mods)
+    }
 
     Column(
         modifier = modifier
@@ -215,34 +304,83 @@ internal fun StageDesktopCanvas(
         }
 
         if (activeTakeover != null) {
-            Row(
+            var takeoverExpanded by remember(activeTakeover.id) { mutableStateOf(false) }
+            val botLabel = activeTakeover.botName.orEmpty().trim()
+            val titleText = if (botLabel.isEmpty()) store.t("takeoverTitle") else "${store.t("takeoverTitle")} · $botLabel"
+            val reasonText = activeTakeover.reason.orEmpty().trim()
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 12.dp, vertical = 4.dp)
                     .clip(RoundedCornerShape(12.dp))
-                    .background(p.stageDangerBg)
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    .background(pillBg)
+                    .padding(horizontal = 12.dp, vertical = 4.dp),
             ) {
-                Icon(painterResource(PebbleIcons.PanTool), contentDescription = null, tint = p.stageDangerInk, modifier = Modifier.size(16.dp))
-                Text(
-                    text = store.t(
-                        "takeoverBanner",
-                        mapOf("bot" to (activeTakeover.botName ?: activeTakeover.botId ?: "Bot"), "reason" to activeTakeover.reason.orEmpty()),
-                    ),
-                    color = p.stageDangerInk,
-                    fontSize = PebbleFont.body,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                Button(
-                    onClick = { onResolveTakeover(activeTakeover.id) },
-                    colors = ButtonDefaults.buttonColors(containerColor = pillText, contentColor = stageBg),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Text(store.t("doneResumeAI"), fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold)
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(enabled = reasonText.isNotEmpty()) { takeoverExpanded = !takeoverExpanded }
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Icon(painterResource(PebbleIcons.PanTool), contentDescription = null, tint = p.busy, modifier = Modifier.size(16.dp))
+                        Text(
+                            text = titleText,
+                            color = pillText,
+                            fontSize = PebbleFont.secondary,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (!takeoverExpanded && reasonText.isNotEmpty()) {
+                            Text(
+                                text = "·",
+                                color = pillMute,
+                                fontSize = PebbleFont.secondary,
+                            )
+                            Text(
+                                text = reasonText,
+                                color = pillMute,
+                                fontSize = PebbleFont.secondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                        if (reasonText.isNotEmpty()) {
+                            Icon(
+                                painter = painterResource(if (takeoverExpanded) PebbleIcons.ExpandLess else PebbleIcons.ExpandMore),
+                                contentDescription = null,
+                                tint = pillMute,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                    }
+                    Button(
+                        onClick = { onResolveTakeover(activeTakeover.id) },
+                        colors = ButtonDefaults.buttonColors(containerColor = pillText, contentColor = stageBg),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    ) {
+                        Text(store.t("doneResumeAI"), fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+                if (takeoverExpanded && reasonText.isNotEmpty()) {
+                    Text(
+                        text = reasonText,
+                        color = pillText,
+                        fontSize = PebbleFont.secondary,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 22.dp, bottom = 6.dp),
+                    )
                 }
             }
         }
@@ -263,16 +401,38 @@ internal fun StageDesktopCanvas(
             val currentOnSendControlMove by rememberUpdatedState(onSendControlMove)
             val currentOnSendControlEvent by rememberUpdatedState(onSendControlEvent)
             val currentOnSendLegacyInput by rememberUpdatedState(onSendLegacyInput)
+            val currentViewport by rememberUpdatedState(viewport)
+            val currentCursor by rememberUpdatedState(virtualCursor)
+            val currentInputMode by rememberUpdatedState(inputMode)
+            val doubleTapTracker = remember(density.density) {
+                DesktopDoubleTapTracker(maxDistancePx = 28f * density.density)
+            }
+            val lastTrackpadTapMs = remember { mutableLongStateOf(-10_000L) }
 
-            fun mapPoint(pos: Offset, clamp: Boolean = false): MappedDesktopPoint? =
-                mapDesktopCanvasPointFull(
-                    posX = pos.x,
-                    posY = pos.y,
+            fun mapScreenPoint(pos: Offset, clamp: Boolean = false): MappedDesktopPoint? {
+                val contentPos = currentViewport.viewportToContent(pos, currentBoxW, currentBoxH)
+                return mapDesktopCanvasPointFull(
+                    posX = contentPos.x,
+                    posY = contentPos.y,
                     boxW = currentBoxW,
                     boxH = currentBoxH,
                     meta = currentMeta,
                     clamp = clamp,
                 )
+            }
+
+            fun mapNormalizedPoint(nx: Double, ny: Double): MappedDesktopPoint? {
+                val m = currentMeta ?: return null
+                if (m.logicalWidth <= 0.0 || m.logicalHeight <= 0.0) return null
+                val cx = nx.coerceIn(0.0, 1.0)
+                val cy = ny.coerceIn(0.0, 1.0)
+                return MappedDesktopPoint(
+                    x = m.logicalX + cx * m.logicalWidth,
+                    y = m.logicalY + cy * m.logicalHeight,
+                    nx = cx,
+                    ny = cy,
+                )
+            }
 
             fun emitMove(pt: MappedDesktopPoint) {
                 if (currentControlConnected) {
@@ -309,6 +469,7 @@ internal fun StageDesktopCanvas(
                     map["x"] = pt.x
                     map["y"] = pt.y
                     if (button != null) map["button"] = button
+                    if (clickCount != null && clickCount > 0) map["clickCount"] = clickCount
                     streamCtrl.sendInput(map)
                 } else {
                     val map = LinkedHashMap<String, Any?>()
@@ -316,15 +477,25 @@ internal fun StageDesktopCanvas(
                     map["x"] = pt.x
                     map["y"] = pt.y
                     if (button != null) map["button"] = button
+                    if (clickCount != null && clickCount > 0) map["clickCount"] = clickCount
                     currentOnSendLegacyInput(map)
                 }
             }
 
-            fun emitWheel(dxPx: Float, dyPx: Float) {
+            fun emitWheel(dxPx: Float, dyPx: Float, anchorScreenPos: Offset?) {
+                val anchor = if (currentInputMode == DesktopInputMode.TRACKPAD) {
+                    mapNormalizedPoint(currentCursor.nx, currentCursor.ny)
+                } else {
+                    anchorScreenPos?.let { mapScreenPoint(it, clamp = true) }
+                }
                 if (currentControlConnected) {
                     currentOnSendControlEvent(
                         DesktopControlInputEvent(
                             kind = "wheel",
+                            nx = anchor?.nx,
+                            ny = anchor?.ny,
+                            x = anchor?.x,
+                            y = anchor?.y,
                             dx = (dxPx * 1.5).coerceIn(-120.0, 120.0),
                             dy = (dyPx * 1.5).coerceIn(-120.0, 120.0),
                         ),
@@ -341,19 +512,63 @@ internal fun StageDesktopCanvas(
                 }
             }
 
+            val dragThresholdPx = 10f * density.density
+            val trackpadThresholdPx = 6f * density.density
+            val pinchThresholdPx = 12f * density.density
+            val twoFingerPanThresholdPx = 10f * density.density
+
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .pointerInput(target, inputMode) {
+                    .clipToBounds()
+                    .pointerInput(target) {
                         awaitEachGesture {
                             val down = awaitFirstDown(requireUnconsumed = false)
                             val downTime = System.currentTimeMillis()
                             val startPos = down.position
-                            var isDragging = false
-                            var lastMoveSent = 0L
                             var lastPos = startPos
+                            var isDirectDragging = false
+                            var isTrackpadMoving = false
+                            var isTrackpadDragging = false
+                            var longPressFired = false
+                            var lastMoveSent = 0L
                             var lastMappedPoint: MappedDesktopPoint? = null
-                            var isScroll = false
+
+                            var twoFingerActive = false
+                            var twoFingerStartTime = 0L
+                            var twoFingerStartMid = Offset.Zero
+                            var twoFingerStartDist = 0f
+                            var twoFingerLastMid = Offset.Zero
+                            var twoFingerLastDist = 0f
+                            var isPinchPan = false
+                            var isTwoFingerScroll = false
+
+                            val mode = currentInputMode
+                            val armTrackpadDrag = mode == DesktopInputMode.TRACKPAD &&
+                                (downTime - lastTrackpadTapMs.longValue <= 320L)
+
+                            var longPressJob: Job? = scope.launch {
+                                delay(if (mode == DesktopInputMode.TRACKPAD) 450L else 500L)
+                                if (twoFingerActive || isDirectDragging || isTrackpadMoving || isTrackpadDragging) {
+                                    return@launch
+                                }
+                                if (mode == DesktopInputMode.DIRECT_TOUCH) {
+                                    mapScreenPoint(startPos, clamp = false)?.let { pt ->
+                                        longPressFired = true
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        emitPointerDiscrete("right_click", pt, button = "right", clickCount = 1)
+                                        triggerRipple(startPos, isRightClick = true)
+                                        virtualCursor = currentCursor.synced(pt.nx, pt.ny)
+                                    }
+                                } else {
+                                    mapNormalizedPoint(currentCursor.nx, currentCursor.ny)?.let { pt ->
+                                        isTrackpadDragging = true
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        virtualCursor = currentCursor.copy(dragging = true)
+                                        emitPointerDiscrete("down", pt, button = "left", clickCount = 1)
+                                    }
+                                }
+                            }
 
                             try {
                                 while (true) {
@@ -362,92 +577,328 @@ internal fun StageDesktopCanvas(
                                     if (pressed.isEmpty()) break
 
                                     if (pressed.size >= 2) {
-                                        if (isDragging) {
-                                            isDragging = false
-                                            val releasePt = mapPoint(lastPos, clamp = true) ?: lastMappedPoint
+                                        longPressJob?.cancel()
+                                        longPressJob = null
+                                        if (isDirectDragging) {
+                                            isDirectDragging = false
+                                            val releasePt = mapScreenPoint(lastPos, clamp = true) ?: lastMappedPoint
                                             if (releasePt != null) {
                                                 emitPointerDiscrete("up", releasePt, button = "left")
                                             }
                                         }
-                                        isScroll = true
-                                        val p0 = pressed[0]
-                                        val dx = p0.position.x - p0.previousPosition.x
-                                        val dy = p0.position.y - p0.previousPosition.y
-                                        if (abs(dx) > 2f || abs(dy) > 2f) {
-                                            emitWheel(dx, dy)
-                                        }
-                                    } else {
-                                        val ch = pressed.first()
-                                        lastPos = ch.position
-                                        if (!isScroll && !isDragging && hypot(lastPos.x - startPos.x, lastPos.y - startPos.y) >= 14f) {
-                                            mapPoint(startPos, clamp = false)?.let { pt ->
-                                                isDragging = true
-                                                lastMappedPoint = pt
-                                                emitPointerDiscrete("down", pt, button = "left", clickCount = 1)
+                                        if (isTrackpadDragging) {
+                                            isTrackpadDragging = false
+                                            mapNormalizedPoint(currentCursor.nx, currentCursor.ny)?.let { pt ->
+                                                emitPointerDiscrete("up", pt, button = "left")
                                             }
-                                        } else if (isDragging) {
-                                            val now = System.currentTimeMillis()
-                                            if (now - lastMoveSent >= 16L) {
-                                                lastMoveSent = now
-                                                mapPoint(lastPos, clamp = true)?.let { pt ->
+                                            virtualCursor = currentCursor.copy(dragging = false)
+                                        }
+                                        val p0 = pressed[0].position
+                                        val p1 = pressed[1].position
+                                        val mid = Offset((p0.x + p1.x) / 2f, (p0.y + p1.y) / 2f)
+                                        val dist = maxOf(1f, hypot((p1.x - p0.x).toDouble(), (p1.y - p0.y).toDouble()).toFloat())
+
+                                        if (!twoFingerActive) {
+                                            twoFingerActive = true
+                                            twoFingerStartTime = System.currentTimeMillis()
+                                            twoFingerStartMid = mid
+                                            twoFingerStartDist = dist
+                                            twoFingerLastMid = mid
+                                            twoFingerLastDist = dist
+                                        } else {
+                                            val panDx = mid.x - twoFingerLastMid.x
+                                            val panDy = mid.y - twoFingerLastMid.y
+                                            if (!isPinchPan && !isTwoFingerScroll) {
+                                                val distChange = abs(dist - twoFingerStartDist)
+                                                val totalPan = hypot(
+                                                    (mid.x - twoFingerStartMid.x).toDouble(),
+                                                    (mid.y - twoFingerStartMid.y).toDouble(),
+                                                ).toFloat()
+                                                if (distChange >= pinchThresholdPx) {
+                                                    isPinchPan = true
+                                                    val factor = dist / maxOf(1f, twoFingerLastDist)
+                                                    viewport = currentViewport.applyingZoom(
+                                                        factor = factor,
+                                                        anchorX = twoFingerLastMid.x,
+                                                        anchorY = twoFingerLastMid.y,
+                                                        panDx = panDx,
+                                                        panDy = panDy,
+                                                        boxW = currentBoxW,
+                                                        boxH = currentBoxH,
+                                                    )
+                                                } else if (totalPan >= twoFingerPanThresholdPx) {
+                                                    if (currentViewport.isZoomed) {
+                                                        isPinchPan = true
+                                                        viewport = currentViewport.applyingPan(panDx, panDy, currentBoxW, currentBoxH)
+                                                    } else {
+                                                        isTwoFingerScroll = true
+                                                        emitWheel(panDx, panDy, mid)
+                                                    }
+                                                }
+                                            } else if (isPinchPan) {
+                                                val factor = dist / maxOf(1f, twoFingerLastDist)
+                                                viewport = currentViewport.applyingZoom(
+                                                    factor = factor,
+                                                    anchorX = twoFingerLastMid.x,
+                                                    anchorY = twoFingerLastMid.y,
+                                                    panDx = panDx,
+                                                    panDy = panDy,
+                                                    boxW = currentBoxW,
+                                                    boxH = currentBoxH,
+                                                )
+                                            } else if (isTwoFingerScroll) {
+                                                if (abs(panDx) > 1.5f || abs(panDy) > 1.5f) {
+                                                    emitWheel(panDx, panDy, mid)
+                                                }
+                                            }
+                                            twoFingerLastMid = mid
+                                            twoFingerLastDist = dist
+                                        }
+                                    } else if (!twoFingerActive && !longPressFired) {
+                                        val ch = pressed.first()
+                                        val pos = ch.position
+                                        val dx = pos.x - lastPos.x
+                                        val dy = pos.y - lastPos.y
+                                        lastPos = pos
+
+                                        if (mode == DesktopInputMode.DIRECT_TOUCH) {
+                                            if (!isDirectDragging && hypot((pos.x - startPos.x).toDouble(), (pos.y - startPos.y).toDouble()).toFloat() >= dragThresholdPx) {
+                                                longPressJob?.cancel()
+                                                longPressJob = null
+                                                mapScreenPoint(startPos, clamp = false)?.let { pt ->
+                                                    isDirectDragging = true
                                                     lastMappedPoint = pt
-                                                    emitMove(pt)
+                                                    emitPointerDiscrete("down", pt, button = "left", clickCount = 1)
+                                                }
+                                            } else if (isDirectDragging) {
+                                                val now = System.currentTimeMillis()
+                                                if (now - lastMoveSent >= 16L) {
+                                                    lastMoveSent = now
+                                                    mapScreenPoint(pos, clamp = true)?.let { pt ->
+                                                        lastMappedPoint = pt
+                                                        emitMove(pt)
+                                                    }
+                                                }
+                                            }
+                                        } else {
+                                            if (!isTrackpadMoving && !isTrackpadDragging &&
+                                                hypot((pos.x - startPos.x).toDouble(), (pos.y - startPos.y).toDouble()).toFloat() >= trackpadThresholdPx
+                                            ) {
+                                                longPressJob?.cancel()
+                                                longPressJob = null
+                                                if (armTrackpadDrag) {
+                                                    mapNormalizedPoint(currentCursor.nx, currentCursor.ny)?.let { pt ->
+                                                        isTrackpadDragging = true
+                                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                        virtualCursor = currentCursor.copy(dragging = true)
+                                                        emitPointerDiscrete("down", pt, button = "left", clickCount = 1)
+                                                    }
+                                                } else {
+                                                    isTrackpadMoving = true
+                                                }
+                                            }
+                                            if (isTrackpadMoving || isTrackpadDragging) {
+                                                val nextCursor = currentCursor.movedBy(
+                                                    dxPx = dx,
+                                                    dyPx = dy,
+                                                    boxW = currentBoxW,
+                                                    boxH = currentBoxH,
+                                                    viewportScale = currentViewport.scale,
+                                                    density = density.density,
+                                                ).copy(dragging = isTrackpadDragging)
+                                                virtualCursor = nextCursor
+                                                val now = System.currentTimeMillis()
+                                                if (now - lastMoveSent >= 16L) {
+                                                    lastMoveSent = now
+                                                    mapNormalizedPoint(nextCursor.nx, nextCursor.ny)?.let { pt ->
+                                                        emitMove(pt)
+                                                    }
                                                 }
                                             }
                                         }
                                     }
                                 }
                             } finally {
-                                if (isDragging) {
-                                    isDragging = false
-                                    val releasePt = mapPoint(lastPos, clamp = true) ?: lastMappedPoint
+                                longPressJob?.cancel()
+                                if (isDirectDragging) {
+                                    isDirectDragging = false
+                                    val releasePt = mapScreenPoint(lastPos, clamp = true) ?: lastMappedPoint
                                     if (releasePt != null) {
                                         emitPointerDiscrete("up", releasePt, button = "left")
                                     }
                                 }
+                                if (isTrackpadDragging) {
+                                    isTrackpadDragging = false
+                                    mapNormalizedPoint(currentCursor.nx, currentCursor.ny)?.let { pt ->
+                                        emitPointerDiscrete("up", pt, button = "left")
+                                    }
+                                    virtualCursor = currentCursor.copy(dragging = false)
+                                }
+                                if (isPinchPan) {
+                                    viewport = currentViewport.snappedAfterGesture(currentBoxW, currentBoxH)
+                                }
                             }
 
-                            if (!isScroll && lastMappedPoint == null) {
-                                val isRightClick = System.currentTimeMillis() - downTime > 500L
-                                val kind = if (isRightClick) "right_click" else "click"
-                                val button = if (isRightClick) "right" else "left"
-                                mapPoint(startPos, clamp = false)?.let { pt ->
-                                    emitPointerDiscrete(kind, pt, button = button, clickCount = 1)
+                            if (twoFingerActive) {
+                                if (!isPinchPan && !isTwoFingerScroll && System.currentTimeMillis() - twoFingerStartTime <= 350L) {
+                                    val pt = if (mode == DesktopInputMode.TRACKPAD) {
+                                        mapNormalizedPoint(currentCursor.nx, currentCursor.ny)
+                                    } else {
+                                        mapScreenPoint(twoFingerStartMid, clamp = false)
+                                    }
+                                    if (pt != null) {
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        emitPointerDiscrete("right_click", pt, button = "right", clickCount = 1)
+                                        triggerRipple(twoFingerStartMid, isRightClick = true)
+                                    }
+                                }
+                            } else if (!longPressFired && !isTrackpadMoving && lastMappedPoint == null) {
+                                val now = System.currentTimeMillis()
+                                if (mode == DesktopInputMode.DIRECT_TOUCH) {
+                                    val contentPos = currentViewport.viewportToContent(startPos, currentBoxW, currentBoxH)
+                                    val clicks = doubleTapTracker.recordTap(contentPos, now)
+                                    mapScreenPoint(startPos, clamp = false)?.let { pt ->
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        emitPointerDiscrete(
+                                            kind = if (clicks >= 2) "double_click" else "click",
+                                            pt = pt,
+                                            button = "left",
+                                            clickCount = clicks,
+                                        )
+                                        triggerRipple(startPos, isRightClick = false)
+                                        virtualCursor = currentCursor.synced(pt.nx, pt.ny)
+                                    }
+                                } else {
+                                    mapNormalizedPoint(currentCursor.nx, currentCursor.ny)?.let { pt ->
+                                        val keyPos = Offset((currentCursor.nx * 1000.0).toFloat(), (currentCursor.ny * 1000.0).toFloat())
+                                        val clicks = doubleTapTracker.recordTap(keyPos, now)
+                                        lastTrackpadTapMs.longValue = now
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        emitPointerDiscrete(
+                                            kind = if (clicks >= 2) "double_click" else "click",
+                                            pt = pt,
+                                            button = "left",
+                                            clickCount = clicks,
+                                        )
+                                        triggerRipple(startPos, isRightClick = false)
+                                    }
                                 }
                             }
                         }
                     },
             ) {
-                if (activeTier == DesktopTransportTier.DEGRADED_POLLING) {
-                    fallbackBitmap?.let { bmp ->
-                        Image(
-                            bitmap = bmp,
-                            contentDescription = null,
-                            contentScale = ContentScale.Fit,
-                            modifier = Modifier.fillMaxSize(),
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            scaleX = viewport.scale
+                            scaleY = viewport.scale
+                            translationX = viewport.offsetX
+                            translationY = viewport.offsetY
+                        },
+                ) {
+                    if (activeTier == DesktopTransportTier.DEGRADED_POLLING) {
+                        fallbackBitmap?.let { bmp ->
+                            Image(
+                                bitmap = bmp,
+                                contentDescription = null,
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
+                    } else if (wsUrl.isNotEmpty()) {
+                        key(target) {
+                            H264SurfaceView(
+                                url = wsUrl,
+                                token = store.authToken,
+                                streamKey = wsStreamKey,
+                                preset = preset,
+                                isV2 = activeTier.isV2,
+                                attemptId = attemptId,
+                                active = videoActive,
+                                reconnectGen = reconnectGen,
+                                owner = DesktopStreamOwner.STAGE,
+                                streamHub = desktopStream,
+                                controller = streamCtrl,
+                                onWsOpen = onWsOpen,
+                                onFrameRendered = onFrameRendered,
+                                onMeta = onMeta,
+                                onStatus = onStreamStatus,
+                                onStreamError = onStreamError,
+                                onDecodeError = onDecodeError,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
+                    }
+                }
+
+                if (inputMode == DesktopInputMode.TRACKPAD &&
+                    (sessionState == DesktopSessionState.Streaming || sessionState == DesktopSessionState.DegradedPolling)
+                ) {
+                    virtualCursor.screenOffset(boxW, boxH, streamMeta, viewport)?.let { cursorPos ->
+                        DesktopVirtualCursorOverlay(
+                            pos = cursorPos,
+                            dragging = virtualCursor.dragging,
                         )
                     }
-                } else if (wsUrl.isNotEmpty()) {
-                    key(target) {
-                        H264SurfaceView(
-                            url = wsUrl,
-                            token = store.authToken,
-                            streamKey = wsStreamKey,
-                            preset = preset,
-                            isV2 = activeTier.isV2,
-                            attemptId = attemptId,
-                            active = videoActive,
-                            reconnectGen = reconnectGen,
-                            owner = DesktopStreamOwner.STAGE,
-                            streamHub = desktopStream,
-                            controller = streamCtrl,
-                            onWsOpen = onWsOpen,
-                            onFrameRendered = onFrameRendered,
-                            onMeta = onMeta,
-                            onStatus = onStreamStatus,
-                            onStreamError = onStreamError,
-                            onDecodeError = onDecodeError,
-                            modifier = Modifier.fillMaxSize(),
+                }
+
+                tapRipple?.let { ripple ->
+                    DesktopTapRippleOverlay(ripple = ripple)
+                }
+
+                if (viewport.isZoomed) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(8.dp)
+                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                            .clickable(role = Role.Button) {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                viewport = DesktopViewportState()
+                            }
+                            .semantics { contentDescription = store.t("deskResetZoom") },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(pillBg.copy(alpha = 0.92f))
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Icon(
+                                painter = painterResource(PebbleIcons.Refresh),
+                                contentDescription = null,
+                                tint = pillText,
+                                modifier = Modifier.size(14.dp),
+                            )
+                            Text(
+                                text = viewport.zoomPercentText,
+                                color = pillText,
+                                fontSize = PebbleFont.caption,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+                }
+
+                if (localHintText.isNotEmpty() &&
+                    (sessionState == DesktopSessionState.Streaming || sessionState == DesktopSessionState.DegradedPolling)
+                ) {
+                    Surface(
+                        color = pillBg.copy(alpha = 0.92f),
+                        shape = CircleShape,
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(12.dp),
+                    ) {
+                        Text(
+                            text = localHintText,
+                            color = pillText,
+                            fontSize = PebbleFont.secondary,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                         )
                     }
                 }
@@ -822,6 +1273,26 @@ internal fun StageDesktopCanvas(
                                 )
                             }
                             IconButton(
+                                onClick = onToggleInputMode,
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(if (inputMode == DesktopInputMode.TRACKPAD) pillText else Color.Transparent),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        painter = painterResource(PebbleIcons.PanTool),
+                                        contentDescription = store.t(
+                                            if (inputMode == DesktopInputMode.TRACKPAD) "deskInputTrackpad" else "deskInputDirectTouch",
+                                        ),
+                                        tint = if (inputMode == DesktopInputMode.TRACKPAD) stageBg else pillMute,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            }
+                            IconButton(
                                 onClick = onToggleText,
                             ) {
                                 Box(
@@ -859,62 +1330,202 @@ internal fun StageDesktopCanvas(
                             }
                         }
                     }
+                } else if (isCompact && !showText &&
+                    (sessionState == DesktopSessionState.Streaming || sessionState == DesktopSessionState.DegradedPolling)
+                ) {
+                    Surface(
+                        color = pillBg,
+                        shape = RoundedCornerShape(16.dp),
+                        shadowElevation = 6.dp,
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(12.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            IconButton(
+                                onClick = onToggleInputMode,
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(if (inputMode == DesktopInputMode.TRACKPAD) pillText else Color.Transparent),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        painter = painterResource(PebbleIcons.PanTool),
+                                        contentDescription = store.t(
+                                            if (inputMode == DesktopInputMode.TRACKPAD) "deskInputTrackpad" else "deskInputDirectTouch",
+                                        ),
+                                        tint = if (inputMode == DesktopInputMode.TRACKPAD) stageBg else pillMute,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            }
+                            IconButton(
+                                onClick = onToggleText,
+                            ) {
+                                Icon(
+                                    painter = painterResource(PebbleIcons.Keyboard),
+                                    contentDescription = store.t("aaInput"),
+                                    tint = pillMute,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                            IconButton(
+                                onClick = onEnterFullscreen,
+                            ) {
+                                Icon(
+                                    painter = painterResource(PebbleIcons.OpenInFull),
+                                    contentDescription = store.t("fullscreen"),
+                                    tint = pillMute,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
 
         if (showText) {
-            Row(
+            val sentinel = "\u200B"
+            val fieldValue = remember(draft) {
+                val combined = sentinel + draft
+                TextFieldValue(text = combined, selection = TextRange(combined.length))
+            }
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    .padding(top = 6.dp, bottom = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                Surface(
-                    color = pillBg,
-                    shape = CircleShape,
+                DesktopTouchShortcutBar(
+                    store = store,
+                    remotePlatform = remotePlatform,
+                    modifiers = stickyMods,
+                    onModifiersChange = { stickyMods = it },
+                    onSendKey = { k, c -> dispatchKeyWithSticky(k, c) },
+                    onSendCombo = { k, c, ctrl, meta -> dispatchCombo(k, c, ctrl, meta) },
+                    onPasteClipboard = onPasteClipboard,
+                )
+
+                Row(
                     modifier = Modifier
-                        .size(40.dp)
-                        .clip(CircleShape),
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     IconButton(onClick = onCloseText) {
-                        Icon(painterResource(PebbleIcons.Close), contentDescription = store.t("close"), tint = pillText, modifier = Modifier.size(18.dp))
-                    }
-                }
-                Surface(
-                    color = pillBg,
-                    shape = RoundedCornerShape(22.dp),
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Box(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
-                        if (draft.isEmpty()) {
-                            Text(store.t("typeDesktopPh"), color = pillMute, fontSize = PebbleFont.body, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(CircleShape)
+                                .background(pillBg),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                painterResource(PebbleIcons.Close),
+                                contentDescription = store.t("close"),
+                                tint = pillText,
+                                modifier = Modifier.size(18.dp),
+                            )
                         }
-                        BasicTextField(
-                            value = draft,
-                            onValueChange = onDraftChange,
-                            singleLine = true,
-                            textStyle = TextStyle(color = pillText, fontSize = PebbleFont.body),
-                            cursorBrush = SolidColor(pillText),
-                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                            keyboardActions = KeyboardActions(onSend = { onSendText() }),
-                            modifier = Modifier.fillMaxWidth(),
-                        )
                     }
-                }
-                Surface(
-                    color = if (draft.isNotEmpty()) pillText else pillBg,
-                    shape = CircleShape,
-                    modifier = Modifier.size(40.dp),
-                ) {
-                    IconButton(onClick = onSendText, enabled = draft.isNotEmpty()) {
-                        Icon(
-                            painter = painterResource(PebbleIcons.ArrowUpward),
-                            contentDescription = store.t("send"),
-                            tint = if (draft.isNotEmpty()) stageBg else pillMute,
-                            modifier = Modifier.size(18.dp),
-                        )
+                    Surface(
+                        color = pillBg,
+                        shape = RoundedCornerShape(22.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Box(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                            if (draft.isEmpty()) {
+                                Text(
+                                    store.t("typeDesktopPh"),
+                                    color = pillMute,
+                                    fontSize = PebbleFont.body,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            BasicTextField(
+                                value = fieldValue,
+                                onValueChange = { next ->
+                                    val raw = next.text
+                                    if (!raw.startsWith(sentinel)) {
+                                        if (draft.isEmpty()) {
+                                            dispatchKeyWithSticky("Backspace", "Backspace")
+                                        }
+                                        val cleaned = raw.replace(sentinel, "")
+                                        if (cleaned != draft) {
+                                            onDraftChange(cleaned)
+                                        }
+                                        return@BasicTextField
+                                    }
+                                    val cleaned = raw.removePrefix(sentinel)
+                                    if (stickyMods.hasAny) {
+                                        val shortcut = DesktopStickyModifiers.shortcutKeyFromTypedDelta(draft, cleaned)
+                                        if (shortcut != null) {
+                                            dispatchKeyWithSticky(shortcut.first, shortcut.second)
+                                            return@BasicTextField
+                                        }
+                                    }
+                                    onDraftChange(cleaned)
+                                },
+                                singleLine = true,
+                                textStyle = TextStyle(color = pillText, fontSize = PebbleFont.body),
+                                cursorBrush = SolidColor(pillText),
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                                keyboardActions = KeyboardActions(
+                                    onSend = {
+                                        if (draft.isEmpty()) {
+                                            dispatchKeyWithSticky("Return", "Enter")
+                                        } else {
+                                            onSendText()
+                                        }
+                                    },
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .focusRequester(focusRequester)
+                                    .onPreviewKeyEvent { ev ->
+                                        if (ev.type == KeyEventType.KeyDown && ev.key == Key.Backspace && draft.isEmpty()) {
+                                            dispatchKeyWithSticky("Backspace", "Backspace")
+                                            true
+                                        } else {
+                                            false
+                                        }
+                                    },
+                            )
+                        }
+                    }
+                    IconButton(
+                        onClick = {
+                            if (draft.isEmpty()) {
+                                dispatchKeyWithSticky("Return", "Enter")
+                            } else {
+                                onSendText()
+                            }
+                        },
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(CircleShape)
+                                .background(if (draft.isNotEmpty()) pillText else pillBg),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                painter = painterResource(PebbleIcons.ArrowUpward),
+                                contentDescription = store.t(if (draft.isEmpty()) "keyEnter" else "send"),
+                                tint = if (draft.isNotEmpty()) stageBg else pillText,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
                     }
                 }
             }

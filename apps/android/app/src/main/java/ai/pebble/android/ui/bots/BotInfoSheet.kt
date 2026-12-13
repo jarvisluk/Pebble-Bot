@@ -201,12 +201,14 @@ fun BotInfoSheet(
     }
 
     val desktopTargetOptions = remember(store.desktopTargets, botId, editDesktopTarget) {
+        val localEntry = store.desktopTargets.firstOrNull { it.id == "local" }
+        val localLabel = localEntry?.let { store.desktopTargetDisplayName(it) } ?: store.t("localDesktopName")
         val opts = mutableListOf(
             "" to store.t("deskBindDefault"),
-            "local" to store.t("localDesktopName"),
+            "local" to localLabel,
         )
         val seen = linkedSetOf("", "local")
-        if (store.desktopTargets.firstOrNull { it.id == "local" }?.virtualSupported == true) {
+        if (localEntry?.virtualSupported == true) {
             val vid = "virtual:$botId"
             seen.add(vid)
             opts.add(vid to store.t("deskBindLocalVirtual"))

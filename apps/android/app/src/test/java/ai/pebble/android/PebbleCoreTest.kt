@@ -410,14 +410,30 @@ class PebbleCoreTest {
         assertEquals("pebble/tsk_1", diff.branch)
         assertEquals(1, diff.files.size)
 
-        val stripFiltered = ai.pebble.android.ui.chat.stripTasks(
-            listOf(
-                BotTask(id = "t_run", botId = "b1", kind = "worker", prompt = "run", status = "running"),
-                BotTask(id = "t_wait", botId = "b1", kind = "worker", prompt = "wait", status = "waiting_approval"),
-                BotTask(id = "t_done", botId = "b1", kind = "worker", prompt = "done", status = "completed"),
-            ),
+        val allTasks = listOf(
+            BotTask(id = "t_run", botId = "b1", kind = "worker", prompt = "run", status = "running"),
+            BotTask(id = "t_wait", botId = "b1", kind = "worker", prompt = "wait", status = "waiting_approval"),
+            BotTask(id = "t_takeover", botId = "b1", kind = "desktop", prompt = "desk", status = "waiting_takeover"),
+            BotTask(id = "t_sleep", botId = "b1", kind = "worker", prompt = "sleep", status = "waiting"),
+            BotTask(id = "t_done", botId = "b1", kind = "worker", prompt = "done", status = "completed"),
+            BotTask(id = "t_fail", botId = "b1", kind = "worker", prompt = "fail", status = "failed"),
         )
-        assertEquals(listOf("t_run", "t_wait"), stripFiltered.map { it.id })
+        val blockedFiltered = ai.pebble.android.ui.chat.blockedTasksForDock(allTasks)
+        assertEquals(listOf("t_takeover", "t_wait"), blockedFiltered.map { it.id })
+        val summary = ai.pebble.android.ui.chat.subBotHeaderSummary(allTasks)
+        assertEquals(1, summary.runningCount)
+        assertEquals(2, summary.blockedCount)
+        val idleRipple = ai.pebble.android.data.Ripple(id = "r_idle", botId = "b1", title = "Idle", status = "active", activeCount = 0)
+        val tree = ai.pebble.android.ui.chat.visibleSubBotsForSidebar(
+            tasks = listOf(
+                BotTask(id = "t_run", botId = "b1", kind = "worker", prompt = "run", status = "running"),
+                BotTask(id = "t_sleep", botId = "b1", kind = "worker", prompt = "sleep", status = "waiting"),
+                BotTask(id = "t_m1", botId = "b1", kind = "worker", prompt = "m1", status = "waiting", rippleId = "r_idle"),
+            ),
+            ripples = listOf(idleRipple),
+        )
+        assertEquals(listOf("t_run"), tree.standalone.map { it.id })
+        assertTrue("r_idle" in tree.idleRippleIds)
     }
 
     @Test

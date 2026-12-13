@@ -827,7 +827,7 @@ fun RootScaffold(
                             onBack = { router.requestSettingsBack(compact = true) },
                             onOpenConnect = { router.sheet = SheetRoute.Connect(false) },
                             onOpenCreateBot = { router.sheet = SheetRoute.CreateBot },
-                            onOpenDesktop = { router.openDesktop(it) },
+                            onOpenDesktop = { target, botId -> router.openDesktop(target, botId = botId) },
                         )
                     }
                 }
@@ -839,7 +839,7 @@ fun RootScaffold(
                             botId = bid,
                             compact = true,
                             onBack = { router.closeBot() },
-                            onOpenDesktop = { router.openDesktop(it) },
+                            onOpenDesktop = { target, targetBotId -> router.openDesktop(target, botId = targetBotId ?: bid) },
                             onOpenStage = { router.openLatestStage(it, store.bots.firstOrNull { b -> b.id == it }?.latestStage) },
                             onOpenStageRef = { id, ref -> router.openStageRef(id, ref) },
                             hasUnreadLatestStage = router.hasUnreadLatestStage(bid),
@@ -889,7 +889,7 @@ fun RootScaffold(
                         onDeletedBot = { if (router.selectedBotId == it) router.closeBot() },
                         onOpenSettings = { router.openSettings(compact = true) },
                         onOpenRoutines = { router.openSettingsTab(SettingsTab.ROUTINES) },
-                        onOpenDesktop = { router.openDesktop(it) },
+                        onOpenDesktop = { target, botId -> router.openDesktop(target, botId = botId) },
                         onCreateBot = { router.sheet = SheetRoute.CreateBot },
                     )
                 }
@@ -916,7 +916,7 @@ fun RootScaffold(
                             onBack = { router.requestSettingsBack(compact = false) },
                             onOpenConnect = { router.sheet = SheetRoute.Connect(false) },
                             onOpenCreateBot = { router.sheet = SheetRoute.CreateBot },
-                            onOpenDesktop = { router.openDesktop(it) },
+                            onOpenDesktop = { target, botId -> router.openDesktop(target, botId = botId) },
                         )
                     }
                 }
@@ -939,7 +939,7 @@ fun RootScaffold(
                             onDeletedBot = { if (router.selectedBotId == it) router.closeBot() },
                             onOpenSettings = { router.openSettings(compact = false) },
                             onOpenRoutines = { router.openSettingsTab(SettingsTab.ROUTINES) },
-                            onOpenDesktop = { router.openDesktop(it) },
+                            onOpenDesktop = { target, botId -> router.openDesktop(target, botId = botId) },
                             onCreateBot = { router.sheet = SheetRoute.CreateBot },
                         )
                     }
@@ -951,7 +951,7 @@ fun RootScaffold(
                                 store = store,
                                 botId = selId,
                                 compact = false,
-                                onOpenDesktop = { router.openDesktop(it) },
+                                onOpenDesktop = { target, targetBotId -> router.openDesktop(target, botId = targetBotId ?: selId) },
                                 onOpenStage = { router.openLatestStage(it, store.bots.firstOrNull { b -> b.id == it }?.latestStage) },
                                 onOpenStageRef = { id, ref -> router.openStageRef(id, ref) },
                                 hasUnreadLatestStage = router.hasUnreadLatestStage(selId),

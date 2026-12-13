@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"bot-hub/internal/desktop"
+	"bot-hub/internal/tunnel"
 )
 
 const (
@@ -65,7 +66,7 @@ func normalizeIPKey(ip net.IP) string {
 }
 
 func isSameMachineDirectIP(r *http.Request) bool {
-	if r == nil || viaTailcat(r) {
+	if r == nil || viaTailcat(r) || viaTailscale(r) || tunnel.ViaTunnel(r) {
 		return false
 	}
 	if strings.TrimSpace(r.Header.Get("X-Forwarded-For")) != "" ||
@@ -142,7 +143,7 @@ func normalizeClientPlatformOS(raw string) string {
 	}
 }
 
-func isSameMachineInteractiveClient(r *http.Request) bool {
+func isNonMobileClient(r *http.Request) bool {
 	if r == nil {
 		return false
 	}
@@ -154,10 +155,16 @@ func isSameMachineInteractiveClient(r *http.Request) bool {
 	if platOS == "ios" || platOS == "android" {
 		return false
 	}
-	ua := r.UserAgent()
-	if isMobileUserAgent(ua) {
+	return !isMobileUserAgent(r.UserAgent())
+}
+
+func isSameMachineInteractiveClient(r *http.Request) bool {
+	if !isNonMobileClient(r) {
 		return false
 	}
+	client := strings.ToLower(strings.TrimSpace(r.Header.Get("X-Pebble-Client")))
+	platOS := normalizeClientPlatformOS(r.Header.Get(headerClientPlatform))
+	ua := r.UserAgent()
 	if platOS != "" {
 		if platOS != runtime.GOOS {
 			return false
@@ -179,6 +186,18 @@ func isSameMachineInteractiveClient(r *http.Request) bool {
 	return false
 }
 
+func (s *HTTPServer) isSameHostInteractiveClient(r *http.Request) bool {
+	if r == nil || !isNonMobileClient(r) {
+		return false
+	}
+	selfHostID := strings.TrimSpace(s.selfHostID())
+	clientHostID := strings.TrimSpace(r.Header.Get(headerClientHostID))
+	if clientHostID != "" && selfHostID != "" {
+		return strings.EqualFold(clientHostID, selfHostID)
+	}
+	return isSameMachineInteractiveClient(r)
+}
+
 func (s *HTTPServer) localDefaultIsVirtual() bool {
 	if s == nil {
 		return false
@@ -191,7 +210,7 @@ func (s *HTTPServer) localDefaultIsVirtual() bool {
 }
 
 func (s *HTTPServer) isSelfControlTarget(r *http.Request, target string) bool {
-	if r == nil {
+	if r == nil || !isNonMobileClient(r) {
 		return false
 	}
 	spec := desktop.ParseTarget(target)
@@ -206,13 +225,7 @@ func (s *HTTPServer) isSelfControlTarget(r *http.Request, target string) bool {
 		if s.localDefaultIsVirtual() {
 			return false
 		}
-		if isSameMachineInteractiveClient(r) {
-			return true
-		}
-		if clientHostID != "" && selfHostID != "" && strings.EqualFold(clientHostID, selfHostID) {
-			return true
-		}
-		return false
+		return s.isSameHostInteractiveClient(r)
 	}
 	if spec.IsPeerHost(selfHostID) {
 		return clientHostID != "" && strings.EqualFold(clientHostID, spec.HostID)

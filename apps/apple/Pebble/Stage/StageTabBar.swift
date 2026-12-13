@@ -17,6 +17,8 @@ struct StageTabBar: View {
     @State private var selectionFeedback = 0
 
     var body: some View {
+        let pillVerticalInset: CGFloat = platformIsTouch ? 5 : 0
+        let pillCornerRadius: CGFloat = platformIsTouch ? 9 : 8
         ScrollViewReader { proxy in
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 2) {
@@ -40,14 +42,14 @@ struct StageTabBar: View {
                                         .font(AppFont.font(.secondary, weight: active ? .semibold : .medium))
                                         .foregroundStyle(active ? p.text : p.text2)
                                         .lineLimit(1)
+                                        .truncationMode(.tail)
                                 }
-                                .padding(.leading, 10)
-                                .padding(.trailing, tab.closable ? 4 : 10)
+                                .padding(.leading, 12)
+                                .padding(.trailing, tab.closable ? 0 : 12)
                                 .frame(minHeight: platformMinHitTarget)
                                 .contentShape(Rectangle())
                             }
-                            .buttonStyle(HubListRowButtonStyle(selected: active, cornerRadius: 10))
-                            .hubHoverEffect()
+                            .buttonStyle(StageTabTriggerButtonStyle())
                             .accessibilityAddTraits(active ? .isSelected : [])
 
                             if tab.closable {
@@ -62,17 +64,19 @@ struct StageTabBar: View {
                                         .frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget)
                                         .contentShape(Rectangle())
                                 }
-                                .buttonStyle(.plain)
-                                .hubHoverEffect()
+                                .buttonStyle(StageTabTriggerButtonStyle())
+                                .layoutPriority(1)
                                 .accessibilityLabel("\(hub.t("stageCloseTab")): \(tab.title)")
                                 .help("\(hub.t("stageCloseTab")): \(tab.title)")
                             }
                         }
                         .frame(maxWidth: 230)
                         .background(
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            RoundedRectangle(cornerRadius: pillCornerRadius, style: .continuous)
                                 .fill(active ? p.s1 : (hovered ? p.s1.opacity(0.55) : Color.clear))
+                                .padding(.vertical, pillVerticalInset)
                         )
+                        .hubHoverEffect()
                         .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: active)
                         .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: hovered)
                         .onHover { over in
@@ -97,16 +101,16 @@ struct StageTabBar: View {
                             .dynamicTypeSize(...DynamicTypeSize.xLarge)
                             .foregroundStyle(p.text2)
                             .frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget)
-                            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            .contentShape(Rectangle())
                     }
-                    .buttonStyle(HubListRowButtonStyle(cornerRadius: 8))
+                    .buttonStyle(StageTabAddButtonStyle(cornerRadius: pillCornerRadius, inset: pillVerticalInset))
                     .hubHoverEffect()
                     .padding(.leading, 2)
                     .help(hub.t("stageOpenNewTab"))
                     .accessibilityLabel(hub.t("stageOpenNewTab"))
                 }
                 .padding(.horizontal, 12)
-                .padding(.vertical, 2)
+                .padding(.vertical, platformIsTouch ? 2 : 6)
             }
             .onChange(of: activeTabId) { _, nextId in
                 guard !nextId.isEmpty else { return }
@@ -126,5 +130,39 @@ struct StageTabBar: View {
             Rectangle().fill(p.s2).frame(height: 0.5)
         }
         .sensoryFeedback(.selection, trigger: selectionFeedback)
+    }
+}
+
+private struct StageTabTriggerButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .opacity(configuration.isPressed ? 0.68 : 1)
+            .animation(.easeOut(duration: 0.1), value: configuration.isPressed)
+    }
+}
+
+private struct StageTabAddButtonStyle: ButtonStyle {
+    @Environment(\.palette) private var p
+    var cornerRadius: CGFloat
+    var inset: CGFloat
+    @State private var hovering = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        let fill: Color = if configuration.isPressed {
+            p.s1
+        } else if hovering {
+            p.s1.opacity(0.65)
+        } else {
+            Color.clear
+        }
+        configuration.label
+            .background(
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .fill(fill)
+                    .padding(inset)
+            )
+            .animation(.easeOut(duration: 0.12), value: hovering)
+            .animation(.easeOut(duration: 0.1), value: configuration.isPressed)
+            .onHover { hovering = $0 }
     }
 }

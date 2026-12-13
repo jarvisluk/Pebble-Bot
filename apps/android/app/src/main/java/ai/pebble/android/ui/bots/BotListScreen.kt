@@ -40,6 +40,7 @@ import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -122,7 +123,7 @@ fun BotListScreen(
     onDeletedBot: (String) -> Unit,
     onOpenSettings: () -> Unit,
     onOpenRoutines: () -> Unit = onOpenSettings,
-    onOpenDesktop: (String) -> Unit,
+    onOpenDesktop: (String, String?) -> Unit,
     onCreateBot: (() -> Unit)? = null,
 ) {
     val p = LocalPalette.current
@@ -415,41 +416,59 @@ fun BotListScreen(
             }
         }
 
-        val to = store.takeovers.firstOrNull()
+        val to = if (compact) store.takeovers.firstOrNull() else null
         if (to != null) {
+            val botLabel = to.botName.orEmpty().trim()
+            val titleText = if (botLabel.isEmpty()) store.t("takeoverTitle") else "${store.t("takeoverTitle")} · $botLabel"
+            val reasonText = to.reason.orEmpty().trim()
             item(key = "takeover_${to.id}") {
                 Surface(
-                    color = p.pink,
+                    color = p.s1,
                     shape = PebbleDimens.rowShape,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(bottom = 4.dp)
-                        .clip(PebbleDimens.rowShape)
-                        .clickable { onOpenDesktop(to.target ?: "local") },
+                        .padding(bottom = 4.dp),
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Icon(painterResource(PebbleIcons.PanTool), contentDescription = null, tint = p.pinkInk, modifier = Modifier.size(scaledIconDp(18.dp)))
-                        Text(
-                            text = store.t(
-                                "takeoverBanner",
-                                mapOf("bot" to (to.botName ?: to.botId ?: "Bot"), "reason" to to.reason.orEmpty()),
-                            ),
-                            color = p.pinkInk,
-                            fontSize = PebbleFont.secondary,
-                            fontWeight = FontWeight.Medium,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
+                        Icon(painterResource(PebbleIcons.PanTool), contentDescription = null, tint = p.busyInk, modifier = Modifier.size(scaledIconDp(16.dp)))
+                        Row(
                             modifier = Modifier.weight(1f),
-                        )
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text(
+                                text = titleText,
+                                color = p.text,
+                                fontSize = PebbleFont.secondary,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (reasonText.isNotEmpty()) {
+                                Text(
+                                    text = "·",
+                                    color = p.mute,
+                                    fontSize = PebbleFont.secondary,
+                                )
+                                Text(
+                                    text = reasonText,
+                                    color = p.text2,
+                                    fontSize = PebbleFont.secondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                        }
                         TextButton(
-                            onClick = { onOpenDesktop(to.target ?: "local") },
+                            onClick = { onOpenDesktop(to.target ?: "local", to.botId) },
                             contentPadding = PaddingValues(horizontal = 8.dp),
                         ) {
-                            Text(store.t("handleAction"), color = p.pinkInk, fontSize = PebbleFont.secondary, fontWeight = FontWeight.SemiBold)
+                            Text(store.t("handleAction"), color = p.text, fontSize = PebbleFont.secondary, fontWeight = FontWeight.SemiBold)
                         }
                     }
                 }
@@ -736,6 +755,7 @@ private fun SubBotTreeSection(
     onSelectRipple: (Ripple) -> Unit,
 ) {
     val p = LocalPalette.current
+    val scope = rememberCoroutineScope()
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -757,53 +777,127 @@ private fun SubBotTreeSection(
             tree.activeRipples.forEach { rp ->
                 val members = tree.tasksByRipple[rp.id].orEmpty().ifEmpty { rp.members.orEmpty() }
                 val selected = !compact && activeRippleId == rp.id
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(if (selected) p.sel else Color.Transparent)
-                        .clickable { onSelectRipple(rp) }
-                        .padding(horizontal = 8.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(scaledIconDp(24.dp, maxScale = 1.35f))
-                            .clip(CircleShape)
-                            .background(p.s1),
-                        contentAlignment = Alignment.Center,
+                val isIdle = rp.id in tree.idleRippleIds
+                if (isIdle) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        Icon(
-                            painter = painterResource(PebbleIcons.Hub),
-                            contentDescription = null,
-                            tint = p.text2,
-                            modifier = Modifier.size(scaledIconDp(14.dp, maxScale = 1.35f)),
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (selected) p.sel else Color.Transparent)
+                                .clickable { onSelectRipple(rp) }
+                                .padding(horizontal = 8.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(scaledIconDp(24.dp, maxScale = 1.35f))
+                                    .clip(CircleShape)
+                                    .background(p.s1),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    painter = painterResource(PebbleIcons.Hub),
+                                    contentDescription = null,
+                                    tint = p.mute,
+                                    modifier = Modifier.size(scaledIconDp(14.dp, maxScale = 1.35f)),
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = rp.displayTitle,
+                                    color = p.text2,
+                                    fontSize = PebbleFont.secondary,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = if (members.isEmpty()) {
+                                        store.t("subBotIdleBadge")
+                                    } else {
+                                        "${store.t("subBotIdleBadge")} · ${store.t("subBotIdleMembersHint", mapOf("n" to members.size))}"
+                                    },
+                                    color = p.mute,
+                                    fontSize = PebbleFont.caption,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                scope.launch {
+                                    runCatching {
+                                        store.updateRipple(rp.id, status = "completed", cleanupWorktrees = true)
+                                    }
+                                }
+                            },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        ) {
+                            Text(
+                                text = store.t("subBotEndAction"),
+                                fontSize = PebbleFont.caption,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (selected) p.sel else Color.Transparent)
+                            .clickable { onSelectRipple(rp) }
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(scaledIconDp(24.dp, maxScale = 1.35f))
+                                .clip(CircleShape)
+                                .background(p.s1),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                painter = painterResource(PebbleIcons.Hub),
+                                contentDescription = null,
+                                tint = p.text2,
+                                modifier = Modifier.size(scaledIconDp(14.dp, maxScale = 1.35f)),
+                            )
+                        }
+                        Text(
+                            text = rp.displayTitle,
+                            color = p.text,
+                            fontSize = PebbleFont.secondary,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            text = "${rp.activeCount ?: 0}/${members.size}",
+                            color = p.mute,
+                            fontFamily = MonoFont,
+                            fontSize = PebbleFont.caption,
                         )
                     }
-                    Text(
-                        text = rp.displayTitle,
-                        color = p.text,
-                        fontSize = PebbleFont.secondary,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Text(
-                        text = "${rp.activeCount ?: 0}/${members.size}",
-                        color = p.mute,
-                        fontFamily = MonoFont,
-                        fontSize = PebbleFont.caption,
-                    )
-                }
-                members.forEach { tk ->
-                    SubBotTreeRow(
-                        store = store,
-                        task = tk,
-                        selected = !compact && activeTaskId == tk.id,
-                        onClick = { onSelectSubBot(tk) },
-                    )
+                    members.forEach { tk ->
+                        SubBotTreeRow(
+                            store = store,
+                            task = tk,
+                            selected = !compact && activeTaskId == tk.id,
+                            onClick = { onSelectSubBot(tk) },
+                        )
+                    }
                 }
             }
             tree.standalone.forEach { tk ->
@@ -933,8 +1027,7 @@ private fun BotListRow(
     val hasApproval = store.approvals.any { it.botId == bot.id }
     val hasQuestion = store.questions.any { it.botId == bot.id }
     val previewColor = when {
-        hasTakeover -> p.danger
-        hasApproval || hasQuestion || bot.isBusy -> p.busyInk
+        hasTakeover || hasApproval || hasQuestion || bot.isBusy -> p.busyInk
         bot.routineErrorCount > 0 -> p.danger
         lastMsg != null -> p.text2
         else -> p.mute

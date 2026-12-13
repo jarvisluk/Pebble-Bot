@@ -176,7 +176,7 @@ internal fun ChatTopBar(
     compact: Boolean,
     inDesktopSidebar: Boolean,
     onBack: (() -> Unit)?,
-    onOpenDesktop: (String) -> Unit,
+    onOpenDesktop: (String, String?) -> Unit,
     onOpenStage: (String) -> Unit,
     hasUnreadLatestStage: Boolean = false,
     onToggleDetail: (() -> Unit)?,
@@ -195,7 +195,7 @@ internal fun ChatTopBar(
             ?: store.takeovers.firstOrNull()?.target?.takeIf { it.isNotEmpty() }
             ?: store.activeDesktopTarget.target.takeIf { it.isNotEmpty() }
             ?: "local"
-        onOpenDesktop(toTarget)
+        onOpenDesktop(toTarget, botId)
     }
 
     if (inDesktopSidebar) {
@@ -297,29 +297,82 @@ internal fun ChatTopBar(
                 }
             },
             actions = {
-                IconButton(onClick = { onOpenStage(botId) }) {
-                    BadgedBox(
-                        badge = {
-                            if (hasUnreadLatestStage) {
-                                Badge(containerColor = p.busy)
-                            }
-                        },
+                val subSummary = subBotHeaderSummary(store.tasks[botId].orEmpty())
+                val stageDesc = when {
+                    subSummary.blockedCount > 0 -> "${store.t("stageOpenWorkspace")} · ${store.t("subBotBlockedCount", mapOf("n" to subSummary.blockedCount))}"
+                    subSummary.runningCount > 0 -> "${store.t("stageOpenWorkspace")} · ${store.t("subBotRunningCount", mapOf("n" to subSummary.runningCount))}"
+                    else -> store.t(if (bot?.latestStage != null) "stageLatestTab" else "stageOpenWorkspace")
+                }
+                if (subSummary.blockedCount > 0 || subSummary.runningCount > 0) {
+                    val isBlocked = subSummary.blockedCount > 0
+                    TextButton(
+                        onClick = { onOpenStage(botId) },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        colors = ButtonDefaults.textButtonColors(
+                            containerColor = if (isBlocked) p.busy.copy(alpha = 0.16f) else p.s1,
+                            contentColor = if (isBlocked) p.busyInk else p.text,
+                        ),
                     ) {
-                        Icon(
-                            painter = painterResource(PebbleIcons.WebAsset),
-                            contentDescription = store.t(if (bot?.latestStage != null) "stageLatestTab" else "stageOpenWorkspace"),
-                            tint = p.text,
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Icon(
+                                painter = painterResource(PebbleIcons.WebAsset),
+                                contentDescription = stageDesc,
+                                tint = if (isBlocked) p.busyInk else p.text,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(if (isBlocked) p.busy else p.sageInk),
+                            )
+                            Text(
+                                text = if (isBlocked) {
+                                    store.t("subBotBlockedCount", mapOf("n" to subSummary.blockedCount))
+                                } else {
+                                    "${subSummary.runningCount}"
+                                },
+                                color = if (isBlocked) p.busyInk else p.text,
+                                fontSize = PebbleFont.caption,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                } else {
+                    IconButton(onClick = { onOpenStage(botId) }) {
+                        BadgedBox(
+                            badge = {
+                                if (hasUnreadLatestStage) {
+                                    Badge(containerColor = p.busy)
+                                }
+                            },
+                        ) {
+                            Icon(
+                                painter = painterResource(PebbleIcons.WebAsset),
+                                contentDescription = stageDesc,
+                                tint = p.text,
+                            )
+                        }
                     }
                 }
                 if (compact) {
                     if (store.takeovers.isNotEmpty()) {
                         IconButton(onClick = { openBotDesktop() }) {
-                            Icon(
-                                painter = painterResource(PebbleIcons.Warning),
-                                contentDescription = store.t("remoteDesktop"),
-                                tint = p.busyInk,
-                            )
+                            BadgedBox(
+                                badge = {
+                                    Badge(containerColor = p.busy)
+                                },
+                            ) {
+                                Icon(
+                                    painter = painterResource(PebbleIcons.DesktopWindows),
+                                    contentDescription = store.t("remoteDesktop"),
+                                    tint = p.text,
+                                )
+                            }
                         }
                     }
                     Box {
@@ -355,7 +408,7 @@ internal fun ChatTopBar(
                                 text = { Text(store.t("remoteDesktop"), color = p.text) },
                                 leadingIcon = {
                                     Icon(
-                                        painter = painterResource(if (store.takeovers.isEmpty()) PebbleIcons.DesktopWindows else PebbleIcons.Warning),
+                                        painter = painterResource(PebbleIcons.DesktopWindows),
                                         contentDescription = null,
                                         tint = if (store.takeovers.isEmpty()) p.text2 else p.busyInk,
                                     )
@@ -406,11 +459,19 @@ internal fun ChatTopBar(
                         }
                     }
                     IconButton(onClick = { openBotDesktop() }) {
-                        Icon(
-                            painter = painterResource(if (store.takeovers.isEmpty()) PebbleIcons.DesktopWindows else PebbleIcons.Warning),
-                            contentDescription = store.t("remoteDesktop"),
-                            tint = if (store.takeovers.isEmpty()) p.text else p.busyInk,
-                        )
+                        BadgedBox(
+                            badge = {
+                                if (store.takeovers.isNotEmpty()) {
+                                    Badge(containerColor = p.busy)
+                                }
+                            },
+                        ) {
+                            Icon(
+                                painter = painterResource(PebbleIcons.DesktopWindows),
+                                contentDescription = store.t("remoteDesktop"),
+                                tint = p.text,
+                            )
+                        }
                     }
                     if (onToggleDetail != null) {
                         IconButton(onClick = onToggleDetail) {
@@ -427,8 +488,9 @@ internal fun ChatTopBar(
 internal fun ChatStatusBanners(
     store: PebbleStore,
     pal: ai.pebble.android.ui.theme.BotAccent,
+    botId: String = "",
     inDesktopSidebar: Boolean,
-    onOpenDesktop: (String) -> Unit,
+    onOpenDesktop: (String, String?) -> Unit,
 ) {
     val p = LocalPalette.current
     val scope = rememberCoroutineScope()
@@ -474,7 +536,7 @@ internal fun ChatStatusBanners(
                 modifier = Modifier.weight(1f),
             )
             TextButton(
-                onClick = { onOpenDesktop(store.activeDesktopTarget.target) },
+                onClick = { onOpenDesktop(store.activeDesktopTarget.target, botId) },
                 contentPadding = PaddingValues(horizontal = 6.dp),
             ) {
                 Text(store.t("desktopShort"), fontSize = PebbleFont.secondary, color = p.accent)
@@ -489,36 +551,91 @@ internal fun ChatStatusBanners(
     }
     val to = store.takeovers.firstOrNull()
     if (to != null) {
-        Row(
+        var expanded by remember(to.id) { mutableStateOf(false) }
+        val botLabel = to.botName.orEmpty().trim()
+        val showBotSuffix = botLabel.isNotEmpty() && to.botId != botId
+        val titleText = if (showBotSuffix) "${store.t("takeoverTitle")} · $botLabel" else store.t("takeoverTitle")
+        val reasonText = to.reason.orEmpty().trim()
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(p.pink)
-                .padding(horizontal = 16.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                .background(p.card),
         ) {
-            Icon(painterResource(PebbleIcons.PanTool), contentDescription = null, tint = p.pinkInk, modifier = Modifier.size(16.dp))
-            Text(
-                text = store.t("takeoverInline", mapOf("reason" to to.reason.orEmpty())),
-                color = p.pinkInk,
-                fontSize = PebbleFont.body,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-            OutlinedButton(
-                onClick = { onOpenDesktop(to.target ?: "local") },
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text(store.t("handleAction"), fontSize = PebbleFont.secondary, color = p.pinkInk)
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(enabled = reasonText.isNotEmpty()) { expanded = !expanded }
+                        .padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(painterResource(PebbleIcons.PanTool), contentDescription = null, tint = p.busyInk, modifier = Modifier.size(16.dp))
+                    Text(
+                        text = titleText,
+                        color = p.text,
+                        fontSize = PebbleFont.secondary,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (!expanded && reasonText.isNotEmpty()) {
+                        Text(
+                            text = "·",
+                            color = p.mute,
+                            fontSize = PebbleFont.secondary,
+                        )
+                        Text(
+                            text = reasonText,
+                            color = p.text2,
+                            fontSize = PebbleFont.secondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    if (reasonText.isNotEmpty()) {
+                        Icon(
+                            painter = painterResource(if (expanded) PebbleIcons.ExpandLess else PebbleIcons.ExpandMore),
+                            contentDescription = null,
+                            tint = p.mute,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                }
+                OutlinedButton(
+                    onClick = { onOpenDesktop(to.target ?: "local", to.botId) },
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                ) {
+                    Text(store.t("handleAction"), fontSize = PebbleFont.secondary, color = p.text)
+                }
+                Button(
+                    onClick = { scope.launch { runCatching { store.resolveTakeover(to.id) } } },
+                    colors = ButtonDefaults.buttonColors(containerColor = pal.accent, contentColor = pal.onAccent),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                ) {
+                    Text(store.t("resumeShort"), fontSize = PebbleFont.secondary)
+                }
             }
-            Button(
-                onClick = { scope.launch { runCatching { store.resolveTakeover(to.id) } } },
-                colors = ButtonDefaults.buttonColors(containerColor = pal.accent, contentColor = pal.onAccent),
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-            ) {
-                Text(store.t("resumeShort"), fontSize = PebbleFont.secondary)
+            if (expanded && reasonText.isNotEmpty()) {
+                Text(
+                    text = reasonText,
+                    color = p.text2,
+                    fontSize = PebbleFont.secondary,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 38.dp, end = 16.dp, bottom = 10.dp),
+                )
             }
+            HorizontalDivider(thickness = 0.5.dp, color = p.s2)
         }
     }
 }

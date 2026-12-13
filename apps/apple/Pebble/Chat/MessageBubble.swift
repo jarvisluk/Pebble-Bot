@@ -163,6 +163,7 @@ struct MessageBubble: View {
     var bubbleColor: Color? = nil
     var botId: String = ""
     var inSidebar: Bool = false
+    var suppressedTaskFooterIds: Set<String> = []
     var onPreviewMedia: ((MessageMedia) -> Void)? = nil
 
     var body: some View {
@@ -259,7 +260,7 @@ struct MessageBubble: View {
                     if !meta.isEmpty {
                         Text(meta.joined(separator: " · ")).font(AppFont.font(.caption)).foregroundStyle(p.mute)
                     }
-                    if let ref = msg.stage, ref.resolvedKind == .task, let tid = ref.taskId, !tid.isEmpty {
+                    if let ref = msg.stage, ref.resolvedKind == .task, let tid = ref.taskId, !tid.isEmpty, !suppressedTaskFooterIds.contains(tid) {
                         let targetBotId = (msg.botId ?? "").isEmpty ? botId : msg.botId!
                         let liveTask = (hub.tasks[targetBotId] ?? []).first(where: { $0.id == tid })
                         let statusRaw = liveTask?.status ?? (ref.subtitle ?? "completed")
@@ -354,9 +355,19 @@ struct MessageBubble: View {
         case "stage":
             if let ref = msg.stage {
                 let targetBotId = (msg.botId ?? "").isEmpty ? botId : msg.botId!
+                let isSubBotRef = (ref.resolvedKind == .task && !(ref.taskId ?? "").isEmpty)
+                    || (ref.resolvedKind == .ripple && !(ref.rippleId ?? "").isEmpty)
                 HStack {
-                    StageJumpCard(ref: ref, inSidebar: inSidebar) {
-                        router.openStage(botId: targetBotId, ref: ref)
+                    if isSubBotRef {
+                        SubBotTimelineCard(
+                            botId: targetBotId,
+                            stageRef: ref,
+                            inSidebar: inSidebar
+                        )
+                    } else {
+                        StageJumpCard(ref: ref, inSidebar: inSidebar) {
+                            router.openStage(botId: targetBotId, ref: ref)
+                        }
                     }
                     Spacer(minLength: 0)
                 }
@@ -416,6 +427,7 @@ struct AgentReplyBubble: View {
     var msg: ChatMessage
     var botId: String = ""
     var inSidebar: Bool = false
+    var suppressedTaskFooterIds: Set<String> = []
     var onPreviewMedia: ((MessageMedia) -> Void)? = nil
 
     private var expanded: Bool {

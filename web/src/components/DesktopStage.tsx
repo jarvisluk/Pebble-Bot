@@ -28,6 +28,15 @@ import {
   desktopStateToI18nKey,
   isSelfControlDesktopTarget,
 } from './desktop/desktopV2Protocol';
+import {
+  INITIAL_STICKY_MODS,
+  INITIAL_VIEWPORT,
+  extractShortcutKeyDelta,
+  hasAnyStickyModifier,
+  isViewportZoomed,
+  type DesktopStickyModifiers,
+  type DesktopViewportState,
+} from './desktop/desktopInteraction';
 import { useDesktopControl } from './desktop/useDesktopControl';
 import { useDesktopInput } from './desktop/useDesktopInput';
 import { useDesktopStream } from './desktop/useDesktopStream';
@@ -98,8 +107,10 @@ export const DesktopStage: React.FC<DesktopStageProps> = ({
   const [selectedWindowId, setSelectedWindowId] = useState('');
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [zoom1, setZoom1] = useState(false);
+  const [viewport, setViewport] = useState<DesktopViewportState>(INITIAL_VIEWPORT);
   const [typePopOpen, setTypePopOpen] = useState(false);
   const [typeDraft, setTypeDraft] = useState('');
+  const [stickyMods, setStickyMods] = useState<DesktopStickyModifiers>(INITIAL_STICKY_MODS);
   const [fps, setFps] = useState(0);
   const [rtt, setRtt] = useState(0);
   const [resLabel, setResLabel] = useState('—');
@@ -115,6 +126,9 @@ export const DesktopStage: React.FC<DesktopStageProps> = ({
   const [serverFlaggedSelfControl, setServerFlaggedSelfControl] = useState(false);
 
   const stageRef = useRef<HTMLDivElement>(null);
+  const viewportContainerRef = useRef<HTMLDivElement>(null);
+  const viewportRef = useRef<DesktopViewportState>(INITIAL_VIEWPORT);
+  const lastTypeClosedAtRef = useRef(0);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const typeInRef = useRef<HTMLInputElement>(null);
   const fsStateRef = useRef<DesktopFullscreenState>({
@@ -156,6 +170,9 @@ export const DesktopStage: React.FC<DesktopStageProps> = ({
     setSetupErr('');
     setViewOnlyDialogOpen(false);
     setServerFlaggedSelfControl(false);
+    setViewport(INITIAL_VIEWPORT);
+    viewportRef.current = INITIAL_VIEWPORT;
+    setStickyMods(INITIAL_STICKY_MODS);
     frameRef.current = null;
   }, [target]);
 
@@ -268,6 +285,21 @@ export const DesktopStage: React.FC<DesktopStageProps> = ({
         notifyScreenRecordingDeniedRef.current();
       }
     },
+    onFocusEditable: (editable) => {
+      if (!editable) return;
+      const isCoarse =
+        typeof window !== 'undefined' &&
+        typeof window.matchMedia === 'function' &&
+        window.matchMedia('(pointer: coarse)').matches;
+      if (!isCoarse) return;
+      if (Date.now() - lastTypeClosedAtRef.current < 1200) return;
+      setTypePopOpen((prev) => {
+        if (!prev) {
+          window.setTimeout(() => typeInRef.current?.focus(), 0);
+        }
+        return true;
+      });
+    },
     onUnsupportedCap,
   });
 
@@ -373,6 +405,9 @@ export const DesktopStage: React.FC<DesktopStageProps> = ({
     control,
     isV2ControlActive: control.connected && !inputReadOnly,
     readOnly: inputReadOnly,
+    viewportContainerRef,
+    viewportRef,
+    onViewportChange: setViewport,
   });
 
   const otherTargets = targets.filter(
@@ -387,6 +422,13 @@ export const DesktopStage: React.FC<DesktopStageProps> = ({
   const firstOtherTarget = otherTargets[0] || null;
 
   const activeTakeover = takeovers.find((to) => to.target === target) || null;
+  const [expandedTakeoverId, setExpandedTakeoverId] = useState<string | null>(null);
+  const activeTakeoverBotLabel = (activeTakeover?.botName || '').trim();
+  const activeTakeoverTitle = activeTakeoverBotLabel
+    ? `${t('takeoverTitle')} · ${activeTakeoverBotLabel}`
+    : t('takeoverTitle');
+  const activeTakeoverReason = (activeTakeover?.reason || '').trim();
+  const activeTakeoverExpanded = Boolean(activeTakeover && expandedTakeoverId === activeTakeover.id);
   const effectiveRtt = rtt || control.controlRttMs;
   const effectiveRes =
     resLabel && resLabel !== '—'
@@ -545,20 +587,62 @@ export const DesktopStage: React.FC<DesktopStageProps> = ({
     } catch {}
   };
 
+  const sendKeyWithSticky = (key: string, code: string) => {
+    const mods = stickyMods;
+    if (hasAnyStickyModifier(mods)) {
+      setStickyMods(INITIAL_STICKY_MODS);
+    }
+    sendInput({
+      kind: 'key',
+      key,
+      code,
+      ...(mods.ctrl ? { ctrl: true } : {}),
+      ...(mods.alt ? { alt: true } : {}),
+      ...(mods.meta ? { meta: true } : {}),
+      ...(mods.shift ? { shift: true } : {}),
+    });
+  };
+
+  const pasteClipboardText = async () => {
+    try {
+      const txt = await navigator.clipboard?.readText();
+      if (!txt) return;
+      control.sendClipboardSet(txt);
+      sendInput({ kind: 'text', text: txt });
+    } catch {}
+  };
+
   const submitText = () => {
-    if (!typeDraft) return;
+    if (!typeDraft) {
+      sendKeyWithSticky('Return', 'Enter');
+      return;
+    }
     sendInput({ kind: 'text', text: typeDraft });
     setTypeDraft('');
   };
 
+  const isRemoteMac = control.platform.toLowerCase().includes('darwin');
+  const isTouchZoomed = isViewportZoomed(viewport);
+
   return (
     <section id="deskPane" className="desk-pane" aria-label={t('remoteDesktop')} hidden={!open}>
       <div ref={stageRef} id="deskStage" className="desk-stage">
-        <div id="deskViewport" className={`desk-viewport${zoom1 ? ' zoom1' : ''}`}>
+        <div
+          ref={viewportContainerRef}
+          id="deskViewport"
+          className={`desk-viewport${zoom1 ? ' zoom1' : ''}`}
+        >
           <canvas
             ref={canvasRef}
             id="deskCanvas"
             className={`desk-media${showDimmedCanvas ? ' dimmed' : ''}${inputReadOnly ? ' readonly' : ''}`}
+            style={
+              isTouchZoomed
+                ? {
+                    transform: `translate(${viewport.offsetX}px, ${viewport.offsetY}px) scale(${viewport.scale})`,
+                  }
+                : undefined
+            }
             tabIndex={inputReadOnly ? -1 : 0}
             data-desk-stage=""
             {...(inputReadOnly
@@ -711,7 +795,13 @@ export const DesktopStage: React.FC<DesktopStageProps> = ({
                   }}
                 >
                   {targets.map((tr) => {
-                    const baseLabel = tr.id === 'local' ? t('localDesktopName') : tr.name;
+                    const rawName = (tr.name || '').trim();
+                    const baseLabel =
+                      rawName && rawName !== 'This Device'
+                        ? rawName
+                        : tr.id === 'local'
+                          ? t('localDesktopName')
+                          : tr.id;
                     const isSelfOpt = isSelfControlDesktopTarget(tr.id, {
                       selfHostId,
                       clientSameHost,
@@ -845,18 +935,74 @@ export const DesktopStage: React.FC<DesktopStageProps> = ({
           )}
 
           {activeTakeover && (
-            <div id="deskAlert" className="d-pill top-alert takeover">
-              <span id="deskAlertText" className="text-wrap-word">
-                {t('deskAlertTakeover', { reason: activeTakeover.reason })}
-              </span>
-              <button
-                type="button"
-                id="deskAlertBtn"
-                className="btn go"
-                onClick={() => void onResolveTakeover(activeTakeover)}
-              >
-                {t('resumeAI')}
-              </button>
+            <div
+              id="deskAlert"
+              className={`d-pill top-alert takeover${activeTakeoverExpanded ? ' expanded' : ''}`}
+            >
+              <div className="d-takeover-row">
+                <button
+                  type="button"
+                  className="d-takeover-trigger"
+                  aria-expanded={activeTakeoverExpanded}
+                  title={activeTakeoverReason || activeTakeoverTitle}
+                  onClick={() => {
+                    if (!activeTakeoverReason) return;
+                    setExpandedTakeoverId((cur) => (cur === activeTakeover.id ? null : activeTakeover.id));
+                  }}
+                >
+                  <svg
+                    className="d-takeover-ico"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    aria-hidden="true"
+                  >
+                    <path d="M18 11V6a2 2 0 0 0-4 0v4" />
+                    <path d="M14 10V4a2 2 0 0 0-4 0v6" />
+                    <path d="M10 10.5V6a2 2 0 0 0-4 0v8" />
+                    <path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.9-5.7-2.8L3.4 14a2 2 0 0 1 3.1-2.5L6 12" />
+                  </svg>
+                  <span className="d-takeover-title">{activeTakeoverTitle}</span>
+                  {!activeTakeoverExpanded && activeTakeoverReason && (
+                    <>
+                      <span className="d-takeover-sep" aria-hidden="true">·</span>
+                      <span id="deskAlertText" className="d-takeover-reason">
+                        {activeTakeoverReason}
+                      </span>
+                    </>
+                  )}
+                  {activeTakeoverReason && (
+                    <svg
+                      className="d-takeover-chev"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2.2"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      aria-hidden="true"
+                    >
+                      <path d="M6 9l6 6 6-6" />
+                    </svg>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  id="deskAlertBtn"
+                  className="btn go"
+                  onClick={() => void onResolveTakeover(activeTakeover)}
+                >
+                  {t('resumeAI')}
+                </button>
+              </div>
+              {activeTakeoverExpanded && activeTakeoverReason && (
+                <div id="deskAlertText" className="d-takeover-full text-wrap-word">
+                  {activeTakeoverReason}
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -933,25 +1079,113 @@ export const DesktopStage: React.FC<DesktopStageProps> = ({
 
         <div className="d-pill br">
           <div id="deskTypePop" className="d-type-pop" hidden={!typePopOpen}>
-            <input
-              ref={typeInRef}
-              id="deskTypeIn"
-              placeholder={t('deskTypePh')}
-              autoComplete="off"
-              value={typeDraft}
-              onChange={(e) => setTypeDraft(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
-                  e.preventDefault();
-                  submitText();
-                }
-              }}
-            />
-            <button type="button" id="deskTypeSend" className="d-btn on" onClick={submitText}>
-              {t('send')}
-            </button>
+            <div className="d-key-strip" role="toolbar" aria-label={t('textInput')}>
+              <button
+                type="button"
+                className={`d-key-chip${stickyMods.ctrl ? ' on' : ''}`}
+                aria-pressed={stickyMods.ctrl}
+                onClick={() => setStickyMods((m) => ({ ...m, ctrl: !m.ctrl }))}
+              >
+                {isRemoteMac ? '⌃' : 'Ctrl'}
+              </button>
+              <button
+                type="button"
+                className={`d-key-chip${stickyMods.alt ? ' on' : ''}`}
+                aria-pressed={stickyMods.alt}
+                onClick={() => setStickyMods((m) => ({ ...m, alt: !m.alt }))}
+              >
+                {isRemoteMac ? '⌥' : 'Alt'}
+              </button>
+              <button
+                type="button"
+                className={`d-key-chip${stickyMods.meta ? ' on' : ''}`}
+                aria-pressed={stickyMods.meta}
+                onClick={() => setStickyMods((m) => ({ ...m, meta: !m.meta }))}
+              >
+                {isRemoteMac ? '⌘' : 'Win'}
+              </button>
+              <button
+                type="button"
+                className={`d-key-chip${stickyMods.shift ? ' on' : ''}`}
+                aria-pressed={stickyMods.shift}
+                onClick={() => setStickyMods((m) => ({ ...m, shift: !m.shift }))}
+              >
+                ⇧
+              </button>
+              <button type="button" className="d-key-chip" onClick={() => sendKeyWithSticky('Escape', 'Escape')}>
+                Esc
+              </button>
+              <button type="button" className="d-key-chip" onClick={() => sendKeyWithSticky('Tab', 'Tab')}>
+                Tab
+              </button>
+              <button type="button" className="d-key-chip" aria-label="Arrow Left" onClick={() => sendKeyWithSticky('ArrowLeft', 'ArrowLeft')}>
+                ←
+              </button>
+              <button type="button" className="d-key-chip" aria-label="Arrow Up" onClick={() => sendKeyWithSticky('ArrowUp', 'ArrowUp')}>
+                ↑
+              </button>
+              <button type="button" className="d-key-chip" aria-label="Arrow Down" onClick={() => sendKeyWithSticky('ArrowDown', 'ArrowDown')}>
+                ↓
+              </button>
+              <button type="button" className="d-key-chip" aria-label="Arrow Right" onClick={() => sendKeyWithSticky('ArrowRight', 'ArrowRight')}>
+                →
+              </button>
+              <button type="button" className="d-key-chip" onClick={() => sendKeyWithSticky('Delete', 'Delete')}>
+                Del
+              </button>
+              <button type="button" className="d-key-chip" onClick={() => void pasteClipboardText()}>
+                {t('pasteClipboard')}
+              </button>
+            </div>
+            <div className="d-type-row">
+              <input
+                ref={typeInRef}
+                id="deskTypeIn"
+                placeholder={t('deskTypePh')}
+                autoComplete="off"
+                value={typeDraft}
+                onChange={(e) => {
+                  const next = e.target.value;
+                  if (hasAnyStickyModifier(stickyMods)) {
+                    const hit = extractShortcutKeyDelta(typeDraft, next);
+                    if (hit) {
+                      sendKeyWithSticky(hit.key, hit.code);
+                      return;
+                    }
+                  }
+                  setTypeDraft(next);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                    e.preventDefault();
+                    submitText();
+                  } else if (e.key === 'Backspace' && !typeDraft && !e.nativeEvent.isComposing) {
+                    e.preventDefault();
+                    sendKeyWithSticky('Backspace', 'Backspace');
+                  }
+                }}
+              />
+              <button type="button" id="deskTypeSend" className="d-btn on" onClick={submitText}>
+                {typeDraft ? t('send') : t('keyEnter')}
+              </button>
+            </div>
           </div>
           <div className="d-tools">
+            {isTouchZoomed && (
+              <button
+                type="button"
+                id="deskResetZoomBtn"
+                className="d-btn on"
+                title={t('deskResetZoom')}
+                aria-label={t('deskResetZoom')}
+                onClick={() => {
+                  viewportRef.current = INITIAL_VIEWPORT;
+                  setViewport(INITIAL_VIEWPORT);
+                }}
+              >
+                {`${Math.round(viewport.scale * 100)}%`}
+              </button>
+            )}
             {!inputReadOnly && (
               <button
                 type="button"
@@ -961,7 +1195,12 @@ export const DesktopStage: React.FC<DesktopStageProps> = ({
                 onClick={() => {
                   setTypePopOpen((v) => {
                     const next = !v;
-                    if (next) setTimeout(() => typeInRef.current?.focus(), 0);
+                    if (next) {
+                      setTimeout(() => typeInRef.current?.focus(), 0);
+                    } else {
+                      lastTypeClosedAtRef.current = Date.now();
+                      setStickyMods(INITIAL_STICKY_MODS);
+                    }
                     return next;
                   });
                 }}

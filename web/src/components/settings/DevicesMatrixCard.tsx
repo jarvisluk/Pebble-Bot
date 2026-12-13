@@ -148,6 +148,7 @@ function deriveFallbackPeers(status: ClusterStatus): MeshPeerView[] {
 interface DevicesMatrixCardProps {
   active: boolean;
   mesh?: MeshStatus | null;
+  clientSameHost?: boolean;
   refreshSeq?: number;
   lang: ResolvedLang;
   onToast: (msg: string) => void;
@@ -160,6 +161,7 @@ interface DevicesMatrixCardProps {
 export const DevicesMatrixCard: React.FC<DevicesMatrixCardProps> = ({
   active,
   mesh,
+  clientSameHost,
   refreshSeq = 0,
   lang,
   onToast,
@@ -418,6 +420,10 @@ export const DevicesMatrixCard: React.FC<DevicesMatrixCardProps> = ({
 
   const meshInfo = status.mesh || mesh;
   const selfPeer = resolvedPeers.find((p) => p.isSelf);
+  const isThisDevicePeer = (peer: MeshPeerView): boolean =>
+    typeof peer.isClientDevice === 'boolean'
+      ? peer.isClientDevice
+      : Boolean(peer.isSelf && clientSameHost === true);
   const selfVersion = status.version || selfPeer?.version || '';
   const selfCanUpdate = Boolean(selfPeer?.selfBundleSupported);
   const onlineCount = resolvedPeers.filter((p) => p.online).length;
@@ -610,7 +616,7 @@ export const DevicesMatrixCard: React.FC<DevicesMatrixCardProps> = ({
                       <div className="dev-chip-txt">
                         <div className="mesh-dev-title-row">
                           <span className="dev-chip-name">{peer.name}</span>
-                          {peer.isSelf && (
+                          {isThisDevicePeer(peer) && (
                             <span className="mp pin-pill">{t('meshThisDeviceBadge')}</span>
                           )}
                         </div>
@@ -661,7 +667,7 @@ export const DevicesMatrixCard: React.FC<DevicesMatrixCardProps> = ({
                       <div className="dev-chip-txt">
                         <div className="mesh-dev-title-row">
                           <span className="dev-chip-name">{peer.name}</span>
-                          {peer.isSelf && (
+                          {isThisDevicePeer(peer) && (
                             <span className="mp pin-pill">{t('meshThisDeviceBadge')}</span>
                           )}
                           <span className="mp">{t('meshScheduleOnDemand')}</span>
@@ -717,6 +723,7 @@ export const DevicesMatrixCard: React.FC<DevicesMatrixCardProps> = ({
 
       <PeerDetailDrawer
         peer={selectedPeer}
+        isThisDevice={selectedPeer ? isThisDevicePeer(selectedPeer) : false}
         autoIndex={selectedPeer ? autoPeers.findIndex((p) => p.id === selectedPeer.id) : -1}
         autoTotal={autoPeers.length}
         selfVersion={selfVersion}

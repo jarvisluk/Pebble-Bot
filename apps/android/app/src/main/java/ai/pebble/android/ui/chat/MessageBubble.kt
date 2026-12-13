@@ -167,6 +167,7 @@ fun MessageBubble(
     bubbleColor: Color? = null,
     botId: String = "",
     inSidebar: Boolean = false,
+    suppressedTaskFooterIds: Set<String> = emptySet(),
     onOpenStageRef: ((StageRef) -> Unit)? = null,
 ) {
     val p = LocalPalette.current
@@ -307,7 +308,9 @@ fun MessageBubble(
                             )
                         }
                         val taskStage = msg.stage?.takeIf {
-                            it.resolvedKind == ai.pebble.android.data.StageKind.TASK && !it.taskId.isNullOrBlank()
+                            it.resolvedKind == ai.pebble.android.data.StageKind.TASK &&
+                                !it.taskId.isNullOrBlank() &&
+                                it.taskId !in suppressedTaskFooterIds
                         }
                         if (taskStage != null) {
                             val tid = taskStage.taskId.orEmpty()
@@ -428,16 +431,29 @@ fun MessageBubble(
         "stage" -> {
             val st = msg.stage
             if (st != null) {
+                val targetBotId = msg.botId.orEmpty().ifEmpty { botId }
+                val isSubBotRef = (st.resolvedKind == ai.pebble.android.data.StageKind.TASK && !st.taskId.isNullOrBlank()) ||
+                    (st.resolvedKind == ai.pebble.android.data.StageKind.RIPPLE && !st.rippleId.isNullOrBlank())
                 Row(
                     modifier = modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.Start,
                 ) {
-                    StageJumpCard(
-                        store = store,
-                        ref = st,
-                        inSidebar = inSidebar,
-                        onOpen = { onOpenStageRef?.invoke(st) },
-                    )
+                    if (isSubBotRef) {
+                        SubBotTimelineCard(
+                            store = store,
+                            botId = targetBotId,
+                            stageRef = st,
+                            inSidebar = inSidebar,
+                            onOpenStageRef = onOpenStageRef,
+                        )
+                    } else {
+                        StageJumpCard(
+                            store = store,
+                            ref = st,
+                            inSidebar = inSidebar,
+                            onOpen = { onOpenStageRef?.invoke(st) },
+                        )
+                    }
                 }
             }
         }

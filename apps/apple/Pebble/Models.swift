@@ -1973,6 +1973,7 @@ struct MeshPeerItem: Decodable, Identifiable, Hashable {
     var id: String
     var name: String
     var isSelf: Bool
+    var isClientDevice: Bool? = nil
     var online: Bool
     var os: String?
     var arch: String?

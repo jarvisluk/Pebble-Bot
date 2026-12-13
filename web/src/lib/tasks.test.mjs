@@ -1,57 +1,76 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  activeTasksForStrip,
+  blockedTasksForDock,
   formatCloneAttributionLabel,
   formatTaskPlacement,
+  isRippleIdle,
   isSplitPlacementMode,
+  isSubBotBlocked,
+  isSubBotLive,
+  isSubBotRunning,
   isTaskActive,
   isTaskTerminal,
   isTaskWaiting,
   resolveRemoteDeviceName,
-  stripTasksWithRecent,
+  subBotHeaderSummary,
   taskDisplayTitle,
   taskElapsedMs,
   taskRoutingModeKey,
   taskStatusTone,
   tasksForStageLauncher,
   upsertTaskList,
+  visibleSubBotsForSidebar,
 } from './tasks.ts';
 import { translate } from './i18n.ts';
 
-test('activeTasksForStrip returns only active tasks and yields empty when idle', () => {
+test('blockedTasksForDock surfaces only human-blocked sub-bots in priority order and drops terminal/running tasks immediately', () => {
   const list = [
-    { id: 't1', botId: 'b1', kind: 'worker', prompt: 'p1', status: 'completed', deviceId: 'local', delivery: 'receipt', createdAt: '2026-11-26T10:00:00Z' },
-    { id: 't2', botId: 'b1', kind: 'worker', prompt: 'p2', status: 'running', deviceId: 'local', delivery: 'receipt', createdAt: '2026-11-26T10:01:00Z' },
-    { id: 't3', botId: 'b1', kind: 'worker', prompt: 'p3', status: 'waiting_approval', deviceId: 'mac-mini', delivery: 'receipt', createdAt: '2026-11-26T10:02:00Z' },
-    { id: 't4', botId: 'b1', kind: 'routine', prompt: 'p4', status: 'failed', deviceId: 'local', delivery: 'receipt', createdAt: '2026-11-26T10:03:00Z' },
+    { id: 'done', botId: 'b1', kind: 'worker', prompt: 'p0', status: 'completed', deviceId: 'local', delivery: 'receipt', createdAt: '2026-11-26T10:00:00Z', finishedAt: '2026-11-26T10:05:00Z' },
+    { id: 'failed', botId: 'b1', kind: 'worker', prompt: 'p1', status: 'failed', deviceId: 'local', delivery: 'receipt', createdAt: '2026-11-26T10:01:00Z', finishedAt: '2026-11-26T10:02:00Z' },
+    { id: 'running', botId: 'b1', kind: 'worker', prompt: 'p2', status: 'running', deviceId: 'local', delivery: 'receipt', createdAt: '2026-11-26T10:02:00Z' },
+    { id: 'quota', botId: 'b1', kind: 'worker', prompt: 'p3', status: 'paused_quota', deviceId: 'local', delivery: 'receipt', createdAt: '2026-11-26T10:03:00Z' },
+    { id: 'approval', botId: 'b1', kind: 'worker', prompt: 'p4', status: 'waiting_approval', deviceId: 'local', delivery: 'receipt', createdAt: '2026-11-26T10:04:00Z' },
+    { id: 'takeover', botId: 'b1', kind: 'desktop', prompt: 'p5', status: 'waiting_takeover', deviceId: 'local', delivery: 'receipt', createdAt: '2026-11-26T10:05:00Z' },
+    { id: 'sleep', botId: 'b1', kind: 'worker', prompt: 'p6', status: 'waiting', deviceId: 'local', delivery: 'receipt', createdAt: '2026-11-26T10:06:00Z' },
   ];
 
   assert.deepEqual(
-    activeTasksForStrip(list).map((x) => x.id),
-    ['t2', 't3']
+    blockedTasksForDock(list).map((x) => x.id),
+    ['takeover', 'approval', 'quota']
   );
 
-  const idleOnly = list.filter((x) => x.status === 'completed' || x.status === 'failed');
-  assert.equal(activeTasksForStrip(idleOnly).length, 0);
+  const nonBlockedOnly = list.filter((x) => !isSubBotBlocked(x.status));
+  assert.equal(blockedTasksForDock(nonBlockedOnly).length, 0);
+
+  const summary = subBotHeaderSummary(list);
+  assert.deepEqual(summary, { runningCount: 1, blockedCount: 3, totalLiveCount: 4 });
+  assert.equal(isSubBotRunning('running'), true);
+  assert.equal(isSubBotLive('waiting'), false);
+  assert.equal(isSubBotLive('completed'), false);
 });
 
-test('stripTasksWithRecent keeps recent completed and undismissed failed tasks', () => {
-  const now = Date.parse('2026-11-26T10:10:00Z');
-  const list = [
-    { id: 'old_done', botId: 'b1', kind: 'worker', prompt: 'p0', status: 'completed', deviceId: 'local', delivery: 'receipt', createdAt: '2026-11-26T09:00:00Z', finishedAt: '2026-11-26T09:05:00Z' },
-    { id: 'recent_done', botId: 'b1', kind: 'worker', prompt: 'p1', status: 'completed', deviceId: 'local', delivery: 'receipt', createdAt: '2026-11-26T10:00:00Z', finishedAt: '2026-11-26T10:05:00Z' },
-    { id: 'failed_old', botId: 'b1', kind: 'routine', prompt: 'p2', status: 'failed', deviceId: 'local', delivery: 'receipt', createdAt: '2026-11-26T08:00:00Z', finishedAt: '2026-11-26T08:01:00Z' },
-    { id: 'running_1', botId: 'b1', kind: 'worker', prompt: 'p3', status: 'running', deviceId: 'local', delivery: 'receipt', createdAt: '2026-11-26T10:09:00Z' },
+test('visibleSubBotsForSidebar excludes terminal and sleeping standalone tasks and marks all-sleeping ripples idle', () => {
+  const ripples = [
+    { id: 'r_live', botId: 'b1', title: 'Live Ripple', status: 'active', activeCount: 1, waitingCount: 1, createdAt: '2026-11-26T10:00:00Z' },
+    { id: 'r_idle', botId: 'b1', title: 'Idle Ripple', status: 'active', activeCount: 0, waitingCount: 2, createdAt: '2026-11-26T09:00:00Z' },
   ];
-  assert.deepEqual(
-    stripTasksWithRecent(list, new Set(), 6, now).map((x) => x.id),
-    ['running_1', 'recent_done', 'failed_old']
-  );
-  assert.deepEqual(
-    stripTasksWithRecent(list, new Set(['recent_done', 'failed_old']), 6, now).map((x) => x.id),
-    ['running_1']
-  );
+  const tasks = [
+    { id: 't_live', botId: 'b1', kind: 'worker', prompt: 'a', status: 'running', rippleId: 'r_live', deviceId: 'local', delivery: 'receipt', createdAt: '2026-11-26T10:01:00Z' },
+    { id: 't_wait_1', botId: 'b1', kind: 'worker', prompt: 'b', status: 'waiting', rippleId: 'r_idle', deviceId: 'local', delivery: 'receipt', createdAt: '2026-11-26T09:01:00Z' },
+    { id: 't_wait_2', botId: 'b1', kind: 'worker', prompt: 'c', status: 'waiting', rippleId: 'r_idle', deviceId: 'local', delivery: 'receipt', createdAt: '2026-11-26T09:02:00Z' },
+    { id: 't_solo_run', botId: 'b1', kind: 'worker', prompt: 'd', status: 'running', deviceId: 'local', delivery: 'receipt', createdAt: '2026-11-26T10:02:00Z' },
+    { id: 't_solo_sleep', botId: 'b1', kind: 'worker', prompt: 'e', status: 'waiting', deviceId: 'local', delivery: 'receipt', createdAt: '2026-11-26T10:03:00Z' },
+    { id: 't_solo_done', botId: 'b1', kind: 'worker', prompt: 'f', status: 'completed', deviceId: 'local', delivery: 'receipt', createdAt: '2026-11-26T10:04:00Z' },
+  ];
+
+  assert.equal(isRippleIdle(ripples[0], tasks), false);
+  assert.equal(isRippleIdle(ripples[1], tasks), true);
+
+  const tree = visibleSubBotsForSidebar(tasks, ripples);
+  assert.deepEqual(tree.standalone.map((x) => x.id), ['t_solo_run']);
+  assert.equal(tree.idleRippleIds.has('r_idle'), true);
+  assert.equal(tree.idleRippleIds.has('r_live'), false);
 });
 
 test('tasksForStageLauncher puts active tasks first followed by recent terminal tasks up to limit', () => {

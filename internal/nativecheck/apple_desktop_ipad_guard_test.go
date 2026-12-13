@@ -588,6 +588,80 @@ func TestAppleNoUnboundedFixedSizeInViewThatFits(t *testing.T) {
 	}
 }
 
+func extractSwiftStructBlock(src, decl string) (string, bool) {
+	lines := stripCommentsLineByLine(src)
+	start := -1
+	for i, line := range lines {
+		if strings.Contains(line, decl) {
+			start = i
+			break
+		}
+	}
+	if start < 0 {
+		return "", false
+	}
+	depth := 0
+	started := false
+	for j := start; j < len(lines); j++ {
+		if strings.Contains(lines[j], "{") {
+			started = true
+		}
+		depth += strings.Count(lines[j], "{") - strings.Count(lines[j], "}")
+		if started && depth <= 0 {
+			return strings.Join(lines[start:j+1], "\n"), true
+		}
+	}
+	return "", false
+}
+
+func checkAppleMacTopScrollFadeGuard(platformSrc, chatSrc, detailSrc string) []string {
+	var out []string
+	toolbarBlock, ok := extractSwiftStructBlock(platformSrc, "struct MacSeamlessWindowToolbarModifier")
+	if !ok {
+		out = append(out, "Platform.swift: missing MacSeamlessWindowToolbarModifier")
+	} else {
+		if !strings.Contains(toolbarBlock, ".toolbarBackgroundVisibility(.hidden, for: .windowToolbar)") {
+			out = append(out, "Platform.swift: MacSeamlessWindowToolbarModifier must apply .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)")
+		}
+		if strings.Contains(toolbarBlock, "#available(macOS 26.0") {
+			out = append(out, "Platform.swift: MacSeamlessWindowToolbarModifier must not bypass .toolbarBackgroundVisibility(.hidden, for: .windowToolbar) on macOS 26+")
+		}
+	}
+	fadeBlock, ok := extractSwiftStructBlock(platformSrc, "struct MacTopScrollFadeModifier")
+	if !ok {
+		out = append(out, "Platform.swift: missing MacTopScrollFadeModifier")
+	} else if !strings.Contains(fadeBlock, ".scrollEdgeEffectHidden(true, for: .top)") {
+		out = append(out, "Platform.swift: MacTopScrollFadeModifier must call .scrollEdgeEffectHidden(true, for: .top) on macOS 26+ to suppress native hard top divider")
+	}
+	if !strings.Contains(chatSrc, ".hubChatTopScrollEdge(") {
+		out = append(out, "ChatView.swift: chat ScrollView must apply .hubChatTopScrollEdge(...)")
+	}
+	if !strings.Contains(detailSrc, ".hubChatTopScrollEdge(") {
+		out = append(out, "BotDetailView.swift: inspector ScrollView must apply .hubChatTopScrollEdge(...)")
+	}
+	return out
+}
+
+func TestAppleMacTopScrollFadeGuard(t *testing.T) {
+	t.Parallel()
+	root := repoRoot(t)
+	platformRaw, err := os.ReadFile(filepath.Join(root, "apps/apple/Pebble/Platform.swift"))
+	if err != nil {
+		t.Fatalf("read Platform.swift: %v", err)
+	}
+	chatRaw, err := os.ReadFile(filepath.Join(root, "apps/apple/Pebble/ChatView.swift"))
+	if err != nil {
+		t.Fatalf("read ChatView.swift: %v", err)
+	}
+	detailRaw, err := os.ReadFile(filepath.Join(root, "apps/apple/Pebble/BotDetailView.swift"))
+	if err != nil {
+		t.Fatalf("read BotDetailView.swift: %v", err)
+	}
+	if violations := checkAppleMacTopScrollFadeGuard(string(platformRaw), string(chatRaw), string(detailRaw)); len(violations) > 0 {
+		t.Fatalf("macOS top scroll-edge fade guard violations:\n%s", strings.Join(violations, "\n"))
+	}
+}
+
 func TestAppleRootSplitViewPanesClampMinHeight(t *testing.T) {
 	t.Parallel()
 	root := repoRoot(t)
@@ -646,5 +720,41 @@ func TestAppleDesktopIPadMatchersCatchRegressions(t *testing.T) {
 	}
 	if got := checkAppleRootSplitViewPanesClampMinHeight("NavigationSplitView {\n  Sidebar().frame(minHeight: 0)\n} detail: {\n  NavigationStack { Detail().frame(minWidth: 0, minHeight: 0) }\n}.hubSplitInspector {\n  Inspector().frame(minHeight: 0)\n}"); len(got) != 0 {
 		t.Fatalf("expected clamped NavigationSplitView pass, got %v", got)
+	}
+	badPlatform := `
+private struct MacSeamlessWindowToolbarModifier: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(macOS 26.0, *) {
+            content.background(MacSeamlessTitlebarBridge())
+        } else {
+            content.toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
+        }
+    }
+}
+private struct MacTopScrollFadeModifier: ViewModifier {
+    func body(content: Content) -> some View {
+        content.overlay(alignment: .top) { Color.clear }
+    }
+}
+`
+	if got := checkAppleMacTopScrollFadeGuard(badPlatform, "ScrollView {}", "ScrollView {}"); len(got) != 4 {
+		t.Fatalf("expected 4 macOS top scroll fade violations, got %d: %v", len(got), got)
+	}
+	goodPlatform := `
+private struct MacSeamlessWindowToolbarModifier: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(macOS 15.0, *) {
+            content.toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
+        }
+    }
+}
+private struct MacTopScrollFadeModifier: ViewModifier {
+    func body(content: Content) -> some View {
+        content.scrollEdgeEffectHidden(true, for: .top)
+    }
+}
+`
+	if got := checkAppleMacTopScrollFadeGuard(goodPlatform, "ScrollView {}.hubChatTopScrollEdge(fadeColor: c)", "ScrollView {}.hubChatTopScrollEdge(fadeColor: c)"); len(got) != 0 {
+		t.Fatalf("expected macOS top scroll fade guard pass, got %v", got)
 	}
 }

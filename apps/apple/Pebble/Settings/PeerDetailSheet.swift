@@ -61,7 +61,7 @@ struct PeerDetailSheet: View {
                 Section {
                     LabeledContent(hub.t("statusLabel")) {
                         HStack(spacing: 6) {
-                            if peer.isSelf {
+                            if hub.isThisDevicePeer(peer) {
                                 Tag(text: hub.t("meshThisDeviceBadge"), bg: p.s2, fg: p.text)
                             }
                             Tag(

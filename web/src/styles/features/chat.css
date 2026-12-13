@@ -242,7 +242,8 @@
 .collab-chip-txt { white-space: nowrap; }
 .collab-chip-chev { width: 14px; height: 14px; opacity: .75; flex: none; }
 
-.stage-dot {
+.stage-dot,
+.desk-dot {
   position: absolute;
   top: 5px;
   right: 5px;
@@ -252,6 +253,7 @@
   background: var(--busy);
   box-shadow: 0 0 0 2px var(--page);
 }
+.desk-dot[hidden] { display: none; }
 .stage-jump-row { margin: 2px 0; }
 .stage-jump-card {
   display: flex;

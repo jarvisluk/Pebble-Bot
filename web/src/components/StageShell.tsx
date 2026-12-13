@@ -105,7 +105,7 @@ interface StageShellProps {
   setDeskTarget: React.Dispatch<React.SetStateAction<string>>;
   onSelectStageTab: (tabId: string) => void;
   onCloseStageTab: (tabId: string) => void;
-  onOpenStageTab: (tab: StageTab, replaceNew?: boolean) => void;
+  onOpenStageTab: (tab: StageTab, replaceNew?: boolean, botId?: string) => void;
   onOpenStageRef: (ref: StageRef) => void;
   onOpenTerminal?: (replaceNew?: boolean) => void;
   setCollabPeerId: React.Dispatch<React.SetStateAction<string | null>>;
@@ -140,6 +140,7 @@ interface StageShellProps {
   handleInterrupt: () => Promise<void>;
   onInspectTask: (taskId: string) => void;
   onInspectRipple: (rippleId: string) => void;
+  onCloseRipple?: (rippleId: string) => void | Promise<void>;
   onOpenPermissions: () => void;
   showToast: (msg: string) => void;
 }
@@ -223,6 +224,7 @@ export const StageShell: React.FC<StageShellProps> = ({
   handleInterrupt,
   onInspectTask,
   onInspectRipple,
+  onCloseRipple,
   onOpenPermissions,
   showToast,
 }) => {
@@ -446,16 +448,23 @@ export const StageShell: React.FC<StageShellProps> = ({
             onUpdateBotRuntime={handleUpdateBotRuntime}
             onOpenMenu={() => {}}
             onToggleDesktop={() => {}}
-            onOpenDesktopTarget={(target) => {
+            onOpenDesktopTarget={(target, targetBotId) => {
               const resolved = target || 'local';
+              const cleanBot = (targetBotId || '').trim();
+              const resolvedBot =
+                cleanBot && bots.some((b) => b.id === cleanBot) ? cleanBot : activeBotId || '';
+              if (resolvedBot && resolvedBot !== activeBotId) {
+                void selectBot(resolvedBot);
+              }
               setDeskTarget(resolved);
-              onOpenStageTab(createDesktopTab(t, resolved), false);
+              onOpenStageTab(createDesktopTab(t, resolved), false, resolvedBot || undefined);
             }}
             onOpenStageRef={onOpenStageRef}
             onResolveTakeover={(to) => void handleResolveTakeover(to)}
             onOpenDetail={() => {}}
             onInspectTask={onInspectTask}
             onInspectRipple={onInspectRipple}
+            onCloseRipple={onCloseRipple}
             onOpenCollab={(peerId) => {
               setCollabPeerId(peerId);
             }}
@@ -505,9 +514,15 @@ export const StageShell: React.FC<StageShellProps> = ({
                   clientSameHost={clientSameHost}
                   onTakeoversChange={setTakeovers}
                   onToast={showToast}
-                  onOpenScreen={(target, label) => {
+                  onOpenScreen={(target, label, targetBotId) => {
+                    const cleanBot = (targetBotId || '').trim();
+                    const resolvedBot =
+                      cleanBot && bots.some((b) => b.id === cleanBot) ? cleanBot : activeBotId || '';
+                    if (resolvedBot && resolvedBot !== activeBotId) {
+                      void selectBot(resolvedBot);
+                    }
                     setDeskTarget(target);
-                    onOpenStageTab(createDesktopTab(t, target, label), false);
+                    onOpenStageTab(createDesktopTab(t, target, label), false, resolvedBot || undefined);
                   }}
                 />
               </div>

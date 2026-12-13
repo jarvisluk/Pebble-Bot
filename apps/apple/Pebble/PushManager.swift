@@ -8,33 +8,6 @@ struct PushStatusInfo: Codable, Equatable {
     var deviceCount: Int = 0
 }
 
-func resolveNotificationDeepLink(from userInfo: [AnyHashable: Any]) -> URL? {
-    if let raw = userInfo["deepLink"] as? String {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmed.isEmpty, let url = URL(string: trimmed) {
-            return url
-        }
-    }
-    let kind = (userInfo["kind"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
-    if kind == "takeover" {
-        let target = ((userInfo["target"] as? String) ?? "local").trimmingCharacters(in: .whitespacesAndNewlines)
-        let resolvedTarget = target.isEmpty ? "local" : target
-        var comps = URLComponents()
-        comps.scheme = "pebble"
-        comps.host = "desktop"
-        comps.queryItems = [URLQueryItem(name: "target", value: resolvedTarget)]
-        return comps.url
-    }
-    if let botId = (userInfo["botId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !botId.isEmpty {
-        var comps = URLComponents()
-        comps.scheme = "pebble"
-        comps.host = "bot"
-        comps.path = "/\(botId)"
-        return comps.url
-    }
-    return nil
-}
-
 #if os(iOS)
 import UIKit
 

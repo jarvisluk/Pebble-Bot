@@ -194,7 +194,7 @@ struct SettingsNetworkTab: View {
 
                 if hub.activeServer != nil {
                     Button {
-                        router.openDesktop(hub.takeovers.first?.target ?? "local")
+                        router.openDesktop(hub.takeovers.first?.target ?? "local", botId: hub.takeovers.first?.botId)
                     } label: {
                         Label(
                             hub.takeovers.isEmpty ? hub.t("openHostDesktop") : "\(hub.t("openHostDesktop")) (\(hub.takeovers.count))",

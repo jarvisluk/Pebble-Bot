@@ -780,4 +780,13 @@ test('isSelfControlDesktopTarget selectively blocks local physical screens and a
     }),
     false
   );
+  assert.equal(
+    isSelfControlDesktopTarget('', {
+      selfHostId: 'predator',
+      hostname: '127.0.0.1',
+      userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)',
+      targets: [{ id: 'local', canonicalId: 'host:predator', local: true, selfControl: false }],
+    }),
+    false
+  );
 });

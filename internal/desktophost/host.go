@@ -502,6 +502,19 @@ func (h *Host) setStatusState(state, errMsg string) {
 	h.notify()
 }
 
+func (h *Host) currentNodeID() string {
+	h.mu.Lock()
+	nid := strings.TrimSpace(h.prefs.NodeID)
+	agent := h.nodeAgent
+	h.mu.Unlock()
+	if agent != nil {
+		if st := strings.TrimSpace(agent.Status().NodeID); st != "" {
+			return st
+		}
+	}
+	return nid
+}
+
 func readLocalHostID(dir string) string {
 	dir = strings.TrimSpace(dir)
 	if dir == "" {

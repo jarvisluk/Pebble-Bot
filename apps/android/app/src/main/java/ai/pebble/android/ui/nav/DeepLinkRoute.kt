@@ -312,3 +312,14 @@ internal fun shouldPersistDeepLinkAppearance(
     is DeepLinkAction.Connect -> !action.ephemeral
     else -> !isEphemeralSession
 }
+
+internal fun buildTakeoverDeepLink(target: String, botId: String?): String {
+    val resolvedTarget = target.trim().ifEmpty { "local" }
+    val encodedTarget = java.net.URLEncoder.encode(resolvedTarget, Charsets.UTF_8.name()).replace("+", "%20")
+    val cleanBotId = botId?.trim().orEmpty()
+    if (cleanBotId.isEmpty()) {
+        return "pebble://desktop?target=$encodedTarget"
+    }
+    val encodedBot = java.net.URLEncoder.encode(cleanBotId, Charsets.UTF_8.name()).replace("+", "%20")
+    return "pebble://desktop?target=$encodedTarget&bot=$encodedBot"
+}

@@ -165,6 +165,9 @@ extension HubStore {
         if let activeHost = d.clusterActiveHostId {
             clusterActiveHostId = activeHost
         }
+        if let same = d.clientSameHost {
+            desktopClientSameHost = same
+        }
         if let at = d.activeTarget {
             activeDesktopTarget = at
         }
@@ -306,6 +309,7 @@ extension HubStore {
         let d: TargetsResp = try await callAPI("/api/desktop/targets")
         desktopTargets = d.targets ?? []
         if let activeHost = d.clusterActiveHostId { clusterActiveHostId = activeHost }
+        if let same = d.clientSameHost { desktopClientSameHost = same }
         if let at = d.activeTarget { activeDesktopTarget = at }
         takeovers = d.takeovers ?? []
         return d

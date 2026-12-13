@@ -362,11 +362,10 @@ enum DesktopTargetResolver {
         clusterActiveHostId: String = ""
     ) -> Bool {
         let clean = target.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !clean.isEmpty {
-            if let matched = targets.first(where: { $0.id == clean || $0.canonicalId == clean }),
-               let localFlag = matched.local {
-                return localFlag
-            }
+        let lookup = clean.isEmpty ? "local" : clean
+        if let matched = targets.first(where: { $0.id == lookup || $0.canonicalId == lookup }),
+           let localFlag = matched.local {
+            return localFlag
         }
         if clean.isEmpty || clean == "local" || clean.hasPrefix("virtual:") || clean.hasPrefix("local:virtual:") {
             return true
@@ -389,6 +388,7 @@ enum DesktopTargetResolver {
         canHostLocalDesktop: Bool,
         clientSameHost: Bool? = nil,
         managedLocal: Bool = false,
+        managedRemote: Bool = false,
         baseURL: String = "",
         localClientHostId: String = "",
         localClientNodeId: String = ""
@@ -397,7 +397,8 @@ enum DesktopTargetResolver {
         if isVirtual(clean) {
             return false
         }
-        let matched = clean.isEmpty ? nil : targets.first(where: { $0.id == clean || $0.canonicalId == clean })
+        let lookup = clean.isEmpty ? "local" : clean
+        let matched = targets.first(where: { $0.id == lookup || $0.canonicalId == lookup })
         if matched?.virtual == true {
             return false
         }
@@ -433,10 +434,21 @@ enum DesktopTargetResolver {
         guard isLocal else {
             return false
         }
+        let effectiveSelfHost = (!selfHostId.isEmpty ? selfHostId : clusterActiveHostId)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanClientHost.isEmpty && !effectiveSelfHost.isEmpty {
+            return cleanClientHost.caseInsensitiveCompare(effectiveSelfHost) == .orderedSame
+        }
         if let clientSameHost {
             return clientSameHost
         }
-        return managedLocal || isLoopbackURL(baseURL)
+        if managedLocal {
+            return true
+        }
+        if managedRemote {
+            return false
+        }
+        return isLoopbackURL(baseURL)
     }
 }
 

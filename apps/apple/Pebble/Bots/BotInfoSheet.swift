@@ -91,9 +91,13 @@ struct BotInfoSheet: View {
     }
 
     private var desktopTargetOptions: [(String, String)] {
+        let localLabel = hub.desktopTargets
+            .first(where: { $0.id == "local" })
+            .map { hub.desktopTargetDisplayName($0) }
+            ?? hub.t("localDesktopName")
         var opts: [(String, String)] = [
             ("", hub.t("deskBindDefault")),
-            ("local", hub.t("localDesktopName")),
+            ("local", localLabel),
         ]
         var seen: Set<String> = ["", "local"]
         if hub.desktopTargets.first(where: { $0.id == "local" })?.virtualSupported == true {

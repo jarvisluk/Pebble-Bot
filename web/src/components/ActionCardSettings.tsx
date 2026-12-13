@@ -430,11 +430,14 @@ export const ActionCardSettings: React.FC<ActionCardSettingsProps> = ({
           const strVal = typeof curVal === 'string' ? curVal : String(curVal ?? '');
           const botId = (item.target || '').trim();
           const seen = new Set<string>(['', 'local']);
+          const localEntry = desktopTargets.find((tr) => tr.id === 'local');
+          const localRawName = (localEntry?.name || '').trim();
+          const localLabel =
+            localRawName && localRawName !== 'This Device' ? localRawName : t('localDesktopName');
           const opts: Array<{ value: string; label: string }> = [
             { value: '', label: t('deskBindDefault') },
-            { value: 'local', label: t('localDesktopName') },
+            { value: 'local', label: localLabel },
           ];
-          const localEntry = desktopTargets.find((tr) => tr.id === 'local');
           if (localEntry?.virtualSupported && botId) {
             const vId = `virtual:${botId}`;
             seen.add(vId);

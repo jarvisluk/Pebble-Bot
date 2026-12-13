@@ -5,6 +5,7 @@ import { translate } from '../../lib/i18n';
 
 interface PeerDetailDrawerProps {
   peer: MeshPeerView | null;
+  isThisDevice?: boolean;
   autoIndex: number;
   autoTotal: number;
   selfVersion: string;
@@ -34,6 +35,7 @@ function isActiveUpdateState(state?: string): boolean {
 
 export const PeerDetailDrawer: React.FC<PeerDetailDrawerProps> = ({
   peer,
+  isThisDevice = false,
   autoIndex,
   autoTotal,
   selfVersion,
@@ -90,7 +92,7 @@ export const PeerDetailDrawer: React.FC<PeerDetailDrawerProps> = ({
         <div className="panel-hd">
           <div className="row-inline-sm">
             <h3>{peer.name}</h3>
-            {peer.isSelf && <span className="mp pin-pill">{t('meshThisDeviceBadge')}</span>}
+            {isThisDevice && <span className="mp pin-pill">{t('meshThisDeviceBadge')}</span>}
             <span className={`mp${peer.online ? ' ok' : ''}`}>{peer.online ? t('online') : t('offline')}</span>
           </div>
           <button type="button" className="ghost" aria-label={t('close')} onClick={onClose}>
