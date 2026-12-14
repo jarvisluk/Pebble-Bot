@@ -883,15 +883,20 @@ func (s *Store) SettleInterruptedTasks(reason string) (int, error) {
 }
 
 func (s *Store) SettleInterruptedTasksExcept(excludeTaskIDs map[string]bool, reason string) (int, error) {
+	settled, err := s.SettleInterruptedTasksReturningExcept(excludeTaskIDs, reason)
+	return len(settled), err
+}
+
+func (s *Store) SettleInterruptedTasksReturningExcept(excludeTaskIDs map[string]bool, reason string) ([]BotTask, error) {
 	if s == nil || s.db == nil {
-		return 0, nil
+		return nil, nil
 	}
 	if strings.TrimSpace(reason) == "" {
 		reason = "interrupted by hub restart"
 	}
 	tx, err := s.db.Begin()
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
 
@@ -901,7 +906,7 @@ func (s *Store) SettleInterruptedTasksExcept(excludeTaskIDs map[string]bool, rea
 		WHERE status IN ('queued', 'running', 'waiting_approval', 'waiting_question', 'waiting_takeover')
 	`)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
 	type pair struct {
 		id, botID string
@@ -911,7 +916,7 @@ func (s *Store) SettleInterruptedTasksExcept(excludeTaskIDs map[string]bool, rea
 		var p pair
 		if err := rows.Scan(&p.id, &p.botID); err != nil {
 			_ = rows.Close()
-			return 0, err
+			return nil, err
 		}
 		if len(excludeTaskIDs) > 0 && excludeTaskIDs[p.id] {
 			continue
@@ -920,11 +925,11 @@ func (s *Store) SettleInterruptedTasksExcept(excludeTaskIDs map[string]bool, rea
 	}
 	if err := rows.Err(); err != nil {
 		_ = rows.Close()
-		return 0, err
+		return nil, err
 	}
 	_ = rows.Close()
 	if len(pending) == 0 {
-		return 0, nil
+		return nil, nil
 	}
 
 	now := formatFixedUTC(time.Now())
@@ -937,7 +942,7 @@ func (s *Store) SettleInterruptedTasksExcept(excludeTaskIDs map[string]bool, rea
 		  AND status IN ('queued', 'running', 'waiting_approval', 'waiting_question', 'waiting_takeover')
 	`)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
 	defer updStmt.Close()
 
@@ -953,27 +958,33 @@ func (s *Store) SettleInterruptedTasksExcept(excludeTaskIDs map[string]bool, rea
 		VALUES (?, ?, ?, ?, ?)
 	`)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
 	defer evtStmt.Close()
 
-	settled := 0
+	settledIDs := make([]string, 0, len(pending))
 	for _, p := range pending {
 		res, err := updStmt.Exec(reason, now, p.id)
 		if err != nil {
-			return 0, err
+			return nil, err
 		}
 		if n, _ := res.RowsAffected(); n > 0 {
-			settled += int(n)
+			settledIDs = append(settledIDs, p.id)
 			if _, err := evtStmt.Exec(p.id, p.botID, TaskEventStatus, payloadJSON, now); err != nil {
-				return 0, err
+				return nil, err
 			}
 		}
 	}
 	if err := tx.Commit(); err != nil {
-		return 0, err
+		return nil, err
 	}
-	return settled, nil
+	settledTasks := make([]BotTask, 0, len(settledIDs))
+	for _, id := range settledIDs {
+		if tk, ok, gErr := s.GetBotTask(id); gErr == nil && ok {
+			settledTasks = append(settledTasks, tk)
+		}
+	}
+	return settledTasks, nil
 }
 
 func (s *Store) ListPendingTaskReceipts(botID string, limit int) ([]BotTask, error) {

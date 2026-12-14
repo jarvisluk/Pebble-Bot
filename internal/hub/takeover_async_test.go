@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -692,4 +693,250 @@ func TestRemoteNodeOfflineAndReconnectClearWaitingTakeover(t *testing.T) {
 	if len(h.Desktop().ListTakeovers()) != 0 {
 		t.Fatalf("expected takeovers cleared on reconnect, got %+v", h.Desktop().ListTakeovers())
 	}
+}
+
+func TestAsyncDesktopTaskCancelNotifiesMainSession(t *testing.T) {
+	t.Parallel()
+	var (
+		h       *Hub
+		mu      sync.Mutex
+		wokeLog []string
+	)
+	th := &taskTestHarness{
+		kind: "deskcancelwake",
+		fn: func(_ context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+			taskID := opts.ExtraEnv["PEBBLE_TASK_ID"]
+			if taskID == "" {
+				mu.Lock()
+				wokeLog = append(wokeLog, opts.Prompt)
+				mu.Unlock()
+				return &harness.TurnResult{BotID: opts.Bot.ID, Text: "acknowledged cancellation"}, nil
+			}
+			if _, ok := h.BeginTaskTakeover(taskID, "local", opts.Bot.ID, opts.Bot.Name, "Google OAuth login", "Gemini", "local"); !ok {
+				return nil, errors.New("BeginTaskTakeover failed")
+			}
+			return &harness.TurnResult{BotID: opts.Bot.ID, Text: "waiting for OAuth takeover"}, nil
+		},
+	}
+
+	h, _ = newTaskTestHub(t, th, func(cfg *config.HubConfig) {
+		cfg.DesktopHarness = "deskcancelwake"
+		cfg.DesktopModel = "cheap-desktop"
+	})
+
+	wakeRes, err := h.RunDesktopTaskResult(context.Background(), DesktopTaskRequest{
+		BotID:    "ops",
+		Target:   "local",
+		Mode:     DesktopTaskModeDesktop,
+		Goal:     "OAuth flow wake",
+		Async:    true,
+		Delivery: state.TaskDeliveryWake,
+	})
+	if err != nil {
+		t.Fatalf("RunDesktopTaskResult wake failed: %v", err)
+	}
+	waitForHubCondition(t, 2*time.Second, func() bool {
+		tk, err := h.GetTask(wakeRes.TaskID)
+		return err == nil && tk.Status == state.TaskStatusWaitingTakeover
+	}, "wake task in waiting_takeover")
+
+	if _, err := h.CancelTask(wakeRes.TaskID); err != nil {
+		t.Fatalf("CancelTask wake: %v", err)
+	}
+
+	waitForHubCondition(t, 3*time.Second, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		for _, p := range wokeLog {
+			if strings.Contains(p, "[Task cancelled:") && strings.Contains(p, wakeRes.TaskID) {
+				return true
+			}
+		}
+		return false
+	}, "main session woken with cancelled task notification")
+
+	receiptRes, err := h.RunDesktopTaskResult(context.Background(), DesktopTaskRequest{
+		BotID:    "ops",
+		Target:   "local",
+		Mode:     DesktopTaskModeDesktop,
+		Goal:     "OAuth flow receipt",
+		Async:    true,
+		Delivery: state.TaskDeliveryReceipt,
+	})
+	if err != nil {
+		t.Fatalf("RunDesktopTaskResult receipt failed: %v", err)
+	}
+	waitForHubCondition(t, 2*time.Second, func() bool {
+		tk, err := h.GetTask(receiptRes.TaskID)
+		return err == nil && tk.Status == state.TaskStatusWaitingTakeover
+	}, "receipt task in waiting_takeover")
+
+	if _, err := h.CancelTask(receiptRes.TaskID); err != nil {
+		t.Fatalf("CancelTask receipt: %v", err)
+	}
+
+	waitForHubCondition(t, 2*time.Second, func() bool {
+		msgs, _ := h.Messages("ops", 50)
+		for _, m := range msgs {
+			if strings.Contains(m.Text, "Task cancelled:") && m.Stage != nil && m.Stage.TaskID == receiptRes.TaskID {
+				return true
+			}
+		}
+		return false
+	}, "main session received cancelled task receipt")
+}
+
+func TestMainChatInterruptDoesNotKillAsyncDesktopTaskOrTakeover(t *testing.T) {
+	t.Parallel()
+	var h *Hub
+	th := &taskTestHarness{
+		kind: "deskinterruptiso",
+		fn: func(_ context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+			taskID := opts.ExtraEnv["PEBBLE_TASK_ID"]
+			if taskID == "" {
+				return &harness.TurnResult{BotID: opts.Bot.ID, Text: "ok"}, nil
+			}
+			if _, ok := h.BeginTaskTakeover(taskID, "local", opts.Bot.ID, opts.Bot.Name, "Complete login", "Gemini", "local"); !ok {
+				return nil, errors.New("BeginTaskTakeover failed")
+			}
+			return &harness.TurnResult{BotID: opts.Bot.ID, Text: "waiting"}, nil
+		},
+	}
+
+	h, _ = newTaskTestHub(t, th, func(cfg *config.HubConfig) {
+		cfg.DesktopHarness = "deskinterruptiso"
+		cfg.DesktopModel = "cheap-desktop"
+	})
+
+	res, err := h.RunDesktopTaskResult(context.Background(), DesktopTaskRequest{
+		BotID:  "ops",
+		Target: "local",
+		Mode:   DesktopTaskModeDesktop,
+		Goal:   "Background desktop login",
+		Async:  true,
+	})
+	if err != nil {
+		t.Fatalf("RunDesktopTaskResult async failed: %v", err)
+	}
+	waitForHubCondition(t, 2*time.Second, func() bool {
+		tk, err := h.GetTask(res.TaskID)
+		return err == nil && tk.Status == state.TaskStatusWaitingTakeover && len(h.Desktop().ListTakeovers()) == 1
+	}, "async desktop task waiting for takeover")
+
+	interrupted, err := h.Interrupt("ops")
+	if err != nil || interrupted {
+		t.Fatalf("expected Interrupt(ops) with only async desktop task to return (false, nil), got (%v, %v)", interrupted, err)
+	}
+	tk, err := h.GetTask(res.TaskID)
+	if err != nil || tk.Status != state.TaskStatusWaitingTakeover {
+		t.Fatalf("async desktop task must survive main Interrupt, got task=%+v err=%v", tk, err)
+	}
+	if len(h.Desktop().ListTakeovers()) != 1 {
+		t.Fatalf("async desktop task takeover must survive main Interrupt, got %+v", h.Desktop().ListTakeovers())
+	}
+
+	_, _ = h.CancelTask(res.TaskID)
+}
+
+func TestHubRestartDuringTakeoverSettlesAsInterruptedAndNotifiesMainSession(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	stateFile := filepath.Join(tmp, "sessions.json")
+	store1, err := state.NewStore(stateFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var h1 *Hub
+	th1 := &taskTestHarness{
+		kind: "deskrestart",
+		fn: func(_ context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+			taskID := opts.ExtraEnv["PEBBLE_TASK_ID"]
+			if _, ok := h1.BeginTaskTakeover(taskID, "local", opts.Bot.ID, opts.Bot.Name, "Sign in", "Gemini", "local"); !ok {
+				return nil, errors.New("BeginTaskTakeover failed")
+			}
+			return &harness.TurnResult{BotID: opts.Bot.ID, Text: "waiting for login"}, nil
+		},
+	}
+	reg1 := harness.NewRegistry()
+	reg1.Register(th1)
+	cfg1 := &config.HubConfig{
+		ProjectRoot:    tmp,
+		SharedDir:      filepath.Join(tmp, "_shared"),
+		StateFile:      stateFile,
+		DesktopHarness: "deskrestart",
+		DesktopModel:   "cheap-desktop",
+		Bots:           []config.BotConfig{{ID: "ops", Name: "Ops", Workspace: filepath.Join(tmp, "ops"), Harness: "deskrestart"}},
+	}
+	h1 = New(cfg1, store1, nil, reg1)
+	h1.Desktop().SetPhysicalIdleFunc(func() (time.Duration, bool) { return time.Minute, true })
+
+	res, err := h1.RunDesktopTaskResult(context.Background(), DesktopTaskRequest{
+		BotID:    "ops",
+		Target:   "local",
+		Mode:     DesktopTaskModeDesktop,
+		Goal:     "Restart during takeover",
+		Async:    true,
+		Delivery: state.TaskDeliveryWake,
+	})
+	if err != nil {
+		t.Fatalf("RunDesktopTaskResult async failed: %v", err)
+	}
+	waitForHubCondition(t, 2*time.Second, func() bool {
+		tk, err := h1.GetTask(res.TaskID)
+		return err == nil && tk.Status == state.TaskStatusWaitingTakeover
+	}, "task in waiting_takeover before restart")
+
+	h1.Close()
+
+	store2, err := state.NewStore(stateFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store2.Close()
+
+	afterClose, ok, err := store2.GetBotTask(res.TaskID)
+	if err != nil || !ok {
+		t.Fatalf("GetBotTask after close: ok=%v err=%v", ok, err)
+	}
+	if afterClose.Status == state.TaskStatusCancelled {
+		t.Fatalf("hub shutdown must not stamp waiting_takeover task as cancelled, got %+v", afterClose)
+	}
+
+	var (
+		mu       sync.Mutex
+		wokeText string
+	)
+	th2 := &taskTestHarness{
+		kind: "deskrestart",
+		fn: func(_ context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+			mu.Lock()
+			wokeText = opts.Prompt
+			mu.Unlock()
+			return &harness.TurnResult{BotID: opts.Bot.ID, Text: "informed user of restart interruption"}, nil
+		},
+	}
+	reg2 := harness.NewRegistry()
+	reg2.Register(th2)
+	h2 := New(&config.HubConfig{
+		ProjectRoot:    tmp,
+		SharedDir:      filepath.Join(tmp, "_shared"),
+		StateFile:      stateFile,
+		DesktopHarness: "deskrestart",
+		DesktopModel:   "cheap-desktop",
+		Bots:           []config.BotConfig{{ID: "ops", Name: "Ops", Workspace: filepath.Join(tmp, "ops"), Harness: "deskrestart"}},
+	}, store2, nil, reg2)
+	defer h2.Close()
+
+	settled, err := h2.GetTask(res.TaskID)
+	if err != nil {
+		t.Fatalf("GetTask after restart: %v", err)
+	}
+	if settled.Status != state.TaskStatusFailed || settled.Error != "interrupted by hub restart" {
+		t.Fatalf("expected failed/interrupted by hub restart after restart, got status=%s err=%q", settled.Status, settled.Error)
+	}
+	waitForHubCondition(t, 3*time.Second, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return strings.Contains(wokeText, res.TaskID) && strings.Contains(wokeText, "interrupted by hub restart")
+	}, "main session woken after restart with interrupted task failure")
 }

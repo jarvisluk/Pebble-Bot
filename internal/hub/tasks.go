@@ -136,7 +136,8 @@ type activeTaskRun struct {
 	liveTools        []string
 	req              TaskSpawnRequest
 	finishOnce       sync.Once
-	activePauseGroup      *harness.TurnTimeoutPauseGroup
+	deliverOnce      sync.Once
+	activePauseGroup *harness.TurnTimeoutPauseGroup
 	pendingTakeover       *desktop.TakeoverHandle
 	steer                 activeSteerHandle
 	pendingSteerEventSeqs []int64
@@ -1986,12 +1987,21 @@ func (h *Hub) UpdateTask(_ context.Context, taskID string, patch TaskUpdate) (*s
 }
 
 func (h *Hub) CancelTask(taskID string) (*state.BotTask, error) {
+	return h.cancelTask(taskID, false)
+}
+
+func (h *Hub) cancelTask(taskID string, suppressDelivery bool) (*state.BotTask, error) {
 	if h.store == nil {
 		return nil, errors.New("state store unavailable")
 	}
 	taskID = strings.TrimSpace(taskID)
 
-	var cancelFn context.CancelFunc
+	var (
+		cancelFn        context.CancelFunc
+		run             *activeTaskRun
+		managedDelivery bool
+		hop             int
+	)
 	h.tasksMu.Lock()
 	task, ok, err := h.store.GetBotTask(taskID)
 	if err != nil {
@@ -2006,11 +2016,14 @@ func (h *Hub) CancelTask(taskID string) (*state.BotTask, error) {
 		h.tasksMu.Unlock()
 		return &task, nil
 	}
-	if run, exists := h.taskRuns[taskID]; exists {
-		run.mu.Lock()
-		run.cancelled = true
-		cancelFn = run.cancel
-		run.mu.Unlock()
+	if activeRun, exists := h.taskRuns[taskID]; exists {
+		run = activeRun
+		activeRun.mu.Lock()
+		activeRun.cancelled = true
+		cancelFn = activeRun.cancel
+		managedDelivery = activeRun.req.ManagedDelivery
+		hop = activeRun.hop
+		activeRun.mu.Unlock()
 	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	task.Status = state.TaskStatusCancelled
@@ -2067,6 +2080,9 @@ func (h *Hub) CancelTask(taskID string) (*state.BotTask, error) {
 		h.broadcastRippleUpdated(task.RippleID)
 	}
 	h.notifyTaskWaiters(task.ID)
+	if !suppressDelivery && !h.isClosed() {
+		h.deliverTaskOutcomeOnce(run, task, hop, managedDelivery)
+	}
 	return &task, nil
 }
 
@@ -2163,7 +2179,7 @@ func (h *Hub) cancelTasksByBot(botID string) int {
 	}
 	h.tasksMu.Unlock()
 	for _, id := range ids {
-		_, _ = h.CancelTask(id)
+		_, _ = h.cancelTask(id, true)
 	}
 	return len(ids)
 }
@@ -2172,13 +2188,13 @@ func (h *Hub) cancelDesktopTasksByBot(botID string) int {
 	h.tasksMu.Lock()
 	var ids []string
 	for id, run := range h.taskRuns {
-		if run.botID == botID && run.kind == state.TaskKindDesktop {
+		if run.botID == botID && run.kind == state.TaskKindDesktop && run.req.ManagedDelivery {
 			ids = append(ids, id)
 		}
 	}
 	h.tasksMu.Unlock()
 	for _, id := range ids {
-		_, _ = h.CancelTask(id)
+		_, _ = h.cancelTask(id, true)
 	}
 	return len(ids)
 }
@@ -2751,6 +2767,9 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 		if err := h.waitForTaskDependencies(taskCtx, task); err != nil {
 			dropped := run.markFinishing()
 			if run.isCancelled() || errors.Is(err, context.Canceled) {
+				if !run.isCancelled() && (h.isClosed() || h.isDetaching()) {
+					return
+				}
 				h.tasksMu.Lock()
 				latest, ok, _ := h.store.GetBotTask(task.ID)
 				if ok && latest.DispatchSeq != dispatchSeq {
@@ -2814,6 +2833,11 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 		}
 		alreadyCancelled := (hasLatest && latest.Status == state.TaskStatusCancelled)
 		if run.isCancelled() || taskCtx.Err() != nil || alreadyCancelled {
+			if !run.isCancelled() && !alreadyCancelled && (h.isClosed() || h.isDetaching()) {
+				h.tasksMu.Unlock()
+				_ = run.markFinishing()
+				return
+			}
 			if alreadyCancelled && h.store != nil {
 				_, _ = h.store.MarkDeliveriesDead(state.DeliveryTargetTask, task.ID)
 			}
@@ -3044,6 +3068,11 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 		}
 		dbCancelled := hasLatestAfter && latestAfter.Status == state.TaskStatusCancelled
 		if run.isCancelled() || errors.Is(taskCtx.Err(), context.Canceled) || dbCancelled {
+			if !run.isCancelled() && !dbCancelled && (h.isClosed() || h.isDetaching()) {
+				h.tasksMu.Unlock()
+				_ = run.markFinishing()
+				return
+			}
 			if run.takePendingTakeover() != nil && h.desktop != nil {
 				h.desktop.CancelTakeoversByTask(task.ID)
 			}
@@ -3206,6 +3235,9 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 			note, target, reason, resumed := h.waitTaskTakeoverResume(taskCtx, run, &task, pending)
 			if !resumed {
 				_ = run.markFinishing()
+				if !run.isCancelled() && (h.isClosed() || h.isDetaching()) {
+					return
+				}
 				h.tasksMu.Lock()
 				latestCancel, hasLatestCancel, _ := h.store.GetBotTask(task.ID)
 				if hasLatestCancel && latestCancel.DispatchSeq != dispatchSeq {
@@ -3365,10 +3397,7 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 	if task.RippleID != "" {
 		h.broadcastRippleUpdated(task.RippleID)
 	}
-	if !req.ManagedDelivery {
-		h.deliverTaskResult(task, run.hop)
-	}
-	h.deliverTaskBotReply(task, run.hop)
+	h.deliverTaskOutcomeOnce(run, task, run.hop, req.ManagedDelivery)
 	h.triggerBestEffortProjectPush(firstNonEmptyTrimmed(task.ProjectID, req.ProjectID), task.DeviceID, task.WorkspaceID, task.Workdir)
 	run.invokeOnFinished(task)
 }
@@ -3409,6 +3438,13 @@ func (h *Hub) finalizeTaskCancelled(task *state.BotTask, run *activeTaskRun, req
 	})
 	if task.RippleID != "" {
 		h.broadcastRippleUpdated(task.RippleID)
+	}
+	if !h.isClosed() {
+		hop := req.Hop
+		if run != nil {
+			hop = run.hop
+		}
+		h.deliverTaskOutcomeOnce(run, *task, hop, req.ManagedDelivery)
 	}
 	if run != nil {
 		run.invokeOnFinished(*task)
@@ -3519,10 +3555,7 @@ func (h *Hub) finalizeTaskFailed(task *state.BotTask, errMsg string, run *active
 	if task.RippleID != "" {
 		h.broadcastRippleUpdated(task.RippleID)
 	}
-	if !req.ManagedDelivery {
-		h.deliverTaskResult(*task, hop)
-	}
-	h.deliverTaskBotReply(*task, hop)
+	h.deliverTaskOutcomeOnce(run, *task, hop, req.ManagedDelivery)
 	if run != nil {
 		run.invokeOnFinished(*task)
 	} else if req.OnFinished != nil {
@@ -4218,6 +4251,9 @@ func (h *Hub) deliverTaskBotReply(task state.BotTask, hop int) {
 	if replyText == "" && strings.TrimSpace(task.Error) != "" {
 		replyText = "Error: " + strings.TrimSpace(task.Error)
 	}
+	if replyText == "" && task.Status == state.TaskStatusCancelled {
+		replyText = "Task cancelled"
+	}
 	if replyText == "" {
 		return
 	}
@@ -4317,6 +4353,20 @@ func TaskStageRef(task state.BotTask) *state.StageRef {
 	}
 }
 
+func (h *Hub) deliverTaskOutcomeOnce(run *activeTaskRun, task state.BotTask, hop int, managedDelivery bool) {
+	deliver := func() {
+		if !managedDelivery {
+			h.deliverTaskResult(task, hop)
+		}
+		h.deliverTaskBotReply(task, hop)
+	}
+	if run != nil {
+		run.deliverOnce.Do(deliver)
+		return
+	}
+	deliver()
+}
+
 func (h *Hub) deliverTaskResult(task state.BotTask, hop int) {
 	label := strings.TrimSpace(task.Title)
 	if label == "" {
@@ -4329,10 +4379,17 @@ func (h *Hub) deliverTaskResult(task state.BotTask, hop int) {
 
 	case state.TaskDeliveryReceipt:
 		var text string
-		if task.Status == state.TaskStatusCompleted {
+		switch task.Status {
+		case state.TaskStatusCompleted:
 			text = strings.TrimSpace(task.Output)
-		} else if task.Status == state.TaskStatusFailed {
+		case state.TaskStatusFailed:
 			text = fmt.Sprintf("Task failed: %s", task.Error)
+		case state.TaskStatusCancelled:
+			if reason := strings.TrimSpace(task.Error); reason != "" {
+				text = fmt.Sprintf("Task cancelled: %s", reason)
+			} else {
+				text = fmt.Sprintf("Task cancelled: %s", label)
+			}
 		}
 		if text == "" {
 			return
@@ -4362,19 +4419,30 @@ func (h *Hub) deliverTaskResult(task state.BotTask, hop int) {
 
 	case state.TaskDeliveryWake:
 		var summary string
-		if task.Status == state.TaskStatusCompleted {
+		switch task.Status {
+		case state.TaskStatusCompleted:
 			body := boundWakeOutput(task.Output, task.ID)
 			if body == "" {
 				body = "(no output)"
 			}
 			summary = fmt.Sprintf("[Task completed: %s (id=%s, kind=%s)]\n%s", label, task.ID, task.Kind, body)
-		} else {
+			summary += "\n\n[Coordinator action: review this worker result before replying to the user. If the worker failed or hit a blocker, diagnose and resolve what is within your tools or propose concrete options and ask the user how to proceed — do not simply forward a passive dead-end conclusion.]"
+		case state.TaskStatusCancelled:
+			summary = fmt.Sprintf("[Task cancelled: %s (id=%s, kind=%s)]", label, task.ID, task.Kind)
+			if reason := strings.TrimSpace(task.Error); reason != "" {
+				summary += "\nReason: " + boundWakeOutput(reason, task.ID)
+			}
+			if body := boundWakeOutput(task.Output, task.ID); body != "" {
+				summary += "\nLast output before cancellation:\n" + body
+			}
+			summary += "\n\n[Coordinator action: this background task was cancelled before completing. Acknowledge the cancellation to the user or confirm whether to retry or adjust — do not assume it is still running or completed.]"
+		default:
 			summary = fmt.Sprintf("[Task failed: %s (id=%s, kind=%s)]\nError: %s", label, task.ID, task.Kind, boundWakeOutput(task.Error, task.ID))
 			if body := boundWakeOutput(task.Output, task.ID); body != "" {
 				summary += "\nOutput:\n" + body
 			}
+			summary += "\n\n[Coordinator action: review this worker result before replying to the user. If the worker failed or hit a blocker, diagnose and resolve what is within your tools or propose concrete options and ask the user how to proceed — do not simply forward a passive dead-end conclusion.]"
 		}
-		summary += "\n\n[Coordinator action: review this worker result before replying to the user. If the worker failed or hit a blocker, diagnose and resolve what is within your tools or propose concrete options and ask the user how to proceed — do not simply forward a passive dead-end conclusion.]"
 
 		if hop >= MaxBotHopDepth {
 			log.Printf("[tasks] hop limit reached (%d) waking bot=%s from task=%s; recording receipt instead", MaxBotHopDepth, task.BotID, task.ID)

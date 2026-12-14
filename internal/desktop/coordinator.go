@@ -838,6 +838,14 @@ func (c *Coordinator) CancelTakeoversByTask(taskID string) {
 }
 
 func (c *Coordinator) CancelTakeoversByBot(botID string) {
+	c.cancelTakeoversByBot(botID, false)
+}
+
+func (c *Coordinator) CancelMainSessionTakeoversByBot(botID string) {
+	c.cancelTakeoversByBot(botID, true)
+}
+
+func (c *Coordinator) cancelTakeoversByBot(botID string, mainSessionOnly bool) {
 	if strings.TrimSpace(botID) == "" {
 		return
 	}
@@ -845,7 +853,7 @@ func (c *Coordinator) CancelTakeoversByBot(botID string) {
 	changed := false
 	targets := make(map[string]struct{})
 	for id, w := range c.takeovers {
-		if w.req.BotID == botID {
+		if w.req.BotID == botID && (!mainSessionOnly || strings.TrimSpace(w.req.TaskID) == "") {
 			targets[w.req.Target] = struct{}{}
 			delete(c.takeovers, id)
 			close(w.doneCh)
