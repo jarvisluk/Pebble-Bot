@@ -407,12 +407,17 @@ private fun PebbleStore.handleEvent(type: String, p: JsonObject, url: String, to
             val ev = runCatching { HubJson.decodeFromJsonElement<BotTaskEvent>(p) }.getOrNull() ?: return
             if (ev.taskId.isBlank()) return
             val existing = taskEvents[ev.taskId].orEmpty().toMutableList()
-            val idx = existing.indexOfFirst { it.seq == ev.seq }
-            if (idx >= 0) {
-                existing[idx] = ev
-            } else {
+            val lastSeq = existing.lastOrNull()?.seq
+            if (lastSeq != null && ev.seq > lastSeq) {
                 existing.add(ev)
-                existing.sortBy { it.seq }
+            } else {
+                val idx = existing.indexOfFirst { it.seq == ev.seq }
+                if (idx >= 0) {
+                    existing[idx] = ev
+                } else {
+                    existing.add(ev)
+                    if (existing.size > 1) existing.sortBy { it.seq }
+                }
             }
             taskEvents[ev.taskId] = existing
             if (ev.seq > (taskFetchedSeq[ev.taskId] ?: 0L)) {
@@ -467,9 +472,13 @@ private fun PebbleStore.handleEvent(type: String, p: JsonObject, url: String, to
         "ripple_post" -> {
             val post = runCatching { HubJson.decodeFromJsonElement<RipplePost>(p) }.getOrNull() ?: return
             val list = ripplePosts[post.rippleId].orEmpty().toMutableList()
-            if (list.none { it.seq == post.seq }) {
+            val lastSeq = list.lastOrNull()?.seq
+            if (lastSeq != null && post.seq > lastSeq) {
                 list.add(post)
-                list.sortBy { it.seq }
+                ripplePosts[post.rippleId] = list
+            } else if (list.none { it.seq == post.seq }) {
+                list.add(post)
+                if (list.size > 1) list.sortBy { it.seq }
                 ripplePosts[post.rippleId] = list
             }
             rippleEventSeq[post.rippleId] = (rippleEventSeq[post.rippleId] ?: 0) + 1

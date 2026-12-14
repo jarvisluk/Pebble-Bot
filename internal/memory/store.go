@@ -34,10 +34,12 @@ type Store struct {
 	embedMu       sync.Mutex
 	embedInFlight atomic.Bool
 
-	vecCacheMu  sync.RWMutex
-	vecCache    *vecCacheSnapshot
-	metaCache   *metaCacheSnapshot
-	vecCacheGen uint64
+	vecCacheMu      sync.RWMutex
+	vecCache        *vecCacheSnapshot
+	metaCache       *metaCacheSnapshot
+	sessionVecCache *sessionVecCacheSnapshot
+	vecCacheGen     uint64
+	sessionVecGen   uint64
 
 	diskCache atomic.Pointer[diskSyncSnapshot]
 

@@ -507,28 +507,54 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
     [activeBot, bots]
   );
 
+  const botById = useMemo(() => {
+    const map = new Map<string, BotStatus>();
+    for (const b of bots) map.set(b.id, b);
+    return map;
+  }, [bots]);
+
   const visibleEntries = useMemo(
     () => (visibleStart > 0 ? timelineItems.slice(visibleStart) : timelineItems),
     [timelineItems, visibleStart]
   );
 
-  let lastTs = 0;
-  if (visibleStart > 0) {
-    for (let k = visibleStart - 1; k >= 0; k -= 1) {
-      const prevEntry = timelineItems[k];
+  const visibleShowStamp = useMemo(() => {
+    let prevTs = 0;
+    if (visibleStart > 0) {
+      for (let k = visibleStart - 1; k >= 0; k -= 1) {
+        const prevEntry = timelineItems[k];
+        if (
+          prevEntry.kind === 'msg' &&
+          prevEntry.msg.role === 'context_rotation' &&
+          !showContextStats &&
+          prevEntry.msg.rotation?.reason !== 'auto_compact'
+        ) {
+          continue;
+        }
+        const prevSrc = prevEntry.kind === 'collab' ? prevEntry.createdAt : prevEntry.msg.createdAt;
+        prevTs = Date.parse(prevSrc) || 0;
+        break;
+      }
+    }
+    const flags = new Array<boolean>(visibleEntries.length);
+    for (let i = 0; i < visibleEntries.length; i += 1) {
+      const entry = visibleEntries[i];
       if (
-        prevEntry.kind === 'msg' &&
-        prevEntry.msg.role === 'context_rotation' &&
+        entry.kind === 'msg' &&
+        entry.msg.role === 'context_rotation' &&
         !showContextStats &&
-        prevEntry.msg.rotation?.reason !== 'auto_compact'
+        entry.msg.rotation?.reason !== 'auto_compact'
       ) {
+        flags[i] = false;
         continue;
       }
-      const prevSrc = prevEntry.kind === 'collab' ? prevEntry.createdAt : prevEntry.msg.createdAt;
-      lastTs = Date.parse(prevSrc) || 0;
-      break;
+      const stampSource = entry.kind === 'collab' ? entry.createdAt : entry.msg.createdAt;
+      const ts = Date.parse(stampSource) || 0;
+      flags[i] = !prevTs || ts - prevTs > 300000;
+      prevTs = ts;
     }
-  }
+    return flags;
+  }, [timelineItems, visibleEntries, visibleStart, showContextStats]);
 
   return (
     <div
@@ -595,13 +621,10 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
               ) {
                 return liveBefore;
               }
-              const stampSource = entry.kind === 'collab' ? entry.createdAt : entry.msg.createdAt;
-              const ts = Date.parse(stampSource) || 0;
-              const showStamp = !lastTs || ts - lastTs > 300000;
-              lastTs = ts;
+              const showStamp = visibleShowStamp[localIdx];
 
               if (entry.kind === 'collab') {
-                const peerBot = bots.find((b) => b.id === entry.peerId);
+                const peerBot = botById.get(entry.peerId);
                 const peerName = peerBot?.name || entry.peerId || 'Bot';
                 const peerColor = entry.peerId ? botColor(entry.peerId, bots) : undefined;
                 const freshClass = entry.items.some((item) => !seenIds.has(item.id)) ? ' fresh' : '';

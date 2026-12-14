@@ -149,8 +149,14 @@ extension HubStore {
                 if let sa = incoming.startedAt, sa > 0 { merged.startedAt = sa }
 
                 var steps = cur.steps ?? []
-                var maxSeq = steps.map(\.seq).max() ?? 0
-                var seen = Set(steps.map(\.seq))
+                var maxSeq = steps.last?.seq ?? 0
+                var seen = Set<Int>()
+                seen.reserveCapacity(steps.count + (incoming.steps?.count ?? 0))
+                for st in steps {
+                    seen.insert(st.seq)
+                    if st.seq > maxSeq { maxSeq = st.seq }
+                }
+                var needsSort = false
                 for rawStep in incoming.sortedSteps {
                     var s = rawStep
                     if s.seq <= 0 {
@@ -158,11 +164,16 @@ extension HubStore {
                         s.seq = maxSeq
                     }
                     if seen.insert(s.seq).inserted {
+                        if let lastSeq = steps.last?.seq, s.seq < lastSeq {
+                            needsSort = true
+                        }
                         steps.append(s)
                         if s.seq > maxSeq { maxSeq = s.seq }
                     }
                 }
-                steps.sort { $0.seq < $1.seq }
+                if needsSort {
+                    steps.sort { $0.seq < $1.seq }
+                }
                 if steps.count > 200 {
                     steps = Array(steps.suffix(200))
                 }
@@ -886,11 +897,15 @@ extension HubStore {
         case let .taskEvent(ev):
             guard !ev.taskId.isEmpty else { break }
             var existing = taskEvents[ev.taskId] ?? []
-            if let idx = existing.firstIndex(where: { $0.seq == ev.seq }) {
+            if let last = existing.last, ev.seq > last.seq {
+                existing.append(ev)
+            } else if let idx = existing.firstIndex(where: { $0.seq == ev.seq }) {
                 existing[idx] = ev
             } else {
                 existing.append(ev)
-                existing.sort { $0.seq < $1.seq }
+                if existing.count > 1 {
+                    existing.sort { $0.seq < $1.seq }
+                }
             }
             setTaskEvents(ev.taskId, existing)
             if ev.seq > (taskFetchedMaxSeq[ev.taskId] ?? 0) {
@@ -929,9 +944,14 @@ extension HubStore {
                     createdAt: payload.createdAt
                 )
                 var existing = taskEvents[taskId] ?? []
-                if !existing.contains(where: { $0.seq == ev.seq }) {
+                if let last = existing.last, ev.seq > last.seq {
                     existing.append(ev)
-                    existing.sort { $0.seq < $1.seq }
+                    setTaskEvents(taskId, existing)
+                } else if !existing.contains(where: { $0.seq == ev.seq }) {
+                    existing.append(ev)
+                    if existing.count > 1 {
+                        existing.sort { $0.seq < $1.seq }
+                    }
                     setTaskEvents(taskId, existing)
                 }
             } else {
@@ -942,9 +962,14 @@ extension HubStore {
             rippleEventSeq[ripple.id, default: 0] += 1
         case let .ripplePost(post):
             var list = ripplePosts[post.rippleId] ?? []
-            if !list.contains(where: { $0.seq == post.seq }) {
+            if let last = list.last, post.seq > last.seq {
                 list.append(post)
-                list.sort { $0.seq < $1.seq }
+                ripplePosts[post.rippleId] = list
+            } else if !list.contains(where: { $0.seq == post.seq }) {
+                list.append(post)
+                if list.count > 1 {
+                    list.sort { $0.seq < $1.seq }
+                }
                 ripplePosts[post.rippleId] = list
             }
             rippleEventSeq[post.rippleId, default: 0] += 1
