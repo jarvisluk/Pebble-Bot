@@ -2,6 +2,35 @@
 import AppKit
 import SwiftUI
 
+private enum MacMenuBarAvatarCache {
+    private static let cache: NSCache<NSString, NSImage> = {
+        let c = NSCache<NSString, NSImage>()
+        c.countLimit = 64
+        return c
+    }()
+
+    static func image(botId: String, avatar: String?, color: String?, index: Int) -> NSImage? {
+        guard !botId.isEmpty else { return nil }
+        let key = "\(botId)|\(avatar ?? "")|\(color ?? "")|\(index)" as NSString
+        if let cached = cache.object(forKey: key) {
+            return cached
+        }
+        guard let cg = PebbleBotAvatarRenderer.renderTransparentCGImage(
+            botId: botId,
+            avatar: avatar,
+            color: color,
+            index: index,
+            pixelSize: 48
+        ) else {
+            return nil
+        }
+        let img = NSImage(cgImage: cg, size: NSSize(width: 16, height: 16))
+        img.isTemplate = false
+        cache.setObject(img, forKey: key)
+        return img
+    }
+}
+
 struct MacMenuBarLabel: View {
     @Environment(HubStore.self) private var hub
     var appDelegate: MacAppDelegate
@@ -200,7 +229,20 @@ struct MacMenuBarContent: View {
                     Button {
                         openAttention(item)
                     } label: {
-                        Label("\(item.botName) · \(attentionKindTitle(item.kind))", systemImage: attentionKindIcon(item.kind))
+                        if let avatarImg = MacMenuBarAvatarCache.image(
+                            botId: item.botId,
+                            avatar: item.botAvatar,
+                            color: item.botColor,
+                            index: item.botIndex
+                        ) {
+                            Label {
+                                Text("\(item.botName) · \(attentionKindTitle(item.kind))")
+                            } icon: {
+                                Image(nsImage: avatarImg)
+                            }
+                        } else {
+                            Label("\(item.botName) · \(attentionKindTitle(item.kind))", systemImage: attentionKindIcon(item.kind))
+                        }
                     }
                 }
             }
@@ -212,7 +254,20 @@ struct MacMenuBarContent: View {
                     Button {
                         openBot(bot.id)
                     } label: {
-                        Label(botRowTitle(bot), systemImage: botRowIcon(bot))
+                        if let avatarImg = MacMenuBarAvatarCache.image(
+                            botId: bot.id,
+                            avatar: bot.avatar,
+                            color: bot.color,
+                            index: bot.botIndex
+                        ) {
+                            Label {
+                                Text(botRowTitle(bot))
+                            } icon: {
+                                Image(nsImage: avatarImg)
+                            }
+                        } else {
+                            Label(botRowTitle(bot), systemImage: botRowIcon(bot))
+                        }
                     }
                 }
             }

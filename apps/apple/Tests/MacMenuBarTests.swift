@@ -55,10 +55,10 @@ enum MacMenuBarTests {
         )
 
         let bots: [BotStatus] = [
-            BotStatus(id: "idle-old", name: "Docs", busy: false),
-            BotStatus(id: "pinned", name: "Pinned", busy: false),
-            BotStatus(id: "unread", name: "Assistant", busy: false),
-            BotStatus(id: "working", name: "Researcher", busy: true),
+            BotStatus(id: "idle-old", name: "Docs", avatar: "pebble-2", color: "#e0a23a", busy: false),
+            BotStatus(id: "pinned", name: "Pinned", avatar: "pebble-3", color: "#9a7bc0", busy: false),
+            BotStatus(id: "unread", name: "Assistant", avatar: "pebble-1", color: "#7aaa98", busy: false),
+            BotStatus(id: "working", name: "Researcher", avatar: "pebble-4", color: "#5b8bb5", busy: true),
             BotStatus(id: "clone-busy", name: "CloneParent", busy: false),
             BotStatus(id: "extra", name: "Extra", busy: false),
         ]
@@ -111,7 +111,13 @@ enum MacMenuBarTests {
         expectEqual(snap.attentionCount, 4, "total attention count aggregates all 4 kinds")
         expectEqual(snap.attentions.map(\.kind), [.takeover, .approval, .question, .secret], "attentions ordered takeover -> approval -> question -> secret")
         expectEqual(snap.attentions[0].botName, "Assistant", "takeover resolves bot name from bots map")
+        expectEqual(snap.attentions[0].botAvatar, "pebble-1", "takeover propagates bot avatar from bots map")
+        expectEqual(snap.attentions[0].botColor, "#7aaa98", "takeover propagates bot color from bots map")
         expectEqual(snap.attentions[1].botName, "Researcher", "approval resolves bot name from bots map")
+        expectEqual(snap.attentions[1].botColor, "#5b8bb5", "approval propagates bot color from bots map")
+        expectEqual(snap.bots[0].avatar, "pebble-4", "bot item carries avatar")
+        expectEqual(snap.bots[0].color, "#5b8bb5", "bot item carries color")
+        expectEqual(snap.bots[0].botIndex, 3, "bot item preserves original bot list index for palette fallback")
         expectEqual(snap.hostBanner, .none, "healthy remote connection shows no host banner")
         expectEqual(snap.hasBusyBots, true, "detects busy bots")
         expectEqual(snap.bots.count, 5, "caps bot list to 5 entries")

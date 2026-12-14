@@ -11,6 +11,9 @@ struct MacMenuBarAttentionItem: Identifiable, Equatable {
     var id: String
     var botId: String
     var botName: String
+    var botAvatar: String?
+    var botColor: String?
+    var botIndex: Int
     var kind: MacMenuBarAttentionKind
     var desktopTarget: String?
     var taskId: String?
@@ -21,6 +24,9 @@ struct MacMenuBarAttentionItem: Identifiable, Equatable {
 struct MacMenuBarBotItem: Identifiable, Equatable {
     var id: String
     var name: String
+    var avatar: String?
+    var color: String?
+    var botIndex: Int
     var isBusy: Bool
     var unreadCount: Int
     var isPinned: Bool
@@ -97,6 +103,11 @@ enum MacMenuBarPlanner {
         remoteFallbackName: String
     ) -> MacMenuBarSnapshot {
         let botNameById = Dictionary(uniqueKeysWithValues: bots.map { ($0.id, $0.displayName) })
+        let botMetaById: [String: (avatar: String?, color: String?, index: Int)] = Dictionary(
+            uniqueKeysWithValues: bots.enumerated().map { idx, bot in
+                (bot.id, (bot.avatar, bot.color, idx))
+            }
+        )
 
         var allAttentions: [MacMenuBarAttentionItem] = []
         for to in takeovers {
@@ -107,11 +118,15 @@ enum MacMenuBarPlanner {
                 if let mapped = botNameById[botId], !mapped.isEmpty { return mapped }
                 return botId.isEmpty ? remoteFallbackName : botId
             }()
+            let meta = botMetaById[botId]
             let target = (to.target ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             allAttentions.append(MacMenuBarAttentionItem(
                 id: "takeover:\(to.id)",
                 botId: botId,
                 botName: resolvedName,
+                botAvatar: meta?.avatar,
+                botColor: meta?.color,
+                botIndex: meta?.index ?? -1,
                 kind: .takeover,
                 desktopTarget: target.isEmpty ? "local" : target,
                 taskId: to.taskId,
@@ -121,10 +136,14 @@ enum MacMenuBarPlanner {
         }
         for ap in approvals {
             let name = (ap.botName ?? "").isEmpty ? (botNameById[ap.botId] ?? ap.botId) : ap.botName!
+            let meta = botMetaById[ap.botId]
             allAttentions.append(MacMenuBarAttentionItem(
                 id: "approval:\(ap.id)",
                 botId: ap.botId,
                 botName: name,
+                botAvatar: meta?.avatar,
+                botColor: meta?.color,
+                botIndex: meta?.index ?? -1,
                 kind: .approval,
                 desktopTarget: nil,
                 taskId: ap.taskId,
@@ -134,10 +153,14 @@ enum MacMenuBarPlanner {
         }
         for q in questions {
             let name = (q.botName ?? "").isEmpty ? (botNameById[q.botId] ?? q.botId) : q.botName!
+            let meta = botMetaById[q.botId]
             allAttentions.append(MacMenuBarAttentionItem(
                 id: "question:\(q.id)",
                 botId: q.botId,
                 botName: name,
+                botAvatar: meta?.avatar,
+                botColor: meta?.color,
+                botIndex: meta?.index ?? -1,
                 kind: .question,
                 desktopTarget: nil,
                 taskId: q.taskId,
@@ -147,10 +170,14 @@ enum MacMenuBarPlanner {
         }
         for sec in secrets {
             let name = (sec.botName ?? "").isEmpty ? (botNameById[sec.botId] ?? sec.botId) : sec.botName!
+            let meta = botMetaById[sec.botId]
             allAttentions.append(MacMenuBarAttentionItem(
                 id: "secret:\(sec.id)",
                 botId: sec.botId,
                 botName: name,
+                botAvatar: meta?.avatar,
+                botColor: meta?.color,
+                botIndex: meta?.index ?? -1,
                 kind: .secret,
                 desktopTarget: nil,
                 taskId: sec.taskId,
@@ -175,6 +202,9 @@ enum MacMenuBarPlanner {
                 MacMenuBarBotItem(
                     id: bot.id,
                     name: bot.displayName,
+                    avatar: bot.avatar,
+                    color: bot.color,
+                    botIndex: idx,
                     isBusy: busy,
                     unreadCount: unreadCount,
                     isPinned: pinRank != Int.max,
