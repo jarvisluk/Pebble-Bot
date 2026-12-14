@@ -23,10 +23,14 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -783,12 +787,218 @@ fun DesktopScreen(
             }
         }
 
+        val selectBot: (String) -> Unit = { nextId ->
+            if (nextId != resolvedBotId) {
+                chatBotId = nextId
+                router.desktop = router.desktop?.copy(botId = nextId)
+                router.openBot(nextId)
+            }
+        }
+
+        val stageActionButtons: @Composable RowScope.() -> Unit = {
+            when (activeKind) {
+                StageKind.FILES -> {
+                    IconButton(onClick = { showHiddenFiles = !showHiddenFiles }) {
+                        Icon(
+                            painter = painterResource(if (showHiddenFiles) PebbleIcons.Visibility else PebbleIcons.VisibilityOff),
+                            contentDescription = store.t("showHiddenFiles"),
+                            tint = p.text,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                    IconButton(onClick = { filesRefreshSeq += 1 }) {
+                        Icon(painterResource(PebbleIcons.Refresh), contentDescription = store.t("refreshFiles"), tint = p.text, modifier = Modifier.size(20.dp))
+                    }
+                }
+                StageKind.FILE -> {
+                    IconButton(onClick = { filesRefreshSeq += 1 }) {
+                        Icon(painterResource(PebbleIcons.Refresh), contentDescription = store.t("refreshFiles"), tint = p.text, modifier = Modifier.size(20.dp))
+                    }
+                }
+                StageKind.DESKTOP -> {
+                    if (isWide) {
+                        IconButton(
+                            onClick = {
+                                streaming = !streaming
+                            },
+                        ) {
+                            Icon(
+                                painter = painterResource(if (streaming) PebbleIcons.Pause else PebbleIcons.PlayArrow),
+                                contentDescription = store.t(if (streaming) "pause" else "resume"),
+                                tint = p.text,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                    }
+                    if (isWide) {
+                        IconButton(
+                            onClick = { toggleInputMode() },
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(CircleShape)
+                                    .background(if (inputMode == DesktopInputMode.TRACKPAD) p.s1 else Color.Transparent),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    painter = painterResource(PebbleIcons.PanTool),
+                                    contentDescription = store.t(
+                                        if (inputMode == DesktopInputMode.TRACKPAD) "deskInputTrackpad" else "deskInputDirectTouch",
+                                    ),
+                                    tint = p.text,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                        }
+                    }
+                    IconButton(
+                        onClick = {
+                            if (showText) {
+                                lastKeyboardClosedMs = SystemClock.elapsedRealtime()
+                                showText = false
+                            } else {
+                                showText = true
+                            }
+                        },
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(CircleShape)
+                                .background(if (showText) p.s1 else Color.Transparent),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                painterResource(PebbleIcons.Keyboard),
+                                contentDescription = store.t("aaInput"),
+                                tint = p.text,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                    }
+                    IconButton(
+                        onClick = { fsState = fsState.onUserSetFullscreen(true, inCompactLandscape = isCompactLandscape) },
+                    ) {
+                        Icon(
+                            painter = painterResource(PebbleIcons.OpenInFull),
+                            contentDescription = store.t("fullscreen"),
+                            tint = p.text,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                    Box {
+                        IconButton(onClick = { settingsMenuOpen = true }) {
+                            Icon(painterResource(PebbleIcons.Tune), contentDescription = store.t("settings"), tint = p.text, modifier = Modifier.size(20.dp))
+                        }
+                        DropdownMenu(
+                            expanded = settingsMenuOpen,
+                            onDismissRequest = { settingsMenuOpen = false },
+                            containerColor = p.card,
+                        ) {
+                            if (!isWide) {
+                                DropdownMenuItem(
+                                    text = { Text(store.t(if (streaming) "pause" else "resume"), color = p.text) },
+                                    leadingIcon = {
+                                        Icon(
+                                            painter = painterResource(if (streaming) PebbleIcons.Pause else PebbleIcons.PlayArrow),
+                                            contentDescription = null,
+                                            tint = p.text,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    },
+                                    onClick = {
+                                        streaming = !streaming
+                                        settingsMenuOpen = false
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            store.t(
+                                                if (inputMode == DesktopInputMode.TRACKPAD) "deskInputDirectTouch" else "deskInputTrackpad",
+                                            ),
+                                            color = p.text,
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            painter = painterResource(PebbleIcons.PanTool),
+                                            contentDescription = null,
+                                            tint = p.text,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    },
+                                    onClick = {
+                                        toggleInputMode()
+                                        settingsMenuOpen = false
+                                    },
+                                )
+                                HorizontalDivider(color = p.s2)
+                            }
+                            if (fsmSnap.tier == DesktopTransportTier.DEGRADED_POLLING && fallbackBitmap != null) {
+                                DropdownMenuItem(
+                                    text = { Text(store.t("deskFrameModeLabel", mapOf("fps" to "$frameFps")), color = p.mute, fontSize = PebbleFont.secondary) },
+                                    enabled = false,
+                                    onClick = {},
+                                )
+                                HorizontalDivider(color = p.s2)
+                            } else if (fsmSnap.state == DesktopSessionState.Streaming) {
+                                val codecLabel = activeCodecLabel.ifEmpty { fsmSnap.tier.displayCodec }
+                                DropdownMenuItem(
+                                    text = { Text("$codecLabel · $streamFps fps", color = p.mute, fontSize = PebbleFont.secondary) },
+                                    enabled = false,
+                                    onClick = {},
+                                )
+                                HorizontalDivider(color = p.s2)
+                            }
+                            val presets = listOf(
+                                "auto" to store.t("deskPresetAuto"),
+                                "ultra" to store.t("deskPresetUltra"),
+                                "high" to store.t("deskPresetHigh"),
+                                "medium" to store.t("deskPresetMedium"),
+                                "low" to store.t("deskPresetLow"),
+                            )
+                            presets.forEach { (id, lbl) ->
+                                DropdownMenuItem(
+                                    text = { Text(lbl, color = p.text, fontSize = PebbleFont.body) },
+                                    trailingIcon = {
+                                        if (preset == id) Icon(painterResource(PebbleIcons.Check), contentDescription = null, tint = p.text, modifier = Modifier.size(16.dp))
+                                    },
+                                    onClick = {
+                                        preset = id
+                                        settingsMenuOpen = false
+                                    },
+                                )
+                            }
+                            if (targets.size > 1) {
+                                HorizontalDivider(color = p.s2)
+                                targets.forEach { tr ->
+                                    DropdownMenuItem(
+                                        text = { Text(tr.name ?: tr.id, color = p.text, fontSize = PebbleFont.body) },
+                                        trailingIcon = {
+                                            if (target == tr.id) Icon(painterResource(PebbleIcons.Check), contentDescription = null, tint = p.text, modifier = Modifier.size(16.dp))
+                                        },
+                                        onClick = {
+                                            target = tr.id
+                                            settingsMenuOpen = false
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                else -> Unit
+            }
+        }
+
         Scaffold(
             modifier = Modifier.fillMaxSize(),
             containerColor = if (deskFullscreen) Color.Black else p.page,
             contentWindowInsets = if (deskFullscreen) WindowInsets(0, 0, 0, 0) else ScaffoldDefaults.contentWindowInsets,
             topBar = {
-                if (!deskFullscreen) {
+                if (!deskFullscreen && (!isWide || standalone)) {
                 TopAppBar(
                     colors = TopAppBarDefaults.topAppBarColors(
                         containerColor = p.page,
@@ -804,10 +1014,7 @@ fun DesktopScreen(
                             }
                             if (!standalone) {
                                 IconButton(
-                                    onClick = {
-                                        if (isWide) showChatSidebarWide = !showChatSidebarWide
-                                        else showChatSidebarCompact = !showChatSidebarCompact
-                                    },
+                                    onClick = { showChatSidebarCompact = !showChatSidebarCompact },
                                 ) {
                                     Box(
                                         modifier = Modifier
@@ -834,211 +1041,13 @@ fun DesktopScreen(
                             StageBotSwitcher(
                                 store = store,
                                 selectedBotId = resolvedBotId,
-                                onSelectBot = { nextId ->
-                                    if (nextId != resolvedBotId) {
-                                        chatBotId = nextId
-                                        router.desktop = router.desktop?.copy(botId = nextId)
-                                        router.openBot(nextId)
-                                    }
-                                },
+                                onSelectBot = selectBot,
                             )
                         }
                     },
                     actions = {
-                        when (activeKind) {
-                            StageKind.FILES -> {
-                                IconButton(onClick = { showHiddenFiles = !showHiddenFiles }) {
-                                    Icon(
-                                        painter = painterResource(if (showHiddenFiles) PebbleIcons.Visibility else PebbleIcons.VisibilityOff),
-                                        contentDescription = store.t("showHiddenFiles"),
-                                        tint = p.text,
-                                        modifier = Modifier.size(20.dp),
-                                    )
-                                }
-                                IconButton(onClick = { filesRefreshSeq += 1 }) {
-                                    Icon(painterResource(PebbleIcons.Refresh), contentDescription = store.t("refreshFiles"), tint = p.text, modifier = Modifier.size(20.dp))
-                                }
-                            }
-                            StageKind.FILE -> {
-                                IconButton(onClick = { filesRefreshSeq += 1 }) {
-                                    Icon(painterResource(PebbleIcons.Refresh), contentDescription = store.t("refreshFiles"), tint = p.text, modifier = Modifier.size(20.dp))
-                                }
-                            }
-                            StageKind.DESKTOP -> {
-                                if (isWide) {
-                                    IconButton(
-                                        onClick = {
-                                            streaming = !streaming
-                                        },
-                                    ) {
-                                        Icon(
-                                            painter = painterResource(if (streaming) PebbleIcons.Pause else PebbleIcons.PlayArrow),
-                                            contentDescription = store.t(if (streaming) "pause" else "resume"),
-                                            tint = p.text,
-                                            modifier = Modifier.size(20.dp),
-                                        )
-                                    }
-                                }
-                                if (isWide) {
-                                    IconButton(
-                                        onClick = { toggleInputMode() },
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(36.dp)
-                                                .clip(CircleShape)
-                                                .background(if (inputMode == DesktopInputMode.TRACKPAD) p.s1 else Color.Transparent),
-                                            contentAlignment = Alignment.Center,
-                                        ) {
-                                            Icon(
-                                                painter = painterResource(PebbleIcons.PanTool),
-                                                contentDescription = store.t(
-                                                    if (inputMode == DesktopInputMode.TRACKPAD) "deskInputTrackpad" else "deskInputDirectTouch",
-                                                ),
-                                                tint = p.text,
-                                                modifier = Modifier.size(20.dp),
-                                            )
-                                        }
-                                    }
-                                }
-                                IconButton(
-                                    onClick = {
-                                        if (showText) {
-                                            lastKeyboardClosedMs = SystemClock.elapsedRealtime()
-                                            showText = false
-                                        } else {
-                                            showText = true
-                                        }
-                                    },
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(36.dp)
-                                            .clip(CircleShape)
-                                            .background(if (showText) p.s1 else Color.Transparent),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Icon(
-                                            painterResource(PebbleIcons.Keyboard),
-                                            contentDescription = store.t("aaInput"),
-                                            tint = p.text,
-                                            modifier = Modifier.size(20.dp),
-                                        )
-                                    }
-                                }
-                                IconButton(
-                                    onClick = { fsState = fsState.onUserSetFullscreen(true, inCompactLandscape = isCompactLandscape) },
-                                ) {
-                                    Icon(
-                                        painter = painterResource(PebbleIcons.OpenInFull),
-                                        contentDescription = store.t("fullscreen"),
-                                        tint = p.text,
-                                        modifier = Modifier.size(20.dp),
-                                    )
-                                }
-                                Box {
-                                    IconButton(onClick = { settingsMenuOpen = true }) {
-                                        Icon(painterResource(PebbleIcons.Tune), contentDescription = store.t("settings"), tint = p.text, modifier = Modifier.size(20.dp))
-                                    }
-                                    DropdownMenu(
-                                        expanded = settingsMenuOpen,
-                                        onDismissRequest = { settingsMenuOpen = false },
-                                        containerColor = p.card,
-                                    ) {
-                                        if (!isWide) {
-                                            DropdownMenuItem(
-                                                text = { Text(store.t(if (streaming) "pause" else "resume"), color = p.text) },
-                                                leadingIcon = {
-                                                    Icon(
-                                                        painter = painterResource(if (streaming) PebbleIcons.Pause else PebbleIcons.PlayArrow),
-                                                        contentDescription = null,
-                                                        tint = p.text,
-                                                        modifier = Modifier.size(18.dp),
-                                                    )
-                                                },
-                                                onClick = {
-                                                    streaming = !streaming
-                                                    settingsMenuOpen = false
-                                                },
-                                            )
-                                            DropdownMenuItem(
-                                                text = {
-                                                    Text(
-                                                        store.t(
-                                                            if (inputMode == DesktopInputMode.TRACKPAD) "deskInputDirectTouch" else "deskInputTrackpad",
-                                                        ),
-                                                        color = p.text,
-                                                    )
-                                                },
-                                                leadingIcon = {
-                                                    Icon(
-                                                        painter = painterResource(PebbleIcons.PanTool),
-                                                        contentDescription = null,
-                                                        tint = p.text,
-                                                        modifier = Modifier.size(18.dp),
-                                                    )
-                                                },
-                                                onClick = {
-                                                    toggleInputMode()
-                                                    settingsMenuOpen = false
-                                                },
-                                            )
-                                            HorizontalDivider(color = p.s2)
-                                        }
-                                        if (fsmSnap.tier == DesktopTransportTier.DEGRADED_POLLING && fallbackBitmap != null) {
-                                            DropdownMenuItem(
-                                                text = { Text(store.t("deskFrameModeLabel", mapOf("fps" to "$frameFps")), color = p.mute, fontSize = PebbleFont.secondary) },
-                                                enabled = false,
-                                                onClick = {},
-                                            )
-                                            HorizontalDivider(color = p.s2)
-                                        } else if (fsmSnap.state == DesktopSessionState.Streaming) {
-                                            val codecLabel = activeCodecLabel.ifEmpty { fsmSnap.tier.displayCodec }
-                                            DropdownMenuItem(
-                                                text = { Text("$codecLabel · $streamFps fps", color = p.mute, fontSize = PebbleFont.secondary) },
-                                                enabled = false,
-                                                onClick = {},
-                                            )
-                                            HorizontalDivider(color = p.s2)
-                                        }
-                                        val presets = listOf(
-                                            "auto" to store.t("deskPresetAuto"),
-                                            "ultra" to store.t("deskPresetUltra"),
-                                            "high" to store.t("deskPresetHigh"),
-                                            "medium" to store.t("deskPresetMedium"),
-                                            "low" to store.t("deskPresetLow"),
-                                        )
-                                        presets.forEach { (id, lbl) ->
-                                            DropdownMenuItem(
-                                                text = { Text(lbl, color = p.text, fontSize = PebbleFont.body) },
-                                                trailingIcon = {
-                                                    if (preset == id) Icon(painterResource(PebbleIcons.Check), contentDescription = null, tint = p.text, modifier = Modifier.size(16.dp))
-                                                },
-                                                onClick = {
-                                                    preset = id
-                                                    settingsMenuOpen = false
-                                                },
-                                            )
-                                        }
-                                        if (targets.size > 1) {
-                                            HorizontalDivider(color = p.s2)
-                                            targets.forEach { tr ->
-                                                DropdownMenuItem(
-                                                    text = { Text(tr.name ?: tr.id, color = p.text, fontSize = PebbleFont.body) },
-                                                    trailingIcon = {
-                                                        if (target == tr.id) Icon(painterResource(PebbleIcons.Check), contentDescription = null, tint = p.text, modifier = Modifier.size(16.dp))
-                                                    },
-                                                    onClick = {
-                                                        target = tr.id
-                                                        settingsMenuOpen = false
-                                                    },
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            else -> Unit
+                        if (!standalone) {
+                            stageActionButtons()
                         }
                     },
                 )
@@ -1062,60 +1071,175 @@ fun DesktopScreen(
                         fadeOut(tween(160)),
                 ) {
                     if (resolvedBotId != null) {
-                        Surface(
-                            color = p.card,
-                            shape = RoundedCornerShape(20.dp),
+                        Row(
                             modifier = Modifier
-                                .padding(start = 12.dp, top = 12.dp, bottom = 12.dp)
                                 .width(340.dp)
                                 .fillMaxHeight(),
                         ) {
-                            ChatScreen(
-                                store = store,
-                                botId = resolvedBotId,
-                                compact = false,
-                                inDesktopSidebar = true,
-                                onOpenDesktop = { dest, targetBotId ->
-                                    val nextBot = targetBotId?.trim().orEmpty().ifEmpty { resolvedBotId }
-                                    target = dest
-                                    if (nextBot != resolvedBotId) {
-                                        chatBotId = nextBot
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight()
+                                    .background(p.card),
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 56.dp)
+                                        .padding(horizontal = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    IconButton(onClick = onClose) {
+                                        Icon(
+                                            painterResource(PebbleIcons.ArrowBackIosNew),
+                                            contentDescription = store.t("backToChat"),
+                                            tint = p.text,
+                                            modifier = Modifier.size(20.dp),
+                                        )
                                     }
-                                    router.openDesktop(dest, botId = nextBot)
-                                },
-                                onSelectBot = null,
-                                onOpenStageRef = { bid, ref ->
-                                    router.openStageRef(bid, ref)
-                                },
-                                onCloseSidebar = null,
+                                    IconButton(onClick = { showChatSidebarWide = false }) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(36.dp)
+                                                .clip(CircleShape)
+                                                .background(p.s1),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Icon(
+                                                painterResource(PebbleIcons.Chat),
+                                                contentDescription = store.t("deskChatSidebar"),
+                                                tint = p.text,
+                                                modifier = Modifier.size(20.dp),
+                                            )
+                                        }
+                                    }
+                                    Spacer(modifier = Modifier.weight(1f))
+                                    StageBotSwitcher(
+                                        store = store,
+                                        selectedBotId = resolvedBotId,
+                                        onSelectBot = selectBot,
+                                    )
+                                }
+                                HorizontalDivider(thickness = 0.5.dp, color = p.s2)
+                                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                                    ChatScreen(
+                                        store = store,
+                                        botId = resolvedBotId,
+                                        compact = false,
+                                        inDesktopSidebar = true,
+                                        showSidebarHeader = false,
+                                        onOpenDesktop = { dest, targetBotId ->
+                                            val nextBot = targetBotId?.trim().orEmpty().ifEmpty { resolvedBotId }
+                                            target = dest
+                                            if (nextBot != resolvedBotId) {
+                                                chatBotId = nextBot
+                                            }
+                                            router.openDesktop(dest, botId = nextBot)
+                                        },
+                                        onSelectBot = selectBot,
+                                        onOpenStageRef = { bid, ref ->
+                                            router.openStageRef(bid, ref)
+                                        },
+                                        onCloseSidebar = null,
+                                    )
+                                }
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxHeight()
+                                    .width(0.5.dp)
+                                    .background(p.s2),
                             )
                         }
                     }
                 }
 
+                val closeStageTab: (String) -> Unit = { tabId ->
+                    val closing = stageState.tabs.firstOrNull { it.id == tabId }
+                    if (closing?.kind == StageKind.TERMINAL) {
+                        val tid = closing.terminalId?.takeIf { it.isNotBlank() }
+                            ?: closing.id.removePrefix("terminal:").takeIf { it.isNotBlank() }
+                        if (tid != null) {
+                            store.terminalsById.remove(tid)
+                            scope.launch { runCatching { store.api.deleteTerminal(tid) } }
+                        }
+                    }
+                    router.closeStageTab(stageBotKey, tabId)
+                }
+
                 val rightPaneContent: @Composable () -> Unit = {
-                    Column(modifier = Modifier.fillMaxSize()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(if (deskFullscreen) Color.Black else p.page),
+                    ) {
                         if (!standalone && !deskFullscreen) {
-                            StageTabBar(
-                                store = store,
-                                tabs = stageState.tabs,
-                                activeTabId = activeTab?.id.orEmpty(),
-                                inCard = isWide,
-                                onSelect = { tabId -> router.selectStageTab(stageBotKey, tabId) },
-                                onClose = { tabId ->
-                                    val closing = stageState.tabs.firstOrNull { it.id == tabId }
-                                    if (closing?.kind == StageKind.TERMINAL) {
-                                        val tid = closing.terminalId?.takeIf { it.isNotBlank() }
-                                            ?: closing.id.removePrefix("terminal:").takeIf { it.isNotBlank() }
-                                        if (tid != null) {
-                                            store.terminalsById.remove(tid)
-                                            scope.launch { runCatching { store.api.deleteTerminal(tid) } }
+                            if (isWide) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 56.dp)
+                                        .background(p.page)
+                                        .padding(horizontal = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    if (!showChatSidebarWide || resolvedBotId == null) {
+                                        IconButton(onClick = onClose) {
+                                            Icon(
+                                                painterResource(PebbleIcons.ArrowBackIosNew),
+                                                contentDescription = store.t("backToChat"),
+                                                tint = p.text,
+                                                modifier = Modifier.size(20.dp),
+                                            )
                                         }
+                                        IconButton(onClick = { showChatSidebarWide = true }) {
+                                            Icon(
+                                                painterResource(PebbleIcons.Chat),
+                                                contentDescription = store.t("deskChatSidebar"),
+                                                tint = p.text,
+                                                modifier = Modifier.size(20.dp),
+                                            )
+                                        }
+                                        StageBotSwitcher(
+                                            store = store,
+                                            selectedBotId = resolvedBotId,
+                                            onSelectBot = selectBot,
+                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .padding(horizontal = 4.dp)
+                                                .width(0.5.dp)
+                                                .height(20.dp)
+                                                .background(p.s2),
+                                        )
                                     }
-                                    router.closeStageTab(stageBotKey, tabId)
-                                },
-                                onNewTab = { router.openNewStageTab(stageBotKey) },
-                            )
+                                    StageTabBar(
+                                        store = store,
+                                        tabs = stageState.tabs,
+                                        activeTabId = activeTab?.id.orEmpty(),
+                                        inCard = false,
+                                        inHeader = true,
+                                        modifier = Modifier.weight(1f),
+                                        onSelect = { tabId -> router.selectStageTab(stageBotKey, tabId) },
+                                        onClose = closeStageTab,
+                                        onNewTab = { router.openNewStageTab(stageBotKey) },
+                                    )
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        stageActionButtons()
+                                    }
+                                }
+                                HorizontalDivider(thickness = 0.5.dp, color = p.s2)
+                            } else {
+                                StageTabBar(
+                                    store = store,
+                                    tabs = stageState.tabs,
+                                    activeTabId = activeTab?.id.orEmpty(),
+                                    inCard = false,
+                                    onSelect = { tabId -> router.selectStageTab(stageBotKey, tabId) },
+                                    onClose = closeStageTab,
+                                    onNewTab = { router.openNewStageTab(stageBotKey) },
+                                )
+                            }
                         }
 
                         Box(
@@ -1129,7 +1253,7 @@ fun DesktopScreen(
                                     botId = resolvedBotId.orEmpty(),
                                     canUseFiles = canUseFiles,
                                     canUseTerminal = store.supports("stage.terminal"),
-                                    inWideStage = isWide,
+                                    inWideStage = false,
                                     onOpenTerminal = {
                                         val bid = resolvedBotId.orEmpty()
                                         if (bid.isNotBlank()) {
@@ -1210,7 +1334,7 @@ fun DesktopScreen(
                                     botId = resolvedBotId.orEmpty(),
                                     showHidden = showHiddenFiles,
                                     refreshTrigger = filesRefreshSeq,
-                                    inWideStage = isWide,
+                                    inWideStage = false,
                                     onOpenFile = { relPath ->
                                         router.openStage(
                                             botId = stageBotKey,
@@ -1224,7 +1348,7 @@ fun DesktopScreen(
                                     botId = resolvedBotId.orEmpty(),
                                     path = activeTab?.path.orEmpty(),
                                     refreshTrigger = filesRefreshSeq,
-                                    inWideStage = isWide,
+                                    inWideStage = false,
                                     onQuotePath = { relPath ->
                                         store.insertIntoChat("@$relPath ", botId = resolvedBotId)
                                         if (isWide) showChatSidebarWide = true else showChatSidebarCompact = true
@@ -1397,7 +1521,7 @@ fun DesktopScreen(
                                         store = store,
                                         botId = resolvedBotId.orEmpty(),
                                         taskId = activeTab?.taskId.orEmpty().ifEmpty { activeTab?.id?.removePrefix("task:").orEmpty() },
-                                        inWideStage = isWide,
+                                        inWideStage = false,
                                         onOpenDesktop = { dest ->
                                             target = dest
                                             router.openDesktop(dest, botId = resolvedBotId)
@@ -1411,7 +1535,7 @@ fun DesktopScreen(
                                     store = store,
                                     botId = resolvedBotId.orEmpty(),
                                     rippleId = activeTab?.rippleId.orEmpty().ifEmpty { activeTab?.id?.removePrefix("ripple:").orEmpty() },
-                                    inWideStage = isWide,
+                                    inWideStage = false,
                                     onOpenTask = { task ->
                                         router.openTask(botId = resolvedBotId.orEmpty(), task = task, replaceNew = false)
                                     },
@@ -1431,7 +1555,7 @@ fun DesktopScreen(
                                         StageExtensionPane(
                                             store = store,
                                             tab = activeTab,
-                                            inWideStage = isWide,
+                                            inWideStage = false,
                                         )
                                     }
                                 }
@@ -1440,25 +1564,12 @@ fun DesktopScreen(
                     }
                 }
 
-                if (isWide) {
-                    Surface(
-                        color = if (deskFullscreen) Color.Black else p.card,
-                        shape = RoundedCornerShape(if (deskFullscreen) 0.dp else 20.dp),
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight()
-                            .padding(if (deskFullscreen) 0.dp else 12.dp),
-                    ) {
-                        rightPaneContent()
-                    }
-                } else {
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight(),
-                    ) {
-                        rightPaneContent()
-                    }
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight(),
+                ) {
+                    rightPaneContent()
                 }
             }
         }

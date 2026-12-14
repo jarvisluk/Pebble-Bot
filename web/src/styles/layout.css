@@ -161,7 +161,7 @@ html.mac-app .standalone-grid-bar { padding-left: 84px; }
 .desk-fs-shell.desk-page-fs .stage-topbar {
   display: none;
 }
-.desk-fs-main { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; position: relative; background: var(--card); }
+.desk-fs-main { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; position: relative; background: var(--page); }
 .desk-fs-shell .desk-stage { border-radius: 0; }
 .desk-chat-shade { display: none; }
 .desk-chat-side {

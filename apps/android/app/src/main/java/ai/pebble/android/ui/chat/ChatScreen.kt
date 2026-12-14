@@ -87,6 +87,7 @@ fun ChatScreen(
     botId: String,
     compact: Boolean,
     inDesktopSidebar: Boolean = false,
+    showSidebarHeader: Boolean = true,
     onBack: (() -> Unit)? = null,
     onOpenDesktop: (String, String?) -> Unit = { _, _ -> },
     onOpenStage: (String) -> Unit = {},
@@ -587,48 +588,50 @@ fun ChatScreen(
             .background(if (inDesktopSidebar) p.card else p.page)
             .then(if (!inDesktopSidebar) Modifier.nestedScroll(topBarScrollBehavior.nestedScrollConnection) else Modifier),
     ) {
-        AnimatedContent(
-            targetState = searchActive && !inDesktopSidebar,
-            transitionSpec = { fadeIn(tween(160)) togetherWith fadeOut(tween(120)) },
-            label = "chatTopBar",
-        ) { searching ->
-            if (searching) {
-                ChatSearchTopBar(
-                    store = store,
-                    query = searchQuery,
-                    onQueryChange = {
-                        searchQuery = it
-                        searchListVisible = true
-                    },
-                    position = if (searchStatus == ChatSearchStatus.Done && searchHits.isNotEmpty()) searchPosition else null,
-                    canStep = searchPosition.total > 0,
-                    onOlder = { stepSearch(older = true) },
-                    onNewer = { stepSearch(older = false) },
-                    onSubmit = { stepSearch(older = true) },
-                    onFieldFocused = { if (searchQuery.isNotBlank()) searchListVisible = true },
-                    onClose = ::closeSearch,
-                    scrollBehavior = topBarScrollBehavior,
-                )
-            } else {
-                ChatTopBar(
-                    store = store,
-                    botId = botId,
-                    bot = bot,
-                    index = index,
-                    botName = botName,
-                    compact = compact,
-                    inDesktopSidebar = inDesktopSidebar,
-                    onBack = onBack,
-                    onOpenDesktop = onOpenDesktop,
-                    onOpenStage = onOpenStage,
-                    hasUnreadLatestStage = hasUnreadLatestStage,
-                    onToggleDetail = onToggleDetail,
-                    onOpenBotInfo = onOpenBotInfo,
-                    onSelectBot = onSelectBot,
-                    onCloseSidebar = onCloseSidebar,
-                    scrollBehavior = if (inDesktopSidebar) null else topBarScrollBehavior,
-                    onOpenSearch = if (inDesktopSidebar) null else ({ searchActive = true; searchListVisible = true }),
-                )
+        if (!inDesktopSidebar || showSidebarHeader) {
+            AnimatedContent(
+                targetState = searchActive && !inDesktopSidebar,
+                transitionSpec = { fadeIn(tween(160)) togetherWith fadeOut(tween(120)) },
+                label = "chatTopBar",
+            ) { searching ->
+                if (searching) {
+                    ChatSearchTopBar(
+                        store = store,
+                        query = searchQuery,
+                        onQueryChange = {
+                            searchQuery = it
+                            searchListVisible = true
+                        },
+                        position = if (searchStatus == ChatSearchStatus.Done && searchHits.isNotEmpty()) searchPosition else null,
+                        canStep = searchPosition.total > 0,
+                        onOlder = { stepSearch(older = true) },
+                        onNewer = { stepSearch(older = false) },
+                        onSubmit = { stepSearch(older = true) },
+                        onFieldFocused = { if (searchQuery.isNotBlank()) searchListVisible = true },
+                        onClose = ::closeSearch,
+                        scrollBehavior = topBarScrollBehavior,
+                    )
+                } else {
+                    ChatTopBar(
+                        store = store,
+                        botId = botId,
+                        bot = bot,
+                        index = index,
+                        botName = botName,
+                        compact = compact,
+                        inDesktopSidebar = inDesktopSidebar,
+                        onBack = onBack,
+                        onOpenDesktop = onOpenDesktop,
+                        onOpenStage = onOpenStage,
+                        hasUnreadLatestStage = hasUnreadLatestStage,
+                        onToggleDetail = onToggleDetail,
+                        onOpenBotInfo = onOpenBotInfo,
+                        onSelectBot = onSelectBot,
+                        onCloseSidebar = onCloseSidebar,
+                        scrollBehavior = if (inDesktopSidebar) null else topBarScrollBehavior,
+                        onOpenSearch = if (inDesktopSidebar) null else ({ searchActive = true; searchListVisible = true }),
+                    )
+                }
             }
         }
 

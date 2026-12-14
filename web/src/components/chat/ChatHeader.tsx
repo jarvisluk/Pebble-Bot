@@ -30,6 +30,7 @@ interface ChatHeaderProps {
   onOpenDetail: () => void;
   onSelectBot?: (id: string) => void;
   onCloseDesktopChat?: () => void;
+  onBackFromDesktop?: () => void;
   searchOpen?: boolean;
   onToggleSearch?: () => void;
 }
@@ -54,6 +55,7 @@ export const ChatHeader: React.FC<ChatHeaderProps> = ({
   onOpenDetail,
   onSelectBot,
   onCloseDesktopChat,
+  onBackFromDesktop,
   searchOpen = false,
   onToggleSearch,
 }) => {
@@ -88,6 +90,37 @@ export const ChatHeader: React.FC<ChatHeaderProps> = ({
           </svg>
         </button>
       )}
+      {inDesktopSidebar && (
+        <div className="stage-side-nav">
+          {onBackFromDesktop && (
+            <button
+              type="button"
+              className="stage-icon-btn"
+              title={t('backToChat')}
+              aria-label={t('backToChat')}
+              onClick={onBackFromDesktop}
+            >
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M15 18l-6-6 6-6" />
+              </svg>
+            </button>
+          )}
+          {onCloseDesktopChat && (
+            <button
+              type="button"
+              className="stage-icon-btn stage-chat-btn on"
+              title={t('deskChatSidebarTitle')}
+              aria-label={t('deskChatSidebarTitle')}
+              onClick={onCloseDesktopChat}
+            >
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+                <rect x="3" y="4" width="18" height="16" rx="4" />
+                <path d="M9 4v16" />
+              </svg>
+            </button>
+          )}
+        </div>
+      )}
       {inDesktopSidebar && bots.length > 0 && onSelectBot ? (
         <div className="who">
           <StageBotSwitcher
@@ -114,7 +147,7 @@ export const ChatHeader: React.FC<ChatHeaderProps> = ({
           <button
             id="deskChatCloseBtn"
             type="button"
-            className="ghost"
+            className="ghost stage-drawer-close"
             aria-label={t('close')}
             title={t('close')}
             onClick={onCloseDesktopChat}

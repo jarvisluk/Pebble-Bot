@@ -483,6 +483,7 @@ export const StageShell: React.FC<StageShellProps> = ({
             }}
             onSelectBot={(id) => void selectBot(id)}
             onCloseDesktopChat={() => setDeskChatOpen(false)}
+            onBackFromDesktop={() => setDeskOpen(false)}
             onSendMessage={handleSendMessage}
             onInterrupt={handleInterrupt}
           />

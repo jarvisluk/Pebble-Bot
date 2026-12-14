@@ -857,6 +857,14 @@ extension ToolbarItemPlacement {
         return .automatic
         #endif
     }
+
+    static var hubStageTabs: ToolbarItemPlacement {
+        #if os(iOS)
+        return .principal
+        #else
+        return .navigation
+        #endif
+    }
 }
 
 struct HubSplitLeadingToolbar<First: View, Second: View, Third: View>: ToolbarContent {
@@ -933,6 +941,12 @@ extension ToolbarContent {
         } else {
             self
         }
+        #elseif os(macOS)
+        if #available(macOS 26.0, *) {
+            self.sharedBackgroundVisibility(.hidden)
+        } else {
+            self
+        }
         #else
         self
         #endif
@@ -953,6 +967,8 @@ struct HubToolbarImageMenu<MenuContent: View>: View {
         } label: {
             Label {
                 Text(title)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
             } icon: {
                 if let image {
                     Image(platform: image)
@@ -962,6 +978,7 @@ struct HubToolbarImageMenu<MenuContent: View>: View {
                 }
             }
             .labelStyle(.titleAndIcon)
+            .frame(maxWidth: 168)
         }
         .menuIndicator(.visible)
         .help(helpText)
@@ -1274,6 +1291,26 @@ extension View {
             .persistentSystemOverlays(hidden ? .hidden : .automatic)
         #else
         self
+        #endif
+    }
+
+    @ViewBuilder
+    func hubStageNavigationBarBackground(_ color: Color, visible: Bool) -> some View {
+        #if os(iOS)
+        self
+            .toolbarBackground(color, for: .navigationBar)
+            .toolbarBackground(visible ? .visible : .hidden, for: .navigationBar)
+        #else
+        self
+        #endif
+    }
+
+    @ViewBuilder
+    func hubStageToolbarTabFrame(tabCount: Int) -> some View {
+        #if os(iOS)
+        self.frame(maxWidth: .infinity, alignment: .leading)
+        #else
+        self.frame(minWidth: 120, idealWidth: CGFloat(max(tabCount, 1)) * 136 + 44, maxWidth: 640, alignment: .leading)
         #endif
     }
 
