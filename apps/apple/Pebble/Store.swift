@@ -77,6 +77,8 @@ final class HubStore {
     }
     var trashedBots: [TrashedBotSummary] = []
     var msgs: [String: [ChatMessage]] = [:]
+    var messageSyncSeq: [String: Int] = [:]
+    var loadingMessageBots: Set<String> = []
     var last: [String: ChatMessage] = [:]
     var unread: [String: Int] = [:]
     var tools: [String: String] = [:]

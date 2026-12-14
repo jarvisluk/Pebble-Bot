@@ -295,6 +295,8 @@ internal fun ChatMessageList(
     botSecrets: List<ai.pebble.android.data.PendingSecretRequest> = emptyList(),
     sendErr: String,
     isEmptyMessages: Boolean,
+    isSyncingMessages: Boolean = false,
+    showSyncIndicator: Boolean = false,
     onCollabClick: (String) -> Unit,
     onPreviewMedia: (MessageMedia) -> Unit,
     onOpenStageRef: (ai.pebble.android.data.StageRef) -> Unit = {},
@@ -421,38 +423,61 @@ internal fun ChatMessageList(
     ) {
         if (messagesIsEmpty) {
             item(key = "empty_state") {
-                Column(
-                    modifier = Modifier
-                        .widthIn(max = ChatThreadMaxWidth)
-                        .fillMaxWidth()
-                        .padding(top = 40.dp, bottom = 20.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    BotAvatar(
-                        id = botId,
-                        size = 72.dp,
-                        index = index,
-                        avatar = bot?.avatar,
-                        color = bot?.color,
-                        interactive = true,
-                    )
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                if (isSyncingMessages) {
+                    Column(
+                        modifier = Modifier
+                            .widthIn(max = ChatThreadMaxWidth)
+                            .fillMaxWidth()
+                            .padding(top = 80.dp, bottom = 20.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Text(botName, color = p.text, fontSize = PebbleFont.hero, fontWeight = FontWeight.Bold)
-                        val heroTag = bot?.trimmedTag.orEmpty()
-                        if (heroTag.isNotEmpty()) {
-                            BotTagBadge(tag = heroTag)
-                        }
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(24.dp),
+                            strokeWidth = 2.5.dp,
+                            color = p.mute,
+                        )
+                        Text(
+                            text = store.t("loading"),
+                            color = p.mute,
+                            fontSize = PebbleFont.secondary,
+                            textAlign = TextAlign.Center,
+                        )
                     }
-                    Text(
-                        text = bot?.description?.takeIf { it.isNotEmpty() } ?: store.t("emptyChatHint"),
-                        color = p.text2,
-                        fontSize = PebbleFont.body,
-                        textAlign = TextAlign.Center,
-                    )
+                } else {
+                    Column(
+                        modifier = Modifier
+                            .widthIn(max = ChatThreadMaxWidth)
+                            .fillMaxWidth()
+                            .padding(top = 40.dp, bottom = 20.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        BotAvatar(
+                            id = botId,
+                            size = 72.dp,
+                            index = index,
+                            avatar = bot?.avatar,
+                            color = bot?.color,
+                            interactive = true,
+                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(botName, color = p.text, fontSize = PebbleFont.hero, fontWeight = FontWeight.Bold)
+                            val heroTag = bot?.trimmedTag.orEmpty()
+                            if (heroTag.isNotEmpty()) {
+                                BotTagBadge(tag = heroTag)
+                            }
+                        }
+                        Text(
+                            text = bot?.description?.takeIf { it.isNotEmpty() } ?: store.t("emptyChatHint"),
+                            color = p.text2,
+                            fontSize = PebbleFont.body,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
                 }
             }
         }
@@ -918,6 +943,31 @@ internal fun ChatMessageList(
             item(key = "send_err") {
                 Box(modifier = Modifier.widthIn(max = ChatThreadMaxWidth).fillMaxWidth()) {
                     StatusTextBanner(text = sendErr, error = true)
+                }
+            }
+        }
+
+        if (showSyncIndicator && !messagesIsEmpty) {
+            item(key = "sync_indicator") {
+                Row(
+                    modifier = Modifier
+                        .widthIn(max = ChatThreadMaxWidth)
+                        .fillMaxWidth()
+                        .padding(vertical = 6.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(14.dp),
+                        strokeWidth = 2.dp,
+                        color = p.mute,
+                    )
+                    Spacer(Modifier.size(6.dp))
+                    Text(
+                        text = store.t("loading"),
+                        color = p.mute,
+                        fontSize = PebbleFont.caption,
+                    )
                 }
             }
         }

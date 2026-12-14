@@ -57,6 +57,8 @@ interface ChatMessageListProps {
   bots: BotStatus[];
   activeBot?: BotStatus;
   messages: ChatMessage[];
+  messagesLoading?: boolean;
+  showSyncIndicator?: boolean;
   tasks?: BotTask[];
   ripples?: Ripple[];
   taskToolMap?: Record<string, string>;
@@ -114,6 +116,8 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
   bots,
   activeBot,
   messages,
+  messagesLoading = false,
+  showSyncIndicator = false,
   tasks = [],
   ripples = [],
   taskToolMap = {},
@@ -434,14 +438,21 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
           queuedItems.length === 0 &&
           queuedCount <= 0 &&
           !queueHeld ? (
-          <div className="hello">
-            <BotAvatar id={activeBot.id} bots={bots} />
-            <div className="hello-title">
-              <h2>{activeBot.name}</h2>
-              {activeBot.tag ? <span className="bot-tag">{activeBot.tag}</span> : null}
+          messagesLoading ? (
+            <div className="hello chat-loading" role="status" aria-live="polite">
+              <span className="cset-spin" aria-hidden="true" />
+              <span>{t('loading')}</span>
             </div>
-            <p>{activeBot.description || activeBot.workspace}</p>
-          </div>
+          ) : (
+            <div className="hello">
+              <BotAvatar id={activeBot.id} bots={bots} />
+              <div className="hello-title">
+                <h2>{activeBot.name}</h2>
+                {activeBot.tag ? <span className="bot-tag">{activeBot.tag}</span> : null}
+              </div>
+              <p>{activeBot.description || activeBot.workspace}</p>
+            </div>
+          )
         ) : (
           <>
             {timelineItems.map((entry, idx) => {
@@ -1035,6 +1046,12 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
               onEditItem={onEditQueueItem}
               onDeleteItem={onDeleteQueueItem}
             />
+            {showSyncIndicator && (
+              <div className="chat-sync-row" role="status" aria-live="polite">
+                <span className="cset-spin" aria-hidden="true" />
+                <span>{t('loading')}</span>
+              </div>
+            )}
           </>
         )}
       </div>

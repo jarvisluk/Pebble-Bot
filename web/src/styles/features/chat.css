@@ -1216,6 +1216,20 @@
   border-top-color: transparent;
   animation: csetSpin .7s linear infinite;
 }
+.chat-loading {
+  gap: 10px;
+  color: var(--mute);
+  font-size: var(--fs-sm);
+}
+.chat-sync-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 6px 0;
+  color: var(--mute);
+  font-size: var(--fs-xs);
+}
 @keyframes csetSpin { to { transform: rotate(360deg); } }
 @keyframes csetFade { from { opacity: 0; } to { opacity: 1; } }
 

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type React from 'react';
 import type {
   ActiveDesktopTarget,
@@ -126,6 +126,8 @@ export function useHubData(opts: UseHubDataOpts) {
   } = opts;
 
   const msgLoadSeqRef = useRef<Record<string, number>>({});
+  const [messageSyncSeqMap, setMessageSyncSeqMap] = useState<Record<string, number>>({});
+  const [loadingMessagesMap, setLoadingMessagesMap] = useState<Record<string, boolean>>({});
   const previewLoadSeqRef = useRef<Record<string, number>>({});
   const taskLoadSeqRef = useRef<Record<string, number>>({});
   const rippleLoadSeqRef = useRef<Record<string, number>>({});
@@ -268,6 +270,7 @@ export function useHubData(opts: UseHubDataOpts) {
       const preFetchIds = new Set(
         (msgsMapRef?.current[id] || []).map((m) => m.id).filter(Boolean)
       );
+      setLoadingMessagesMap((prev) => (prev[id] ? prev : { ...prev, [id]: true }));
       try {
         const res = await fetchBotMessages(id, { limit: 200, etag: sentEtag });
         if (msgLoadSeqRef.current[id] !== seq || cacheScopeRef.current !== scopeAtStart) return;
@@ -281,6 +284,7 @@ export function useHubData(opts: UseHubDataOpts) {
           if (lastVisible) {
             setLastMap((prev) => (prev[id] ? prev : { ...prev, [id]: lastVisible }));
           }
+          setMessageSyncSeqMap((prev) => ({ ...prev, [id]: (prev[id] || 0) + 1 }));
           return;
         }
         const list = res.messages || [];
@@ -329,6 +333,7 @@ export function useHubData(opts: UseHubDataOpts) {
         if (sseOnlineAtStart && sseOnlineRef?.current && (sseGenRef?.current ?? 0) === sseGenAtStart) {
           syncedBotsRef.current.add(id);
         }
+        setMessageSyncSeqMap((prev) => ({ ...prev, [id]: (prev[id] || 0) + 1 }));
         persistBotCacheImmediate(
           id,
           mergedForPreview.length >= mergedResult.length ? mergedForPreview : mergedResult,
@@ -377,6 +382,15 @@ export function useHubData(opts: UseHubDataOpts) {
       } catch (e) {
         if (msgLoadSeqRef.current[id] !== seq) return;
         if (e instanceof Error && e.message !== 'unauthorized') showToast(e.message);
+      } finally {
+        if (msgLoadSeqRef.current[id] === seq && cacheScopeRef.current === scopeAtStart) {
+          setLoadingMessagesMap((prev) => {
+            if (!prev[id]) return prev;
+            const next = { ...prev };
+            delete next[id];
+            return next;
+          });
+        }
       }
     },
     [
@@ -904,6 +918,8 @@ export function useHubData(opts: UseHubDataOpts) {
 
   return {
     loadMessages,
+    messageSyncSeqMap,
+    loadingMessagesMap,
     markMessageUpdated,
     onBotMessagesMutated,
     invalidateSyncedBots,

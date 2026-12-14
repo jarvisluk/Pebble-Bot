@@ -36,6 +36,8 @@ extension HubStore {
         pendingTurnChunks.removeValue(forKey: id)
         bots.removeAll { $0.id == id }
         msgs[id] = nil
+        messageSyncSeq[id] = nil
+        loadingMessageBots.remove(id)
         last[id] = nil
         unread[id] = nil
         tools[id] = nil

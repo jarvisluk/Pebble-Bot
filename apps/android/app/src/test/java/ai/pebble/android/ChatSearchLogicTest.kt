@@ -10,9 +10,11 @@ import ai.pebble.android.ui.chat.countNewSince
 import ai.pebble.android.ui.chat.entriesBelowViewport
 import ai.pebble.android.ui.chat.highlightRanges
 import ai.pebble.android.ui.chat.hitPosition
+import ai.pebble.android.ui.chat.isChatTailKey
 import ai.pebble.android.ui.chat.jumpBadgeLabel
 import ai.pebble.android.ui.chat.lazyIndexForEntry
 import ai.pebble.android.ui.chat.searchHitPeerId
+import ai.pebble.android.ui.chat.shouldFollowHistorySync
 import ai.pebble.android.ui.chat.shouldShowJumpToLatest
 import ai.pebble.android.ui.chat.stepHit
 import ai.pebble.android.ui.chat.timelineIndexByMessageId
@@ -128,5 +130,16 @@ class ChatSearchLogicTest {
         assertEquals(2, lazyIndexForEntry(2, 5, 5))
         assertEquals(1, lazyIndexForEntry(1, 3, 5))
         assertEquals(4, lazyIndexForEntry(3, 3, 5))
+    }
+
+    @Test
+    fun syncIndicatorCountsAsTailAndFollowsHistorySync() {
+        val byKey = mapOf("m0" to 0, "m1" to 1, "m2" to 2, "m3" to 3)
+        assertTrue(isChatTailKey("sync_indicator"))
+        assertEquals(0, entriesBelowViewport(listOf("m0", "sync_indicator"), byKey, 3))
+        assertTrue(shouldFollowHistorySync(hasUserScrolledAway = false, hasTopScrollRequest = false, isSearchJumping = false))
+        assertFalse(shouldFollowHistorySync(hasUserScrolledAway = true, hasTopScrollRequest = false, isSearchJumping = false))
+        assertFalse(shouldFollowHistorySync(hasUserScrolledAway = false, hasTopScrollRequest = true, isSearchJumping = false))
+        assertFalse(shouldFollowHistorySync(hasUserScrolledAway = false, hasTopScrollRequest = false, isSearchJumping = true))
     }
 }
