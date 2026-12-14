@@ -10,7 +10,10 @@ import java.util.UUID
 data class MeshInviteRecord(
     val id: String,
     val uri: String,
+    val qrUrl: String = "",
     val qrPath: String = "",
+    val meshLink: String = "",
+    val tailcatLink: String = "",
     val peerId: String = "",
     val inviterName: String = "",
     val createdAt: String = "",
@@ -99,20 +102,28 @@ fun parseMeshInviteUri(raw: String): ParsedMeshInvite? {
     val lower = clean.lowercase()
     if (!lower.startsWith("pebble://join") && !lower.startsWith("bothub://join")) return null
     val uri = runCatching { Uri.parse(clean) }.getOrNull() ?: return null
-    val peerId = uri.getQueryParameter("peer")?.trim().orEmpty()
-    val enrollToken = uri.getQueryParameter("token")?.trim().orEmpty()
-    if (peerId.isEmpty() || enrollToken.isEmpty()) return null
-    val addrs = uri.getQueryParameters("addr")
+    fun qp(vararg keys: String): String {
+        for (k in keys) {
+            val v = uri.getQueryParameter(k)?.trim().orEmpty()
+            if (v.isNotEmpty()) return v
+        }
+        return ""
+    }
+    val peerId = qp("p", "peer")
+    val enrollToken = qp("t", "token")
+    if (peerId.isEmpty()) return null
+    val addrs = (uri.getQueryParameters("a") + uri.getQueryParameters("addr"))
         .flatMap { it.split(',') }
         .map { it.trim() }
         .filter { it.isNotEmpty() }
+        .distinct()
     return ParsedMeshInvite(
         peerId = peerId,
         enrollToken = enrollToken,
         addrs = addrs,
-        relay = uri.getQueryParameter("relay")?.trim().orEmpty(),
-        tailcat = uri.getQueryParameter("tc")?.trim().orEmpty(),
-        name = uri.getQueryParameter("name")?.trim().orEmpty(),
+        relay = qp("r", "relay"),
+        tailcat = qp("tc", "tailcat"),
+        name = qp("n", "name"),
     )
 }
 
@@ -121,17 +132,21 @@ private fun buildInviteCandidateLinks(parsed: ParsedMeshInvite): List<String> {
     fun appendQuery(base: String): String {
         val params = mutableListOf<String>()
         if (parsed.relay.isNotEmpty()) params.add("relay=${encodeURIComponent(parsed.relay)}")
-        if (parsed.tailcat.isNotEmpty()) params.add("tc=${encodeURIComponent(parsed.tailcat)}")
+        if (parsed.tailcat.isNotEmpty()) params.add("tailcat=${encodeURIComponent(parsed.tailcat)}")
         return if (params.isEmpty()) base else "$base?${params.joinToString("&")}"
     }
     for (addr in parsed.addrs) {
         out.add(appendQuery("mesh://${parsed.peerId}@$addr"))
     }
-    if (parsed.relay.isNotEmpty()) {
-        out.add("mesh://${parsed.peerId}?relay=${encodeURIComponent(parsed.relay)}")
+    if (parsed.relay.isNotEmpty() || parsed.tailcat.isNotEmpty()) {
+        out.add(appendQuery("mesh://${parsed.peerId}"))
     }
     if (parsed.tailcat.isNotEmpty()) {
-        val tcLink = if (parsed.tailcat.lowercase().startsWith("tailcat://")) parsed.tailcat else "tailcat://${parsed.tailcat}"
+        val tcLink = if (parsed.tailcat.lowercase().startsWith("tailcat://")) {
+            parsed.tailcat
+        } else {
+            "tailcat://connect/${parsed.tailcat}?port=3789"
+        }
         out.add(tcLink)
     }
     return out.distinct()
@@ -161,13 +176,16 @@ private fun mobileClientDeviceName(): String {
     return model
 }
 
-suspend fun PebbleStore.createMeshInvite(): MeshInviteRecord {
-    val resp = api.call<MeshInviteCreateResp>("/api/mesh/invites", method = "POST", body = emptyMap<String, Any?>())
-    return resp.invite ?: throw HubException(t("opFailed"))
+suspend fun PebbleStore.createMeshInvite(ttlSeconds: Int = 600, maxUses: Int = 3): MeshInviteRecord {
+    return api.call<MeshInviteRecord>(
+        "/api/mesh/invites",
+        method = "POST",
+        body = mapOf("ttlSeconds" to ttlSeconds, "maxUses" to maxUses),
+    )
 }
 
 suspend fun PebbleStore.fetchMeshInviteQR(invite: MeshInviteRecord): ByteArray? {
-    val path = invite.qrPath.ifEmpty { "/api/mesh/invites/${encodeURIComponent(invite.id)}/qr.png" }
+    val path = invite.qrUrl.ifEmpty { invite.qrPath.ifEmpty { "/api/mesh/invites/${encodeURIComponent(invite.id)}/qr.png" } }
     return runCatching { api.rawBytes(path) }.getOrNull()
 }
 
@@ -219,8 +237,22 @@ suspend fun PebbleStore.joinMeshViaInvite(rawInvite: String, label: String = "")
             val tun = PebbleTunnel.start(cand, "")
             val joinClient = ApiClient(tun.url, "")
             val resp = joinClient.call<MeshJoinResp>("/api/mesh/join", method = "POST", body = body)
-            val bs = resp.bootstrap ?: throw HubException(t("connFailed"))
-            val primaryAddr = bs.meshLink.ifEmpty { cand }
+            val rawBs = resp.bootstrap ?: throw HubException(t("connFailed"))
+            val usedTailcatFallback = cand.lowercase().startsWith("tailcat://")
+            val primaryAddr: String
+            val bs: MeshJoinBootstrap
+            if (usedTailcatFallback) {
+                primaryAddr = cand
+                val fb = if (rawBs.meshLink.isNotEmpty() && !rawBs.fallbackLinks.contains(rawBs.meshLink)) {
+                    listOf(rawBs.meshLink) + rawBs.fallbackLinks
+                } else {
+                    rawBs.fallbackLinks
+                }
+                bs = rawBs.copy(fallbackLinks = fb)
+            } else {
+                primaryAddr = rawBs.meshLink.ifEmpty { cand }
+                bs = rawBs
+            }
             val hostLabel = label.trim().ifEmpty {
                 bs.inviterName.ifEmpty { parsed.name.ifEmpty { "Pebble" } }
             }

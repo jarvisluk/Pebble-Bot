@@ -86,6 +86,16 @@ struct MeshInviteParsed {
             let link = "mesh://\(peerId)\(suffix)"
             if !out.contains(link) { out.append(link) }
         }
+        if !tailcat.isEmpty {
+            let lowerTC = tailcat.lowercased()
+            let tcLink: String
+            if lowerTC.hasPrefix("tailcat://") {
+                tcLink = tailcat
+            } else {
+                tcLink = "tailcat://connect/\(tailcat)?port=3789"
+            }
+            if !out.contains(tcLink) { out.append(tcLink) }
+        }
         return out
     }
 }
@@ -229,8 +239,19 @@ extension HubStore {
                     var bootstrap: MeshJoinBootstrap
                 }
                 let resp: JoinResp = try await joinAPI.call("/api/mesh/join", method: "POST", body: bodyObj)
-                let bs = resp.bootstrap
-                let primaryAddr = bs.meshLink.isEmpty ? cand : bs.meshLink
+                var bs = resp.bootstrap
+                let usedTailcatFallback = cand.lowercased().hasPrefix("tailcat://")
+                let primaryAddr: String
+                if usedTailcatFallback {
+                    primaryAddr = cand
+                    if !bs.meshLink.isEmpty {
+                        var fb = bs.fallbackLinks ?? []
+                        if !fb.contains(bs.meshLink) { fb.insert(bs.meshLink, at: 0) }
+                        bs.fallbackLinks = fb
+                    }
+                } else {
+                    primaryAddr = bs.meshLink.isEmpty ? cand : bs.meshLink
+                }
                 let tok = bs.token ?? ""
                 let hostLabel = label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                     ? (bs.inviterName?.isEmpty == false ? bs.inviterName! : (parsed.name.isEmpty ? "Pebble" : parsed.name))

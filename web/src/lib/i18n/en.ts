@@ -1379,7 +1379,7 @@ export const en: Record<string, string> = {
   remoteHelpEnvReady: 'Scan the QR code in Pebble mobile to connect directly.',
   remoteHelpFallback: 'Try opening again shortly.',
   remoteHelpOff: 'Generates a Tailcat tunnel and QR code.',
-  remoteHelpReady: 'Scan the QR code in Pebble mobile or copy the pairing link (includes token), or paste it in Pebble desktop on another computer.',
+  remoteHelpReady: 'Tunnel ready. The Invite Another Device QR code above includes this tunnel, or copy the pairing link below (includes token) to paste on another device.',
   remoteReady: 'Ready',
   remoteRetry: 'Retry',
   remoteStop: 'Disable',
