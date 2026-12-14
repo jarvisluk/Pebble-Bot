@@ -636,19 +636,14 @@ func (h *DshHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult,
 	}()
 
 	var textTracker stepTextTracker
-	var contextUsed, contextSize int
+	var usageTracker acpUsageTracker
 	cancelled := false
 	sawToolCall := false
 	seenToolIDs := make(map[string]bool)
 	applyUpdate := func(u acpSessionUpdate) {
 		switch u.SessionUpdate {
 		case "usage_update":
-			if u.Used > 0 {
-				contextUsed = u.Used
-			}
-			if u.Size > 0 {
-				contextSize = u.Size
-			}
+			usageTracker.applyUsageUpdate(u)
 		case "agent_message_chunk":
 			if chunk := extractACPChunkText(u.Content); chunk != "" {
 				if textTracker.appendChunk(u.MessageID, chunk) && opts.OnTextBreak != nil {
@@ -746,7 +741,7 @@ func (h *DshHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult,
 			if res.StopReason == "refusal" && text == "" {
 				return partial, fmt.Errorf("dsh refused the prompt for bot %q", bot.ID)
 			}
-			usage := res.toUsage(contextUsed, contextSize, sawToolCall)
+			usage := usageTracker.toUsage(res, sawToolCall)
 			return finish(partial, text, usage, started), nil
 		}
 	}

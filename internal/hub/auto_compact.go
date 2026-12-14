@@ -130,16 +130,15 @@ func (h *Hub) backfillPendingAutoCompact(
 	botID string,
 	sessionID string,
 	harnessKind string,
-	firstExact bool,
-	firstTotal int,
+	firstStepContextTokens int,
 	actualContextTokens int,
 ) {
 	if lane == nil || h.store == nil || sessionID == "" {
 		return
 	}
 	postTok := 0
-	if firstExact && firstTotal > 0 {
-		postTok = firstTotal
+	if firstStepContextTokens > 0 {
+		postTok = firstStepContextTokens
 	} else if actualContextTokens > 0 {
 		postTok = actualContextTokens
 	}

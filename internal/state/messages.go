@@ -132,10 +132,11 @@ type ChatMessage struct {
 	CostUSD          float64                `json:"costUsd,omitempty"`
 	InputTokens      int                    `json:"inputTokens,omitempty"`
 	OutputTokens     int                    `json:"outputTokens,omitempty"`
-	CacheReadTokens  int                    `json:"cacheReadTokens,omitempty"`
-	CacheWriteTokens int                    `json:"cacheWriteTokens,omitempty"`
-	ContextTokens    int                    `json:"contextTokens,omitempty"`
-	CacheHitRate     *float64               `json:"cacheHitRate,omitempty"`
+	CacheReadTokens        int                    `json:"cacheReadTokens,omitempty"`
+	CacheWriteTokens       int                    `json:"cacheWriteTokens,omitempty"`
+	ContextTokens          int                    `json:"contextTokens,omitempty"`
+	FirstStepContextTokens int                    `json:"firstStepContextTokens,omitempty"`
+	CacheHitRate           *float64               `json:"cacheHitRate,omitempty"`
 	Rotation         *ContextRotationRecord `json:"rotation,omitempty"`
 	ClientMsgID      string                 `json:"clientMsgId,omitempty"`
 	OriginHost       string                 `json:"originHost,omitempty"`

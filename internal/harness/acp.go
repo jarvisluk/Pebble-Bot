@@ -614,7 +614,7 @@ func (h *ACPHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult,
 	if promptOut.StopReason == "refusal" && text == "" {
 		return acc.partialResult(bot.ID, p.sessionID), fmt.Errorf("%s refused the prompt for bot %q", h.opts.Kind, bot.ID)
 	}
-	usage := promptOut.toUsage(acc.contextUsed, acc.contextSize, len(acc.tools) > 0)
+	usage := acc.usage.toUsage(promptOut, len(acc.tools) > 0)
 	resolvedModel := strings.TrimSpace(p.appliedModel)
 	if resolvedModel == "" {
 		resolvedModel = strings.TrimSpace(bot.Model)

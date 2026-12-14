@@ -552,6 +552,12 @@ type acpPlanEntry struct {
 	Status  string `json:"status"`
 }
 
+type acpSessionUpdateMeta struct {
+	Antigravity *struct {
+		TurnUsage *acpUsagePayload `json:"turnUsage"`
+	} `json:"antigravity"`
+}
+
 type acpSessionUpdate struct {
 	SessionUpdate     string                `json:"sessionUpdate"`
 	MessageID         string                `json:"messageId"`
@@ -564,7 +570,15 @@ type acpSessionUpdate struct {
 	Entries           []acpPlanEntry        `json:"entries"`
 	Used              int                   `json:"used"`
 	Size              int                   `json:"size"`
+	Meta              *acpSessionUpdateMeta `json:"_meta"`
 	AvailableCommands []acpAvailableCommand `json:"availableCommands"`
+}
+
+func (u acpSessionUpdate) turnUsage() *acpUsagePayload {
+	if u.Meta != nil && u.Meta.Antigravity != nil && u.Meta.Antigravity.TurnUsage != nil {
+		return u.Meta.Antigravity.TurnUsage
+	}
+	return nil
 }
 
 func isACPTerminalToolStatus(status string) bool {
@@ -627,14 +641,121 @@ func extractACPChunkText(raw json.RawMessage) string {
 	return ""
 }
 
+type acpUsageTracker struct {
+	firstContextUsed  int
+	contextUsed       int
+	contextSize       int
+	prevTurnUsage     *acpUsagePayload
+	firstStep         *StepUsage
+	lastStep          *StepUsage
+	steps             int
+	sawInputInclCache bool
+}
+
+func (t *acpUsageTracker) applyUsageUpdate(u acpSessionUpdate) {
+	if u.Used > 0 {
+		if t.firstContextUsed == 0 {
+			t.firstContextUsed = u.Used
+		}
+		t.contextUsed = u.Used
+	}
+	if u.Size > 0 {
+		t.contextSize = u.Size
+	}
+	tu := u.turnUsage()
+	if tu == nil {
+		return
+	}
+	cacheWrite := tu.CachedWriteTokens
+	if cacheWrite == 0 && tu.CacheCreationTokens > 0 {
+		cacheWrite = tu.CacheCreationTokens
+	}
+	if acpInputIncludesCache(tu.TotalTokens, tu.InputTokens, tu.OutputTokens, tu.CachedReadTokens, cacheWrite, tu.ThoughtTokens) {
+		t.sawInputInclCache = true
+	}
+
+	dIn := tu.InputTokens
+	dOut := tu.OutputTokens
+	dRead := tu.CachedReadTokens
+	dWrite := cacheWrite
+	if prev := t.prevTurnUsage; prev != nil {
+		prevWrite := prev.CachedWriteTokens
+		if prevWrite == 0 && prev.CacheCreationTokens > 0 {
+			prevWrite = prev.CacheCreationTokens
+		}
+		if tu.InputTokens >= prev.InputTokens &&
+			tu.OutputTokens >= prev.OutputTokens &&
+			tu.CachedReadTokens >= prev.CachedReadTokens &&
+			cacheWrite >= prevWrite {
+			dIn = tu.InputTokens - prev.InputTokens
+			dOut = tu.OutputTokens - prev.OutputTokens
+			dRead = tu.CachedReadTokens - prev.CachedReadTokens
+			dWrite = cacheWrite - prevWrite
+		}
+	}
+	cp := *tu
+	t.prevTurnUsage = &cp
+	if dIn <= 0 && dRead <= 0 && dWrite <= 0 {
+		return
+	}
+	step := StepUsage{
+		InputTokens:      dIn,
+		OutputTokens:     dOut,
+		CacheReadTokens:  dRead,
+		CacheWriteTokens: dWrite,
+	}
+	if t.firstStep == nil {
+		first := step
+		t.firstStep = &first
+	}
+	last := step
+	t.lastStep = &last
+	t.steps++
+}
+
+func (t *acpUsageTracker) toUsage(r acpPromptResult, sawTools bool) Usage {
+	usage := r.toUsage(t.contextUsed, t.contextSize, sawTools)
+	if t.firstContextUsed > 0 {
+		usage.FirstContextUsedTokens = t.firstContextUsed
+	}
+	if r.Usage == nil && t.prevTurnUsage != nil {
+		usage.InputTokens = t.prevTurnUsage.InputTokens
+		usage.OutputTokens = t.prevTurnUsage.OutputTokens
+		usage.CacheReadTokens = t.prevTurnUsage.CachedReadTokens
+		usage.CacheWriteTokens = t.prevTurnUsage.CachedWriteTokens
+		if usage.CacheWriteTokens == 0 && t.prevTurnUsage.CacheCreationTokens > 0 {
+			usage.CacheWriteTokens = t.prevTurnUsage.CacheCreationTokens
+		}
+		usage.InputIncludesCache = acpInputIncludesCache(
+			t.prevTurnUsage.TotalTokens,
+			usage.InputTokens,
+			usage.OutputTokens,
+			usage.CacheReadTokens,
+			usage.CacheWriteTokens,
+			t.prevTurnUsage.ThoughtTokens,
+		)
+	}
+	if !usage.InputIncludesCache && t.sawInputInclCache && usage.CacheReadTokens == 0 && usage.CacheWriteTokens == 0 {
+		usage.InputIncludesCache = true
+	}
+	if t.firstStep != nil {
+		first := *t.firstStep
+		usage.FirstStep = &first
+		last := *t.lastStep
+		usage.LastStep = &last
+		usage.Steps = t.steps
+		usage.AggregatedOnly = false
+	}
+	return usage
+}
+
 type acpTurnAccumulator struct {
 	opts        RunOptions
 	onCommands  func([]SlashCommand)
 	textTracker stepTextTracker
 	tools       []string
 	seenToolIDs map[string]bool
-	contextUsed int
-	contextSize int
+	usage       acpUsageTracker
 }
 
 func (a *acpTurnAccumulator) handleNotification(msg rpcMessage) {
@@ -652,12 +773,7 @@ func (a *acpTurnAccumulator) applyUpdate(u acpSessionUpdate) {
 			a.onCommands(parseACPCommands(u.AvailableCommands))
 		}
 	case "usage_update":
-		if u.Used > 0 {
-			a.contextUsed = u.Used
-		}
-		if u.Size > 0 {
-			a.contextSize = u.Size
-		}
+		a.usage.applyUsageUpdate(u)
 	case "agent_message_chunk":
 		if chunk := extractACPChunkText(u.Content); chunk != "" {
 			if a.textTracker.appendChunk(u.MessageID, chunk) && a.opts.OnTextBreak != nil {

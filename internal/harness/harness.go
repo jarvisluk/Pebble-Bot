@@ -43,11 +43,12 @@ type Usage struct {
 	CacheWrite1hTokens  int        `json:"cacheWrite1hTokens,omitempty"`
 	InputIncludesCache  bool       `json:"inputIncludesCache,omitempty"`
 	Steps               int        `json:"steps,omitempty"`
-	FirstStep           *StepUsage `json:"firstStep,omitempty"`
-	LastStep            *StepUsage `json:"lastStep,omitempty"`
-	AggregatedOnly      bool       `json:"aggregatedOnly,omitempty"`
-	ContextUsedTokens   int        `json:"contextUsedTokens,omitempty"`
-	ContextWindowTokens int        `json:"contextWindowTokens,omitempty"`
+	FirstStep              *StepUsage `json:"firstStep,omitempty"`
+	LastStep               *StepUsage `json:"lastStep,omitempty"`
+	AggregatedOnly         bool       `json:"aggregatedOnly,omitempty"`
+	FirstContextUsedTokens int        `json:"firstContextUsedTokens,omitempty"`
+	ContextUsedTokens      int        `json:"contextUsedTokens,omitempty"`
+	ContextWindowTokens    int        `json:"contextWindowTokens,omitempty"`
 }
 
 func (u *Usage) RecordStep(in, out, cacheRead, cacheWrite int) {
@@ -114,6 +115,19 @@ func (u Usage) FirstStepTelemetry() (totalInput, cacheRead, cacheWrite int, exac
 		return 0, 0, 0, false
 	}
 	return u.TotalInputTokens(), u.CacheReadTokens, u.CacheWriteTokens, true
+}
+
+func (u Usage) FirstStepContextTokens() int {
+	if u.FirstStep != nil {
+		return u.FirstStep.totalInputTokens(u.InputIncludesCache)
+	}
+	if u.FirstContextUsedTokens > 0 {
+		return u.FirstContextUsedTokens
+	}
+	if u.AggregatedOnly {
+		return 0
+	}
+	return u.ContextTokens()
 }
 
 type TurnResult struct {
@@ -600,19 +614,28 @@ func parseCodexConfigProvider(content string) string {
 	return strings.ToLower(modelProvider)
 }
 
+func absInt(v int) int {
+	if v < 0 {
+		return -v
+	}
+	return v
+}
+
 func acpInputIncludesCache(totalTokens, inputTokens, outputTokens, cachedRead, cachedWrite, thoughtTokens int) bool {
 	if totalTokens <= 0 || (cachedRead <= 0 && cachedWrite <= 0) {
 		return false
 	}
-	incl := inputTokens + outputTokens + thoughtTokens
-	excl := inputTokens + cachedRead + cachedWrite + outputTokens + thoughtTokens
-	diffIncl := totalTokens - incl
-	if diffIncl < 0 {
-		diffIncl = -diffIncl
-	}
-	diffExcl := totalTokens - excl
-	if diffExcl < 0 {
-		diffExcl = -diffExcl
+	inclBase := inputTokens + outputTokens
+	exclBase := inputTokens + cachedRead + cachedWrite + outputTokens
+	diffIncl := absInt(totalTokens - inclBase)
+	diffExcl := absInt(totalTokens - exclBase)
+	if thoughtTokens > 0 {
+		if d := absInt(totalTokens - (inclBase + thoughtTokens)); d < diffIncl {
+			diffIncl = d
+		}
+		if d := absInt(totalTokens - (exclBase + thoughtTokens)); d < diffExcl {
+			diffExcl = d
+		}
 	}
 	return diffIncl < diffExcl
 }

@@ -82,10 +82,11 @@ CREATE TABLE IF NOT EXISTS messages (
   cost_usd           REAL NOT NULL DEFAULT 0,
   input_tokens       INTEGER NOT NULL DEFAULT 0,
   output_tokens      INTEGER NOT NULL DEFAULT 0,
-  cache_read_tokens  INTEGER NOT NULL DEFAULT 0,
-  cache_write_tokens INTEGER NOT NULL DEFAULT 0,
-  context_tokens     INTEGER NOT NULL DEFAULT 0,
-  cache_hit_rate     REAL NOT NULL DEFAULT -1,
+  cache_read_tokens        INTEGER NOT NULL DEFAULT 0,
+  cache_write_tokens       INTEGER NOT NULL DEFAULT 0,
+  context_tokens           INTEGER NOT NULL DEFAULT 0,
+  first_step_context_tokens INTEGER NOT NULL DEFAULT 0,
+  cache_hit_rate           REAL NOT NULL DEFAULT -1,
   rotation_json      TEXT NOT NULL DEFAULT '',
   created_at         TEXT NOT NULL
 );
@@ -871,6 +872,7 @@ func ensureMessagesCacheColumns(db *sql.DB) error {
 		{"cache_read_tokens", `INTEGER NOT NULL DEFAULT 0`},
 		{"cache_write_tokens", `INTEGER NOT NULL DEFAULT 0`},
 		{"context_tokens", `INTEGER NOT NULL DEFAULT 0`},
+		{"first_step_context_tokens", `INTEGER NOT NULL DEFAULT 0`},
 		{"cache_hit_rate", `REAL NOT NULL DEFAULT -1`},
 		{"rotation_json", `TEXT NOT NULL DEFAULT ''`},
 	}
@@ -1795,6 +1797,7 @@ func scanMessageRow(scanner interface{ Scan(...any) error }) (ChatMessage, error
 		&m.CacheReadTokens,
 		&m.CacheWriteTokens,
 		&m.ContextTokens,
+		&m.FirstStepContextTokens,
 		&cacheHitRate,
 		&rotationJSON,
 		&m.ClientMsgID,

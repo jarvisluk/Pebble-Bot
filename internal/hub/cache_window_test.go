@@ -1180,3 +1180,88 @@ func TestAuditFixesZeroHiddenFlushNoDoubleSeedModelSwitchAndProbeGuards(t *testi
 		}
 	})
 }
+
+func TestMultiStepTurnPreservesFirstStepContextAndRotationBackfill(t *testing.T) {
+	t.Parallel()
+	turn1Usage := harness.Usage{
+		InputTokens:       112000,
+		OutputTokens:      350,
+		CacheReadTokens:   13850,
+		ContextUsedTokens: 108000,
+		FirstStep:         &harness.StepUsage{InputTokens: 18500, OutputTokens: 200},
+		LastStep:          &harness.StepUsage{InputTokens: 93500, OutputTokens: 150, CacheReadTokens: 13850},
+		Steps:             2,
+	}
+	rotatedTurn1Usage := harness.Usage{
+		InputTokens:       98000,
+		OutputTokens:      300,
+		CacheReadTokens:   14000,
+		ContextUsedTokens: 96000,
+		FirstStep:         &harness.StepUsage{InputTokens: 20500, OutputTokens: 180},
+		LastStep:          &harness.StepUsage{InputTokens: 77500, OutputTokens: 120, CacheReadTokens: 14000},
+		Steps:             2,
+	}
+	mock := &cacheTestHarness{
+		kind: "agy",
+		nextSpecs: []cacheTestTurnSpec{
+			{
+				provider: "google",
+				model:    "gemini-3-pro",
+				text:     "heavy first turn with tools",
+				usage:    turn1Usage,
+			},
+			{
+				provider: "google",
+				model:    "gemini-3-pro",
+				text:     "rotated turn 1 with tools",
+				usage:    rotatedTurn1Usage,
+			},
+		},
+	}
+
+	autoOn := true
+	h, clock, clockMu := newCacheTestHub(t, mock, []config.BotConfig{
+		{ID: "agy-bot", Name: "Agy", Harness: "agy", Model: "gemini-3-pro"},
+	}, &config.SessionContextConfig{
+		AutoRotate:      &autoOn,
+		MinRotateTokens: 24000,
+		FallbackTTLSec:  300,
+	})
+
+	if _, err := h.Send(context.Background(), "agy-bot", "inspect repo", SendOptions{Source: "web"}); err != nil {
+		t.Fatal(err)
+	}
+	s1, ok := h.store.Get("agy-bot")
+	if !ok {
+		t.Fatal("expected active session for agy-bot")
+	}
+	if s1.LastContextTokens != 108000 {
+		t.Fatalf("expected session LastContextTokens=108000, got %d", s1.LastContextTokens)
+	}
+
+	clockMu.Lock()
+	t0 := *clock
+	*clock = t0.Add(600 * time.Second)
+	clockMu.Unlock()
+	setSessionTouchAt(t, h.store, s1.ID, t0)
+
+	if _, err := h.Send(context.Background(), "agy-bot", "continue work", SendOptions{Source: "web"}); err != nil {
+		t.Fatal(err)
+	}
+
+	stats, err := h.store.GetContextStats("agy-bot", 30, 10)
+	if err != nil {
+		t.Fatalf("GetContextStats: %v", err)
+	}
+	if stats.CompletedRotationCount != 1 || stats.AvgFirstTurnContextTokens != 20500 {
+		t.Fatalf("expected completed rotation with AvgFirstTurnContextTokens=20500, got completed=%d avg=%d",
+			stats.CompletedRotationCount, stats.AvgFirstTurnContextTokens)
+	}
+	if len(stats.HarnessEvaluations) != 1 {
+		t.Fatalf("expected 1 harness evaluation, got %+v", stats.HarnessEvaluations)
+	}
+	ev := stats.HarnessEvaluations[0]
+	if ev.Harness != "agy" || ev.FirstTurnCount != 2 || ev.AvgFirstTurnTokens != 19500 || ev.P90FirstTurnTokens != 20500 || ev.StartupHealth != "good" {
+		t.Fatalf("expected agy cold start avg=19500 p90=20500 good (not 108000/96000), got %+v", ev)
+	}
+}

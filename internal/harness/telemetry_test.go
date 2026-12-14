@@ -1087,11 +1087,130 @@ func TestACPInputIncludesCacheColdCacheWriteAndThoughtTokens(t *testing.T) {
 		t.Fatal("expected acpInputIncludesCache=false when no cache tokens reported")
 	}
 
+	if acpInputIncludesCache(13000, 5000, 6000, 2000, 0, 5000) {
+		t.Fatal("expected acpInputIncludesCache=false when outputTokens already includes thoughtTokens and thoughtTokens > cachedRead")
+	}
+
 	var acc acpTurnAccumulator
 	acc.applyUpdate(acpSessionUpdate{SessionUpdate: "tool_call", ToolCallID: "tc-1", Title: "Bash"})
 	acc.applyUpdate(acpSessionUpdate{SessionUpdate: "tool_call_update", ToolCallID: "tc-1", Title: "Bash"})
 	acc.applyUpdate(acpSessionUpdate{SessionUpdate: "tool_call_update", ToolCallID: "tc-2", Title: "Read"})
 	if len(acc.tools) != 2 || acc.tools[0] != "Bash" || acc.tools[1] != "Read" {
 		t.Fatalf("expected deduplicated tools [Bash Read], got %v", acc.tools)
+	}
+}
+
+func TestAgyACPMultiStepTurnUsageAndFirstStepTelemetry(t *testing.T) {
+	t.Parallel()
+	acquireShellSlot(t)
+	tmp := t.TempDir()
+	ws := filepath.Join(tmp, "ws")
+	if err := os.MkdirAll(ws, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	acpAgy := filepath.Join(tmp, "agy-acp-steps")
+	acpScript := `#!/bin/sh
+turn=0
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1}}\n' "$id"
+      ;;
+    *'"method":"session/new"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"ses-agy-steps"}}\n' "$id"
+      ;;
+    *'"method":"session/set_model"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$id"
+      ;;
+    *'"method":"session/prompt"'*)
+      turn=$((turn + 1))
+      if [ "$turn" -eq 1 ]; then
+        printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses-agy-steps","update":{"sessionUpdate":"usage_update","used":0,"size":1048576}}}\n'
+        printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses-agy-steps","update":{"sessionUpdate":"usage_update","used":18200,"size":1048576,"_meta":{"antigravity":{"turnUsage":{"inputTokens":18000,"outputTokens":200,"cachedReadTokens":0,"cachedWriteTokens":0,"thoughtTokens":120,"totalTokens":18200}}}}}}\n'
+        printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses-agy-steps","update":{"sessionUpdate":"tool_call","toolCallId":"c1","toolName":"read_file"}}}\n'
+        printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses-agy-steps","update":{"sessionUpdate":"usage_update","used":108000,"size":1048576,"_meta":{"antigravity":{"turnUsage":{"inputTokens":112000,"outputTokens":350,"cachedReadTokens":13850,"cachedWriteTokens":0,"thoughtTokens":200,"totalTokens":126200}}}}}}\n'
+        printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses-agy-steps","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"DONE1"}}}}\n'
+        printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn","usage":{"inputTokens":112000,"outputTokens":350,"cachedReadTokens":13850,"cachedWriteTokens":0,"thoughtTokens":200,"totalTokens":126200}}}\n' "$id"
+      else
+        printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses-agy-steps","update":{"sessionUpdate":"usage_update","used":109000,"size":1048576,"_meta":{"antigravity":{"turnUsage":{"inputTokens":9000,"outputTokens":160,"cachedReadTokens":99840,"cachedWriteTokens":0,"thoughtTokens":90,"totalTokens":109000}}}}}}\n'
+        printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses-agy-steps","update":{"sessionUpdate":"tool_call","toolCallId":"c2","toolName":"grep"}}}\n'
+        printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses-agy-steps","update":{"sessionUpdate":"usage_update","used":115000,"size":1048576,"_meta":{"antigravity":{"turnUsage":{"inputTokens":19000,"outputTokens":260,"cachedReadTokens":204740,"cachedWriteTokens":0,"thoughtTokens":120,"totalTokens":224000}}}}}}\n'
+        printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses-agy-steps","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"DONE2"}}}}\n'
+        printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn","usage":{"inputTokens":19000,"outputTokens":260,"cachedReadTokens":204740,"cachedWriteTokens":0,"thoughtTokens":120,"totalTokens":224000}}}\n' "$id"
+      fi
+      ;;
+  esac
+done
+`
+	if err := os.WriteFile(acpAgy, []byte(acpScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ah := &AgyHarness{binary: acpAgy, acpSupported: map[string]bool{acpAgy: true}}
+	defer ah.Close()
+
+	res1, err := ah.RunTurn(context.Background(), RunOptions{
+		Bot:    config.BotConfig{ID: "agy-steps", Workspace: ws, Model: "gemini-3-pro"},
+		Prompt: "read huge file",
+	})
+	if err != nil {
+		t.Fatalf("turn 1: %v", err)
+	}
+	if res1.Usage.AggregatedOnly {
+		t.Fatalf("expected turn 1 with per-step turnUsage to have AggregatedOnly=false")
+	}
+	if res1.Usage.Steps != 2 {
+		t.Fatalf("expected turn 1 Steps=2, got %d", res1.Usage.Steps)
+	}
+	if got := res1.Usage.ContextTokens(); got != 108000 {
+		t.Fatalf("turn 1 ContextTokens() = %d, want 108000", got)
+	}
+	if got := res1.Usage.FirstStepContextTokens(); got != 18000 {
+		t.Fatalf("turn 1 FirstStepContextTokens() = %d, want 18000", got)
+	}
+	ft1, fr1, fw1, exact1 := res1.Usage.FirstStepTelemetry()
+	if !exact1 || ft1 != 18000 || fr1 != 0 || fw1 != 0 {
+		t.Fatalf("turn 1 FirstStepTelemetry = (%d, %d, %d, %v), want (18000, 0, 0, true)", ft1, fr1, fw1, exact1)
+	}
+
+	res2, err := ah.RunTurn(context.Background(), RunOptions{
+		Bot:       config.BotConfig{ID: "agy-steps", Workspace: ws, Model: "gemini-3-pro"},
+		SessionID: res1.SessionID,
+		Prompt:    "grep symbol",
+	})
+	if err != nil {
+		t.Fatalf("turn 2: %v", err)
+	}
+	if res2.Usage.AggregatedOnly {
+		t.Fatalf("expected turn 2 with per-step turnUsage to have AggregatedOnly=false")
+	}
+	ft2, fr2, fw2, exact2 := res2.Usage.FirstStepTelemetry()
+	if !exact2 || ft2 != 108840 || fr2 != 99840 || fw2 != 0 {
+		t.Fatalf("turn 2 FirstStepTelemetry = (%d, %d, %d, %v), want (108840, 99840, 0, true)", ft2, fr2, fw2, exact2)
+	}
+	if got := res2.Usage.ContextTokens(); got != 115000 {
+		t.Fatalf("turn 2 ContextTokens() = %d, want 115000", got)
+	}
+
+	var plainTracker acpUsageTracker
+	plainTracker.applyUsageUpdate(acpSessionUpdate{SessionUpdate: "usage_update", Used: 0, Size: 200000})
+	plainTracker.applyUsageUpdate(acpSessionUpdate{SessionUpdate: "usage_update", Used: 18500, Size: 200000})
+	plainTracker.applyUsageUpdate(acpSessionUpdate{SessionUpdate: "usage_update", Used: 95000, Size: 200000})
+	plainUsage := plainTracker.toUsage(acpPromptResult{
+		StopReason: "end_turn",
+		Usage:      &acpUsagePayload{InputTokens: 113500, OutputTokens: 500},
+	}, true)
+	if !plainUsage.AggregatedOnly {
+		t.Fatalf("expected plain ACP multi-step without turnUsage to keep AggregatedOnly=true")
+	}
+	if _, _, _, ok := plainUsage.FirstStepTelemetry(); ok {
+		t.Fatalf("expected plain ACP multi-step FirstStepTelemetry exact=false")
+	}
+	if got := plainUsage.ContextTokens(); got != 95000 {
+		t.Fatalf("plain ACP ContextTokens() = %d, want 95000", got)
+	}
+	if got := plainUsage.FirstStepContextTokens(); got != 18500 {
+		t.Fatalf("plain ACP FirstStepContextTokens() = %d, want 18500", got)
 	}
 }

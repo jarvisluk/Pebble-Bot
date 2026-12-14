@@ -12,14 +12,14 @@ const messageSelectColsNoTS = `
   msg_uid, session_id, bot_id, turn, role, sender, recipient,
   text, media_json, stage_json, card_json, tools_json, duration_ms, cost_usd,
   input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
-  context_tokens, cache_hit_rate, rotation_json, client_msg_id, origin_host
+  context_tokens, first_step_context_tokens, cache_hit_rate, rotation_json, client_msg_id, origin_host
 `
 
 const messageSelectCols = `
   msg_uid, session_id, bot_id, turn, role, sender, recipient,
   text, media_json, stage_json, card_json, tools_json, duration_ms, cost_usd,
   input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
-  context_tokens, cache_hit_rate, rotation_json, client_msg_id, origin_host, created_at
+  context_tokens, first_step_context_tokens, cache_hit_rate, rotation_json, client_msg_id, origin_host, created_at
 `
 
 const messageNormCreatedAtSQL = `CASE
@@ -35,10 +35,11 @@ type MessageTurnMeta struct {
 	CostUSD          float64
 	InputTokens      int
 	OutputTokens     int
-	CacheReadTokens  int
-	CacheWriteTokens int
-	ContextTokens    int
-	CacheHitRate     *float64
+	CacheReadTokens        int
+	CacheWriteTokens       int
+	ContextTokens          int
+	FirstStepContextTokens int
+	CacheHitRate           *float64
 	Stage            *StageRef
 }
 
@@ -93,9 +94,9 @@ func (s *Store) AppendMessage(msg ChatMessage) (ChatMessage, error) {
 	defer func() { _ = tx.Rollback() }()
 
 	if _, err := tx.Exec(`
-		INSERT INTO messages(msg_uid, session_id, bot_id, turn, role, sender, recipient, text, media_json, stage_json, card_json, tools_json, duration_ms, cost_usd, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, context_tokens, cache_hit_rate, rotation_json, client_msg_id, origin_host, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, msg.ID, msg.SessionID, msg.BotID, msg.Turn, msg.Role, msg.From, msg.To, msg.Text, mediaJSON, stageJSON, cardJSON, toolsJSON, msg.DurationMs, msg.CostUSD, msg.InputTokens, msg.OutputTokens, msg.CacheReadTokens, msg.CacheWriteTokens, msg.ContextTokens, cacheHitRate, rotationJSON, msg.ClientMsgID, msg.OriginHost, msg.CreatedAt); err != nil {
+		INSERT INTO messages(msg_uid, session_id, bot_id, turn, role, sender, recipient, text, media_json, stage_json, card_json, tools_json, duration_ms, cost_usd, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, context_tokens, first_step_context_tokens, cache_hit_rate, rotation_json, client_msg_id, origin_host, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, msg.ID, msg.SessionID, msg.BotID, msg.Turn, msg.Role, msg.From, msg.To, msg.Text, mediaJSON, stageJSON, cardJSON, toolsJSON, msg.DurationMs, msg.CostUSD, msg.InputTokens, msg.OutputTokens, msg.CacheReadTokens, msg.CacheWriteTokens, msg.ContextTokens, msg.FirstStepContextTokens, cacheHitRate, rotationJSON, msg.ClientMsgID, msg.OriginHost, msg.CreatedAt); err != nil {
 		return msg, err
 	}
 
@@ -226,11 +227,11 @@ func (s *Store) UpdateMessageTurnMeta(msgID string, meta MessageTurnMeta) (ChatM
 	res, err := s.db.Exec(`
 		UPDATE messages
 		SET tools_json = ?, duration_ms = ?, cost_usd = ?, input_tokens = ?, output_tokens = ?,
-		    cache_read_tokens = ?, cache_write_tokens = ?, context_tokens = ?, cache_hit_rate = ?,
+		    cache_read_tokens = ?, cache_write_tokens = ?, context_tokens = ?, first_step_context_tokens = ?, cache_hit_rate = ?,
 		    stage_json = CASE WHEN ? != '' AND stage_json = '' THEN ? ELSE stage_json END
 		WHERE msg_uid = ?
 	`, toolsJSON, meta.DurationMs, meta.CostUSD, meta.InputTokens, meta.OutputTokens,
-		meta.CacheReadTokens, meta.CacheWriteTokens, meta.ContextTokens, cacheHitRate, stageJSON, stageJSON, msgID)
+		meta.CacheReadTokens, meta.CacheWriteTokens, meta.ContextTokens, meta.FirstStepContextTokens, cacheHitRate, stageJSON, stageJSON, msgID)
 	if err != nil {
 		return ChatMessage{}, false, err
 	}

@@ -2314,6 +2314,10 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			}
 		}
 		firstTotal, firstCacheRead, firstCacheWrite, firstExact := res.Usage.FirstStepTelemetry()
+		firstStepContextTokens := res.Usage.FirstStepContextTokens()
+		if isCompactTurn {
+			firstStepContextTokens = 0
+		}
 		contextUnknown := !firstExact && actualContextTokens == 0
 		modelToSave := strings.TrimSpace(res.Model)
 		if modelToSave == "" {
@@ -2489,8 +2493,8 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			lane.clearInjectedProjectContext()
 		}
 
-		if !isCompactTurn && h.store != nil && prevTurnCount == 0 && sess.ID != "" && firstExact && firstTotal > 0 {
-			if completed, cErr := h.store.CompleteContextRotationByNewSession(sess.ID, firstTotal); cErr == nil && completed != nil && completed.DividerMsgUID != "" {
+		if !isCompactTurn && h.store != nil && prevTurnCount == 0 && sess.ID != "" && firstStepContextTokens > 0 {
+			if completed, cErr := h.store.CompleteContextRotationByNewSession(sess.ID, firstStepContextTokens); cErr == nil && completed != nil && completed.DividerMsgUID != "" {
 				if updatedMsg, ok, uErr := h.store.UpdateMessageRotation(completed.DividerMsgUID, *completed); uErr == nil && ok {
 					h.broadcast(Event{
 						Type:    "message_updated",
@@ -2502,7 +2506,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 		}
 
 		if !isCompactTurn {
-			h.backfillPendingAutoCompact(lane, bot.ID, sess.ID, bot.Harness, firstExact, firstTotal, actualContextTokens)
+			h.backfillPendingAutoCompact(lane, bot.ID, sess.ID, bot.Harness, firstStepContextTokens, actualContextTokens)
 		}
 
 		telemetryPresent := firstCacheRead > 0 || firstCacheWrite > 0 ||
@@ -2560,10 +2564,11 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 					CostUSD:          res.Usage.CostUSD,
 					InputTokens:      res.Usage.InputTokens,
 					OutputTokens:     res.Usage.OutputTokens,
-					CacheReadTokens:  res.Usage.CacheReadTokens,
-					CacheWriteTokens: res.Usage.CacheWriteTokens,
-					ContextTokens:    actualContextTokens,
-					CacheHitRate:     cacheHitRate,
+					CacheReadTokens:        res.Usage.CacheReadTokens,
+					CacheWriteTokens:       res.Usage.CacheWriteTokens,
+					ContextTokens:          actualContextTokens,
+					FirstStepContextTokens: firstStepContextTokens,
+					CacheHitRate:           cacheHitRate,
 				})
 			}
 		} else {
@@ -2580,10 +2585,11 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 					CostUSD:          res.Usage.CostUSD,
 					InputTokens:      res.Usage.InputTokens,
 					OutputTokens:     res.Usage.OutputTokens,
-					CacheReadTokens:  res.Usage.CacheReadTokens,
-					CacheWriteTokens: res.Usage.CacheWriteTokens,
-					ContextTokens:    actualContextTokens,
-					CacheHitRate:     cacheHitRate,
+					CacheReadTokens:        res.Usage.CacheReadTokens,
+					CacheWriteTokens:       res.Usage.CacheWriteTokens,
+					ContextTokens:          actualContextTokens,
+					FirstStepContextTokens: firstStepContextTokens,
+					CacheHitRate:           cacheHitRate,
 					Stage:            opts.Stage,
 				})
 			}
@@ -2604,10 +2610,11 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 								CostUSD:          res.Usage.CostUSD,
 								InputTokens:      res.Usage.InputTokens,
 								OutputTokens:     res.Usage.OutputTokens,
-								CacheReadTokens:  res.Usage.CacheReadTokens,
-								CacheWriteTokens: res.Usage.CacheWriteTokens,
-								ContextTokens:    actualContextTokens,
-								CacheHitRate:     cacheHitRate,
+								CacheReadTokens:        res.Usage.CacheReadTokens,
+								CacheWriteTokens:       res.Usage.CacheWriteTokens,
+								ContextTokens:          actualContextTokens,
+								FirstStepContextTokens: firstStepContextTokens,
+								CacheHitRate:           cacheHitRate,
 							})
 						} else {
 							dupOfOutbound := false
@@ -2630,10 +2637,11 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 									CostUSD:          res.Usage.CostUSD,
 									InputTokens:      res.Usage.InputTokens,
 									OutputTokens:     res.Usage.OutputTokens,
-									CacheReadTokens:  res.Usage.CacheReadTokens,
-									CacheWriteTokens: res.Usage.CacheWriteTokens,
-									ContextTokens:    actualContextTokens,
-									CacheHitRate:     cacheHitRate,
+									CacheReadTokens:        res.Usage.CacheReadTokens,
+									CacheWriteTokens:       res.Usage.CacheWriteTokens,
+									ContextTokens:          actualContextTokens,
+									FirstStepContextTokens: firstStepContextTokens,
+									CacheHitRate:           cacheHitRate,
 								})
 							}
 						}
@@ -2651,10 +2659,11 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 								CostUSD:          res.Usage.CostUSD,
 								InputTokens:      res.Usage.InputTokens,
 								OutputTokens:     res.Usage.OutputTokens,
-								CacheReadTokens:  res.Usage.CacheReadTokens,
-								CacheWriteTokens: res.Usage.CacheWriteTokens,
-								ContextTokens:    actualContextTokens,
-								CacheHitRate:     cacheHitRate,
+								CacheReadTokens:        res.Usage.CacheReadTokens,
+								CacheWriteTokens:       res.Usage.CacheWriteTokens,
+								ContextTokens:          actualContextTokens,
+								FirstStepContextTokens: firstStepContextTokens,
+								CacheHitRate:           cacheHitRate,
 							})
 							if (len(tools) > 0 || processTrace != "") && !isSlashCmd {
 								h.appendMessage(state.ChatMessage{
@@ -2679,10 +2688,11 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 									CostUSD:          res.Usage.CostUSD,
 									InputTokens:      res.Usage.InputTokens,
 									OutputTokens:     res.Usage.OutputTokens,
-									CacheReadTokens:  res.Usage.CacheReadTokens,
-									CacheWriteTokens: res.Usage.CacheWriteTokens,
-									ContextTokens:    actualContextTokens,
-									CacheHitRate:     cacheHitRate,
+									CacheReadTokens:        res.Usage.CacheReadTokens,
+									CacheWriteTokens:       res.Usage.CacheWriteTokens,
+									ContextTokens:          actualContextTokens,
+									FirstStepContextTokens: firstStepContextTokens,
+									CacheHitRate:           cacheHitRate,
 								})
 							}
 						} else {
@@ -2714,10 +2724,11 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 								CostUSD:          res.Usage.CostUSD,
 								InputTokens:      res.Usage.InputTokens,
 								OutputTokens:     res.Usage.OutputTokens,
-								CacheReadTokens:  res.Usage.CacheReadTokens,
-								CacheWriteTokens: res.Usage.CacheWriteTokens,
-								ContextTokens:    actualContextTokens,
-								CacheHitRate:     cacheHitRate,
+								CacheReadTokens:        res.Usage.CacheReadTokens,
+								CacheWriteTokens:       res.Usage.CacheWriteTokens,
+								ContextTokens:          actualContextTokens,
+								FirstStepContextTokens: firstStepContextTokens,
+								CacheHitRate:           cacheHitRate,
 							})
 						}
 					}
@@ -2733,10 +2744,11 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 						CostUSD:          res.Usage.CostUSD,
 						InputTokens:      res.Usage.InputTokens,
 						OutputTokens:     res.Usage.OutputTokens,
-						CacheReadTokens:  res.Usage.CacheReadTokens,
-						CacheWriteTokens: res.Usage.CacheWriteTokens,
-						ContextTokens:    actualContextTokens,
-						CacheHitRate:     cacheHitRate,
+						CacheReadTokens:        res.Usage.CacheReadTokens,
+						CacheWriteTokens:       res.Usage.CacheWriteTokens,
+						ContextTokens:          actualContextTokens,
+						FirstStepContextTokens: firstStepContextTokens,
+						CacheHitRate:           cacheHitRate,
 					})
 				}
 			} else if sentCount == 0 && isUserDirectSource(opts) && !isSlashCmd {
@@ -2752,10 +2764,11 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 					CostUSD:          res.Usage.CostUSD,
 					InputTokens:      res.Usage.InputTokens,
 					OutputTokens:     res.Usage.OutputTokens,
-					CacheReadTokens:  res.Usage.CacheReadTokens,
-					CacheWriteTokens: res.Usage.CacheWriteTokens,
-					ContextTokens:    actualContextTokens,
-					CacheHitRate:     cacheHitRate,
+					CacheReadTokens:        res.Usage.CacheReadTokens,
+					CacheWriteTokens:       res.Usage.CacheWriteTokens,
+					ContextTokens:          actualContextTokens,
+					FirstStepContextTokens: firstStepContextTokens,
+					CacheHitRate:           cacheHitRate,
 				})
 			}
 		}

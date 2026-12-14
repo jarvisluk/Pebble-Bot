@@ -279,7 +279,7 @@ func (h *AgyHarness) runACPTurn(ctx context.Context, bin string, opts RunOptions
 		return acc.partialResult(bot.ID, p.sessionID), false, ctxErr(ctx, bot.ID, bot.TimeoutSec)
 	}
 
-	usage := promptOut.toUsage(acc.contextUsed, acc.contextSize, len(acc.tools) > 0)
+	usage := acc.usage.toUsage(promptOut, len(acc.tools) > 0)
 	resolvedModel := strings.TrimSpace(p.appliedModel)
 	if resolvedModel == "" {
 		resolvedModel = strings.TrimSpace(bot.Model)

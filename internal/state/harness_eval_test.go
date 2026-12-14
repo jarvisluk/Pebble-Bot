@@ -225,3 +225,135 @@ func TestHarnessCacheEvaluationsAggregationAndHealth(t *testing.T) {
 		t.Fatalf("expected only claude for bot coder, got %+v", botOnly.HarnessEvaluations)
 	}
 }
+
+func TestHarnessCacheEvalUsesFirstStepContextAndExcludesLegacyToolBloat(t *testing.T) {
+	t.Parallel()
+	store, err := NewStore(filepath.Join(t.TempDir(), "pebble.db"))
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	defer store.Close()
+
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+
+	s1, err := store.EnsureActiveSession("agy-bot", "agy", "gemini-3-pro")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.AppendMessage(ChatMessage{
+		BotID:                  "agy-bot",
+		SessionID:              s1.ID,
+		Turn:                   1,
+		Role:                   "assistant",
+		From:                   "bot:agy-bot",
+		Text:                   "multi-step turn 1",
+		Tools:                  []string{"read_file", "grep"},
+		ContextTokens:          108000,
+		FirstStepContextTokens: 19500,
+		DurationMs:             2400,
+		CreatedAt:              now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	s2, err := store.EnsureActiveSession("agy-bot-2", "agy", "gemini-3-pro")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.AppendMessage(ChatMessage{
+		BotID:         "agy-bot-2",
+		SessionID:     s2.ID,
+		Turn:          1,
+		Role:          "assistant",
+		From:          "bot:agy-bot-2",
+		Text:          "legacy rotated multi-step turn 1",
+		Tools:         []string{"read_file"},
+		ContextTokens: 96000,
+		CreatedAt:     now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.InsertContextRotation(ContextRotationRecord{
+		BotID:                        "agy-bot-2",
+		OldSessionID:                 "old_agy",
+		NewSessionID:                 s2.ID,
+		Harness:                      "agy",
+		Reason:                       "cache_expired",
+		PrevContextTokens:            180000,
+		SeedChars:                    6000,
+		MemorySnapshotChars:          3000,
+		ActualFirstTurnContextTokens: 21500,
+		SavedTokens:                  158500,
+		CreatedAt:                    now,
+		CompletedAt:                  now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	s3, err := store.EnsureActiveSession("agy-bot-3", "agy", "gemini-3-pro")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.AppendMessage(ChatMessage{
+		BotID:         "agy-bot-3",
+		SessionID:     s3.ID,
+		Turn:          1,
+		Role:          "assistant",
+		From:          "bot:agy-bot-3",
+		Text:          "legacy unrotated tool bloat turn 1",
+		Tools:         []string{"bash"},
+		ContextTokens: 120000,
+		CreatedAt:     now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	s4, err := store.EnsureActiveSession("agy-bot-4", "agy", "gemini-3-pro")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.AppendMessage(ChatMessage{
+		BotID:         "agy-bot-4",
+		SessionID:     s4.ID,
+		Turn:          1,
+		Role:          "assistant",
+		From:          "bot:agy-bot-4",
+		Text:          "legacy single-step turn 1",
+		ContextTokens: 19000,
+		CreatedAt:     now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	summary, err := store.GetContextStats("", 30, 20)
+	if err != nil {
+		t.Fatalf("GetContextStats: %v", err)
+	}
+	if len(summary.HarnessEvaluations) != 1 {
+		t.Fatalf("expected 1 harness evaluation, got %+v", summary.HarnessEvaluations)
+	}
+	ev := summary.HarnessEvaluations[0]
+	if ev.Harness != "agy" || ev.FirstTurnCount != 3 || ev.AvgFirstTurnTokens != 20000 || ev.P90FirstTurnTokens != 21500 || ev.StartupHealth != "good" {
+		t.Fatalf("expected agy cold start from first-step/rotation/single-step samples (count=3 avg=20000 p90=21500 good), got %+v", ev)
+	}
+
+	exported, _, err := store.ExportMessagesSince(0, 20)
+	if err != nil {
+		t.Fatalf("ExportMessagesSince: %v", err)
+	}
+	dst, err := NewStore(filepath.Join(t.TempDir(), "dst.db"))
+	if err != nil {
+		t.Fatalf("NewStore dst: %v", err)
+	}
+	defer dst.Close()
+	if _, err := dst.ImportMessages(exported); err != nil {
+		t.Fatalf("ImportMessages: %v", err)
+	}
+	reloaded, err := dst.ListMessages("agy-bot", 10)
+	if err != nil || len(reloaded) != 1 {
+		t.Fatalf("ListMessages dst = %+v err=%v", reloaded, err)
+	}
+	if reloaded[0].FirstStepContextTokens != 19500 || reloaded[0].ContextTokens != 108000 {
+		t.Fatalf("expected synced message to preserve FirstStepContextTokens=19500 and ContextTokens=108000, got %+v", reloaded[0])
+	}
+}
