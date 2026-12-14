@@ -1,6 +1,7 @@
 package hub
 
 import (
+	"bot-hub/internal/browser"
 	"bot-hub/internal/config"
 	"bot-hub/internal/desktop"
 	"bot-hub/internal/harness"
@@ -13,7 +14,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -466,13 +466,9 @@ func closeBrowserSession(session string) {
 	if session == "" {
 		return
 	}
-	bin, err := exec.LookPath("agent-browser")
-	if err != nil {
-		return
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	_ = exec.CommandContext(ctx, bin, "--session", session, "close").Run()
+	_ = browser.CloseSession(ctx, session)
 }
 
 func newTaskBrowserSession(botID string) string {
@@ -754,9 +750,9 @@ func (h *Hub) RunDesktopTaskResult(ctx context.Context, req DesktopTaskRequest) 
 		}
 		lines = append(lines,
 			"Tools & Rules:",
-			"- Complete this web/browser task using `agent-browser` (locally or via `node_exec` on remote targets). Keep `--session $AGENT_BROWSER_SESSION` if invoking inside a shared-server harness.",
-			"- Prefer headless `agent-browser` for background/read-only work, or `agent-browser --auto-connect --pin-tab` when reusing existing logged-in Chromium tabs without stealing focus.",
-			"- Save tokens: prefer compact interactive snapshots (`agent-browser snapshot -i -c`) and targeted text extraction (`agent-browser get text|url|title`) over raw HTML dumps or unnecessary screenshots.",
+			"- Complete this web/browser task using `pebble browser` (locally or via `node_exec` on remote targets). Keep `--session $AGENT_BROWSER_SESSION` if invoking inside a shared-server harness.",
+			"- Prefer headless `pebble browser` for background/read-only work, or `pebble browser --auto-connect --pin-tab` when reusing existing logged-in Chromium tabs without stealing focus.",
+			"- Save tokens: prefer compact interactive snapshots (`pebble browser snapshot -i -c`) and targeted text extraction (`pebble browser get text|url|title`) over raw HTML dumps or unnecessary screenshots.",
 			"- For website username/password or 2FA/OTP codes, immediately call `request_secret(preset='website_login'|'otp', url=..., fields=[...])` (delivery='file' only) without asking in text first, read the 0600 temp file without printing its contents, and run `pebble secret revoke <secretId>` when done. If the user chooses 'Remote desktop' (`status='takeover_requested'`), escalate to `request_takeover` or report that clearly for visible desktop takeover.",
 			"- Do not lock or disturb the user's visible desktop. Only escalate to a visible `desktop` task / `request_takeover` for visual/hardware steps that cannot be entered via `request_secret` (QR code, CAPTCHA, Passkey/biometrics, payment confirmation) or when `request_secret` returns `takeover_requested`.",
 			"- Never call `desktop_task` recursively. Only `node_exec`, `node_file`, `request_takeover`, and `request_secret` are permitted in this worker.",
@@ -783,11 +779,11 @@ func (h *Hub) RunDesktopTaskResult(ctx context.Context, req DesktopTaskRequest) 
 		}
 		lines = append(lines,
 			"Tools & Rules:",
-			"- Layer 1 (Web/DOM): Use `agent-browser` (`--auto-connect --pin-tab` for logged-in Chromium tabs, or `--headed` when visual/takeover interaction is required; Electron apps launched with `agent-desktop launch <App> --cdp` can hand off web contents to `agent-browser`).",
+			"- Layer 1 (Web/DOM): Use `pebble browser` (`--auto-connect --pin-tab` for logged-in Chromium tabs, or `--headed` when visual/takeover interaction is required; Electron apps launched with `agent-desktop launch <App> --cdp` can hand off web contents via `pebble browser --cdp <port>`).",
 			"- Layer 2 (Native GUI headless AX): Prefer `agent-desktop snapshot --app <App> -i` and ref actions (`click`, `type`, `set-value`, `scroll`) which operate through the OS accessibility tree without stealing pointer focus.",
 			"- Layer 3 (Virtual Display & Window Borrowing): When on a `virtual:<slot>` target and a macOS app needs visual screenshots, `--headed` pointer clicks, or Stage takeover, borrow its window with `pebble desktop window borrow --target "+target+" --app <App>` (and return early with `pebble desktop window return --target "+target+" --all` if done; all borrowed windows are also auto-returned on task completion).",
 			"- On remote targets, run CLI commands via `node_exec`.",
-			"- Save tokens: prefer compact snapshots (`agent-desktop snapshot`, `agent-browser snapshot -i -c`) over full-page HTML or repeated full-resolution screenshots; only take a screenshot when visual layout verification is actually needed.",
+			"- Save tokens: prefer compact snapshots (`agent-desktop snapshot`, `pebble browser snapshot -i -c`) over full-page HTML or repeated full-resolution screenshots; only take a screenshot when visual layout verification is actually needed.",
 			"- Inspect the current UI state before clicking/typing; verify the final state after acting.",
 			"- For website username/password or 2FA/OTP codes, immediately call `request_secret(preset='website_login'|'otp', url=..., fields=[...])` (delivery='file' only) without asking in text first, consume the 0600 temp file without printing secrets, and call `pebble secret revoke <secretId>` afterward. Only call `request_takeover(reason=...)` if the user clicks 'Remote desktop' (`status='takeover_requested'`) or for visual/hardware steps that cannot be entered as text (QR code, CAPTCHA, Passkey/biometrics, payment confirmation); right after calling `request_takeover`, immediately stop calling tools and end this turn so the task remains paused and automatically resumes once the user clicks 'Done & Resume AI'.",
 			"- Never call `desktop_task` recursively. Only `node_exec`, `node_file`, `request_takeover`, and `request_secret` are permitted in this worker.",

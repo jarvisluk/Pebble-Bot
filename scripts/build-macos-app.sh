@@ -86,13 +86,9 @@ resolve_tool_path() {
 }
 
 AD_SRC="$(resolve_tool_path agent-desktop)"
-AB_SRC="$(resolve_tool_path agent-browser)"
+AB_SRC=""
 if [ -z "$AD_SRC" ] && { [ "$MODE" != "ui" ] || [ ! -x "$RES_BIN/agent-desktop" ]; }; then
   echo "ERROR: agent-desktop not found in PATH; install it before building $APP" >&2
-  exit 1
-fi
-if [ -z "$AB_SRC" ] && { [ "$MODE" != "ui" ] || [ ! -x "$RES_BIN/agent-browser" ]; }; then
-  echo "ERROR: agent-browser not found in PATH; install it before building $APP" >&2
   exit 1
 fi
 
@@ -356,7 +352,6 @@ install_helper() {
 }
 
 install_helper "agent-desktop" "$AD_REAL" "$AGENT_DESKTOP_VERSION"
-install_helper "agent-browser" "$AB_REAL" "$AGENT_BROWSER_VERSION"
 if [ -n "$BH_REAL" ]; then
   install_helper "bot-host" "$BH_REAL" ""
 elif [ ! -x "$RES_BIN/bot-host" ]; then
