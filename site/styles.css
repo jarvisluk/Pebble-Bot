@@ -320,13 +320,20 @@ html[data-stage="content"] .hero-stage {
   z-index: 1;
 }
 
+.pebble-constellation.is-parading {
+  z-index: 6;
+}
+
+.pebble-constellation.is-parading .flock-float {
+  animation-play-state: paused;
+}
+
 .flock-item {
   position: absolute;
   pointer-events: auto;
   cursor: pointer;
   filter: drop-shadow(0 12px 24px rgba(0, 0, 0, 0.08));
   will-change: transform, opacity;
-  animation: botAppearDrop 1050ms var(--ease-out) var(--drop-delay, 80ms) both;
 }
 
 html[data-theme="dark"] .flock-item {

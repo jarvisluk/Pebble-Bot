@@ -485,7 +485,74 @@ async function fetchLatestRelease() {
   }
 }
 
-// Staged opening scroll: Apple-style firm gesture lock + inertia firewall + rAF quintic easing
+// Hero BOT parade: all 6 pebbles line up in a horizontal row above the title, then hop one by one to their home spots
+function initHeroPebbleParade() {
+  const constellation = document.querySelector('.pebble-constellation');
+  if (!constellation) return;
+  const reduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  if (reduced || window.innerWidth <= 900 || typeof Element.prototype.animate !== 'function') return;
+
+  const order = ['.flock-2', '.flock-1', '.flock-6', '.flock-4', '.flock-3', '.flock-5'];
+  const items = order.map((sel) => constellation.querySelector(sel)).filter(Boolean);
+  if (items.length < 2) return;
+
+  const stageRect = constellation.getBoundingClientRect();
+  if (stageRect.width < 100) return;
+
+  const cx = stageRect.width / 2;
+  const lineupY = -58; // Clean horizontal parade row right above the hero headline
+  const gap = Math.min(122, Math.max(88, (stageRect.width - 100) / items.length));
+  const halfSpan = (items.length - 1) / 2;
+
+  constellation.classList.add('is-parading');
+  const animations = [];
+
+  items.forEach((el, i) => {
+    const rect = el.getBoundingClientRect();
+    const homeX = rect.left - stageRect.left + rect.width / 2;
+    const homeY = rect.top - stageRect.top + rect.height / 2;
+    const slotX = cx + (i - halfSpan) * gap;
+    const slotY = lineupY;
+
+    const dx = Math.round(slotX - homeX);
+    const dy = Math.round(slotY - homeY);
+    const midX = Math.round(dx * 0.46);
+    const midY = Math.round(Math.min(dy, 0) - 96 - (i % 2) * 26);
+    const tilt = dx > 0 ? -16 : 16;
+
+    const popDelay = i * 70;
+    const popPeak = popDelay + 170;
+    const popLand = popDelay + 310;
+    const hopStart = 760 + i * 115;
+    const hopDur = 680;
+    const totalDur = hopStart + hopDur;
+    const at = (ms) => Math.max(0, Math.min(1, ms / totalDur));
+
+    const keyframes = [
+      { offset: 0, opacity: 0, transform: `translate(${dx}px, ${dy + 26}px) scale(0.22)` },
+      ...(popDelay > 0
+        ? [{ offset: at(popDelay), opacity: 0, transform: `translate(${dx}px, ${dy + 26}px) scale(0.22)` }]
+        : []),
+      { offset: at(popPeak), opacity: 1, transform: `translate(${dx}px, ${dy - 14}px) scale(1.14, 0.9)`, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' },
+      { offset: at(popLand), opacity: 1, transform: `translate(${dx}px, ${dy}px) scale(1, 1)` },
+      { offset: at(hopStart - 110), opacity: 1, transform: `translate(${dx}px, ${dy}px) scale(1, 1)` },
+      { offset: at(hopStart), opacity: 1, transform: `translate(${dx}px, ${dy + 11}px) scale(1.18, 0.82)`, easing: 'cubic-bezier(0.2, 0.9, 0.3, 1)' },
+      { offset: at(hopStart + hopDur * 0.42), opacity: 1, transform: `translate(${midX}px, ${midY}px) scale(0.92, 1.14) rotate(${tilt}deg)`, easing: 'cubic-bezier(0.32, 0, 0.22, 1)' },
+      { offset: at(hopStart + hopDur * 0.82), opacity: 1, transform: `translate(0px, 7px) scale(1.14, 0.86) rotate(${Math.round(-tilt * 0.25)}deg)`, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' },
+      { offset: at(hopStart + hopDur * 0.93), opacity: 1, transform: 'translate(0px, -4px) scale(0.97, 1.04) rotate(0deg)' },
+      { offset: 1, opacity: 1, transform: 'translate(0px, 0px) scale(1, 1) rotate(0deg)' },
+    ];
+
+    const anim = el.animate(keyframes, { duration: totalDur, fill: 'both' });
+    animations.push(anim.finished.catch(() => {}));
+  });
+
+  Promise.all(animations).then(() => {
+    constellation.classList.remove('is-parading');
+  });
+}
+
+// Staged opening scroll: snappy Apple-style responsive paging + instant direction-reversal + zero mid-gap stranding
 function initStagedScroll() {
   const heroEl = document.getElementById('hero-stage-1');
   const demoEl = document.getElementById('demo-stage');
@@ -499,13 +566,15 @@ function initStagedScroll() {
 
   let currentStage = 0; // 0: hero, 1: demo, 2: content
   let isTransitioning = false;
+  let isSettling = false;
+  let lastTransitionDir = 0; // -1 up, +1 down
   let animRaf = 0;
   let animEndAt = 0;
   let lastScrollY = window.scrollY;
-  let lastScrollDir = 0; // -1 up, +1 down
+  let lastScrollDir = 0;
   let settleTimer = 0;
 
-  // Inertia firewall state (prevents one macOS trackpad swipe from skipping multiple stages)
+  // Tight inertia firewall: blocks leftover decay of a single flick, but immediately yields to a fresh or opposite swipe
   let awaitingGestureEnd = false;
   let lastWheelAt = 0;
   let lastAbsDelta = 0;
@@ -534,43 +603,51 @@ function initStagedScroll() {
     root.style.setProperty('--demo-pull', '0px');
   }
 
-  function animateScrollTo(targetY, nextStage, duration = 840) {
+  function cancelActiveScroll() {
+    if (animRaf) cancelAnimationFrame(animRaf);
+    animRaf = 0;
+    isTransitioning = false;
+    isSettling = false;
+    root.classList.remove('is-stage-scrolling');
+  }
+
+  function animateScrollTo(targetY, nextStage, duration = 520, { settle = false } = {}) {
     if (animRaf) cancelAnimationFrame(animRaf);
     clearTimeout(settleTimer);
     clearPull();
-    setStageVisual(nextStage);
-
-    if (reduced) {
-      window.scrollTo(0, targetY);
-      isTransitioning = false;
-      return;
-    }
 
     const startY = window.scrollY;
     const dist = targetY - startY;
-    if (Math.abs(dist) < 2) {
+    lastTransitionDir = dist === 0 ? lastTransitionDir : dist > 0 ? 1 : -1;
+    setStageVisual(nextStage);
+
+    if (reduced || Math.abs(dist) < 2) {
       window.scrollTo(0, targetY);
       isTransitioning = false;
+      isSettling = false;
+      lastScrollY = window.scrollY;
       return;
     }
 
     isTransitioning = true;
-    awaitingGestureEnd = true;
+    isSettling = settle;
+    if (!settle) awaitingGestureEnd = true;
     gestureAccum = 0;
     root.classList.add('is-stage-scrolling');
 
     const startTime = performance.now();
-    // Apple-like quintic ease-out (fast crisp launch, silky weighted landing)
-    const easeOutApple = (p) => 1 - Math.pow(1 - p, 4.5);
+    // Snappy Apple-like quartic ease-out (instant launch, crisp landing)
+    const easeOutSnap = (p) => 1 - Math.pow(1 - p, 4);
 
     const step = (now) => {
       const p = Math.min(1, (now - startTime) / duration);
-      window.scrollTo(0, Math.round(startY + dist * easeOutApple(p)));
+      window.scrollTo(0, Math.round(startY + dist * easeOutSnap(p)));
       if (p < 1) {
         animRaf = requestAnimationFrame(step);
       } else {
         animRaf = 0;
         isTransitioning = false;
+        isSettling = false;
         animEndAt = Date.now();
         lastScrollY = window.scrollY;
         root.classList.remove('is-stage-scrolling');
@@ -579,12 +656,11 @@ function initStagedScroll() {
     animRaf = requestAnimationFrame(step);
   }
 
-  function goToStage(stage, duration = 840) {
+  function goToStage(stage, duration = 520, opts = {}) {
     const clamped = Math.max(0, Math.min(2, stage));
-    animateScrollTo(stageTop(clamped), clamped, duration);
+    animateScrollTo(stageTop(clamped), clamped, duration, opts);
   }
 
-  // Determine whether scrollY is stranded between stages inside the opening zone
   function isOffStageSnap(y) {
     const dTop = stageTop(1);
     const fTop = stageTop(2);
@@ -595,24 +671,15 @@ function initStagedScroll() {
   function pickSettleStage(y, dir) {
     const dTop = stageTop(1);
     const fTop = stageTop(2);
-    if (dir < 0) {
-      // Scrolling upward: snap cleanly to the stage above
-      return y > dTop + 16 ? 1 : 0;
-    }
-    if (dir > 0) {
-      // Scrolling downward: snap cleanly to the stage below
-      return y < dTop - 16 ? 1 : 2;
-    }
-    // Neutral: pick closest stage
+    if (dir < 0) return y > dTop + 16 ? 1 : 0;
+    if (dir > 0) return y < dTop - 16 ? 1 : 2;
     const d0 = Math.abs(y);
     const d1 = Math.abs(y - dTop);
     const d2 = Math.abs(y - fTop);
     if (d0 <= d1 && d0 <= d2) return 0;
-    if (d1 <= d2) return 1;
-    return 2;
+    return d1 <= d2 ? 1 : 2;
   }
 
-  // Sync stage from scroll position + auto-settle if momentum ever lands halfway
   function syncStageFromScroll() {
     const y = window.scrollY;
     if (Math.abs(y - lastScrollY) > 1) {
@@ -627,16 +694,16 @@ function initStagedScroll() {
     else if (y < fTop - 120) setStageVisual(1);
     else setStageVisual(2);
 
-    // Safety net: if fast native momentum or scrollbar leaves us stranded between stages, settle cleanly
+    // Safety net: if native momentum or scrollbar stops mid-gap, settle crisply (interruptible on next touch)
     clearTimeout(settleTimer);
     if (!reduced && window.innerWidth > 900 && isOffStageSnap(y)) {
       settleTimer = setTimeout(() => {
         if (isTransitioning) return;
         const curY = window.scrollY;
         if (isOffStageSnap(curY)) {
-          goToStage(pickSettleStage(curY, lastScrollDir), 460);
+          goToStage(pickSettleStage(curY, lastScrollDir), 320, { settle: true });
         }
-      }, 130);
+      }, 85);
     }
   }
   syncStageFromScroll();
@@ -665,6 +732,7 @@ function initStagedScroll() {
         goToStage(2);
       } else {
         clearTimeout(settleTimer);
+        cancelActiveScroll();
         setStageVisual(2);
       }
     });
@@ -702,13 +770,13 @@ function initStagedScroll() {
 
       const now = Date.now();
       const dt = now - lastWheelAt;
-      const absDelta = Math.abs(e.deltaY);
       const unit = e.deltaMode === 1 ? 32 : e.deltaMode === 2 ? 400 : 1;
       const dy = e.deltaY * unit;
+      const absDelta = Math.abs(dy);
+      const dir = dy > 0 ? 1 : dy < 0 ? -1 : 0;
       const y = window.scrollY;
       const fTop = stageTop(2);
 
-      // Determine whether we are in the locked opening stages (0 or 1), or crossing upward into the opening zone
       const inLockedStages = currentStage === 0 || currentStage === 1 || y < fTop - 12;
       const crossingUpIntoStage1 = dy < 0 && y >= fTop - 12 && (y <= fTop + 36 || y + dy <= fTop + 24);
 
@@ -718,45 +786,45 @@ function initStagedScroll() {
         return;
       }
 
-      // Always prevent native drift while inside locked opening stages or crossing upward boundary
       e.preventDefault();
       clearTimeout(settleTimer);
 
-      // 1. Swallow everything while the stage transition animation is running
-      if (isTransitioning) {
+      // Immediately allow interrupting an auto-settle or reversing direction mid-transition
+      const reversedDir = dir !== 0 && lastTransitionDir !== 0 && dir === -lastTransitionDir && absDelta >= 14;
+      if (isSettling || (isTransitioning && reversedDir)) {
+        cancelActiveScroll();
+        awaitingGestureEnd = false;
+        gestureAccum = 0;
+      } else if (isTransitioning) {
         lastWheelAt = now;
         lastAbsDelta = absDelta;
         return;
       }
 
-      // 2. If fast upward momentum already crossed into the opening zone off-alignment,
-      //    snap cleanly immediately instead of ever trapping the user mid-gap
+      // If off-alignment between stages, snap cleanly in the swipe direction right away
       if (isOffStageSnap(y)) {
         lastWheelAt = now;
         lastAbsDelta = absDelta;
-        goToStage(pickSettleStage(y, dy < 0 ? -1 : 1), 520);
+        goToStage(pickSettleStage(y, dir || lastScrollDir), 400);
         return;
       }
 
-      // 3. Fast upward flick hitting the Stage 2 -> Stage 1 boundary: catch cleanly into Stage 1
+      // Fast upward flick crossing from Stage 2 -> Stage 1 boundary
       if (crossingUpIntoStage1 && y > fTop + 36) {
         lastWheelAt = now;
         lastAbsDelta = absDelta;
-        goToStage(1, 680);
+        goToStage(1, 460);
         return;
       }
 
-      // 4. Inertia firewall: after a transition, stay locked until either
-      //    (a) wheel events pause for >190ms (inertia fully stopped), OR
-      //    (b) after a 140ms post-landing grace period, a clear NEW swipe impulse spikes up
+      // Tight inertia firewall: breaks immediately on direction reversal, >95ms pause, or fresh swipe spike
       if (awaitingGestureEnd) {
-        const silenceBreak = dt > 190;
+        const silenceBreak = dt > 95;
         const freshSwipeSpike =
-          now > animEndAt + 140 &&
-          lastAbsDelta < 18 &&
-          absDelta >= 28 &&
-          absDelta > lastAbsDelta * 1.85;
-        if (!silenceBreak && !freshSwipeSpike) {
+          now > animEndAt + 60 &&
+          absDelta >= 18 &&
+          absDelta > lastAbsDelta * 1.4;
+        if (!reversedDir && !silenceBreak && !freshSwipeSpike) {
           lastWheelAt = now;
           lastAbsDelta = absDelta;
           return;
@@ -765,45 +833,41 @@ function initStagedScroll() {
         gestureAccum = 0;
       }
 
-      // Reset accumulated pull if this is a fresh gesture
-      if (dt > 170) gestureAccum = 0;
+      if (dt > 130) gestureAccum = 0;
       lastWheelAt = now;
       lastAbsDelta = absDelta;
-
       gestureAccum += dy;
 
-      // Tactile Apple-style rubber-band resistance before clicking over
-      const maxPull = 12;
-      const damped = Math.max(-maxPull, Math.min(maxPull, -(gestureAccum / 14)));
+      // Responsive 1:1 damped elastic follow-through so the page visibly tracks your fingers immediately
+      const damped = -Math.tanh(gestureAccum / 72) * 26;
       setPull(damped);
       clearTimeout(pullResetTimer);
       pullResetTimer = setTimeout(() => {
         gestureAccum = 0;
         clearPull();
-      }, 180);
+      }, 150);
 
-      // Firm, deliberate thresholds per stage (extra firm on Live UI so it never slips accidentally)
       if (currentStage === 0) {
         if (y > 4 && gestureAccum <= -10) {
-          goToStage(0, 420);
+          goToStage(0, 340);
           return;
         }
-        if (gestureAccum >= 68) {
+        if (gestureAccum >= 46) {
           goToStage(1);
           return;
         }
       }
       if (currentStage === 1) {
-        if (gestureAccum >= 115) {
+        if (gestureAccum >= 68) {
           goToStage(2);
           return;
         }
-        if (gestureAccum <= -88) {
+        if (gestureAccum <= -54) {
           goToStage(0);
           return;
         }
       }
-      if (currentStage === 2 && crossingUpIntoStage1 && gestureAccum <= -90) {
+      if (currentStage === 2 && crossingUpIntoStage1 && gestureAccum <= -50) {
         goToStage(1);
       }
     },
@@ -1145,6 +1209,7 @@ function initCopyButtons() {
 
 async function init() {
   mountAllPebbles(document);
+  initHeroPebbleParade();
   await detectDevicePlatform();
 
   demoController = initPebbleDemo(document.getElementById('app-frame'), {
