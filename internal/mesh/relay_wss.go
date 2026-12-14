@@ -664,7 +664,15 @@ func (c *WSSRelayClient) Send(ctx context.Context, dst PeerID, payload []byte) e
 		return errors.New("wss relay reconnecting")
 	}
 
-	out := make([]byte, relayHeaderForwardSize+len(payload))
+	totalLen := relayHeaderForwardSize + len(payload)
+	var out []byte
+	if totalLen <= maxUDPPacketSize {
+		pooled := relayPacketBufPool.Get().(*[]byte)
+		out = (*pooled)[:totalLen]
+		defer relayPacketBufPool.Put(pooled)
+	} else {
+		out = make([]byte, totalLen)
+	}
 	out[0] = relayTypeForward
 	copy(out[1:33], c.localPeer[:])
 	copy(out[33:65], dst[:])

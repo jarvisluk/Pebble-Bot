@@ -66,6 +66,15 @@ func hasShortToken(raw string) bool {
 	return false
 }
 
+func queryNeedsTrigram(raw string) bool {
+	for _, r := range raw {
+		if r >= 0x80 && (unicode.Is(unicode.Han, r) || unicode.Is(unicode.Hiragana, r) || unicode.Is(unicode.Katakana, r) || unicode.Is(unicode.Hangul, r) || unicode.Is(unicode.Thai, r)) {
+			return true
+		}
+	}
+	return false
+}
+
 func escapeLike(s string) string {
 	return strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(s)
 }

@@ -200,12 +200,15 @@ func (s *Store) retrieveCandidates(ctx context.Context, opts SearchOpts, query s
 	}
 	if uniHits == 0 {
 		if ftsOr := buildFTSMatchQuery(query, "OR"); ftsOr != "" {
-			s.runFTSSearch(ctx, "memory_fts_uni", ftsOr, filterClause, baseArgs, 60, upsert)
+			uniHits = s.runFTSSearch(ctx, "memory_fts_uni", ftsOr, filterClause, baseArgs, 60, upsert)
 		}
 	}
 
-	if triQ := buildTrigramMatchQuery(query); triQ != "" {
-		s.runFTSSearch(ctx, "memory_fts_tri", triQ, filterClause, baseArgs, 60, upsert)
+	triThreshold := max(opts.Limit*2, 20)
+	if queryNeedsTrigram(query) || uniHits < triThreshold {
+		if triQ := buildTrigramMatchQuery(query); triQ != "" {
+			s.runFTSSearch(ctx, "memory_fts_tri", triQ, filterClause, baseArgs, 60, upsert)
+		}
 	}
 
 	if hasShortToken(query) || len(cands) == 0 {
@@ -580,8 +583,9 @@ func (s *Store) runVectorScan(
 			})
 			vecOnly = vecOnly[:topK]
 		}
-		for _, h := range vecOnly {
-			cands[h.doc.docID] = &searchCandidate{
+		slab := make([]searchCandidate, len(vecOnly))
+		for i, h := range vecOnly {
+			slab[i] = searchCandidate{
 				docID:       h.doc.docID,
 				docType:     h.doc.docType,
 				kind:        h.doc.kind,
@@ -593,6 +597,7 @@ func (s *Store) runVectorScan(
 				vec:         h.vec,
 				vecNorm:     h.norm,
 			}
+			cands[h.doc.docID] = &slab[i]
 		}
 	}
 	return scanned
