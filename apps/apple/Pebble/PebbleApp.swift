@@ -914,8 +914,9 @@ final class Router {
 
     func closeStage() {
         #if os(macOS)
-        let reduce = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        withAnimation(reduce ? nil : .easeInOut(duration: 0.22)) {
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
             desktop = nil
         }
         #else
@@ -966,6 +967,7 @@ struct RootView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var resumingFromBackground = false
     @State private var resumeTracker = ForegroundResumeTracker()
+    @State private var columnVisibility: NavigationSplitViewVisibility = .all
 
     private var showGate: Bool {
         shouldShowConnectionGate(
@@ -1016,6 +1018,7 @@ struct RootView: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(palette.page)
+                .macRestoreWindowToolbar()
                 #else
                 ConnectView(startScan: false, isGate: true)
                 #endif
@@ -1028,7 +1031,6 @@ struct RootView: View {
                     onClose: { router.closeStage() }
                 )
                 .id(pres.id)
-                .transition(.opacity)
             } else {
                 let selectedBotId: String? = (!router.inSettings)
                     ? router.selected.flatMap { id in hub.bots.contains(where: { $0.id == id }) ? id : nil }
@@ -1039,7 +1041,7 @@ struct RootView: View {
                         router.detailOpen = selectedBotId != nil ? next : false
                     }
                 )
-                NavigationSplitView(preferredCompactColumn: $r.preferredColumn) {
+                NavigationSplitView(columnVisibility: $columnVisibility, preferredCompactColumn: $r.preferredColumn) {
                     Group {
                         if router.inSettings && !compact {
                             SettingsSidebarView(compact: compact)
@@ -1121,6 +1123,7 @@ struct RootView: View {
                         router.detailOpen = false
                     }
                 }
+                .macRestoreWindowToolbar()
             }
         }
         .tint(palette.accent)
