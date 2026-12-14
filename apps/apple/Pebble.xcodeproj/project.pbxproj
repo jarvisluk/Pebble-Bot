@@ -27,14 +27,14 @@
 			isa = PBXContainerItemProxy;
 			containerPortal = B0A00000000000000000000C /* Project object */;
 			proxyType = 1;
-			remoteGlobalIDString = B0A000000000000000000210 /* PebbleLiveActivity */;
+			remoteGlobalIDString = B0A000000000000000000210;
 			remoteInfo = PebbleLiveActivity;
 		};
 		B0A000000000000000000420 /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
 			containerPortal = B0A00000000000000000000C /* Project object */;
 			proxyType = 1;
-			remoteGlobalIDString = B0A000000000000000000411 /* PebbleNotificationService */;
+			remoteGlobalIDString = B0A000000000000000000411;
 			remoteInfo = PebbleNotificationService;
 		};
 /* End PBXContainerItemProxy section */
@@ -56,8 +56,6 @@
 
 /* Begin PBXFileReference section */
 		B0A000000000000000000001 /* Pebble.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Pebble.app; sourceTree = BUILT_PRODUCTS_DIR; };
-		B0A000000000000000000301 /* Pebble.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Pebble.app; sourceTree = BUILT_PRODUCTS_DIR; };
-		B0A000000000000000000302 /* Info-macOS.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "Info-macOS.plist"; sourceTree = "<group>"; };
 		B0A000000000000000000002 /* PebbleTunnel.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; name = PebbleTunnel.xcframework; path = ../../build/mobile/ios/PebbleTunnel.xcframework; sourceTree = "<group>"; };
 		B0A000000000000000000015 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		B0A000000000000000000090 /* Signing.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; name = Signing.xcconfig; path = Config/Signing.xcconfig; sourceTree = "<group>"; };
@@ -67,6 +65,8 @@
 		B0A000000000000000000202 /* WidgetKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = WidgetKit.framework; path = System/Library/Frameworks/WidgetKit.framework; sourceTree = SDKROOT; };
 		B0A000000000000000000203 /* SwiftUI.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = SwiftUI.framework; path = System/Library/Frameworks/SwiftUI.framework; sourceTree = SDKROOT; };
 		B0A000000000000000000207 /* ActivityKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = ActivityKit.framework; path = System/Library/Frameworks/ActivityKit.framework; sourceTree = SDKROOT; };
+		B0A000000000000000000301 /* Pebble.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Pebble.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		B0A000000000000000000302 /* Info-macOS.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "Info-macOS.plist"; sourceTree = "<group>"; };
 		B0A000000000000000000400 /* PebbleBotNotificationAvatar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = PebbleBotNotificationAvatar.swift; path = Shared/PebbleBotNotificationAvatar.swift; sourceTree = "<group>"; };
 		B0A000000000000000000405 /* PebbleNotificationService.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = PebbleNotificationService.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		B0A000000000000000000406 /* UserNotifications.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = UserNotifications.framework; path = System/Library/Frameworks/UserNotifications.framework; sourceTree = SDKROOT; };
@@ -74,37 +74,28 @@
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
-		B0A000000000000000000230 /* Exceptions for "PebbleLiveActivity" folder */ = {
+		B0A000000000000000000230 /* Exceptions for "PebbleLiveActivity" folder in "PebbleLiveActivity" target */ = {
 			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
 			membershipExceptions = (
 				Info.plist,
 			);
 			target = B0A000000000000000000210 /* PebbleLiveActivity */;
 		};
-		B0A000000000000000000430 /* Exceptions for "PebbleNotificationService" folder */ = {
-			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
-			membershipExceptions = (
-				Info.plist,
-				PebbleNotificationService.entitlements,
-			);
-			target = B0A000000000000000000411 /* PebbleNotificationService */;
-		};
-		B0A000000000000000000330 /* Exceptions for "Pebble" folder on PebbleMac */ = {
-			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
-			membershipExceptions = (
-				Pebble.entitlements,
-			);
-			target = B0A000000000000000000310 /* PebbleMac */;
-		};
-		B0A000000000000000000331 /* Exceptions for "Pebble" folder on Pebble */ = {
+		B0A000000000000000000331 /* Exceptions for "Pebble" folder in "Pebble" target */ = {
 			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
 			membershipExceptions = (
 				DesktopHostManager.swift,
 				MacMenuBar.swift,
 				MacSetupView.swift,
-				PebbleMac.entitlements,
 			);
 			target = B0A00000000000000000000B /* Pebble */;
+		};
+		B0A000000000000000000430 /* Exceptions for "PebbleNotificationService" folder in "PebbleNotificationService" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				Info.plist,
+			);
+			target = B0A000000000000000000411 /* PebbleNotificationService */;
 		};
 /* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
 
@@ -112,8 +103,7 @@
 		B0A000000000000000000003 /* Pebble */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
 			exceptions = (
-				B0A000000000000000000331 /* Exceptions for "Pebble" folder on Pebble */,
-				B0A000000000000000000330 /* Exceptions for "Pebble" folder on PebbleMac */,
+				B0A000000000000000000331 /* Exceptions for "Pebble" folder in "Pebble" target */,
 			);
 			path = Pebble;
 			sourceTree = "<group>";
@@ -121,7 +111,7 @@
 		B0A000000000000000000200 /* PebbleLiveActivity */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
 			exceptions = (
-				B0A000000000000000000230 /* Exceptions for "PebbleLiveActivity" folder */,
+				B0A000000000000000000230 /* Exceptions for "PebbleLiveActivity" folder in "PebbleLiveActivity" target */,
 			);
 			path = PebbleLiveActivity;
 			sourceTree = "<group>";
@@ -129,7 +119,7 @@
 		B0A000000000000000000410 /* PebbleNotificationService */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
 			exceptions = (
-				B0A000000000000000000430 /* Exceptions for "PebbleNotificationService" folder */,
+				B0A000000000000000000430 /* Exceptions for "PebbleNotificationService" folder in "PebbleNotificationService" target */,
 			);
 			path = PebbleNotificationService;
 			sourceTree = "<group>";
