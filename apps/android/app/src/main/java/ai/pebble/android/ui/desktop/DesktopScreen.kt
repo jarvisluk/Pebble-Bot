@@ -598,7 +598,29 @@ fun DesktopScreen(
         }
     }
 
+    val clipboardView = LocalView.current
+
     fun sendKeyEvent(keyName: String, codeName: String, modifiers: DesktopStickyModifiers) {
+        val remoteIsMac = controlClient.remotePlatform.lowercase().contains("darwin")
+        val primaryMod = if (remoteIsMac) {
+            modifiers.meta && !modifiers.ctrl && !modifiers.alt
+        } else {
+            modifiers.ctrl && !modifiers.meta && !modifiers.alt
+        }
+        val lowerKey = keyName.lowercase()
+        val isPaste = primaryMod && !modifiers.shift && (codeName == "KeyV" || lowerKey == "v")
+        val isCopyOrCut = primaryMod && !modifiers.shift &&
+            (codeName == "KeyC" || codeName == "KeyX" || lowerKey == "c" || lowerKey == "x")
+
+        if (isPaste && controlClient.connected) {
+            val cm = clipboardView.context.getSystemService(ClipboardManager::class.java)
+            val clipText = cm?.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)
+                ?.coerceToText(clipboardView.context)?.toString().orEmpty()
+            if (clipText.isNotEmpty()) {
+                controlClient.sendClipboardSet(clipText)
+            }
+        }
+
         if (controlClient.connected) {
             controlClient.sendDiscreteInput(
                 DesktopControlInputEvent(
@@ -611,6 +633,14 @@ fun DesktopScreen(
                     meta = modifiers.meta,
                 ),
             )
+            if (isCopyOrCut) {
+                scope.launch {
+                    delay(180L)
+                    if (controlClient.connected) {
+                        controlClient.sendClipboardGet()
+                    }
+                }
+            }
         } else {
             val payload = LinkedHashMap<String, Any?>()
             payload["kind"] = "key"
@@ -664,6 +694,12 @@ fun DesktopScreen(
         retrySeq += 1
         if (useV2Control && !controlClient.connected) {
             controlClient.reconnectNow()
+        }
+    }
+
+    LaunchedEffect(controlClient.lastClipboardSeq) {
+        if (controlClient.lastClipboardSeq > 0L && controlClient.lastClipboardText.isNotEmpty()) {
+            copyToClipboard(clipboardView.context, controlClient.lastClipboardText)
         }
     }
 

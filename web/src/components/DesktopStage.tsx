@@ -308,6 +308,10 @@ export const DesktopStage: React.FC<DesktopStageProps> = ({
         return true;
       });
     },
+    onClipboardData: (text) => {
+      if (!text) return;
+      void navigator.clipboard?.writeText(text).catch(() => {});
+    },
     onUnsupportedCap,
   });
 

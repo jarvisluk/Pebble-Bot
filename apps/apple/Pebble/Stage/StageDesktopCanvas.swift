@@ -435,6 +435,9 @@ struct StageDesktopCanvas: View {
     @State private var lastKeyboardClosedAt: Date = .distantPast
     @State private var localHintText: String = ""
     @State private var localHintTask: Task<Void, Never>? = nil
+    @State private var clipboardPullTask: Task<Void, Never>? = nil
+    @State private var lastSyncedClipboardText: String = ""
+    @State private var lastLocalPasteboardChangeCount: Int = -1
 
     private var controlClientSelfControlForTarget: Bool {
         controlClient.isRunningForTarget == target && controlClient.selfControl
@@ -682,6 +685,18 @@ struct StageDesktopCanvas: View {
             showViewOnlyAlert = false
             viewport.reset()
             stickyMods.reset()
+            clipboardPullTask?.cancel()
+            clipboardPullTask = nil
+            lastSyncedClipboardText = ""
+            lastLocalPasteboardChangeCount = -1
+        }
+        .onChange(of: controlClient.lastClipboardSeq) { _, _ in
+            guard isActive else { return }
+            let remoteText = controlClient.lastClipboardText
+            guard !remoteText.isEmpty, remoteText != lastSyncedClipboardText else { return }
+            lastSyncedClipboardText = remoteText
+            copyToClipboard(remoteText)
+            lastLocalPasteboardChangeCount = readClipboardChangeCount()
         }
         .onChange(of: controlClient.lastAckEditableSeq) { _, _ in
             guard platformIsTouch,
@@ -939,6 +954,7 @@ struct StageDesktopCanvas: View {
                     mapNormalizedPoint: { nx, ny in mapNormalized(nx: nx, ny: ny) },
                     onInput: { send($0) },
                     onBlur: { controlClient.sendBlur() },
+                    onFocus: { syncLocalClipboardToRemoteIfChanged(force: false) },
                     onReadOnlyTap: {
                         if effectiveSelfControl {
                             showViewOnlyAlert = true
@@ -1631,12 +1647,71 @@ struct StageDesktopCanvas: View {
         send(ev)
     }
 
+    private var isRemoteMac: Bool {
+        controlClient.platform.lowercased().contains("darwin")
+    }
+
+    private func syncLocalClipboardToRemoteIfChanged(force: Bool) {
+        guard isActive, !inputReadOnly, controlClient.connected else { return }
+        if platformIsTouch && !force { return }
+        let cc = readClipboardChangeCount()
+        if !force && cc == lastLocalPasteboardChangeCount {
+            return
+        }
+        lastLocalPasteboardChangeCount = cc
+        let clip = readClipboardString()
+        guard !clip.isEmpty else { return }
+        if !force && clip == lastSyncedClipboardText {
+            return
+        }
+        lastSyncedClipboardText = clip
+        _ = controlClient.sendClipboardSet(clip)
+    }
+
+    private func scheduleRemoteClipboardPull() {
+        guard isActive, controlClient.connected else { return }
+        clipboardPullTask?.cancel()
+        clipboardPullTask = Task {
+            try? await Task.sleep(nanoseconds: 180_000_000)
+            guard !Task.isCancelled, isActive, controlClient.connected else { return }
+            _ = controlClient.sendClipboardGet()
+        }
+    }
+
+    private func shortcutAction(for body: [String: Any]) -> String? {
+        guard let kind = (body["kind"] as? String)?.lowercased(),
+              kind == "key" || kind == "keydown" else {
+            return nil
+        }
+        let meta = (body["meta"] as? Bool) ?? false
+        let ctrl = (body["ctrl"] as? Bool) ?? false
+        let alt = (body["alt"] as? Bool) ?? false
+        let shift = (body["shift"] as? Bool) ?? false
+        guard !alt else { return nil }
+        let isPrimaryMod = isRemoteMac ? (meta && !ctrl) : (ctrl && !meta)
+        guard isPrimaryMod else { return nil }
+        let key = ((body["key"] as? String) ?? "").lowercased()
+        let code = (body["code"] as? String) ?? ""
+        if (key == "v" || code == "KeyV") && !shift {
+            return "paste"
+        }
+        if (key == "c" || code == "KeyC") && !shift {
+            return "copy"
+        }
+        if (key == "x" || code == "KeyX") && !shift {
+            return "cut"
+        }
+        return nil
+    }
+
     private func pasteLocalClipboard() {
         let clip = readClipboardString()
         guard !clip.isEmpty else {
             showLocalHint(hub.t("clipboardEmpty"))
             return
         }
+        lastSyncedClipboardText = clip
+        lastLocalPasteboardChangeCount = readClipboardChangeCount()
         _ = controlClient.sendClipboardSet(clip)
         send(["kind": "text", "text": clip])
     }
@@ -1697,7 +1772,14 @@ struct StageDesktopCanvas: View {
 
     func send(_ body: [String: Any]) {
         guard isActive, !inputReadOnly else { return }
+        let clipAction = shortcutAction(for: body)
+        if clipAction == "paste" {
+            syncLocalClipboardToRemoteIfChanged(force: true)
+        }
         if controlClient.sendInput(body) {
+            if clipAction == "copy" || clipAction == "cut" {
+                scheduleRemoteClipboardPull()
+            }
             return
         }
         if streamCtrl.connected && !streamCtrl.isV2Mode {

@@ -1026,6 +1026,9 @@ func TestDesktopV2ControlInputFloodCoalescingAcksAndRelease(t *testing.T) {
 	if overResp := readClip(503); overResp.OK || overResp.Code != "clipboard_too_large" {
 		t.Fatalf("expected clipboard_too_large for >256 KiB payload, got %+v", overResp)
 	}
+	if got := truncateUTF8Bytes("你好世界", 5); got != "你" {
+		t.Fatalf("truncateUTF8Bytes split UTF-8 rune: got %q, want %q", got, "你")
+	}
 
 	_ = conn.Write(ctx, websocket.MessageText, []byte(`{"type":"input","id":601,"event":{"kind":"keydown","key":"Shift","code":"ShiftLeft"}}`))
 	for {

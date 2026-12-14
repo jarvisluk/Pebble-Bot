@@ -903,8 +903,52 @@ export function useDesktopInput(opts: UseDesktopInputOpts) {
       if (composingRef.current || e.nativeEvent.isComposing || e.key === 'Process') {
         return;
       }
+      const isModifierKey = ['Meta', 'Control', 'Alt', 'Shift'].includes(e.key);
+      if (e.repeat && isModifierKey) {
+        return;
+      }
 
       if (controlRef.current.connectedRef.current) {
+        const remoteIsMac = (controlRef.current.platform || '').toLowerCase().includes('darwin');
+        const primaryMod = remoteIsMac
+          ? e.metaKey && !e.ctrlKey && !e.altKey
+          : e.ctrlKey && !e.metaKey && !e.altKey;
+        const lowerKey = e.key.toLowerCase();
+        const isPaste = primaryMod && !e.shiftKey && (e.code === 'KeyV' || lowerKey === 'v');
+        const isCopyOrCut =
+          primaryMod &&
+          !e.shiftKey &&
+          (e.code === 'KeyC' || e.code === 'KeyX' || lowerKey === 'c' || lowerKey === 'x');
+
+        if (isPaste) {
+          if (navigator.clipboard?.readText) {
+            e.preventDefault();
+            e.stopPropagation();
+            const evPayload: DesktopV2InputEvent = {
+              kind: 'key',
+              key: 'v',
+              code: 'KeyV',
+              shift: e.shiftKey,
+              ctrl: e.ctrlKey,
+              alt: e.altKey,
+              meta: e.metaKey,
+            };
+            void navigator.clipboard
+              .readText()
+              .then((txt) => {
+                if (txt) {
+                  controlRef.current.sendClipboardSet(txt);
+                }
+              })
+              .catch(() => {})
+              .finally(() => {
+                sendInput(evPayload);
+              });
+            return;
+          }
+          return;
+        }
+
         e.preventDefault();
         e.stopPropagation();
         if (
@@ -917,8 +961,9 @@ export function useDesktopInput(opts: UseDesktopInputOpts) {
           sendInput({ kind: 'text', text: e.key });
           return;
         }
+        const kind = e.metaKey && !isModifierKey ? 'key' : 'keydown';
         sendInput({
-          kind: 'keydown',
+          kind,
           key: e.key,
           code: e.code,
           shift: e.shiftKey,
@@ -926,10 +971,17 @@ export function useDesktopInput(opts: UseDesktopInputOpts) {
           alt: e.altKey,
           meta: e.metaKey,
         });
+        if (isCopyOrCut) {
+          window.setTimeout(() => {
+            if (controlRef.current.connectedRef.current) {
+              controlRef.current.sendClipboardGet();
+            }
+          }, 180);
+        }
         return;
       }
 
-      if (['Meta', 'Control', 'Alt', 'Shift'].includes(e.key)) return;
+      if (isModifierKey) return;
       e.preventDefault();
       e.stopPropagation();
 
@@ -964,6 +1016,12 @@ export function useDesktopInput(opts: UseDesktopInputOpts) {
         ) {
           return;
         }
+        const isModifierKey = ['Meta', 'Control', 'Alt', 'Shift'].includes(e.key);
+        if (e.metaKey && !isModifierKey) {
+          e.preventDefault();
+          e.stopPropagation();
+          return;
+        }
         e.preventDefault();
         e.stopPropagation();
         sendInput({
@@ -984,6 +1042,7 @@ export function useDesktopInput(opts: UseDesktopInputOpts) {
       const txt = e.clipboardData?.getData('text/plain');
       if (txt) {
         e.preventDefault();
+        controlRef.current.sendClipboardSet(txt);
         sendInput({ kind: 'text', text: txt });
       }
     },

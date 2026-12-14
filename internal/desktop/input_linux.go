@@ -260,7 +260,7 @@ func injectLinuxNativeX11Input(ctx context.Context, extraEnv []string, ev Unifie
 
 func setLinuxClipboard(ctx context.Context, extraEnv []string, text string) error {
 	env := mergeEnv(os.Environ(), extraEnv)
-	runStdin := func(bin string, args ...string) error {
+	runStdin := func(detachOutput bool, bin string, args ...string) error {
 		path, err := exec.LookPath(bin)
 		if err != nil {
 			return err
@@ -270,6 +270,15 @@ func setLinuxClipboard(ctx context.Context, extraEnv []string, text string) erro
 		cmd := exec.CommandContext(cctx, path, args...)
 		cmd.Env = env
 		cmd.Stdin = strings.NewReader(text)
+		if detachOutput {
+			devNull, nerr := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
+			if nerr == nil {
+				defer devNull.Close()
+				cmd.Stdout = devNull
+				cmd.Stderr = devNull
+			}
+			return cmd.Run()
+		}
 		out, err := cmd.CombinedOutput()
 		if err != nil {
 			msg := strings.TrimSpace(string(out))
@@ -280,13 +289,15 @@ func setLinuxClipboard(ctx context.Context, extraEnv []string, text string) erro
 		}
 		return nil
 	}
-	if err := runStdin("xclip", "-selection", "clipboard", "-in"); err == nil {
+	if envValue(env, "WAYLAND_DISPLAY") != "" {
+		if err := runStdin(true, "wl-copy"); err == nil {
+			return nil
+		}
+	}
+	if err := runStdin(true, "xsel", "--clipboard", "--input"); err == nil {
 		return nil
 	}
-	if err := runStdin("xsel", "--clipboard", "--input"); err == nil {
-		return nil
-	}
-	if err := runStdin("wl-copy"); err == nil {
+	if err := runStdin(true, "xclip", "-selection", "clipboard", "-in"); err == nil {
 		return nil
 	}
 	if _, err := runAgentDesktop(ctx, extraEnv, "clipboard-set", "--", text); err == nil {
