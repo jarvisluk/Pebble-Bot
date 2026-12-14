@@ -1388,23 +1388,6 @@ export default function App() {
           settingsTab={settingsTab}
           bots={bots}
           activeBotId={activeBotId}
-          tasksMap={tasksMap}
-          ripplesMap={ripplesMap}
-          taskToolMap={taskToolMap}
-          activeStageTaskId={(() => {
-            if (!deskOpen || !activeBotId) return '';
-            const st = botStages[activeBotId];
-            const tab = st?.tabs.find((x) => x.id === st.activeTabId);
-            if (!tab || tab.kind !== 'task') return '';
-            return tab.taskId || (tab.id.startsWith('task:') ? tab.id.slice(5) : tab.id);
-          })()}
-          activeStageRippleId={(() => {
-            if (!deskOpen || !activeBotId) return '';
-            const st = botStages[activeBotId];
-            const tab = st?.tabs.find((x) => x.id === st.activeTabId);
-            if (!tab || tab.kind !== 'ripple') return '';
-            return tab.rippleId || (tab.id.startsWith('ripple:') ? tab.id.slice(7) : tab.id);
-          })()}
           lastMessages={lastMap}
           unread={unreadMap}
           toolUse={toolMap}
@@ -1441,19 +1424,6 @@ export default function App() {
               : undefined
           }
           onSelectBot={(id) => void selectBot(id)}
-          onSelectSubBot={(botId, task) => {
-            if (botId !== activeBotIdRef.current) {
-              void selectBot(botId);
-            }
-            openTaskInStage(botId, task);
-          }}
-          onSelectRipple={(botId, ripple) => {
-            if (botId !== activeBotIdRef.current) {
-              void selectBot(botId);
-            }
-            openRippleInStage(botId, ripple);
-          }}
-          onCloseRipple={handleCloseRipple}
           onOpenCreate={() => {
             closeAllOverlays();
             setCreateOpen(true);

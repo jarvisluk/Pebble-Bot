@@ -725,24 +725,19 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
                     )}
                     {m.steered && (
                       <div className={`msg-steer-status${m.botReadAt ? ' is-read' : ''}`}>
-                        <svg
-                          viewBox="0 0 24 24"
-                          fill="none"
-                          stroke="currentColor"
-                          strokeWidth="2.1"
-                          strokeLinecap="round"
-                          strokeLinejoin="round"
-                          aria-hidden="true"
-                        >
-                          {m.botReadAt ? (
-                            <>
-                              <path d="M1.5 13l4.5 4.5L16 7.5" />
-                              <path d="M8.5 13l4.5 4.5L22.5 7.5" />
-                            </>
-                          ) : (
+                        {m.botReadAt && (
+                          <svg
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            stroke="currentColor"
+                            strokeWidth="2"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                            aria-hidden="true"
+                          >
                             <path d="M5 13l4.5 4.5L19 8" />
-                          )}
-                        </svg>
+                          </svg>
+                        )}
                         <span>{m.botReadAt ? t('queueSteerRead') : t('queueSteerUnread')}</span>
                       </div>
                     )}

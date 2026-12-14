@@ -403,16 +403,21 @@ type inFlightRecoveryAction struct {
 	attachMode bool
 }
 
-func (h *Hub) prepareInFlightStartupSettlement() []inFlightRecoveryAction {
+type startupRecoveryPlan struct {
+	actions      []inFlightRecoveryAction
+	settledTasks []state.BotTask
+}
+
+func (h *Hub) prepareInFlightStartupSettlement() startupRecoveryPlan {
 	if h == nil || h.store == nil {
-		return nil
+		return startupRecoveryPlan{}
 	}
 
 	rows, err := h.store.ListRunningInFlightRuns()
 	if err != nil || len(rows) == 0 {
-		_, _ = h.store.SettleInterruptedTasks("interrupted by hub restart")
+		settledTasks, _ := h.store.SettleInterruptedTasksReturningExcept(nil, "interrupted by hub restart")
 		_, _ = h.store.RecoverInFlightDeliveries()
-		return nil
+		return startupRecoveryPlan{settledTasks: settledTasks}
 	}
 
 	runnerRuns := make(map[string]runnerd.RunSummary)
@@ -493,19 +498,32 @@ func (h *Hub) prepareInFlightStartupSettlement() []inFlightRecoveryAction {
 		actions = append(actions, inFlightRecoveryAction{row: row, attachMode: false})
 	}
 
-	_, _ = h.store.SettleInterruptedTasksExcept(protectedTaskIDs, "interrupted by hub restart")
+	settledTasks, _ := h.store.SettleInterruptedTasksReturningExcept(protectedTaskIDs, "interrupted by hub restart")
 	_, _ = h.store.RecoverInFlightDeliveries()
-	return actions
+	return startupRecoveryPlan{actions: actions, settledTasks: settledTasks}
 }
 
-func (h *Hub) dispatchInFlightRecoveryActions(actions []inFlightRecoveryAction) {
-	for _, act := range actions {
+func (h *Hub) dispatchInFlightRecoveryActions(plan startupRecoveryPlan) {
+	for _, act := range plan.actions {
 		switch act.row.OwnerKind {
 		case state.InFlightOwnerBot:
 			h.enqueueBotRecoveryJob(act.row, act.attachMode)
 		case state.InFlightOwnerTask:
 			h.resumeTaskFromInFlight(act.row, act.attachMode)
 		}
+	}
+	if h.disableAutoRecovery || h.isClosed() {
+		return
+	}
+	for _, tk := range plan.settledTasks {
+		if tk.RippleID != "" {
+			continue
+		}
+		if _, ok := h.GetBot(tk.BotID); !ok {
+			continue
+		}
+		h.deliverTaskResult(tk, 0)
+		h.deliverTaskBotReply(tk, 0)
 	}
 }
 

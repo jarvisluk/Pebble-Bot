@@ -146,7 +146,7 @@ fun DeviceHarnessesCard(
 
     LaunchedEffect(store.isConnected, effectiveScope, activePeer?.online) {
         peerErr = ""
-        if store.isConnected && store.settings == null {
+        if (store.isConnected && store.settings == null) {
             runCatching { store.loadSettings() }
         }
         if (!store.isConnected || !isRemotePeer || activePeer == null || remoteOffline || remoteUnsupported) {
