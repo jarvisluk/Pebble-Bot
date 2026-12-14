@@ -264,8 +264,8 @@ enum ChatSearchLogic {
 }
 
 enum ChatTimelineWindow {
-    static let initialLimit = 40
-    static let pageSize = 40
+    static let initialLimit = 20
+    static let pageSize = 30
     static let nearTopThreshold: Double = 240
 
     static func sliceStartIndex(totalCount: Int, visibleLimit: Int) -> Int {

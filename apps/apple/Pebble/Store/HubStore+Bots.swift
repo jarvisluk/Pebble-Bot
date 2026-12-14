@@ -591,7 +591,9 @@ extension HubStore {
         let r: TasksResp = try await callAPI("/api/bots/\(enc(botId))/tasks\(qs)")
         let list = r.tasks ?? []
         if isUnfiltered, taskLoadSeq[botId] == seq, !Task.isCancelled {
-            tasks[botId] = list
+            if tasks[botId] != list {
+                tasks[botId] = list
+            }
             for tk in list { syncTaskLiveState(tk) }
             let botName = bots.first(where: { $0.id == botId })?.displayName
             LiveActivityManager.shared.handleTasks(botId: botId, tasks: list, botName: botName)
@@ -780,7 +782,9 @@ extension HubStore {
         let r: RipplesResp = try await callAPI("/api/bots/\(enc(botId))/ripples\(qs)")
         let list = r.ripples ?? []
         if isUnfiltered, rippleLoadSeq[botId] == seq, !Task.isCancelled {
-            ripples[botId] = list
+            if ripples[botId] != list {
+                ripples[botId] = list
+            }
         }
         return list
     }

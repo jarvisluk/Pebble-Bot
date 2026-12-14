@@ -1523,6 +1523,8 @@
   flex-direction: column;
   gap: 8px;
   min-width: 0;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 96px;
 }
 .subchat-turn.me {
   align-items: stretch;

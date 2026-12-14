@@ -276,6 +276,11 @@ enum ChatSearchTests {
         )
 
         expectEqual(
+            ChatTimelineWindow.sliceStartIndex(totalCount: 168, visibleLimit: ChatTimelineWindow.initialLimit),
+            148,
+            "initial window slice keeps latest 20 rows for fast entry"
+        )
+        expectEqual(
             ChatTimelineWindow.sliceStartIndex(totalCount: 168, visibleLimit: 40),
             128,
             "window slice keeps latest 40 rows for long conversations"
@@ -287,7 +292,7 @@ enum ChatSearchTests {
         )
         expectEqual(
             ChatTimelineWindow.expandedLimit(currentLimit: 40, totalCount: 168),
-            80,
+            70,
             "expanding window grows by one page"
         )
         expectEqual(

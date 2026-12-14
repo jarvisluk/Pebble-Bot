@@ -106,7 +106,14 @@ fun ChatScreen(
     val context = LocalContext.current
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
-    val listState = remember(botId) { LazyListState() }
+    val listState = remember(botId) {
+        val startIdx = if (scrollRequest?.botId == botId && scrollRequest.position == "top") {
+            0
+        } else {
+            (store.msgs[botId]?.size ?: 0).coerceAtLeast(0)
+        }
+        LazyListState(firstVisibleItemIndex = startIdx)
+    }
     var didInitialScroll by remember(botId) { mutableStateOf(false) }
     var isPinnedToBottom by remember(botId) { mutableStateOf(true) }
     var hasUserScrolledAway by remember(botId) { mutableStateOf(false) }
@@ -154,9 +161,9 @@ fun ChatScreen(
     val botName = bot?.displayName ?: botId
     val pal = p.bot(botId, index, bot?.color)
     val messages = store.msgs[botId].orEmpty()
-    val botApprovals = store.approvals.filter { it.botId == botId }
-    val botQuestions = store.questions.filter { it.botId == botId }
-    val botSecrets = store.secrets.filter { it.botId == botId }
+    val botApprovals = remember(store.approvals, botId) { store.approvals.filter { it.botId == botId } }
+    val botQuestions = remember(store.questions, botId) { store.questions.filter { it.botId == botId } }
+    val botSecrets = remember(store.secrets, botId) { store.secrets.filter { it.botId == botId } }
     val isInputBlank by remember(textFieldState) {
         derivedStateOf { textFieldState.text.isBlank() }
     }
@@ -281,19 +288,18 @@ fun ChatScreen(
         }
     }
 
-    LaunchedEffect(botId) {
+    LaunchedEffect(botId, store.isConnected) {
         store.setActiveChat(botId)
         runCatching { store.loadMessages(botId) }
-        runCatching { store.fetchBotTasks(botId) }
-        runCatching { store.fetchBotRipples(botId) }
-    }
-
-    LaunchedEffect(botId, store.isConnected) {
         if (!store.isConnected) return@LaunchedEffect
-        runCatching { store.loadMessages(botId) }
-        runCatching { store.fetchBotTasks(botId) }
-        runCatching { store.fetchBotRipples(botId) }
-        commands = runCatching { store.fetchCommands(botId) }.getOrDefault(emptyList())
+        launch { runCatching { store.fetchBotTasks(botId) } }
+        launch { runCatching { store.fetchBotRipples(botId) } }
+        launch {
+            val fetched = runCatching { store.fetchCommands(botId) }.getOrDefault(emptyList())
+            if (fetched != commands) {
+                commands = fetched
+            }
+        }
     }
 
     LaunchedEffect(botId, store.pendingChatInsert?.seq) {

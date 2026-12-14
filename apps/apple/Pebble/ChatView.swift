@@ -312,13 +312,14 @@ struct ChatView: View {
                 showSyncIndicator = true
             }
             .task(id: "\(botId)-\(hub.isConnected)") {
-                guard hub.isConnected else { return }
+                hub.setActiveChat(botId)
                 try? await hub.loadMessages(botId)
-                guard !Task.isCancelled else { return }
-                _ = try? await hub.fetchBotTasks(botId)
-                _ = try? await hub.fetchBotRipples(botId)
-                commands = []
-                if let list = try? await hub.fetchCommands(botId), !Task.isCancelled {
+                guard hub.isConnected, !Task.isCancelled else { return }
+                async let tasksFetch: [BotTask]? = try? await hub.fetchBotTasks(botId)
+                async let ripplesFetch: [Ripple]? = try? await hub.fetchBotRipples(botId)
+                async let cmdsFetch: [SlashCommandItem]? = try? await hub.fetchCommands(botId)
+                _ = await (tasksFetch, ripplesFetch)
+                if let list = await cmdsFetch, !Task.isCancelled, commands != list {
                     commands = list
                 }
             }
@@ -348,12 +349,6 @@ struct ChatView: View {
             .hubMarkdownFileLinks(botId: botId)
             .sheet(item: $previewMedia) { media in
                 MediaPreviewSheet(media: media)
-            }
-            .task(id: botId) {
-                hub.setActiveChat(botId)
-                try? await hub.loadMessages(botId)
-                _ = try? await hub.fetchBotTasks(botId)
-                _ = try? await hub.fetchBotRipples(botId)
             }
             .onDisappear { hub.clearActiveChat(ifMatching: botId) }
             .onChange(of: hub.bots.map(\.id)) { _, ids in
@@ -778,7 +773,6 @@ struct ChatView: View {
                 }
             )
         }
-        .animation(.easeOut(duration: 0.16), value: (bot?.queued ?? 0) > 0)
     }
 
     @ViewBuilder
@@ -827,7 +821,9 @@ struct ChatView: View {
                 return true
             }
             let liveIdx = liveTurnInsertIndex(in: entries)
-            let rows: [TimelineRow] = entries.enumerated().map { i, entry in
+            let startIdx = ChatTimelineWindow.sliceStartIndex(totalCount: entries.count, visibleLimit: visibleRowLimit)
+            let visibleRows: [TimelineRow] = (startIdx..<entries.count).map { i in
+                let entry = entries[i]
                 let prevEntry = i > 0 ? entries[i - 1] : nil
                 let stampVisible = showStamp(entry.createdAt, prevEntry?.endCreatedAt)
                 let switchedSide: Bool = {
@@ -838,8 +834,6 @@ struct ChatView: View {
                 }()
                 return TimelineRow(entry: entry, stampVisible: stampVisible, switchedSide: switchedSide)
             }
-            let startIdx = ChatTimelineWindow.sliceStartIndex(totalCount: rows.count, visibleLimit: visibleRowLimit)
-            let visibleRows = startIdx > 0 ? Array(rows[startIdx...]) : rows
             let adjustedLiveIdx = max(0, liveIdx - startIdx)
             let splitAt = min(adjustedLiveIdx, visibleRows.count)
             let beforeRows = Array(visibleRows[..<splitAt])
@@ -849,7 +843,7 @@ struct ChatView: View {
                 let baseScroll = threadScrollBody(
                     beforeRows: beforeRows,
                     afterRows: afterRows,
-                    totalRowCount: rows.count,
+                    totalRowCount: entries.count,
                     hasHiddenEarlier: startIdx > 0,
                     pal: pal,
                     composerFade: composerFade,

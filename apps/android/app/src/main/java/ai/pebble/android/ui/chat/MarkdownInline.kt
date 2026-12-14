@@ -31,6 +31,12 @@ private val pureNumberRegex = Regex("^\\d+(?:[.,]\\d+)?$")
 private val escapableChars = "\\`*_{}[]()#+-.!|>~$".toSet()
 private val trailingUrlPunct = ".,;:!?。，；：！？、）】」』》\"'".toSet() // i18n:allow-cjk
 
+private const val INLINE_CACHE_MAX = 512
+private val inlineMarkdownCache = object : LinkedHashMap<String, AnnotatedString>(INLINE_CACHE_MAX, 0.75f, true) {
+    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, AnnotatedString>?): Boolean =
+        size > INLINE_CACHE_MAX
+}
+
 private fun isWordChar(ch: Char?): Boolean = ch != null && (ch.isLetterOrDigit() || ch == '_')
 
 private fun findCharRun(src: String, from: Int, ch: Char, count: Int): Int? {
@@ -149,6 +155,13 @@ internal fun buildInlineMarkdown(
     baseColor: Color,
     depth: Int = 0,
 ): AnnotatedString {
+    if (src.isEmpty()) return AnnotatedString("")
+    val cacheKey = if (depth == 0) "${L.lang}|${if (p.dark) 1 else 0}|${baseColor.value}|$src" else null
+    if (cacheKey != null) {
+        synchronized(inlineMarkdownCache) {
+            inlineMarkdownCache[cacheKey]?.let { return it }
+        }
+    }
     val cleaned = MarkdownParser.sanitizeHtml(src)
     if (cleaned.isEmpty()) return AnnotatedString("")
     if (depth > 8) {
@@ -157,7 +170,7 @@ internal fun buildInlineMarkdown(
         }
     }
 
-    return buildAnnotatedString {
+    val built = buildAnnotatedString {
         val n = cleaned.length
         var i = 0
         val plainBuf = StringBuilder()
@@ -481,4 +494,10 @@ internal fun buildInlineMarkdown(
 
         flushPlain()
     }
+    if (cacheKey != null) {
+        synchronized(inlineMarkdownCache) {
+            inlineMarkdownCache[cacheKey] = built
+        }
+    }
+    return built
 }

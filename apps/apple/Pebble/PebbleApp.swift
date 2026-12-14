@@ -589,9 +589,9 @@ final class Router {
     func openBot(_ id: String) {
         if pendingBotId == id { pendingBotId = nil }
         if case .botInfo = sheet { sheet = nil }
-        leaveSettings()
-        selected = id
-        preferredColumn = .detail
+        if inSettings { leaveSettings() }
+        if selected != id { selected = id }
+        if preferredColumn != .detail { preferredColumn = .detail }
         if desktop != nil {
             if desktop?.botId != id {
                 desktop?.botId = id
@@ -1032,13 +1032,13 @@ struct RootView: View {
                 )
                 .id(pres.id)
             } else {
-                let selectedBotId: String? = (!router.inSettings)
+                let selectedBotId: String? = (compact || !router.inSettings)
                     ? router.selected.flatMap { id in hub.bots.contains(where: { $0.id == id }) ? id : nil }
                     : nil
                 let inspectorPresented = Binding<Bool>(
-                    get: { selectedBotId != nil && router.detailOpen },
+                    get: { !router.inSettings && selectedBotId != nil && router.detailOpen },
                     set: { next in
-                        router.detailOpen = selectedBotId != nil ? next : false
+                        router.detailOpen = (!router.inSettings && selectedBotId != nil) ? next : false
                     }
                 )
                 NavigationSplitView(columnVisibility: $columnVisibility, preferredCompactColumn: $r.preferredColumn) {
