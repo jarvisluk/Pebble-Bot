@@ -872,6 +872,53 @@ class ApiClient(
         return call("/api/projects/${encodeURIComponent(id)}/diff?${params.joinToString("&")}")
     }
 
+    suspend fun fetchVaultStatus(): VaultStatus = call("/api/vault/status")
+
+    suspend fun updateVaultConfig(
+        externalAgentEnabled: Boolean? = null,
+        sshAgentSockEnabled: Boolean? = null,
+    ): VaultStatus {
+        val body = buildMap<String, Any?> {
+            externalAgentEnabled?.let { put("externalAgentEnabled", it) }
+            sshAgentSockEnabled?.let { put("sshAgentSockEnabled", it) }
+        }
+        return call("/api/vault/config", method = "POST", body = body)
+    }
+
+    suspend fun installVaultExternalAgent(): VaultInstallAgentResult =
+        call("/api/vault/install-agent", method = "POST", body = emptyMap())
+
+    suspend fun listVaultItems(kind: String? = null, query: String? = null): List<VaultItemSummary> {
+        val params = mutableListOf<String>()
+        if (!kind.isNullOrBlank()) params.add("kind=${encodeURIComponent(kind)}")
+        if (!query.isNullOrBlank()) params.add("q=${encodeURIComponent(query)}")
+        val qs = if (params.isEmpty()) "" else "?" + params.joinToString("&")
+        return call<VaultItemsResp>("/api/vault/items$qs").items
+    }
+
+    suspend fun createVaultItem(input: VaultUpsertInput): VaultItemSummary =
+        call<VaultItemUpsertResp>("/api/vault/items", method = "POST", body = input.toBodyMap()).item
+
+    suspend fun updateVaultItem(id: String, input: VaultUpsertInput): VaultItemSummary =
+        call<VaultItemUpsertResp>(
+            "/api/vault/items/${encodeURIComponent(id)}",
+            method = "PATCH",
+            body = input.toBodyMap(),
+        ).item
+
+    suspend fun deleteVaultItem(id: String) {
+        rawText("/api/vault/items/${encodeURIComponent(id)}", method = "DELETE")
+    }
+
+    suspend fun revealVaultItem(id: String): VaultRevealedItem =
+        call("/api/vault/items/${encodeURIComponent(id)}/reveal", method = "POST", body = emptyMap())
+
+    suspend fun importVaultItems(req: VaultImportRequest): VaultImportResult =
+        call("/api/vault/import", method = "POST", body = req.toBodyMap(), longTimeout = true)
+
+    suspend fun exportVaultItems(req: VaultExportRequest): VaultExportResult =
+        call("/api/vault/export", method = "POST", body = req.toBodyMap(), longTimeout = true)
+
     suspend fun createBot(req: CreateBotRequest): BotStatus =
         call("/api/bots", method = "POST", body = req.toBodyMap())
 

@@ -1801,6 +1801,9 @@ func (s *HTTPServer) syncConfiguredPeers(ctx context.Context, direction string) 
 				totalConflicts += len(sum.Conflicts)
 			}
 		}
+		if s.syncPeerVault(pctx, cli, base, tok, direction) {
+			peerOK = true
+		}
 		cleanup()
 		cancel()
 		if peerOK {

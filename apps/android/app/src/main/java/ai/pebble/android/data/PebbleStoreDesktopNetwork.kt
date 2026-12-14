@@ -384,12 +384,14 @@ internal suspend fun PebbleStore.respondSecretImpl(
     values: Map<String, String>? = null,
     provider: String? = null,
     itemId: String? = null,
+    saveToVault: Boolean? = null,
 ) {
     val body = mutableMapOf<String, Any?>("action" to action)
     if (value != null) body["value"] = value
     if (values != null) body["values"] = values
     if (!provider.isNullOrEmpty()) body["provider"] = provider
     if (!itemId.isNullOrEmpty()) body["itemId"] = itemId
+    if (saveToVault != null) body["saveToVault"] = saveToVault
     val r = api.call<SecretsResp>(
         "/api/secrets/${encodeURIComponent(id)}/respond",
         method = "POST",

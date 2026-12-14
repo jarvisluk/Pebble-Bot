@@ -13,6 +13,7 @@ struct SecretRequestCardView: View {
     @State private var singleValue = ""
     @State private var fieldValues: [String: String] = [:]
     @State private var revealed: [String: Bool] = [:]
+    @State private var saveToVault = true
     @State private var submitting = false
     @State private var copiedHost = false
     @State private var showFileImporter = false
@@ -23,6 +24,9 @@ struct SecretRequestCardView: View {
     private var isMultiField: Bool { !fields.isEmpty }
     private var allowAutofill: Bool {
         request.preset == "website_login" || request.preset == "otp"
+    }
+    private var showSaveToVaultToggle: Bool {
+        request.preset != "otp" && request.defaultSaveToVault != false
     }
 
     private var canSubmit: Bool {
@@ -97,7 +101,11 @@ struct SecretRequestCardView: View {
                             Task { await respondProvider(match) }
                         } label: {
                             HStack(spacing: 6) {
-                                Tag(text: "1Password", bg: p.lilac, fg: p.lilacInk)
+                                Tag(
+                                    text: match.provider == "vault" ? hub.t("vaultProviderBadge") : "1Password",
+                                    bg: match.provider == "vault" ? p.sage : p.lilac,
+                                    fg: match.provider == "vault" ? p.sageInk : p.lilacInk
+                                )
                                 Text(match.title)
                                     .font(AppFont.font(.caption, weight: .semibold))
                                     .foregroundStyle(p.text)
@@ -131,6 +139,14 @@ struct SecretRequestCardView: View {
                 }
             }
 
+            if showSaveToVaultToggle {
+                Toggle(hub.t("vaultSaveToVault"), isOn: $saveToVault)
+                    .font(AppFont.font(.caption, weight: .medium))
+                    .foregroundStyle(p.text2)
+                    .controlSize(platformSwitchControlSize)
+                    .disabled(submitting)
+            }
+
             if !localError.isEmpty {
                 StatusText(text: localError)
             }
@@ -157,6 +173,7 @@ struct SecretRequestCardView: View {
         .padding(.vertical, 12)
         .frame(maxWidth: inSidebar ? .infinity : 400, alignment: .leading)
         .background(cardSurface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .onAppear { saveToVault = request.defaultSaveToVault ?? true }
         .onChange(of: request.id) { _, _ in resetDraft() }
         .sensoryFeedback(.impact(weight: .medium), trigger: submitFeedbackSeq)
         .fileImporter(
@@ -402,6 +419,7 @@ struct SecretRequestCardView: View {
         singleValue = ""
         fieldValues = [:]
         revealed = [:]
+        saveToVault = request.defaultSaveToVault ?? true
         submitting = false
         copiedHost = false
         localError = ""
@@ -416,11 +434,12 @@ struct SecretRequestCardView: View {
         let prevFields = fieldValues
         singleValue = ""
         fieldValues = [:]
+        let saveOpt: Bool? = showSaveToVaultToggle ? saveToVault : nil
         do {
             if isMultiField {
-                try await hub.respondSecret(id: request.id, action: "submit", values: prevFields)
+                try await hub.respondSecret(id: request.id, action: "submit", values: prevFields, saveToVault: saveOpt)
             } else {
-                try await hub.respondSecret(id: request.id, action: "submit", value: prevSingle)
+                try await hub.respondSecret(id: request.id, action: "submit", value: prevSingle, saveToVault: saveOpt)
             }
         } catch {
             singleValue = prevSingle

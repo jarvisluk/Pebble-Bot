@@ -225,6 +225,7 @@ export default function App() {
   const [clusterRefreshSeq, setClusterRefreshSeq] = useState(0);
   const [lanJoinRequests, setLanJoinRequests] = useState<import('./types').LANJoinRequestView[]>([]);
   const [projectRefreshSeq, setProjectRefreshSeq] = useState(0);
+  const [vaultRefreshSeq, setVaultRefreshSeq] = useState(0);
 
   const [createOpen, setCreateOpen] = useState(false);
   const [unboxOpen, setUnboxOpen] = useState(false);
@@ -916,6 +917,7 @@ export default function App() {
     setClusterRefreshSeq,
     setLanJoinRequests,
     setProjectRefreshSeq,
+    setVaultRefreshSeq,
     setUpdateStatus,
     setCacheProbeEvent,
     setLocalEmbedEvent,
@@ -1789,6 +1791,7 @@ export default function App() {
             clusterRefreshSeq={clusterRefreshSeq}
             projectRefreshSeq={projectRefreshSeq}
             routineRefreshSeq={routineRefreshSeq}
+            vaultRefreshSeq={vaultRefreshSeq}
             cacheProbeEvent={cacheProbeEvent}
             localEmbedEvent={localEmbedEvent}
             lang={lang}
@@ -1828,6 +1831,7 @@ export default function App() {
             onClusterJoined={async () => {
               setClusterRefreshSeq((n) => n + 1);
               setProjectRefreshSeq((n) => n + 1);
+              setVaultRefreshSeq((n) => n + 1);
               await Promise.allSettled([loadBots(), loadSettings(), refreshNodes()]);
             }}
             onReopenUnbox={() => {

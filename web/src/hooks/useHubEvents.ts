@@ -105,6 +105,7 @@ export interface UseHubEventsOpts {
   setClusterRefreshSeq?: React.Dispatch<React.SetStateAction<number>>;
   setLanJoinRequests?: React.Dispatch<React.SetStateAction<import('../types').LANJoinRequestView[]>>;
   setProjectRefreshSeq?: React.Dispatch<React.SetStateAction<number>>;
+  setVaultRefreshSeq?: React.Dispatch<React.SetStateAction<number>>;
   setUpdateStatus: React.Dispatch<React.SetStateAction<UpdateStatus | null>>;
   setCacheProbeEvent: React.Dispatch<React.SetStateAction<{ seq: number; job: CacheProbeJob } | null>>;
   setLocalEmbedEvent: React.Dispatch<React.SetStateAction<LocalEmbedStatusEvent | null>>;
@@ -243,6 +244,7 @@ export function useHubEvents(opts: UseHubEventsOpts) {
       ]);
       cur.setClusterRefreshSeq?.((n) => n + 1);
       cur.setProjectRefreshSeq?.((n) => n + 1);
+      cur.setVaultRefreshSeq?.((n) => n + 1);
     } finally {
       resyncInFlightRef.current = false;
     }
@@ -722,6 +724,10 @@ export function useHubEvents(opts: UseHubEventsOpts) {
 
     on('project_synced', () => {
       optsRef.current.setProjectRefreshSeq?.((n) => n + 1);
+    });
+
+    on('vault_updated', () => {
+      optsRef.current.setVaultRefreshSeq?.((n) => n + 1);
     });
 
     on('sync_merged', ({ payload }: { payload?: { messagesSynced?: number } }) => {

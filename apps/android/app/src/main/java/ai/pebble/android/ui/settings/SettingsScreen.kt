@@ -66,7 +66,7 @@ import kotlinx.coroutines.launch
 enum class SettingsGroup(val titleKey: String, val tabs: List<SettingsTab>) {
     APP("settingsGroupApp", listOf(SettingsTab.GENERAL)),
     AGENT("settingsGroupAgent", listOf(SettingsTab.MODELS, SettingsTab.CONTEXT, SettingsTab.MEMORY)),
-    WORKSPACE("settingsGroupWorkspace", listOf(SettingsTab.PROJECTS, SettingsTab.ROUTINES, SettingsTab.DESKTOP, SettingsTab.REMOTE)),
+    WORKSPACE("settingsGroupWorkspace", listOf(SettingsTab.PROJECTS, SettingsTab.VAULT, SettingsTab.ROUTINES, SettingsTab.DESKTOP, SettingsTab.REMOTE)),
 }
 
 enum class ContextSubTab(val key: String) {
@@ -95,6 +95,7 @@ enum class SettingsTab(val titleKey: String, @DrawableRes val icon: Int) {
     ROUTINES("tabRoutines", PebbleIcons.Schedule),
     DESKTOP("tabDesktop", PebbleIcons.DesktopWindows),
     PROJECTS("tabProjects", PebbleIcons.FolderShared),
+    VAULT("tabVault", PebbleIcons.VpnKey),
     REMOTE("tabRemote", PebbleIcons.Devices),
 }
 
@@ -494,6 +495,12 @@ fun SettingsDetailScreen(
                             store = store,
                             onError = { error = it },
                             onSaved = { saved = it },
+                        )
+                        SettingsTab.VAULT -> VaultSettingsTab(
+                            store = store,
+                            onError = { error = it },
+                            onSaved = { saved = it },
+                            onConfirm = { confirm = it },
                         )
                         SettingsTab.REMOTE -> NetworkSettingsTab(
                             store = store,

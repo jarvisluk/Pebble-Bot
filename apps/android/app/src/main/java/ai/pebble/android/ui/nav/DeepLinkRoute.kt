@@ -266,6 +266,7 @@ data class DeepLinkRoute(
             "routines" -> SettingsTab.ROUTINES
             "desktop" -> SettingsTab.DESKTOP
             "projects" -> SettingsTab.PROJECTS
+            "vault" -> SettingsTab.VAULT
             "remote" -> SettingsTab.REMOTE
             else -> null
         }

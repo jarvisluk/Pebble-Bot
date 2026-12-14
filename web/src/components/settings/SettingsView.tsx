@@ -25,6 +25,7 @@ import { ModelsTab } from './ModelsTab';
 import { NetworkTab } from './NetworkTab';
 import { ProjectsTab } from './ProjectsTab';
 import { RoutinesTab } from './RoutinesTab';
+import { VaultTab } from './VaultTab';
 import type { CacheProbeEvent } from './CacheWindowsCard';
 
 interface SettingsViewProps {
@@ -48,6 +49,7 @@ interface SettingsViewProps {
   clusterRefreshSeq?: number;
   projectRefreshSeq?: number;
   routineRefreshSeq?: number;
+  vaultRefreshSeq?: number;
   cacheProbeEvent: CacheProbeEvent | null;
   localEmbedEvent: LocalEmbedStatusEvent | null;
   lang: ResolvedLang;
@@ -99,6 +101,7 @@ const SettingsViewInner: React.FC<SettingsViewProps> = ({
   clusterRefreshSeq = 0,
   projectRefreshSeq = 0,
   routineRefreshSeq = 0,
+  vaultRefreshSeq = 0,
   cacheProbeEvent,
   localEmbedEvent,
   lang,
@@ -194,8 +197,10 @@ const SettingsViewInner: React.FC<SettingsViewProps> = ({
   );
 
   const titleKey =
-    tab === 'projects'
-      ? 'tabProjects'
+    tab === 'vault'
+      ? 'tabVault'
+      : tab === 'projects'
+        ? 'tabProjects'
       : tab === 'routines'
         ? 'tabRoutines'
         : tab === 'remote'
@@ -422,6 +427,17 @@ const SettingsViewInner: React.FC<SettingsViewProps> = ({
               nodes={nodes}
               lang={lang}
               onToast={onToast}
+            />
+          )}
+          {tab === 'vault' && (
+            <VaultTab
+              active={activePane}
+              vaultRefreshSeq={vaultRefreshSeq}
+              selfHostId={serverInfo?.hostId}
+              nodes={nodes}
+              lang={lang}
+              onToast={onToast}
+              onConfirm={onConfirm}
             />
           )}
         </div>

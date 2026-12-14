@@ -394,7 +394,7 @@ enum SettingsGroup: String, CaseIterable, Identifiable {
         switch self {
         case .app: return [.general]
         case .agent: return [.models, .context, .memory]
-        case .workspace: return [.projects, .routines, .desktop, .remote]
+        case .workspace: return [.projects, .vault, .routines, .desktop, .remote]
         }
     }
 }
@@ -422,6 +422,7 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
     case desktop
     case remote
     case projects
+    case vault
 
     var id: String { rawValue }
 
@@ -429,7 +430,7 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
         switch self {
         case .general: return .app
         case .models, .context, .memory: return .agent
-        case .projects, .routines, .desktop, .remote: return .workspace
+        case .projects, .vault, .routines, .desktop, .remote: return .workspace
         }
     }
 
@@ -443,6 +444,7 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
         case .desktop: return "tabDesktop"
         case .remote: return "tabRemote"
         case .projects: return "tabProjects"
+        case .vault: return "tabVault"
         }
     }
 
@@ -456,6 +458,7 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
         case .desktop: return "display"
         case .remote: return "network"
         case .projects: return "arrow.triangle.branch"
+        case .vault: return "key.horizontal"
         }
     }
 }

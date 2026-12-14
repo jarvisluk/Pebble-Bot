@@ -99,7 +99,7 @@ func runMain(args []string, cwd string, stdin io.Reader, stdout, stderr io.Write
 		return runSSHMain(ctx, args[1:], cwd, stdin, stdout, stderr)
 	}
 	switch sub {
-	case "bot", "stage", "terminal", "card", "secret", "settings", "session", "cache", "routine", "task", "ripple", "memory", "node", "project", "desktop", "health", "update":
+	case "bot", "stage", "terminal", "card", "secret", "vault", "settings", "session", "cache", "routine", "task", "ripple", "memory", "node", "project", "desktop", "health", "update":
 		return runCommand(context.Background(), args, cwd, stdout, stderr)
 	case "serve", "chat", "status":
 	default:
@@ -173,7 +173,7 @@ func usageText() string {
   pebble serve  [-config path] [-auto-desktop]                   Start Web UI, HTTP API, and scheduler
   pebble chat   [-config path] [bot]                             Interactive terminal chat with a bot
   pebble status [-config path]                                   Show configured bots and persisted sessions
-  pebble mcp     [--hub-url url] [--bot-id id] [--config path] [--toolset core|full] Run stdio MCP server exposing core runtime primitives
+  pebble mcp     [--hub-url url] [--bot-id id] [--config path] [--toolset core|full|vault] [--vault] Run stdio MCP server exposing runtime or vault primitives
   pebble connect [-listen addr] [-node] <tailcat-link>           Reach a remote Pebble hub over Tailcat (optionally register as a node)
   pebble mesh     <id|listen|ping|relay> [flags]                 Inspect mesh peer identity, run a listener/relay, or ping a peer
   pebble ssh      [flags] <peer-addr-or-id> [-- <cmd>]           Run commands or open a persistent shell over encrypted QUIC StreamSSH
@@ -182,6 +182,7 @@ func usageText() string {
   pebble terminal <list|read> [flags]                            Inspect read-only Stage terminal sessions and output
   pebble card     <send> [flags]                                 Post a persistent interactive confirmation card in chat
   pebble secret   <request|revoke|exec> [flags]                  Request private credentials, revoke temp files, or exec with redacted output
+  pebble vault    <status|list|add|delete|reveal|checkout|exec|ssh|sudo|import|export|install-agent> [flags] Post-quantum synced credential vault & zero-plaintext agent injection
   pebble settings <get|models|set> [flags]                       Read or update global Pebble settings and list available models
   pebble session  <list|recall|rotate|search> [flags]            Inspect, recall, rotate, or search bot sessions
   pebble cache    <list|probe|cancel|delete> [flags]             Inspect or manually probe prompt cache TTL windows
@@ -467,9 +468,14 @@ func parseMCPServerOptions(args []string, cwd string, errOut io.Writer) (mcp.Ser
 	botID := fs.String("bot-id", "", "caller bot ID")
 	cfgPath := fs.String("config", "", "path to bots.json config file")
 	token := fs.String("token", "", "pebble API token")
-	toolset := fs.String("toolset", "", "MCP toolset preset: core (default) or full")
+	toolset := fs.String("toolset", "", "MCP toolset preset: core (default), full, or vault")
+	vaultOnly := fs.Bool("vault", false, "run vault-only MCP server for external host agents")
 	if err := fs.Parse(args); err != nil {
 		return mcp.ServerOptions{}, err
+	}
+	ts := *toolset
+	if *vaultOnly {
+		ts = mcp.ToolsetVault
 	}
 	return mcp.ServerOptions{
 		HubURL:     *hubURL,
@@ -477,7 +483,7 @@ func parseMCPServerOptions(args []string, cwd string, errOut io.Writer) (mcp.Ser
 		ConfigPath: *cfgPath,
 		Token:      *token,
 		Cwd:        cwd,
-		Toolset:    *toolset,
+		Toolset:    ts,
 	}, nil
 }
 

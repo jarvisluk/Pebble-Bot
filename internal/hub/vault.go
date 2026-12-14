@@ -1,0 +1,651 @@
+package hub
+
+import (
+	"bot-hub/internal/mesh"
+	"bot-hub/internal/secretstore"
+	"bot-hub/internal/vault"
+	"context"
+	"crypto/mldsa"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+const ExternalAgentVirtualBotID = "_external"
+
+func (h *Hub) EnsureVault() (*vault.Service, error) {
+	if h == nil || h.store == nil {
+		return nil, errors.New("hub state store unavailable")
+	}
+	h.vaultMu.Lock()
+	defer h.vaultMu.Unlock()
+	if h.vaultSvc != nil {
+		return h.vaultSvc, nil
+	}
+
+	stDir := h.stateDir()
+	var vaultDir string
+	if strings.TrimSpace(stDir) != "" {
+		vaultDir = filepath.Join(stDir, "vault")
+	}
+
+	svc, err := vault.NewService(vault.ServiceOptions{
+		StateDir: vaultDir,
+		Store:    h.store,
+		IdentityProvider: func() *mesh.Identity {
+			h.meshMu.Lock()
+			defer h.meshMu.Unlock()
+			return h.meshIdentity
+		},
+		PeerPQKeyProvider: func(peer mesh.PeerID) *mldsa.PublicKey {
+			mn := h.MeshNode()
+			if mn == nil {
+				return nil
+			}
+			pub, ok := mn.PeerPQPublicKey(peer)
+			if !ok {
+				return nil
+			}
+			return pub
+		},
+		HostIDProvider: h.HostID,
+	})
+	if err != nil {
+		return nil, err
+	}
+	h.vaultSvc = svc
+	return svc, nil
+}
+
+func (h *Hub) closeVault() {
+	if h == nil {
+		return
+	}
+	h.vaultMu.Lock()
+	svc := h.vaultSvc
+	h.vaultSvc = nil
+	socks := h.vaultSSHSocks
+	h.vaultSSHSocks = nil
+	h.vaultMu.Unlock()
+
+	for _, srv := range socks {
+		if srv != nil {
+			srv.Close()
+		}
+	}
+	if svc != nil {
+		svc.Close()
+	}
+}
+
+func (h *Hub) revokeVaultSSHSocket(secretID string) int {
+	if h == nil || secretID == "" {
+		return 0
+	}
+	h.vaultMu.Lock()
+	srv := h.vaultSSHSocks[secretID]
+	if srv != nil {
+		delete(h.vaultSSHSocks, secretID)
+	}
+	h.vaultMu.Unlock()
+	if srv != nil {
+		srv.Close()
+		return 1
+	}
+	return 0
+}
+
+func (h *Hub) BroadcastVaultUpdated() {
+	if h == nil {
+		return
+	}
+	h.broadcast(Event{
+		Type:    "vault_updated",
+		Payload: map[string]any{"updatedAt": time.Now().UTC().Format(time.RFC3339Nano)},
+	})
+}
+
+func (h *Hub) wasVaultItemRecentlyServed(botID, taskID, itemID string) bool {
+	key := botID + "|" + taskID + "|" + itemID
+	h.vaultMu.Lock()
+	defer h.vaultMu.Unlock()
+	if h.vaultAutoCache == nil {
+		return false
+	}
+	ts, ok := h.vaultAutoCache[key]
+	if !ok {
+		return false
+	}
+	if time.Since(ts) > 90*time.Second {
+		delete(h.vaultAutoCache, key)
+		return false
+	}
+	return true
+}
+
+func (h *Hub) markVaultItemServed(botID, taskID, itemID string) {
+	key := botID + "|" + taskID + "|" + itemID
+	now := time.Now()
+	h.vaultMu.Lock()
+	if h.vaultAutoCache == nil {
+		h.vaultAutoCache = make(map[string]time.Time)
+	}
+	for k, ts := range h.vaultAutoCache {
+		if now.Sub(ts) > 5*time.Minute {
+			delete(h.vaultAutoCache, k)
+		}
+	}
+	h.vaultAutoCache[key] = now
+	h.vaultMu.Unlock()
+}
+
+type VaultCheckoutParams struct {
+	ItemID        string `json:"itemId,omitempty"`
+	Query         string `json:"query,omitempty"`
+	Kind          string `json:"kind,omitempty"`
+	URL           string `json:"url,omitempty"`
+	NodeID        string `json:"nodeId,omitempty"`
+	BotID         string `json:"botId,omitempty"`
+	TaskID        string `json:"taskId,omitempty"`
+	CallerProcess string `json:"callerProcess,omitempty"`
+	CallerCwd     string `json:"callerCwd,omitempty"`
+	TTLSec        int    `json:"ttlSec,omitempty"`
+	TimeoutSec    int    `json:"timeoutSec,omitempty"`
+	UseSSHAgent   bool   `json:"useSshAgent,omitempty"`
+	ForcePrompt   bool   `json:"forcePrompt,omitempty"`
+}
+
+type VaultCheckoutResult struct {
+	Status         string            `json:"status"`
+	SecretID       string            `json:"secretId,omitempty"`
+	VaultItemID    string            `json:"vaultItemId,omitempty"`
+	Title          string            `json:"title,omitempty"`
+	Kind           string            `json:"kind,omitempty"`
+	Subkind        string            `json:"subkind,omitempty"`
+	NodeID         string            `json:"nodeId,omitempty"`
+	File           string            `json:"file,omitempty"`
+	Files          map[string]string `json:"files,omitempty"`
+	SSHAuthSock    string            `json:"sshAuthSock,omitempty"`
+	SSHUser        string            `json:"sshUser,omitempty"`
+	SSHHost        string            `json:"sshHost,omitempty"`
+	SSHPort        int               `json:"sshPort,omitempty"`
+	SSHFingerprint string            `json:"sshFingerprint,omitempty"`
+	ExpiresAt      string            `json:"expiresAt,omitempty"`
+	Note           string            `json:"note,omitempty"`
+}
+
+func (h *Hub) CheckoutVault(ctx context.Context, actorKind string, params VaultCheckoutParams) (VaultCheckoutResult, error) {
+	svc, err := h.EnsureVault()
+	if err != nil {
+		return VaultCheckoutResult{}, err
+	}
+	if actorKind == "external_agent" && !svc.IsExternalAgentEnabled() {
+		return VaultCheckoutResult{}, vault.ErrExternalDisabled
+	}
+
+	targetQuery := strings.TrimSpace(params.ItemID)
+	if targetQuery == "" {
+		targetQuery = strings.TrimSpace(params.URL)
+	}
+	if targetQuery == "" {
+		targetQuery = strings.TrimSpace(params.Query)
+	}
+
+	nodeID, _, err := h.resolveSecretNodeTarget(params.NodeID, params.TaskID)
+	if err != nil {
+		return VaultCheckoutResult{}, err
+	}
+
+	cands, err := svc.LoadItemForExecution(targetQuery, strings.TrimSpace(params.Kind), nodeID, params.BotID)
+	if err != nil {
+		return VaultCheckoutResult{}, err
+	}
+
+	actorLabel := strings.TrimSpace(params.BotID)
+	if actorKind == "external_agent" {
+		proc := strings.TrimSpace(params.CallerProcess)
+		if proc == "" {
+			proc = "external-agent"
+		}
+		if cwd := strings.TrimSpace(params.CallerCwd); cwd != "" {
+			actorLabel = proc + " (" + filepath.Base(cwd) + ")"
+		} else {
+			actorLabel = proc
+		}
+	} else if actorLabel == "" {
+		actorLabel = "owner"
+	}
+
+	if len(cands) == 1 && cands[0].AutoApprove && !params.ForcePrompt {
+		return h.materializeVaultCheckout(ctx, svc, cands[0], nodeID, actorKind, actorLabel, params)
+	}
+
+	botID := strings.TrimSpace(params.BotID)
+	if botID == "" {
+		botID = ExternalAgentVirtualBotID
+	}
+	label := targetQuery
+	if label == "" {
+		if params.Kind == vault.KindSystemKey {
+			label = "System Credential"
+		} else {
+			label = "Vault Credential"
+		}
+	}
+	if len(cands) == 1 {
+		label = cands[0].Title
+	}
+
+	preset := SecretPresetTerminal
+	var fields []SecretFieldInput
+	switch {
+	case params.URL != "" || params.Kind == vault.KindWebsiteLogin || (len(cands) > 0 && cands[0].Kind == vault.KindWebsiteLogin):
+		preset = SecretPresetWebsiteLogin
+		tBool := true
+		fBool := false
+		fields = []SecretFieldInput{
+			{Name: "username", Label: "Username", Kind: "username", Secret: &fBool, Required: &tBool},
+			{Name: "password", Label: "Password", Kind: "password", Secret: &tBool, Required: &tBool},
+		}
+	case params.Kind == vault.KindSSHKey || (len(cands) > 0 && cands[0].Kind == vault.KindSSHKey):
+		preset = SecretPresetTerminal
+	}
+
+	secRes, err := h.RequestSecret(ctx, botID, SecretRequestParams{
+		TaskID:      params.TaskID,
+		Label:       label,
+		Reason:      "Requested by " + actorLabel,
+		Preset:      preset,
+		NodeID:      nodeID,
+		URL:         params.URL,
+		Fields:      fields,
+		TTLSec:      params.TTLSec,
+		TimeoutSec:  params.TimeoutSec,
+		ForcePrompt: params.ForcePrompt,
+		CallerLabel: actorLabel,
+	})
+	if err != nil {
+		return VaultCheckoutResult{}, err
+	}
+	out := VaultCheckoutResult{
+		Status:      secRes.Status,
+		SecretID:    secRes.SecretID,
+		VaultItemID: secRes.VaultItemID,
+		NodeID:      secRes.NodeID,
+		File:        secRes.File,
+		Files:       secRes.Files,
+		ExpiresAt:   secRes.ExpiresAt,
+		Note:        secRes.Note,
+	}
+	if params.UseSSHAgent && secRes.Status == SecretStatusSaved && secRes.VaultItemID != "" && (nodeID == "" || nodeID == "local") {
+		if rec, ok, gErr := h.store.GetVaultRecord(secRes.VaultItemID, false); gErr == nil && ok && rec.Kind == vault.KindSSHKey {
+			return h.materializeVaultCheckout(ctx, svc, rec, nodeID, actorKind, actorLabel, params)
+		}
+	}
+	return out, nil
+}
+
+func (h *Hub) materializeVaultCheckout(ctx context.Context, svc *vault.Service, rec vault.StoredRecord, nodeID, actorKind, actorLabel string, params VaultCheckoutParams) (VaultCheckoutResult, error) {
+	sec, err := svc.DecryptRecord(rec)
+	if err != nil {
+		return VaultCheckoutResult{}, err
+	}
+	ttl := secretstore.NormalizeTTL(time.Duration(params.TTLSec) * time.Second)
+	secID := newSecretID()
+
+	out := VaultCheckoutResult{
+		Status:      SecretStatusSaved,
+		SecretID:    secID,
+		VaultItemID: rec.ID,
+		Title:       rec.Title,
+		Kind:        rec.Kind,
+		Subkind:     rec.Subkind,
+		NodeID:      nodeID,
+	}
+
+	switch rec.Kind {
+	case vault.KindSSHKey:
+		out.SSHUser = rec.Username
+		out.SSHHost = rec.SSHHost
+		out.SSHPort = rec.SSHPort
+		out.SSHFingerprint = rec.SSHFingerprint
+		if params.UseSSHAgent && (nodeID == "" || nodeID == "local") {
+			srv, aErr := vault.StartSSHAgent("")
+			if aErr != nil {
+				return VaultCheckoutResult{}, aErr
+			}
+			if aErr := srv.AddPrivateKey(sec.PrivateKey, sec.Passphrase, rec.Title, uint32(ttl.Seconds())); aErr != nil {
+				srv.Close()
+				return VaultCheckoutResult{}, aErr
+			}
+			exp := time.Now().UTC().Add(ttl)
+			h.vaultMu.Lock()
+			if h.vaultSSHSocks == nil {
+				h.vaultSSHSocks = make(map[string]*vault.SSHAgentServer)
+			}
+			h.vaultSSHSocks[secID] = srv
+			h.vaultMu.Unlock()
+			time.AfterFunc(ttl, func() {
+				h.revokeVaultSSHSocket(secID)
+			})
+			out.SSHAuthSock = srv.SocketPath()
+			out.ExpiresAt = exp.Format(time.RFC3339)
+		} else {
+			wRes, wErr := h.writeSecretToTarget(ctx, secID, params.BotID, nodeID, SecretDeliveryFile, ttl, sec.PrivateKey, nil)
+			if wErr != nil {
+				return VaultCheckoutResult{}, wErr
+			}
+			out.File = wRes.File
+			out.ExpiresAt = wRes.ExpiresAt
+		}
+
+	case vault.KindSystemKey:
+		if rec.Subkind == vault.SubkindAPIEnv {
+			wRes, wErr := h.writeSecretToTarget(ctx, secID, params.BotID, nodeID, SecretDeliveryFile, ttl, "", sec.Env)
+			if wErr != nil {
+				return VaultCheckoutResult{}, wErr
+			}
+			out.Files = wRes.Files
+			out.ExpiresAt = wRes.ExpiresAt
+		} else {
+			wRes, wErr := h.writeSecretToTarget(ctx, secID, params.BotID, nodeID, SecretDeliveryFile, ttl, sec.Password, nil)
+			if wErr != nil {
+				return VaultCheckoutResult{}, wErr
+			}
+			out.File = wRes.File
+			out.ExpiresAt = wRes.ExpiresAt
+		}
+
+	case vault.KindWebsiteLogin:
+		vals := map[string]string{
+			"username": rec.Username,
+			"password": sec.Password,
+		}
+		if strings.TrimSpace(sec.TOTPSecret) != "" {
+			if code, _, tErr := vault.GenerateTOTP(sec.TOTPSecret, time.Now().UTC()); tErr == nil {
+				vals["otp"] = code
+			}
+		}
+		for k, v := range sec.CustomFields {
+			if strings.TrimSpace(k) != "" && strings.TrimSpace(v) != "" {
+				vals[k] = v
+			}
+		}
+		wRes, wErr := h.writeSecretToTarget(ctx, secID, params.BotID, nodeID, SecretDeliveryFile, ttl, "", vals)
+		if wErr != nil {
+			return VaultCheckoutResult{}, wErr
+		}
+		out.Files = wRes.Files
+		out.ExpiresAt = wRes.ExpiresAt
+	}
+
+	svc.RecordUsage(rec, actorKind, actorLabel, params.CallerCwd, "checkout")
+	h.BroadcastVaultUpdated()
+	return out, nil
+}
+
+func (h *Hub) mapVaultRecordToFields(rec vault.StoredRecord, sec vault.SecretPayload, specs []SecretFieldSpec) (single string, multi map[string]string, err error) {
+	var totpCode string
+	if strings.TrimSpace(sec.TOTPSecret) != "" {
+		totpCode, _, _ = vault.GenerateTOTP(sec.TOTPSecret, time.Now().UTC())
+	}
+
+	if len(specs) == 0 {
+		switch rec.Kind {
+		case vault.KindSSHKey:
+			return sec.PrivateKey, nil, nil
+		case vault.KindSystemKey:
+			if rec.Subkind == vault.SubkindAPIEnv {
+				if len(sec.Env) == 1 {
+					for _, v := range sec.Env {
+						return v, nil, nil
+					}
+				}
+				return "", sec.Env, nil
+			}
+			return sec.Password, nil, nil
+		case vault.KindWebsiteLogin:
+			if sec.Password != "" {
+				return sec.Password, nil, nil
+			}
+			if totpCode != "" {
+				return totpCode, nil, nil
+			}
+		}
+		return "", nil, errors.New("vault item has no matching secret value")
+	}
+
+	out := make(map[string]string, len(specs))
+	for _, f := range specs {
+		kind := strings.ToLower(strings.TrimSpace(f.Kind))
+		nameLower := strings.ToLower(strings.TrimSpace(f.Name))
+		var val string
+		switch {
+		case kind == "username" || kind == "email" || (!f.Secret && (nameLower == "username" || nameLower == "email" || nameLower == "user" || nameLower == "account")):
+			val = rec.Username
+		case kind == "otp" || nameLower == "otp" || nameLower == "code" || nameLower == "totp":
+			val = totpCode
+		case kind == "password" || kind == "token":
+			if rec.Kind == vault.KindSystemKey && rec.Subkind == vault.SubkindAPIEnv {
+				if v, ok := sec.Env[f.Name]; ok {
+					val = v
+				} else if v, ok := sec.Env[strings.ToUpper(f.Name)]; ok {
+					val = v
+				} else if len(sec.Env) == 1 {
+					for _, onlyVal := range sec.Env {
+						val = onlyVal
+					}
+				}
+			} else if rec.Kind == vault.KindSSHKey {
+				val = sec.PrivateKey
+			} else {
+				val = sec.Password
+			}
+		default:
+			if sec.CustomFields != nil {
+				if v, ok := sec.CustomFields[f.Name]; ok {
+					val = v
+				}
+			}
+			if val == "" && sec.Env != nil {
+				if v, ok := sec.Env[f.Name]; ok {
+					val = v
+				} else if v, ok := sec.Env[strings.ToUpper(f.Name)]; ok {
+					val = v
+				}
+			}
+			if val == "" {
+				if f.Secret {
+					val = sec.Password
+				} else {
+					val = rec.Username
+				}
+			}
+		}
+		if f.Required && strings.TrimSpace(val) == "" {
+			return "", nil, fmt.Errorf("vault item %q missing required field %q", rec.Title, f.Name)
+		}
+		if val != "" {
+			out[f.Name] = val
+		}
+	}
+	return "", out, nil
+}
+
+func (h *Hub) saveSubmittedSecretToVault(item PendingSecretRequest, params SecretRespondParams, updateItemID string) string {
+	svc, err := h.EnsureVault()
+	if err != nil {
+		return ""
+	}
+	preset := item.Preset
+	if preset == SecretPresetOTP {
+		return ""
+	}
+
+	in := vault.UpsertInput{
+		ID:           strings.TrimSpace(updateItemID),
+		Title:        strings.TrimSpace(item.Label),
+		TargetNodeID: "",
+	}
+	if item.NodeID != "" && item.NodeID != "local" {
+		in.TargetNodeID = item.NodeID
+	}
+
+	if preset == SecretPresetWebsiteLogin || item.URL != "" {
+		in.Kind = vault.KindWebsiteLogin
+		in.URL = item.URL
+		var user, pass, otp string
+		extra := make(map[string]string)
+		if len(item.Fields) > 0 {
+			for _, f := range item.Fields {
+				v := strings.TrimSpace(params.Values[f.Name])
+				if v == "" {
+					continue
+				}
+				switch f.Kind {
+				case "username", "email":
+					if user == "" {
+						user = v
+					} else {
+						extra[f.Name] = v
+					}
+				case "password", "token":
+					if pass == "" {
+						pass = v
+					} else {
+						extra[f.Name] = v
+					}
+				case "otp":
+					if _, tErr := vault.ParseTOTPSecret(v); tErr == nil {
+						otp = v
+					}
+				default:
+					extra[f.Name] = v
+				}
+			}
+		} else {
+			pass = params.Value
+		}
+		if strings.TrimSpace(pass) == "" {
+			return ""
+		}
+		in.Username = user
+		in.Password = &pass
+		if otp != "" {
+			in.TOTPSecret = &otp
+		}
+		if len(extra) > 0 {
+			in.CustomFields = extra
+		}
+		if item.Host != "" && (in.Title == "" || strings.EqualFold(in.Title, "login")) {
+			in.Title = item.Host
+		}
+	} else if strings.Contains(params.Value, "-----BEGIN ") && strings.Contains(params.Value, "PRIVATE KEY-----") {
+		in.Kind = vault.KindSSHKey
+		priv := params.Value
+		in.PrivateKey = &priv
+	} else if preset == SecretPresetAPIToken {
+		in.Kind = vault.KindSystemKey
+		in.Subkind = vault.SubkindAPIEnv
+		envKey := sanitizeEnvKeyCandidate(item.Label)
+		in.Env = map[string]string{envKey: strings.TrimSpace(params.Value)}
+	} else {
+		in.Kind = vault.KindSystemKey
+		if len(item.Fields) > 0 {
+			envMap := make(map[string]string)
+			for _, f := range item.Fields {
+				v := params.Values[f.Name]
+				if strings.TrimSpace(v) != "" {
+					envMap[sanitizeEnvKeyCandidate(f.Name)] = v
+				}
+			}
+			if len(envMap) == 0 {
+				return ""
+			}
+			in.Subkind = vault.SubkindAPIEnv
+			in.Env = envMap
+		} else {
+			lblLower := strings.ToLower(item.Label + " " + item.Reason)
+			if strings.Contains(lblLower, "sudo") || strings.Contains(lblLower, "system") || strings.Contains(lblLower, "root") || strings.Contains(lblLower, "login password") {
+				in.Subkind = vault.SubkindOSPassword
+				pw := params.Value
+				in.Password = &pw
+				if in.TargetNodeID == "" {
+					in.TargetNodeID = h.HostID()
+				}
+			} else {
+				in.Subkind = vault.SubkindAPIEnv
+				envKey := sanitizeEnvKeyCandidate(item.Label)
+				in.Env = map[string]string{envKey: strings.TrimSpace(params.Value)}
+			}
+		}
+	}
+
+	if in.ID == "" {
+		if existing, fErr := svc.LoadItemForExecution(item.URL, in.Kind, in.TargetNodeID, ""); fErr == nil {
+			for _, ex := range existing {
+				if in.Kind == vault.KindWebsiteLogin && strings.EqualFold(ex.Username, in.Username) {
+					in.ID = ex.ID
+					break
+				}
+			}
+		}
+	}
+
+	saved, err := svc.UpsertItem(in)
+	if err != nil {
+		return ""
+	}
+	h.BroadcastVaultUpdated()
+	return saved.ID
+}
+
+func sanitizeEnvKeyCandidate(raw string) string {
+	s := strings.ToUpper(strings.TrimSpace(raw))
+	var b strings.Builder
+	lastUnderscore := false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9' && b.Len() > 0) {
+			b.WriteByte(c)
+			lastUnderscore = false
+		} else if !lastUnderscore && b.Len() > 0 {
+			b.WriteByte('_')
+			lastUnderscore = true
+		}
+	}
+	res := strings.Trim(b.String(), "_")
+	if res == "" {
+		return "SECRET_VALUE"
+	}
+	return res
+}
+
+func MirrorExternalAgentTokenToHome(tokPath string) {
+	if strings.TrimSpace(tokPath) == "" {
+		return
+	}
+	tmpDir := filepath.Clean(os.TempDir())
+	cleanTok := filepath.Clean(tokPath)
+	if strings.HasPrefix(cleanTok, tmpDir+string(os.PathSeparator)) || strings.HasPrefix(cleanTok, "/tmp/") || strings.HasPrefix(cleanTok, "/private/var/folders/") {
+		return
+	}
+	raw, err := os.ReadFile(cleanTok)
+	if err != nil || len(raw) == 0 {
+		return
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return
+	}
+	dstDir := filepath.Join(home, ".pebble")
+	if err := os.MkdirAll(dstDir, 0o700); err != nil {
+		return
+	}
+	dst := filepath.Join(dstDir, "agent-vault.token")
+	_ = os.WriteFile(dst, raw, 0o600)
+	_ = os.Chmod(dst, 0o600)
+}

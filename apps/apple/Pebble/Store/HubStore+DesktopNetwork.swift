@@ -445,13 +445,15 @@ extension HubStore {
         value: String? = nil,
         values: [String: String]? = nil,
         provider: String? = nil,
-        itemId: String? = nil
+        itemId: String? = nil,
+        saveToVault: Bool? = nil
     ) async throws {
         var body: [String: Any] = ["action": action]
         if let value { body["value"] = value }
         if let values { body["values"] = values }
         if let provider, !provider.isEmpty { body["provider"] = provider }
         if let itemId, !itemId.isEmpty { body["itemId"] = itemId }
+        if let saveToVault { body["saveToVault"] = saveToVault }
         let r: SecretsResp = try await callAPI("/api/secrets/\(enc(id))/respond", method: "POST", body: body)
         secrets = r.items ?? []
     }

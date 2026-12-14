@@ -1323,6 +1323,7 @@ data class PendingSecretRequest(
     val fields: List<SecretFieldSpec>? = null,
     val canTakeover: Boolean? = null,
     val providerMatches: List<SecretProviderMatch>? = null,
+    val defaultSaveToVault: Boolean? = null,
     val ttlSec: Int? = null,
     val timeoutSec: Int? = null,
     val expiresAt: String? = null,
@@ -2852,3 +2853,226 @@ fun anyToJsonElement(value: Any?): JsonElement = when (value) {
 
 fun mapToJsonObject(map: Map<String, Any?>): JsonObject =
     JsonObject(map.mapValues { (_, v) -> anyToJsonElement(v) })
+
+@Serializable
+data class VaultSecretPayload(
+    val password: String? = null,
+    val env: Map<String, String>? = null,
+    val privateKey: String? = null,
+    val passphrase: String? = null,
+    val totpSecret: String? = null,
+    val customFields: Map<String, String>? = null,
+    val note: String? = null,
+)
+
+@Serializable
+data class VaultItemSummary(
+    val id: String,
+    val kind: String,
+    val subkind: String? = null,
+    val title: String,
+    val subtitle: String? = null,
+    val url: String? = null,
+    val hosts: List<String> = emptyList(),
+    val username: String? = null,
+    val envKeys: List<String> = emptyList(),
+    val sshPublicKey: String? = null,
+    val sshFingerprint: String? = null,
+    val sshAlgorithm: String? = null,
+    val sshHost: String? = null,
+    val sshPort: Int? = null,
+    val targetNodeId: String? = null,
+    val tags: List<String> = emptyList(),
+    val autoApprove: Boolean = true,
+    val allowedBots: List<String> = emptyList(),
+    val hasTotp: Boolean = false,
+    val hasNote: Boolean = false,
+    val keyId: String = "",
+    val pqProtected: Boolean = true,
+    val originHost: String? = null,
+    val originPeerId: String? = null,
+    val lastUsedAt: String? = null,
+    val lastUsedBy: String? = null,
+    val usageCount: Int = 0,
+    val createdAt: String = "",
+    val updatedAt: String = "",
+)
+
+@Serializable
+data class VaultRevealedItem(
+    val item: VaultItemSummary,
+    val secret: VaultSecretPayload = VaultSecretPayload(),
+    val totpCode: String? = null,
+    val totpRemainingSec: Int? = null,
+)
+
+@Serializable
+data class VaultAuditEntry(
+    val id: Long = 0,
+    val itemId: String = "",
+    val itemTitle: String = "",
+    val actorKind: String = "",
+    val actorId: String = "",
+    val callerCwd: String? = null,
+    val action: String = "",
+    val createdAt: String = "",
+)
+
+@Serializable
+data class VaultStatus(
+    val unlocked: Boolean = true,
+    val suite: String = "pqc-v1",
+    val activeKeyId: String = "",
+    val keyCount: Int = 0,
+    val kemPublicFingerprint: String = "",
+    val totalItems: Int = 0,
+    val systemKeyCount: Int = 0,
+    val sshKeyCount: Int = 0,
+    val websiteLoginCount: Int = 0,
+    val externalAgentEnabled: Boolean = true,
+    val externalAgentTokenPath: String? = null,
+    val sshAgentSockEnabled: Boolean = false,
+    val sshAgentSockPath: String? = null,
+    val recentAudit: List<VaultAuditEntry> = emptyList(),
+)
+
+@Serializable
+data class VaultInstallAgentResult(
+    val skillPath: String = "",
+    val tokenPath: String = "",
+    val mcpCommand: String = "",
+    val mcpConfigJson: String = "",
+)
+
+data class VaultUpsertInput(
+    val kind: String,
+    val subkind: String? = null,
+    val title: String,
+    val url: String? = null,
+    val hosts: List<String>? = null,
+    val username: String? = null,
+    val password: String? = null,
+    val env: Map<String, String>? = null,
+    val generateSsh: Boolean? = null,
+    val privateKey: String? = null,
+    val passphrase: String? = null,
+    val sshHost: String? = null,
+    val sshPort: Int? = null,
+    val totpSecret: String? = null,
+    val customFields: Map<String, String>? = null,
+    val note: String? = null,
+    val targetNodeId: String? = null,
+    val tags: List<String>? = null,
+    val autoApprove: Boolean? = null,
+    val allowedBots: List<String>? = null,
+) {
+    fun toBodyMap(): Map<String, Any?> = buildMap {
+        put("kind", kind)
+        if (!subkind.isNullOrBlank()) put("subkind", subkind)
+        put("title", title)
+        url?.let { put("url", it) }
+        hosts?.let { put("hosts", it) }
+        username?.let { put("username", it) }
+        password?.let { put("password", it) }
+        env?.let { put("env", it) }
+        generateSsh?.let { put("generateSsh", it) }
+        privateKey?.let { put("privateKey", it) }
+        passphrase?.let { put("passphrase", it) }
+        sshHost?.let { put("sshHost", it) }
+        sshPort?.let { put("sshPort", it) }
+        totpSecret?.let { put("totpSecret", it) }
+        customFields?.let { put("customFields", it) }
+        note?.let { put("note", it) }
+        targetNodeId?.let { put("targetNodeId", it) }
+        tags?.let { put("tags", it) }
+        autoApprove?.let { put("autoApprove", it) }
+        allowedBots?.let { put("allowedBots", it) }
+    }
+}
+
+data class VaultImportRequest(
+    val format: String? = null,
+    val content: String,
+    val filename: String? = null,
+    val passphrase: String? = null,
+    val keyPassphrase: String? = null,
+    val title: String? = null,
+    val targetNodeId: String? = null,
+    val dotEnvMode: String? = null,
+    val selectedKeys: List<String>? = null,
+    val onConflict: String? = null,
+    val dryRun: Boolean? = null,
+) {
+    fun toBodyMap(): Map<String, Any?> = buildMap {
+        format?.takeIf { it.isNotBlank() }?.let { put("format", it) }
+        put("content", content)
+        filename?.takeIf { it.isNotBlank() }?.let { put("filename", it) }
+        passphrase?.takeIf { it.isNotEmpty() }?.let { put("passphrase", it) }
+        keyPassphrase?.takeIf { it.isNotEmpty() }?.let { put("keyPassphrase", it) }
+        title?.takeIf { it.isNotBlank() }?.let { put("title", it) }
+        targetNodeId?.takeIf { it.isNotBlank() }?.let { put("targetNodeId", it) }
+        dotEnvMode?.takeIf { it.isNotBlank() }?.let { put("dotEnvMode", it) }
+        selectedKeys?.let { put("selectedKeys", it) }
+        onConflict?.takeIf { it.isNotBlank() }?.let { put("onConflict", it) }
+        dryRun?.let { put("dryRun", it) }
+    }
+}
+
+@Serializable
+data class VaultImportPreviewItem(
+    val title: String = "",
+    val kind: String = "",
+    val subkind: String? = null,
+    val subtitle: String? = null,
+    val envKeys: List<String> = emptyList(),
+    val conflict: Boolean = false,
+    val existingId: String? = null,
+)
+
+@Serializable
+data class VaultImportResult(
+    val detectedFormat: String = "",
+    val dryRun: Boolean = false,
+    val total: Int = 0,
+    val added: Int = 0,
+    val updated: Int = 0,
+    val skipped: Int = 0,
+    val conflicts: Int = 0,
+    val availableKeys: List<String> = emptyList(),
+    val preview: List<VaultImportPreviewItem> = emptyList(),
+)
+
+data class VaultExportRequest(
+    val format: String,
+    val mode: String? = null,
+    val passphrase: String? = null,
+    val itemIds: List<String>? = null,
+) {
+    fun toBodyMap(): Map<String, Any?> = buildMap {
+        put("format", format)
+        mode?.takeIf { it.isNotBlank() }?.let { put("mode", it) }
+        passphrase?.takeIf { it.isNotEmpty() }?.let { put("passphrase", it) }
+        itemIds?.let { put("itemIds", it) }
+    }
+}
+
+@Serializable
+data class VaultExportResult(
+    val filename: String = "backup.pebble-vault",
+    val mimeType: String = "application/json",
+    val format: String = "pebble_vault",
+    val mode: String? = null,
+    val count: Int = 0,
+    val content: String = "",
+)
+
+@Serializable
+data class VaultItemsResp(
+    val items: List<VaultItemSummary> = emptyList(),
+)
+
+@Serializable
+data class VaultItemUpsertResp(
+    val ok: Boolean = true,
+    val item: VaultItemSummary,
+)

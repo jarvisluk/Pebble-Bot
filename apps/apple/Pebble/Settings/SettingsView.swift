@@ -79,6 +79,8 @@ struct SettingsView: View {
                 SettingsNetworkTab(error: $error, saved: $saved, confirm: $confirm)
             case .projects:
                 SettingsProjectsTab(error: $error, saved: $saved, confirm: $confirm)
+            case .vault:
+                SettingsVaultTab(error: $error, saved: $saved, confirm: $confirm)
             }
         }
         .hubSettingsForm(topScrollFade: !hasSubTabs)

@@ -1,7 +1,7 @@
 export type LangPref = 'system' | 'zh-CN' | 'en';
 export type ResolvedLang = 'zh-CN' | 'en';
 export type ThemePref = 'system' | 'light' | 'dark';
-export type SettingsTab = 'general' | 'models' | 'context' | 'memory' | 'routines' | 'desktop' | 'remote' | 'projects';
+export type SettingsTab = 'general' | 'models' | 'context' | 'memory' | 'routines' | 'desktop' | 'remote' | 'projects' | 'vault';
 export type PermissionMode = 'auto' | 'ask' | 'plan';
 
 export interface PermissionCapabilities {
@@ -1336,6 +1336,7 @@ export interface PendingSecretRequest {
   multiline?: boolean;
   fields?: SecretFieldSpec[];
   canTakeover?: boolean;
+  defaultSaveToVault?: boolean;
   providerMatches?: SecretProviderMatch[];
   ttlSec?: number;
   timeoutSec?: number;
@@ -1349,6 +1350,7 @@ export interface SecretRespondPayload {
   values?: Record<string, string>;
   provider?: string;
   itemId?: string;
+  saveToVault?: boolean;
   note?: string;
 }
 
@@ -2316,4 +2318,145 @@ export interface ProjectDiffResult {
   files: ProjectDiffFile[];
   patch: string;
   truncated?: boolean;
+}
+
+export type VaultKind = 'system_key' | 'ssh_key' | 'website_login';
+export type VaultSubkind = 'os_password' | 'api_env';
+
+export interface VaultItemSummary {
+  id: string;
+  kind: VaultKind;
+  subkind?: VaultSubkind | string;
+  title: string;
+  subtitle?: string;
+  url?: string;
+  hosts?: string[];
+  username?: string;
+  envKeys?: string[];
+  sshPublicKey?: string;
+  sshFingerprint?: string;
+  sshAlgorithm?: string;
+  sshHost?: string;
+  sshPort?: number;
+  targetNodeId?: string;
+  tags?: string[];
+  autoApprove: boolean;
+  allowedBots?: string[];
+  hasTotp: boolean;
+  hasNote: boolean;
+  keyId: string;
+  pqProtected: boolean;
+  originHost?: string;
+  originPeerId?: string;
+  lastUsedAt?: string;
+  lastUsedBy?: string;
+  usageCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface VaultSecretPayload {
+  password?: string;
+  env?: Record<string, string>;
+  privateKey?: string;
+  passphrase?: string;
+  totpSecret?: string;
+  customFields?: Record<string, string>;
+  note?: string;
+}
+
+export interface VaultRevealedItem {
+  item: VaultItemSummary;
+  secret: VaultSecretPayload;
+  totpCode?: string;
+  totpRemainingSec?: number;
+}
+
+export interface VaultAuditEntry {
+  id: number;
+  itemId: string;
+  itemTitle: string;
+  actorKind: string;
+  actorId: string;
+  callerCwd?: string;
+  action: string;
+  createdAt: string;
+}
+
+export interface VaultStatus {
+  unlocked: boolean;
+  suite: string;
+  activeKeyId: string;
+  keyCount: number;
+  kemPublicFingerprint: string;
+  totalItems: number;
+  systemKeyCount: number;
+  sshKeyCount: number;
+  websiteLoginCount: number;
+  externalAgentEnabled: boolean;
+  externalAgentTokenPath?: string;
+  sshAgentSockEnabled: boolean;
+  sshAgentSockPath?: string;
+  recentAudit?: VaultAuditEntry[];
+}
+
+export interface VaultUpsertInput {
+  id?: string;
+  kind: VaultKind;
+  subkind?: VaultSubkind | string;
+  title: string;
+  url?: string;
+  hosts?: string[];
+  username?: string;
+  password?: string;
+  env?: Record<string, string>;
+  generateSsh?: boolean;
+  privateKey?: string;
+  passphrase?: string;
+  sshHost?: string;
+  sshPort?: number;
+  totpSecret?: string;
+  note?: string;
+  targetNodeId?: string;
+  tags?: string[];
+  autoApprove?: boolean;
+  allowedBots?: string[];
+}
+
+export interface VaultImportPreviewItem {
+  title: string;
+  kind: string;
+  subkind?: string;
+  subtitle?: string;
+  envKeys?: string[];
+  conflict: boolean;
+  existingId?: string;
+}
+
+export interface VaultImportResult {
+  detectedFormat: string;
+  dryRun: boolean;
+  total: number;
+  added: number;
+  updated: number;
+  skipped: number;
+  conflicts: number;
+  availableKeys?: string[];
+  preview: VaultImportPreviewItem[];
+}
+
+export interface VaultExportResult {
+  filename: string;
+  mimeType: string;
+  format: string;
+  mode?: string;
+  count: number;
+  content: string;
+}
+
+export interface VaultInstallAgentResult {
+  skillPath: string;
+  tokenPath: string;
+  mcpCommand: string;
+  mcpConfigJson: string;
 }

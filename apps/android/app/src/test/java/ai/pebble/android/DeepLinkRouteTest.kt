@@ -438,6 +438,8 @@ class DeepLinkRouteTest {
             "desktop" to SettingsTab.DESKTOP,
             "projects" to SettingsTab.PROJECTS,
             "PROJECTS" to SettingsTab.PROJECTS,
+            "vault" to SettingsTab.VAULT,
+            "VAULT" to SettingsTab.VAULT,
             "remote" to SettingsTab.REMOTE,
         )
         for ((slug, expected) in tabMap) {

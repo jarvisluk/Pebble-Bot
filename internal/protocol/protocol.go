@@ -73,6 +73,7 @@ const (
 	CapQuestions            = "questions"
 	CapRoutines             = "routines"
 	CapProjects             = "projects"
+	CapVault                = "vault"
 	CapExecPlane            = "execplane"
 	CapUpdateCheck          = "update.check"
 	CapUpdateApply          = "update.apply"
@@ -240,6 +241,7 @@ func ServerCapabilitiesWithOptions(opts ServerCapabilitiesOptions) []string {
 		CapDesktopWSH264,
 		CapExecPlane,
 		CapProjects,
+		CapVault,
 		CapQuestions,
 		CapRoutines,
 		CapStageFiles,

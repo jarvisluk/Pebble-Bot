@@ -169,6 +169,7 @@ extension HubStore {
             ripples = [:]; ripplePosts = [:]; rippleEventSeq = [:]; rippleFetchedMaxSeq = [:]
             cacheWindowProfiles = []; activeCacheProbes = []; contextStats = nil
             projects = []; projectStatuses = [:]; projectsLoading = false; projectsSyncingIds = []; projectsSyncingAll = false
+            vaultStatus = nil; vaultItems = []; vaultLoading = false
             resetModelsCache()
             await hydrateChatCache(scope: nextScope, bots: list, seq: seq)
             guard seq == connSeq else { return }
@@ -500,6 +501,7 @@ extension HubStore {
             taskUnsequencedToolTick = [:]; taskFetchedMaxSeq = [:]
             cacheWindowProfiles = []; activeCacheProbes = []; contextStats = nil
             projects = []; projectStatuses = [:]; projectsLoading = false; projectsSyncingIds = []; projectsSyncingAll = false
+            vaultStatus = nil; vaultItems = []; vaultLoading = false
             serverInfo = nil; desktopClientSameHost = nil; unsupportedCaps = []; dismissedCompatProto = 0
             connState = .idle
             connError = ""
@@ -587,6 +589,7 @@ extension HubStore {
             ripples = [:]; ripplePosts = [:]; rippleEventSeq = [:]; rippleFetchedMaxSeq = [:]
             cacheWindowProfiles = []; activeCacheProbes = []; contextStats = nil
             projects = []; projectStatuses = [:]; projectsLoading = false; projectsSyncingIds = []; projectsSyncingAll = false
+            vaultStatus = nil; vaultItems = []; vaultLoading = false
             resetModelsCache()
             await hydrateChatCache(scope: nextScope, bots: list, seq: seq)
             guard seq == connSeq else { return }
@@ -679,6 +682,9 @@ extension HubStore {
         projectsLoading = false
         projectsSyncingIds = []
         projectsSyncingAll = false
+        vaultStatus = nil
+        vaultItems = []
+        vaultLoading = false
         settings = nil
         meshStatus = nil
         serverInfo = nil
