@@ -1999,8 +1999,13 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			progressTracker = newInFlightProgressTracker(h.store, runID)
 		}
 
+		runBot := bot
+		if !isAutoCompact {
+			runBot.TimeoutSec = effectiveBotTurnTimeoutSec(runBot.TimeoutSec)
+		}
+
 		runOpts := harness.RunOptions{
-			Bot:                      bot,
+			Bot:                      runBot,
 			Prompt:                   effectivePrompt,
 			Attachments:              turnAttachments,
 			SessionID:                effectiveRuntimeSessionID,
@@ -2928,4 +2933,11 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 		return res, nil
 	}
 	return nil, fmt.Errorf("bot %q exhausted retries", bot.ID)
+}
+
+func effectiveBotTurnTimeoutSec(timeoutSec int) int {
+	if timeoutSec <= 0 || timeoutSec == config.LegacyDefaultBotTimeoutSec {
+		return config.DefaultBotTimeoutSec
+	}
+	return timeoutSec
 }

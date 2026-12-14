@@ -523,9 +523,9 @@ func (h *ACPHarness) captureUpdateCommands(botID string, msg rpcMessage) {
 func (h *ACPHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, error) {
 	started := time.Now()
 	opts = prependFirstTurnSystemPrompt(opts)
-	bot := opts.Bot
-	ctx, cancel := withTurnTimeout(ctx, bot.TimeoutSec, opts)
+	ctx, opts, cancel := prepareTurnTimeout(ctx, opts)
 	defer cancel()
+	bot := opts.Bot
 
 	var (
 		p        *acpProc

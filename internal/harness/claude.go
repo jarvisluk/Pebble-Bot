@@ -482,9 +482,9 @@ func (h *ClaudeHarness) drop(botID string, p *claudeProc) {
 
 func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, error) {
 	started := time.Now()
-	bot := opts.Bot
-	ctx, cancel := withTurnTimeout(ctx, bot.TimeoutSec, opts)
+	ctx, opts, cancel := prepareTurnTimeout(ctx, opts)
 	defer cancel()
+	bot := opts.Bot
 
 	var (
 		p        *claudeProc

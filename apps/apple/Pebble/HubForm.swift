@@ -1,7 +1,12 @@
 import SwiftUI
 
 extension View {
-    func hubForm() -> some View { modifier(HubSurface(form: true)) }
+    func hubForm(
+        compactBottom: Bool = false,
+        onContentHeightChange: ((CGFloat) -> Void)? = nil
+    ) -> some View {
+        modifier(HubSurface(form: true, compactBottom: compactBottom, onContentHeightChange: onContentHeightChange))
+    }
 
     func hubSettingsForm(topScrollFade: Bool = true) -> some View {
         modifier(HubSurface(form: true, maxWidth: 720, topScrollFade: topScrollFade))
@@ -195,6 +200,8 @@ struct HubFormStyle: FormStyle {
     @Environment(\.palette) private var p
     var maxWidth: CGFloat? = nil
     var topScrollFade = false
+    var compactBottom = false
+    var onContentHeightChange: ((CGFloat) -> Void)? = nil
 
     func makeBody(configuration: Configuration) -> some View {
         let cardFill = p.formCard
@@ -255,9 +262,14 @@ struct HubFormStyle: FormStyle {
             }
             .padding(.horizontal, 16)
             .padding(.top, 8)
-            .padding(.bottom, 28)
+            .padding(.bottom, compactBottom ? 14 : 28)
             .frame(maxWidth: maxWidth ?? .infinity, alignment: .leading)
             .frame(maxWidth: .infinity, alignment: .center)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                if height > 0 {
+                    onContentHeightChange?(height)
+                }
+            }
         }
         .hubChatTopScrollEdge(fadeColor: topScrollFade ? p.page : nil)
     }
@@ -268,6 +280,8 @@ struct HubSurface: ViewModifier {
     var form: Bool
     var maxWidth: CGFloat? = nil
     var topScrollFade = false
+    var compactBottom = false
+    var onContentHeightChange: ((CGFloat) -> Void)? = nil
 
     func body(content: Content) -> some View {
         if #available(iOS 18.0, macOS 15.0, *) {
@@ -276,7 +290,12 @@ struct HubSurface: ViewModifier {
                 .labeledContentStyle(HubLabeledContentStyle())
                 .toggleStyle(HubSwitchToggleStyle())
                 .textFieldStyle(.plain)
-                .formStyle(HubFormStyle(maxWidth: maxWidth, topScrollFade: topScrollFade))
+                .formStyle(HubFormStyle(
+                    maxWidth: maxWidth,
+                    topScrollFade: topScrollFade,
+                    compactBottom: compactBottom,
+                    onContentHeightChange: onContentHeightChange
+                ))
                 .scrollDismissesKeyboard(.interactively)
                 .hubKeyboardDoneToolbar()
                 .background(p.page.ignoresSafeArea())

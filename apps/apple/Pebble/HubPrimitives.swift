@@ -214,6 +214,7 @@ struct HubSheetScaffold<Content: View>: View {
     var searchPrompt: String = ""
     var searchIdentifier: String? = nil
     var surface: Color? = nil
+    var onHeaderHeightChange: ((CGFloat) -> Void)? = nil
     @ViewBuilder var content: () -> Content
 
     #if !os(iOS)
@@ -332,6 +333,11 @@ struct HubSheetScaffold<Content: View>: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .hubSafeAreaBar(edge: .top, fadeColor: bg) {
                 macHeaderBar
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                        if height > 0 {
+                            onHeaderHeightChange?(height)
+                        }
+                    }
             }
             .background(bg.ignoresSafeArea())
         #endif

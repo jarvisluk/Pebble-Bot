@@ -165,21 +165,40 @@ type pausableDeadline struct {
 	done       chan struct{}
 	stopParent func() bool
 
-	mu         sync.Mutex
-	remaining  time.Duration
-	startedAt  time.Time
-	timer      *time.Timer
-	timerGen   uint64
-	paused     int
-	doneClosed bool
-	err        error
+	mu           sync.Mutex
+	idleBudget   time.Duration
+	maxRemaining time.Duration
+	remaining    time.Duration
+	startedAt    time.Time
+	timer        *time.Timer
+	timerGen     uint64
+	paused       int
+	doneClosed   bool
+	err          error
 }
 
 func NewPausableTimeout(parent context.Context, budget time.Duration) (context.Context, context.CancelFunc) {
+	return newPausableTimeout(parent, budget, 0, 0)
+}
+
+func NewIdlePausableTimeout(parent context.Context, idleBudget, maxBudget time.Duration) (context.Context, context.CancelFunc) {
+	if idleBudget <= 0 {
+		if parent == nil {
+			parent = context.Background()
+		}
+		return context.WithCancel(parent)
+	}
+	if maxBudget < idleBudget {
+		maxBudget = idleBudget
+	}
+	return newPausableTimeout(parent, idleBudget, idleBudget, maxBudget)
+}
+
+func newPausableTimeout(parent context.Context, initialBudget, idleBudget, maxBudget time.Duration) (context.Context, context.CancelFunc) {
 	if parent == nil {
 		parent = context.Background()
 	}
-	if budget <= 0 {
+	if initialBudget <= 0 {
 		return context.WithCancel(parent)
 	}
 	if err := parent.Err(); err != nil {
@@ -196,11 +215,13 @@ func NewPausableTimeout(parent context.Context, budget time.Duration) (context.C
 	group, _ := parent.Value(pauseGroupCtxKey{}).(*TurnTimeoutPauseGroup)
 	parentDL, _ := parent.Value(pausableDeadlineCtxKey{}).(*pausableDeadline)
 	d := &pausableDeadline{
-		Context:   parent,
-		group:     group,
-		parent:    parentDL,
-		done:      make(chan struct{}),
-		remaining: budget,
+		Context:      parent,
+		group:        group,
+		parent:       parentDL,
+		done:         make(chan struct{}),
+		idleBudget:   idleBudget,
+		maxRemaining: maxBudget,
+		remaining:    initialBudget,
 	}
 
 	if group != nil {
@@ -349,6 +370,12 @@ func (d *pausableDeadline) pause() {
 	if !d.startedAt.IsZero() {
 		if elapsed := time.Since(d.startedAt); elapsed > 0 {
 			d.remaining -= elapsed
+			if d.idleBudget > 0 {
+				d.maxRemaining -= elapsed
+				if d.maxRemaining < 0 {
+					d.maxRemaining = 0
+				}
+			}
 		}
 		d.startedAt = time.Time{}
 	}
@@ -367,6 +394,9 @@ func (d *pausableDeadline) resume() {
 	if d.paused != 0 {
 		d.mu.Unlock()
 		return
+	}
+	if d.idleBudget > 0 && d.maxRemaining < d.remaining {
+		d.remaining = d.maxRemaining
 	}
 	if d.remaining <= 0 {
 		changed := d.finishLocked(context.DeadlineExceeded)
@@ -388,6 +418,66 @@ func (d *pausableDeadline) resume() {
 		d.onTimerFire(gen)
 	})
 	d.mu.Unlock()
+}
+
+func (d *pausableDeadline) touch() {
+	d.mu.Lock()
+	if d.doneClosed || d.paused > 0 || d.idleBudget <= 0 || d.startedAt.IsZero() {
+		d.mu.Unlock()
+		return
+	}
+	elapsed := time.Since(d.startedAt)
+	if elapsed <= 0 {
+		d.mu.Unlock()
+		return
+	}
+	minGap := d.idleBudget / 4
+	if minGap > 5*time.Second {
+		minGap = 5 * time.Second
+	}
+	if elapsed < minGap {
+		d.mu.Unlock()
+		return
+	}
+	d.maxRemaining -= elapsed
+	if d.maxRemaining <= 0 {
+		d.maxRemaining = 0
+		changed := d.finishLocked(context.DeadlineExceeded)
+		stopParent := d.stopParent
+		d.stopParent = nil
+		d.mu.Unlock()
+		if changed && stopParent != nil {
+			stopParent()
+		}
+		if changed && d.group != nil {
+			d.group.unregister(d)
+		}
+		return
+	}
+	next := d.idleBudget
+	if d.maxRemaining < next {
+		next = d.maxRemaining
+	}
+	d.remaining = next
+	d.startedAt = time.Now()
+	d.timerGen++
+	gen := d.timerGen
+	if d.timer != nil {
+		d.timer.Stop()
+	}
+	d.timer = time.AfterFunc(d.remaining, func() {
+		d.onTimerFire(gen)
+	})
+	d.mu.Unlock()
+}
+
+func TouchTurnTimeout(ctx context.Context) {
+	if ctx == nil {
+		return
+	}
+	for d, _ := ctx.Value(pausableDeadlineCtxKey{}).(*pausableDeadline); d != nil; d = d.parent {
+		d.touch()
+	}
 }
 
 func PauseTurnTimeout(ctx context.Context) func() {

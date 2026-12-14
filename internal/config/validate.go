@@ -719,8 +719,9 @@ func normalizeBot(b *BotConfig, cfg *HubConfig, expand bool) {
 	if b.ModelInherited {
 		b.Model = cfg.DefaultModelFor(b.Harness)
 	}
-	if b.TimeoutSec <= 0 {
-		b.TimeoutSec = 300
+	b.TimeoutInherited = b.TimeoutSec <= 0
+	if b.TimeoutInherited {
+		b.TimeoutSec = DefaultBotTimeoutSec
 	}
 	if b.Workspace == "" {
 		b.Workspace = filepath.Join("./workspaces", b.ID)

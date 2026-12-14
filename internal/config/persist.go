@@ -526,6 +526,9 @@ func SaveLocal(cfg *HubConfig) (string, error) {
 				if b.ModelInherited {
 					b.Model = ""
 				}
+				if b.TimeoutInherited {
+					b.TimeoutSec = 0
+				}
 				onDisk.Bots = append(onDisk.Bots, b)
 			}
 			return writeConfigLocked(cfg, target, onDisk)
@@ -541,6 +544,9 @@ func SaveLocal(cfg *HubConfig) (string, error) {
 		}
 		if bc.ModelInherited {
 			bc.Model = ""
+		}
+		if bc.TimeoutInherited {
+			bc.TimeoutSec = 0
 		}
 		toSave.Bots[i] = bc
 	}

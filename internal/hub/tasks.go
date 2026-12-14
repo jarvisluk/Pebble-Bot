@@ -3578,6 +3578,8 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 	}
 	if req.TimeoutSec > 0 {
 		bot.TimeoutSec = req.TimeoutSec
+	} else {
+		bot.TimeoutSec = effectiveBotTurnTimeoutSec(bot.TimeoutSec)
 	}
 	permMode := bot.EffectivePermissionMode()
 	if norm, err := config.NormalizePermissionMode(task.PermissionMode); err == nil && norm != "" {

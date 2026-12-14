@@ -1,6 +1,7 @@
 package harness
 
 import (
+	"bot-hub/internal/config"
 	"context"
 	"errors"
 	"testing"
@@ -163,5 +164,80 @@ func TestPausableTimeoutParentCancelWhilePaused(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("expected child pausable timeout to cancel immediately on parent cancel")
+	}
+}
+
+func TestIdlePausableTimeoutExtendsOnTouchAndCapsAtMax(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := NewIdlePausableTimeout(context.Background(), 80*time.Millisecond, 260*time.Millisecond)
+	defer cancel()
+
+	for i := 0; i < 4; i++ {
+		time.Sleep(35 * time.Millisecond)
+		TouchTurnTimeout(ctx)
+		if ctx.Err() != nil {
+			t.Fatalf("expected active idle timeout to stay alive on touch %d, got %v", i, ctx.Err())
+		}
+	}
+
+	select {
+	case <-ctx.Done():
+		if !errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			t.Fatalf("expected DeadlineExceeded after idle/cap, got %v", ctx.Err())
+		}
+	case <-time.After(time.Second):
+		t.Fatal("expected idle pausable timeout to expire after touches stopped")
+	}
+}
+
+func TestIdlePausableTimeoutPausePreservesCapAndIdle(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := NewIdlePausableTimeout(context.Background(), 70*time.Millisecond, 140*time.Millisecond)
+	defer cancel()
+
+	time.Sleep(25 * time.Millisecond)
+	resume := PauseTurnTimeout(ctx)
+	time.Sleep(160 * time.Millisecond)
+	if ctx.Err() != nil {
+		t.Fatalf("expected paused idle timeout not to expire, got %v", ctx.Err())
+	}
+	resume()
+
+	select {
+	case <-ctx.Done():
+		if !errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			t.Fatalf("expected DeadlineExceeded after resume, got %v", ctx.Err())
+		}
+	case <-time.After(time.Second):
+		t.Fatal("expected idle timeout to expire after resume")
+	}
+}
+
+func TestPrepareTurnTimeoutUpdatesBotTimeoutAndWrapsProgress(t *testing.T) {
+	t.Parallel()
+	var gotText, gotThought, gotTool string
+	var gotPlan PlanProgress
+	turnCtx, wrapped, cancel := prepareTurnTimeout(context.Background(), RunOptions{
+		Bot:        config.BotConfig{ID: "forge", TimeoutSec: 300, PermissionMode: config.PermissionModeAuto},
+		OnQuestion: func(context.Context, QuestionRequest) (QuestionResponse, error) { return QuestionResponse{}, nil },
+		OnText:     func(s string) { gotText = s },
+		OnThought:  func(s string) { gotThought = s },
+		OnToolUse:  func(s string) { gotTool = s },
+		OnPlan:     func(p PlanProgress) { gotPlan = p },
+	})
+	defer cancel()
+
+	if wrapped.Bot.TimeoutSec != approvalTurnMinTimeoutSec {
+		t.Fatalf("wrapped.Bot.TimeoutSec = %d, want %d", wrapped.Bot.TimeoutSec, approvalTurnMinTimeoutSec)
+	}
+	if dl, ok := turnCtx.Deadline(); !ok || time.Until(dl) < 890*time.Second {
+		t.Fatalf("expected effective deadline >= 890s, ok=%v rem=%v", ok, time.Until(dl))
+	}
+	wrapped.OnText("hi")
+	wrapped.OnThought("thinking")
+	wrapped.OnToolUse("exec")
+	wrapped.OnPlan(PlanProgress{Done: 1, Total: 2, Current: "build"})
+	if gotText != "hi" || gotThought != "thinking" || gotTool != "exec" || gotPlan.Current != "build" {
+		t.Fatalf("wrapped callbacks did not forward: text=%q thought=%q tool=%q plan=%+v", gotText, gotThought, gotTool, gotPlan)
 	}
 }

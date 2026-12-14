@@ -236,13 +236,40 @@ struct ChatErrorCard: View {
     @State private var showDetail = false
     @State private var copied = false
     @State private var copyFeedbackSeq = 0
+    @State private var formContentHeight: CGFloat = 0
+    @State private var headerHeight: CGFloat = 52
 
     private var parsed: ParsedChatError { parseChatError(text) }
+
+    private func estimatedPopoverHeight(info: ParsedChatError, meta: String) -> CGFloat {
+        let rawLines = info.raw.split(separator: "\n", omittingEmptySubsequences: false).reduce(0) { acc, line in
+            acc + max(1, Int(ceil(Double(max(1, line.count)) / 54.0)))
+        }
+        var bodyHeight = CGFloat(max(1, rawLines)) * 16 + 22
+        if info.hasDetails || !meta.isEmpty {
+            var metaSection: CGFloat = 22
+            if !meta.isEmpty { metaSection += 26 }
+            if info.hasDetails {
+                let sumLines = max(1, Int(ceil(Double(max(1, info.summary.count)) / 42.0)))
+                metaSection += CGFloat(sumLines) * 19 + 8
+            }
+            bodyHeight += metaSection + 22
+        }
+        return min(max(headerHeight + 8 + bodyHeight + 14, 106), 460)
+    }
+
+    private func resolvedPopoverHeight(info: ParsedChatError, meta: String) -> CGFloat {
+        if formContentHeight > 0 {
+            return min(max(headerHeight + formContentHeight, 106), 460)
+        }
+        return estimatedPopoverHeight(info: info, meta: meta)
+    }
 
     var body: some View {
         let info = parsed
         let meta = [info.source, info.code].compactMap { $0 }.joined(separator: " · ")
         let pillText = info.summary.isEmpty ? hub.t("chatErrorTitle") : info.summary
+        let popoverHeight = resolvedPopoverHeight(info: info, meta: meta)
 
         Button {
             showDetail = true
@@ -294,6 +321,9 @@ struct ChatErrorCard: View {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
                         copied = false
                     }
+                },
+                onHeaderHeightChange: { height in
+                    headerHeight = height
                 }
             ) {
                 Form {
@@ -328,9 +358,19 @@ struct ChatErrorCard: View {
                             .textSelection(.enabled)
                     }
                 }
-                .hubForm()
+                .hubForm(compactBottom: true) { height in
+                    formContentHeight = height
+                }
             }
-            .frame(minWidth: compact ? nil : 320, idealWidth: compact ? nil : 440, maxWidth: compact ? nil : 480, minHeight: compact ? nil : 280, idealHeight: compact ? nil : 420, maxHeight: compact ? nil : 520)
+            .frame(
+                minWidth: compact ? nil : 320,
+                idealWidth: compact ? nil : 420,
+                maxWidth: compact ? nil : 460,
+                minHeight: compact ? nil : popoverHeight,
+                idealHeight: compact ? nil : popoverHeight,
+                maxHeight: compact ? nil : 460
+            )
+            .hubCompactFitDetents(compact, height: popoverHeight + 24)
             .environment(\.palette, p)
             .environment(\.colorScheme, p.dark ? .dark : .light)
             .environment(\.hubCompact, compact)
@@ -339,7 +379,10 @@ struct ChatErrorCard: View {
         .frame(maxWidth: .infinity, alignment: .center)
         .padding(.vertical, inSidebar ? 4 : 6)
         .onChange(of: showDetail) { _, open in
-            if !open { copied = false }
+            if !open {
+                copied = false
+                formContentHeight = 0
+            }
         }
     }
 }
