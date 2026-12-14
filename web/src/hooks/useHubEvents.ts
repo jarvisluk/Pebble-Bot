@@ -697,6 +697,13 @@ export function useHubEvents(opts: UseHubEventsOpts) {
       optsRef.current.setLanJoinRequests?.((prev) => prev.filter((item) => item.id !== payload.id));
     });
 
+    on('mesh_invite_used', ({ payload }: { payload?: import('../types').MeshInviteUsedEvent }) => {
+      if (!payload?.inviteId) return;
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('pebble:mesh_invite_used', { detail: payload }));
+      }
+    });
+
     on('cluster_handback', () => {
       optsRef.current.setClusterRefreshSeq?.((n) => n + 1);
     });

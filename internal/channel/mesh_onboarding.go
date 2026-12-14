@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -34,11 +35,24 @@ type meshInviteRecord struct {
 	URI         string    `json:"uri"`
 	MeshLink    string    `json:"meshLink,omitempty"`
 	TailcatLink string    `json:"tailcatLink,omitempty"`
+	Channels    []string  `json:"channels,omitempty"`
 	QRURL       string    `json:"qrUrl"`
 	CreatedAt   time.Time `json:"createdAt"`
 	ExpiresAt   time.Time `json:"expiresAt"`
 	MaxUses     int       `json:"maxUses"`
 	UsedCount   int       `json:"usedCount"`
+}
+
+type meshInviteUsedEvent struct {
+	InviteID      string `json:"inviteId"`
+	DeviceName    string `json:"deviceName"`
+	OS            string `json:"os,omitempty"`
+	Role          string `json:"role,omitempty"`
+	UsedCount     int    `json:"usedCount"`
+	MaxUses       int    `json:"maxUses"`
+	RemainingUses int    `json:"remainingUses"`
+	Exhausted     bool   `json:"exhausted"`
+	JoinedAt      string `json:"joinedAt"`
 }
 
 type meshJoinBootstrap struct {
@@ -553,6 +567,17 @@ func (s *HTTPServer) handleMeshInvitesCreate(w http.ResponseWriter, r *http.Requ
 		Name:        s.localDeviceDisplayName(),
 		MeshID:      s.meshFingerprint(),
 	}
+	var channels []string
+	if len(addrs) > 0 {
+		channels = append(channels, "lan")
+	}
+	if tcAddr != "" {
+		channels = append(channels, "tailcat")
+	}
+	if relay != "" {
+		channels = append(channels, "relay")
+	}
+
 	uri := mesh.FormatInviteURI(invPayload)
 	now := time.Now().UTC()
 	rec := &meshInviteRecord{
@@ -561,6 +586,7 @@ func (s *HTTPServer) handleMeshInvitesCreate(w http.ResponseWriter, r *http.Requ
 		URI:         uri,
 		MeshLink:    invPayload.PrimaryMeshLink(),
 		TailcatLink: tcLink,
+		Channels:    channels,
 		QRURL:       "/api/mesh/invites/inv_" + idTok + "/qr.png",
 		CreatedAt:   now,
 		ExpiresAt:   now.Add(ttl),
@@ -588,6 +614,9 @@ func (s *HTTPServer) handleMeshInvitesList(w http.ResponseWriter, _ *http.Reques
 		out = append(out, *inv)
 	}
 	s.meshOnboard.mu.Unlock()
+	sort.Slice(out, func(i, j int) bool {
+		return out[i].CreatedAt.After(out[j].CreatedAt)
+	})
 	writeJSON(w, http.StatusOK, map[string]any{"invites": out})
 }
 
@@ -1009,6 +1038,7 @@ func (s *HTTPServer) handleMeshJoin(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	var usedEvent *meshInviteUsedEvent
 	if !bearerAuthorized {
 		now := time.Now().UTC()
 		s.meshOnboard.mu.Lock()
@@ -1029,8 +1059,28 @@ func (s *HTTPServer) handleMeshJoin(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		matched.UsedCount++
-		if matched.UsedCount >= matched.MaxUses {
+		remaining := matched.MaxUses - matched.UsedCount
+		if remaining < 0 {
+			remaining = 0
+		}
+		exhausted := matched.UsedCount >= matched.MaxUses
+		if exhausted {
 			delete(s.meshOnboard.invites, matched.ID)
+		}
+		devName := strings.TrimSpace(body.Name)
+		if devName == "" {
+			devName = "New Device"
+		}
+		usedEvent = &meshInviteUsedEvent{
+			InviteID:      matched.ID,
+			DeviceName:    devName,
+			OS:            strings.TrimSpace(body.OS),
+			Role:          normalizeJoinRole(body.Role),
+			UsedCount:     matched.UsedCount,
+			MaxUses:       matched.MaxUses,
+			RemainingUses: remaining,
+			Exhausted:     exhausted,
+			JoinedAt:      now.Format(time.RFC3339),
 		}
 		s.meshOnboard.mu.Unlock()
 	}
@@ -1050,6 +1100,10 @@ func (s *HTTPServer) handleMeshJoin(w http.ResponseWriter, r *http.Request) {
 	}
 	if peerIDStr != "" {
 		s.registerJoinedMeshPeer(peerIDStr, strings.TrimSpace(body.Name), role, tier, body.ListenAddrs)
+	}
+
+	if usedEvent != nil {
+		s.hub.BroadcastEvent("mesh_invite_used", "", usedEvent)
 	}
 
 	bs := s.buildMeshBootstrapPayload(role)

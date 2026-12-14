@@ -25,6 +25,8 @@ struct SettingsNetworkTab: View {
     @State private var meshInvite: MeshInviteRecord?
     @State private var meshInviteQRData: Data?
     @State private var meshInviteBusy = false
+    @State private var meshInviteNow = Date()
+    @State private var meshInvitePairedName = ""
     @ScaledMetric(relativeTo: .caption) private var dotSize: CGFloat = 8
 
     private var hostColor: Color {
@@ -133,10 +135,30 @@ struct SettingsNetworkTab: View {
             .task(id: "\(hub.tailcat?.state ?? "")|\(hub.tailcat?.link ?? "")") {
                 if hub.tailcat?.state == "ready",
                    let inv = meshInvite,
-                   !inv.uri.contains("&tc="),
-                   !inv.uri.contains("?tc="),
+                   !inv.effectiveChannels.contains("tailcat"),
                    !meshInviteBusy {
-                    await generateMeshInvite()
+                    await ensureMeshInvite(forceNew: true)
+                }
+            }
+            .task(id: meshInvite?.id ?? "") {
+                guard meshInvite != nil else { return }
+                while !Task.isCancelled {
+                    meshInviteNow = Date()
+                    try? await Task.sleep(for: .seconds(1))
+                }
+            }
+            .onChange(of: hub.lastMeshInviteUsed?.joinedAt ?? "") { _, _ in
+                guard let ev = hub.lastMeshInviteUsed else { return }
+                let displayName = ev.deviceName.trimmingCharacters(in: .whitespacesAndNewlines)
+                meshInvitePairedName = displayName.isEmpty ? "Device" : displayName
+                if var inv = meshInvite, inv.id == ev.inviteId {
+                    if ev.exhausted || ev.remainingUses <= 0 {
+                        Task { await ensureMeshInvite(forceNew: true) }
+                    } else {
+                        inv.usedCount = ev.usedCount
+                        if ev.maxUses > 0 { inv.maxUses = ev.maxUses }
+                        meshInvite = inv
+                    }
                 }
             }
             .task(id: "poll|\(hub.tailcat?.state ?? "")|\(hub.hostTailscale?.state ?? "")") {
@@ -222,9 +244,84 @@ struct SettingsNetworkTab: View {
     @ViewBuilder
     private var meshInviteSection: some View {
         if hub.isConnected {
+            let tcState = hub.tailcat?.state ?? "disabled"
+            let inv = meshInvite
+            let remainingSec: Int = {
+                guard let exp = inv?.expiresAtDate else { return 0 }
+                return max(0, Int(exp.timeIntervalSince(meshInviteNow).rounded(.down)))
+            }()
+            let isExpired = inv != nil && inv?.expiresAtDate != nil && remainingSec <= 0
+
             Section {
-                if let inv = meshInvite {
+                if let inv {
                     qrCardView(meshInviteQRData)
+
+                    FlowLayout(spacing: 6) {
+                        ForEach(inv.effectiveChannels, id: \.self) { ch in
+                            let (label, bg, fg): (String, Color, Color) = {
+                                switch ch {
+                                case "tailcat": return (hub.t("meshInviteChannelTailcat"), p.sage, p.sageInk)
+                                case "relay": return (hub.t("meshInviteChannelRelay"), p.s2, p.text2)
+                                default: return (hub.t("meshInviteChannelLan"), p.s2, p.text2)
+                                }
+                            }()
+                            Tag(text: label, bg: bg, fg: fg)
+                        }
+                        if isExpired {
+                            Tag(text: hub.t("meshInviteExpired"), bg: p.s2, fg: p.danger)
+                        } else if inv.expiresAtDate != nil {
+                            let mins = remainingSec / 60
+                            let secs = remainingSec % 60
+                            let timeStr = String(format: "%d:%02d", mins, secs)
+                            Tag(
+                                text: hub.t("meshInviteCountdown", ["time": timeStr, "left": "\(inv.remainingUses)"]),
+                                bg: p.s2,
+                                fg: p.text2
+                            )
+                        }
+                    }
+
+                    if !meshInvitePairedName.isEmpty {
+                        HStack(spacing: 6) {
+                            Image(systemName: "checkmark.circle.fill")
+                                .foregroundStyle(p.sageInk)
+                                .accessibilityHidden(true)
+                            Text(hub.t("meshInviteJoinedBanner", ["name": meshInvitePairedName]))
+                                .font(AppFont.font(.secondary, weight: .medium))
+                                .foregroundStyle(p.sageInk)
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(p.sage, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+
+                    if !inv.effectiveChannels.contains("tailcat") && tcState != "ready" && tcState != "connecting" {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(hub.t("meshInviteLanOnlyHint"))
+                                .font(AppFont.font(.caption))
+                                .foregroundStyle(.secondary)
+                            Button(hub.t("meshInviteEnableRemote")) {
+                                selectionFeedbackSeq += 1
+                                run("tc:toggle", "opFailed") {
+                                    var body: [String: Any] = ["enabled": true]
+                                    let tok = tcTokenIn.trimmingCharacters(in: .whitespacesAndNewlines)
+                                    if !tok.isEmpty { body["apiToken"] = tok }
+                                    let res = try await hub.setTailcat(body)
+                                    tcTokenIn = ""
+                                    if let issued = res.apiToken, !issued.isEmpty {
+                                        tcTokenVal = issued
+                                        tcTokenShow = true
+                                    }
+                                    return nil
+                                }
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(platformControlSize)
+                            .disabled(busy == "tc:toggle")
+                        }
+                    }
+
                     Text(inv.uri)
                         .font(AppFont.font(.caption, design: .monospaced))
                         .foregroundStyle(.secondary)
@@ -241,7 +338,7 @@ struct SettingsNetworkTab: View {
                         .hubProminentForeground()
                         .controlSize(platformControlSize)
                         Button(hub.t("meshInviteRefresh")) {
-                            Task { await generateMeshInvite() }
+                            Task { await ensureMeshInvite(forceNew: true) }
                         }
                         .buttonStyle(.bordered)
                         .controlSize(platformControlSize)
@@ -250,7 +347,7 @@ struct SettingsNetworkTab: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 } else {
                     Button {
-                        Task { await generateMeshInvite() }
+                        Task { await ensureMeshInvite(forceNew: false) }
                     } label: {
                         HStack(spacing: 8) {
                             if meshInviteBusy {
@@ -268,18 +365,25 @@ struct SettingsNetworkTab: View {
             } header: {
                 Text(hub.t("meshInviteTitle"))
             } footer: {
-                Text(meshInvite == nil ? hub.t("meshInviteSub") : hub.t("meshInviteExpires"))
+                Text(hub.t("meshInviteSub"))
             }
         }
     }
 
-    private func generateMeshInvite() async {
+    private func ensureMeshInvite(forceNew: Bool) async {
         meshInviteBusy = true
         error = ""
         defer { meshInviteBusy = false }
         do {
-            let inv = try await hub.createMeshInvite()
+            let requireTailcat = hub.tailcat?.state == "ready"
+            let inv: MeshInviteRecord
+            if forceNew {
+                inv = try await hub.createMeshInvite()
+            } else {
+                inv = try await hub.ensureActiveMeshInvite(requireTailcat: requireTailcat)
+            }
             meshInvite = inv
+            meshInviteNow = Date()
             meshInviteQRData = await hub.fetchMeshInviteQRData(inv)
         } catch {
             self.error = errText(error, hub.t("opFailed"))
@@ -740,6 +844,9 @@ struct SettingsNetworkTab: View {
         _ = await (s, m, tc, ht)
         if tsHostnameIn.isEmpty, let hn = hub.hostTailscale?.hostname, !hn.isEmpty { tsHostnameIn = hn }
         if tsControlUrlIn.isEmpty, let cu = hub.hostTailscale?.controlUrl, !cu.isEmpty { tsControlUrlIn = cu }
+        if meshInvite == nil && !meshInviteBusy {
+            await ensureMeshInvite(forceNew: false)
+        }
     }
 
     private func run(_ key: String, _ fail: String, _ op: @escaping () async throws -> String?) {

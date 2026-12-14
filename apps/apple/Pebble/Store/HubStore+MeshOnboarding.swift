@@ -9,11 +9,47 @@ struct MeshInviteRecord: Identifiable, Codable, Equatable {
     var uri: String
     var meshLink: String? = nil
     var tailcatLink: String? = nil
+    var channels: [String]? = nil
     var qrUrl: String
     var createdAt: String? = nil
     var expiresAt: String? = nil
     var maxUses: Int? = nil
     var usedCount: Int? = nil
+
+    var effectiveChannels: [String] {
+        if let channels, !channels.isEmpty { return channels }
+        var out: [String] = []
+        if uri.contains("a=") { out.append("lan") }
+        if uri.contains("tc=") { out.append("tailcat") }
+        if uri.contains("r=") { out.append("relay") }
+        return out
+    }
+
+    var remainingUses: Int {
+        max(0, (maxUses ?? 1) - (usedCount ?? 0))
+    }
+
+    var expiresAtDate: Date? {
+        guard let raw = expiresAt, !raw.isEmpty else { return nil }
+        let f1 = ISO8601DateFormatter()
+        f1.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let d = f1.date(from: raw) { return d }
+        let f2 = ISO8601DateFormatter()
+        f2.formatOptions = [.withInternetDateTime]
+        return f2.date(from: raw)
+    }
+}
+
+struct MeshInviteUsedEvent: Codable, Equatable, Sendable {
+    var inviteId: String
+    var deviceName: String
+    var os: String? = nil
+    var role: String? = nil
+    var usedCount: Int
+    var maxUses: Int
+    var remainingUses: Int
+    var exhausted: Bool
+    var joinedAt: String? = nil
 }
 
 struct LANJoinRequestView: Identifiable, Codable, Equatable {
@@ -151,12 +187,32 @@ func randomHexNonce(_ byteCount: Int = 16) -> String {
 }
 
 extension HubStore {
+    func listMeshInvites() async -> [MeshInviteRecord] {
+        struct ListResp: Codable { var invites: [MeshInviteRecord]? }
+        let resp: ListResp? = try? await api.call("/api/mesh/invites")
+        return resp?.invites ?? []
+    }
+
     func createMeshInvite(ttlSeconds: Int = 600, maxUses: Int = 3) async throws -> MeshInviteRecord {
         try await api.call(
             "/api/mesh/invites",
             method: "POST",
             body: ["ttlSeconds": ttlSeconds, "maxUses": maxUses]
         )
+    }
+
+    func ensureActiveMeshInvite(requireTailcat: Bool) async throws -> MeshInviteRecord {
+        let now = Date()
+        let existing = await listMeshInvites()
+        if let reusable = existing.first(where: { inv in
+            guard inv.remainingUses > 0 else { return false }
+            if let exp = inv.expiresAtDate, exp.timeIntervalSince(now) < 45 { return false }
+            if requireTailcat && !inv.effectiveChannels.contains("tailcat") { return false }
+            return true
+        }) {
+            return reusable
+        }
+        return try await createMeshInvite()
     }
 
     func fetchMeshInviteQRData(_ invite: MeshInviteRecord) async -> Data? {
@@ -230,27 +286,28 @@ extension HubStore {
         ]
 
         var lastErr: Error = HubError(message: t("connFailed"))
-        for cand in candidates {
+        for (idx, cand) in candidates.enumerated() {
+            let hasMore = idx + 1 < candidates.count
+            let isDirectLAN = cand.lowercased().hasPrefix("mesh://") && cand.contains("@")
+            let timeoutNs: UInt64? = hasMore ? (isDirectLAN ? 2_500_000_000 : 6_000_000_000) : nil
             do {
-                let tun = try await Tunnel.start(link: cand, token: "")
-                let joinAPI = APIClient(base: tun.url, token: "")
-                struct JoinResp: Codable {
-                    var ok: Bool?
-                    var bootstrap: MeshJoinBootstrap
-                }
-                let resp: JoinResp = try await joinAPI.call("/api/mesh/join", method: "POST", body: bodyObj)
+                let (resp, usedCand) = try await attemptJoinCandidate(
+                    cand: cand,
+                    bodyObj: bodyObj,
+                    timeoutNs: timeoutNs
+                )
                 var bs = resp.bootstrap
-                let usedTailcatFallback = cand.lowercased().hasPrefix("tailcat://")
+                let usedTailcatFallback = usedCand.lowercased().hasPrefix("tailcat://")
                 let primaryAddr: String
                 if usedTailcatFallback {
-                    primaryAddr = cand
+                    primaryAddr = usedCand
                     if !bs.meshLink.isEmpty {
                         var fb = bs.fallbackLinks ?? []
                         if !fb.contains(bs.meshLink) { fb.insert(bs.meshLink, at: 0) }
                         bs.fallbackLinks = fb
                     }
                 } else {
-                    primaryAddr = bs.meshLink.isEmpty ? cand : bs.meshLink
+                    primaryAddr = bs.meshLink.isEmpty ? usedCand : bs.meshLink
                 }
                 let tok = bs.token ?? ""
                 let hostLabel = label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -264,10 +321,47 @@ extension HubStore {
                 )
                 return
             } catch {
+                if let hubErr = error as? HubError,
+                   hubErr.code == "invalid_or_expired_invite" || hubErr.status == 401 || hubErr.unauthorized {
+                    throw HubError(message: t("meshInviteInvalidOrExpired"))
+                }
                 lastErr = error
             }
         }
         throw lastErr
+    }
+
+    private struct MeshJoinRespEnvelope: Codable {
+        var ok: Bool?
+        var bootstrap: MeshJoinBootstrap
+    }
+
+    private func attemptJoinCandidate(
+        cand: String,
+        bodyObj: [String: Any],
+        timeoutNs: UInt64?
+    ) async throws -> (MeshJoinRespEnvelope, String) {
+        let runAttempt: @Sendable () async throws -> (MeshJoinRespEnvelope, String) = {
+            let tun = try await Tunnel.start(link: cand, token: "")
+            let joinAPI = APIClient(base: tun.url, token: "")
+            let resp: MeshJoinRespEnvelope = try await joinAPI.call("/api/mesh/join", method: "POST", body: bodyObj)
+            return (resp, cand)
+        }
+        guard let timeoutNs else {
+            return try await runAttempt()
+        }
+        return try await withThrowingTaskGroup(of: (MeshJoinRespEnvelope, String).self) { group in
+            group.addTask { try await runAttempt() }
+            group.addTask {
+                try await Task.sleep(nanoseconds: timeoutNs)
+                throw HubError(message: "join candidate timed out")
+            }
+            defer { group.cancelAll() }
+            guard let first = try await group.next() else {
+                throw HubError(message: "join candidate failed")
+            }
+            return first
+        }
     }
 
     func requestMobileLANJoin(peer: LANDiscoveredPeer) async throws -> (pending: LANJoinPending, nonce: String, tunnelUrl: String) {

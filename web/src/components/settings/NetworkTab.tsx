@@ -344,7 +344,29 @@ export const NetworkTab: React.FC<NetworkTabProps> = ({
           document.getElementById('sDeviceHarnessesGroup')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
         }}
       />
-      <MeshInviteCard lang={lang} onToast={onToast} />
+      <MeshInviteCard
+        active={active}
+        tailcatState={tailcat?.state}
+        remoteBusy={remoteBusy}
+        onEnableRemote={() => {
+          void (async () => {
+            setRemoteBusy(true);
+            setRemoteErr('');
+            try {
+              const body: Record<string, unknown> = { enabled: true };
+              if (remoteTokenIn.trim()) body.apiToken = remoteTokenIn.trim();
+              applyTailcatState(await api<TailcatStatus>('/api/tailcat', { method: 'POST', body }));
+              onToast(t('remoteEnabledToast'));
+            } catch (e) {
+              if (e instanceof Error && e.message !== 'unauthorized') setRemoteErr(e.message);
+            } finally {
+              setRemoteBusy(false);
+            }
+          })();
+        }}
+        lang={lang}
+        onToast={onToast}
+      />
       <DeviceHarnessesCard
         active={active}
         peers={meshPeers}

@@ -33,6 +33,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -58,6 +59,7 @@ import ai.pebble.android.data.MeshPeerItem
 import ai.pebble.android.data.PebbleStore
 import ai.pebble.android.data.buildPairingLink
 import ai.pebble.android.data.createMeshInvite
+import ai.pebble.android.data.ensureActiveMeshInvite
 import ai.pebble.android.data.errText
 import ai.pebble.android.data.fetchMeshInviteQR
 import ai.pebble.android.data.maskedPairingLink
@@ -104,12 +106,33 @@ fun NetworkSettingsTab(
     var meshInvite by remember { mutableStateOf<MeshInviteRecord?>(null) }
     var meshInviteQR by remember { mutableStateOf<ByteArray?>(null) }
     var meshInviteBusy by remember { mutableStateOf(false) }
+    var meshInviteNowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    var meshInvitePairedName by remember { mutableStateOf("") }
 
     var tsAdvOpen by remember { mutableStateOf(false) }
     var tsHostnameIn by remember { mutableStateOf("") }
     var tsAuthKeyIn by remember { mutableStateOf("") }
     var tsControlUrlIn by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf("") }
+
+    suspend fun ensureMeshInvite(forceNew: Boolean) {
+        if (!store.isConnected || meshInviteBusy) return
+        meshInviteBusy = true
+        onError("")
+        try {
+            val created = store.ensureActiveMeshInvite(
+                requireTailcat = store.tailcat?.state == "ready",
+                forceNew = forceNew,
+            )
+            meshInvite = created
+            meshInviteNowMs = System.currentTimeMillis()
+            meshInviteQR = store.fetchMeshInviteQR(created)
+        } catch (e: Throwable) {
+            onError(errText(e, store.t("opFailed")))
+        } finally {
+            meshInviteBusy = false
+        }
+    }
 
     suspend fun loadAll() {
         store.refreshMobileTailscale(includePeers = false)
@@ -126,6 +149,9 @@ fun NetworkSettingsTab(
         }
         if (tsHostnameIn.isEmpty()) store.hostTailscale?.hostname?.takeIf { it.isNotEmpty() }?.let { tsHostnameIn = it }
         if (tsControlUrlIn.isEmpty()) store.hostTailscale?.controlUrl?.takeIf { it.isNotEmpty() }?.let { tsControlUrlIn = it }
+        if (meshInvite == null && !meshInviteBusy) {
+            ensureMeshInvite(forceNew = false)
+        }
     }
 
     fun runOp(key: String, failKey: String, op: suspend () -> String?) {
@@ -180,17 +206,34 @@ fun NetworkSettingsTab(
         if (store.isConnected &&
             store.tailcat?.state == "ready" &&
             inv != null &&
-            !inv.uri.contains("&tc=") &&
-            !inv.uri.contains("?tc=") &&
+            !inv.effectiveChannels.contains("tailcat") &&
             !meshInviteBusy
         ) {
-            meshInviteBusy = true
-            runCatching {
-                val created = store.createMeshInvite()
-                meshInvite = created
-                meshInviteQR = store.fetchMeshInviteQR(created)
+            ensureMeshInvite(forceNew = true)
+        }
+    }
+
+    LaunchedEffect(meshInvite?.id) {
+        if (meshInvite == null) return@LaunchedEffect
+        while (true) {
+            meshInviteNowMs = System.currentTimeMillis()
+            delay(1000)
+        }
+    }
+
+    LaunchedEffect(store.lastMeshInviteUsed?.joinedAt) {
+        val ev = store.lastMeshInviteUsed ?: return@LaunchedEffect
+        meshInvitePairedName = ev.deviceName.trim().ifEmpty { "Device" }
+        val inv = meshInvite
+        if (inv != null && inv.id == ev.inviteId) {
+            if (ev.exhausted || ev.remainingUses <= 0) {
+                ensureMeshInvite(forceNew = true)
+            } else {
+                meshInvite = inv.copy(
+                    usedCount = ev.usedCount,
+                    maxUses = if (ev.maxUses > 0) ev.maxUses else inv.maxUses,
+                )
             }
-            meshInviteBusy = false
         }
     }
 
@@ -363,15 +406,97 @@ fun NetworkSettingsTab(
     }
 
     if (store.isConnected) {
+        val inv = meshInvite
+        val expMs = inv?.expiresAtEpochMs
+        val remainingSec = if (expMs != null) maxOf(0L, (expMs - meshInviteNowMs) / 1000L).toInt() else 0
+        val isExpired = inv != null && expMs != null && remainingSec <= 0
+        val tcCurState = store.tailcat?.state ?: "disabled"
+
         SectionHeader(store.t("meshInviteTitle"))
         SectionCard {
             Column(
                 modifier = Modifier.padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                val inv = meshInvite
                 if (inv != null) {
                     QrImageCard(meshInviteQR)
+
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        for (ch in inv.effectiveChannels) {
+                            val (label, bg, fg) = when (ch) {
+                                "tailcat" -> Triple(store.t("meshInviteChannelTailcat"), p.sage, p.sageInk)
+                                "relay" -> Triple(store.t("meshInviteChannelRelay"), p.s2, p.text2)
+                                else -> Triple(store.t("meshInviteChannelLan"), p.s2, p.text2)
+                            }
+                            TagPill(text = label, bg = bg, fg = fg)
+                        }
+                        if (isExpired) {
+                            TagPill(text = store.t("meshInviteExpired"), bg = p.s2, fg = p.danger)
+                        } else if (expMs != null) {
+                            val mins = remainingSec / 60
+                            val secs = remainingSec % 60
+                            val timeStr = "%d:%02d".format(mins, secs)
+                            TagPill(
+                                text = store.t(
+                                    "meshInviteCountdown",
+                                    mapOf("time" to timeStr, "left" to inv.remainingUses),
+                                ),
+                                bg = p.s2,
+                                fg = p.text2,
+                            )
+                        }
+                    }
+
+                    if (meshInvitePairedName.isNotEmpty()) {
+                        Surface(
+                            color = p.sage,
+                            shape = PebbleDimens.rowShape,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                text = store.t("meshInviteJoinedBanner", mapOf("name" to meshInvitePairedName)),
+                                color = p.sageInk,
+                                fontSize = PebbleFont.secondary,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            )
+                        }
+                    }
+
+                    if (!inv.effectiveChannels.contains("tailcat") && tcCurState != "ready" && tcCurState != "connecting") {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = store.t("meshInviteLanOnlyHint"),
+                                color = p.text2,
+                                fontSize = PebbleFont.caption,
+                            )
+                            OutlinedButton(
+                                onClick = {
+                                    runOp("tc:toggle", "opFailed") {
+                                        val body = mutableMapOf<String, Any?>("enabled" to true)
+                                        val tok = tcTokenIn.trim()
+                                        if (tok.isNotEmpty()) body["apiToken"] = tok
+                                        val res = store.setTailcat(body)
+                                        tcTokenIn = ""
+                                        res.apiToken?.takeIf { it.isNotEmpty() }?.let { issued ->
+                                            tcTokenVal = issued
+                                            tcTokenShow = true
+                                        }
+                                        null
+                                    }
+                                },
+                                enabled = busy != "tc:toggle",
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                            ) {
+                                Text(store.t("meshInviteEnableRemote"), color = p.text, fontSize = PebbleFont.secondary)
+                            }
+                        }
+                    }
+
                     SelectionContainer {
                         Text(
                             text = inv.uri,
@@ -388,20 +513,7 @@ fun NetworkSettingsTab(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         OutlinedButton(
-                            onClick = {
-                                scope.launch {
-                                    meshInviteBusy = true
-                                    onError("")
-                                    runCatching {
-                                        val created = store.createMeshInvite()
-                                        meshInvite = created
-                                        meshInviteQR = store.fetchMeshInviteQR(created)
-                                    }.onFailure {
-                                        onError(errText(it, store.t("opFailed")))
-                                    }
-                                    meshInviteBusy = false
-                                }
-                            },
+                            onClick = { scope.launch { ensureMeshInvite(forceNew = true) } },
                             enabled = !meshInviteBusy,
                         ) {
                             Text(store.t("meshInviteRefresh"), color = p.text, fontSize = PebbleFont.secondary)
@@ -418,20 +530,7 @@ fun NetworkSettingsTab(
                     }
                 } else {
                     Button(
-                        onClick = {
-                            scope.launch {
-                                meshInviteBusy = true
-                                onError("")
-                                runCatching {
-                                    val created = store.createMeshInvite()
-                                    meshInvite = created
-                                    meshInviteQR = store.fetchMeshInviteQR(created)
-                                }.onFailure {
-                                    onError(errText(it, store.t("opFailed")))
-                                }
-                                meshInviteBusy = false
-                            }
-                        },
+                        onClick = { scope.launch { ensureMeshInvite(forceNew = false) } },
                         enabled = !meshInviteBusy,
                         colors = ButtonDefaults.buttonColors(containerColor = p.accent, contentColor = p.onAccent),
                     ) {
@@ -444,7 +543,7 @@ fun NetworkSettingsTab(
                 }
             }
         }
-        SectionFooter(if (meshInvite == null) store.t("meshInviteSub") else store.t("meshInviteExpires"))
+        SectionFooter(store.t("meshInviteSub"))
     }
 
     val tcState = store.tailcat?.state ?: "disabled"

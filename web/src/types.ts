@@ -587,6 +587,20 @@ export interface MeshInviteRecord {
   expiresAt: string;
   maxUses: number;
   usedCount: number;
+  revoked?: boolean;
+  channels?: string[];
+}
+
+export interface MeshInviteUsedEvent {
+  inviteId: string;
+  deviceName?: string;
+  os?: string;
+  role?: string;
+  usedCount: number;
+  maxUses: number;
+  remainingUses: number;
+  exhausted?: boolean;
+  joinedAt?: string;
 }
 
 export interface LANDiscoveredPeer {
