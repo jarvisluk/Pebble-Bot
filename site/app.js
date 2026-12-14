@@ -485,26 +485,53 @@ async function fetchLatestRelease() {
   }
 }
 
-// Hero BOT parade: all 6 pebbles line up in a horizontal row above the title, then hop one by one to their home spots
+// Hero BOT parade: pure black-screen intro -> enlarged 6 BOTs line up dead-center -> background text slowly fades in -> BOTs hop out to their home spots
 function initHeroPebbleParade() {
+  const root = document.documentElement;
   const constellation = document.querySelector('.pebble-constellation');
-  if (!constellation) return;
+  const clearIntro = () => {
+    delete root.dataset.intro;
+  };
+
+  if (!constellation) {
+    clearIntro();
+    return;
+  }
+
   const reduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-  if (reduced || window.innerWidth <= 900 || typeof Element.prototype.animate !== 'function') return;
+  const skip = reduced || window.innerWidth <= 900 || typeof Element.prototype.animate !== 'function' || (location.hash && location.hash !== '#top');
+  if (skip) {
+    clearIntro();
+    return;
+  }
 
   const order = ['.flock-2', '.flock-1', '.flock-6', '.flock-4', '.flock-3', '.flock-5'];
   const items = order.map((sel) => constellation.querySelector(sel)).filter(Boolean);
-  if (items.length < 2) return;
+  if (items.length < 2) {
+    clearIntro();
+    return;
+  }
 
   const stageRect = constellation.getBoundingClientRect();
-  if (stageRect.width < 100) return;
+  if (stageRect.width < 100) {
+    clearIntro();
+    return;
+  }
 
+  root.dataset.intro = 'blackout';
+  constellation.classList.add('is-parading');
+
+  const PARADE_SCALE = 1.42;
   const cx = stageRect.width / 2;
-  const lineupY = -58; // Clean horizontal parade row right above the hero headline
-  const gap = Math.min(122, Math.max(88, (stageRect.width - 100) / items.length));
+  const lineupY = Math.round(stageRect.height * 0.42); // Dead-center of the opening screen
+  const gap = Math.min(156, Math.max(114, (stageRect.width - 56) / items.length));
   const halfSpan = (items.length - 1) / 2;
 
-  constellation.classList.add('is-parading');
+  // Beat 2: slowly fade in the background headline & chrome while the big BOTs stand center stage
+  const revealTimer = setTimeout(() => {
+    root.dataset.intro = 'reveal';
+  }, 740);
+
   const animations = [];
 
   items.forEach((el, i) => {
@@ -517,27 +544,26 @@ function initHeroPebbleParade() {
     const dx = Math.round(slotX - homeX);
     const dy = Math.round(slotY - homeY);
     const midX = Math.round(dx * 0.46);
-    const midY = Math.round(Math.min(dy, 0) - 96 - (i % 2) * 26);
-    const tilt = dx > 0 ? -16 : 16;
+    const midY = Math.round(Math.min(dy, 0) - 110 - (i % 2) * 28);
+    const tilt = dx > 0 ? -18 : 18;
 
-    const popDelay = i * 70;
-    const popPeak = popDelay + 170;
-    const popLand = popDelay + 310;
-    const hopStart = 760 + i * 115;
-    const hopDur = 680;
+    // Beat 1: pop in left-to-right on pure black screen -> Beat 2: stand center while text fades in -> Beat 3: hop to home spots
+    const popDelay = 60 + i * 70;
+    const popPeak = popDelay + 180;
+    const popLand = popDelay + 330;
+    const hopStart = 1480 + i * 115;
+    const hopDur = 700;
     const totalDur = hopStart + hopDur;
     const at = (ms) => Math.max(0, Math.min(1, ms / totalDur));
 
     const keyframes = [
-      { offset: 0, opacity: 0, transform: `translate(${dx}px, ${dy + 26}px) scale(0.22)` },
-      ...(popDelay > 0
-        ? [{ offset: at(popDelay), opacity: 0, transform: `translate(${dx}px, ${dy + 26}px) scale(0.22)` }]
-        : []),
-      { offset: at(popPeak), opacity: 1, transform: `translate(${dx}px, ${dy - 14}px) scale(1.14, 0.9)`, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' },
-      { offset: at(popLand), opacity: 1, transform: `translate(${dx}px, ${dy}px) scale(1, 1)` },
-      { offset: at(hopStart - 110), opacity: 1, transform: `translate(${dx}px, ${dy}px) scale(1, 1)` },
-      { offset: at(hopStart), opacity: 1, transform: `translate(${dx}px, ${dy + 11}px) scale(1.18, 0.82)`, easing: 'cubic-bezier(0.2, 0.9, 0.3, 1)' },
-      { offset: at(hopStart + hopDur * 0.42), opacity: 1, transform: `translate(${midX}px, ${midY}px) scale(0.92, 1.14) rotate(${tilt}deg)`, easing: 'cubic-bezier(0.32, 0, 0.22, 1)' },
+      { offset: 0, opacity: 0, transform: `translate(${dx}px, ${dy + 34}px) scale(0.18)` },
+      { offset: at(popDelay), opacity: 0, transform: `translate(${dx}px, ${dy + 34}px) scale(0.18)` },
+      { offset: at(popPeak), opacity: 1, transform: `translate(${dx}px, ${dy - 18}px) scale(${(PARADE_SCALE * 1.12).toFixed(2)}, ${(PARADE_SCALE * 0.92).toFixed(2)})`, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' },
+      { offset: at(popLand), opacity: 1, transform: `translate(${dx}px, ${dy}px) scale(${PARADE_SCALE})` },
+      { offset: at(hopStart - 120), opacity: 1, transform: `translate(${dx}px, ${dy - 4}px) scale(${(PARADE_SCALE * 1.03).toFixed(2)})` },
+      { offset: at(hopStart), opacity: 1, transform: `translate(${dx}px, ${dy + 14}px) scale(${(PARADE_SCALE * 1.14).toFixed(2)}, ${(PARADE_SCALE * 0.84).toFixed(2)})`, easing: 'cubic-bezier(0.2, 0.9, 0.3, 1)' },
+      { offset: at(hopStart + hopDur * 0.42), opacity: 1, transform: `translate(${midX}px, ${midY}px) scale(1.04, 1.24) rotate(${tilt}deg)`, easing: 'cubic-bezier(0.32, 0, 0.22, 1)' },
       { offset: at(hopStart + hopDur * 0.82), opacity: 1, transform: `translate(0px, 7px) scale(1.14, 0.86) rotate(${Math.round(-tilt * 0.25)}deg)`, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' },
       { offset: at(hopStart + hopDur * 0.93), opacity: 1, transform: 'translate(0px, -4px) scale(0.97, 1.04) rotate(0deg)' },
       { offset: 1, opacity: 1, transform: 'translate(0px, 0px) scale(1, 1) rotate(0deg)' },
@@ -548,7 +574,9 @@ function initHeroPebbleParade() {
   });
 
   Promise.all(animations).then(() => {
+    clearTimeout(revealTimer);
     constellation.classList.remove('is-parading');
+    clearIntro();
   });
 }
 

@@ -6,6 +6,23 @@
   <title>Pebble — Distributed Bot &amp; Multi-Agent Orchestration</title>
   <meta name="description" content="Pebble is a distributed bot built on multi-agent orchestration over your existing open- and closed-source harnesses, with synced multi-device workspaces, non-intrusive native remote desktop, and a built-in lightweight QUIC private mesh.">
   <link rel="icon" type="image/svg+xml" href="favicon.svg">
+  <script>
+    (function () {
+      var r = document.documentElement;
+      try {
+        var saved = localStorage.getItem('pebble.site.theme');
+        if (saved === 'dark' || saved === 'light') {
+          r.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) {
+          r.setAttribute('data-theme', 'dark');
+        }
+      } catch (e) {}
+      var reduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      if (!reduced && window.innerWidth > 900 && (!location.hash || location.hash === '#top')) {
+        r.dataset.intro = 'blackout';
+      }
+    })();
+  </script>
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
