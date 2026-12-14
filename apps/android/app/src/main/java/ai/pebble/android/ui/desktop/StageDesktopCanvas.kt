@@ -196,6 +196,7 @@ internal fun StageDesktopCanvas(
     standalone: Boolean = false,
     allTargets: List<DesktopTarget> = emptyList(),
     onSelectTarget: (String) -> Unit = {},
+    onSelectPreset: (String) -> Unit = {},
     onOpenAllScreens: () -> Unit = {},
     onDraftChange: (String) -> Unit,
     onCloseText: () -> Unit,
@@ -1338,15 +1339,15 @@ internal fun StageDesktopCanvas(
                     }
                 }
 
-                if (isFullscreen) {
-                    var targetMenuOpen by remember { mutableStateOf(false) }
+                run {
+                    var settingsMenuOpen by remember { mutableStateOf(false) }
                     Surface(
                         color = pillBg,
                         shape = RoundedCornerShape(16.dp),
                         shadowElevation = 6.dp,
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
-                            .displayCutoutPadding()
+                            .then(if (isFullscreen) Modifier.displayCutoutPadding() else Modifier)
                             .padding(12.dp),
                     ) {
                         Row(
@@ -1354,64 +1355,6 @@ internal fun StageDesktopCanvas(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(2.dp),
                         ) {
-                            if (standalone && allTargets.size > 1) {
-                                Box {
-                                    IconButton(
-                                        onClick = { targetMenuOpen = true },
-                                    ) {
-                                        Icon(
-                                            painter = painterResource(PebbleIcons.DesktopWindows),
-                                            contentDescription = store.t("botDesktopTarget"),
-                                            tint = pillMute,
-                                            modifier = Modifier.size(18.dp),
-                                        )
-                                    }
-                                    DropdownMenu(
-                                        expanded = targetMenuOpen,
-                                        onDismissRequest = { targetMenuOpen = false },
-                                        containerColor = p.card,
-                                    ) {
-                                        allTargets.forEach { tr ->
-                                            val lbl = tr.name?.trim().orEmpty().ifEmpty {
-                                                if (tr.id == "local") store.t("localDesktopName") else tr.id
-                                            }
-                                            DropdownMenuItem(
-                                                text = { Text(lbl, color = p.text, fontSize = PebbleFont.body) },
-                                                trailingIcon = {
-                                                    if (target == tr.id) {
-                                                        Icon(
-                                                            painter = painterResource(PebbleIcons.Check),
-                                                            contentDescription = null,
-                                                            tint = p.text,
-                                                            modifier = Modifier.size(16.dp),
-                                                        )
-                                                    }
-                                                },
-                                                onClick = {
-                                                    targetMenuOpen = false
-                                                    onSelectTarget(tr.id)
-                                                },
-                                            )
-                                        }
-                                        HorizontalDivider(color = p.s2)
-                                        DropdownMenuItem(
-                                            text = { Text(store.t("stageAllScreens"), color = p.text, fontSize = PebbleFont.body) },
-                                            leadingIcon = {
-                                                Icon(
-                                                    painter = painterResource(PebbleIcons.Devices),
-                                                    contentDescription = null,
-                                                    tint = p.text2,
-                                                    modifier = Modifier.size(18.dp),
-                                                )
-                                            },
-                                            onClick = {
-                                                targetMenuOpen = false
-                                                onOpenAllScreens()
-                                            },
-                                        )
-                                    }
-                                }
-                            }
                             IconButton(
                                 onClick = onToggleStreaming,
                             ) {
@@ -1460,81 +1403,139 @@ internal fun StageDesktopCanvas(
                                     )
                                 }
                             }
-                            IconButton(
-                                onClick = onExitFullscreen,
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(34.dp)
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(pillText),
-                                    contentAlignment = Alignment.Center,
+                            Box {
+                                IconButton(
+                                    onClick = { settingsMenuOpen = true },
                                 ) {
                                     Icon(
-                                        painter = painterResource(if (standalone) PebbleIcons.Close else PebbleIcons.CloseFullscreen),
-                                        contentDescription = store.t(if (standalone) "closeDesktop" else "deskExitFullscreen"),
-                                        tint = stageBg,
+                                        painter = painterResource(PebbleIcons.Tune),
+                                        contentDescription = store.t("settings"),
+                                        tint = pillMute,
                                         modifier = Modifier.size(18.dp),
                                     )
                                 }
+                                DropdownMenu(
+                                    expanded = settingsMenuOpen,
+                                    onDismissRequest = { settingsMenuOpen = false },
+                                    containerColor = p.card,
+                                ) {
+                                    if (activeTier == DesktopTransportTier.DEGRADED_POLLING && fallbackBitmap != null) {
+                                        DropdownMenuItem(
+                                            text = { Text(store.t("deskFrameModeLabel", mapOf("fps" to "$streamFps")), color = p.mute, fontSize = PebbleFont.secondary) },
+                                            enabled = false,
+                                            onClick = {},
+                                        )
+                                        HorizontalDivider(color = p.s2)
+                                    } else if (sessionState == DesktopSessionState.Streaming) {
+                                        val codecLabel = activeCodecLabel.ifEmpty { activeTier.displayCodec }
+                                        DropdownMenuItem(
+                                            text = { Text("$codecLabel · $streamFps fps", color = p.mute, fontSize = PebbleFont.secondary) },
+                                            enabled = false,
+                                            onClick = {},
+                                        )
+                                        HorizontalDivider(color = p.s2)
+                                    }
+                                    val presets = listOf(
+                                        "auto" to store.t("deskPresetAuto"),
+                                        "ultra" to store.t("deskPresetUltra"),
+                                        "high" to store.t("deskPresetHigh"),
+                                        "medium" to store.t("deskPresetMedium"),
+                                        "low" to store.t("deskPresetLow"),
+                                    )
+                                    presets.forEach { (id, lbl) ->
+                                        DropdownMenuItem(
+                                            text = { Text(lbl, color = p.text, fontSize = PebbleFont.body) },
+                                            trailingIcon = {
+                                                if (preset == id) {
+                                                    Icon(
+                                                        painter = painterResource(PebbleIcons.Check),
+                                                        contentDescription = null,
+                                                        tint = p.text,
+                                                        modifier = Modifier.size(16.dp),
+                                                    )
+                                                }
+                                            },
+                                            onClick = {
+                                                settingsMenuOpen = false
+                                                onSelectPreset(id)
+                                            },
+                                        )
+                                    }
+                                    if (allTargets.size > 1) {
+                                        HorizontalDivider(color = p.s2)
+                                        allTargets.forEach { tr ->
+                                            val lbl = tr.name?.trim().orEmpty().ifEmpty {
+                                                if (tr.id == "local") store.t("localDesktopName") else tr.id
+                                            }
+                                            DropdownMenuItem(
+                                                text = { Text(lbl, color = p.text, fontSize = PebbleFont.body) },
+                                                trailingIcon = {
+                                                    if (target == tr.id) {
+                                                        Icon(
+                                                            painter = painterResource(PebbleIcons.Check),
+                                                            contentDescription = null,
+                                                            tint = p.text,
+                                                            modifier = Modifier.size(16.dp),
+                                                        )
+                                                    }
+                                                },
+                                                onClick = {
+                                                    settingsMenuOpen = false
+                                                    onSelectTarget(tr.id)
+                                                },
+                                            )
+                                        }
+                                        if (standalone) {
+                                            HorizontalDivider(color = p.s2)
+                                            DropdownMenuItem(
+                                                text = { Text(store.t("stageAllScreens"), color = p.text, fontSize = PebbleFont.body) },
+                                                leadingIcon = {
+                                                    Icon(
+                                                        painter = painterResource(PebbleIcons.Devices),
+                                                        contentDescription = null,
+                                                        tint = p.text2,
+                                                        modifier = Modifier.size(18.dp),
+                                                    )
+                                                },
+                                                onClick = {
+                                                    settingsMenuOpen = false
+                                                    onOpenAllScreens()
+                                                },
+                                            )
+                                        }
+                                    }
+                                }
                             }
-                        }
-                    }
-                } else if (isCompact && !showText &&
-                    (sessionState == DesktopSessionState.Streaming || sessionState == DesktopSessionState.DegradedPolling)
-                ) {
-                    Surface(
-                        color = pillBg,
-                        shape = RoundedCornerShape(16.dp),
-                        shadowElevation = 6.dp,
-                        modifier = Modifier
-                            .align(Alignment.BottomEnd)
-                            .padding(12.dp),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(2.dp),
-                        ) {
-                            IconButton(
-                                onClick = onToggleInputMode,
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(34.dp)
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(if (inputMode == DesktopInputMode.TRACKPAD) pillText else Color.Transparent),
-                                    contentAlignment = Alignment.Center,
+                            if (isFullscreen) {
+                                IconButton(
+                                    onClick = onExitFullscreen,
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(34.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(pillText),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(
+                                            painter = painterResource(if (standalone) PebbleIcons.Close else PebbleIcons.CloseFullscreen),
+                                            contentDescription = store.t(if (standalone) "closeDesktop" else "deskExitFullscreen"),
+                                            tint = stageBg,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
+                                }
+                            } else {
+                                IconButton(
+                                    onClick = onEnterFullscreen,
                                 ) {
                                     Icon(
-                                        painter = painterResource(PebbleIcons.PanTool),
-                                        contentDescription = store.t(
-                                            if (inputMode == DesktopInputMode.TRACKPAD) "deskInputTrackpad" else "deskInputDirectTouch",
-                                        ),
-                                        tint = if (inputMode == DesktopInputMode.TRACKPAD) stageBg else pillMute,
+                                        painter = painterResource(PebbleIcons.OpenInFull),
+                                        contentDescription = store.t("fullscreen"),
+                                        tint = pillMute,
                                         modifier = Modifier.size(18.dp),
                                     )
                                 }
-                            }
-                            IconButton(
-                                onClick = onToggleText,
-                            ) {
-                                Icon(
-                                    painter = painterResource(PebbleIcons.Keyboard),
-                                    contentDescription = store.t("aaInput"),
-                                    tint = pillMute,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                            }
-                            IconButton(
-                                onClick = onEnterFullscreen,
-                            ) {
-                                Icon(
-                                    painter = painterResource(PebbleIcons.OpenInFull),
-                                    contentDescription = store.t("fullscreen"),
-                                    tint = pillMute,
-                                    modifier = Modifier.size(18.dp),
-                                )
                             }
                         }
                     }

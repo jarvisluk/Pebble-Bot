@@ -851,6 +851,14 @@ extension ToolbarItemPlacement {
         #endif
     }
 
+    static var hubSidebarLeading: ToolbarItemPlacement {
+        #if os(iOS)
+        return .topBarLeading
+        #else
+        return .automatic
+        #endif
+    }
+
     static var hubSidebarTrailing: ToolbarItemPlacement {
         #if os(iOS)
         return .topBarTrailing
@@ -861,9 +869,23 @@ extension ToolbarItemPlacement {
 
     static var hubStageTabs: ToolbarItemPlacement {
         #if os(iOS)
-        return .principal
+        return .topBarLeading
         #else
         return .navigation
+        #endif
+    }
+}
+
+struct HubLeadingToolbarSpacer: ToolbarContent {
+    var body: some ToolbarContent {
+        #if os(iOS)
+        if #available(iOS 26.0, *) {
+            ToolbarSpacer(.fixed, placement: .topBarLeading)
+        }
+        #elseif os(macOS)
+        if #available(macOS 26.0, *) {
+            ToolbarSpacer(.fixed, placement: .navigation)
+        }
         #endif
     }
 }
@@ -979,7 +1001,7 @@ struct HubToolbarImageMenu<MenuContent: View>: View {
                 }
             }
             .labelStyle(.titleAndIcon)
-            .frame(maxWidth: 168)
+            .frame(maxWidth: 128)
         }
         .menuIndicator(.visible)
         .help(helpText)
@@ -1296,6 +1318,24 @@ extension View {
     }
 
     @ViewBuilder
+    func hubStageFullscreenEdges(_ fullscreen: Bool) -> some View {
+        if fullscreen {
+            self.ignoresSafeArea(.container, edges: .all)
+        } else {
+            self
+        }
+    }
+
+    @ViewBuilder
+    func hubRemoveSidebarToggle() -> some View {
+        #if os(iOS) || os(macOS)
+        self.toolbar(removing: .sidebarToggle)
+        #else
+        self
+        #endif
+    }
+
+    @ViewBuilder
     func hubStageNavigationBarBackground(_ color: Color, visible: Bool) -> some View {
         #if os(iOS)
         self
@@ -1307,11 +1347,14 @@ extension View {
     }
 
     @ViewBuilder
-    func hubStageToolbarTabFrame(tabCount: Int) -> some View {
+    func hubStageToolbarTabFrame(tabCount: Int, maxWidth: CGFloat? = nil, contentWidth: CGFloat = 0) -> some View {
+        let cap = max(140, maxWidth ?? 560)
+        let fallback = min(cap, CGFloat(max(tabCount, 1)) * 136 + 52)
+        let resolved = contentWidth > 1 ? min(cap, max(contentWidth, 88)) : fallback
         #if os(iOS)
-        self.frame(maxWidth: .infinity, alignment: .leading)
+        self.frame(width: resolved, alignment: .leading)
         #else
-        self.frame(minWidth: 120, idealWidth: CGFloat(max(tabCount, 1)) * 136 + 44, maxWidth: 640, alignment: .leading)
+        self.frame(minWidth: min(88, cap), idealWidth: resolved, maxWidth: cap, alignment: .leading)
         #endif
     }
 

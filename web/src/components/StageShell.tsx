@@ -577,6 +577,7 @@ export const StageShell: React.FC<StageShellProps> = ({
             {activeTab.kind === 'new' && (
               <div className="stage-pane-slot">
                 <StageNewTabPane
+                  key={activeBotId || 'new'}
                   canUseFiles={canUseFiles}
                   canUseTerminal={canUseTerminal}
                   tasks={activeBotTasks}

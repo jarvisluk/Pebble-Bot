@@ -7,18 +7,24 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -58,10 +64,22 @@ internal fun StageNewTabView(
     modifier: Modifier = Modifier,
 ) {
     val p = LocalPalette.current
+    var showingSubBots by remember(botId) { mutableStateOf(false) }
+
     val allTasks = store.tasks[botId].orEmpty()
-    val launcherTasks = (allTasks.filter { it.isActive } + allTasks.filter { it.isTerminal }).take(8)
+    val orderedTasks = allTasks.filter { it.isActive } + allTasks.filter { it.isTerminal }
     val allRipples = store.ripples[botId].orEmpty()
-    val launcherRipples = (allRipples.filter { it.isActive } + allRipples.filterNot { it.isActive }).take(6)
+    val orderedRipples = allRipples.filter { it.isActive } + allRipples.filterNot { it.isActive }
+    val totalSubBotItems = orderedTasks.size + orderedRipples.size
+    val activeSubBotItems = orderedTasks.count { it.isActive } + orderedRipples.count { it.isActive }
+    val subBotsSummary = when {
+        totalSubBotItems == 0 -> store.t("stageSubBotsTabDesc")
+        activeSubBotItems > 0 -> store.t(
+            "stageSubBotsActiveSummary",
+            mapOf("active" to activeSubBotItems, "total" to totalSubBotItems),
+        )
+        else -> store.t("stageSubBotsSummary", mapOf("total" to totalSubBotItems))
+    }
     val onlineScreens = store.desktopTargets.filter { it.isOnline }
 
     Box(
@@ -70,14 +88,15 @@ internal fun StageNewTabView(
             .background(if (inWideStage) p.card else p.page)
             .verticalScroll(rememberScrollState())
             .padding(24.dp),
-        contentAlignment = Alignment.Center,
+        contentAlignment = Alignment.TopCenter,
     ) {
-            Column(
-                modifier = Modifier
-                    .widthIn(max = 460.dp)
-                    .fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
+        Column(
+            modifier = Modifier
+                .widthIn(max = 460.dp)
+                .fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            if (!showingSubBots) {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
                         text = store.t("stageNewTab"),
@@ -127,6 +146,16 @@ internal fun StageNewTabView(
                     inWideStage = inWideStage,
                     onClick = { onOpenDesktop(null, null) },
                 )
+
+                if (totalSubBotItems > 0) {
+                    StageLauncherCard(
+                        icon = PebbleIcons.List,
+                        title = store.t("stageTasksSection"),
+                        description = subBotsSummary,
+                        inWideStage = inWideStage,
+                        onClick = { showingSubBots = true },
+                    )
+                }
 
                 if (onlineScreens.size > 1) {
                     Row(
@@ -201,12 +230,49 @@ internal fun StageNewTabView(
                         }
                     }
                 }
+            } else {
+                FilledTonalButton(onClick = { showingSubBots = false }) {
+                    Icon(
+                        painter = painterResource(PebbleIcons.ArrowBackIosNew),
+                        contentDescription = null,
+                        modifier = Modifier.size(14.dp),
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = store.t("stageNewTab"),
+                        fontSize = PebbleFont.secondary,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
 
-                if (launcherRipples.isNotEmpty()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = store.t("stageTasksSection"),
+                        color = p.text,
+                        fontSize = PebbleFont.hero,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TagPill("$totalSubBotItems", p.s1, p.text2)
+                }
+
+                if (orderedRipples.isEmpty() && orderedTasks.isEmpty()) {
+                    Text(
+                        text = store.t("stageSubBotsEmpty"),
+                        color = p.mute,
+                        fontSize = PebbleFont.body,
+                        modifier = Modifier.padding(vertical = 24.dp),
+                    )
+                }
+
+                if (orderedRipples.isNotEmpty()) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(top = 6.dp),
+                            .padding(top = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
@@ -216,10 +282,10 @@ internal fun StageNewTabView(
                             fontWeight = FontWeight.SemiBold,
                             modifier = Modifier.weight(1f),
                         )
-                        TagPill("${launcherRipples.size}", p.s1, p.text2)
+                        TagPill("${orderedRipples.size}", p.s1, p.text2)
                     }
 
-                    launcherRipples.forEach { ripple ->
+                    orderedRipples.forEach { ripple ->
                         val (fg, bg) = rippleStatusColors(ripple.status, p)
                         val memberCount = ripple.members?.size ?: 0
                         val postCount = ripple.postCount ?: 0
@@ -280,24 +346,26 @@ internal fun StageNewTabView(
                     }
                 }
 
-                if (launcherTasks.isNotEmpty()) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = store.t("stageTasksSection"),
-                            color = p.mute,
-                            fontSize = PebbleFont.caption,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.weight(1f),
-                        )
-                        TagPill("${launcherTasks.size}", p.s1, p.text2)
+                if (orderedTasks.isNotEmpty()) {
+                    if (orderedRipples.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = store.t("stageTasksSection"),
+                                color = p.mute,
+                                fontSize = PebbleFont.caption,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TagPill("${orderedTasks.size}", p.s1, p.text2)
+                        }
                     }
 
-                    launcherTasks.forEach { task ->
+                    orderedTasks.forEach { task ->
                         val (fg, bg) = taskStatusColors(task.status, p)
                         val routing = formatTaskRouting(task.placement, task.deviceId, store.nodes, store::t)
                         val dev = taskDeviceLabel(task.deviceId, store.nodes) ?: store.t("taskDeviceLocal")
@@ -369,6 +437,7 @@ internal fun StageNewTabView(
                     }
                 }
             }
+        }
     }
 }
 

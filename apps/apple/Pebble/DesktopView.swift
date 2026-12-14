@@ -41,6 +41,7 @@ struct DesktopView: View {
     @State private var draftFocused = false
     @State private var stageSafeSize: CGSize = .zero
     @State private var stageSafeInsets: EdgeInsets = EdgeInsets()
+    @State private var detailPaneWidth: CGFloat = 0
 
     private var streamCtrl: H264StreamController {
         hub.desktopStream.controller
@@ -99,6 +100,7 @@ struct DesktopView: View {
     }
 
     private func closeView() {
+        hubDismissKeyboard()
         applyFullscreen(.reset, animated: false)
         if let onClose { onClose() } else { dismiss() }
     }
@@ -162,10 +164,6 @@ struct DesktopView: View {
                 && hub.desktopStream.controlClient.selfControl)
     }
 
-    private var isInputDisabled: Bool {
-        isSelfControlTarget || !hub.desktopStream.controlClient.inputEnabled
-    }
-
     private var otherNonSelfTargets: [DesktopTarget] {
         targets.filter { $0.id != target && !hub.isSelfControlDesktopTarget($0.id) }
     }
@@ -176,7 +174,17 @@ struct DesktopView: View {
         }
     }
 
+    private var toolbarTabMaxWidth: CGFloat {
+        let baseWidth = detailPaneWidth > 0
+            ? detailPaneWidth
+            : max(stageSafeSize.width - (isSidebarCollapsed ? 0 : 340), 360)
+        let leadingReserve: CGFloat = isSidebarCollapsed ? (hasBotSwitcher ? 250 : 124) : 64
+        let trailingReserve: CGFloat = activeTab.kind == .files ? 64 : 24
+        return max(160, baseWidth - leadingReserve - trailingReserve)
+    }
+
     private func closeStage() {
+        hubDismissKeyboard()
         applyFullscreen(.reset, animated: false)
         if let onClose { onClose() } else { dismiss() }
     }
@@ -212,6 +220,7 @@ struct DesktopView: View {
                     NavigationStack {
                         stageBody
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .hubStageFullscreenEdges(desktopFullscreen)
                             .background((desktopFullscreen ? p.stage : p.page).ignoresSafeArea())
                             .macSeamlessWindowToolbar()
                             .navigationTitle(standaloneGridMode ? hub.t("stageAllScreens") : "")
@@ -232,28 +241,47 @@ struct DesktopView: View {
                                 return .handled
                             }
                     }
-                    .clipped()
-                    .ignoresSafeArea(.container, edges: desktopFullscreen ? .all : [])
+                    .hubStageFullscreenEdges(desktopFullscreen)
                 } else if isWide {
                     NavigationSplitView(columnVisibility: $columnVisibility) {
                         sidebarChatView(closable: false)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .safeAreaInset(edge: .top, spacing: 0) {
+                                Rectangle().fill(p.s2).frame(height: 1)
+                            }
                             .navigationSplitViewColumnWidth(min: 300, ideal: 340, max: 440)
                             .navigationTitle("")
                             .inlineNavTitle()
+                            .hubStageNavigationBarBackground(p.card, visible: true)
+                            .hubRemoveSidebarToggle()
                             .toolbar { sidebarStageToolbar }
                     } detail: {
                         NavigationStack {
                             stageBody
                                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                .safeAreaInset(edge: .top, spacing: 0) {
+                                    if !desktopFullscreen {
+                                        Rectangle().fill(p.s2).frame(height: 1)
+                                    }
+                                }
+                                .hubStageFullscreenEdges(desktopFullscreen)
+                                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { nextWidth in
+                                    if abs(nextWidth - detailPaneWidth) > 1 {
+                                        detailPaneWidth = nextWidth
+                                    }
+                                }
                                 .background((desktopFullscreen ? p.stage : p.page).ignoresSafeArea())
                                 .navigationTitle("")
                                 .inlineNavTitle()
                                 .hubStageNavigationBarBackground(p.page, visible: !desktopFullscreen)
                                 .hubDesktopChromeHidden(desktopFullscreen)
+                                .hubRemoveSidebarToggle()
                                 .toolbar { detailStageToolbar }
                         }
                     }
                     .navigationSplitViewStyle(.balanced)
+                    .hubRemoveSidebarToggle()
+                    .hubStageFullscreenEdges(desktopFullscreen)
                     .background((desktopFullscreen ? p.stage : p.page).ignoresSafeArea())
                     .macSeamlessWindowToolbar()
                     .hubDesktopChromeHidden(desktopFullscreen)
@@ -275,6 +303,7 @@ struct DesktopView: View {
                                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                         }
                         .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
+                        .hubStageFullscreenEdges(desktopFullscreen)
                         .background((desktopFullscreen ? p.stage : p.page).ignoresSafeArea())
                         .macSeamlessWindowToolbar()
                         .navigationTitle("")
@@ -291,8 +320,7 @@ struct DesktopView: View {
                             return .handled
                         }
                     }
-                    .clipped()
-                    .ignoresSafeArea(.container, edges: desktopFullscreen ? .all : [])
+                    .hubStageFullscreenEdges(desktopFullscreen)
                 }
             }
         }
@@ -335,8 +363,12 @@ struct DesktopView: View {
             }
         }
         .onChange(of: activeTab.id) { _, _ in
+            hubDismissKeyboard()
             guard !standalone else { return }
             if activeTab.kind != .desktop {
+                if draftFocused {
+                    draftFocused = false
+                }
                 if fsState.mode != .none || fsState.dismissedLandscapeAuto {
                     applyFullscreen(.reset)
                 }
@@ -350,6 +382,7 @@ struct DesktopView: View {
             }
         }
         .onChange(of: resolvedBotId) { _, nextBotId in
+            hubDismissKeyboard()
             guard !standalone else { return }
             router.ensureStageTab(botId: nextBotId, newTabTitle: hub.t("stageNewTab"))
             if activeTab.kind == .desktop, let t = activeTab.target, !t.isEmpty, target != t {
@@ -424,7 +457,7 @@ struct DesktopView: View {
                     isActive: true,
                     resolvedBotId: "",
                     inWideStage: isWide,
-                    captureShortcuts: captureShortcuts,
+                    captureShortcuts: $captureShortcuts,
                     isSelfControl: isSelfControlTarget,
                     otherTargets: otherNonSelfTargets,
                     onSelectTarget: { nextTarget in
@@ -462,7 +495,7 @@ struct DesktopView: View {
                     isActive: activeTab.kind == .desktop,
                     resolvedBotId: resolvedBotId,
                     inWideStage: isWide,
-                    captureShortcuts: captureShortcuts,
+                    captureShortcuts: $captureShortcuts,
                     isSelfControl: isSelfControlTarget,
                     otherTargets: otherNonSelfTargets,
                     onSelectTarget: { nextTarget in
@@ -483,7 +516,8 @@ struct DesktopView: View {
                     fullscreenMode: fsState.mode,
                     fullscreenSafeInsets: isDesktopFullscreen ? stageSafeInsets : EdgeInsets(),
                     onTogglePageFullscreen: { applyFullscreen(.togglePage) },
-                    onToggleDisplayFullscreen: { applyFullscreen(.toggleDisplay) }
+                    onToggleDisplayFullscreen: { applyFullscreen(.toggleDisplay) },
+                    allTargets: targets
                 )
                 .opacity(activeTab.kind == .desktop ? 1 : 0)
                 .allowsHitTesting(activeTab.kind == .desktop)
@@ -494,6 +528,7 @@ struct DesktopView: View {
                     StageTerminalView(terminalId: termId, isActive: activeTab.id == termTab.id)
                         .opacity(activeTab.id == termTab.id ? 1 : 0)
                         .allowsHitTesting(activeTab.id == termTab.id)
+                        .accessibilityHidden(activeTab.id != termTab.id)
                 }
             }
 
@@ -622,6 +657,7 @@ struct DesktopView: View {
             activeTabId: activeTab.id,
             inCard: false,
             inToolbar: inToolbar,
+            maxToolbarWidth: inToolbar ? toolbarTabMaxWidth : nil,
             onSelect: { tabId in
                 router.selectStageTab(botId: resolvedBotId, tabId: tabId, newTabTitle: hub.t("stageNewTab"))
             },
@@ -658,7 +694,7 @@ struct DesktopView: View {
 
     @ToolbarContentBuilder
     private var sidebarStageToolbar: some ToolbarContent {
-        ToolbarItem(placement: .hubLeading) {
+        ToolbarItem(placement: .hubSidebarLeading) {
             Button {
                 closeStage()
             } label: {
@@ -680,32 +716,75 @@ struct DesktopView: View {
     @ToolbarContentBuilder
     private var detailStageToolbar: some ToolbarContent {
         if isSidebarCollapsed {
-            ToolbarItem(placement: .hubLeading) {
-                Button {
-                    closeStage()
-                } label: {
-                    Label(hub.t("backToChat"), systemImage: "chevron.backward")
-                        .labelStyle(.iconOnly)
-                }
-                .help(hub.t("backToChat"))
-                .accessibilityLabel(hub.t("backToChat"))
-            }
             if hasBotSwitcher {
-                ToolbarItem(placement: .hubLeading) {
+                HubSplitLeadingToolbar {
+                    Button {
+                        closeStage()
+                    } label: {
+                        Label(hub.t("backToChat"), systemImage: "chevron.backward")
+                            .labelStyle(.iconOnly)
+                    }
+                    .help(hub.t("backToChat"))
+                    .accessibilityLabel(hub.t("backToChat"))
+                } second: {
                     StageBotSwitcher(selectedBotId: resolvedBotId) { nextId in
                         switchBot(nextId)
                     }
+                } third: {
+                    Button {
+                        setChatSidebar(true)
+                    } label: {
+                        Label(hub.t("stageToggleSidebar"), systemImage: "sidebar.leading")
+                            .labelStyle(.iconOnly)
+                    }
+                    .help(hub.t("stageToggleSidebar"))
+                    .accessibilityLabel(hub.t("stageToggleSidebar"))
+                }
+            } else {
+                HubSplitLeadingToolbar {
+                    Button {
+                        closeStage()
+                    } label: {
+                        Label(hub.t("backToChat"), systemImage: "chevron.backward")
+                            .labelStyle(.iconOnly)
+                    }
+                    .help(hub.t("backToChat"))
+                    .accessibilityLabel(hub.t("backToChat"))
+                } second: {
+                    Button {
+                        setChatSidebar(true)
+                    } label: {
+                        Label(hub.t("stageToggleSidebar"), systemImage: "sidebar.leading")
+                            .labelStyle(.iconOnly)
+                    }
+                    .help(hub.t("stageToggleSidebar"))
+                    .accessibilityLabel(hub.t("stageToggleSidebar"))
                 }
             }
+        } else {
+            ToolbarItem(placement: .hubLeading) {
+                Button {
+                    setChatSidebar(false)
+                } label: {
+                    Label(hub.t("stageToggleSidebar"), systemImage: "sidebar.leading")
+                        .labelStyle(.iconOnly)
+                }
+                .help(hub.t("stageToggleSidebar"))
+                .accessibilityLabel(hub.t("stageToggleSidebar"))
+            }
         }
+
+        HubLeadingToolbarSpacer()
 
         ToolbarItem(placement: .hubStageTabs) {
             stageTabBarView(inToolbar: true)
         }
         .hubSharedBackgroundHidden()
 
-        ToolbarItemGroup(placement: .hubTrailing) {
-            stageTrailingActions
+        if activeTab.kind == .files {
+            ToolbarItemGroup(placement: .hubTrailing) {
+                stageTrailingActions
+            }
         }
     }
 
@@ -763,228 +842,31 @@ struct DesktopView: View {
             }
         }
 
-        ToolbarItemGroup(placement: .hubTrailing) {
-            stageTrailingActions
+        if activeTab.kind == .files {
+            ToolbarItemGroup(placement: .hubTrailing) {
+                stageTrailingActions
+            }
         }
     }
 
     @ViewBuilder
     private var stageTrailingActions: some View {
-            if activeTab.kind == .files {
-                Menu {
-                    Toggle(isOn: $showHiddenFiles) {
-                        Label(hub.t("showHiddenFiles"), systemImage: "eye")
-                    }
-                    Button {
-                        filesRefreshSeq += 1
-                    } label: {
-                        Label(hub.t("refreshFiles"), systemImage: "arrow.clockwise")
-                    }
+        if activeTab.kind == .files {
+            Menu {
+                Toggle(isOn: $showHiddenFiles) {
+                    Label(hub.t("showHiddenFiles"), systemImage: "eye")
+                }
+                Button {
+                    filesRefreshSeq += 1
                 } label: {
-                    Label(hub.t("more"), systemImage: "ellipsis.circle").labelStyle(.iconOnly)
+                    Label(hub.t("refreshFiles"), systemImage: "arrow.clockwise")
                 }
-                .menuIndicator(.hidden)
-                .accessibilityLabel(hub.t("more"))
-                .help(hub.t("more"))
-            } else if activeTab.kind == .desktop {
-                if !compact {
-                    Button { streaming.toggle() } label: {
-                        Label(streaming ? hub.t("pause") : hub.t("resume"), systemImage: streaming ? "pause.fill" : "play.fill")
-                            .labelStyle(.iconOnly)
-                    }
-                    .help(streaming ? hub.t("pause") : hub.t("resume"))
-                    .accessibilityLabel(streaming ? hub.t("pause") : hub.t("resume"))
-                }
-
-                if !isInputDisabled {
-                    if platformIsTouch {
-                        if !compact {
-                            let pointerModeLabel = pointerMode == .trackpad ? hub.t("deskInputTrackpad") : hub.t("deskInputDirectTouch")
-                            Button {
-                                platformTriggerDesktopHaptic(.selection)
-                                let next = pointerMode.toggled
-                                pointerMode = next
-                                next.persist()
-                            } label: {
-                                Label(
-                                    pointerModeLabel,
-                                    systemImage: pointerMode == .trackpad
-                                        ? "rectangle.and.hand.point.up.left.filled"
-                                        : "hand.tap"
-                                )
-                                .labelStyle(.iconOnly)
-                            }
-                            .accessibilityLabel(pointerModeLabel)
-                            .help(pointerModeLabel)
-
-                            Button {
-                                platformTriggerDesktopHaptic(.selection)
-                                showText.toggle()
-                                draftFocused = showText
-                            } label: {
-                                Label(
-                                    hub.t("aaInput"),
-                                    systemImage: showText ? "keyboard.chevron.compact.down" : "keyboard"
-                                )
-                                .labelStyle(.iconOnly)
-                            }
-                            .accessibilityLabel(hub.t("aaInput"))
-                            .help(hub.t("aaInput"))
-                        }
-                    } else {
-                        Menu {
-                            Toggle(isOn: Binding(
-                                get: { showText },
-                                set: { v in
-                                    showText = v
-                                    draftFocused = v
-                                }
-                            )) {
-                                Label(hub.t("aaInput"), systemImage: "keyboard")
-                            }
-                            if platformSupportsCaptureShortcuts {
-                                Toggle(isOn: $captureShortcuts) {
-                                    Label(hub.t("deskCaptureShortcuts"), systemImage: "command")
-                                }
-                            }
-                            Divider()
-                            Button(hub.t("keyEnter")) { sendDesktop(["kind": "key", "key": "Return", "code": "Enter"]) }
-                            Button(hub.t("keyBackspace")) { sendDesktop(["kind": "key", "key": "Backspace", "code": "Backspace"]) }
-                            Button("Delete") { sendDesktop(["kind": "key", "key": "Delete", "code": "Delete"]) }
-                            Button("Esc") { sendDesktop(["kind": "key", "key": "Escape", "code": "Escape"]) }
-                            Button("Tab") { sendDesktop(["kind": "key", "key": "Tab", "code": "Tab"]) }
-                            Divider()
-                            Button(hub.t("keyScrollUp")) { sendDesktop(["kind": "wheel", "dx": 0, "dy": 8]) }
-                            Button(hub.t("keyScrollDown")) { sendDesktop(["kind": "wheel", "dx": 0, "dy": -8]) }
-                        } label: {
-                            Label(hub.t("aaInput"), systemImage: "keyboard").labelStyle(.iconOnly)
-                        }
-                        .menuIndicator(.hidden)
-                        .accessibilityLabel(hub.t("aaInput"))
-                        .help(hub.t("aaInput"))
-                    }
-                }
-
-                if platformSupportsDisplayFullscreen {
-                    Menu {
-                        Button {
-                            applyFullscreen(.togglePage)
-                        } label: {
-                            Label(hub.t("deskPageFullscreen"), systemImage: "arrow.up.left.and.arrow.down.right.square")
-                        }
-                        Button {
-                            applyFullscreen(.toggleDisplay)
-                        } label: {
-                            Label(hub.t("deskDisplayFullscreen"), systemImage: "arrow.up.left.and.arrow.down.right")
-                        }
-                    } label: {
-                        Label(hub.t("fullscreen"), systemImage: "arrow.up.left.and.arrow.down.right")
-                            .labelStyle(.iconOnly)
-                    }
-                    .menuIndicator(.hidden)
-                    .help(hub.t("fullscreen"))
-                    .accessibilityLabel(hub.t("fullscreen"))
-                } else if !compact || isInputDisabled {
-                    Button {
-                        applyFullscreen(.togglePage)
-                    } label: {
-                        Label(hub.t("fullscreen"), systemImage: "arrow.up.left.and.arrow.down.right")
-                            .labelStyle(.iconOnly)
-                    }
-                    .help(hub.t("fullscreen"))
-                    .accessibilityLabel(hub.t("fullscreen"))
-                }
-
-                Menu {
-                    if compact {
-                        Button { streaming.toggle() } label: {
-                            Label(streaming ? hub.t("pause") : hub.t("resume"), systemImage: streaming ? "pause.fill" : "play.fill")
-                        }
-                        if !isInputDisabled {
-                            if platformIsTouch {
-                                Button {
-                                    let next = pointerMode.toggled
-                                    pointerMode = next
-                                    next.persist()
-                                } label: {
-                                    Label(
-                                        pointerMode == .trackpad ? hub.t("deskInputDirectTouch") : hub.t("deskInputTrackpad"),
-                                        systemImage: pointerMode == .trackpad ? "hand.tap" : "rectangle.and.hand.point.up.left.filled"
-                                    )
-                                }
-                            }
-                            Button {
-                                applyFullscreen(.togglePage)
-                            } label: {
-                                Label(hub.t("fullscreen"), systemImage: "arrow.up.left.and.arrow.down.right")
-                            }
-                        }
-                        Divider()
-                    }
-                    if isSelfControlTarget {
-                        Section {
-                            Text(hub.t("deskSelfControlTag"))
-                        }
-                    }
-                    if sessionState == .degradedPolling && fallbackImage != nil {
-                        Section {
-                            Text(hub.t("deskFrameModeLabel", ["fps": "\(frameFps)"]))
-                        }
-                    } else if sessionState == .streaming {
-                        DesktopStreamStatusSection(streamCtrl: streamCtrl)
-                    } else if let stateKey = DesktopV2ErrorMapper.stateI18nKey(for: sessionState) {
-                        Section {
-                            Text(hub.t(stateKey))
-                        }
-                    }
-                    if targets.count > 1 {
-                        Picker(hub.t("botDesktopTarget"), selection: $target) {
-                            ForEach(targets) { tr in
-                                let base = hub.desktopTargetDisplayName(tr)
-                                let lbl = hub.isSelfControlDesktopTarget(tr.id)
-                                    ? "\(base) (\(hub.t("deskSelfControlTag")))"
-                                    : base
-                                Text(lbl).tag(tr.id)
-                            }
-                        }
-                    }
-                } label: {
-                    Label(hub.t("settings"), systemImage: "slider.horizontal.3").labelStyle(.iconOnly)
-                }
-                .menuIndicator(.hidden)
-                .accessibilityLabel(hub.t("settings"))
-                .help(hub.t("settings"))
+            } label: {
+                Label(hub.t("more"), systemImage: "ellipsis.circle").labelStyle(.iconOnly)
             }
-    }
-
-    private func sendDesktop(_ body: [String: Any]) {
-        guard !isInputDisabled else { return }
-        if hub.desktopStream.controlClient.sendInput(body) {
-            return
-        }
-        if streamCtrl.connected && !streamCtrl.isV2Mode {
-            streamCtrl.sendInput(body)
-            return
-        }
-        let kind = (body["kind"] as? String) ?? ""
-        guard kind != "move",
-              sessionState == .degradedPolling,
-              fallbackImage != nil else {
-            return
-        }
-        var b = body
-        b["target"] = target
-        Task {
-            do { try await hub.sendDesktopInput(b) } catch {
-                if let hubErr = error as? HubError, !hubErr.code.isEmpty {
-                    hub.desktopStream.controlClient.recordInputError(
-                        code: hubErr.code,
-                        message: hubErr.message,
-                        ownerName: hubErr.ownerClientName ?? ""
-                    )
-                }
-                self.error = errText(error, hub.t("opFailed"))
-            }
+            .menuIndicator(.hidden)
+            .accessibilityLabel(hub.t("more"))
+            .help(hub.t("more"))
         }
     }
 
@@ -1019,21 +901,6 @@ struct DesktopView: View {
             ) {
                 ContentUnavailableView(hub.t("noBotsYet"), systemImage: "bubble.left.and.bubble.right")
             }
-        }
-    }
-}
-
-private struct DesktopStreamStatusSection: View {
-    let streamCtrl: H264StreamController
-
-    var body: some View {
-        let codecLabel: String = switch streamCtrl.meta?.codec {
-        case "hevc": "HEVC"
-        case "jpeg": "JPEG"
-        default: "H.264"
-        }
-        Section {
-            Text("\(codecLabel) · \(streamCtrl.fps) fps")
         }
     }
 }

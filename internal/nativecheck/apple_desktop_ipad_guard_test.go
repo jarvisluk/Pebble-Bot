@@ -863,3 +863,67 @@ func TestAppleNoBoxedStandaloneSegmentedSection(t *testing.T) {
 		t.Fatalf("Apple segmented picker guard violations:\n%s", strings.Join(violations, "\n"))
 	}
 }
+
+func TestAppleStageToolbarFullscreenAndKeyboardGuard(t *testing.T) {
+	t.Parallel()
+	root := repoRoot(t)
+	read := func(rel string) string {
+		t.Helper()
+		b, err := os.ReadFile(filepath.Join(root, rel))
+		if err != nil {
+			t.Fatalf("read %s: %v", rel, err)
+		}
+		return string(b)
+	}
+
+	var violations []string
+	platformSrc := read("apps/apple/Pebble/Platform.swift")
+	if idx := strings.Index(platformSrc, "static var hubStageTabs"); idx >= 0 {
+		sub := platformSrc[idx:]
+		if end := strings.Index(sub, "\n}"); end > 0 {
+			sub = sub[:end]
+		}
+		if strings.Contains(sub, ".principal") {
+			violations = append(violations, "apps/apple/Pebble/Platform.swift: hubStageTabs must stay leading-aligned (never .principal) so single/multi tabs do not jump between center and left")
+		}
+	} else {
+		violations = append(violations, "apps/apple/Pebble/Platform.swift: missing hubStageTabs placement")
+	}
+
+	desktopSrc := read("apps/apple/Pebble/DesktopView.swift")
+	if strings.Count(desktopSrc, ".hubStageFullscreenEdges(desktopFullscreen)") < 4 {
+		violations = append(violations, "apps/apple/Pebble/DesktopView.swift: fullscreen stage branches and inner stageBody must apply .hubStageFullscreenEdges(desktopFullscreen) to avoid iPad bottom black bar")
+	}
+	if !strings.Contains(desktopSrc, ".hubRemoveSidebarToggle()") {
+		violations = append(violations, "apps/apple/Pebble/DesktopView.swift: NavigationSplitView must call .hubRemoveSidebarToggle() so sidebar expand button keeps stable order")
+	}
+	if !strings.Contains(desktopSrc, "hubDismissKeyboard()") {
+		violations = append(violations, "apps/apple/Pebble/DesktopView.swift: DesktopView must dismiss keyboard on tab/bot switch and close")
+	}
+	if idx := strings.Index(desktopSrc, "private var stageTrailingActions"); idx >= 0 {
+		sub := desktopSrc[idx:]
+		if end := strings.Index(sub, "\n    private func"); end > 0 {
+			sub = sub[:end]
+		}
+		if strings.Contains(sub, "activeTab.kind == .desktop") {
+			violations = append(violations, "apps/apple/Pebble/DesktopView.swift: remote desktop actions belong inside StageDesktopCanvas, not shared stageTrailingActions")
+		}
+	}
+
+	termSrc := read("apps/apple/Pebble/Stage/StageTerminalView.swift")
+	if !strings.Contains(termSrc, ".hubIgnoreUndockedKeyboard()") {
+		violations = append(violations, "apps/apple/Pebble/Stage/StageTerminalView.swift: terminal view must apply .hubIgnoreUndockedKeyboard() for iPad floating mini-keyboard")
+	}
+	if !strings.Contains(termSrc, "controller.blur()") {
+		violations = append(violations, "apps/apple/Pebble/Stage/StageTerminalView.swift: terminal view must call controller.blur() on deactivation/disappear so keyboard dismisses when switching tabs")
+	}
+
+	tabBarSrc := read("apps/apple/Pebble/Stage/StageTabBar.swift")
+	if strings.Contains(tabBarSrc, "if inToolbar {\n                    addButton") {
+		violations = append(violations, "apps/apple/Pebble/Stage/StageTabBar.swift: addButton must live inside the tab strip HStack immediately after the last tab")
+	}
+
+	if len(violations) > 0 {
+		t.Fatalf("Apple Stage toolbar/fullscreen/keyboard guard violations:\n%s", strings.Join(violations, "\n"))
+	}
+}
