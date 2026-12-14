@@ -898,6 +898,18 @@ func TestAppleStageToolbarFullscreenAndKeyboardGuard(t *testing.T) {
 	if !strings.Contains(desktopSrc, ".hubRemoveSidebarToggle()") {
 		violations = append(violations, "apps/apple/Pebble/DesktopView.swift: NavigationSplitView must call .hubRemoveSidebarToggle() so sidebar expand button keeps stable order")
 	}
+	if idx := strings.Index(desktopSrc, "private var sidebarStageToolbar"); idx >= 0 {
+		sub := desktopSrc[idx:]
+		if end := strings.Index(sub, "\n    @ToolbarContentBuilder"); end > 0 {
+			sub = sub[:end]
+		}
+		if !strings.Contains(sub, "if !isSidebarCollapsed") {
+			violations = append(violations, "apps/apple/Pebble/DesktopView.swift: sidebarStageToolbar must guard with `if !isSidebarCollapsed` so macOS unified NSToolbar does not duplicate back/bot-switcher items when the chat sidebar is collapsed")
+		}
+		if !strings.Contains(sub, "stageToggleSidebar") {
+			violations = append(violations, "apps/apple/Pebble/DesktopView.swift: sidebarStageToolbar must host the sidebar collapse button when expanded")
+		}
+	}
 	if !strings.Contains(desktopSrc, "hubDismissKeyboard()") {
 		violations = append(violations, "apps/apple/Pebble/DesktopView.swift: DesktopView must dismiss keyboard on tab/bot switch and close")
 	}

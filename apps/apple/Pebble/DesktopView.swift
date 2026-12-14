@@ -180,7 +180,7 @@ struct DesktopView: View {
         let baseWidth = detailPaneWidth > 0
             ? detailPaneWidth
             : max(stageSafeSize.width - (isSidebarCollapsed ? 0 : 340), 360)
-        let leadingReserve: CGFloat = isSidebarCollapsed ? (hasBotSwitcher ? 250 : 124) : 64
+        let leadingReserve: CGFloat = isSidebarCollapsed ? (hasBotSwitcher ? 250 : 124) : 16
         let trailingReserve: CGFloat = activeTab.kind == .files ? 64 : 24
         return max(160, baseWidth - leadingReserve - trailingReserve)
     }
@@ -252,7 +252,7 @@ struct DesktopView: View {
                             .safeAreaInset(edge: .top, spacing: 0) {
                                 Rectangle().fill(p.s2).frame(height: 1)
                             }
-                            .navigationSplitViewColumnWidth(min: 300, ideal: 340, max: 440)
+                            .navigationSplitViewColumnWidth(min: 320, ideal: 350, max: 440)
                             .navigationTitle("")
                             .inlineNavTitle()
                             .hubStageNavigationBarBackground(p.card, visible: true)
@@ -776,21 +776,31 @@ struct DesktopView: View {
 
     @ToolbarContentBuilder
     private var sidebarStageToolbar: some ToolbarContent {
-        ToolbarItem(placement: .hubSidebarLeading) {
-            Button {
-                closeStage()
-            } label: {
-                Label(hub.t("backToChat"), systemImage: "chevron.backward")
-                    .labelStyle(.iconOnly)
-            }
-            .help(hub.t("backToChat"))
-            .accessibilityLabel(hub.t("backToChat"))
-        }
-        if hasBotSwitcher {
-            ToolbarItem(placement: .hubSidebarTrailing) {
-                StageBotSwitcher(selectedBotId: resolvedBotId) { nextId in
-                    switchBot(nextId)
+        if !isSidebarCollapsed {
+            ToolbarItemGroup(placement: .hubSidebarLeading) {
+                Button {
+                    closeStage()
+                } label: {
+                    Label(hub.t("backToChat"), systemImage: "chevron.backward")
+                        .labelStyle(.iconOnly)
                 }
+                .help(hub.t("backToChat"))
+                .accessibilityLabel(hub.t("backToChat"))
+
+                if hasBotSwitcher {
+                    StageBotSwitcher(selectedBotId: resolvedBotId) { nextId in
+                        switchBot(nextId)
+                    }
+                }
+
+                Button {
+                    setChatSidebar(false)
+                } label: {
+                    Label(hub.t("stageToggleSidebar"), systemImage: "sidebar.leading")
+                        .labelStyle(.iconOnly)
+                }
+                .help(hub.t("stageToggleSidebar"))
+                .accessibilityLabel(hub.t("stageToggleSidebar"))
             }
         }
     }
@@ -843,20 +853,9 @@ struct DesktopView: View {
                     .accessibilityLabel(hub.t("stageToggleSidebar"))
                 }
             }
-        } else {
-            ToolbarItem(placement: .hubLeading) {
-                Button {
-                    setChatSidebar(false)
-                } label: {
-                    Label(hub.t("stageToggleSidebar"), systemImage: "sidebar.leading")
-                        .labelStyle(.iconOnly)
-                }
-                .help(hub.t("stageToggleSidebar"))
-                .accessibilityLabel(hub.t("stageToggleSidebar"))
-            }
-        }
 
-        HubLeadingToolbarSpacer()
+            HubLeadingToolbarSpacer()
+        }
 
         ToolbarItem(placement: .hubStageTabs) {
             stageTabBarView(inToolbar: true)

@@ -417,6 +417,22 @@ var platformMinHitTarget: CGFloat {
     #endif
 }
 
+var platformStageToolbarTabHeight: CGFloat {
+    #if os(macOS)
+    return 34
+    #else
+    return 44
+    #endif
+}
+
+var platformStageToolbarCloseWidth: CGFloat {
+    #if os(macOS)
+    return 26
+    #else
+    return 44
+    #endif
+}
+
 var platformSearchBarHeight: CGFloat {
     #if os(macOS)
     return 32
@@ -926,6 +942,16 @@ struct HubLeadingToolbarSpacer: ToolbarContent {
     }
 }
 
+struct HubSidebarFixedSpacer: ToolbarContent {
+    var body: some ToolbarContent {
+        #if os(iOS)
+        if #available(iOS 26.0, *) {
+            ToolbarSpacer(.fixed, placement: .topBarLeading)
+        }
+        #endif
+    }
+}
+
 struct HubSplitLeadingToolbar<First: View, Second: View, Third: View>: ToolbarContent {
     @ViewBuilder var first: () -> First
     @ViewBuilder var second: () -> Second
@@ -1037,7 +1063,7 @@ struct HubToolbarImageMenu<MenuContent: View>: View {
                 }
             }
             .labelStyle(.titleAndIcon)
-            .frame(maxWidth: 128)
+            .frame(maxWidth: 96)
         }
         .menuIndicator(.visible)
         .help(helpText)
@@ -1402,6 +1428,151 @@ extension View {
         #else
         self.frame(minWidth: min(88, cap), idealWidth: resolved, maxWidth: cap, alignment: .leading)
         #endif
+    }
+
+    @ViewBuilder
+    func hubStageTabPillBackground(
+        active: Bool,
+        hovered: Bool,
+        inToolbar: Bool,
+        cornerRadius: CGFloat,
+        fill: Color,
+        stroke: Color,
+        strokeWidth: CGFloat,
+        inset: CGFloat
+    ) -> some View {
+        if inToolbar {
+            #if os(macOS)
+            if #available(macOS 26.0, *) {
+                self.background {
+                    Capsule()
+                        .fill(active ? fill.opacity(0.75) : (hovered ? fill.opacity(0.42) : Color.clear))
+                        .glassEffect(active ? .regular.interactive() : .clear.interactive(), in: Capsule())
+                        .overlay(
+                            Capsule()
+                                .strokeBorder(active ? stroke : (hovered ? stroke.opacity(0.8) : stroke.opacity(0.55)), lineWidth: active ? 0.75 : 0.5)
+                        )
+                        .padding(.vertical, inset)
+                }
+            } else {
+                self.background(
+                    Capsule()
+                        .fill(fill)
+                        .overlay(Capsule().strokeBorder(stroke, lineWidth: strokeWidth))
+                        .padding(.vertical, inset)
+                )
+            }
+            #elseif os(iOS)
+            if #available(iOS 26.0, *) {
+                self.background {
+                    Capsule()
+                        .fill(active ? fill.opacity(0.75) : Color.clear)
+                        .glassEffect(active ? .regular.interactive() : .clear.interactive(), in: Capsule())
+                        .overlay(
+                            Capsule()
+                                .strokeBorder(active ? stroke : stroke.opacity(0.55), lineWidth: active ? 0.75 : 0.5)
+                        )
+                        .padding(.vertical, inset)
+                }
+            } else {
+                self.background(
+                    Capsule()
+                        .fill(fill)
+                        .overlay(Capsule().strokeBorder(stroke, lineWidth: strokeWidth))
+                        .padding(.vertical, inset)
+                )
+            }
+            #else
+            self.background(
+                Capsule()
+                    .fill(fill)
+                    .overlay(Capsule().strokeBorder(stroke, lineWidth: strokeWidth))
+                    .padding(.vertical, inset)
+            )
+            #endif
+        } else {
+            self.background(
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .fill(fill)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                            .strokeBorder(stroke, lineWidth: strokeWidth)
+                    )
+                    .padding(.vertical, inset)
+            )
+        }
+    }
+
+    @ViewBuilder
+    func hubStageAddTabBackground(
+        pressed: Bool,
+        hovered: Bool,
+        inToolbar: Bool,
+        cornerRadius: CGFloat,
+        fill: Color,
+        stroke: Color,
+        inset: CGFloat
+    ) -> some View {
+        if inToolbar {
+            #if os(macOS)
+            if #available(macOS 26.0, *) {
+                self.background {
+                    Circle()
+                        .fill(pressed ? fill.opacity(0.75) : (hovered ? fill.opacity(0.42) : Color.clear))
+                        .glassEffect(.regular.interactive(), in: Circle())
+                        .overlay(
+                            Circle()
+                                .strokeBorder(hovered || pressed ? stroke : stroke.opacity(0.55), lineWidth: 0.5)
+                        )
+                        .padding(inset)
+                }
+            } else {
+                self.background(
+                    Circle()
+                        .fill(fill)
+                        .overlay(Circle().strokeBorder(stroke, lineWidth: 0.75))
+                        .padding(inset)
+                )
+            }
+            #elseif os(iOS)
+            if #available(iOS 26.0, *) {
+                self.background {
+                    Circle()
+                        .fill(pressed ? fill.opacity(0.75) : Color.clear)
+                        .glassEffect(.regular.interactive(), in: Circle())
+                        .overlay(
+                            Circle()
+                                .strokeBorder(pressed ? stroke : stroke.opacity(0.55), lineWidth: 0.5)
+                        )
+                        .padding(inset)
+                }
+            } else {
+                self.background(
+                    Circle()
+                        .fill(fill)
+                        .overlay(Circle().strokeBorder(stroke, lineWidth: 0.75))
+                        .padding(inset)
+                )
+            }
+            #else
+            self.background(
+                Circle()
+                    .fill(fill)
+                    .overlay(Circle().strokeBorder(stroke, lineWidth: 0.75))
+                    .padding(inset)
+            )
+            #endif
+        } else {
+            self.background(
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .fill(fill)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                            .strokeBorder(stroke, lineWidth: 0.75)
+                    )
+                    .padding(inset)
+            )
+        }
     }
 
     @ViewBuilder
