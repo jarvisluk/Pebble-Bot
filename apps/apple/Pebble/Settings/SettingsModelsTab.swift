@@ -82,18 +82,27 @@ struct SettingsModelsTab: View {
 
     private var dirty: Bool { settingsChanged || !botUpdates.isEmpty }
 
+    private var modelsPreloadTaskKey: String {
+        let ids = installedHarnesses.map(\.id).joined(separator: ",")
+        return "\(hub.isConnected)|\(hub.modelsGeneration)|\(ids)"
+    }
+
     var body: some View {
         defaultsSection
         backgroundModelSection
         botModelsSection
-        enginesOverviewSection
+        enginesOverviewWithLifecycle
+    }
+
+    private var enginesOverviewWithLifecycle: some View {
+        enginesOverviewWithSettingsObservers
             .task(id: hub.isConnected) {
                 guard hub.isConnected else { return }
                 _ = try? await hub.loadSettings()
                 try? await hub.refreshBots()
                 sync()
             }
-            .task(id: "\(hub.isConnected)|\(hub.modelsGeneration)|\(installedHarnesses.map(\.id).joined(separator: ","))") {
+            .task(id: modelsPreloadTaskKey) {
                 guard hub.isConnected else { return }
                 await preloadAllModels(force: false)
             }
@@ -104,6 +113,20 @@ struct SettingsModelsTab: View {
             .onDisappear {
                 router.clearSettingsHandlers(for: .models)
             }
+            .sensoryFeedback(.success, trigger: saveFeedbackSeq)
+            .sensoryFeedback(.selection, trigger: selectionFeedbackSeq)
+    }
+
+    private var enginesOverviewWithSettingsObservers: some View {
+        enginesOverviewWithBaseObservers
+            .onChange(of: hub.settings?.defaultModels) { _, _ in sync() }
+            .onChange(of: hub.settings?.backgroundModel) { _, _ in syncBackgroundModel() }
+            .onChange(of: hub.settings?.harnesses) { _, _ in sync() }
+            .onChange(of: botSnapshotKeys) { _, _ in syncDrafts() }
+    }
+
+    private var enginesOverviewWithBaseObservers: some View {
+        enginesOverviewSection
             .onChange(of: dirty) { _, v in
                 if v {
                     registerHandlers()
@@ -114,12 +137,6 @@ struct SettingsModelsTab: View {
             .onChange(of: hub.settings?.defaultHarness) { _, _ in sync() }
             .onChange(of: hub.settings?.defaultPermissionMode) { _, _ in sync() }
             .onChange(of: hub.settings?.defaultModel) { _, _ in sync() }
-            .onChange(of: hub.settings?.defaultModels) { _, _ in sync() }
-            .onChange(of: hub.settings?.backgroundModel) { _, _ in syncBackgroundModel() }
-            .onChange(of: hub.settings?.harnesses) { _, _ in sync() }
-            .onChange(of: botSnapshotKeys) { _, _ in syncDrafts() }
-            .sensoryFeedback(.success, trigger: saveFeedbackSeq)
-            .sensoryFeedback(.selection, trigger: selectionFeedbackSeq)
     }
 
     private var enginesOverviewSection: some View {

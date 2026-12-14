@@ -366,23 +366,50 @@ jobs:
           distribution: temurin
           java-version: "21"
 
-      - uses: android-actions/setup-android@v3
-
-      - uses: gradle/actions/setup-gradle@v4
-
-      - name: Ensure Android NDK is installed
+      - name: Configure Android SDK and NDK
         run: |
-          SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          if [ ! -d "$SDK_ROOT" ]; then
+            echo "ERROR: Android SDK root not found at $SDK_ROOT" >&2
+            exit 1
+          fi
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+
+          SDKMANAGER=""
+          for candidate in \
+            "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" \
+            "$(command -v sdkmanager 2>/dev/null || true)"; do
+            if [ -n "$candidate" ] && [ -x "$candidate" ]; then
+              SDKMANAGER="$candidate"
+              break
+            fi
+          done
+          if [ -z "$SDKMANAGER" ]; then
+            echo "ERROR: sdkmanager not found under $SDK_ROOT" >&2
+            exit 1
+          fi
+          echo "$(dirname "$SDKMANAGER")" >> "$GITHUB_PATH"
+          if [ -d "$SDK_ROOT/platform-tools" ]; then
+            echo "$SDK_ROOT/platform-tools" >> "$GITHUB_PATH"
+          fi
+
+          set +o pipefail
+          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null
+          set -o pipefail
+
           if [ -z "${ANDROID_NDK_HOME:-}" ]; then
             if [ -d "$SDK_ROOT/ndk" ] && [ -n "$(ls -A "$SDK_ROOT/ndk" 2>/dev/null)" ]; then
               NDK_DIR="$(find "$SDK_ROOT/ndk" -maxdepth 1 -mindepth 1 | sort -V | tail -n 1)"
             else
-              yes | sdkmanager --licenses >/dev/null || true
-              sdkmanager "ndk;27.2.12479018"
+              "$SDKMANAGER" --sdk_root="$SDK_ROOT" "ndk;27.2.12479018"
               NDK_DIR="$SDK_ROOT/ndk/27.2.12479018"
             fi
             echo "ANDROID_NDK_HOME=$NDK_DIR" >> "$GITHUB_ENV"
           fi
+
+      - uses: gradle/actions/setup-gradle@v4
 
       - name: Configure Android release keystore
         env:
