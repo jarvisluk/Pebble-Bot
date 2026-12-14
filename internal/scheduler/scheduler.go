@@ -976,7 +976,6 @@ func (s *Scheduler) executeReserved(ctx context.Context, botID string, sched con
 	}
 
 	s.commitWatchState(watchOut.pendingState)
-	s.clearRoutineFailureState(botID, rid)
 	if trigger == "schedule" && effectiveSlotKind == "once" {
 		s.disableOneShotRoutine(botID, rid, sched)
 	}
@@ -984,10 +983,17 @@ func (s *Scheduler) executeReserved(ctx context.Context, botID string, sched con
 	s.hub.BroadcastRoutineRun(run)
 	log.Printf("[scheduler] done %s/%s in %dms (delivery=%s)", botID, rid, run.DurationMs, effectiveDelivery)
 
+	webhookFailed := false
 	if strings.TrimSpace(sched.WebhookURL) != "" {
 		if werr := postWebhookWithBackoffs(ctx, bot, sched, run, s.effectiveWebhookBackoffs()); werr != nil {
+			webhookFailed = true
 			log.Printf("[scheduler] webhook post failed %s/%s: %v", botID, rid, werr)
+			s.clearWatchFailureBackoff(botID, rid)
+			s.notifyRoutineFailure(botID, rid, sched.Name, fmt.Sprintf("webhook delivery failed: %v", werr), trigger)
 		}
+	}
+	if !webhookFailed {
+		s.clearRoutineFailureState(botID, rid)
 	}
 	return &run, nil
 }

@@ -19,11 +19,11 @@ var pebbleSetupSkillMD string
 var pebbleRippleSkillMD string
 
 func PebbleSetupSkillText() string {
-	return pebbleSetupSkillMD
+	return strings.ReplaceAll(pebbleSetupSkillMD, "\r\n", "\n")
 }
 
 func PebbleRippleSkillText() string {
-	return pebbleRippleSkillMD
+	return strings.ReplaceAll(pebbleRippleSkillMD, "\r\n", "\n")
 }
 
 func writeSkillFileIfChanged(target, content string) error {

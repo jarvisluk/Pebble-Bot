@@ -5,6 +5,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -18,8 +19,12 @@ func TestSecretExecInjectsEnvAndRedactsOutput(t *testing.T) {
 	}
 
 	var stdout, stderr bytes.Buffer
+	args := []string{"secret", "exec", "--env", "MY_TOKEN=" + secFile, "--", "/bin/sh", "-c", `echo "out=$MY_TOKEN"; echo "err=$MY_TOKEN" >&2`}
+	if runtime.GOOS == "windows" {
+		args = []string{"secret", "exec", "--env", "MY_TOKEN=" + secFile, "--", "cmd.exe", "/C", `echo out=%MY_TOKEN%& echo err=%MY_TOKEN% 1>&2`}
+	}
 	code := runMain(
-		[]string{"secret", "exec", "--env", "MY_TOKEN=" + secFile, "--", "/bin/sh", "-c", `echo "out=$MY_TOKEN"; echo "err=$MY_TOKEN" >&2`},
+		args,
 		dir,
 		strings.NewReader(""),
 		&stdout,

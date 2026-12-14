@@ -185,10 +185,25 @@ func extractMacOSAppFromZip(ctx context.Context, archivePath, parentDir string) 
 func verifyPebbleBinary(ctx context.Context, binPath, expectedVersion string) (string, error) {
 	vctx, cancel := context.WithTimeout(ctx, binaryVerifyTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(vctx, binPath, "version", "--json")
-	cmd.Stdin = nil
-	cmd.Env = minimalVerifyEnv()
-	out, err := cmd.Output()
+	var out []byte
+	var err error
+	for attempt := 0; attempt < 6; attempt++ {
+		cmd := exec.CommandContext(vctx, binPath, "version", "--json")
+		cmd.Stdin = nil
+		cmd.Env = minimalVerifyEnv()
+		out, err = cmd.Output()
+		if err == nil || !strings.Contains(strings.ToLower(err.Error()), "text file busy") || attempt == 5 {
+			break
+		}
+		select {
+		case <-vctx.Done():
+			break
+		case <-time.After(time.Duration(attempt+1) * 25 * time.Millisecond):
+		}
+		if vctx.Err() != nil {
+			break
+		}
+	}
 	if err != nil {
 		return "", &CheckError{
 			Code:    ErrCodeVerifyFailed,

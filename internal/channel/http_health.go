@@ -454,6 +454,25 @@ func (s *HTTPServer) handleAPIHealth(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	if memCfg := s.hub.MemoryConfig(); memCfg.Enabled && memCfg.Dream.Enabled {
+		if lastDream, ok := s.hub.LatestRoutineRun("_system", "memory_dream"); ok && lastDream.Status == "error" {
+			msg := "last memory dream run failed"
+			if principal.Kind != principalScoped {
+				if errText := sanitizeHealthSingleLine(lastDream.Error, 160); errText != "" {
+					msg = "last memory dream run failed: " + errText
+				}
+			}
+			report.Issues = append(report.Issues, HealthIssue{
+				Severity: healthSeverityError,
+				Kind:     "routine",
+				Code:     "memory_dream_error",
+				BotID:    "_system",
+				TargetID: "memory_dream",
+				Message:  msg,
+			})
+		}
+	}
+
 	sortHealthIssues(report.Issues)
 	for _, iss := range report.Issues {
 		report.Summary.Issues++

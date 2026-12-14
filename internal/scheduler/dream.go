@@ -181,7 +181,7 @@ func (s *Scheduler) executeMemoryDream(ctx context.Context, scheduledAt time.Tim
 		status = "error"
 		errStr = strings.Join(errMsgs, "; ")
 	}
-	_, _ = s.hub.RecordRoutineRun(state.RoutineRun{
+	savedDream, recErr := s.hub.RecordRoutineRun(state.RoutineRun{
 		BotID:       memoryDreamBotID,
 		RoutineID:   memoryDreamRoutineID,
 		RoutineName: "Memory Dream",
@@ -196,5 +196,8 @@ func (s *Scheduler) executeMemoryDream(ctx context.Context, scheduledAt time.Tim
 		FinishedAt:  finished.UTC().Format(state.FixedWidthUTCFormat),
 		SlotKey:     recSlotKey,
 	})
+	if recErr == nil {
+		s.hub.BroadcastRoutineRun(savedDream)
+	}
 	return true, err
 }

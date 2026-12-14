@@ -666,3 +666,89 @@ func TestHealthEndpointDeterministicSorting(t *testing.T) {
 		t.Fatalf("unexpected sort order:\ngot:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 }
+
+func TestHealthEndpointFlagsMemoryDreamError(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	store, err := state.NewStore(filepath.Join(tmp, "sessions.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	reg := harness.NewRegistry()
+	reg.Register(noopHarness{kind: "opencode"})
+
+	dreamEnabled := true
+	memEnabled := true
+	cfg := &config.HubConfig{
+		ProjectRoot: tmp,
+		SharedDir:   filepath.Join(tmp, "workspaces", "_shared"),
+		StateFile:   filepath.Join(tmp, "sessions.json"),
+		HTTP:        config.HTTPConfig{Host: "127.0.0.1", APIToken: "master-secret-tok"},
+		Memory: &config.MemoryConfig{
+			Enabled: &memEnabled,
+			Dream:   &config.MemoryDreamConfig{Enabled: &dreamEnabled, DailyAt: "03:30"},
+		},
+		Bots: []config.BotConfig{
+			{ID: "ops", Name: "Ops", Workspace: filepath.Join(tmp, "workspaces", "ops"), Harness: "opencode"},
+		},
+	}
+	h := hub.New(cfg, store, nil, reg)
+	defer h.Close()
+
+	now := time.Date(2026, 12, 14, 4, 0, 0, 0, time.UTC)
+	if _, err := store.RecordRoutineRun(state.RoutineRun{
+		BotID:       "_system",
+		RoutineID:   "memory_dream",
+		RoutineName: "Memory Dream",
+		Trigger:     "schedule",
+		Status:      "error",
+		Error:       "secret-bot: background model timeout",
+		StartedAt:   now.Add(-2 * time.Minute).Format(state.FixedWidthUTCFormat),
+		FinishedAt:  now.Add(-1 * time.Minute).Format(state.FixedWidthUTCFormat),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	srv := NewHTTPServer(h, cfg.HTTP)
+	defer srv.Shutdown(context.Background())
+	srv.startedAt = now.Add(-10 * time.Minute)
+	srv.healthNowFn = func() time.Time { return now }
+
+	admRec, admReport := doHealthGET(t, srv, "/api/health?checkHarnesses=0", "Bearer master-secret-tok")
+	if admRec.Code != http.StatusOK || admReport.Healthy || len(admReport.Issues) != 1 {
+		t.Fatalf("expected 1 memory_dream_error issue for admin, got code=%d report=%+v", admRec.Code, admReport)
+	}
+	iss := admReport.Issues[0]
+	if iss.Code != "memory_dream_error" || iss.BotID != "_system" || iss.TargetID != "memory_dream" || !strings.Contains(iss.Message, "background model timeout") {
+		t.Fatalf("unexpected memory dream issue: %+v", iss)
+	}
+
+	botTok := h.IssueScopedToken(hub.ScopedTokenClaims{BotID: "ops"})
+	defer h.RevokeScopedToken(botTok)
+	botRec, botReport := doHealthGET(t, srv, "/api/health?checkHarnesses=0", "Bearer "+botTok)
+	if botRec.Code != http.StatusOK || len(botReport.Issues) != 1 {
+		t.Fatalf("expected 1 redacted memory_dream_error issue for scoped bot, got code=%d report=%+v", botRec.Code, botReport)
+	}
+	if strings.Contains(botReport.Issues[0].Message, "secret-bot") {
+		t.Fatalf("scoped bot token should not see raw memory dream error details: %+v", botReport.Issues[0])
+	}
+
+	if _, err := store.RecordRoutineRun(state.RoutineRun{
+		BotID:       "_system",
+		RoutineID:   "memory_dream",
+		RoutineName: "Memory Dream",
+		Trigger:     "schedule",
+		Status:      "ok",
+		StartedAt:   now.Add(-30 * time.Second).Format(state.FixedWidthUTCFormat),
+		FinishedAt:  now.Format(state.FixedWidthUTCFormat),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_, recovReport := doHealthGET(t, srv, "/api/health?checkHarnesses=0", "Bearer master-secret-tok")
+	if !recovReport.Healthy || len(recovReport.Issues) != 0 {
+		t.Fatalf("expected memory_dream_error to clear after ok run, got %+v", recovReport)
+	}
+}
+

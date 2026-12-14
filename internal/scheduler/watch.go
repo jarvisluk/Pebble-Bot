@@ -260,6 +260,21 @@ func isWatchProbeExecFailure(res watchProbeResult) bool {
 		"cannot execute",
 		"is not recognized as an internal or external command",
 		"cannot find the path specified",
+		"syntax error",
+		"syntaxerror",
+		"indentationerror",
+		"taberror",
+		"modulenotfounderror",
+		"importerror",
+		"referenceerror",
+		"err_require_esm",
+		"cannot find package",
+		"unexpected end of file",
+		"bad substitution",
+		"unterminated quoted string",
+		"unexpected token",
+		"loaderror",
+		"cannot load such file",
 	} {
 		if strings.Contains(lower, pat) {
 			return true
@@ -524,12 +539,32 @@ func (s *Scheduler) prepareWatchProbe(ctx context.Context, bot config.BotConfig,
 		}); upErr != nil {
 			log.Printf("[scheduler] update watch state failed %s/%s: %v", bot.ID, rid, upErr)
 		}
-		var skippedRun *state.RoutineRun
 		if trigger == "manual" {
-			skippedRun = recordSkipRun()
+			harnessUsed, modelUsed := s.resolveRoutineTarget(bot, sched)
+			recRun := state.RoutineRun{
+				BotID:       bot.ID,
+				RoutineID:   rid,
+				RoutineName: sched.Name,
+				Trigger:     trigger,
+				Status:      "error",
+				Delivery:    sched.EffectiveMainDelivery(),
+				Harness:     harnessUsed,
+				Model:       modelUsed,
+				Error:       probeErrMsg,
+				DurationMs:  probeDurMs,
+				StartedAt:   startedAt,
+				FinishedAt:  checkedAt,
+			}
+			if saved, recErr := s.hub.RecordRoutineRun(recRun); recErr == nil {
+				recRun = saved
+			}
+			s.notifyRoutineFailure(bot.ID, rid, sched.Name, probeErrMsg, trigger)
+			s.hub.BroadcastRoutineRun(recRun)
+			log.Printf("[scheduler] watch manual error %s/%s (unchanged error exit=%d): %s", bot.ID, rid, probe.ExitCode, probeErrMsg)
+			return watchOutcome{skip: true, skippedRun: &recRun, fatalErr: errors.New(probeErrMsg)}, nil
 		}
 		log.Printf("[scheduler] watch skip %s/%s (unchanged error exit=%d, trigger=%s)", bot.ID, rid, probe.ExitCode, trigger)
-		return watchOutcome{skip: true, skippedRun: skippedRun}, nil
+		return watchOutcome{skip: true}, nil
 	}
 	if trigger == "schedule" {
 		if inBackoff, bState := s.checkWatchFailureBackoff(bot.ID, rid, hash); inBackoff {

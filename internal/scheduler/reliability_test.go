@@ -282,8 +282,11 @@ func TestWatchCommandZeroTokenSkipTriggerFailurePreservationAndManualBypass(t *t
 		t.Fatalf("expected unchanged watch error to skip, run=%+v err=%v calls=%d", run, err, fh.callCount())
 	}
 	run, err = s.RunNow(context.Background(), "ops", "disk-watch")
-	if err != nil || run == nil || run.Status != "silent" || run.Trigger != "manual" || fh.callCount() != 5 {
-		t.Fatalf("expected manual RunNow on unchanged watch error to skip LLM silently (calls=5), run=%+v err=%v calls=%d", run, err, fh.callCount())
+	if err == nil || run == nil || run.Status != "error" || run.Trigger != "manual" || fh.callCount() != 5 {
+		t.Fatalf("expected manual RunNow on unchanged watch error to report error without calling LLM (calls=5), run=%+v err=%v calls=%d", run, err, fh.callCount())
+	}
+	if !strings.Contains(run.Error, "watch probe failed (exit 2)") {
+		t.Fatalf("expected manual watch error detail, got %q", run.Error)
 	}
 
 	if err := os.WriteFile(modeFile, []byte("ok"), 0o644); err != nil {
@@ -1113,3 +1116,104 @@ func TestWatchNonZeroExitNotSwallowedBySilentLLMReply(t *testing.T) {
 		t.Fatalf("expected 1 chat error card when LLM replied NO_REPLY to failing watch probe, got %d", errCards)
 	}
 }
+
+func TestWatchSyntaxAndImportErrorsFailFast(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell test uses POSIX sh commands")
+	}
+	t.Parallel()
+
+	cases := []struct {
+		id     string
+		stderr string
+	}{
+		{id: "py-syntax", stderr: `SyntaxError: invalid syntax`},
+		{id: "py-import", stderr: `ModuleNotFoundError: No module named 'httpx'`},
+		{id: "sh-syntax", stderr: `sh: 1: Syntax error: unexpected end of file`},
+	}
+
+	fh := &controllableRoutineHarness{reply: "looks fine"}
+	h, store, _ := newControllableTestHub(t, fh, nil, "master-secret", false)
+	s := New(h)
+	t0 := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+
+	for i, tc := range cases {
+		sched, err := h.CreateRoutine("ops", config.ScheduleConfig{
+			ID:              tc.id,
+			Name:            "Watch " + tc.id,
+			EveryMinutes:    10,
+			WatchCommand:    fmt.Sprintf(`printf '%%s\n' %q >&2; exit 1`, tc.stderr),
+			WatchTimeoutSec: 10,
+			Prompt:          "Handle watch output.",
+			MainDelivery:    config.RoutineDeliveryReceipt,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		run, err := s.executeWithSlotKind(context.Background(), "ops", sched, "schedule", "", t0.Add(time.Duration(i)*time.Minute), "interval")
+		if err == nil || run == nil || run.Status != "error" || fh.callCount() != 0 {
+			t.Fatalf("%s: expected fail-fast error with 0 LLM calls, got run=%+v err=%v calls=%d", tc.id, run, err, fh.callCount())
+		}
+		if !strings.Contains(run.Error, tc.stderr) {
+			t.Fatalf("%s: expected stderr in run.Error, got %q", tc.id, run.Error)
+		}
+	}
+
+	msgs, _ := store.ListMessages("ops", 20)
+	errCards := 0
+	for _, m := range msgs {
+		if m.Role == "system" && m.From == "error" {
+			errCards++
+		}
+	}
+	if errCards != len(cases) {
+		t.Fatalf("expected %d chat error cards, got %d", len(cases), errCards)
+	}
+}
+
+func TestOutboundWebhookFailureNotifiesChatAndDeduplicates(t *testing.T) {
+	t.Parallel()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte("downstream down"))
+	}))
+	defer srv.Close()
+
+	fh := &controllableRoutineHarness{reply: "daily report ready"}
+	h, store, _ := newControllableTestHub(t, fh, nil, "master-secret", false)
+	s := New(h)
+	s.webhookBackoffs = []time.Duration{time.Millisecond}
+
+	sched, err := h.CreateRoutine("ops", config.ScheduleConfig{
+		ID:           "webhook-report",
+		Name:         "Webhook Report",
+		EveryMinutes: 10,
+		Prompt:       "Generate report.",
+		MainDelivery: config.RoutineDeliveryReceipt,
+		WebhookURL:   srv.URL,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t0 := time.Date(2026, 12, 14, 13, 0, 0, 0, time.UTC)
+	if run, err := s.executeWithSlotKind(context.Background(), "ops", sched, "schedule", "", t0, "interval"); err != nil || run == nil || run.Status != "ok" {
+		t.Fatalf("expected routine run itself to succeed even when webhook fails, got run=%+v err=%v", run, err)
+	}
+	if run, err := s.executeWithSlotKind(context.Background(), "ops", sched, "schedule", "", t0.Add(10*time.Minute), "interval"); err != nil || run == nil || run.Status != "ok" {
+		t.Fatalf("expected second run to succeed, got run=%+v err=%v", run, err)
+	}
+
+	msgs, _ := store.ListMessages("ops", 20)
+	errCards := 0
+	for _, m := range msgs {
+		if m.Role == "system" && m.From == "error" && strings.Contains(m.Text, "webhook delivery failed:") {
+			errCards++
+		}
+	}
+	if errCards != 1 {
+		t.Fatalf("expected 1 deduplicated chat error card for repeated webhook failure, got %d", errCards)
+	}
+}
+
