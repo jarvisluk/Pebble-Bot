@@ -501,6 +501,9 @@ function initStagedScroll() {
   let isTransitioning = false;
   let animRaf = 0;
   let animEndAt = 0;
+  let lastScrollY = window.scrollY;
+  let lastScrollDir = 0; // -1 up, +1 down
+  let settleTimer = 0;
 
   // Inertia firewall state (prevents one macOS trackpad swipe from skipping multiple stages)
   let awaitingGestureEnd = false;
@@ -533,6 +536,7 @@ function initStagedScroll() {
 
   function animateScrollTo(targetY, nextStage, duration = 840) {
     if (animRaf) cancelAnimationFrame(animRaf);
+    clearTimeout(settleTimer);
     clearPull();
     setStageVisual(nextStage);
 
@@ -568,26 +572,72 @@ function initStagedScroll() {
         animRaf = 0;
         isTransitioning = false;
         animEndAt = Date.now();
+        lastScrollY = window.scrollY;
         root.classList.remove('is-stage-scrolling');
       }
     };
     animRaf = requestAnimationFrame(step);
   }
 
-  function goToStage(stage) {
+  function goToStage(stage, duration = 840) {
     const clamped = Math.max(0, Math.min(2, stage));
-    animateScrollTo(stageTop(clamped), clamped);
+    animateScrollTo(stageTop(clamped), clamped, duration);
   }
 
-  // Sync initial stage from current scroll position
+  // Determine whether scrollY is stranded between stages inside the opening zone
+  function isOffStageSnap(y) {
+    const dTop = stageTop(1);
+    const fTop = stageTop(2);
+    if (y >= fTop - 8) return false;
+    return y > 6 && Math.abs(y - dTop) > 8;
+  }
+
+  function pickSettleStage(y, dir) {
+    const dTop = stageTop(1);
+    const fTop = stageTop(2);
+    if (dir < 0) {
+      // Scrolling upward: snap cleanly to the stage above
+      return y > dTop + 16 ? 1 : 0;
+    }
+    if (dir > 0) {
+      // Scrolling downward: snap cleanly to the stage below
+      return y < dTop - 16 ? 1 : 2;
+    }
+    // Neutral: pick closest stage
+    const d0 = Math.abs(y);
+    const d1 = Math.abs(y - dTop);
+    const d2 = Math.abs(y - fTop);
+    if (d0 <= d1 && d0 <= d2) return 0;
+    if (d1 <= d2) return 1;
+    return 2;
+  }
+
+  // Sync stage from scroll position + auto-settle if momentum ever lands halfway
   function syncStageFromScroll() {
-    if (isTransitioning) return;
     const y = window.scrollY;
+    if (Math.abs(y - lastScrollY) > 1) {
+      lastScrollDir = y < lastScrollY ? -1 : 1;
+      lastScrollY = y;
+    }
+    if (isTransitioning) return;
+
     const dTop = stageTop(1);
     const fTop = stageTop(2);
     if (y < dTop * 0.5) setStageVisual(0);
     else if (y < fTop - 120) setStageVisual(1);
     else setStageVisual(2);
+
+    // Safety net: if fast native momentum or scrollbar leaves us stranded between stages, settle cleanly
+    clearTimeout(settleTimer);
+    if (!reduced && window.innerWidth > 900 && isOffStageSnap(y)) {
+      settleTimer = setTimeout(() => {
+        if (isTransitioning) return;
+        const curY = window.scrollY;
+        if (isOffStageSnap(curY)) {
+          goToStage(pickSettleStage(curY, lastScrollDir), 460);
+        }
+      }, 130);
+    }
   }
   syncStageFromScroll();
 
@@ -614,6 +664,7 @@ function initStagedScroll() {
         e.preventDefault();
         goToStage(2);
       } else {
+        clearTimeout(settleTimer);
         setStageVisual(2);
       }
     });
@@ -652,21 +703,24 @@ function initStagedScroll() {
       const now = Date.now();
       const dt = now - lastWheelAt;
       const absDelta = Math.abs(e.deltaY);
+      const unit = e.deltaMode === 1 ? 32 : e.deltaMode === 2 ? 400 : 1;
+      const dy = e.deltaY * unit;
       const y = window.scrollY;
       const fTop = stageTop(2);
 
-      // Determine whether we are in the locked opening stages (0 or 1), or right at the top boundary of stage 2 scrolling back up
-      const inLockedStages = currentStage === 0 || currentStage === 1 || y < fTop - 24;
-      const atTopOfContentScrollingUp = currentStage === 2 && e.deltaY < 0 && y <= fTop + 28;
+      // Determine whether we are in the locked opening stages (0 or 1), or crossing upward into the opening zone
+      const inLockedStages = currentStage === 0 || currentStage === 1 || y < fTop - 12;
+      const crossingUpIntoStage1 = dy < 0 && y >= fTop - 12 && (y <= fTop + 36 || y + dy <= fTop + 24);
 
-      if (!inLockedStages && !atTopOfContentScrollingUp) {
+      if (!inLockedStages && !crossingUpIntoStage1) {
         lastWheelAt = now;
         lastAbsDelta = absDelta;
         return;
       }
 
-      // Always prevent native drift while inside locked opening stages
+      // Always prevent native drift while inside locked opening stages or crossing upward boundary
       e.preventDefault();
+      clearTimeout(settleTimer);
 
       // 1. Swallow everything while the stage transition animation is running
       if (isTransitioning) {
@@ -675,7 +729,24 @@ function initStagedScroll() {
         return;
       }
 
-      // 2. Inertia firewall: after a transition, stay locked until either
+      // 2. If fast upward momentum already crossed into the opening zone off-alignment,
+      //    snap cleanly immediately instead of ever trapping the user mid-gap
+      if (isOffStageSnap(y)) {
+        lastWheelAt = now;
+        lastAbsDelta = absDelta;
+        goToStage(pickSettleStage(y, dy < 0 ? -1 : 1), 520);
+        return;
+      }
+
+      // 3. Fast upward flick hitting the Stage 2 -> Stage 1 boundary: catch cleanly into Stage 1
+      if (crossingUpIntoStage1 && y > fTop + 36) {
+        lastWheelAt = now;
+        lastAbsDelta = absDelta;
+        goToStage(1, 680);
+        return;
+      }
+
+      // 4. Inertia firewall: after a transition, stay locked until either
       //    (a) wheel events pause for >190ms (inertia fully stopped), OR
       //    (b) after a 140ms post-landing grace period, a clear NEW swipe impulse spikes up
       if (awaitingGestureEnd) {
@@ -699,9 +770,6 @@ function initStagedScroll() {
       lastWheelAt = now;
       lastAbsDelta = absDelta;
 
-      // Normalize line/page wheel modes into pixel-equivalent units
-      const unit = e.deltaMode === 1 ? 32 : e.deltaMode === 2 ? 400 : 1;
-      const dy = e.deltaY * unit;
       gestureAccum += dy;
 
       // Tactile Apple-style rubber-band resistance before clicking over
@@ -715,9 +783,15 @@ function initStagedScroll() {
       }, 180);
 
       // Firm, deliberate thresholds per stage (extra firm on Live UI so it never slips accidentally)
-      if (currentStage === 0 && gestureAccum >= 68) {
-        goToStage(1);
-        return;
+      if (currentStage === 0) {
+        if (y > 4 && gestureAccum <= -10) {
+          goToStage(0, 420);
+          return;
+        }
+        if (gestureAccum >= 68) {
+          goToStage(1);
+          return;
+        }
       }
       if (currentStage === 1) {
         if (gestureAccum >= 115) {
@@ -729,7 +803,7 @@ function initStagedScroll() {
           return;
         }
       }
-      if (currentStage === 2 && atTopOfContentScrollingUp && gestureAccum <= -90) {
+      if (currentStage === 2 && crossingUpIntoStage1 && gestureAccum <= -90) {
         goToStage(1);
       }
     },
