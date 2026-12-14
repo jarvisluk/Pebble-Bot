@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.2.101] - 2026-12-14
+
+### Bug Fixes
+- **apple**: break up StageDesktopCanvas modifier chain for Xcode 26 Release (`d6b245ef`)
+
+### Maintenance
+- **release**: raise default auto-release threshold from 10 to 30 (`c51107b6`)
+
 ## [v0.2.100] - 2026-12-14
 
 ### Features
