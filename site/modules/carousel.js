@@ -141,22 +141,40 @@ export function initFeaturesCarousel() {
   nextBtn?.addEventListener('click', () => scrollByCard(1));
 
   rows.forEach((row) => {
-    row.el.addEventListener('pointerdown', () => {
-      pointerDown = true;
-      pauseForCooldown();
-    });
+    let touchStartX = 0;
+    let touchStartY = 0;
+
     row.el.addEventListener(
       'touchstart',
-      () => {
-        pointerDown = true;
-        pauseForCooldown();
+      (e) => {
+        const t = e.touches[0];
+        if (!t) return;
+        touchStartX = t.clientX;
+        touchStartY = t.clientY;
+      },
+      { passive: true },
+    );
+    row.el.addEventListener(
+      'touchmove',
+      (e) => {
+        const t = e.touches[0];
+        if (!t) return;
+        const dx = Math.abs(t.clientX - touchStartX);
+        const dy = Math.abs(t.clientY - touchStartY);
+        if (dx > 8 && dx > dy * 1.3) {
+          pointerDown = true;
+          pauseForCooldown();
+        }
       },
       { passive: true },
     );
     row.el.addEventListener(
       'wheel',
       (e) => {
-        if (Math.abs(e.deltaX) > 2 || (e.shiftKey && Math.abs(e.deltaY) > 2)) {
+        const ax = Math.abs(e.deltaX);
+        const ay = Math.abs(e.deltaY);
+        const isHorizontal = (ax > 6 && ax > ay * 1.4) || (e.shiftKey && ay > 4);
+        if (isHorizontal) {
           pauseForCooldown();
           rows.forEach((r) => { r.floatScroll = r.el.scrollLeft; });
         }
@@ -199,9 +217,8 @@ export function initFeaturesCarousel() {
     rows.forEach((row) => { row.floatScroll = row.el.scrollLeft; });
     pauseForCooldown();
   };
-  window.addEventListener('pointerup', endDrag);
-  window.addEventListener('pointercancel', endDrag);
   window.addEventListener('touchend', endDrag, { passive: true });
+  window.addEventListener('touchcancel', endDrag, { passive: true });
 
   window.addEventListener(
     'resize',
