@@ -165,6 +165,47 @@ enum ChatSearchTests {
             "short content clamps bottom target Y to zero"
         )
 
+        expectEqual(
+            ChatTimelineWindow.sliceStartIndex(totalCount: 168, visibleLimit: 40),
+            128,
+            "window slice keeps latest 40 rows for long conversations"
+        )
+        expectEqual(
+            ChatTimelineWindow.sliceStartIndex(totalCount: 25, visibleLimit: 40),
+            0,
+            "short conversations start at index zero"
+        )
+        expectEqual(
+            ChatTimelineWindow.expandedLimit(currentLimit: 40, totalCount: 168),
+            80,
+            "expanding window grows by one page"
+        )
+        expectEqual(
+            ChatTimelineWindow.expandedLimit(currentLimit: 150, totalCount: 168),
+            168,
+            "expanding window clamps to total count"
+        )
+        expectEqual(
+            ChatTimelineWindow.limitCovering(index: 12, totalCount: 168, currentLimit: 40),
+            166,
+            "search jump expands window to cover earlier target index with buffer"
+        )
+        expectEqual(
+            ChatTimelineWindow.limitCovering(index: 155, totalCount: 168, currentLimit: 40),
+            40,
+            "search jump inside current window keeps current limit"
+        )
+        expectEqual(
+            ChatTimelineWindow.preservedPrependTargetY(prevContentHeight: 12000, newContentHeight: 15400, prevNormalizedY: 180),
+            3580,
+            "prepend preserves exact vertical reading offset"
+        )
+        expectEqual(
+            ChatTimelineWindow.preservedPrependTargetY(prevContentHeight: 12000, newContentHeight: 11800, prevNormalizedY: 180),
+            180,
+            "non-growing prepend does not move offset backward"
+        )
+
         print("ChatSearchTests: \(passed) passed, \(failed) failed")
         if failed > 0 {
             exit(1)
