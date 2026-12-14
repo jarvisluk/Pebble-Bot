@@ -970,6 +970,137 @@ function renderBlocks(lines: string[], copyLabel: string, labels: Required<Markd
 const MD_CACHE_MAX = 512;
 const mdCache = new Map<string, string>();
 
+const STREAM_MD_CACHE_MAX = 16;
+const STREAM_FENCE_OPEN_RE = /^(`{3,}|~{3,})/;
+const STREAM_DETAILS_OPEN_RE = /^<details(\s+open)?\s*>/i;
+const STREAM_DETAILS_CLOSE_RE = /<\/details>/i;
+
+interface StreamMdEntry {
+  labelsKey: string;
+  stablePrefix: string;
+  stableHtml: string;
+  lastCharCode: number;
+}
+
+const streamMdCache: StreamMdEntry[] = [];
+
+/**
+ * Finds the furthest byte offset in `normalized` (which must already use LF
+ * line endings) at or after `startOffset` that ends a blank line outside any
+ * open code fence, `$$` display-math block, or `<details>` block.
+ * Because every top-level construct in `renderBlocks` (paragraphs, lists,
+ * tables, blockquotes, headings, rules, footnotes) terminates at a blank line
+ * when outside fences/math/details, rendering `[0, split)` + `[split, end)`
+ * yields byte-for-byte identical HTML to rendering `[0, end)`.
+ */
+function findSafeMarkdownSplitOffset(normalized: string, startOffset: number): number {
+  const n = normalized.length;
+  let pos = startOffset;
+  let safeSplit = startOffset;
+  let fenceChar = '';
+  let fenceLen = 0;
+  let inMath = false;
+  let inDetails = false;
+
+  while (pos < n) {
+    const nl = normalized.indexOf('\n', pos);
+    if (nl === -1) break;
+    const trimmed = normalized.slice(pos, nl).trim();
+    const nextPos = nl + 1;
+
+    if (fenceLen > 0) {
+      if (isClosingFence(trimmed, fenceChar, fenceLen)) {
+        fenceChar = '';
+        fenceLen = 0;
+      }
+    } else if (inMath) {
+      if (trimmed.endsWith('$$')) {
+        inMath = false;
+      }
+    } else if (inDetails) {
+      if (STREAM_DETAILS_CLOSE_RE.test(trimmed)) {
+        inDetails = false;
+      }
+    } else if (trimmed === '') {
+      safeSplit = nextPos;
+    } else {
+      const ch = trimmed[0];
+      if (ch === '`' || ch === '~') {
+        const fm = STREAM_FENCE_OPEN_RE.exec(trimmed);
+        if (fm) {
+          fenceChar = fm[1][0];
+          fenceLen = fm[1].length;
+        }
+      } else if (ch === '$' && trimmed.startsWith('$$')) {
+        if (!(trimmed.length > 4 && trimmed.endsWith('$$'))) {
+          inMath = true;
+        }
+      } else if (ch === '<' && STREAM_DETAILS_OPEN_RE.test(trimmed)) {
+        if (!STREAM_DETAILS_CLOSE_RE.test(trimmed)) {
+          inDetails = true;
+        }
+      }
+    }
+
+    pos = nextPos;
+  }
+
+  return safeSplit;
+}
+
+function renderStreamingMarkdownHtml(
+  normalized: string,
+  labelsKey: string,
+  copyLabel: string,
+  resolved: Required<MarkdownLabels>
+): string {
+  let matchedIdx = -1;
+  let matchedLen = -1;
+  for (let i = 0; i < streamMdCache.length; i++) {
+    const entry = streamMdCache[i];
+    const pLen = entry.stablePrefix.length;
+    if (
+      pLen > matchedLen &&
+      entry.labelsKey === labelsKey &&
+      normalized.length >= pLen &&
+      normalized.charCodeAt(pLen - 1) === entry.lastCharCode &&
+      normalized.startsWith(entry.stablePrefix)
+    ) {
+      matchedIdx = i;
+      matchedLen = pLen;
+    }
+  }
+
+  const baseOffset = matchedIdx !== -1 ? matchedLen : 0;
+  const baseHtml = matchedIdx !== -1 ? streamMdCache[matchedIdx].stableHtml : '';
+  const nextSplit = findSafeMarkdownSplitOffset(normalized, baseOffset);
+
+  let stableHtml = baseHtml;
+  if (nextSplit > baseOffset) {
+    const delta = normalized.slice(baseOffset, nextSplit);
+    stableHtml = baseHtml + renderBlocks(delta.split('\n'), copyLabel, resolved).join('');
+    const updated: StreamMdEntry = {
+      labelsKey,
+      stablePrefix: normalized.slice(0, nextSplit),
+      stableHtml,
+      lastCharCode: normalized.charCodeAt(nextSplit - 1),
+    };
+    if (matchedIdx !== -1) {
+      streamMdCache.splice(matchedIdx, 1);
+    } else if (streamMdCache.length >= STREAM_MD_CACHE_MAX) {
+      streamMdCache.pop();
+    }
+    streamMdCache.unshift(updated);
+  } else if (matchedIdx > 0) {
+    const [hit] = streamMdCache.splice(matchedIdx, 1);
+    streamMdCache.unshift(hit);
+  }
+
+  const tail = nextSplit > 0 ? normalized.slice(nextSplit) : normalized;
+  const tailHtml = tail ? renderBlocks(tail.split('\n'), copyLabel, resolved).join('') : '';
+  return `<div class="md">${stableHtml}${tailHtml}</div>`;
+}
+
 export function renderMarkdownHtml(
   text: string,
   copyLabel: string,
@@ -981,9 +1112,10 @@ export function renderMarkdownHtml(
   const imageLabel = labels?.image || 'Image';
   const runLabel = labels?.run || '';
   const uncached = Boolean(opts?.uncached);
+  const labelsKey = `${copyLabel}\u0000${detailsLabel}\u0000${imageLabel}\u0000${runLabel}`;
   let cacheKey = '';
   if (!uncached) {
-    cacheKey = `${copyLabel}\u0000${detailsLabel}\u0000${imageLabel}\u0000${runLabel}\u0000${raw}`;
+    cacheKey = `${labelsKey}\u0000${raw}`;
     const hit = mdCache.get(cacheKey);
     if (hit !== undefined) {
       mdCache.delete(cacheKey);
@@ -997,13 +1129,14 @@ export function renderMarkdownHtml(
     image: imageLabel,
     run: runLabel,
   };
-  const html = `<div class="md">${renderBlocks(normalized.split('\n'), copyLabel, resolved).join('')}</div>`;
-  if (!uncached) {
-    if (mdCache.size >= MD_CACHE_MAX) {
-      const oldest = mdCache.keys().next().value;
-      if (oldest !== undefined) mdCache.delete(oldest);
-    }
-    mdCache.set(cacheKey, html);
+  if (uncached) {
+    return renderStreamingMarkdownHtml(normalized, labelsKey, copyLabel, resolved);
   }
+  const html = `<div class="md">${renderBlocks(normalized.split('\n'), copyLabel, resolved).join('')}</div>`;
+  if (mdCache.size >= MD_CACHE_MAX) {
+    const oldest = mdCache.keys().next().value;
+    if (oldest !== undefined) mdCache.delete(oldest);
+  }
+  mdCache.set(cacheKey, html);
   return html;
 }

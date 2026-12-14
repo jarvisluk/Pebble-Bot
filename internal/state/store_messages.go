@@ -403,23 +403,124 @@ func (s *Store) MarkMessagesBotRead(msgUIDs []string, readAt string) ([]ChatMess
 	} else {
 		readAt = NormalizeTimestampUTC(readAt)
 	}
-	updated := make([]ChatMessage, 0, len(msgUIDs))
-	seen := make(map[string]bool, len(msgUIDs))
-	for _, id := range msgUIDs {
-		id = strings.TrimSpace(id)
-		if id == "" || seen[id] {
+
+	ids := make([]string, 0, len(msgUIDs))
+	seen := make(map[string]struct{}, len(msgUIDs))
+	for _, raw := range msgUIDs {
+		id := strings.TrimSpace(raw)
+		if id == "" {
 			continue
 		}
-		seen[id] = true
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		ids = append(ids, id)
+	}
+	if len(ids) == 0 {
+		return nil, nil
+	}
+
+	if len(ids) == 1 {
+		id := ids[0]
 		res, err := s.db.Exec(`UPDATE messages SET bot_read_at = ? WHERE msg_uid = ? AND bot_read_at = ''`, readAt, id)
 		if err != nil {
-			return updated, err
+			return nil, err
 		}
 		if n, _ := res.RowsAffected(); n > 0 {
 			row := s.db.QueryRow(`SELECT `+messageSelectCols+` FROM messages WHERE msg_uid = ? LIMIT 1`, id)
 			if m, err := scanMessageRow(row); err == nil {
 				s.bumpBotMessageVersion(m.BotID)
-				updated = append(updated, m)
+				return []ChatMessage{m}, nil
+			}
+		}
+		return []ChatMessage{}, nil
+	}
+
+	placeholders := make([]string, len(ids))
+	inArgs := make([]any, len(ids))
+	for i, id := range ids {
+		placeholders[i] = "?"
+		inArgs[i] = id
+	}
+	inClause := strings.Join(placeholders, ",")
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	pendingRows, err := tx.Query(`SELECT msg_uid FROM messages WHERE bot_read_at = '' AND msg_uid IN (`+inClause+`)`, inArgs...)
+	if err != nil {
+		return nil, err
+	}
+	pendingSet := make(map[string]struct{}, len(ids))
+	for pendingRows.Next() {
+		var uid string
+		if scanErr := pendingRows.Scan(&uid); scanErr == nil && uid != "" {
+			pendingSet[uid] = struct{}{}
+		}
+	}
+	if err := pendingRows.Err(); err != nil {
+		_ = pendingRows.Close()
+		return nil, err
+	}
+	_ = pendingRows.Close()
+
+	if len(pendingSet) == 0 {
+		return []ChatMessage{}, nil
+	}
+
+	updPlaceholders := make([]string, 0, len(pendingSet))
+	updArgs := make([]any, 0, len(pendingSet)+1)
+	updArgs = append(updArgs, readAt)
+	selArgs := make([]any, 0, len(pendingSet))
+	for _, id := range ids {
+		if _, ok := pendingSet[id]; !ok {
+			continue
+		}
+		updPlaceholders = append(updPlaceholders, "?")
+		updArgs = append(updArgs, id)
+		selArgs = append(selArgs, id)
+	}
+	updInClause := strings.Join(updPlaceholders, ",")
+
+	if _, err := tx.Exec(`UPDATE messages SET bot_read_at = ? WHERE bot_read_at = '' AND msg_uid IN (`+updInClause+`)`, updArgs...); err != nil {
+		return nil, err
+	}
+
+	selRows, err := tx.Query(`SELECT `+messageSelectCols+` FROM messages WHERE msg_uid IN (`+updInClause+`)`, selArgs...)
+	if err != nil {
+		return nil, err
+	}
+	byUID := make(map[string]ChatMessage, len(pendingSet))
+	for selRows.Next() {
+		m, scanErr := scanMessageRow(selRows)
+		if scanErr != nil {
+			_ = selRows.Close()
+			return nil, scanErr
+		}
+		byUID[m.ID] = m
+	}
+	if err := selRows.Err(); err != nil {
+		_ = selRows.Close()
+		return nil, err
+	}
+	_ = selRows.Close()
+
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+
+	updated := make([]ChatMessage, 0, len(byUID))
+	bumpedBots := make(map[string]struct{}, 4)
+	for _, id := range ids {
+		if m, ok := byUID[id]; ok {
+			updated = append(updated, m)
+			if _, bumped := bumpedBots[m.BotID]; !bumped {
+				bumpedBots[m.BotID] = struct{}{}
+				s.bumpBotMessageVersion(m.BotID)
 			}
 		}
 	}

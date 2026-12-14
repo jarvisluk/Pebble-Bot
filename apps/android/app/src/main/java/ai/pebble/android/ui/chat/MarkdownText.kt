@@ -90,8 +90,14 @@ fun MarkdownText(
     CompositionLocalProvider(LocalUriHandler provides interceptingUriHandler) {
         SelectionContainer(modifier = modifier) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                blocks.forEach { block ->
-                    RenderMarkdownBlock(block = block, p = p, fg = fg, useCache = useCache)
+                val lastIdx = blocks.lastIndex
+                blocks.forEachIndexed { idx, block ->
+                    RenderMarkdownBlock(
+                        block = block,
+                        p = p,
+                        fg = fg,
+                        useCache = useCache || idx < lastIdx,
+                    )
                 }
             }
         }

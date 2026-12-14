@@ -15,6 +15,7 @@ import (
 	"bot-hub/internal/tunnel"
 	"bot-hub/internal/update"
 	"bot-hub/internal/web"
+	"bytes"
 	"context"
 	"crypto/subtle"
 	"encoding/json"
@@ -1227,10 +1228,27 @@ func queryBool(r *http.Request, name string) bool {
 	return v == "1" || strings.EqualFold(v, "true")
 }
 
+const maxPooledJSONBufCap = 256 << 10
+
+var jsonBufPool = sync.Pool{
+	New: func() any {
+		return bytes.NewBuffer(make([]byte, 0, 2048))
+	},
+}
+
 func writeJSON(w http.ResponseWriter, status int, payload any) {
+	buf := jsonBufPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	defer func() {
+		if buf.Cap() <= maxPooledJSONBufCap {
+			buf.Reset()
+			jsonBufPool.Put(buf)
+		}
+	}()
+	_ = json.NewEncoder(buf).Encode(payload)
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(payload)
+	_, _ = w.Write(buf.Bytes())
 }
 
 func writeHubErr(w http.ResponseWriter, err error) {

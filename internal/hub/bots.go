@@ -310,19 +310,16 @@ func (h *Hub) loadBotStatusStats(botID, harnessKind, botModel string, enabledRou
 				}
 			}
 			stats.archivedCount = h.store.ArchivedCount(botID)
-			for _, ref := range enabledRoutines {
-				failed := false
-				if lr, found := h.store.LatestRoutineRun(botID, ref.id); found && lr.Status == "error" {
-					failed = true
-				}
-				if !failed && ref.hasWatch {
-					if ws, found := h.store.GetRoutineWatchState(botID, ref.id); found && ws.LastExitCode != 0 {
-						failed = true
+			if len(enabledRoutines) > 0 {
+				routineIDs := make([]string, 0, len(enabledRoutines))
+				var watchIDs []string
+				for _, ref := range enabledRoutines {
+					routineIDs = append(routineIDs, ref.id)
+					if ref.hasWatch {
+						watchIDs = append(watchIDs, ref.id)
 					}
 				}
-				if failed {
-					stats.routineErrorCount++
-				}
+				stats.routineErrorCount = h.store.CountRoutineErrors(botID, routineIDs, watchIDs)
 			}
 
 			h.botStatsMu.Lock()
