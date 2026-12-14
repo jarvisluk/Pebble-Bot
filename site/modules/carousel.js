@@ -1,5 +1,4 @@
 export function initFeaturesCarousel() {
-  const viewport = document.querySelector('#features .carousel-viewport');
   const trackEls = [
     document.getElementById('features-carousel'),
     document.getElementById('features-carousel-2'),
@@ -69,11 +68,15 @@ export function initFeaturesCarousel() {
     });
   }
 
-  let hovered = false;
+  const SCROLL_COOLDOWN_MS = 2200;
+  const RESUME_RAMP_MS = 650;
   let pointerDown = false;
-  let focused = false;
   let resumeAt = 0;
   let lastFrameAt = performance.now();
+
+  function pauseForCooldown(ms = SCROLL_COOLDOWN_MS) {
+    resumeAt = Math.max(resumeAt, performance.now() + ms);
+  }
 
   function syncDots() {
     if (primaryRow.loopWidth <= 0 || !dots.length) return;
@@ -99,10 +102,11 @@ export function initFeaturesCarousel() {
       row.floatScroll = normalizeRow(row, targetX);
       row.el.scrollLeft = row.floatScroll;
       if (row === primaryRow) syncDots();
+      pauseForCooldown();
       return;
     }
     const startTime = performance.now();
-    resumeAt = Math.max(resumeAt, startTime + duration + 1400);
+    pauseForCooldown(duration + SCROLL_COOLDOWN_MS);
     const ease = (p) => 1 - Math.pow(1 - p, 3);
     const tick = (now) => {
       const p = Math.min(1, (now - startTime) / duration);
@@ -136,28 +140,25 @@ export function initFeaturesCarousel() {
   prevBtn?.addEventListener('click', () => scrollByCard(-1));
   nextBtn?.addEventListener('click', () => scrollByCard(1));
 
-  const hoverHost = viewport || primaryRow.el;
-  hoverHost.addEventListener('mouseenter', () => { hovered = true; });
-  hoverHost.addEventListener('mouseleave', () => {
-    hovered = false;
-    rows.forEach((row) => { row.floatScroll = row.el.scrollLeft; });
-    lastFrameAt = performance.now();
-  });
-
   rows.forEach((row) => {
-    row.el.addEventListener('pointerdown', () => { pointerDown = true; });
-    row.el.addEventListener('focusin', () => { focused = true; });
-    row.el.addEventListener('focusout', () => {
-      focused = false;
-      row.floatScroll = row.el.scrollLeft;
-      lastFrameAt = performance.now();
+    row.el.addEventListener('pointerdown', () => {
+      pointerDown = true;
+      pauseForCooldown();
     });
+    row.el.addEventListener(
+      'touchstart',
+      () => {
+        pointerDown = true;
+        pauseForCooldown();
+      },
+      { passive: true },
+    );
     row.el.addEventListener(
       'wheel',
       (e) => {
-        if (Math.abs(e.deltaX) > 2) {
-          resumeAt = performance.now() + 1400;
-          row.floatScroll = row.el.scrollLeft;
+        if (Math.abs(e.deltaX) > 2 || (e.shiftKey && Math.abs(e.deltaY) > 2)) {
+          pauseForCooldown();
+          rows.forEach((r) => { r.floatScroll = r.el.scrollLeft; });
         }
       },
       { passive: true },
@@ -179,7 +180,7 @@ export function initFeaturesCarousel() {
         if (syncRaf) return;
         syncRaf = requestAnimationFrame(() => {
           syncRaf = 0;
-          if (!row.manualAnimRaf && (hovered || pointerDown || focused || performance.now() < resumeAt)) {
+          if (!row.manualAnimRaf && (pointerDown || performance.now() < resumeAt)) {
             row.floatScroll = normalizeRow(row, row.el.scrollLeft);
             if (row.loopWidth > 0 && (row.el.scrollLeft >= row.loopWidth || row.el.scrollLeft < 0)) {
               row.el.scrollLeft = row.floatScroll;
@@ -192,12 +193,15 @@ export function initFeaturesCarousel() {
     );
   });
 
-  window.addEventListener('pointerup', () => {
+  const endDrag = () => {
     if (!pointerDown) return;
     pointerDown = false;
     rows.forEach((row) => { row.floatScroll = row.el.scrollLeft; });
-    resumeAt = performance.now() + 900;
-  });
+    pauseForCooldown();
+  };
+  window.addEventListener('pointerup', endDrag);
+  window.addEventListener('pointercancel', endDrag);
+  window.addEventListener('touchend', endDrag, { passive: true });
 
   window.addEventListener(
     'resize',
@@ -214,10 +218,12 @@ export function initFeaturesCarousel() {
   function autoTick(now) {
     const dt = Math.min(0.05, Math.max(0, (now - lastFrameAt) / 1000));
     lastFrameAt = now;
-    if (!reduced && !hovered && !pointerDown && !focused && now >= resumeAt) {
+    if (!reduced && !pointerDown && now >= resumeAt) {
+      const ramp = Math.min(1, (now - resumeAt) / RESUME_RAMP_MS);
+      const speedFactor = ramp * ramp * (3 - 2 * ramp);
       rows.forEach((row) => {
         if (row.loopWidth > 0 && !row.manualAnimRaf) {
-          row.floatScroll = normalizeRow(row, row.floatScroll + row.speed * dt);
+          row.floatScroll = normalizeRow(row, row.floatScroll + row.speed * speedFactor * dt);
           row.el.scrollLeft = row.floatScroll;
         }
       });
@@ -241,4 +247,3 @@ export function initFeaturesCarousel() {
     requestAnimationFrame(autoTick);
   });
 }
-
