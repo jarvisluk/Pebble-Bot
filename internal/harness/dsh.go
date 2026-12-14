@@ -30,13 +30,41 @@ type DshHarness struct {
 	commands     acpCommandCache
 }
 
+type dshUpdateQueue struct {
+	mu     sync.Mutex
+	items  []acpSessionUpdate
+	notify chan struct{}
+}
+
+func newDshUpdateQueue() *dshUpdateQueue {
+	return &dshUpdateQueue{notify: make(chan struct{}, 1)}
+}
+
+func (q *dshUpdateQueue) push(u acpSessionUpdate) {
+	q.mu.Lock()
+	q.items = append(q.items, u)
+	q.mu.Unlock()
+	select {
+	case q.notify <- struct{}{}:
+	default:
+	}
+}
+
+func (q *dshUpdateQueue) drain() []acpSessionUpdate {
+	q.mu.Lock()
+	items := q.items
+	q.items = nil
+	q.mu.Unlock()
+	return items
+}
+
 type dshConn struct {
 	proc *lineProc
 
 	mu          sync.Mutex
 	seq         int
 	pending     map[int]chan acpResponse
-	subs        map[string]chan acpSessionUpdate
+	subs        map[string]*dshUpdateQueue
 	open        map[string]*dshSession
 	pendingCmds map[string][]SlashCommand
 	closed      bool
@@ -47,7 +75,7 @@ func newDshConn(p *lineProc) *dshConn {
 	return &dshConn{
 		proc:        p,
 		pending:     make(map[int]chan acpResponse),
-		subs:        make(map[string]chan acpSessionUpdate),
+		subs:        make(map[string]*dshUpdateQueue),
 		open:        make(map[string]*dshSession),
 		pendingCmds: make(map[string][]SlashCommand),
 	}
@@ -327,7 +355,7 @@ func (h *DshHarness) readLoop(c *dshConn) {
 			botID := h.sessionToBot[params.SessionID]
 			h.mu.Unlock()
 			c.mu.Lock()
-			ch := c.subs[params.SessionID]
+			q := c.subs[params.SessionID]
 			if params.Update.SessionUpdate == "available_commands_update" && botID == "" && params.SessionID != "" {
 				if c.pendingCmds == nil {
 					c.pendingCmds = make(map[string][]SlashCommand)
@@ -340,11 +368,8 @@ func (h *DshHarness) readLoop(c *dshConn) {
 			if params.Update.SessionUpdate == "available_commands_update" && botID != "" {
 				h.commands.set(botID, parseACPCommands(params.Update.AvailableCommands))
 			}
-			if ch != nil {
-				select {
-				case ch <- params.Update:
-				default:
-				}
+			if q != nil {
+				q.push(params.Update)
 			}
 		case msg.Method == "session/request_permission":
 			go h.answerPermission(c, msg)
@@ -605,7 +630,7 @@ func (h *DshHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult,
 	s.setTurn(ctx, opts)
 	defer s.clearTurn()
 
-	updates := make(chan acpSessionUpdate, 1024)
+	updates := newDshUpdateQueue()
 	c.mu.Lock()
 	c.subs[sid] = updates
 	c.mu.Unlock()
@@ -719,19 +744,16 @@ func (h *DshHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult,
 			}
 			partial.Text = textTracker.finalText()
 			return partial, ctxErr(ctx, bot.ID, bot.TimeoutSec)
-		case u := <-updates:
-			applyUpdate(u)
+		case <-updates.notify:
+			for _, u := range updates.drain() {
+				applyUpdate(u)
+			}
 		case sendErr := <-sendErrCh:
 			partial.Text = textTracker.finalText()
 			return partial, fmt.Errorf("dsh failed for bot %q: %w", bot.ID, sendErr)
 		case r := <-respCh:
-			for drained := false; !drained; {
-				select {
-				case u := <-updates:
-					applyUpdate(u)
-				default:
-					drained = true
-				}
+			for _, u := range updates.drain() {
+				applyUpdate(u)
 			}
 			if r.Err != nil {
 				partial.Text = textTracker.finalText()

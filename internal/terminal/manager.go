@@ -677,22 +677,39 @@ func (s *Session) readLoop(ptmx *os.File) {
 	}
 }
 
+func appendCappedBytes(dst, chunk []byte, capBytes int) ([]byte, int) {
+	if len(chunk) >= capBytes {
+		dropped := len(dst) + len(chunk) - capBytes
+		if cap(dst) < capBytes {
+			dst = make([]byte, capBytes)
+		} else {
+			dst = dst[:capBytes]
+		}
+		copy(dst, chunk[len(chunk)-capBytes:])
+		return dst, dropped
+	}
+	if total := len(dst) + len(chunk); total > capBytes {
+		excess := total - capBytes
+		keep := len(dst) - excess
+		copy(dst, dst[excess:])
+		dst = dst[:keep]
+		dst = append(dst, chunk...)
+		return dst, excess
+	}
+	return append(dst, chunk...), 0
+}
+
 func (s *Session) appendOutput(chunk []byte) {
 	now := time.Now().UTC()
 	s.mu.Lock()
 	s.lastActivityAt = now
 
-	s.replay = append(s.replay, chunk...)
-	if len(s.replay) > defaultReplayCapBytes {
-		excess := len(s.replay) - defaultReplayCapBytes
-		s.replay = append([]byte(nil), s.replay[excess:]...)
-	}
+	s.replay, _ = appendCappedBytes(s.replay, chunk, defaultReplayCapBytes)
 
-	s.transcript = append(s.transcript, chunk...)
+	var excess int
+	s.transcript, excess = appendCappedBytes(s.transcript, chunk, defaultTranscriptCapBytes)
 	s.transcriptEnd += int64(len(chunk))
-	if len(s.transcript) > defaultTranscriptCapBytes {
-		excess := len(s.transcript) - defaultTranscriptCapBytes
-		s.transcript = append([]byte(nil), s.transcript[excess:]...)
+	if excess > 0 {
 		s.transcriptBase += int64(excess)
 	}
 

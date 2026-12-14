@@ -579,6 +579,75 @@ func (s *Store) ListBotTasks(botID string, filter TaskListFilter) ([]BotTask, er
 	return out, rows.Err()
 }
 
+type BotTaskEventInput struct {
+	TaskID    string
+	BotID     string
+	EventType string
+	Payload   any
+}
+
+func (s *Store) AppendBotTaskEventsBatch(items []BotTaskEventInput) ([]BotTaskEvent, error) {
+	if s == nil || s.db == nil {
+		return nil, errors.New("state store unavailable")
+	}
+	if len(items) == 0 {
+		return nil, nil
+	}
+	if len(items) == 1 {
+		ev, err := s.AppendBotTaskEvent(items[0].TaskID, items[0].BotID, items[0].EventType, items[0].Payload)
+		if err != nil {
+			return nil, err
+		}
+		return []BotTaskEvent{ev}, nil
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if tx != nil {
+			_ = tx.Rollback()
+		}
+	}()
+	stmt, err := tx.Prepare(`
+		INSERT INTO bot_task_events(task_id, bot_id, event_type, payload_json, created_at)
+		VALUES (?, ?, ?, ?, ?)
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer stmt.Close()
+
+	now := formatFixedUTC(time.Now())
+	out := make([]BotTaskEvent, 0, len(items))
+	for _, it := range items {
+		payloadJSON := "{}"
+		if it.Payload != nil {
+			if b, mErr := json.Marshal(it.Payload); mErr == nil {
+				payloadJSON = string(b)
+			}
+		}
+		res, execErr := stmt.Exec(it.TaskID, it.BotID, it.EventType, payloadJSON, now)
+		if execErr != nil {
+			return nil, execErr
+		}
+		seq, _ := res.LastInsertId()
+		out = append(out, BotTaskEvent{
+			Seq:       seq,
+			TaskID:    it.TaskID,
+			BotID:     it.BotID,
+			EventType: it.EventType,
+			Payload:   it.Payload,
+			CreatedAt: now,
+		})
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	tx = nil
+	return out, nil
+}
+
 func (s *Store) AppendBotTaskEvent(taskID, botID, eventType string, payload any) (BotTaskEvent, error) {
 	if s == nil || s.db == nil {
 		return BotTaskEvent{}, errors.New("state store unavailable")

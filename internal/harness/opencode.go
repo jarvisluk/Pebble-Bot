@@ -102,6 +102,7 @@ type ocEvent struct {
 var ocEventTypes = []string{
 	"session.text.delta",
 	"session.text.ended",
+	"session.reasoning.delta",
 	"session.tool.input.started",
 	"session.step.ended",
 	"session.execution.succeeded",

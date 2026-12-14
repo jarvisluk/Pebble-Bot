@@ -2,6 +2,7 @@ package runnerd
 
 import (
 	"bot-hub/internal/harness"
+	"bufio"
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
@@ -23,6 +24,9 @@ const (
 	maxBufferedEventsPerRun  = 16384
 	completedRunRetentionTTL = 2 * time.Hour
 	upgradeDrainGraceTTL     = 5 * time.Minute
+	runnerTextBatchDelay     = 16 * time.Millisecond
+	runnerTextBatchBytes     = 512
+	runnerSteerDeliverTimeout = 7 * time.Second
 )
 
 type ServerOptions struct {
@@ -66,6 +70,7 @@ type managedRun struct {
 	status       string
 	finished     bool
 	finishedAt   string
+	baseSeq      int64
 	lastSeq      int64
 	events       []Frame
 	notify       chan struct{}
@@ -90,15 +95,91 @@ func (r *managedRun) appendEventLocked(f Frame) int64 {
 	r.lastSeq++
 	f.Seq = r.lastSeq
 	f.RunID = r.runID
-	if len(r.events) >= maxBufferedEventsPerRun {
+	if len(r.events) == 0 {
+		r.baseSeq = f.Seq
+	} else if len(r.events) >= maxBufferedEventsPerRun {
 		trim := maxBufferedEventsPerRun / 4
 		if trim < 1 {
 			trim = 1
 		}
+		if trim > len(r.events) {
+			trim = len(r.events)
+		}
 		r.events = append([]Frame(nil), r.events[trim:]...)
+		r.baseSeq += int64(trim)
 	}
 	r.events = append(r.events, f)
 	return f.Seq
+}
+
+func (r *managedRun) sliceEventsAfterLocked(cursor int64) []Frame {
+	n := len(r.events)
+	if n == 0 || cursor >= r.lastSeq {
+		return nil
+	}
+	start := 0
+	if cursor >= r.baseSeq {
+		offset := cursor - r.baseSeq + 1
+		if offset >= int64(n) {
+			return nil
+		}
+		start = int(offset)
+	}
+	return append([]Frame(nil), r.events[start:]...)
+}
+
+type runChunkBatcher struct {
+	run   *managedRun
+	mu    sync.Mutex
+	kind  string
+	buf   strings.Builder
+	timer *time.Timer
+}
+
+func newRunChunkBatcher(run *managedRun) *runChunkBatcher {
+	return &runChunkBatcher{run: run}
+}
+
+func (b *runChunkBatcher) append(kind, chunk string) {
+	if chunk == "" {
+		return
+	}
+	b.mu.Lock()
+	if b.kind != "" && b.kind != kind && b.buf.Len() > 0 {
+		b.flushLocked()
+	}
+	b.kind = kind
+	b.buf.WriteString(chunk)
+	if b.buf.Len() >= runnerTextBatchBytes {
+		b.flushLocked()
+	} else if b.timer == nil {
+		b.timer = time.AfterFunc(runnerTextBatchDelay, b.Flush)
+	}
+	b.mu.Unlock()
+}
+
+func (b *runChunkBatcher) Flush() {
+	b.mu.Lock()
+	b.flushLocked()
+	b.mu.Unlock()
+}
+
+func (b *runChunkBatcher) flushLocked() {
+	if b.timer != nil {
+		b.timer.Stop()
+		b.timer = nil
+	}
+	if b.buf.Len() == 0 {
+		return
+	}
+	kind := b.kind
+	text := b.buf.String()
+	b.buf.Reset()
+	b.kind = ""
+	b.run.mu.Lock()
+	b.run.appendEventLocked(Frame{Kind: kind, Text: text})
+	b.run.mu.Unlock()
+	b.run.signal()
 }
 
 func (r *managedRun) summary() RunSummary {
@@ -422,10 +503,11 @@ func (s *Server) maybeTriggerUpgradeExit() {
 
 func (s *Server) handleConn(conn net.Conn) {
 	defer conn.Close()
-	fw := &frameWriter{w: conn}
+	br := newFrameReader(conn)
+	fw := newFrameWriter(conn)
 
 	_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
-	hello, err := readFrame(conn)
+	hello, err := readFrame(br)
 	if err != nil {
 		return
 	}
@@ -435,7 +517,7 @@ func (s *Server) handleConn(conn net.Conn) {
 	}
 	_ = conn.SetReadDeadline(time.Time{})
 
-	req, err := readFrame(conn)
+	req, err := readFrame(br)
 	if err != nil {
 		return
 	}
@@ -477,7 +559,7 @@ func (s *Server) handleConn(conn net.Conn) {
 			_ = fw.Write(Frame{Kind: FrameErr, Error: startErr.Error()})
 			return
 		}
-		s.streamRun(conn, fw, run, req.Start.AfterSeq)
+		s.streamRun(br, fw, run, req.Start.AfterSeq)
 	case FrameAttachRun:
 		runID := strings.TrimSpace(req.RunID)
 		s.mu.Lock()
@@ -487,7 +569,7 @@ func (s *Server) handleConn(conn net.Conn) {
 			_ = fw.Write(Frame{Kind: FrameErr, ErrorCode: "run_not_found", Error: ErrRunNotFound.Error()})
 			return
 		}
-		s.streamRun(conn, fw, run, req.AfterSeq)
+		s.streamRun(br, fw, run, req.AfterSeq)
 	case FrameSteerRun:
 		if err := s.steerRun(strings.TrimSpace(req.RunID), req.Prompt, req.Attachments); err != nil {
 			_ = fw.Write(Frame{Kind: FrameErr, Error: err.Error()})
@@ -601,9 +683,13 @@ func (s *Server) executeManagedRun(run *managedRun, runner harness.Harness, opts
 		cancelCause(nil)
 	}()
 
+	chunkBatcher := newRunChunkBatcher(run)
+	defer chunkBatcher.Flush()
+
 	var onQuestion func(context.Context, harness.QuestionRequest) (harness.QuestionResponse, error)
 	if opts.HasQuestion {
 		onQuestion = func(qCtx context.Context, req harness.QuestionRequest) (harness.QuestionResponse, error) {
+			chunkBatcher.Flush()
 			defer harness.PauseTurnTimeout(turnCtx)()
 			reqID := strings.TrimSpace(req.ID)
 			if reqID == "" {
@@ -638,6 +724,7 @@ func (s *Server) executeManagedRun(run *managedRun, runner harness.Harness, opts
 	var onPermission func(context.Context, harness.PermissionRequest) (harness.PermissionResponse, error)
 	if opts.HasPermission {
 		onPermission = func(pCtx context.Context, req harness.PermissionRequest) (harness.PermissionResponse, error) {
+			chunkBatcher.Flush()
 			defer harness.PauseTurnTimeout(turnCtx)()
 			reqID := strings.TrimSpace(req.ID)
 			if reqID == "" {
@@ -695,39 +782,30 @@ func (s *Server) executeManagedRun(run *managedRun, runner harness.Harness, opts
 		ExtraEnv:                 opts.ExtraEnv,
 		SteerCh:                  steerCh,
 		OnText: func(chunk string) {
-			if chunk == "" {
-				return
-			}
-			run.mu.Lock()
-			run.appendEventLocked(Frame{Kind: FrameText, Text: chunk})
-			run.mu.Unlock()
-			run.signal()
+			chunkBatcher.append(FrameText, chunk)
 		},
 		OnTextBreak: func() {
+			chunkBatcher.Flush()
 			run.mu.Lock()
 			run.appendEventLocked(Frame{Kind: FrameTextBreak})
 			run.mu.Unlock()
 			run.signal()
 		},
 		OnThought: func(chunk string) {
-			if chunk == "" {
-				return
-			}
-			run.mu.Lock()
-			run.appendEventLocked(Frame{Kind: FrameThought, Text: chunk})
-			run.mu.Unlock()
-			run.signal()
+			chunkBatcher.append(FrameThought, chunk)
 		},
 		OnToolUse: func(toolName string) {
 			if toolName == "" {
 				return
 			}
+			chunkBatcher.Flush()
 			run.mu.Lock()
 			run.appendEventLocked(Frame{Kind: FrameToolUse, ToolName: toolName})
 			run.mu.Unlock()
 			run.signal()
 		},
 		OnPlan: func(plan harness.PlanProgress) {
+			chunkBatcher.Flush()
 			cp := plan
 			run.mu.Lock()
 			run.appendEventLocked(Frame{Kind: FramePlan, Plan: &cp})
@@ -739,6 +817,7 @@ func (s *Server) executeManagedRun(run *managedRun, runner harness.Harness, opts
 	}
 
 	res, err := runner.RunTurn(turnCtx, hOpts)
+	chunkBatcher.Flush()
 
 	run.mu.Lock()
 	run.finished = true
@@ -771,7 +850,7 @@ func (s *Server) executeManagedRun(run *managedRun, runner harness.Harness, opts
 	s.maybeTriggerUpgradeExit()
 }
 
-func (s *Server) streamRun(conn net.Conn, fw *frameWriter, run *managedRun, afterSeq int64) {
+func (s *Server) streamRun(br *bufio.Reader, fw *frameWriter, run *managedRun, afterSeq int64) {
 	run.mu.Lock()
 	if run.subReplaced != nil {
 		close(run.subReplaced)
@@ -794,7 +873,7 @@ func (s *Server) streamRun(conn net.Conn, fw *frameWriter, run *managedRun, afte
 	go func() {
 		defer close(readDone)
 		for {
-			f, err := readFrame(conn)
+			f, err := readFrame(br)
 			if err != nil {
 				return
 			}
@@ -834,7 +913,19 @@ func (s *Server) streamRun(conn net.Conn, fw *frameWriter, run *managedRun, afte
 					}
 				}
 			case FrameSteerRun:
-				_ = s.steerRun(run.runID, f.Prompt, f.Attachments)
+				reqID := f.ReqID
+				prompt := f.Prompt
+				attachments := f.Attachments
+				go func() {
+					err := s.steerRun(run.runID, prompt, attachments)
+					if reqID != "" {
+						resp := Frame{Kind: FrameSteerResp, RunID: run.runID, ReqID: reqID}
+						if err != nil {
+							resp.Error = err.Error()
+						}
+						_ = fw.Write(resp)
+					}
+				}()
 			case FrameCancelRun:
 				s.cancelRun(run.runID, strings.TrimSpace(f.Reason))
 			}
@@ -847,12 +938,7 @@ func (s *Server) streamRun(conn net.Conn, fw *frameWriter, run *managedRun, afte
 
 	for {
 		run.mu.Lock()
-		var batch []Frame
-		for _, ev := range run.events {
-			if ev.Seq > cursor {
-				batch = append(batch, ev)
-			}
-		}
+		batch := run.sliceEventsAfterLocked(cursor)
 		var qFrame *Frame
 		if run.pendingQ != nil && run.pendingQ.reqID != sentQID {
 			reqCopy := run.pendingQ.req
@@ -883,20 +969,19 @@ func (s *Server) streamRun(conn net.Conn, fw *frameWriter, run *managedRun, afte
 		lastSeq := run.lastSeq
 		run.mu.Unlock()
 
-		for _, ev := range batch {
-			if err := fw.Write(ev); err != nil {
-				return
-			}
-			cursor = ev.Seq
-		}
+		out := batch
 		if qFrame != nil {
-			if err := fw.Write(*qFrame); err != nil {
-				return
-			}
+			out = append(out, *qFrame)
 		}
 		if pFrame != nil {
-			if err := fw.Write(*pFrame); err != nil {
+			out = append(out, *pFrame)
+		}
+		if len(out) > 0 {
+			if err := fw.WriteBatch(out); err != nil {
 				return
+			}
+			if len(batch) > 0 {
+				cursor = batch[len(batch)-1].Seq
 			}
 		}
 		if finished && cursor >= lastSeq {
@@ -946,7 +1031,7 @@ func (s *Server) steerRun(runID, prompt string, attachments []harness.Attachment
 	select {
 	case err := <-resCh:
 		return err
-	case <-time.After(15 * time.Second):
+	case <-time.After(runnerSteerDeliverTimeout):
 		return errors.New("timed out waiting for steer delivery")
 	}
 }

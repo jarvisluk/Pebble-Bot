@@ -1273,6 +1273,39 @@ func (a *Agent) executeAgentTurn(task *remoteAgentTask, runner harness.Harness, 
 		effectivePrompt = task.systemPromptAppend + "\n\n" + effectivePrompt
 	}
 
+	const agentChunkBatchDelay = 30 * time.Millisecond
+	const agentChunkBatchBytes = 512
+	var (
+		chunkMu    sync.Mutex
+		chunkBuf   strings.Builder
+		chunkTimer *time.Timer
+	)
+	var flushChunks func()
+	flushChunks = func() {
+		chunkMu.Lock()
+		if chunkTimer != nil {
+			chunkTimer.Stop()
+			chunkTimer = nil
+		}
+		if chunkBuf.Len() == 0 {
+			chunkMu.Unlock()
+			return
+		}
+		text := chunkBuf.String()
+		chunkBuf.Reset()
+		chunkMu.Unlock()
+		if !isCurrentTurn() {
+			return
+		}
+		a.sendAgentWSFrame(FrameAgentEvent, AgentEvent{
+			TaskID:      task.taskID,
+			DispatchSeq: dispatchSeq,
+			Type:        AgentEventChunk,
+			Chunk:       text,
+		}, false)
+	}
+	defer flushChunks()
+
 	res, err := runner.RunTurn(turnCtx, harness.RunOptions{
 		Bot:                 botCopy,
 		Prompt:              effectivePrompt,
@@ -1289,17 +1322,34 @@ func (a *Agent) executeAgentTurn(task *remoteAgentTask, runner harness.Harness, 
 			if chunk == "" || !isCurrentTurn() {
 				return
 			}
-			a.sendAgentWSFrame(FrameAgentEvent, AgentEvent{
-				TaskID:      task.taskID,
-				DispatchSeq: dispatchSeq,
-				Type:        AgentEventChunk,
-				Chunk:       chunk,
-			}, false)
+			var immediate string
+			chunkMu.Lock()
+			chunkBuf.WriteString(chunk)
+			if chunkBuf.Len() >= agentChunkBatchBytes {
+				if chunkTimer != nil {
+					chunkTimer.Stop()
+					chunkTimer = nil
+				}
+				immediate = chunkBuf.String()
+				chunkBuf.Reset()
+			} else if chunkTimer == nil {
+				chunkTimer = time.AfterFunc(agentChunkBatchDelay, flushChunks)
+			}
+			chunkMu.Unlock()
+			if immediate != "" && isCurrentTurn() {
+				a.sendAgentWSFrame(FrameAgentEvent, AgentEvent{
+					TaskID:      task.taskID,
+					DispatchSeq: dispatchSeq,
+					Type:        AgentEventChunk,
+					Chunk:       immediate,
+				}, false)
+			}
 		},
 		OnToolUse: func(toolName string) {
 			if toolName == "" || !isCurrentTurn() {
 				return
 			}
+			flushChunks()
 			a.sendAgentWSFrame(FrameAgentEvent, AgentEvent{
 				TaskID:      task.taskID,
 				DispatchSeq: dispatchSeq,
@@ -1308,16 +1358,19 @@ func (a *Agent) executeAgentTurn(task *remoteAgentTask, runner harness.Harness, 
 			}, false)
 		},
 		OnPermission: func(pCtx context.Context, req harness.PermissionRequest) (harness.PermissionResponse, error) {
+			flushChunks()
 			defer harness.PauseTurnTimeout(pCtx)()
 			defer harness.PauseTurnTimeout(turnCtx)()
 			return a.bridgeApproval(pCtx, task.taskID, botCopy.ID, req)
 		},
 		OnQuestion: func(qCtx context.Context, req harness.QuestionRequest) (harness.QuestionResponse, error) {
+			flushChunks()
 			defer harness.PauseTurnTimeout(qCtx)()
 			defer harness.PauseTurnTimeout(turnCtx)()
 			return a.bridgeQuestion(qCtx, task.taskID, botCopy.ID, req)
 		},
 	})
+	flushChunks()
 	if err != nil {
 		if !isCurrentTurn() {
 			return

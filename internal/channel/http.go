@@ -1045,6 +1045,8 @@ func (s *HTTPServer) handleEvents(w http.ResponseWriter, r *http.Request) {
 	keepalive := time.NewTicker(25 * time.Second)
 	defer keepalive.Stop()
 
+	var batchBuf []byte
+
 	for {
 		select {
 		case <-r.Context().Done():
@@ -1080,13 +1082,13 @@ func (s *HTTPServer) handleEvents(w http.ResponseWriter, r *http.Request) {
 				}
 				return
 			}
+			batchBuf = batchBuf[:0]
 			written := 0
 			if len(frame.Wire) > 0 {
-				if err := writeSSEBytes(w, guard, frame.Wire); err != nil {
-					return
-				}
+				batchBuf = append(batchBuf, frame.Wire...)
 				written++
 			}
+			channelClosed := false
 			for written < sseMaxFlushBatch {
 				select {
 				case <-r.Context().Done():
@@ -1101,32 +1103,37 @@ func (s *HTTPServer) handleEvents(w http.ResponseWriter, r *http.Request) {
 				select {
 				case nextFrame, ok := <-ch:
 					if !ok {
-						if written > 0 {
-							_ = rc.Flush()
-						}
-						select {
-						case <-resume.Dropped:
-							sendSlowConsumerResync()
-						default:
-						}
-						return
+						channelClosed = true
+						goto flushBatch
 					}
 					if len(nextFrame.Wire) == 0 {
 						continue
 					}
-					if err := writeSSEBytes(w, guard, nextFrame.Wire); err != nil {
-						return
-					}
+					batchBuf = append(batchBuf, nextFrame.Wire...)
 					written++
 				default:
 					goto flushBatch
 				}
 			}
 		flushBatch:
-			if written > 0 {
+			if len(batchBuf) > 0 {
+				if err := writeSSEBytes(w, guard, batchBuf); err != nil {
+					return
+				}
 				if err := rc.Flush(); err != nil {
 					return
 				}
+				if cap(batchBuf) > 256<<10 {
+					batchBuf = nil
+				}
+			}
+			if channelClosed {
+				select {
+				case <-resume.Dropped:
+					sendSlowConsumerResync()
+				default:
+				}
+				return
 			}
 		}
 	}
