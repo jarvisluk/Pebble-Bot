@@ -269,26 +269,8 @@ func (h *Hub) resolveSecretNodeTarget(nodeID, taskID string) (string, string, er
 	if h.nodes == nil {
 		return "", "", fmt.Errorf("remote node %q is not available", lookupID)
 	}
-	info, ok := h.nodes.Get(lookupID)
-	if !ok || !info.Connected {
-		var matched node.NodeInfo
-		matches := 0
-		for _, cand := range h.nodes.List() {
-			if !cand.Connected {
-				continue
-			}
-			if strings.EqualFold(strings.TrimSpace(cand.ID), lookupID) ||
-				strings.EqualFold(strings.TrimSpace(cand.Name), lookupID) {
-				matched = cand
-				matches++
-			}
-		}
-		if matches == 1 {
-			info = matched
-			ok = true
-		}
-	}
-	if !ok || !info.Connected {
+	info, ok := h.nodes.ResolveConnected(lookupID)
+	if !ok {
 		return "", "", fmt.Errorf("remote node %q is offline", lookupID)
 	}
 	name := strings.TrimSpace(info.Name)

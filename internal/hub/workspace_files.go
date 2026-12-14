@@ -591,7 +591,9 @@ func (h *Hub) OpenBotStage(botID string, req StageOpenPayload) (*StageOpenPayloa
 			out.Subtitle = cleanRel
 		}
 	} else if kind == "desktop" {
-		if out.Target == "" {
+		if resolved, err := h.ResolveBotDesktopTarget(botID, out.Target); err == nil && strings.TrimSpace(resolved) != "" {
+			out.Target = resolved
+		} else if out.Target == "" {
 			out.Target = "local"
 		}
 		if out.Subtitle == "" && out.Target != "local" {

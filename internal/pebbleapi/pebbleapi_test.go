@@ -338,6 +338,12 @@ func TestLongRunningEndpointsBypassCRUDTimeoutCeiling(t *testing.T) {
 	longCases := []struct{ method, path string }{
 		{http.MethodPost, "/api/bots/worker/message"},
 		{http.MethodPost, "/api/bots/assistant/secrets"},
+		{http.MethodPost, "/api/bots/assistant/tasks"},
+		{http.MethodPost, "/api/bots/assistant/ripples"},
+		{http.MethodPost, "/api/ripples/rip_1/members"},
+		{http.MethodPost, "/api/tasks/tsk_1/land"},
+		{http.MethodPost, "/api/ripples/rip_1/members/w1/land"},
+		{http.MethodPost, "/api/projects"},
 		{http.MethodPost, "/api/desktop/task"},
 		{http.MethodPost, "/api/desktop/takeover/request"},
 		{http.MethodPost, "/api/nodes/_default/call"},

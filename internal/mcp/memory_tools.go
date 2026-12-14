@@ -11,7 +11,7 @@ func memoryToolDefinitions() []map[string]any {
 	return []map[string]any{
 		{
 			"name":        "recall_memory",
-			"description": "Search Pebble's native persistent memory (compact L1 hits). Supports filtering by scope, botId, kind, tags, status, and optional session history fusion (includeSessions=true).",
+			"description": "Search Pebble's persistent memory (compact L1 hits; supports scope, botId, kind, tags, includeSessions=true). Proactively check before asking the user to repeat preferences, host details, rules, or past decisions.",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -98,7 +98,7 @@ func memoryToolDefinitions() []map[string]any {
 		},
 		{
 			"name":        "save_memory",
-			"description": "Create or update a durable memory item in Pebble's Markdown memory store, or append a note to today's daily log (daily=true). Rejects plaintext secrets/API keys.",
+			"description": "Create or update a durable memory item in Pebble's Markdown store (or append today's log with daily=true). Call directly when the user states a standing preference, rule, correction, or says 'remember' — don't just promise verbally. Rejects plaintext secrets.",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{

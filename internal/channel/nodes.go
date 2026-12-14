@@ -15,6 +15,7 @@ import (
 
 	"github.com/coder/websocket"
 
+	"bot-hub/internal/desktop"
 	"bot-hub/internal/diaglog"
 	"bot-hub/internal/execplane"
 	"bot-hub/internal/hub"
@@ -265,7 +266,15 @@ func (s *HTTPServer) handleNodeDisconnect(w http.ResponseWriter, r *http.Request
 
 func (s *HTTPServer) resolveTargetNodeInfo(nodeID string) (node.NodeInfo, bool) {
 	if id := strings.TrimSpace(nodeID); id != "" {
-		return s.nodes().Get(id)
+		lookup := id
+		spec := desktop.ParseTarget(id)
+		if spec.Kind == desktop.TargetKindNode && strings.TrimSpace(spec.NodeID) != "" {
+			lookup = strings.TrimSpace(spec.NodeID)
+		}
+		if info, ok := s.nodes().ResolveConnected(lookup); ok {
+			return info, true
+		}
+		return s.nodes().Get(lookup)
 	}
 	var sole node.NodeInfo
 	count := 0
@@ -288,6 +297,11 @@ func (s *HTTPServer) handleNodeCall(w http.ResponseWriter, r *http.Request) {
 	nodeID := r.PathValue("id")
 	if nodeID == "_default" {
 		nodeID = ""
+	}
+	if nodeID != "" {
+		if info, ok := s.resolveTargetNodeInfo(nodeID); ok && info.Connected {
+			nodeID = info.ID
+		}
 	}
 	var req struct {
 		Action     string          `json:"action"`
