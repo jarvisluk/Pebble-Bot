@@ -445,19 +445,17 @@ struct StageTaskView: View {
                 Rectangle().fill(p.s2).frame(height: 0.5)
             }
 
-            GeometryReader { geo in
-                let viewportWidth = geo.size.width
-                let contentWidth = ChatThreadMetrics.resolvedContentWidth(
-                    viewportWidth: viewportWidth,
-                    horizontalPadding: 16,
-                    maxContentWidth: 760
-                )
-                ScrollViewReader { proxy in
+            ScrollViewReader { proxy in
                 let startIdx = ChatTimelineWindow.sliceStartIndex(totalCount: items.count, visibleLimit: visibleItemLimit)
                 let visibleItems = startIdx > 0 ? Array(items[startIdx...]) : items
                 let hasHiddenEarlier = startIdx > 0
                 ScrollView(.vertical) {
-                    VStack(alignment: .leading, spacing: 16) {
+                    ChatThreadColumnLayout(
+                        maxContentWidth: 760,
+                        horizontalPadding: 16,
+                        verticalPadding: 16
+                    ) {
+                        VStack(alignment: .leading, spacing: 16) {
                         worktreeFeedbackBanner(inForm: false)
                         if hasHiddenEarlier {
                             HStack {
@@ -777,12 +775,8 @@ struct StageTaskView: View {
                         )
 
                         Color.clear.frame(height: 1).id("__subchat_bottom__")
+                        }
                     }
-                    .frame(width: contentWidth, alignment: .leading)
-                    .frame(maxWidth: contentWidth == nil ? 760 : nil, alignment: .leading)
-                    .padding(16)
-                    .frame(width: viewportWidth > 0 ? viewportWidth : nil, alignment: .center)
-                    .frame(maxWidth: viewportWidth > 0 ? nil : .infinity)
                 }
                 .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
                 .hubChatScrollAnchor()
@@ -993,9 +987,7 @@ struct StageTaskView: View {
                         .frame(maxWidth: .infinity)
                     }
                 }
-                }
             }
-            .hubIgnoreUndockedKeyboard()
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(inWideStage ? p.card : p.page)
