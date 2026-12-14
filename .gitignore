@@ -4,6 +4,8 @@ config/bots.json
 .env
 .DS_Store
 *.log
+worktrees/
+.claude/worktrees/
 workspaces/
 apps/apple/.build/
 apps/apple/.swiftpm/
