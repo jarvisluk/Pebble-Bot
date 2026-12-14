@@ -177,9 +177,9 @@ func TestPlanALocalRippleAutoTargetBranchAndCleanHead(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AddRippleMembers failed: %v", err)
 	}
-	waitCondition(t, 4*time.Second, "dev waiting", func() bool {
+	waitCondition(t, 4*time.Second, "dev completed", func() bool {
 		tk, gerr := h.GetTask(members[0].ID)
-		return gerr == nil && tk.Status == state.TaskStatusWaiting
+		return gerr == nil && tk.Status == state.TaskStatusCompleted
 	})
 
 	landRes, err := h.LandRippleMember(ctx, r.ID, "dev", true)
@@ -404,9 +404,9 @@ func TestPlanBRemoteNodeWorktreeAndRippleEndToEnd(t *testing.T) {
 	if len(members) != 1 || members[0].Isolation != state.TaskIsolationWorktree || members[0].WorktreePath == "" {
 		t.Fatalf("expected remote ripple worker in isolated worktree, got %+v", members)
 	}
-	waitCondition(t, 5*time.Second, "remote ripple dev waiting", func() bool {
+	waitCondition(t, 5*time.Second, "remote ripple dev completed", func() bool {
 		cur, gerr := h.GetTask(members[0].ID)
-		return gerr == nil && cur.Status == state.TaskStatusWaiting
+		return gerr == nil && cur.Status == state.TaskStatusCompleted
 	})
 
 	// Retire guard must block unlanded remote changes.

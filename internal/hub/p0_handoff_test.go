@@ -61,7 +61,7 @@ func TestP0RippleUnreadDigestOver50NeverDropsTriggeringMention(t *testing.T) {
 
 	waitCondition(t, 4*time.Second, "worker settled after initial turn", func() bool {
 		tk, gerr := h.GetTask(workerID)
-		return gerr == nil && tk.Status == state.TaskStatusWaiting
+		return gerr == nil && tk.Status == state.TaskStatusCompleted
 	})
 	initialTk, err := h.GetTask(workerID)
 	if err != nil {
@@ -94,7 +94,7 @@ func TestP0RippleUnreadDigestOver50NeverDropsTriggeringMention(t *testing.T) {
 
 	waitCondition(t, 4*time.Second, "worker consumed post #60", func() bool {
 		tk, gerr := h.GetTask(workerID)
-		return gerr == nil && tk.Status == state.TaskStatusWaiting && tk.LastReadSeq == p60.Seq
+		return gerr == nil && tk.Status == state.TaskStatusCompleted && tk.LastReadSeq == p60.Seq
 	})
 
 	mu.Lock()
@@ -568,9 +568,9 @@ func TestP0HubInterruptOnlyStopsMainTurnNotBackgroundWorkersOrRipples(t *testing
 	if err != nil || doneWorker.Status != state.TaskStatusCompleted || doneWorker.Output != "worker-survived" {
 		t.Fatalf("expected background worker to complete intact, got task=%+v err=%v", doneWorker, err)
 	}
-	waitCondition(t, 4*time.Second, "ripple member survived and entered waiting", func() bool {
+	waitCondition(t, 4*time.Second, "ripple member survived and completed", func() bool {
 		tk, gerr := h.GetTask(rippleMemberID)
-		return gerr == nil && tk.Status == state.TaskStatusWaiting && tk.Output == "ripple-member-survived"
+		return gerr == nil && tk.Status == state.TaskStatusCompleted && tk.Output == "ripple-member-survived"
 	})
 }
 

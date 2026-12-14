@@ -1071,9 +1071,18 @@ func (h *Hub) AddRippleMembers(ctx context.Context, rippleID string, req RippleA
 	existing, _ := h.store.ListRippleMembers(r.ID)
 	taken := make(map[string]bool, len(existing)+len(specs))
 	for _, m := range existing {
-		if !state.IsTaskTerminalStatus(m.Status) && m.Alias != "" {
-			taken[strings.ToLower(m.Alias)] = true
+		if m.Alias == "" {
+			continue
 		}
+		if m.Status == state.TaskStatusCancelled || m.Status == state.TaskStatusFailed {
+			continue
+		}
+		if m.Status == state.TaskStatusCompleted &&
+			(m.Isolation == state.TaskIsolationWorktree || m.Isolation == state.TaskIsolationTempDir) &&
+			strings.TrimSpace(m.WorktreePath) == "" {
+			continue
+		}
+		taken[strings.ToLower(m.Alias)] = true
 	}
 	for _, sp := range specs {
 		if taken[sp.alias] {
@@ -1326,19 +1335,19 @@ func formatRippleMemberInitialPrompt(r state.Ripple, alias, role, brief, forkCon
 	var parts []string
 	parts = append(parts, strings.Join(headerLines, "\n"))
 	parts = append(parts, strings.Join([]string{
-		"Collaboration rules:",
-		fmt.Sprintf("- All team communication happens on the shared Ripple board. Post updates, questions, diff summaries, or review results via `pebble ripple post --id %s --body \"...\"` (and read board history via `pebble ripple read --id %s`).", r.ID, r.ID),
-		"- Mention teammates with bare `@alias` (outside code spans) ONLY when you want to wake them; wrap names in backticks (`` `@alias` ``) or omit `@` when merely referencing them. Idle members sleep at zero token cost until mentioned.",
-		"- Stay strictly within your assigned files/scope; do not silently touch another member's ownership.",
-		"- When your step is complete (or blocked), post a concise report on the board mentioning `@verifier` or `@coordinator` and end your turn to wait for follow-up. If a board wake-up requires no action or reply, output ONLY `NO_REPLY` to return to sleep silently without posting.",
+		"Execution rules:",
+		"- Focus strictly on your assigned slice/files; do not silently touch another member's ownership.",
+		"- Run relevant local checks or tests for your changes before finishing.",
+		"- End with a concise, evidence-backed summary (changed files, verification commands/results, any risks or blockers). Your final output is automatically recorded and reported to @coordinator. If a wake-up requires no action or reply, output ONLY `NO_REPLY` to finish silently without posting.",
+		fmt.Sprintf("- Only post manually via `pebble ripple post --id %s --body \"...\"` if you need to coordinate mid-run or explicitly ping a teammate (bare `@alias` outside code spans wakes them; wrap names in backticks `` `@alias` `` for passive references).", r.ID),
 	}, "\n"))
 	if role == state.TaskRoleVerifier || role == state.TaskRoleReviewer {
 		targetNote := ""
 		if strings.TrimSpace(r.TargetBranch) != "" && strings.TrimSpace(r.TargetWorktreePath) != "" {
-			targetNote = fmt.Sprintf(" After changes are landed onto `%s`, run integrated verification inside `%s`.", r.TargetBranch, r.TargetWorktreePath)
+			targetNote = fmt.Sprintf(" If reviewing landed changes on `%s`, inspect and test inside `%s`.", r.TargetBranch, r.TargetWorktreePath)
 		}
 		parts = append(parts, fmt.Sprintf(
-			"Verification role note: independently inspect worker diffs (`pebble ripple diff --id %s --alias <worker>` or `pebble task diff --id <taskId>`). Workers edit inside isolated git worktrees, NOT the unmodified main repo — get each worker's `worktreePath` from `pebble ripple status --id %s` or `pebble ripple diff` and run real build/test commands inside that worker's `worktreePath`, NOT the main repository.%s Report concrete pass/fail evidence. If fixes are needed, `@<worker>` directly on the board with exact findings; once clean, `@coordinator` for landing.",
+			"Review role note: independently inspect worker diffs (`pebble ripple diff --id %s --alias <worker>` or `pebble task diff --id <taskId>`). Workers edit inside isolated git worktrees, NOT the unmodified main repo — get each worker's `worktreePath` from `pebble ripple status --id %s` or `pebble ripple diff` and run real build/test commands inside that `worktreePath`.%s Report concrete pass/fail findings and risks clearly for @coordinator to decide next steps.",
 			r.ID, r.ID, targetNote,
 		))
 	}
@@ -1645,7 +1654,7 @@ func (h *Hub) routeRipplePostWakeups(ctx context.Context, r state.Ripple, post s
 
 	wokenTaskIDs := make(map[string]bool)
 	for _, m := range members {
-		if state.IsTaskTerminalStatus(m.Status) {
+		if m.Status == state.TaskStatusCancelled || m.Status == state.TaskStatusFailed {
 			continue
 		}
 		if m.Status == state.TaskStatusPausedQuota && post.AuthorKind == state.RippleAuthorSystem {
@@ -1654,9 +1663,17 @@ func (h *Hub) routeRipplePostWakeups(ctx context.Context, r state.Ripple, post s
 		if m.ID == post.AuthorID || strings.EqualFold(m.Alias, post.AuthorAlias) {
 			continue
 		}
-		matched := wakeAll ||
-			mentionSet[strings.ToLower(m.Alias)] ||
+		explicitMatch := mentionSet[strings.ToLower(m.Alias)] ||
 			(m.GroupName != "" && mentionSet[strings.ToLower(m.GroupName)])
+		if m.Status == state.TaskStatusCompleted {
+			if !explicitMatch {
+				continue
+			}
+			if (m.Isolation == state.TaskIsolationWorktree || m.Isolation == state.TaskIsolationTempDir) && strings.TrimSpace(m.WorktreePath) == "" {
+				continue
+			}
+		}
+		matched := wakeAll || explicitMatch
 		if !matched || wokenTaskIDs[m.ID] {
 			continue
 		}
@@ -2016,9 +2033,14 @@ func (h *Hub) flushRippleCoordinatorWake(r state.Ripple, latestSeq int64) {
 	if upToSeq > 0 && deliveredSeq == 0 {
 		return
 	}
+	memberSummary := h.buildRippleCoordinatorMemberSummary(r)
+	summaryBlock := ""
+	if memberSummary != "" {
+		summaryBlock = "\n\n" + memberSummary
+	}
 	coordinatorPrompt := fmt.Sprintf(
-		"%s\n\n[Coordinator Reminder: You are coordinating Ripple %s (%s). Review board updates, inspect diffs (`pebble ripple diff --id %s --alias <worker>`), delegate follow-ups or verification on the board (`pebble ripple post --id %s --body \"...\"`), land verified worktrees (`pebble ripple land --id %s --alias <worker> --remove-worktree`), and close the Ripple (`pebble ripple close --id %s --cleanup-worktrees`) before reporting to the user via `send_message`.]",
-		digest, r.ID, r.Title, r.ID, r.ID, r.ID, r.ID,
+		"%s%s\n\n[Coordinator Reminder: You are coordinating Ripple %s (%s). Assess the progress and changed files above. If any change touches core capabilities, shared contracts, security/data layers, or shows overlapping files across workers, dispatch an independent reviewer (`pebble ripple add --id %s --alias review-<topic> --role reviewer --brief \"...\"`) or inspect diffs (`pebble ripple diff --id %s --alias <worker>`). If changes are straightforward and verified, land worktrees (`pebble ripple land --id %s --alias <worker> --remove-worktree`), close the Ripple (`pebble ripple close --id %s --cleanup-worktrees`), and report concisely to the user.]",
+		digest, summaryBlock, r.ID, r.Title, r.ID, r.ID, r.ID, r.ID,
 	)
 	if _, err := h.SendAsync(r.BotID, coordinatorPrompt, SendOptions{Source: "ripple:" + r.ID}); err != nil {
 		log.Printf("[ripple] wake coordinator bot=%s for ripple=%s failed: %v", r.BotID, r.ID, err)
@@ -2119,9 +2141,17 @@ func (h *Hub) SwitchRippleMemberModel(ctx context.Context, rippleID, alias strin
 			return nil, fmt.Errorf("member %q not found in ripple %s: %w", alias, r.ID, state.ErrTaskNotFound)
 		}
 		member = fresh
-		if member.Status != state.TaskStatusWaiting && member.Status != state.TaskStatusPausedQuota {
+		if member.Status != state.TaskStatusWaiting &&
+			member.Status != state.TaskStatusPausedQuota &&
+			member.Status != state.TaskStatusCompleted {
 			h.tasksMu.Unlock()
-			return nil, fmt.Errorf("member @%s must be waiting or paused_quota to switch model (current: %s)", member.Alias, member.Status)
+			return nil, fmt.Errorf("member @%s must be completed, waiting, or paused_quota to switch model (current: %s)", member.Alias, member.Status)
+		}
+		if member.Status == state.TaskStatusCompleted &&
+			(member.Isolation == state.TaskIsolationWorktree || member.Isolation == state.TaskIsolationTempDir) &&
+			strings.TrimSpace(member.WorktreePath) == "" {
+			h.tasksMu.Unlock()
+			return nil, fmt.Errorf("member @%s workspace was already removed", member.Alias)
 		}
 		if run, active := h.taskRuns[member.ID]; active {
 			waitDone := run.done
@@ -2158,7 +2188,9 @@ func (h *Hub) SwitchRippleMemberModel(ctx context.Context, rippleID, alias strin
 		}
 
 		wasPaused = member.Status == state.TaskStatusPausedQuota
-		member.Status = state.TaskStatusWaiting
+		if wasPaused {
+			member.Status = state.TaskStatusCompleted
+		}
 		member.Error = ""
 		if err := h.store.UpdateBotTask(member); err != nil {
 			h.tasksMu.Unlock()
@@ -2424,14 +2456,101 @@ func (h *Hub) RetireRippleMember(ctx context.Context, rippleID, alias string, fo
 }
 
 func (h *Hub) shouldRippleMemberWait(rippleID string) bool {
-	if h.store == nil || strings.TrimSpace(rippleID) == "" {
-		return false
+	return false
+}
+
+func (h *Hub) buildRippleCoordinatorMemberSummary(r state.Ripple) string {
+	if h == nil || h.store == nil || strings.TrimSpace(r.ID) == "" {
+		return ""
 	}
-	r, ok, err := h.store.GetRipple(rippleID)
-	if err != nil || !ok {
-		return false
+	members, err := h.store.ListRippleMembers(r.ID)
+	if err != nil || len(members) == 0 {
+		return ""
 	}
-	return !state.IsRippleTerminalStatus(r.Status)
+	var (
+		completedCount int
+		runningCount   int
+		blockedCount   int
+		failedCount    int
+	)
+	fileOwners := make(map[string][]string)
+	var memberLines []string
+
+	diffCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+
+	for _, m := range members {
+		switch m.Status {
+		case state.TaskStatusCompleted:
+			completedCount++
+		case state.TaskStatusFailed, state.TaskStatusCancelled:
+			failedCount++
+		case state.TaskStatusWaitingApproval, state.TaskStatusWaitingQuestion, state.TaskStatusWaitingSecret, state.TaskStatusWaitingTakeover, state.TaskStatusPausedQuota:
+			blockedCount++
+		default:
+			runningCount++
+		}
+		alias := strings.TrimSpace(m.Alias)
+		if alias == "" {
+			alias = m.ID
+		}
+		role := strings.TrimSpace(m.Role)
+		if role == "" {
+			role = state.TaskRoleWorker
+		}
+		line := fmt.Sprintf("- @%s (%s · %s)", alias, role, m.Status)
+
+		if m.Isolation == state.TaskIsolationWorktree && (strings.TrimSpace(m.WorktreePath) != "" || strings.TrimSpace(m.CheckpointRef) != "") &&
+			m.Status != state.TaskStatusCancelled && m.Status != state.TaskStatusFailed {
+			if diff, derr := h.GetTaskDiff(diffCtx, m.ID); derr == nil && diff != nil && len(diff.Files) > 0 {
+				const maxFilesShown = 8
+				paths := make([]string, 0, len(diff.Files))
+				for _, f := range diff.Files {
+					fp := strings.TrimSpace(f.Path)
+					if fp == "" {
+						continue
+					}
+					paths = append(paths, fp)
+					fileOwners[fp] = append(fileOwners[fp], "@"+alias)
+				}
+				if len(paths) > 0 {
+					shown := paths
+					extra := 0
+					if len(shown) > maxFilesShown {
+						extra = len(shown) - maxFilesShown
+						shown = shown[:maxFilesShown]
+					}
+					fileSummary := strings.Join(shown, ", ")
+					if extra > 0 {
+						fileSummary += fmt.Sprintf(" (+%d more)", extra)
+					}
+					line += fmt.Sprintf(" — %d file(s): %s", len(paths), fileSummary)
+				}
+			}
+		}
+		memberLines = append(memberLines, line)
+	}
+
+	var overlaps []string
+	for fp, owners := range fileOwners {
+		if len(owners) > 1 {
+			overlaps = append(overlaps, fmt.Sprintf("%s (%s)", fp, strings.Join(owners, ", ")))
+		}
+	}
+
+	header := fmt.Sprintf(
+		"[Ripple Progress: %d/%d completed, %d active, %d blocked, %d failed/cancelled]",
+		completedCount, len(members), runningCount, blockedCount, failedCount,
+	)
+	out := []string{header}
+	out = append(out, memberLines...)
+	if len(overlaps) > 0 {
+		if len(overlaps) > 10 {
+			overlaps = append(overlaps[:10], fmt.Sprintf("... (+%d more)", len(overlaps)-10))
+		}
+		out = append(out, "Overlapping modified files across members (review/merge carefully): "+strings.Join(overlaps, "; "))
+	}
+	return strings.Join(out, "\n")
 }
 
 func (h *Hub) notifyRippleWorkerFailed(task state.BotTask, errMsg string) {
@@ -2653,12 +2772,12 @@ func (h *Hub) cleanupBotRipplesAndWorktrees(botID, botWorkspace string) {
 func buildCoordinatorDirectivePrompt(r state.Ripple, userGoal string) string {
 	return strings.Join([]string{
 		fmt.Sprintf("[Ripple Coordinator Mode Active — %s (id=%s)]", r.Title, r.ID),
-		"You are the Coordinator for this Ripple. Do NOT directly edit implementation files or run lengthy builds in the main session—keep this main conversation responsive to the user while your sub-sessions execute in parallel.",
+		"You are the Coordinator for this Ripple. Keep the main conversation responsive while scoped sub-bots execute in parallel.",
 		"Workflow:",
-		fmt.Sprintf("1. Inspect the scope briefly, then add named members via `pebble ripple add --id %s --alias <name> --role worker --brief \"...\"` (workers default to isolated git worktrees when the project workdir is a git repo; pass `--isolation current` for read-only research; use `--harness` / `--model` to mix models).", r.ID),
-		fmt.Sprintf("2. Pair implementation workers with an independent verifier (`pebble ripple add --id %s --alias verifier --role verifier --brief \"...\"`, ideally on a different model/harness when available) that inspects `pebble ripple diff --id %s --alias <worker>` and runs real tests inside each worker's `worktreePath`.", r.ID, r.ID),
-		fmt.Sprintf("3. Coordinate publicly on the board with `pebble ripple post --id %s --body \"@alias ...\"` and read updates via `pebble ripple read --id %s`.", r.ID, r.ID),
-		fmt.Sprintf("4. Once verified, land each worktree safely with `pebble ripple land --id %s --alias <name> --remove-worktree`, then close with `pebble ripple close --id %s --cleanup-worktrees --summary \"...\"` and deliver the final report via `send_message`.", r.ID, r.ID),
+		fmt.Sprintf("1. Scope non-overlapping slices and spawn workers via `pebble ripple add --id %s --alias <name> --role worker --brief \"...\"` (workers default to isolated git worktrees on git repos; pass `--isolation current` for read-only tasks). Each worker completes automatically and reports back to you.", r.ID),
+		fmt.Sprintf("2. Do NOT force a reviewer/verifier upfront for simple changes. You decide whether independent review is warranted — upfront or after inspecting changed files — whenever changes touch core capabilities, security/auth/data/protocols, or overlap across workers. When needed, spawn `pebble ripple add --id %s --alias review-<topic> --role reviewer --brief \"...\"` (optionally on another harness/model).", r.ID),
+		fmt.Sprintf("3. To request follow-up fixes on a completed member, message it via `pebble ripple post --id %s --body \"@alias ...\"` or `pebble task send --id <taskId> --message \"...\"`.", r.ID),
+		fmt.Sprintf("4. Once satisfied, land worktrees (`pebble ripple land --id %s --alias <name> --remove-worktree`), close with `pebble ripple close --id %s --cleanup-worktrees --summary \"...\"`, and report concisely to the user.", r.ID, r.ID),
 		"See `.agents/skills/pebble-ripple/SKILL.md` for full coordinator guidelines.",
 		"",
 		"User task:",
@@ -2682,7 +2801,12 @@ func (h *Hub) ListActiveRippleMentions(botID string) []MentionCandidate {
 			continue
 		}
 		for _, m := range members {
-			if state.IsTaskTerminalStatus(m.Status) || m.Alias == "" || seen[m.Alias] {
+			if m.Status == state.TaskStatusCancelled || m.Status == state.TaskStatusFailed || m.Alias == "" || seen[m.Alias] {
+				continue
+			}
+			if m.Status == state.TaskStatusCompleted &&
+				(m.Isolation == state.TaskIsolationWorktree || m.Isolation == state.TaskIsolationTempDir) &&
+				strings.TrimSpace(m.WorktreePath) == "" {
 				continue
 			}
 			seen[m.Alias] = true

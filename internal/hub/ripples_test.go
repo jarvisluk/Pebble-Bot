@@ -127,9 +127,9 @@ func TestRippleBoardWakeupWaitingAndClose(t *testing.T) {
 	if err != nil || len(vMembers) != 1 {
 		t.Fatalf("AddRippleMembers verifier: %v len=%d", err, len(vMembers))
 	}
-	waitCondition(t, 3*time.Second, "verifier waiting", func() bool {
+	waitCondition(t, 3*time.Second, "verifier completed", func() bool {
 		tk, err := h.GetTask(vMembers[0].ID)
-		return err == nil && tk.Status == state.TaskStatusWaiting
+		return err == nil && tk.Status == state.TaskStatusCompleted
 	})
 
 	pMembers, err := h.AddRippleMembers(ctx, r.ID, RippleAddMembersRequest{
@@ -312,9 +312,9 @@ func TestRippleWorktreeDirtyInheritLandConflictAndRetireGuard(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AddRippleMembers: %v", err)
 	}
-	waitCondition(t, 4*time.Second, "editor waiting", func() bool {
+	waitCondition(t, 4*time.Second, "editor completed", func() bool {
 		tk, err := h.GetTask(members[0].ID)
-		return err == nil && tk.Status == state.TaskStatusWaiting
+		return err == nil && tk.Status == state.TaskStatusCompleted
 	})
 
 	diff, err := h.GetTaskDiff(ctx, members[0].ID)
@@ -386,18 +386,15 @@ func TestRippleWatchdogAndSlashCommand(t *testing.T) {
 	if err != nil || len(members) != 2 || members[0].Alias != "fix-1" || members[1].Alias != "fix-2" {
 		t.Fatalf("unexpected sharded group: %+v err=%v", members, err)
 	}
-	waitCondition(t, 3*time.Second, "group waiting and coordinator idle", func() bool {
+	waitCondition(t, 3*time.Second, "group completed and coordinator idle", func() bool {
 		t1, _ := h.GetTask(members[0].ID)
 		t2, _ := h.GetTask(members[1].ID)
 		h.lanesMu.RLock()
 		lane := h.lanes["ops"]
 		h.lanesMu.RUnlock()
 		coordIdle := lane == nil || (!lane.busy.Load() && lane.queued.Load() == 0)
-		return t1 != nil && t2 != nil && t1.Status == state.TaskStatusWaiting && t2.Status == state.TaskStatusWaiting && coordIdle
+		return t1 != nil && t2 != nil && t1.Status == state.TaskStatusCompleted && t2.Status == state.TaskStatusCompleted && coordIdle
 	})
-
-	future := time.Now().UTC().Add(5 * time.Minute)
-	h.checkStalledRipplesAt(future)
 
 	countWatchdog := func() int {
 		posts, _ := h.ListRipplePosts(ripples[0].ID, state.RipplePostFilter{})
@@ -409,11 +406,25 @@ func TestRippleWatchdogAndSlashCommand(t *testing.T) {
 		}
 		return n
 	}
-	if n := countWatchdog(); n != 1 {
-		t.Fatalf("expected exactly 1 watchdog notice on board, got %d", n)
+
+	future := time.Now().UTC().Add(5 * time.Minute)
+	h.checkStalledRipplesAt(future)
+	if n := countWatchdog(); n != 0 {
+		t.Fatalf("expected 0 watchdog notices when all members are cleanly completed, got %d", n)
 	}
 
+	if cur, ok, err := h.store.GetBotTask(members[0].ID); err == nil && ok {
+		cur.Status = state.TaskStatusPausedQuota
+		if err := h.store.UpdateBotTask(cur); err != nil {
+			t.Fatalf("mark paused_quota: %v", err)
+		}
+	}
 	h.checkStalledRipplesAt(future.Add(5 * time.Minute))
+	if n := countWatchdog(); n != 1 {
+		t.Fatalf("expected exactly 1 watchdog notice when a member is paused_quota, got %d", n)
+	}
+
+	h.checkStalledRipplesAt(future.Add(10 * time.Minute))
 	if n := countWatchdog(); n != 1 {
 		t.Fatalf("expected watchdog runaway guard to prevent duplicate notice, got %d", n)
 	}
@@ -507,9 +518,9 @@ func TestRippleProjectScopedWorkdirTargetBranchSetupCmdAndCleanup(t *testing.T) 
 	if bMembers[0].Isolation != state.TaskIsolationWorktree {
 		t.Fatalf("expected worker to default to worktree in git repo, got %q", bMembers[0].Isolation)
 	}
-	waitCondition(t, 4*time.Second, "builder waiting", func() bool {
+	waitCondition(t, 4*time.Second, "builder completed", func() bool {
 		tk, err := h.GetTask(bMembers[0].ID)
-		return err == nil && tk.Status == state.TaskStatusWaiting
+		return err == nil && tk.Status == state.TaskStatusCompleted
 	})
 
 	mu.Lock()
@@ -534,9 +545,9 @@ func TestRippleProjectScopedWorkdirTargetBranchSetupCmdAndCleanup(t *testing.T) 
 	if vMembers[0].Isolation != state.TaskIsolationCurrent {
 		t.Fatalf("expected verifier to default to current isolation, got %q", vMembers[0].Isolation)
 	}
-	waitCondition(t, 4*time.Second, "qa waiting", func() bool {
+	waitCondition(t, 4*time.Second, "qa completed", func() bool {
 		tk, err := h.GetTask(vMembers[0].ID)
-		return err == nil && tk.Status == state.TaskStatusWaiting
+		return err == nil && tk.Status == state.TaskStatusCompleted
 	})
 	mu.Lock()
 	gotVPrompt := verifierPrompt
@@ -583,9 +594,9 @@ func TestRippleProjectScopedWorkdirTargetBranchSetupCmdAndCleanup(t *testing.T) 
 	if err != nil || len(cMembers) != 1 {
 		t.Fatalf("AddRippleMembers cleanw: %v", err)
 	}
-	waitCondition(t, 4*time.Second, "cleanw waiting", func() bool {
+	waitCondition(t, 4*time.Second, "cleanw completed", func() bool {
 		tk, err := h.GetTask(cMembers[0].ID)
-		return err == nil && tk.Status == state.TaskStatusWaiting
+		return err == nil && tk.Status == state.TaskStatusCompleted
 	})
 	cleanWTPath := cMembers[0].WorktreePath
 	if cleanWTPath == "" {
@@ -823,9 +834,9 @@ func TestRippleSwitchHarnessClearsStaleModelAndRemoteUpdateTask(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	waitCondition(t, 3*time.Second, "coder waiting", func() bool {
+	waitCondition(t, 3*time.Second, "coder completed", func() bool {
 		tk, err := h.GetTask(members[0].ID)
-		return err == nil && tk.Status == state.TaskStatusWaiting
+		return err == nil && tk.Status == state.TaskStatusCompleted
 	})
 
 	noResume := false
@@ -946,9 +957,9 @@ func TestRippleLastReadSeqPostConsumptionAndRapidMentionCoalescing(t *testing.T)
 		t.Fatal(err)
 	}
 	verifierID := members[0].ID
-	waitCondition(t, 4*time.Second, "verifier initial waiting", func() bool {
+	waitCondition(t, 4*time.Second, "verifier initial completed", func() bool {
 		tk, gerr := h.GetTask(verifierID)
-		return gerr == nil && tk.Status == state.TaskStatusWaiting
+		return gerr == nil && tk.Status == state.TaskStatusCompleted
 	})
 	initialTk, _ := h.GetTask(verifierID)
 	initialCursor := initialTk.LastReadSeq
@@ -995,9 +1006,9 @@ func TestRippleLastReadSeqPostConsumptionAndRapidMentionCoalescing(t *testing.T)
 	}); err != nil {
 		t.Fatalf("SwitchRippleMemberModel: %v", err)
 	}
-	waitCondition(t, 4*time.Second, "verifier waiting after backup consumption", func() bool {
+	waitCondition(t, 4*time.Second, "verifier completed after backup consumption", func() bool {
 		tk, gerr := h.GetTask(verifierID)
-		return gerr == nil && tk.Status == state.TaskStatusWaiting && tk.LastReadSeq == p2.Seq
+		return gerr == nil && tk.Status == state.TaskStatusCompleted && tk.LastReadSeq == p2.Seq
 	})
 	if pendNow, _ := store.ListPendingDeliveries(state.DeliveryTargetTask, verifierID, 10); len(pendNow) != 0 {
 		t.Fatalf("expected 0 pending deliveries after consumption, got %+v", pendNow)
@@ -1079,7 +1090,7 @@ func TestRippleLastReadSeqPostConsumptionAndRapidMentionCoalescing(t *testing.T)
 	close(releaseTurn)
 	waitCondition(t, 4*time.Second, "verifier consumed coalesced storm", func() bool {
 		tk, gerr := h.GetTask(verifierID)
-		return gerr == nil && tk.Status == state.TaskStatusWaiting && tk.LastReadSeq == pStorm3.Seq
+		return gerr == nil && tk.Status == state.TaskStatusCompleted && tk.LastReadSeq == pStorm3.Seq
 	})
 
 	mu.Lock()
@@ -1163,9 +1174,9 @@ func TestRippleCrossHarnessRoundTripResumesOriginalSessionWithDelta(t *testing.T
 		t.Fatal(err)
 	}
 	coderID := members[0].ID
-	waitCondition(t, 4*time.Second, "coder waiting after turn 1 on A", func() bool {
+	waitCondition(t, 4*time.Second, "coder completed after turn 1 on A", func() bool {
 		tk, gerr := h.GetTask(coderID)
-		return gerr == nil && tk.Status == state.TaskStatusWaiting && tk.RuntimeSessionID == "rt_rha_1"
+		return gerr == nil && tk.Status == state.TaskStatusCompleted && tk.RuntimeSessionID == "rt_rha_1"
 	})
 
 	resumeFalse := false
@@ -1179,9 +1190,9 @@ func TestRippleCrossHarnessRoundTripResumesOriginalSessionWithDelta(t *testing.T
 	if _, err := h.SendToTask(ctx, coderID, "fix failing unit tests on B"); err != nil {
 		t.Fatal(err)
 	}
-	waitCondition(t, 4*time.Second, "coder waiting after turn 2 on B", func() bool {
+	waitCondition(t, 4*time.Second, "coder completed after turn 2 on B", func() bool {
 		tk, gerr := h.GetTask(coderID)
-		return gerr == nil && tk.Status == state.TaskStatusWaiting && tk.RuntimeSessionID == "rt_rhb_1"
+		return gerr == nil && tk.Status == state.TaskStatusCompleted && tk.RuntimeSessionID == "rt_rhb_1"
 	})
 
 	switchedBack, err := h.SwitchRippleMemberModel(ctx, r.ID, "coder", RippleModelSwitchRequest{
@@ -1318,9 +1329,9 @@ func TestRippleCloseSafeCleanupAndCoordinatorReminder(t *testing.T) {
 	}
 
 	for _, id := range []string{mLanded[0].ID, mDirty[0].ID, mTemp[0].ID, mCur[0].ID} {
-		waitCondition(t, 4*time.Second, "member waiting: "+id, func() bool {
+		waitCondition(t, 4*time.Second, "member completed: "+id, func() bool {
 			tk, gerr := h.GetTask(id)
-			return gerr == nil && tk.Status == state.TaskStatusWaiting
+			return gerr == nil && tk.Status == state.TaskStatusCompleted
 		})
 	}
 
@@ -1451,9 +1462,9 @@ func TestRippleAutoPostDoesNotDuplicateBeyond200Posts(t *testing.T) {
 		t.Fatal(err)
 	}
 	workerID := members[0].ID
-	waitCondition(t, 4*time.Second, "worker waiting after explicit post", func() bool {
+	waitCondition(t, 4*time.Second, "worker completed after explicit post", func() bool {
 		tk, gErr := h.GetTask(workerID)
-		return gErr == nil && tk.Status == state.TaskStatusWaiting
+		return gErr == nil && tk.Status == state.TaskStatusCompleted
 	})
 
 	postsAfterExplicit, err := store.ListRipplePosts(r.ID, state.RipplePostFilter{AfterSeq: int64(beforeCount), Limit: 50})
@@ -1773,4 +1784,100 @@ func TestRippleCoordinatorWakeCancelledCleanlyOnHubClose(t *testing.T) {
 	if regAfter := h.rippleCoordWakeReg(false); regAfter != nil {
 		t.Fatalf("expected coordinator wake registry entry removed on Hub.Close")
 	}
+}
+
+func TestRippleCoordinatorSummaryChangedFilesAndOverlapAlert(t *testing.T) {
+	t.Parallel()
+	repo := initWorktreeTestRepo(t, map[string][]byte{
+		"shared.go": []byte("package app\n"),
+		"auth.go":   []byte("package app\n"),
+	})
+
+	var (
+		mu           sync.Mutex
+		coordPrompts []string
+	)
+	th := &taskTestHarness{
+		kind: "overlapfake",
+		fn: func(_ context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+			switch opts.ExtraEnv["PEBBLE_RIPPLE_ALIAS"] {
+			case "auth":
+				_ = os.WriteFile(filepath.Join(opts.Bot.Workspace, "shared.go"), []byte("package app\n// auth\n"), 0o644)
+				_ = os.WriteFile(filepath.Join(opts.Bot.Workspace, "auth.go"), []byte("package app\n// rbac\n"), 0o644)
+				return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "s_auth", Text: "Refactored RBAC and shared helper."}, nil
+			case "billing":
+				_ = os.WriteFile(filepath.Join(opts.Bot.Workspace, "shared.go"), []byte("package app\n// billing\n"), 0o644)
+				return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "s_bill", Text: "Updated billing helper."}, nil
+			case "review-auth":
+				return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "s_rev", Text: "Review passed: no privilege escalation found."}, nil
+			case "":
+				mu.Lock()
+				coordPrompts = append(coordPrompts, opts.Prompt)
+				mu.Unlock()
+				return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "s_coord", Text: "ack"}, nil
+			}
+			return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "s_other", Text: "ok"}, nil
+		},
+	}
+
+	h, _ := newTaskTestHub(t, th, func(cfg *config.HubConfig) {
+		cfg.Bots[0].Workspace = repo
+	})
+	ctx := context.Background()
+
+	r, err := h.CreateRipple(ctx, RippleCreateRequest{
+		BotID:   "ops",
+		Title:   "Auth & Billing",
+		Goal:    "Refactor auth and billing concurrently",
+		Workdir: repo,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	mAuth, err := h.AddRippleMembers(ctx, r.ID, RippleAddMembersRequest{Alias: "auth", Role: state.TaskRoleWorker, Brief: "Refactor auth"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mBill, err := h.AddRippleMembers(ctx, r.ID, RippleAddMembersRequest{Alias: "billing", Role: state.TaskRoleWorker, Brief: "Update billing"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, id := range []string{mAuth[0].ID, mBill[0].ID} {
+		waitCondition(t, 5*time.Second, "worker completed: "+id, func() bool {
+			tk, gErr := h.GetTask(id)
+			return gErr == nil && tk.Status == state.TaskStatusCompleted
+		})
+	}
+
+	waitCondition(t, 5*time.Second, "coordinator woken with overlap summary", func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		for _, p := range coordPrompts {
+			if strings.Contains(p, "Overlapping modified files across members") && strings.Contains(p, "shared.go") && strings.Contains(p, "auth.go") {
+				return true
+			}
+		}
+		return false
+	})
+
+	mRev, err := h.AddRippleMembers(ctx, r.ID, RippleAddMembersRequest{Alias: "review-auth", Role: state.TaskRoleReviewer, Brief: "Review @auth diff"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitCondition(t, 5*time.Second, "on-demand reviewer completed", func() bool {
+		tk, gErr := h.GetTask(mRev[0].ID)
+		return gErr == nil && tk.Status == state.TaskStatusCompleted
+	})
+	waitCondition(t, 5*time.Second, "coordinator received reviewer summary", func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		for _, p := range coordPrompts {
+			if strings.Contains(p, "Review passed: no privilege escalation found.") {
+				return true
+			}
+		}
+		return false
+	})
 }

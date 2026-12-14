@@ -815,8 +815,8 @@ func TestTargetBranchIntegrationLandingCommitAndCleanup(t *testing.T) {
 	for _, id := range []string{tk1.ID, tk2.ID} {
 		waitForHubCondition(t, 5*time.Second, func() bool {
 			cur, err := h.GetTask(id)
-			return err == nil && cur.Status == state.TaskStatusWaiting
-		}, "ripple member waiting: "+id)
+			return err == nil && cur.Status == state.TaskStatusCompleted
+		}, "ripple member completed: "+id)
 	}
 
 	res1, err := h.LandTask(context.Background(), tk1.ID, true)
@@ -1424,8 +1424,8 @@ func TestPeriodicWorktreeGCAndTempDirTTL(t *testing.T) {
 	}
 	waitForHubCondition(t, 5*time.Second, func() bool {
 		cur, err := h.GetTask(waitingMembers[0].ID)
-		return err == nil && cur.Status == state.TaskStatusWaiting
-	}, "waiting ripple member")
+		return err == nil && cur.Status == state.TaskStatusCompleted
+	}, "completed active ripple member")
 
 	entries, err := h.ListWorktrees(ctx, "ops", "", "")
 	if err != nil {
