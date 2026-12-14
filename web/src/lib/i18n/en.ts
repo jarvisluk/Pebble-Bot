@@ -1609,6 +1609,7 @@ export const en: Record<string, string> = {
   subBotChangesCount: 'Changes ({n})',
   subBotCollapse: 'Hide sub-bots',
   subBotComposerPh: 'Message {name}…',
+  subBotComposerPhDefault: 'Message sub-bot…',
   subBotCountBadge: '{n} sub-bots',
   subBotDetailsBtn: 'Details',
   subBotDetailsTitle: 'Sub-bot Details',

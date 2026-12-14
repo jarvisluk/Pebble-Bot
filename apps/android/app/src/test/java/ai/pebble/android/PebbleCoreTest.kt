@@ -458,6 +458,34 @@ class PebbleCoreTest {
                 listOf(BotTask(id = "t_m1", botId = "b1", kind = "worker", prompt = "m1", status = "waiting", rippleId = "r_idle")),
             ),
         )
+
+        val tEn: (String, Map<String, String>) -> String = { key, vars ->
+            var s = ai.pebble.android.i18n.enStrings[key] ?: key
+            for ((k, v) in vars) s = s.replace("{$k}", v)
+            s
+        }
+        val namedTask = BotTask(
+            id = "t_named",
+            botId = "b1",
+            kind = "worker",
+            title = "Long prompt instruction that should never enter composer",
+            prompt = "Long prompt instruction",
+            status = "running",
+            alias = "worker-1",
+        )
+        val desktopTask = BotTask(
+            id = "t_desk",
+            botId = "b1",
+            kind = "desktop",
+            title = "Gemini: Resume interrupted desktop task based on logs",
+            prompt = "Resume interrupted desktop task based on logs",
+            status = "running",
+        )
+        assertEquals("@worker-1", ai.pebble.android.ui.chat.subBotComposerTargetName(namedTask, "Sub-bot"))
+        assertEquals("Message @worker-1…", ai.pebble.android.ui.chat.subBotComposerPlaceholder(namedTask, tEn))
+        assertEquals("Sub-bot", ai.pebble.android.ui.chat.subBotComposerTargetName(desktopTask, "Sub-bot"))
+        assertEquals("Message sub-bot…", ai.pebble.android.ui.chat.subBotComposerPlaceholder(desktopTask, tEn))
+        assertEquals("Message sub-bot…", ai.pebble.android.ui.chat.subBotComposerPlaceholder(null, tEn))
     }
 
     @Test

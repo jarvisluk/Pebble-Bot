@@ -129,6 +129,20 @@ internal fun subBotLabel(task: BotTask): String {
     return if (alias.isNotEmpty()) "@$alias" else task.displayTitle
 }
 
+internal fun subBotComposerTargetName(task: BotTask?, fallback: String): String {
+    val alias = task?.alias?.trim().orEmpty()
+    return if (alias.isNotEmpty()) "@$alias" else fallback
+}
+
+internal fun subBotComposerPlaceholder(task: BotTask?, t: (String, Map<String, String>) -> String): String {
+    val alias = task?.alias?.trim().orEmpty()
+    return if (alias.isNotEmpty()) {
+        t("subBotComposerPh", mapOf("name" to "@$alias"))
+    } else {
+        t("subBotComposerPhDefault", emptyMap())
+    }
+}
+
 internal fun isSubBotRunning(status: String): Boolean =
     status == "running" || status == "queued"
 

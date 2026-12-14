@@ -1617,6 +1617,7 @@ internal val zhStrings: Map<String, String> = mapOf(
     "subBotChangesCount" to "变更 ({n})",
     "subBotCollapse" to "收起子 Bot",
     "subBotComposerPh" to "给 {name} 补充指令…",
+    "subBotComposerPhDefault" to "给子 Bot 补充指令…",
     "subBotCountBadge" to "{n} 个子 Bot",
     "subBotDetailsBtn" to "详情",
     "subBotDetailsTitle" to "子 Bot 详情",
