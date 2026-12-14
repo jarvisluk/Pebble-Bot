@@ -3,6 +3,7 @@ export function createReleaseManager({ getLang, t }) {
   const REPO_SLUG = 'jarvisluk/pebble';
   const FALLBACK_VERSION = '0.2.97';
   const RELEASES_PAGE_URL = `https://github.com/${REPO_SLUG}/releases/latest`;
+  const IOS_TESTFLIGHT_URL = 'https://testflight.apple.com/join/kdArxvms';
 
   let detectedPlatform = { os: 'unknown', arch: 'arm64', cardKey: null };
   let latestRelease = {
@@ -139,11 +140,11 @@ export function createReleaseManager({ getLang, t }) {
 
     if (os === 'ios') {
       return {
-        url: '#clients',
-        filename: 'apps/apple',
-        label: { en: 'iOS & iPadOS Setup', zh: '查看 iOS 安装方式' },
-        ext: 'SwiftUI · apps/apple',
-        isAnchor: true,
+        url: IOS_TESTFLIGHT_URL,
+        filename: '',
+        label: { en: 'Join TestFlight Beta (iOS)', zh: '加入 TestFlight 公测（iOS）' },
+        ext: 'TestFlight · iOS & iPadOS',
+        isExternal: true,
       };
     }
 
@@ -163,11 +164,17 @@ export function createReleaseManager({ getLang, t }) {
     if (heroBtn) {
       heroBtn.textContent = dl.label[getLang()] || dl.label.en;
       heroBtn.href = dl.url;
-      if (dl.isAnchor) {
+      if (dl.isExternal) {
         heroBtn.removeAttribute('download');
+        heroBtn.setAttribute('target', '_blank');
+        heroBtn.setAttribute('rel', 'noopener noreferrer');
+      } else if (dl.isAnchor) {
+        heroBtn.removeAttribute('download');
+        heroBtn.removeAttribute('target');
         heroBtn.removeAttribute('rel');
       } else if (dl.filename) {
         heroBtn.setAttribute('download', dl.filename);
+        heroBtn.removeAttribute('target');
         heroBtn.setAttribute('rel', 'noopener');
       }
     }
