@@ -10,8 +10,10 @@ import (
 	"os"
 	"path"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
@@ -48,15 +50,12 @@ func main() {
 }
 
 type desktop struct {
-	dir          string
-	host         *desktophost.Host
-	app          *application.App
-	win          *application.WebviewWindow
-	trayMu       sync.Mutex
-	menu         *application.Menu
-	nodeItem     *application.MenuItem
-	takeoverItem *application.MenuItem
-	pushbackItem *application.MenuItem
+	dir    string
+	host   *desktophost.Host
+	app    *application.App
+	win    *application.WebviewWindow
+	trayMu sync.Mutex
+	menu   *application.Menu
 
 	serveWithRestart func(ctx context.Context, root string, onRestart func(update.RestartRequest)) error
 	quitApp          func()
@@ -78,9 +77,8 @@ func (d *desktop) hostHooks() desktophost.Hooks {
 	return desktophost.Hooks{
 		ServeLocal:      d.serveLocal,
 		OnUpdateRestart: d.requestUpdateRestart,
-		OnChange:        func(snap desktophost.Snapshot) { d.syncTrayFromSnapshot(snap) },
-		OnModeURL:  func(u string) { d.setWindowURL(u) },
-		OnReset:    func() { d.setWindowURL("/desktop-setup") },
+		OnModeURL:       func(u string) { d.setWindowURL(u) },
+		OnReset:         func() { d.setWindowURL("/desktop-setup") },
 		OnOpenURL: func(u string) {
 			d.restartMu.Lock()
 			app := d.app
@@ -144,7 +142,6 @@ func (d *desktop) run() {
 		Mac:         application.MacOptions{ApplicationShouldTerminateAfterLastWindowClosed: false},
 		OnShutdown: func() {
 			d.host.Halt()
-			d.host.CloseTailscale()
 		},
 	})
 	d.restartMu.Lock()
@@ -178,7 +175,6 @@ func (d *desktop) run() {
 	d.win.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) { d.win.Hide(); e.Cancel() })
 	d.app.Event.OnApplicationEvent(events.Mac.ApplicationShouldHandleReopen, func(*application.ApplicationEvent) { d.win.Show() })
 
-	snap := d.host.Snapshot()
 	tray := d.app.SystemTray.New()
 	if runtime.GOOS == "darwin" {
 		tray.SetTemplateIcon(trayMacTemplateIcon)
@@ -187,39 +183,16 @@ func (d *desktop) run() {
 	}
 	menu := d.app.NewMenu()
 	menu.Add("Open Pebble").OnClick(func(*application.Context) { d.win.Show(); d.win.Focus() })
-	menu.Add("Switch Mode...").OnClick(func(*application.Context) { d.host.Reset(); d.win.Show() })
 	menu.Add("Open Data Folder").OnClick(func(*application.Context) { _ = d.app.Browser.OpenFile(d.dir) })
-	nodeItem := menu.AddCheckbox("Allow Primary Host to Control This Mac", snap.AllowNode)
-	nodeItem.SetHidden(snap.Mode != "remote")
-	nodeItem.OnClick(func(*application.Context) {
-		d.trayMu.Lock()
-		next := d.nodeItem.Checked()
-		d.trayMu.Unlock()
-		d.host.SetLocalNode(&next, nil, nil)
-	})
-	takeoverItem := menu.Add("Take Over Locally (Failover)")
-	takeoverItem.SetHidden(!snap.CanFailover)
-	takeoverItem.OnClick(func(*application.Context) { go d.host.FailoverToLocal() })
-	pushbackItem := menu.Add("Sync Changes & Return to Primary Host")
-	pushbackItem.SetHidden(!snap.CanFailback)
-	pushbackItem.OnClick(func(*application.Context) { go d.host.FailbackToRemote() })
 	menu.AddSeparator()
 	menu.Add("Quit").OnClick(func(*application.Context) { d.app.Quit() })
 	d.trayMu.Lock()
-	d.nodeItem = nodeItem
-	d.takeoverItem = takeoverItem
-	d.pushbackItem = pushbackItem
 	d.menu = menu
 	d.trayMu.Unlock()
 	tray.SetMenu(menu)
 
 	p := d.host.Prefs()
-	if p.TailscaleBound {
-		go func() {
-			_, _ = d.host.TailscaleStart(context.Background(), "", p.TailscaleControlURL, false)
-		}()
-	}
-	if p.Mode != "" {
+	if p.Mode == "local" {
 		go d.host.Start(p)
 	} else {
 		go d.host.WarmupCaches()
@@ -230,24 +203,6 @@ func (d *desktop) run() {
 	}
 	if err := d.execPendingRestart(); err != nil {
 		log.Fatalf("[update] restart failed: %v", err)
-	}
-}
-
-func (d *desktop) syncTrayFromSnapshot(snap desktophost.Snapshot) {
-	d.trayMu.Lock()
-	defer d.trayMu.Unlock()
-	if d.nodeItem != nil {
-		d.nodeItem.SetHidden(snap.Mode != "remote")
-		d.nodeItem.SetChecked(snap.AllowNode)
-	}
-	if d.takeoverItem != nil {
-		d.takeoverItem.SetHidden(!snap.CanFailover)
-	}
-	if d.pushbackItem != nil {
-		d.pushbackItem.SetHidden(!snap.CanFailback)
-	}
-	if d.menu != nil {
-		d.menu.Update()
 	}
 }
 
@@ -268,48 +223,75 @@ func (d *desktop) serveSetup(w http.ResponseWriter, r *http.Request) {
 		setSetupSecurityHeaders(w, false)
 		snap := d.host.Snapshot()
 		desktophost.WriteJSON(w, map[string]any{
-			"mode":        snap.Mode,
-			"link":        snap.Link,
-			"status":      snap.Status,
-			"statusState": snap.StatusState,
-			"statusError": snap.StatusError,
-			"dataDir":     snap.DataDir,
+			"mode":             snap.Mode,
+			"status":           snap.Status,
+			"statusState":      snap.StatusState,
+			"statusError":      snap.StatusError,
+			"dataDir":          snap.DataDir,
+			"deviceName":       snap.DeviceName,
+			"priorityTier":     snap.PriorityTier,
+			"legacyRemoteLink": snap.LegacyRemoteLink,
+			"pendingLanJoin":   snap.PendingLANJoin,
 		})
 	case r.URL.Path == "/api/desktop/start" && r.Method == http.MethodPost:
 		setSetupSecurityHeaders(w, false)
 		var req struct {
-			Mode        string `json:"mode"`
-			Link        string `json:"link"`
-			RemoteToken string `json:"remoteToken"`
+			Mode         string `json:"mode"`
+			DeviceName   string `json:"deviceName"`
+			PriorityTier string `json:"priorityTier"`
 		}
 		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&req) != nil {
 			http.Error(w, "bad request", http.StatusBadRequest)
 			return
 		}
-		p := d.host.Prefs()
-		p.Mode = strings.TrimSpace(req.Mode)
-		p.Link = strings.TrimSpace(req.Link)
-		if tok := strings.TrimSpace(req.RemoteToken); tok != "" {
-			p.RemoteToken = tok
+		mode := strings.ToLower(strings.TrimSpace(req.Mode))
+		if mode != "" && mode != "local" {
+			w.WriteHeader(http.StatusBadRequest)
+			desktophost.WriteJSON(w, map[string]any{"error": "remote proxy mode has been removed", "code": "remote_mode_removed"})
+			return
 		}
-		go d.host.Start(p)
+		go d.host.StartCreateMesh(req.DeviceName, req.PriorityTier)
 		desktophost.WriteJSON(w, map[string]any{"ok": true})
-	case r.URL.Path == "/api/desktop/tailscale" && r.Method == http.MethodGet:
+	case r.URL.Path == "/api/desktop/join" && r.Method == http.MethodPost:
 		setSetupSecurityHeaders(w, false)
-		includePeers := r.URL.Query().Get("peers") == "1"
-		desktophost.WriteJSON(w, d.host.TailscaleStatus(r.Context(), includePeers))
-	case r.URL.Path == "/api/desktop/tailscale/start" && r.Method == http.MethodPost:
+		var req desktophost.JoinMeshRequest
+		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&req) != nil {
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		go d.host.StartJoinMesh(req)
+		desktophost.WriteJSON(w, map[string]any{"ok": true})
+	case r.URL.Path == "/api/desktop/lan-peers" && r.Method == http.MethodGet:
+		setSetupSecurityHeaders(w, false)
+		timeout := 1500 * time.Millisecond
+		if raw := strings.TrimSpace(r.URL.Query().Get("timeoutMs")); raw != "" {
+			if ms, err := strconv.Atoi(raw); err == nil && ms >= 200 && ms <= 5000 {
+				timeout = time.Duration(ms) * time.Millisecond
+			}
+		}
+		desktophost.WriteJSON(w, d.host.DiscoverLANPeers(r.Context(), timeout))
+	case r.URL.Path == "/api/desktop/lan-join/start" && r.Method == http.MethodPost:
 		setSetupSecurityHeaders(w, false)
 		var req struct {
-			AuthKey    string `json:"authKey"`
-			ControlURL string `json:"controlUrl"`
+			TargetLink   string `json:"targetLink"`
+			DeviceName   string `json:"deviceName"`
+			PriorityTier string `json:"priorityTier"`
 		}
-		_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&req)
-		st, _ := d.host.TailscaleStart(r.Context(), req.AuthKey, req.ControlURL, true)
-		desktophost.WriteJSON(w, st)
-	case r.URL.Path == "/api/desktop/tailscale/logout" && r.Method == http.MethodPost:
+		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 32<<10)).Decode(&req) != nil {
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		pending, err := d.host.StartLANJoinRequest(r.Context(), req.TargetLink, req.DeviceName, req.PriorityTier)
+		if err != nil {
+			w.WriteHeader(http.StatusBadGateway)
+			desktophost.WriteJSON(w, map[string]any{"error": err.Error()})
+			return
+		}
+		desktophost.WriteJSON(w, pending)
+	case r.URL.Path == "/api/desktop/lan-join/cancel" && r.Method == http.MethodPost:
 		setSetupSecurityHeaders(w, false)
-		desktophost.WriteJSON(w, d.host.TailscaleLogout(r.Context()))
+		d.host.CancelLANJoinRequest()
+		desktophost.WriteJSON(w, map[string]any{"ok": true})
 	default:
 		distFS := webassets.DistFS()
 		clean := strings.TrimPrefix(path.Clean("/"+r.URL.Path), "/")
@@ -320,13 +302,13 @@ func (d *desktop) serveSetup(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		raw, err := fs.ReadFile(distFS, "index.html")
+		b, err := fs.ReadFile(distFS, "index.html")
 		if err != nil {
-			http.Error(w, "desktop setup assets missing", http.StatusInternalServerError)
+			http.Error(w, "desktop UI bundle missing", http.StatusInternalServerError)
 			return
 		}
 		setSetupSecurityHeaders(w, true)
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		_, _ = w.Write(raw)
+		_, _ = w.Write(b)
 	}
 }
