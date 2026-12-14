@@ -1044,3 +1044,180 @@ func TestLiveTurnAsyncWakeupTextBreakSplitsWaitingProse(t *testing.T) {
 		t.Fatalf("unexpected final assistant message: %+v", msgs[2])
 	}
 }
+
+func TestLiveTurnTrailingNoReplyRecoversPriorSubstantiveProse(t *testing.T) {
+	t.Parallel()
+	longReply := "Completed full setup and verification.\n\n" + strings.Repeat("detail-line-1234567890 ", 260) + "END_MARKER"
+	th := &taskTestHarness{
+		kind: "wakeup-noreply-recover",
+		fn: func(_ context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+			if opts.OnThought != nil {
+				opts.OnThought("Inspecting host configuration.")
+			}
+			if opts.OnToolUse != nil {
+				opts.OnToolUse("run_command")
+			}
+			if opts.OnText != nil {
+				opts.OnText(longReply)
+			}
+			if opts.OnTextBreak != nil {
+				opts.OnTextBreak()
+			}
+			if opts.OnText != nil {
+				opts.OnText("NO_REPLY")
+			}
+			return &harness.TurnResult{
+				BotID: opts.Bot.ID,
+				Text:  "NO_REPLY",
+			}, nil
+		},
+	}
+	tmp := t.TempDir()
+	store, err := state.NewStore(filepath.Join(tmp, "state", "hub.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg := harness.NewRegistry()
+	reg.Register(th)
+	cfg := &config.HubConfig{
+		ProjectRoot: tmp,
+		SharedDir:   filepath.Join(tmp, "workspaces", "_shared"),
+		StateFile:   filepath.Join(tmp, "state", "hub.db"),
+		Bots: []config.BotConfig{
+			{ID: "alpha", Name: "Alpha", Workspace: filepath.Join(tmp, "workspaces", "alpha"), Harness: "wakeup-noreply-recover", Model: "m1"},
+		},
+	}
+	h := New(cfg, store, nil, reg)
+	t.Cleanup(func() { h.Close() })
+
+	res, err := h.Send(context.Background(), "alpha", "configure pi and plugin", SendOptions{Source: "mobile"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Text != longReply {
+		t.Fatalf("expected TurnResult.Text to recover full reply (len=%d), got len=%d text=%q", len(longReply), len(res.Text), res.Text)
+	}
+
+	msgs, err := h.Messages("alpha", 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(msgs) != 3 {
+		t.Fatalf("expected 3 messages (user, agent_reply, assistant), got %d: %+v", len(msgs), msgs)
+	}
+	if msgs[1].Role != "agent_reply" {
+		t.Fatalf("expected msgs[1] to be agent_reply, got %+v", msgs[1])
+	}
+	if strings.Contains(msgs[1].Text, "NO_REPLY") || strings.Contains(msgs[1].Text, "Completed full setup") {
+		t.Fatalf("process trace must not duplicate final reply or leak NO_REPLY: %q", msgs[1].Text)
+	}
+	if msgs[2].Role != "assistant" || msgs[2].Text != longReply {
+		t.Fatalf("expected untruncated recovered reply in assistant bubble (len=%d), got role=%q len=%d", len(longReply), msgs[2].Role, len(msgs[2].Text))
+	}
+}
+
+func TestLiveTurnToolWorkThenNoReplyEmitsFallbackNotice(t *testing.T) {
+	t.Parallel()
+	th := &taskTestHarness{
+		kind: "tools-then-noreply",
+		fn: func(_ context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+			if opts.OnToolUse != nil {
+				opts.OnToolUse("run_command")
+			}
+			if opts.OnText != nil {
+				opts.OnText("NO_REPLY")
+			}
+			return &harness.TurnResult{
+				BotID: opts.Bot.ID,
+				Text:  "NO_REPLY",
+			}, nil
+		},
+	}
+	tmp := t.TempDir()
+	store, err := state.NewStore(filepath.Join(tmp, "state", "hub.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg := harness.NewRegistry()
+	reg.Register(th)
+	cfg := &config.HubConfig{
+		ProjectRoot: tmp,
+		SharedDir:   filepath.Join(tmp, "workspaces", "_shared"),
+		StateFile:   filepath.Join(tmp, "state", "hub.db"),
+		Bots: []config.BotConfig{
+			{ID: "alpha", Name: "Alpha", Workspace: filepath.Join(tmp, "workspaces", "alpha"), Harness: "tools-then-noreply", Model: "m1"},
+		},
+	}
+	h := New(cfg, store, nil, reg)
+	t.Cleanup(func() { h.Close() })
+
+	if _, err := h.Send(context.Background(), "alpha", "do work", SendOptions{Source: "web"}); err != nil {
+		t.Fatal(err)
+	}
+
+	msgs, err := h.Messages("alpha", 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(msgs) != 3 {
+		t.Fatalf("expected 3 messages (user, agent_reply, system), got %d: %+v", len(msgs), msgs)
+	}
+	if msgs[1].Role != "agent_reply" || len(msgs[1].Tools) != 1 {
+		t.Fatalf("expected tool trace in agent_reply, got %+v", msgs[1])
+	}
+	if msgs[2].Role != "system" || msgs[2].Text != "No response returned." {
+		t.Fatalf("expected fallback system notice, got %+v", msgs[2])
+	}
+}
+
+func TestLiveTurnOutboundSendThenNoReplyStaysQuiet(t *testing.T) {
+	t.Parallel()
+	var h *Hub
+	th := &taskTestHarness{
+		kind: "send-then-noreply",
+		fn: func(_ context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+			if opts.OnToolUse != nil {
+				opts.OnToolUse("send_message")
+			}
+			if _, err := h.SendOutboundMessage(opts.Bot.ID, "Delivered via tool", nil); err != nil {
+				return nil, err
+			}
+			return &harness.TurnResult{
+				BotID: opts.Bot.ID,
+				Text:  "`NO_REPLY`",
+			}, nil
+		},
+	}
+	tmp := t.TempDir()
+	store, err := state.NewStore(filepath.Join(tmp, "state", "hub.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg := harness.NewRegistry()
+	reg.Register(th)
+	cfg := &config.HubConfig{
+		ProjectRoot: tmp,
+		SharedDir:   filepath.Join(tmp, "workspaces", "_shared"),
+		StateFile:   filepath.Join(tmp, "state", "hub.db"),
+		Bots: []config.BotConfig{
+			{ID: "alpha", Name: "Alpha", Workspace: filepath.Join(tmp, "workspaces", "alpha"), Harness: "send-then-noreply", Model: "m1"},
+		},
+	}
+	h = New(cfg, store, nil, reg)
+	t.Cleanup(func() { h.Close() })
+
+	if _, err := h.Send(context.Background(), "alpha", "send file", SendOptions{Source: "mobile"}); err != nil {
+		t.Fatal(err)
+	}
+
+	msgs, err := h.Messages("alpha", 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(msgs) != 2 {
+		t.Fatalf("expected 2 messages (user, assistant from send_message), got %d: %+v", len(msgs), msgs)
+	}
+	if msgs[1].Role != "assistant" || msgs[1].Text != "Delivered via tool" {
+		t.Fatalf("unexpected outbound message: %+v", msgs[1])
+	}
+}
