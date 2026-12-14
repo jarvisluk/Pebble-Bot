@@ -284,6 +284,11 @@ func (h *Hub) updateMessageMeta(msgID string, tools []string, durationMs int64, 
 	if err != nil || !ok {
 		return
 	}
+	if bridge := h.EventLogBridge(); bridge != nil {
+		evCtx, evCancel := context.WithTimeout(context.Background(), 2*time.Second)
+		_, _ = bridge.RecordMessage(evCtx, updated)
+		evCancel()
+	}
 	h.broadcast(Event{
 		Type:    "message_updated",
 		BotID:   updated.BotID,
@@ -298,6 +303,11 @@ func (h *Hub) updateMessageTurnMeta(msgID string, meta state.MessageTurnMeta) {
 	updated, ok, err := h.store.UpdateMessageTurnMeta(msgID, meta)
 	if err != nil || !ok {
 		return
+	}
+	if bridge := h.EventLogBridge(); bridge != nil {
+		evCtx, evCancel := context.WithTimeout(context.Background(), 2*time.Second)
+		_, _ = bridge.RecordMessage(evCtx, updated)
+		evCancel()
 	}
 	h.broadcast(Event{
 		Type:    "message_updated",

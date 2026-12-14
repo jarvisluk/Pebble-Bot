@@ -128,9 +128,23 @@ func (h *AgyHarness) startACPProc(ctx context.Context, bin string, opts RunOptio
 	return ap, nil
 }
 
+func sameACPModelID(applied, requested string) bool {
+	applied = strings.TrimSpace(applied)
+	requested = strings.TrimSpace(requested)
+	if applied == "" || requested == "" {
+		return false
+	}
+	if strings.EqualFold(applied, requested) {
+		return true
+	}
+	_, appliedBare := splitProviderModel(applied)
+	_, reqBare := splitProviderModel(requested)
+	return appliedBare != "" && reqBare != "" && strings.EqualFold(appliedBare, reqBare)
+}
+
 func (p *agyACPProc) setModel(ctx context.Context, modelID string) error {
 	modelID = strings.TrimSpace(modelID)
-	if modelID == "" || p.appliedModel == modelID {
+	if modelID == "" || strings.EqualFold(modelID, "default") || sameACPModelID(p.appliedModel, modelID) {
 		return nil
 	}
 	timeout := p.effectiveControlRPCTimeout()

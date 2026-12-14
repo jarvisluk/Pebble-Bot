@@ -242,12 +242,43 @@ func (s *Store) ImportMessages(rows []SyncMessageRow) (int, error) {
 	defer func() { _ = tx.Rollback() }()
 
 	stmt, err := tx.Prepare(`
-		INSERT OR IGNORE INTO messages(
+		INSERT INTO messages(
 			msg_uid, session_id, bot_id, turn, role, sender, recipient,
 			text, media_json, stage_json, card_json, tools_json, duration_ms, cost_usd,
 			input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
 			context_tokens, first_step_context_tokens, cache_hit_rate, rotation_json, client_msg_id, origin_host, created_at
 		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(msg_uid) DO UPDATE SET
+			stage_json                = CASE WHEN messages.stage_json = '' AND excluded.stage_json != '' THEN excluded.stage_json ELSE messages.stage_json END,
+			tools_json                = CASE WHEN messages.tools_json IN ('', '[]') AND excluded.tools_json NOT IN ('', '[]') THEN excluded.tools_json ELSE messages.tools_json END,
+			duration_ms               = CASE WHEN messages.duration_ms = 0 AND excluded.duration_ms > 0 THEN excluded.duration_ms ELSE messages.duration_ms END,
+			cost_usd                  = CASE WHEN messages.cost_usd = 0 AND excluded.cost_usd > 0 THEN excluded.cost_usd ELSE messages.cost_usd END,
+			input_tokens              = CASE WHEN messages.input_tokens = 0 AND excluded.input_tokens > 0 THEN excluded.input_tokens ELSE messages.input_tokens END,
+			output_tokens             = CASE WHEN messages.output_tokens = 0 AND excluded.output_tokens > 0 THEN excluded.output_tokens ELSE messages.output_tokens END,
+			cache_read_tokens         = CASE WHEN messages.cache_read_tokens = 0 AND excluded.cache_read_tokens > 0 THEN excluded.cache_read_tokens ELSE messages.cache_read_tokens END,
+			cache_write_tokens        = CASE WHEN messages.cache_write_tokens = 0 AND excluded.cache_write_tokens > 0 THEN excluded.cache_write_tokens ELSE messages.cache_write_tokens END,
+			context_tokens            = CASE WHEN messages.context_tokens = 0 AND excluded.context_tokens > 0 THEN excluded.context_tokens ELSE messages.context_tokens END,
+			first_step_context_tokens = CASE WHEN messages.first_step_context_tokens = 0 AND excluded.first_step_context_tokens > 0 THEN excluded.first_step_context_tokens ELSE messages.first_step_context_tokens END,
+			cache_hit_rate            = CASE
+				WHEN messages.cache_hit_rate < 0 AND excluded.cache_hit_rate >= 0 THEN excluded.cache_hit_rate
+				WHEN messages.cache_hit_rate = 0 AND messages.input_tokens = 0 AND messages.cache_read_tokens = 0 AND messages.cache_write_tokens = 0 AND messages.context_tokens = 0 AND excluded.cache_hit_rate != 0 THEN excluded.cache_hit_rate
+				ELSE messages.cache_hit_rate
+			END,
+			rotation_json             = CASE WHEN messages.rotation_json = '' AND excluded.rotation_json != '' THEN excluded.rotation_json ELSE messages.rotation_json END
+		WHERE
+			(messages.stage_json = '' AND excluded.stage_json != '') OR
+			(messages.tools_json IN ('', '[]') AND excluded.tools_json NOT IN ('', '[]')) OR
+			(messages.duration_ms = 0 AND excluded.duration_ms > 0) OR
+			(messages.cost_usd = 0 AND excluded.cost_usd > 0) OR
+			(messages.input_tokens = 0 AND excluded.input_tokens > 0) OR
+			(messages.output_tokens = 0 AND excluded.output_tokens > 0) OR
+			(messages.cache_read_tokens = 0 AND excluded.cache_read_tokens > 0) OR
+			(messages.cache_write_tokens = 0 AND excluded.cache_write_tokens > 0) OR
+			(messages.context_tokens = 0 AND excluded.context_tokens > 0) OR
+			(messages.first_step_context_tokens = 0 AND excluded.first_step_context_tokens > 0) OR
+			(messages.cache_hit_rate < 0 AND excluded.cache_hit_rate >= 0) OR
+			(messages.cache_hit_rate = 0 AND messages.input_tokens = 0 AND messages.cache_read_tokens = 0 AND messages.cache_write_tokens = 0 AND messages.context_tokens = 0 AND excluded.cache_hit_rate != 0) OR
+			(messages.rotation_json = '' AND excluded.rotation_json != '')
 	`)
 	if err != nil {
 		return 0, err

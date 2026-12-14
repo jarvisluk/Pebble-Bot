@@ -630,3 +630,122 @@ func TestEventLogBridgeSyncPreservesCacheTelemetry(t *testing.T) {
 		t.Fatalf("expected legacy user message CacheHitRate to normalize to nil, got %v", *foundLegacy.CacheHitRate)
 	}
 }
+
+func TestEventLogBridgeSyncUpgradesTurnMetaTelemetry(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	storeA, err := NewStore(filepath.Join(t.TempDir(), "hubA.db"))
+	if err != nil {
+		t.Fatalf("NewStore A: %v", err)
+	}
+	defer storeA.Close()
+
+	storeB, err := NewStore(filepath.Join(t.TempDir(), "hubB.db"))
+	if err != nil {
+		t.Fatalf("NewStore B: %v", err)
+	}
+	defer storeB.Close()
+
+	bridgeA, err := storeA.OpenEventLog(WithEventLogOriginHost("predator"))
+	if err != nil {
+		t.Fatalf("OpenEventLog A: %v", err)
+	}
+	defer bridgeA.Close()
+
+	bridgeB, err := storeB.OpenEventLog(WithEventLogOriginHost("macbook"))
+	if err != nil {
+		t.Fatalf("OpenEventLog B: %v", err)
+	}
+	defer bridgeB.Close()
+
+	reconcile := func() {
+		t.Helper()
+		cA, cB := net.Pipe()
+		var wg sync.WaitGroup
+		var errA, errB error
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			defer cA.Close()
+			_, errA = bridgeA.Log().Reconcile(ctx, cA, bridgeB.Log().PeerID())
+		}()
+		go func() {
+			defer wg.Done()
+			defer cB.Close()
+			_, errB = bridgeB.Log().Reconcile(ctx, cB, bridgeA.Log().PeerID())
+		}()
+		wg.Wait()
+		if errA != nil || errB != nil {
+			t.Fatalf("Reconcile failed: errA=%v errB=%v", errA, errB)
+		}
+	}
+
+	// Step 1: Mid-turn outbound message appended with empty telemetry (like MCP send_message).
+	saved, _, err := bridgeA.AppendAndRecordMessage(ctx, ChatMessage{
+		ID:        "msg_mcp_reply_1",
+		SessionID: "ses_mcp_1",
+		BotID:     "assistant",
+		Turn:      2,
+		Role:      "assistant",
+		Text:      "mid-turn reply via send_message",
+		CreatedAt: time.Now().UTC().Format(FixedWidthUTCFormat),
+	})
+	if err != nil {
+		t.Fatalf("AppendAndRecordMessage: %v", err)
+	}
+
+	reconcile()
+	res1, err := bridgeB.ReplayMessages(ctx, "assistant", eventlog.HLC{}, 0)
+	if err != nil || res1.Imported != 1 {
+		t.Fatalf("first ReplayMessages: res=%+v err=%v", res1, err)
+	}
+
+	// Step 2: Turn finishes -> UpdateMessageTurnMeta + RecordMessage emits updated telemetry.
+	hitRate := 0.9235
+	updated, ok, err := storeA.UpdateMessageTurnMeta(saved.ID, MessageTurnMeta{
+		Tools:                  []string{"read_file", "send_message"},
+		DurationMs:             3450,
+		CostUSD:                0.0125,
+		InputTokens:            4200,
+		OutputTokens:           610,
+		CacheReadTokens:        95000,
+		CacheWriteTokens:       800,
+		ContextTokens:          99200,
+		FirstStepContextTokens: 96000,
+		CacheHitRate:           &hitRate,
+	})
+	if err != nil || !ok {
+		t.Fatalf("UpdateMessageTurnMeta: ok=%v err=%v", ok, err)
+	}
+	if _, err := bridgeA.RecordMessage(ctx, updated); err != nil {
+		t.Fatalf("RecordMessage updated: %v", err)
+	}
+
+	reconcile()
+	res2, err := bridgeB.ReplayMessages(ctx, "assistant", res1.LastHLC, 0)
+	if err != nil || res2.Imported != 1 {
+		t.Fatalf("second ReplayMessages should upgrade existing row (Imported=1), got %+v err=%v", res2, err)
+	}
+
+	// Step 3: Replaying again from genesis must be strictly idempotent (0 rows changed).
+	res3, err := bridgeB.ReplayMessages(ctx, "assistant", eventlog.HLC{}, 0)
+	if err != nil || res3.Imported != 0 {
+		t.Fatalf("idempotent ReplayMessages should return Imported=0, got %+v err=%v", res3, err)
+	}
+
+	msgsB, err := storeB.ListMessages("assistant", 10)
+	if err != nil || len(msgsB) != 1 {
+		t.Fatalf("ListMessages B: len=%d err=%v", len(msgsB), err)
+	}
+	got := msgsB[0]
+	if got.CacheReadTokens != 95000 || got.ContextTokens != 99200 || got.FirstStepContextTokens != 96000 || got.DurationMs != 3450 {
+		t.Fatalf("upgraded telemetry missing on B: %+v", got)
+	}
+	if got.CacheHitRate == nil || math.Abs(*got.CacheHitRate-hitRate) > 1e-6 {
+		t.Fatalf("expected upgraded CacheHitRate=%.4f on B, got %v", hitRate, got.CacheHitRate)
+	}
+	if len(got.Tools) != 2 {
+		t.Fatalf("expected upgraded Tools on B, got %+v", got.Tools)
+	}
+}

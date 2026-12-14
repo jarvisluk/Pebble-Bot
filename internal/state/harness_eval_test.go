@@ -434,3 +434,64 @@ func TestHarnessCacheEvalSkipsInflatedAggregatedWarmHitFallback(t *testing.T) {
 		t.Fatalf("expected TotalCacheReadTokens=266000 (still accumulating all turns), got %d", ev.TotalCacheReadTokens)
 	}
 }
+
+func TestHarnessCacheEvalIgnoresNonModelZeroCacheHitRate(t *testing.T) {
+	t.Parallel()
+	store, err := NewStore(filepath.Join(t.TempDir(), "pebble.db"))
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	defer store.Close()
+
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	sess, err := store.EnsureActiveSession("agy-guard", "agy", "gemini-4-neon-high")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	r90 := 0.90
+	if _, err := store.AppendMessage(ChatMessage{
+		BotID:           "agy-guard",
+		SessionID:       sess.ID,
+		Turn:            2,
+		Role:            "assistant",
+		From:            "bot:agy-guard",
+		Text:            "warm hit",
+		ContextTokens:   50000,
+		CacheReadTokens: 45000,
+		CacheHitRate:    &r90,
+		CreatedAt:       now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := store.AppendMessage(ChatMessage{
+		BotID:     "agy-guard",
+		SessionID: sess.ID,
+		Turn:      3,
+		Role:      "assistant",
+		From:      "bot:agy-guard",
+		Text:      "no cache telemetry",
+		CreatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.DB().Exec(`
+		INSERT INTO messages(msg_uid, session_id, bot_id, turn, role, text, cache_hit_rate, created_at)
+		VALUES ('m_corrupt_user_t3', ?, 'agy-guard', 3, 'user', 'prompt', 0.0, ?)
+	`, sess.ID, now); err != nil {
+		t.Fatal(err)
+	}
+
+	summary, err := store.GetContextStats("agy-guard", 30, 20)
+	if err != nil {
+		t.Fatalf("GetContextStats: %v", err)
+	}
+	if len(summary.HarnessEvaluations) != 1 {
+		t.Fatalf("expected 1 harness evaluation, got %+v", summary.HarnessEvaluations)
+	}
+	ev := summary.HarnessEvaluations[0]
+	if ev.WarmTurnCount != 1 || ev.AvgCacheHitRate != 0.90 {
+		t.Fatalf("expected non-model 0.0 row ignored (WarmTurnCount=1, AvgCacheHitRate=0.90), got %+v", ev)
+	}
+}

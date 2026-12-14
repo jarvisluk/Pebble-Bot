@@ -423,7 +423,7 @@ func (p *acpProc) setModelBestEffort(ctx context.Context, modelID string) error 
 			modelID = bare
 		}
 	}
-	if p.appliedModel == modelID {
+	if sameACPModelID(p.appliedModel, modelID) {
 		return nil
 	}
 	if p.advertisesModels {

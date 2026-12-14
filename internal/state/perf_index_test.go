@@ -115,10 +115,55 @@ func TestStartupMigrationsOneTimeMetaMarkers(t *testing.T) {
 		metaKeyMigrationMessagesNormTS,
 		metaKeyMigrationRoutinesNormTS,
 		metaKeyMigrationBackfillReadAt,
+		metaKeyMigrationRepairNonModelCacheHitRate,
 	} {
 		if got := st2.GetMeta(key); got != "1" {
 			t.Fatalf("expected meta marker %s=1, got %q", key, got)
 		}
+	}
+}
+
+func TestRepairNonModelZeroCacheHitRateMigration(t *testing.T) {
+	t.Parallel()
+	dbPath := filepath.Join(t.TempDir(), "hub.db")
+	st, err := NewStore(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := "2026-12-14T00:00:00.000000000Z"
+	// Simulate pre-fix synced rows: non-model row with corrupted 0.0, and a real assistant miss with 0.0 + tokens.
+	if _, err := st.DB().Exec(`
+		INSERT INTO messages(msg_uid, session_id, bot_id, turn, role, text, input_tokens, cache_read_tokens, cache_write_tokens, context_tokens, cache_hit_rate, created_at)
+		VALUES
+			('m_user_corrupt', 's1', 'alpha', 2, 'user', 'hello', 0, 0, 0, 0, 0, ?),
+			('m_asst_real_zero', 's1', 'alpha', 2, 'assistant', 'cold miss', 5000, 0, 5000, 5000, 0, ?)
+	`, now, now); err != nil {
+		t.Fatal(err)
+	}
+	// Clear the migration marker so reopen runs the repair migration.
+	if _, err := st.DB().Exec(`DELETE FROM meta WHERE key = ?`, metaKeyMigrationRepairNonModelCacheHitRate); err != nil {
+		t.Fatal(err)
+	}
+	_ = st.Close()
+
+	st2, err := NewStore(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st2.Close()
+
+	var userRate, asstRate float64
+	if err := st2.DB().QueryRow(`SELECT cache_hit_rate FROM messages WHERE msg_uid = 'm_user_corrupt'`).Scan(&userRate); err != nil {
+		t.Fatal(err)
+	}
+	if err := st2.DB().QueryRow(`SELECT cache_hit_rate FROM messages WHERE msg_uid = 'm_asst_real_zero'`).Scan(&asstRate); err != nil {
+		t.Fatal(err)
+	}
+	if userRate != -1 {
+		t.Fatalf("expected corrupted user cache_hit_rate repaired to -1, got %v", userRate)
+	}
+	if asstRate != 0 {
+		t.Fatalf("expected real assistant 0.0 cache_hit_rate preserved, got %v", asstRate)
 	}
 }
 

@@ -213,3 +213,25 @@ func TestACPMCPServersDeterministicEnvOrder(t *testing.T) {
 		}
 	}
 }
+
+func TestSameACPModelID(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		applied   string
+		requested string
+		want      bool
+	}{
+		{"gemini-4-neon-high", "gemini-4-neon-high", true},
+		{"google/gemini-4-neon-high", "gemini-4-neon-high", true},
+		{"gemini-4-neon-high", "google/gemini-4-neon-high", true},
+		{"GOOGLE/Gemini-4-Neon-High", "gemini-4-neon-high", true},
+		{"gemini-4-neon-medium", "gemini-4-neon-high", false},
+		{"", "gemini-4-neon-high", false},
+		{"gemini-4-neon-high", "", false},
+	}
+	for _, tc := range cases {
+		if got := sameACPModelID(tc.applied, tc.requested); got != tc.want {
+			t.Fatalf("sameACPModelID(%q, %q) = %v, want %v", tc.applied, tc.requested, got, tc.want)
+		}
+	}
+}
