@@ -77,6 +77,7 @@ import ai.pebble.android.ui.connect.ConnectScreen
 import ai.pebble.android.ui.desktop.DesktopScreen
 import ai.pebble.android.ui.settings.ContextSubTab
 import ai.pebble.android.ui.settings.MemorySubTab
+import ai.pebble.android.ui.settings.VaultSubTab
 import ai.pebble.android.ui.settings.SettingsDetailScreen
 import ai.pebble.android.ui.settings.SettingsSidebar
 import ai.pebble.android.ui.settings.SettingsTab
@@ -126,6 +127,7 @@ class PebbleRouter {
     var settingsTab by mutableStateOf<SettingsTab?>(null)
     var contextSubTab by mutableStateOf(ContextSubTab.POLICY)
     var memorySubTab by mutableStateOf(MemorySubTab.CONTENT)
+    var vaultSubTab by mutableStateOf(VaultSubTab.CREDENTIALS)
     var settingsDirty by mutableStateOf(false)
     var settingsSaving by mutableStateOf(false)
     var requestLeaveSettings by mutableStateOf(false)
@@ -629,6 +631,9 @@ class PebbleRouter {
                 }
                 if (action.tab == SettingsTab.MEMORY && action.sub != null) {
                     MemorySubTab.fromKey(action.sub)?.let { memorySubTab = it }
+                }
+                if (action.tab == SettingsTab.VAULT && action.sub != null) {
+                    VaultSubTab.fromKey(action.sub)?.let { vaultSubTab = it }
                 }
                 if (action.tab != null) {
                     inSettings = true

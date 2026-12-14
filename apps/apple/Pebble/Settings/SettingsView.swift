@@ -21,7 +21,7 @@ struct SettingsView: View {
     @State private var saveFeedbackSeq = 0
 
     private var hasSubTabs: Bool {
-        tab == .context || tab == .memory
+        tab == .context || tab == .memory || tab == .vault
     }
 
     @ViewBuilder
@@ -47,6 +47,17 @@ struct SettingsView: View {
                 options: [
                     (.content, memoryCandidateCount > 0 ? "\(hub.t("memSubContent")) (\(memoryCandidateCount))" : hub.t("memSubContent")),
                     (.engine, hub.t("memSubEngine")),
+                ]
+            )
+        case .vault:
+            HubSegmentedPicker(
+                selection: Binding(
+                    get: { router.vaultSubTab },
+                    set: { router.vaultSubTab = $0 }
+                ),
+                options: [
+                    (.credentials, hub.t("vaultSubCredentials")),
+                    (.bridge, hub.t("vaultSubBridge")),
                 ]
             )
         default:

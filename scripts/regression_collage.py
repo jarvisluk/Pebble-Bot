@@ -1466,7 +1466,7 @@ def main(argv: list[str] | None = None) -> int:
     p_cmp.add_argument("--tile-height", type=int, default=640)
     p_cmp.add_argument("--bg", default="auto", choices=("auto", "dark", "light"))
     p_cmp.add_argument("--diff-panel", action="store_true", help="Include a 3rd pixel-diff highlight panel")
-    p_cmp.add_argument("--only-changed", action="store_true", help="Skip rows with 0.00% pixel diff")
+    p_cmp.add_argument("--only-changed", action="store_true", help="Skip rows with 0.00%% pixel diff")
     p_cmp.add_argument("--json", action="store_true", help="Print JSON summary")
 
     p_comp = sub.add_parser("compose", help="Generate full collage suite from ui-regress run_meta.json")
@@ -1475,7 +1475,7 @@ def main(argv: list[str] | None = None) -> int:
     p_comp.add_argument("--baseline", default="", help="Optional baseline directory or run_meta.json")
     p_comp.add_argument("--manifest", default="", help="Optional output path for collage_manifest.json")
     p_comp.add_argument("--diff-panel", action="store_true", help="Include pixel-diff panel in Before/After comparisons")
-    p_comp.add_argument("--only-changed", action="store_true", help="Omit 0.00% unchanged pairs from comparison images")
+    p_comp.add_argument("--only-changed", action="store_true", help="Omit 0.00%% unchanged pairs from comparison images")
     p_comp.add_argument("--with-cross", action="store_true", help="Also emit cross-platform sheets in baseline mode")
     p_comp.add_argument("--max-rows", type=int, default=4)
     p_comp.add_argument("--max-grid-tiles", type=int, default=6)

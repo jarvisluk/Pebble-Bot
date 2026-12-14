@@ -143,6 +143,7 @@ struct SecretRequestCardView: View {
                 Toggle(hub.t("vaultSaveToVault"), isOn: $saveToVault)
                     .font(AppFont.font(.caption, weight: .medium))
                     .foregroundStyle(p.text2)
+                    .tint(p.sageInk)
                     .controlSize(platformSwitchControlSize)
                     .disabled(submitting)
             }

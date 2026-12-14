@@ -33,6 +33,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -64,6 +67,7 @@ import ai.pebble.android.data.VaultInstallAgentResult
 import ai.pebble.android.data.VaultItemSummary
 import ai.pebble.android.data.VaultRevealedItem
 import ai.pebble.android.data.VaultUpsertInput
+import ai.pebble.android.ui.nav.PebbleRouter
 import ai.pebble.android.ui.theme.CardDivider
 import ai.pebble.android.ui.theme.ConfirmItem
 import ai.pebble.android.ui.theme.LoadingContent
@@ -75,8 +79,8 @@ import ai.pebble.android.ui.theme.PebbleIcons
 import ai.pebble.android.ui.theme.PebbleSwitch
 import ai.pebble.android.ui.theme.SectionCard
 import ai.pebble.android.ui.theme.SectionHeader
+import ai.pebble.android.ui.theme.StatusIndicator
 import ai.pebble.android.ui.theme.StatusTextBanner
-import ai.pebble.android.ui.theme.TagPill
 import ai.pebble.android.ui.theme.copyToClipboard
 import ai.pebble.android.ui.theme.pebbleFieldColors
 import kotlinx.coroutines.delay
@@ -130,6 +134,7 @@ internal fun formatVaultEnvText(env: Map<String, String>?): String {
 @Composable
 fun VaultSettingsTab(
     store: PebbleStore,
+    router: PebbleRouter,
     onError: (String) -> Unit,
     onSaved: (String) -> Unit,
     onConfirm: (ConfirmItem) -> Unit,
@@ -255,11 +260,162 @@ fun VaultSettingsTab(
         onSaved(store.t("copied"))
     }
 
+    val subTabs = listOf(
+        VaultSubTab.CREDENTIALS to store.t("vaultSubCredentials"),
+        VaultSubTab.BRIDGE to store.t("vaultSubBridge"),
+    )
+    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+        subTabs.forEachIndexed { idx, (sub, label) ->
+            SegmentedButton(
+                selected = router.vaultSubTab == sub,
+                onClick = { router.vaultSubTab = sub },
+                shape = SegmentedButtonDefaults.itemShape(idx, subTabs.size),
+                label = {
+                    Text(
+                        text = label,
+                        fontSize = PebbleFont.secondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                },
+            )
+        }
+    }
+
+    if (router.vaultSubTab == VaultSubTab.BRIDGE) {
+        SectionHeader(store.t("vaultExternalTitle"))
+        SectionCard {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(store.t("vaultExternalToggle"), color = p.text, fontSize = PebbleFont.body)
+                        Text(store.t("vaultExternalToggleDesc"), color = p.mute, fontSize = PebbleFont.caption)
+                    }
+                    PebbleSwitch(
+                        checked = store.vaultStatus?.externalAgentEnabled ?: true,
+                        onCheckedChange = { enabled ->
+                            scope.launch {
+                                runCatching { store.updateVaultConfig(externalAgentEnabled = enabled) }
+                                    .onFailure { onError(it.message ?: "") }
+                            }
+                        },
+                    )
+                }
+
+                CardDivider()
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(store.t("vaultSshAgentToggle"), color = p.text, fontSize = PebbleFont.body)
+                        val sockPath = store.vaultStatus?.sshAgentSockPath
+                        if (!sockPath.isNullOrBlank() && store.vaultStatus?.sshAgentSockEnabled == true) {
+                            Text(
+                                text = "SSH_AUTH_SOCK=$sockPath",
+                                color = p.mute,
+                                fontSize = PebbleFont.caption,
+                                fontFamily = MonoFont,
+                            )
+                        } else {
+                            Text(store.t("vaultSshAgentDesc"), color = p.mute, fontSize = PebbleFont.caption)
+                        }
+                    }
+                    PebbleSwitch(
+                        checked = store.vaultStatus?.sshAgentSockEnabled ?: false,
+                        onCheckedChange = { enabled ->
+                            scope.launch {
+                                runCatching { store.updateVaultConfig(sshAgentSockEnabled = enabled) }
+                                    .onFailure { onError(it.message ?: "") }
+                            }
+                        },
+                    )
+                }
+
+                CardDivider()
+
+                FilledTonalButton(
+                    onClick = {
+                        if (installingAgent) return@FilledTonalButton
+                        installingAgent = true
+                        scope.launch {
+                            runCatching { store.installVaultExternalAgent() }
+                                .onSuccess { res ->
+                                    agentInstallInfo = res
+                                    onError("")
+                                    onSaved(store.t("vaultInstallAgentDone"))
+                                }
+                                .onFailure { onError(it.message ?: "") }
+                            installingAgent = false
+                        }
+                    },
+                    enabled = !installingAgent,
+                ) {
+                    LoadingContent(loading = installingAgent, color = p.text) {
+                        Text(store.t("vaultInstallAgentBtn"), fontSize = PebbleFont.secondary)
+                    }
+                }
+
+                agentInstallInfo?.let { info ->
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(PebbleDimens.rowShape)
+                            .background(p.s1)
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = store.t("vaultMcpSnippetLabel"),
+                                color = p.text2,
+                                fontSize = PebbleFont.caption,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(onClick = { copyValue(info.mcpConfigJson) }) {
+                                Text(store.t("copy"), fontSize = PebbleFont.caption, color = p.text)
+                            }
+                        }
+                        SelectionContainer {
+                            Text(
+                                text = info.mcpConfigJson,
+                                color = p.text,
+                                fontSize = PebbleFont.caption,
+                                fontFamily = MonoFont,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        Text(
+            text = store.t("vaultExternalDesc"),
+            color = p.mute,
+            fontSize = PebbleFont.caption,
+            lineHeight = PebbleFont.caption * 1.4f,
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 2.dp),
+        )
+        return
+    }
+
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         SectionCard {
             Column(
                 modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -272,7 +428,6 @@ fun VaultSettingsTab(
                         fontSize = PebbleFont.cardTitle,
                         fontWeight = FontWeight.SemiBold,
                     )
-                    TagPill(text = store.t("vaultBadgePqc"), bg = p.sage, fg = p.sageInk)
                     Spacer(Modifier.weight(1f))
                     Text(
                         text = store.t("vaultCount", mapOf("n" to store.vaultItems.size)),
@@ -281,13 +436,6 @@ fun VaultSettingsTab(
                         fontWeight = FontWeight.Medium,
                     )
                 }
-
-                Text(
-                    text = store.t("vaultDesc"),
-                    color = p.mute,
-                    fontSize = PebbleFont.caption,
-                    lineHeight = PebbleFont.caption * 1.4f,
-                )
 
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -343,6 +491,25 @@ fun VaultSettingsTab(
                     }
                 }
 
+                val filterEntries = VaultFilter.entries
+                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                    filterEntries.forEachIndexed { idx, tab ->
+                        SegmentedButton(
+                            selected = filter == tab,
+                            onClick = { filter = tab },
+                            shape = SegmentedButtonDefaults.itemShape(idx, filterEntries.size),
+                            label = {
+                                Text(
+                                    text = store.t(tab.labelKey),
+                                    fontSize = PebbleFont.caption,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            },
+                        )
+                    }
+                }
+
                 OutlinedTextField(
                     value = query,
                     onValueChange = { query = it },
@@ -363,33 +530,16 @@ fun VaultSettingsTab(
                     colors = pebbleFieldColors(),
                     modifier = Modifier.fillMaxWidth(),
                 )
-
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    VaultFilter.entries.forEach { tab ->
-                        val selected = filter == tab
-                        FilterChip(
-                            selected = selected,
-                            onClick = { filter = tab },
-                            label = {
-                                Text(
-                                    text = store.t(tab.labelKey),
-                                    fontSize = PebbleFont.caption,
-                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                )
-                            },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = p.sel,
-                                selectedLabelColor = p.text,
-                                labelColor = p.text2,
-                            ),
-                        )
-                    }
-                }
             }
         }
+
+        Text(
+            text = store.t("vaultDesc"),
+            color = p.mute,
+            fontSize = PebbleFont.caption,
+            lineHeight = PebbleFont.caption * 1.4f,
+            modifier = Modifier.padding(horizontal = 14.dp),
+        )
 
         SectionCard {
             when {
@@ -401,26 +551,30 @@ fun VaultSettingsTab(
                         modifier = Modifier.padding(16.dp),
                     )
                 }
-                filteredItems.isEmpty() -> {
+                store.vaultItems.isEmpty() -> {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(24.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        Icon(
-                            painter = painterResource(PebbleIcons.VpnKey),
-                            contentDescription = null,
-                            tint = p.mute,
-                            modifier = Modifier.size(28.dp),
-                        )
-                        Text(
-                            text = store.t("vaultEmptyTitle"),
-                            color = p.text,
-                            fontSize = PebbleFont.cardTitle,
-                            fontWeight = FontWeight.SemiBold,
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                painter = painterResource(PebbleIcons.VpnKey),
+                                contentDescription = null,
+                                tint = p.text2,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Text(
+                                text = store.t("vaultEmptyTitle"),
+                                color = p.text,
+                                fontSize = PebbleFont.body,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
                         Text(
                             text = store.t("vaultEmptyDesc"),
                             color = p.mute,
@@ -429,6 +583,14 @@ fun VaultSettingsTab(
                         )
                     }
                 }
+                filteredItems.isEmpty() -> {
+                    Text(
+                        text = store.t("vaultEmptyFiltered"),
+                        color = p.mute,
+                        fontSize = PebbleFont.secondary,
+                        modifier = Modifier.padding(16.dp),
+                    )
+                }
                 else -> {
                     Column {
                         filteredItems.forEachIndexed { idx, item ->
@@ -436,6 +598,7 @@ fun VaultSettingsTab(
                             val revealed = revealedMap[item.id]
                             val metaParts = buildList {
                                 add(categoryLabel(item))
+                                if (item.hasTotp) add(store.t("vaultBadgeTotp"))
                                 item.subtitle?.takeIf { it.isNotBlank() }?.let(::add)
                                 item.targetNodeId?.takeIf { it.isNotBlank() }?.let(::add)
                                 item.lastUsedBy?.takeIf { it.isNotBlank() }?.let {
@@ -452,7 +615,7 @@ fun VaultSettingsTab(
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
                                     Text(
                                         text = item.title,
@@ -461,16 +624,13 @@ fun VaultSettingsTab(
                                         fontWeight = FontWeight.SemiBold,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f, fill = false),
+                                        modifier = Modifier.weight(1f),
                                     )
-                                    TagPill(
+                                    StatusIndicator(
                                         text = store.t(if (item.autoApprove) "vaultBadgeAuto" else "vaultBadgeConfirm"),
-                                        bg = if (item.autoApprove) p.sage else p.s2,
-                                        fg = if (item.autoApprove) p.sageInk else p.text2,
+                                        color = if (item.autoApprove) p.sageInk else p.mute,
+                                        showDot = item.autoApprove,
                                     )
-                                    if (item.hasTotp) {
-                                        TagPill(text = store.t("vaultBadgeTotp"), bg = p.lilac, fg = p.lilacInk)
-                                    }
                                 }
 
                                 Text(
@@ -563,130 +723,6 @@ fun VaultSettingsTab(
                                     )
                                 }
                             }
-                        }
-                    }
-                }
-            }
-        }
-
-        SectionHeader(store.t("vaultExternalTitle"))
-        SectionCard {
-            Column(
-                modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Text(
-                    text = store.t("vaultExternalDesc"),
-                    color = p.mute,
-                    fontSize = PebbleFont.caption,
-                    lineHeight = PebbleFont.caption * 1.4f,
-                )
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(store.t("vaultExternalToggle"), color = p.text, fontSize = PebbleFont.body)
-                        Text(store.t("vaultExternalToggleDesc"), color = p.mute, fontSize = PebbleFont.caption)
-                    }
-                    PebbleSwitch(
-                        checked = store.vaultStatus?.externalAgentEnabled ?: true,
-                        onCheckedChange = { enabled ->
-                            scope.launch {
-                                runCatching { store.updateVaultConfig(externalAgentEnabled = enabled) }
-                                    .onFailure { onError(it.message ?: "") }
-                            }
-                        },
-                    )
-                }
-
-                CardDivider()
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(store.t("vaultSshAgentToggle"), color = p.text, fontSize = PebbleFont.body)
-                        val sockPath = store.vaultStatus?.sshAgentSockPath
-                        if (!sockPath.isNullOrBlank() && store.vaultStatus?.sshAgentSockEnabled == true) {
-                            Text(
-                                text = "SSH_AUTH_SOCK=$sockPath",
-                                color = p.mute,
-                                fontSize = PebbleFont.caption,
-                                fontFamily = MonoFont,
-                            )
-                        } else {
-                            Text(store.t("vaultSshAgentDesc"), color = p.mute, fontSize = PebbleFont.caption)
-                        }
-                    }
-                    PebbleSwitch(
-                        checked = store.vaultStatus?.sshAgentSockEnabled ?: false,
-                        onCheckedChange = { enabled ->
-                            scope.launch {
-                                runCatching { store.updateVaultConfig(sshAgentSockEnabled = enabled) }
-                                    .onFailure { onError(it.message ?: "") }
-                            }
-                        },
-                    )
-                }
-
-                FilledTonalButton(
-                    onClick = {
-                        if (installingAgent) return@FilledTonalButton
-                        installingAgent = true
-                        scope.launch {
-                            runCatching { store.installVaultExternalAgent() }
-                                .onSuccess { res ->
-                                    agentInstallInfo = res
-                                    onError("")
-                                    onSaved(store.t("vaultInstallAgentDone"))
-                                }
-                                .onFailure { onError(it.message ?: "") }
-                            installingAgent = false
-                        }
-                    },
-                    enabled = !installingAgent,
-                ) {
-                    LoadingContent(loading = installingAgent, color = p.text) {
-                        Text(store.t("vaultInstallAgentBtn"), fontSize = PebbleFont.secondary)
-                    }
-                }
-
-                agentInstallInfo?.let { info ->
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(PebbleDimens.rowShape)
-                            .background(p.s1)
-                            .padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = store.t("vaultMcpSnippetLabel"),
-                                color = p.text2,
-                                fontSize = PebbleFont.caption,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.weight(1f),
-                            )
-                            TextButton(onClick = { copyValue(info.mcpConfigJson) }) {
-                                Text(store.t("copy"), fontSize = PebbleFont.caption, color = p.text)
-                            }
-                        }
-                        SelectionContainer {
-                            Text(
-                                text = info.mcpConfigJson,
-                                color = p.text,
-                                fontSize = PebbleFont.caption,
-                                fontFamily = MonoFont,
-                            )
                         }
                     }
                 }
@@ -884,6 +920,7 @@ private fun VaultEditorBottomSheet(
     var autoApprove by remember { mutableStateOf(editingItem?.autoApprove ?: true) }
     var saving by remember { mutableStateOf(false) }
     var formError by remember { mutableStateOf("") }
+    var categoryMenuOpen by remember { mutableStateOf(false) }
     var nodeMenuOpen by remember { mutableStateOf(false) }
 
     val nodeOptions = remember(store.serverInfo?.hostId, store.nodes) {
@@ -939,23 +976,22 @@ private fun VaultEditorBottomSheet(
             }
 
             if (editingItem == null) {
-                Text(store.t("vaultKindLabel"), color = p.mute, fontSize = PebbleFont.caption, fontWeight = FontWeight.Medium)
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    VaultEditorCategory.entries.forEach { cat ->
-                        val selected = category == cat
-                        FilterChip(
-                            selected = selected,
-                            onClick = { category = cat },
-                            label = { Text(store.t(cat.labelKey), fontSize = PebbleFont.caption) },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = p.sel,
-                                selectedLabelColor = p.text,
-                                labelColor = p.text2,
-                            ),
-                        )
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(store.t("vaultKindLabel"), color = p.mute, fontSize = PebbleFont.caption, fontWeight = FontWeight.Medium)
+                    OutlinedButton(onClick = { categoryMenuOpen = true }, modifier = Modifier.fillMaxWidth()) {
+                        Text(store.t(category.labelKey), color = p.text, fontSize = PebbleFont.body, modifier = Modifier.weight(1f))
+                        Icon(painterResource(PebbleIcons.ArrowDropDown), contentDescription = null, tint = p.mute)
+                    }
+                    DropdownMenu(expanded = categoryMenuOpen, onDismissRequest = { categoryMenuOpen = false }) {
+                        VaultEditorCategory.entries.forEach { cat ->
+                            DropdownMenuItem(
+                                text = { Text(store.t(cat.labelKey), fontSize = PebbleFont.body) },
+                                onClick = {
+                                    category = cat
+                                    categoryMenuOpen = false
+                                },
+                            )
+                        }
                     }
                 }
             }
@@ -1089,17 +1125,26 @@ private fun VaultEditorBottomSheet(
 
             if (category == VaultEditorCategory.SSH_KEY) {
                 if (editingItem == null) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(
-                            selected = sshGenerate,
-                            onClick = { sshGenerate = true },
-                            label = { Text(store.t("vaultFieldSshModeGen"), fontSize = PebbleFont.caption) },
-                        )
-                        FilterChip(
-                            selected = !sshGenerate,
-                            onClick = { sshGenerate = false },
-                            label = { Text(store.t("vaultFieldSshModeImport"), fontSize = PebbleFont.caption) },
-                        )
+                    val sshModes = listOf(
+                        true to store.t("vaultFieldSshModeGen"),
+                        false to store.t("vaultFieldSshModeImport"),
+                    )
+                    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                        sshModes.forEachIndexed { idx, (gen, label) ->
+                            SegmentedButton(
+                                selected = sshGenerate == gen,
+                                onClick = { sshGenerate = gen },
+                                shape = SegmentedButtonDefaults.itemShape(idx, sshModes.size),
+                                label = {
+                                    Text(
+                                        text = label,
+                                        fontSize = PebbleFont.caption,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                },
+                            )
+                        }
                     }
                 }
                 if (editingItem != null || !sshGenerate) {
@@ -1377,23 +1422,29 @@ private fun VaultImportBottomSheet(
             )
 
             Text(store.t("vaultDotEnvModeLabel"), color = p.mute, fontSize = PebbleFont.caption)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(
-                    selected = dotEnvMode == "split",
-                    onClick = {
-                        dotEnvMode = "split"
-                        preview = null
-                    },
-                    label = { Text(store.t("vaultDotEnvSplit"), fontSize = PebbleFont.caption) },
-                )
-                FilterChip(
-                    selected = dotEnvMode == "group",
-                    onClick = {
-                        dotEnvMode = "group"
-                        preview = null
-                    },
-                    label = { Text(store.t("vaultDotEnvGroup"), fontSize = PebbleFont.caption) },
-                )
+            val envModes = listOf(
+                "split" to store.t("vaultDotEnvSplit"),
+                "group" to store.t("vaultDotEnvGroup"),
+            )
+            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                envModes.forEachIndexed { idx, (m, label) ->
+                    SegmentedButton(
+                        selected = dotEnvMode == m,
+                        onClick = {
+                            dotEnvMode = m
+                            preview = null
+                        },
+                        shape = SegmentedButtonDefaults.itemShape(idx, envModes.size),
+                        label = {
+                            Text(
+                                text = label,
+                                fontSize = PebbleFont.caption,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        },
+                    )
+                }
             }
 
             if (dotEnvMode == "group") {
@@ -1409,17 +1460,26 @@ private fun VaultImportBottomSheet(
             }
 
             Text(store.t("vaultConflictLabel"), color = p.mute, fontSize = PebbleFont.caption)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(
-                    selected = onConflict == "skip",
-                    onClick = { onConflict = "skip" },
-                    label = { Text(store.t("vaultConflictSkip"), fontSize = PebbleFont.caption) },
-                )
-                FilterChip(
-                    selected = onConflict == "overwrite",
-                    onClick = { onConflict = "overwrite" },
-                    label = { Text(store.t("vaultConflictOverwrite"), fontSize = PebbleFont.caption) },
-                )
+            val conflictModes = listOf(
+                "skip" to store.t("vaultConflictSkip"),
+                "overwrite" to store.t("vaultConflictOverwrite"),
+            )
+            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                conflictModes.forEachIndexed { idx, (m, label) ->
+                    SegmentedButton(
+                        selected = onConflict == m,
+                        onClick = { onConflict = m },
+                        shape = SegmentedButtonDefaults.itemShape(idx, conflictModes.size),
+                        label = {
+                            Text(
+                                text = label,
+                                fontSize = PebbleFont.caption,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        },
+                    )
+                }
             }
 
             preview?.let { pv ->
@@ -1477,6 +1537,7 @@ private fun VaultExportBottomSheet(
     var passphrase by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var formError by remember { mutableStateOf("") }
+    var formatMenuOpen by remember { mutableStateOf(false) }
 
     val canExport = !busy && !(format == "pebble_vault" && mode == "passphrase" && passphrase.isBlank())
 
@@ -1505,21 +1566,28 @@ private fun VaultExportBottomSheet(
                 StatusTextBanner(text = formError, error = true)
             }
 
-            Text(store.t("vaultExportFormatLabel"), color = p.mute, fontSize = PebbleFont.caption)
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                listOf(
-                    "pebble_vault" to "vaultExportFormatVault",
-                    "csv" to "vaultExportFormatCsv",
-                    "dotenv" to "vaultExportFormatDotEnv",
-                ).forEach { (fmt, key) ->
-                    FilterChip(
-                        selected = format == fmt,
-                        onClick = { format = fmt },
-                        label = { Text(store.t(key), fontSize = PebbleFont.caption) },
-                    )
+            val formatOptions = listOf(
+                "pebble_vault" to "vaultExportFormatVault",
+                "csv" to "vaultExportFormatCsv",
+                "dotenv" to "vaultExportFormatDotEnv",
+            )
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(store.t("vaultExportFormatLabel"), color = p.mute, fontSize = PebbleFont.caption)
+                OutlinedButton(onClick = { formatMenuOpen = true }, modifier = Modifier.fillMaxWidth()) {
+                    val curKey = formatOptions.firstOrNull { it.first == format }?.second ?: "vaultExportFormatVault"
+                    Text(store.t(curKey), color = p.text, fontSize = PebbleFont.body, modifier = Modifier.weight(1f))
+                    Icon(painterResource(PebbleIcons.ArrowDropDown), contentDescription = null, tint = p.mute)
+                }
+                DropdownMenu(expanded = formatMenuOpen, onDismissRequest = { formatMenuOpen = false }) {
+                    formatOptions.forEach { (fmt, key) ->
+                        DropdownMenuItem(
+                            text = { Text(store.t(key), fontSize = PebbleFont.body) },
+                            onClick = {
+                                format = fmt
+                                formatMenuOpen = false
+                            },
+                        )
+                    }
                 }
             }
 
@@ -1535,6 +1603,11 @@ private fun VaultExportBottomSheet(
                             selected = mode == m,
                             onClick = { mode = m },
                             label = { Text(store.t(key), fontSize = PebbleFont.caption) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = p.sel,
+                                selectedLabelColor = p.text,
+                                labelColor = p.text2,
+                            ),
                         )
                     }
                 }

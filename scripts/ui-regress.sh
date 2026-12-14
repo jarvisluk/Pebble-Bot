@@ -186,8 +186,11 @@ append_capture_record() {
   local lang="$4"
   local viewport="$5"
   local png_path="$6"
-  local check_json
-  check_json="$(python3 "$SEED_PY" check-png "$png_path" 2>/dev/null || echo '{"valid":false,"bytes":0,"error":"check failed"}')"
+  local check_json=""
+  check_json="$(python3 "$SEED_PY" check-png "$png_path" 2>/dev/null || true)"
+  if [ -z "$check_json" ]; then
+    check_json='{"valid":false,"bytes":0,"error":"check failed"}'
+  fi
   python3 - "$captures_jsonl" "$route" "$theme" "$lang" "$viewport" "$png_path" "$check_json" <<'PY'
 import json, sys
 from pathlib import Path
@@ -1509,7 +1512,11 @@ if [ "$NO_COLLAGE" -eq 0 ] && [ -f "$COLLAGE_PY" ]; then
   if [ "$WITH_CROSS" -eq 1 ]; then
     collage_args+=(--with-cross)
   fi
-  if python3 "$COLLAGE_PY" "${collage_args[@]}" >/dev/null 2>&1; then
+  collage_py_bin="python3"
+  if ! "$collage_py_bin" -c "import PIL" >/dev/null 2>&1 && [ -x "/usr/bin/python3" ] && /usr/bin/python3 -c "import PIL" >/dev/null 2>&1; then
+    collage_py_bin="/usr/bin/python3"
+  fi
+  if "$collage_py_bin" "$COLLAGE_PY" "${collage_args[@]}" >/dev/null 2>&1; then
     COLLAGE_MANIFEST="$COLLAGE_MANIFEST_CAND"
   else
     echo "WARN: collage composition failed; falling back to individual screenshots" >&2

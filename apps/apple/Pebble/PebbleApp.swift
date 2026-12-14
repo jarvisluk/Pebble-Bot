@@ -413,6 +413,13 @@ enum MemorySubTab: String, CaseIterable, Identifiable, Hashable {
     var id: String { rawValue }
 }
 
+enum VaultSubTab: String, CaseIterable, Identifiable, Hashable {
+    case credentials
+    case bridge
+
+    var id: String { rawValue }
+}
+
 enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
     case general
     case models
@@ -491,6 +498,7 @@ final class Router {
     var settingsTab: SettingsTab? = nil
     var contextSubTab: ContextSubTab = .policy
     var memorySubTab: MemorySubTab = .content
+    var vaultSubTab: VaultSubTab = .credentials
     var settingsDirty = false
     var settingsSaving = false
     var requestLeaveSettings = false
@@ -1735,6 +1743,9 @@ private func applyDeepLinkAction(
         }
         if mappedTab == .memory, let sub, let parsed = MemorySubTab(rawValue: sub) {
             router.memorySubTab = parsed
+        }
+        if mappedTab == .vault, let sub, let parsed = VaultSubTab(rawValue: sub) {
+            router.vaultSubTab = parsed
         }
         if compact {
             let wasInSettings = router.inSettings

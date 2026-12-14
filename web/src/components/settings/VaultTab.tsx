@@ -35,8 +35,18 @@ export interface VaultTabProps {
   onConfirm: (opts: ConfirmOptions) => void;
 }
 
+type VaultSubTab = 'credentials' | 'bridge';
 type FilterKind = 'all' | 'system_key' | 'ssh_key' | 'website_login';
 type FormCategory = 'website_login' | 'ssh_key' | 'os_password' | 'api_env';
+
+function parseVaultSubFromHash(hash: string): VaultSubTab | null {
+  const qIdx = hash.indexOf('?');
+  if (qIdx < 0) return null;
+  const params = new URLSearchParams(hash.slice(qIdx + 1));
+  const raw = (params.get('sub') || '').trim().toLowerCase();
+  if (raw === 'credentials' || raw === 'bridge') return raw;
+  return null;
+}
 
 function parseEnvLines(text: string): Record<string, string> {
   const out: Record<string, string> = {};
@@ -93,6 +103,12 @@ export const VaultTab: React.FC<VaultTabProps> = ({
     [lang]
   );
 
+  const [subTab, setSubTab] = useState<VaultSubTab>(() => {
+    if (typeof window !== 'undefined') {
+      return parseVaultSubFromHash(window.location.hash) || 'credentials';
+    }
+    return 'credentials';
+  });
   const [status, setStatus] = useState<VaultStatus | null>(null);
   const [items, setItems] = useState<VaultItemSummary[]>([]);
   const [loading, setLoading] = useState(false);
@@ -142,6 +158,17 @@ export const VaultTab: React.FC<VaultTabProps> = ({
   const [exportPassphrase, setExportPassphrase] = useState('');
   const [exportBusy, setExportBusy] = useState(false);
   const [exportErr, setExportErr] = useState('');
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const syncFromHash = () => {
+      const parsed = parseVaultSubFromHash(window.location.hash);
+      if (parsed) setSubTab(parsed);
+    };
+    syncFromHash();
+    window.addEventListener('hashchange', syncFromHash);
+    return () => window.removeEventListener('hashchange', syncFromHash);
+  }, []);
 
   const reloadVault = useCallback(
     async (silent = false) => {
@@ -512,300 +539,365 @@ export const VaultTab: React.FC<VaultTabProps> = ({
     return t('vaultKindApiEnv');
   };
 
+  const externalEnabled = status?.externalAgentEnabled !== false;
+  const sshSockEnabled = Boolean(status?.sshAgentSockEnabled);
+
   return (
-    <>
-      <section className="set-card">
-        <div className="set-card-hd">
-          <div>
-            <h2>{t('vaultTitle')}</h2>
-            <p className="hint">{t('vaultDesc')}</p>
-          </div>
-          <div className="prj-hd-acts">
-            <button
-              type="button"
-              className="mp"
-              onClick={() => {
-                setImportContent('');
-                setImportFilename('');
-                setImportPassphrase('');
-                setImportTitle('');
-                setImportPreview(null);
-                setImportErr('');
-                setImportOpen(true);
-              }}
-            >
-              {t('vaultImport')}
-            </button>
-            <button
-              type="button"
-              className="mp"
-              disabled={items.length === 0}
-              onClick={() => {
-                setExportPassphrase('');
-                setExportErr('');
-                setExportOpen(true);
-              }}
-            >
-              {t('vaultExport')}
-            </button>
-            <button type="button" className="btn go sm" onClick={openCreateModal}>
-              {t('vaultAdd')}
-            </button>
-          </div>
-        </div>
+    <div id="sTabVault" className="tab-pane tab-anim">
+      <div className="set-sub-bar" role="tablist" aria-label={t('tabVault')}>
+        <button
+          type="button"
+          id="sVaultSubCredentials"
+          role="tab"
+          aria-selected={subTab === 'credentials'}
+          className={`set-sub-btn${subTab === 'credentials' ? ' on' : ''}`}
+          onClick={() => setSubTab('credentials')}
+        >
+          {t('vaultSubCredentials')}
+        </button>
+        <button
+          type="button"
+          id="sVaultSubBridge"
+          role="tab"
+          aria-selected={subTab === 'bridge'}
+          className={`set-sub-btn${subTab === 'bridge' ? ' on' : ''}`}
+          onClick={() => setSubTab('bridge')}
+        >
+          {t('vaultSubBridge')}
+        </button>
+      </div>
 
-        <div className="vlt-toolbar">
-          <input
-            type="search"
-            className="vlt-search"
-            value={query}
-            aria-label={t('vaultSearchPh')}
-            placeholder={t('vaultSearchPh')}
-            onChange={(e) => setQuery(e.target.value)}
-          />
-          <div className="vlt-seg" role="tablist" aria-label={t('vaultKindLabel')}>
-            {(
-              [
-                ['all', t('vaultFilterAll')],
-                ['system_key', t('vaultFilterSystem')],
-                ['ssh_key', t('vaultFilterSsh')],
-                ['website_login', t('vaultFilterLogin')],
-              ] as Array<[FilterKind, string]>
-            ).map(([k, label]) => (
-              <button
-                key={k}
-                type="button"
-                role="tab"
-                aria-selected={filter === k}
-                className={`mem-act${filter === k ? ' on' : ''}`}
-                onClick={() => setFilter(k)}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        {loading && items.length === 0 ? (
-          <div className="diag-empty">{t('loading')}</div>
-        ) : filteredItems.length === 0 ? (
-          <div className="set-sec prj-empty">
-            <div className="prj-empty-icon" aria-hidden="true">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
-                <circle cx="8" cy="15" r="4" />
-                <path d="M10.8 12.2L19 4m-3 3l2.5 2.5M18 5l2.5 2.5" strokeLinecap="round" />
-              </svg>
+      <div className="set-sub-pane" hidden={subTab !== 'credentials'}>
+        <div className="set-group">
+          <section className="set-card">
+            <div className="set-card-hd">
+              <div>
+                <h2>{t('vaultTitle')}</h2>
+              </div>
+              <div className="mem-card-hd-acts">
+                <span className="st-txt">{t('vaultCount', { n: items.length })}</span>
+                <button
+                  type="button"
+                  className="mp"
+                  disabled={loading}
+                  onClick={() => void reloadVault(false)}
+                >
+                  {t('refresh')}
+                </button>
+                <button
+                  type="button"
+                  className="mp"
+                  onClick={() => {
+                    setImportContent('');
+                    setImportFilename('');
+                    setImportPassphrase('');
+                    setImportTitle('');
+                    setImportPreview(null);
+                    setImportErr('');
+                    setImportOpen(true);
+                  }}
+                >
+                  {t('vaultImport')}
+                </button>
+                <button
+                  type="button"
+                  className="mp"
+                  disabled={items.length === 0}
+                  onClick={() => {
+                    setExportPassphrase('');
+                    setExportErr('');
+                    setExportOpen(true);
+                  }}
+                >
+                  {t('vaultExport')}
+                </button>
+                <button type="button" className="mp go" onClick={openCreateModal}>
+                  {t('vaultAdd')}
+                </button>
+              </div>
             </div>
-            <h3>{t('vaultEmptyTitle')}</h3>
-            <p className="hint">{t('vaultEmptyDesc')}</p>
-          </div>
-        ) : (
-          <div className="vlt-list">
-            {filteredItems.map((item) => {
-              const rev = revealedMap[item.id];
-              const metaParts = [
-                renderCategoryLabel(item),
-                item.subtitle || '',
-                item.targetNodeId ? item.targetNodeId : '',
-                item.autoApprove ? t('vaultBadgeAuto') : t('vaultBadgeConfirm'),
-                item.hasTotp ? t('vaultBadgeTotp') : '',
-                item.lastUsedBy ? t('vaultLastUsed', { actor: item.lastUsedBy }) : '',
-              ].filter(Boolean);
 
-              return (
-                <div key={item.id} className="vlt-row">
-                  <div className="vlt-row-top">
-                    <div className="vlt-row-main">
-                      <div className="prj-list-top">
-                        <span className="prj-list-name">{item.title}</span>
+            <div className="mem-scope-seg self-start" role="tablist" aria-label={t('vaultKindLabel')}>
+              {(
+                [
+                  ['all', t('vaultFilterAll')],
+                  ['system_key', t('vaultFilterSystem')],
+                  ['ssh_key', t('vaultFilterSsh')],
+                  ['website_login', t('vaultFilterLogin')],
+                ] as Array<[FilterKind, string]>
+              ).map(([k, label]) => (
+                <button
+                  key={k}
+                  type="button"
+                  role="tab"
+                  aria-selected={filter === k}
+                  className={`mp${filter === k ? ' on' : ''}`}
+                  onClick={() => setFilter(k)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+
+            <div className="mem-bar">
+              <input
+                type="search"
+                className="vlt-search"
+                value={query}
+                aria-label={t('vaultSearchPh')}
+                placeholder={t('vaultSearchPh')}
+                onChange={(e) => setQuery(e.target.value)}
+              />
+            </div>
+
+            {loading && items.length === 0 ? (
+              <div className="set-card-desc">{t('loading')}</div>
+            ) : items.length === 0 ? (
+              <div className="vlt-empty">
+                <div className="vlt-empty-hd">
+                  <svg
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.8"
+                    aria-hidden="true"
+                  >
+                    <circle cx="8" cy="15" r="4" />
+                    <path d="M10.8 12.2L19 4m-3 3l2.5 2.5M18 5l2.5 2.5" strokeLinecap="round" />
+                  </svg>
+                  <strong>{t('vaultEmptyTitle')}</strong>
+                </div>
+                <p className="set-card-desc">{t('vaultEmptyDesc')}</p>
+              </div>
+            ) : filteredItems.length === 0 ? (
+              <div className="set-card-desc">{t('vaultEmptyFiltered')}</div>
+            ) : (
+              <div className="vlt-list">
+                {filteredItems.map((item) => {
+                  const rev = revealedMap[item.id];
+                  const metaParts = [
+                    renderCategoryLabel(item),
+                    item.hasTotp ? t('vaultBadgeTotp') : '',
+                    item.subtitle || '',
+                    item.targetNodeId ? item.targetNodeId : '',
+                    item.lastUsedBy ? t('vaultLastUsed', { actor: item.lastUsedBy }) : '',
+                  ].filter(Boolean);
+
+                  return (
+                    <div key={item.id} className="vlt-row">
+                      <div className="vlt-row-top">
+                        <div className="vlt-row-main">
+                          <div className="vlt-title-line">
+                            <span className="prj-list-name">{item.title}</span>
+                            <span className={`st-ind ${item.autoApprove ? 'ok' : 'mute'}`}>
+                              {item.autoApprove && <span className="st-dot" />}
+                              {item.autoApprove ? t('vaultBadgeAuto') : t('vaultBadgeConfirm')}
+                            </span>
+                          </div>
+                          <div className="vlt-meta">{metaParts.join(' · ')}</div>
+                        </div>
+                        <div className="mem-acts">
+                          {item.kind === 'ssh_key' && item.sshPublicKey ? (
+                            <button
+                              type="button"
+                              className="mem-act"
+                              onClick={() => void copyText(item.sshPublicKey!)}
+                            >
+                              {t('vaultCopyPub')}
+                            </button>
+                          ) : null}
+                          <button
+                            type="button"
+                            className="mem-act"
+                            disabled={revealingId === item.id}
+                            onClick={() => void handleToggleReveal(item)}
+                          >
+                            {rev ? t('vaultHide') : t('vaultReveal')}
+                          </button>
+                          <button
+                            type="button"
+                            className="mem-act"
+                            onClick={() => void openEditModal(item)}
+                          >
+                            {t('vaultActionEdit')}
+                          </button>
+                          <button
+                            type="button"
+                            className="mem-act bad"
+                            onClick={() => handleDeleteItem(item)}
+                          >
+                            {t('vaultActionDelete')}
+                          </button>
+                        </div>
                       </div>
-                      <div className="vlt-meta">{metaParts.join(' · ')}</div>
-                    </div>
-                    <div className="prj-hd-acts">
-                      {item.kind === 'ssh_key' && item.sshPublicKey ? (
-                        <button
-                          type="button"
-                          className="mem-act"
-                          onClick={() => void copyText(item.sshPublicKey!)}
-                        >
-                          {t('vaultCopyPub')}
-                        </button>
-                      ) : null}
-                      <button
-                        type="button"
-                        className="mem-act"
-                        disabled={revealingId === item.id}
-                        onClick={() => void handleToggleReveal(item)}
-                      >
-                        {rev ? t('vaultHide') : t('vaultReveal')}
-                      </button>
-                      <button
-                        type="button"
-                        className="mem-act"
-                        onClick={() => void openEditModal(item)}
-                      >
-                        {t('vaultActionEdit')}
-                      </button>
-                      <button
-                        type="button"
-                        className="mem-act bad"
-                        onClick={() => handleDeleteItem(item)}
-                      >
-                        {t('vaultActionDelete')}
-                      </button>
-                    </div>
-                  </div>
 
-                  {rev ? (
-                    <div className="vlt-reveal-box">
-                      {rev.totpCode ? (
-                        <div className="vlt-secret-line">
-                          <span className="vlt-secret-k">
-                            {t('vaultTotpLive', { seconds: rev.totpRemainingSec || 0 })}
-                          </span>
-                          <code className="vlt-totp-code">{rev.totpCode}</code>
-                          <button
-                            type="button"
-                            className="mem-act"
-                            onClick={() => void copyText(rev.totpCode!)}
-                          >
-                            {t('vaultCopyTotp')}
-                          </button>
-                        </div>
-                      ) : null}
-
-                      {rev.secret.password ? (
-                        <div className="vlt-secret-line">
-                          <span className="vlt-secret-k">{t('vaultFieldPassword')}</span>
-                          <code className="vlt-secret-v">{rev.secret.password}</code>
-                          <button
-                            type="button"
-                            className="mem-act"
-                            onClick={() => void copyText(rev.secret.password!)}
-                          >
-                            {t('copy')}
-                          </button>
-                        </div>
-                      ) : null}
-
-                      {rev.secret.env && Object.keys(rev.secret.env).length > 0 ? (
-                        <div className="vlt-env-block">
-                          {Object.entries(rev.secret.env).map(([k, v]) => (
-                            <div key={k} className="vlt-secret-line">
-                              <span className="vlt-secret-k">{k}</span>
-                              <code className="vlt-secret-v">{v}</code>
+                      {rev ? (
+                        <div className="vlt-reveal-box">
+                          {rev.totpCode ? (
+                            <div className="vlt-secret-line">
+                              <span className="vlt-secret-k">
+                                {t('vaultTotpLive', { seconds: rev.totpRemainingSec || 0 })}
+                              </span>
+                              <code className="vlt-totp-code">{rev.totpCode}</code>
                               <button
                                 type="button"
                                 className="mem-act"
-                                onClick={() => void copyText(v)}
+                                onClick={() => void copyText(rev.totpCode!)}
+                              >
+                                {t('vaultCopyTotp')}
+                              </button>
+                            </div>
+                          ) : null}
+
+                          {rev.secret.password ? (
+                            <div className="vlt-secret-line">
+                              <span className="vlt-secret-k">{t('vaultFieldPassword')}</span>
+                              <code className="vlt-secret-v">{rev.secret.password}</code>
+                              <button
+                                type="button"
+                                className="mem-act"
+                                onClick={() => void copyText(rev.secret.password!)}
                               >
                                 {t('copy')}
                               </button>
                             </div>
-                          ))}
+                          ) : null}
+
+                          {rev.secret.env && Object.keys(rev.secret.env).length > 0 ? (
+                            <div className="vlt-env-block">
+                              {Object.entries(rev.secret.env).map(([k, v]) => (
+                                <div key={k} className="vlt-secret-line">
+                                  <span className="vlt-secret-k">{k}</span>
+                                  <code className="vlt-secret-v">{v}</code>
+                                  <button
+                                    type="button"
+                                    className="mem-act"
+                                    onClick={() => void copyText(v)}
+                                  >
+                                    {t('copy')}
+                                  </button>
+                                </div>
+                              ))}
+                            </div>
+                          ) : null}
+
+                          {rev.item.sshPublicKey ? (
+                            <div className="vlt-secret-line">
+                              <span className="vlt-secret-k">{t('vaultPublicKey')}</span>
+                              <code className="vlt-secret-v">{rev.item.sshPublicKey}</code>
+                              <button
+                                type="button"
+                                className="mem-act"
+                                onClick={() => void copyText(rev.item.sshPublicKey!)}
+                              >
+                                {t('copy')}
+                              </button>
+                            </div>
+                          ) : null}
+
+                          {rev.secret.privateKey ? (
+                            <div className="vlt-secret-line">
+                              <span className="vlt-secret-k">{t('vaultPrivateKey')}</span>
+                              <code className="vlt-secret-v">
+                                {rev.secret.privateKey.split('\n').slice(0, 2).join(' ')}…
+                              </code>
+                              <button
+                                type="button"
+                                className="mem-act"
+                                onClick={() => void copyText(rev.secret.privateKey!)}
+                              >
+                                {t('copy')}
+                              </button>
+                            </div>
+                          ) : null}
+
+                          {rev.secret.note ? <div className="vlt-note">{rev.secret.note}</div> : null}
                         </div>
                       ) : null}
-
-                      {rev.item.sshPublicKey ? (
-                        <div className="vlt-secret-line">
-                          <span className="vlt-secret-k">{t('vaultPublicKey')}</span>
-                          <code className="vlt-secret-v">{rev.item.sshPublicKey}</code>
-                          <button
-                            type="button"
-                            className="mem-act"
-                            onClick={() => void copyText(rev.item.sshPublicKey!)}
-                          >
-                            {t('copy')}
-                          </button>
-                        </div>
-                      ) : null}
-
-                      {rev.secret.privateKey ? (
-                        <div className="vlt-secret-line">
-                          <span className="vlt-secret-k">{t('vaultPrivateKey')}</span>
-                          <code className="vlt-secret-v">
-                            {rev.secret.privateKey.split('\n').slice(0, 2).join(' ')}…
-                          </code>
-                          <button
-                            type="button"
-                            className="mem-act"
-                            onClick={() => void copyText(rev.secret.privateKey!)}
-                          >
-                            {t('copy')}
-                          </button>
-                        </div>
-                      ) : null}
-
-                      {rev.secret.note ? <div className="vlt-note">{rev.secret.note}</div> : null}
                     </div>
-                  ) : null}
-                </div>
-              );
-            })}
-          </div>
-        )}
-      </section>
-
-      <section className="set-card">
-        <div className="set-card-hd">
-          <div>
-            <h2>{t('vaultExternalTitle')}</h2>
-            <p className="hint">{t('vaultExternalDesc')}</p>
-          </div>
-          <button
-            type="button"
-            className="mp"
-            disabled={installingAgent}
-            onClick={() => void handleInstallAgent()}
-          >
-            {t('vaultInstallAgentBtn')}
-          </button>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+          <div className="set-group-ft">{t('vaultDesc')}</div>
         </div>
+      </div>
 
-        <label className="chk-row">
-          <input
-            type="checkbox"
-            checked={status?.externalAgentEnabled !== false}
-            onChange={(e) => void handleToggleConfig({ externalAgentEnabled: e.target.checked })}
-          />
-          <div>
-            <div className="chk-lbl">{t('vaultExternalToggle')}</div>
-            <div className="hint">{t('vaultExternalToggleDesc')}</div>
+      <div className="set-sub-pane" hidden={subTab !== 'bridge'}>
+        <div className="set-group">
+          <div className="set-group-hd">
+            <h2>{t('vaultExternalTitle')}</h2>
           </div>
-        </label>
-
-        <label className="chk-row">
-          <input
-            type="checkbox"
-            checked={Boolean(status?.sshAgentSockEnabled)}
-            onChange={(e) => void handleToggleConfig({ sshAgentSockEnabled: e.target.checked })}
-          />
-          <div>
-            <div className="chk-lbl">{t('vaultSshAgentToggle')}</div>
-            <div className="hint">
-              {status?.sshAgentSockPath
-                ? `SSH_AUTH_SOCK=${status.sshAgentSockPath}`
-                : t('vaultSshAgentDesc')}
+          <section className="set-card set-card-rows">
+            <div className="set-row">
+              <div className="set-row-main">
+                <div className="set-row-lbl">{t('vaultExternalToggle')}</div>
+                <div className="set-row-sub">{t('vaultExternalToggleDesc')}</div>
+              </div>
+              <div className="set-row-ctrl">
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={externalEnabled}
+                  aria-label={t('vaultExternalToggle')}
+                  className={`sw${externalEnabled ? ' on' : ''}`}
+                  onClick={() => void handleToggleConfig({ externalAgentEnabled: !externalEnabled })}
+                />
+              </div>
             </div>
-          </div>
-        </label>
 
-        {agentInstallInfo ? (
-          <div className="vlt-reveal-box">
-            <div className="vlt-secret-line">
-              <span className="vlt-secret-k">{t('vaultMcpSnippetLabel')}</span>
+            <div className="set-row">
+              <div className="set-row-main">
+                <div className="set-row-lbl">{t('vaultSshAgentToggle')}</div>
+                <div className="set-row-sub">
+                  {status?.sshAgentSockPath && sshSockEnabled
+                    ? `SSH_AUTH_SOCK=${status.sshAgentSockPath}`
+                    : t('vaultSshAgentDesc')}
+                </div>
+              </div>
+              <div className="set-row-ctrl">
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={sshSockEnabled}
+                  aria-label={t('vaultSshAgentToggle')}
+                  className={`sw${sshSockEnabled ? ' on' : ''}`}
+                  onClick={() => void handleToggleConfig({ sshAgentSockEnabled: !sshSockEnabled })}
+                />
+              </div>
+            </div>
+
+            <div className="set-row-block">
               <button
                 type="button"
-                className="mem-act"
-                onClick={() => void copyText(agentInstallInfo.mcpConfigJson)}
+                className="mp go self-start"
+                disabled={installingAgent}
+                onClick={() => void handleInstallAgent()}
               >
-                {t('copy')}
+                {t('vaultInstallAgentBtn')}
               </button>
             </div>
-            <pre className="vlt-pre">{agentInstallInfo.mcpConfigJson}</pre>
-          </div>
-        ) : null}
-      </section>
+
+            {agentInstallInfo ? (
+              <div className="set-row-block">
+                <div className="vlt-secret-line">
+                  <span className="vlt-secret-k">{t('vaultMcpSnippetLabel')}</span>
+                  <button
+                    type="button"
+                    className="mem-act"
+                    onClick={() => void copyText(agentInstallInfo.mcpConfigJson)}
+                  >
+                    {t('copy')}
+                  </button>
+                </div>
+                <pre className="vlt-pre">{agentInstallInfo.mcpConfigJson}</pre>
+              </div>
+            ) : null}
+          </section>
+          <div className="set-group-ft">{t('vaultExternalDesc')}</div>
+        </div>
+      </div>
 
       {editorOpen && typeof document !== 'undefined'
         ? createPortal(
@@ -824,7 +916,7 @@ export const VaultTab: React.FC<VaultTabProps> = ({
                 </div>
                 <div className="dlg-b vlt-dlg-b">
                   {!editingItem ? (
-                    <div className="field">
+                    <div className="fld">
                       <label htmlFor="vltCatSelect">{t('vaultKindLabel')}</label>
                       <select
                         id="vltCatSelect"
@@ -839,7 +931,7 @@ export const VaultTab: React.FC<VaultTabProps> = ({
                     </div>
                   ) : null}
 
-                  <div className="field">
+                  <div className="fld">
                     <label htmlFor="vltTitleInput">{t('vaultFieldTitle')}</label>
                     <input
                       id="vltTitleInput"
@@ -852,7 +944,7 @@ export const VaultTab: React.FC<VaultTabProps> = ({
 
                   {formCategory === 'website_login' ? (
                     <>
-                      <div className="field">
+                      <div className="fld">
                         <label htmlFor="vltUrlInput">{t('vaultFieldUrl')}</label>
                         <input
                           id="vltUrlInput"
@@ -862,7 +954,7 @@ export const VaultTab: React.FC<VaultTabProps> = ({
                           onChange={(e) => setFormUrl(e.target.value)}
                         />
                       </div>
-                      <div className="field">
+                      <div className="fld">
                         <label htmlFor="vltUserInput">{t('vaultFieldUsername')}</label>
                         <input
                           id="vltUserInput"
@@ -871,7 +963,7 @@ export const VaultTab: React.FC<VaultTabProps> = ({
                           onChange={(e) => setFormUsername(e.target.value)}
                         />
                       </div>
-                      <div className="field">
+                      <div className="fld">
                         <label htmlFor="vltPassInput">{t('vaultFieldPassword')}</label>
                         <input
                           id="vltPassInput"
@@ -881,7 +973,7 @@ export const VaultTab: React.FC<VaultTabProps> = ({
                           onChange={(e) => setFormPassword(e.target.value)}
                         />
                       </div>
-                      <div className="field">
+                      <div className="fld">
                         <label htmlFor="vltTotpInput">{t('vaultFieldTotp')}</label>
                         <input
                           id="vltTotpInput"
@@ -896,7 +988,7 @@ export const VaultTab: React.FC<VaultTabProps> = ({
 
                   {formCategory === 'os_password' ? (
                     <>
-                      <div className="field">
+                      <div className="fld">
                         <label htmlFor="vltOsNode">{t('vaultFieldTargetNode')}</label>
                         <select
                           id="vltOsNode"
@@ -911,7 +1003,7 @@ export const VaultTab: React.FC<VaultTabProps> = ({
                           ))}
                         </select>
                       </div>
-                      <div className="field">
+                      <div className="fld">
                         <label htmlFor="vltOsUser">{t('vaultFieldUsername')}</label>
                         <input
                           id="vltOsUser"
@@ -920,7 +1012,7 @@ export const VaultTab: React.FC<VaultTabProps> = ({
                           onChange={(e) => setFormUsername(e.target.value)}
                         />
                       </div>
-                      <div className="field">
+                      <div className="fld">
                         <label htmlFor="vltOsPass">{t('vaultFieldPassword')}</label>
                         <input
                           id="vltOsPass"
@@ -934,33 +1026,49 @@ export const VaultTab: React.FC<VaultTabProps> = ({
                   ) : null}
 
                   {formCategory === 'api_env' ? (
-                    <div className="field">
-                      <label htmlFor="vltEnvArea">{t('vaultFieldEnvText')}</label>
-                      <textarea
-                        id="vltEnvArea"
-                        className="sc-textarea"
-                        rows={4}
-                        value={formEnvText}
-                        placeholder={t('vaultFieldEnvPh')}
-                        onChange={(e) => setFormEnvText(e.target.value)}
-                      />
-                    </div>
+                    <>
+                      <div className="fld">
+                        <label htmlFor="vltEnvNode">{t('vaultFieldTargetNode')}</label>
+                        <select
+                          id="vltEnvNode"
+                          value={formTargetNode}
+                          onChange={(e) => setFormTargetNode(e.target.value)}
+                        >
+                          <option value="">{t('vaultAllNodes')}</option>
+                          {deviceOptions.map((d) => (
+                            <option key={d.id} value={d.id}>
+                              {d.label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div className="fld">
+                        <label htmlFor="vltEnvArea">{t('vaultFieldEnvText')}</label>
+                        <textarea
+                          id="vltEnvArea"
+                          rows={4}
+                          value={formEnvText}
+                          placeholder={t('vaultFieldEnvPh')}
+                          onChange={(e) => setFormEnvText(e.target.value)}
+                        />
+                      </div>
+                    </>
                   ) : null}
 
                   {formCategory === 'ssh_key' ? (
                     <>
                       {!editingItem ? (
-                        <div className="vlt-seg">
+                        <div className="mem-scope-seg self-start" role="group">
                           <button
                             type="button"
-                            className={`mem-act${formSshGen ? ' on' : ''}`}
+                            className={`mp${formSshGen ? ' on' : ''}`}
                             onClick={() => setFormSshGen(true)}
                           >
                             {t('vaultFieldSshModeGen')}
                           </button>
                           <button
                             type="button"
-                            className={`mem-act${!formSshGen ? ' on' : ''}`}
+                            className={`mp${!formSshGen ? ' on' : ''}`}
                             onClick={() => setFormSshGen(false)}
                           >
                             {t('vaultFieldSshModeImport')}
@@ -970,18 +1078,17 @@ export const VaultTab: React.FC<VaultTabProps> = ({
 
                       {editingItem || !formSshGen ? (
                         <>
-                          <div className="field">
+                          <div className="fld">
                             <label htmlFor="vltSshPriv">{t('vaultFieldPrivateKey')}</label>
                             <textarea
                               id="vltSshPriv"
-                              className="sc-textarea"
                               rows={4}
                               value={formPrivateKey}
                               placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"
                               onChange={(e) => setFormPrivateKey(e.target.value)}
                             />
                           </div>
-                          <div className="field">
+                          <div className="fld">
                             <label htmlFor="vltSshPass">{t('vaultFieldPassphrase')}</label>
                             <input
                               id="vltSshPass"
@@ -994,7 +1101,7 @@ export const VaultTab: React.FC<VaultTabProps> = ({
                       ) : null}
 
                       <div className="vlt-grid-2">
-                        <div className="field">
+                        <div className="fld">
                           <label htmlFor="vltSshUser">{t('vaultFieldUsername')}</label>
                           <input
                             id="vltSshUser"
@@ -1004,7 +1111,7 @@ export const VaultTab: React.FC<VaultTabProps> = ({
                             onChange={(e) => setFormUsername(e.target.value)}
                           />
                         </div>
-                        <div className="field">
+                        <div className="fld">
                           <label htmlFor="vltSshPort">{t('vaultFieldSshPort')}</label>
                           <input
                             id="vltSshPort"
@@ -1014,7 +1121,7 @@ export const VaultTab: React.FC<VaultTabProps> = ({
                           />
                         </div>
                       </div>
-                      <div className="field">
+                      <div className="fld">
                         <label htmlFor="vltSshHost">{t('vaultFieldSshHost')}</label>
                         <input
                           id="vltSshHost"
@@ -1027,7 +1134,7 @@ export const VaultTab: React.FC<VaultTabProps> = ({
                     </>
                   ) : null}
 
-                  <div className="field">
+                  <div className="fld">
                     <label htmlFor="vltNoteInput">{t('vaultFieldNote')}</label>
                     <input
                       id="vltNoteInput"
@@ -1037,19 +1144,22 @@ export const VaultTab: React.FC<VaultTabProps> = ({
                     />
                   </div>
 
-                  <label className="chk-row">
-                    <input
-                      type="checkbox"
-                      checked={formAutoApprove}
-                      onChange={(e) => setFormAutoApprove(e.target.checked)}
-                    />
-                    <div>
-                      <div className="chk-lbl">{t('vaultAutoApprove')}</div>
-                      <div className="hint">{t('vaultAutoApproveDesc')}</div>
+                  <div className="vlt-sw-box">
+                    <div className="set-row-main">
+                      <div className="set-row-lbl">{t('vaultAutoApprove')}</div>
+                      <div className="set-row-sub">{t('vaultAutoApproveDesc')}</div>
                     </div>
-                  </label>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={formAutoApprove}
+                      aria-label={t('vaultAutoApprove')}
+                      className={`sw${formAutoApprove ? ' on' : ''}`}
+                      onClick={() => setFormAutoApprove((v) => !v)}
+                    />
+                  </div>
 
-                  {formErr ? <div className="sc-err">{formErr}</div> : null}
+                  {formErr ? <div className="msg-err">{formErr}</div> : null}
                 </div>
                 <div className="dlg-f">
                   <button
@@ -1103,11 +1213,10 @@ export const VaultTab: React.FC<VaultTabProps> = ({
                     />
                   </div>
 
-                  <div className="field">
+                  <div className="fld">
                     <textarea
                       id="vltImportArea"
                       aria-label={t('vaultImportTitle')}
-                      className="sc-textarea"
                       rows={5}
                       value={importContent}
                       placeholder={t('vaultImportContentPh')}
@@ -1118,7 +1227,7 @@ export const VaultTab: React.FC<VaultTabProps> = ({
                     />
                   </div>
 
-                  <div className="field">
+                  <div className="fld">
                     <label htmlFor="vltImpPass">{t('vaultImportPassphrase')}</label>
                     <input
                       id="vltImpPass"
@@ -1132,7 +1241,7 @@ export const VaultTab: React.FC<VaultTabProps> = ({
                   </div>
 
                   <div className="vlt-grid-2">
-                    <div className="field">
+                    <div className="fld">
                       <label htmlFor="vltImpEnvMode">{t('vaultDotEnvModeLabel')}</label>
                       <select
                         id="vltImpEnvMode"
@@ -1146,7 +1255,7 @@ export const VaultTab: React.FC<VaultTabProps> = ({
                         <option value="group">{t('vaultDotEnvGroup')}</option>
                       </select>
                     </div>
-                    <div className="field">
+                    <div className="fld">
                       <label htmlFor="vltImpConflict">{t('vaultConflictLabel')}</label>
                       <select
                         id="vltImpConflict"
@@ -1160,7 +1269,7 @@ export const VaultTab: React.FC<VaultTabProps> = ({
                   </div>
 
                   {importDotEnvMode === 'group' ? (
-                    <div className="field">
+                    <div className="fld">
                       <label htmlFor="vltImpTitle">{t('vaultFieldTitle')}</label>
                       <input
                         id="vltImpTitle"
@@ -1184,7 +1293,7 @@ export const VaultTab: React.FC<VaultTabProps> = ({
                     </div>
                   ) : null}
 
-                  {importErr ? <div className="sc-err">{importErr}</div> : null}
+                  {importErr ? <div className="msg-err">{importErr}</div> : null}
                 </div>
                 <div className="dlg-f">
                   <button
@@ -1237,7 +1346,7 @@ export const VaultTab: React.FC<VaultTabProps> = ({
                   <h3 id="vaultExportModalTitle">{t('vaultExportTitle')}</h3>
                 </div>
                 <div className="dlg-b vlt-dlg-b">
-                  <div className="field">
+                  <div className="fld">
                     <label htmlFor="vltExpFmt">{t('vaultExportFormatLabel')}</label>
                     <select
                       id="vltExpFmt"
@@ -1254,7 +1363,7 @@ export const VaultTab: React.FC<VaultTabProps> = ({
 
                   {exportFormat === 'pebble_vault' ? (
                     <>
-                      <div className="field">
+                      <div className="fld">
                         <label htmlFor="vltExpMode">{t('vaultExportModeLabel')}</label>
                         <select
                           id="vltExpMode"
@@ -1271,7 +1380,7 @@ export const VaultTab: React.FC<VaultTabProps> = ({
                         </select>
                       </div>
                       {exportMode === 'passphrase' ? (
-                        <div className="field">
+                        <div className="fld">
                           <label htmlFor="vltExpPass">{t('vaultExportPassphrasePh')}</label>
                           <input
                             id="vltExpPass"
@@ -1284,12 +1393,12 @@ export const VaultTab: React.FC<VaultTabProps> = ({
                         </div>
                       ) : null}
                       {exportMode === 'plain' ? (
-                        <div className="hint">{t('vaultExportPlainWarn')}</div>
+                        <div className="set-card-desc">{t('vaultExportPlainWarn')}</div>
                       ) : null}
                     </>
                   ) : null}
 
-                  {exportErr ? <div className="sc-err">{exportErr}</div> : null}
+                  {exportErr ? <div className="msg-err">{exportErr}</div> : null}
                 </div>
                 <div className="dlg-f">
                   <button
@@ -1318,6 +1427,6 @@ export const VaultTab: React.FC<VaultTabProps> = ({
             document.body
           )
         : null}
-    </>
+    </div>
   );
 };

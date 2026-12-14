@@ -83,6 +83,7 @@ private func formatVaultEnvLines(_ env: [String: String]?) -> String {
 
 struct SettingsVaultTab: View {
     @Environment(HubStore.self) private var hub
+    @Environment(Router.self) private var router
     @Environment(\.palette) private var p
 
     @Binding var error: String
@@ -140,11 +141,11 @@ struct SettingsVaultTab: View {
                     Label(hub.t("vaultNotSupported"), systemImage: "info.circle")
                         .foregroundStyle(p.mute)
                 }
+            } else if router.vaultSubTab == .bridge {
+                externalBridgeSection
             } else {
                 overviewSection
-                filterSection
                 itemsSection
-                externalBridgeSection
             }
         }
         .task(id: "\(hub.isConnected)|\(hub.activeServerId ?? "")|\(hub.authToken)|\(hub.vaultRefreshSeq)") {
@@ -184,21 +185,16 @@ struct SettingsVaultTab: View {
 
     private var overviewSection: some View {
         Section {
-            VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 12) {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Text(hub.t("vaultTitle"))
                         .font(AppFont.font(.cardTitle, weight: .semibold))
                         .foregroundStyle(p.text)
-                    Tag(text: hub.t("vaultBadgePqc"), bg: p.sage, fg: p.sageInk)
                     Spacer()
                     Text(hub.t("vaultCount", ["n": hub.vaultItems.count]))
                         .font(AppFont.font(.caption, weight: .medium))
                         .foregroundStyle(p.mute)
                 }
-
-                Text(hub.t("vaultDesc"))
-                    .font(AppFont.font(.caption))
-                    .foregroundStyle(p.mute)
 
                 FlowLayout(spacing: 8) {
                     Button {
@@ -210,10 +206,10 @@ struct SettingsVaultTab: View {
                         activeSheet = .create(defaultCat)
                     } label: {
                         Label(hub.t("vaultAdd"), systemImage: "plus")
+                            .hubProminentForeground()
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(p.accent)
-                    .hubProminentForeground()
                     .controlSize(platformControlSize)
 
                     Button {
@@ -244,25 +240,22 @@ struct SettingsVaultTab: View {
                     .controlSize(platformControlSize)
                     .disabled(hub.vaultLoading)
                 }
+
+                HubSegmentedPicker(
+                    selection: $filter,
+                    options: [
+                        (.all, hub.t("vaultFilterAll")),
+                        (.system_key, hub.t("vaultFilterSystem")),
+                        (.ssh_key, hub.t("vaultFilterSsh")),
+                        (.website_login, hub.t("vaultFilterLogin")),
+                    ]
+                )
+
+                HubSearchBar(text: $query, placeholder: hub.t("vaultSearchPh"))
             }
             .padding(.vertical, 2)
-        }
-    }
-
-    private var filterSection: some View {
-        Section {
-            HubSearchBar(text: $query, placeholder: hub.t("vaultSearchPh"))
-                .hubChromelessFormRow()
-            HubSegmentedPicker(
-                selection: $filter,
-                options: [
-                    (.all, hub.t("vaultFilterAll")),
-                    (.system_key, hub.t("vaultFilterSystem")),
-                    (.ssh_key, hub.t("vaultFilterSsh")),
-                    (.website_login, hub.t("vaultFilterLogin")),
-                ]
-            )
-            .hubChromelessFormRow()
+        } footer: {
+            Text(hub.t("vaultDesc"))
         }
     }
 
@@ -277,24 +270,24 @@ struct SettingsVaultTab: View {
                         .foregroundStyle(p.mute)
                 }
             }
+        } else if hub.vaultItems.isEmpty {
+            Section {
+                VStack(alignment: .leading, spacing: 6) {
+                    Label(hub.t("vaultEmptyTitle"), systemImage: "key.horizontal")
+                        .font(AppFont.font(.body, weight: .semibold))
+                        .foregroundStyle(p.text)
+                    Text(hub.t("vaultEmptyDesc"))
+                        .font(AppFont.font(.caption))
+                        .foregroundStyle(p.mute)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.vertical, 4)
+            }
         } else if filteredItems.isEmpty {
             Section {
-                ContentUnavailableView {
-                    Label(hub.t("vaultEmptyTitle"), systemImage: "key.horizontal")
-                } description: {
-                    Text(hub.t("vaultEmptyDesc"))
-                } actions: {
-                    Button {
-                        activeSheet = .create(.website_login)
-                    } label: {
-                        Label(hub.t("vaultAdd"), systemImage: "plus")
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(p.accent)
-                    .hubProminentForeground()
-                    .controlSize(platformControlSize)
-                }
-                .padding(.vertical, 8)
+                Text(hub.t("vaultEmptyFiltered"))
+                    .font(AppFont.font(.secondary))
+                    .foregroundStyle(p.mute)
             }
         } else {
             Section {
@@ -324,6 +317,7 @@ struct SettingsVaultTab: View {
                         .foregroundStyle(p.mute)
                 }
             }
+            .tint(p.sageInk)
             .controlSize(platformSwitchControlSize)
 
             Toggle(
@@ -349,17 +343,23 @@ struct SettingsVaultTab: View {
                     }
                 }
             }
+            .tint(p.sageInk)
             .controlSize(platformSwitchControlSize)
 
             Button {
                 Task { await runInstallAgent() }
             } label: {
-                HubLoadingLabel(loading: installingAgent) {
-                    Label(hub.t("vaultInstallAgentBtn"), systemImage: "terminal")
+                HStack(spacing: 8) {
+                    HubLoadingLabel(loading: installingAgent) {
+                        Label(hub.t("vaultInstallAgentBtn"), systemImage: "terminal")
+                    }
+                    Spacer(minLength: 8)
+                    Image(systemName: "chevron.right")
+                        .font(AppFont.font(.caption, weight: .semibold))
+                        .foregroundStyle(p.mute)
+                        .accessibilityHidden(true)
                 }
             }
-            .buttonStyle(.bordered)
-            .controlSize(platformControlSize)
             .disabled(installingAgent)
 
             if let info = agentInstallInfo {
@@ -414,6 +414,9 @@ struct SettingsVaultTab: View {
     private func vaultItemRow(_ item: VaultItemSummary) -> some View {
         let revealed = revealedMap[item.id]
         var metaParts: [String] = [categoryLabel(for: item)]
+        if item.hasTotp {
+            metaParts.append(hub.t("vaultBadgeTotp"))
+        }
         if let sub = item.subtitle, !sub.isEmpty { metaParts.append(sub) }
         if let node = item.targetNodeId, !node.isEmpty { metaParts.append(node) }
         if let actor = item.lastUsedBy, !actor.isEmpty {
@@ -428,20 +431,20 @@ struct SettingsVaultTab: View {
                     .padding(.top, 2)
                     .accessibilityHidden(true)
 
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(spacing: 6) {
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Text(item.title)
                             .font(AppFont.font(.body, weight: .semibold))
                             .foregroundStyle(p.text)
                             .lineLimit(1)
-                        Tag(
+
+                        Spacer(minLength: 4)
+
+                        StatusIndicator(
                             text: item.autoApprove ? hub.t("vaultBadgeAuto") : hub.t("vaultBadgeConfirm"),
-                            bg: item.autoApprove ? p.sage : p.s2,
-                            fg: item.autoApprove ? p.sageInk : p.text2
+                            color: item.autoApprove ? p.sageInk : p.mute,
+                            showDot: item.autoApprove
                         )
-                        if item.hasTotp {
-                            Tag(text: hub.t("vaultBadgeTotp"), bg: p.lilac, fg: p.lilacInk)
-                        }
                     }
 
                     Text(metaParts.joined(separator: " · "))
@@ -449,8 +452,6 @@ struct SettingsVaultTab: View {
                         .foregroundStyle(p.mute)
                         .lineLimit(2)
                 }
-
-                Spacer(minLength: 4)
             }
 
             FlowLayout(spacing: 6) {
@@ -709,6 +710,7 @@ struct SettingsVaultTab: View {
 
 private struct VaultEditorSheet: View {
     @Environment(HubStore.self) private var hub
+    @Environment(\.palette) private var p
 
     var initialCategory: VaultFormCategory
     var editingItem: VaultItemSummary?
@@ -862,7 +864,7 @@ private struct VaultEditorSheet: View {
                                 .noAutocap()
                                 .autocorrectionDisabled()
                         }
-                        HubFormField(label: hub.t("vaultFieldSshPort")) {
+                        HubInlineField(label: hub.t("vaultFieldSshPort")) {
                             TextField("22", text: $sshPort)
                                 .monoInput()
                         }
@@ -875,6 +877,7 @@ private struct VaultEditorSheet: View {
 
                 Section {
                     Toggle(hub.t("vaultAutoApprove"), isOn: $autoApprove)
+                        .tint(p.sageInk)
                         .controlSize(platformSwitchControlSize)
                 } footer: {
                     Text(hub.t("vaultAutoApproveDesc"))
@@ -1033,8 +1036,6 @@ private struct VaultImportSheet: View {
                     } label: {
                         Label(filename.isEmpty ? hub.t("vaultImportFileBtn") : filename, systemImage: "doc")
                     }
-                    .buttonStyle(.bordered)
-                    .controlSize(platformControlSize)
 
                     HubFormField(label: hub.t("vaultImportContentPh")) {
                         TextEditor(text: $content)

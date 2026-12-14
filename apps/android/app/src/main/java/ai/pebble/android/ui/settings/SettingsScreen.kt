@@ -87,6 +87,15 @@ enum class MemorySubTab(val key: String) {
     }
 }
 
+enum class VaultSubTab(val key: String) {
+    CREDENTIALS("credentials"),
+    BRIDGE("bridge");
+
+    companion object {
+        fun fromKey(raw: String): VaultSubTab? = entries.firstOrNull { it.key == raw }
+    }
+}
+
 enum class SettingsTab(val titleKey: String, @DrawableRes val icon: Int) {
     GENERAL("tabGeneral", PebbleIcons.Settings),
     MODELS("tabModels", PebbleIcons.Memory),
@@ -498,6 +507,7 @@ fun SettingsDetailScreen(
                         )
                         SettingsTab.VAULT -> VaultSettingsTab(
                             store = store,
+                            router = router,
                             onError = { error = it },
                             onSaved = { saved = it },
                             onConfirm = { confirm = it },
