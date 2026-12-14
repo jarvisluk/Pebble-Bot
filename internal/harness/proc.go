@@ -199,12 +199,24 @@ type tailWriter struct {
 }
 
 func (w *tailWriter) Write(b []byte) (int, error) {
+	const limit = 4096
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	w.buf = append(w.buf, b...)
-	if n := len(w.buf); n > 4096 {
-		w.buf = w.buf[n-4096:]
+	if len(b) >= limit {
+		if cap(w.buf) < limit {
+			w.buf = make([]byte, limit)
+		} else {
+			w.buf = w.buf[:limit]
+		}
+		copy(w.buf, b[len(b)-limit:])
+		return len(b), nil
 	}
+	if total := len(w.buf) + len(b); total > limit {
+		keep := limit - len(b)
+		copy(w.buf, w.buf[len(w.buf)-keep:])
+		w.buf = w.buf[:keep]
+	}
+	w.buf = append(w.buf, b...)
 	return len(b), nil
 }
 

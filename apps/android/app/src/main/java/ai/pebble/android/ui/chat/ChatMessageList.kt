@@ -343,7 +343,7 @@ internal fun ChatMessageList(
 
     LaunchedEffect(botId, departingInterim?.key) {
         val snapKey = departingInterim?.key ?: return@LaunchedEffect
-        kotlinx.coroutines.delay(750L)
+        kotlinx.coroutines.delay(950L)
         if (departingInterim?.key == snapKey) {
             heldFinalMsgId = null
             departingInterim = null
@@ -381,22 +381,27 @@ internal fun ChatMessageList(
                         break
                     }
                 }
-                heldFinalMsgId = matchedFinalId
-                val lt = prev.lastTool.orEmpty()
-                departingInterim = DepartingInterimSnapshot(
-                    key = "${prev.turnId}_${UUID.randomUUID()}",
-                    kind = prev.interimKind.orEmpty().ifEmpty { "prose" },
-                    text = prevText,
-                    plan = prev.plan,
-                    shimmer = if (lt.isNotEmpty()) {
-                        store.t("callingTool", mapOf("tool" to lt))
-                    } else {
-                        store.t("thinking")
-                    },
-                    sessionId = prev.sessionId,
-                    turn = prev.turn,
-                    startedAt = prev.startedAt,
-                )
+                if (prev.interimKind == "prose" && matchedFinalId != null) {
+                    heldFinalMsgId = null
+                    departingInterim = null
+                } else {
+                    heldFinalMsgId = matchedFinalId
+                    val lt = prev.lastTool.orEmpty()
+                    departingInterim = DepartingInterimSnapshot(
+                        key = "${prev.turnId}_${UUID.randomUUID()}",
+                        kind = prev.interimKind.orEmpty().ifEmpty { "prose" },
+                        text = prevText,
+                        plan = prev.plan,
+                        shimmer = if (lt.isNotEmpty()) {
+                            store.t("callingTool", mapOf("tool" to lt))
+                        } else {
+                            store.t("thinking")
+                        },
+                        sessionId = prev.sessionId,
+                        turn = prev.turn,
+                        startedAt = prev.startedAt,
+                    )
+                }
             }
             cachedLive = null
         }

@@ -403,8 +403,30 @@ func (m *Manager) Status() Status {
 	}
 }
 
+func isPushRelevantEvent(evtType string) bool {
+	switch evtType {
+	case "bot_status",
+		"bot_created",
+		"bot_deleted",
+		"tool_use",
+		"task_created",
+		"task_updated",
+		"task_completed",
+		"task_tool_use",
+		"message",
+		"takeover",
+		"questions",
+		"approvals",
+		"secret_requests",
+		"routine_run":
+		return true
+	default:
+		return false
+	}
+}
+
 func (m *Manager) EnqueueEvent(evtType, botID string, payload any) {
-	if m == nil || m.sender == nil {
+	if m == nil || m.sender == nil || !isPushRelevantEvent(evtType) {
 		return
 	}
 	select {

@@ -3,6 +3,8 @@
 // sweeping a left-to-right disintegration mask while releasing fine ash motes.
 
 export const DEFAULT_VAPORIZE_DURATION_MS = 600;
+export const DEFAULT_VAPORIZE_SWAP_AT = 0.9;
+export const DEFAULT_VAPORIZE_BREATH_MS = 90;
 
 interface DustParticle {
   x0: number;
@@ -70,25 +72,28 @@ export interface BubbleVaporizeOptions {
   bubbleEl: HTMLElement;
   bodyEl: HTMLElement | null;
   durationMs?: number;
+  swapAt?: number;
+  breathMs?: number;
+  includeSurfaceMotes?: boolean;
   onSwap?: () => void;
   onDone?: () => void;
 }
 
-/**
- * Plays a whole-bubble dust vaporization animation inside `slotEl` over `bubbleEl`.
- * Returns a cancel function that cleans up any active timer/rAF/canvas cleanly.
- */
 export function runBubbleVaporize({
   slotEl,
   bubbleEl,
   bodyEl,
   durationMs = DEFAULT_VAPORIZE_DURATION_MS,
+  swapAt = DEFAULT_VAPORIZE_SWAP_AT,
+  breathMs = DEFAULT_VAPORIZE_BREATH_MS,
+  includeSurfaceMotes = false,
   onSwap,
   onDone,
 }: BubbleVaporizeOptions): () => void {
   let cancelled = false;
   let rafId = 0;
   let timerId = 0;
+  let breathTimerId = 0;
   let canvas: HTMLCanvasElement | null = null;
 
   const cleanupBubbleStyles = () => {
@@ -102,6 +107,7 @@ export function runBubbleVaporize({
     cancelled = true;
     if (rafId) window.cancelAnimationFrame(rafId);
     if (timerId) window.clearTimeout(timerId);
+    if (breathTimerId) window.clearTimeout(breathTimerId);
     if (canvas) {
       canvas.remove();
       canvas = null;
@@ -207,37 +213,38 @@ export function runBubbleVaporize({
     }
   }
 
-  // 2. Sample rounded bubble-surface dust motes
-  const bgCount = 340;
-  const rCorner = Number.parseFloat(bubCS.borderTopLeftRadius) || 20;
-  for (let i = 0; i < bgCount; i += 1) {
-    const lx = Math.random() * bubRect.width;
-    const ly = Math.random() * bubRect.height;
-    const cx =
-      lx < rCorner ? rCorner - lx : lx > bubRect.width - rCorner ? lx - (bubRect.width - rCorner) : 0;
-    const cy =
-      ly < rCorner ? rCorner - ly : ly > bubRect.height - rCorner ? ly - (bubRect.height - rCorner) : 0;
-    if (cx > 0 && cy > 0 && cx * cx + cy * cy > rCorner * rCorner) continue;
+  if (includeSurfaceMotes) {
+    const bgCount = 160;
+    const rCorner = Number.parseFloat(bubCS.borderTopLeftRadius) || 20;
+    for (let i = 0; i < bgCount; i += 1) {
+      const lx = Math.random() * bubRect.width;
+      const ly = Math.random() * bubRect.height;
+      const cx =
+        lx < rCorner ? rCorner - lx : lx > bubRect.width - rCorner ? lx - (bubRect.width - rCorner) : 0;
+      const cy =
+        ly < rCorner ? rCorner - ly : ly > bubRect.height - rCorner ? ly - (bubRect.height - rCorner) : 0;
+      if (cx > 0 && cy > 0 && cx * cx + cy * cy > rCorner * rCorner) continue;
 
-    const nx = lx / wNorm;
-    const ny = ly / hNorm;
-    const delay = nx * 0.36 + (Math.random() - 0.5) * 0.12 + ny * 0.04;
-    const speed = 12 + Math.random() * 22;
-    const angle = -0.28 - Math.random() * 0.65;
-    particles.push({
-      x0: bubOffX + lx,
-      y0: bubOffY + ly,
-      vx: Math.cos(angle) * speed,
-      vy: Math.sin(angle) * speed - 2 - Math.random() * 8,
-      curlFreq: 2.0 + Math.random() * 3.6,
-      curlAmp: 1.2 + Math.random() * 2.8,
-      curlPhase: Math.random() * Math.PI * 2,
-      size: 1.2 + Math.random() * 1.3,
-      delay: Math.max(0, Math.min(0.46, delay)),
-      life: 0.44 + Math.random() * 0.24,
-      alpha0: isDark ? 0.55 : 0.65,
-      rgb: bgDustRGB,
-    });
+      const nx = lx / wNorm;
+      const ny = ly / hNorm;
+      const delay = nx * 0.36 + (Math.random() - 0.5) * 0.12 + ny * 0.04;
+      const speed = 12 + Math.random() * 22;
+      const angle = -0.28 - Math.random() * 0.65;
+      particles.push({
+        x0: bubOffX + lx,
+        y0: bubOffY + ly,
+        vx: Math.cos(angle) * speed,
+        vy: Math.sin(angle) * speed - 2 - Math.random() * 8,
+        curlFreq: 2.0 + Math.random() * 3.6,
+        curlAmp: 1.2 + Math.random() * 2.8,
+        curlPhase: Math.random() * Math.PI * 2,
+        size: 1.15 + Math.random() * 1.1,
+        delay: Math.max(0, Math.min(0.46, delay)),
+        life: 0.44 + Math.random() * 0.24,
+        alpha0: isDark ? 0.36 : 0.44,
+        rgb: bgDustRGB,
+      });
+    }
   }
 
   slotEl.querySelectorAll('.vapor-canvas').forEach((c) => c.remove());
@@ -259,6 +266,37 @@ export function runBubbleVaporize({
 
   const t0 = performance.now();
   let swapped = false;
+  let swapScheduled = false;
+  let animDone = false;
+  let finished = false;
+
+  const maybeFinish = () => {
+    if (cancelled || finished) return;
+    if (animDone && swapped) {
+      finished = true;
+      onDone?.();
+    }
+  };
+
+  const triggerSwap = () => {
+    if (cancelled || swapScheduled) return;
+    swapScheduled = true;
+    if (breathMs > 0) {
+      bubbleEl.style.opacity = '0';
+      breathTimerId = window.setTimeout(() => {
+        if (cancelled) return;
+        swapped = true;
+        cleanupBubbleStyles();
+        onSwap?.();
+        maybeFinish();
+      }, breathMs);
+    } else {
+      swapped = true;
+      cleanupBubbleStyles();
+      onSwap?.();
+      maybeFinish();
+    }
+  };
 
   const frame = (now: number) => {
     if (cancelled) return;
@@ -269,7 +307,7 @@ export function runBubbleVaporize({
       const mask = `linear-gradient(90deg, transparent ${Math.max(0, front - 20)}%, #000 ${front}%)`;
       bubbleEl.style.webkitMaskImage = mask;
       bubbleEl.style.maskImage = mask;
-    } else {
+    } else if (!swapped) {
       bubbleEl.style.opacity = '0';
     }
 
@@ -295,10 +333,8 @@ export function runBubbleVaporize({
       ctx.fillRect(x, y, sz, sz);
     }
 
-    if (p >= 0.78 && !swapped) {
-      swapped = true;
-      cleanupBubbleStyles();
-      onSwap?.();
+    if (p >= swapAt && !swapScheduled) {
+      triggerSwap();
     }
     if (p < 1) {
       rafId = window.requestAnimationFrame(frame);
@@ -307,11 +343,11 @@ export function runBubbleVaporize({
         canvas.remove();
         canvas = null;
       }
-      if (!swapped) {
-        cleanupBubbleStyles();
-        onSwap?.();
+      animDone = true;
+      if (!swapScheduled) {
+        triggerSwap();
       }
-      onDone?.();
+      maybeFinish();
     }
   };
 

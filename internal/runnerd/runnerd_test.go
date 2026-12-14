@@ -354,3 +354,91 @@ func TestExplicitCancelStopsHarness(t *testing.T) {
 		t.Fatal("expected cancel error")
 	}
 }
+
+func TestManagedRunSliceEventsAfterTrim(t *testing.T) {
+	t.Parallel()
+	run := &managedRun{runID: "r-trim"}
+	total := maxBufferedEventsPerRun + 500
+	for i := 0; i < total; i++ {
+		run.appendEventLocked(Frame{Kind: FrameText, Text: "a"})
+	}
+	all := run.sliceEventsAfterLocked(0)
+	if len(all) == 0 || all[0].Seq != run.baseSeq || all[len(all)-1].Seq != int64(total) {
+		t.Fatalf("unexpected trimmed slice: len=%d baseSeq=%d first=%d last=%d", len(all), run.baseSeq, all[0].Seq, all[len(all)-1].Seq)
+	}
+	mid := run.lastSeq - 10
+	tail := run.sliceEventsAfterLocked(mid)
+	if len(tail) != 10 || tail[0].Seq != mid+1 || tail[len(tail)-1].Seq != run.lastSeq {
+		t.Fatalf("unexpected tail slice: len=%d first=%d last=%d", len(tail), tail[0].Seq, tail[len(tail)-1].Seq)
+	}
+	if empty := run.sliceEventsAfterLocked(run.lastSeq); len(empty) != 0 {
+		t.Fatalf("expected empty slice at cursor=lastSeq, got %d", len(empty))
+	}
+}
+
+func TestHighFrequencyTokenStreamingCoalescing(t *testing.T) {
+	t.Parallel()
+	stateDir := t.TempDir()
+	const tokenCount = 2000
+	mh := &mockHarness{
+		kind: "fake",
+		fn: func(_ context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+			for i := 0; i < tokenCount; i++ {
+				opts.OnText("ab")
+			}
+			opts.OnToolUse("read")
+			opts.OnThought("t1")
+			opts.OnThought("t2")
+			opts.OnText("end")
+			return &harness.TurnResult{Text: "ok"}, nil
+		},
+	}
+	srv, stop := startTestServer(t, stateDir, "0.2.57", "eee555", mh)
+	defer stop()
+
+	meta := srv.Meta()
+	c := NewClient(ClientOptions{StateDir: stateDir, MetaOverride: &meta})
+
+	var (
+		gotText    strings.Builder
+		gotThought strings.Builder
+		textCalls  int
+		toolCalls  int
+	)
+	res, err := c.StartRun(context.Background(), nil, StartRunRequest{
+		RunID:       "run-burst",
+		OwnerKind:   "bot",
+		OwnerID:     "forge",
+		HarnessKind: "fake",
+		Options: SerializableRunOptions{
+			Bot:    config.BotConfig{ID: "forge", Harness: "fake"},
+			Prompt: "burst",
+		},
+	}, RunCallbacks{
+		OnText: func(chunk string) {
+			textCalls++
+			gotText.WriteString(chunk)
+		},
+		OnThought: func(chunk string) {
+			gotThought.WriteString(chunk)
+		},
+		OnToolUse: func(toolName string) {
+			if toolName == "read" {
+				toolCalls++
+			}
+		},
+	})
+	if err != nil || res == nil || res.Text != "ok" {
+		t.Fatalf("StartRun burst failed: res=%+v err=%v", res, err)
+	}
+	want := strings.Repeat("ab", tokenCount) + "end"
+	if gotText.String() != want {
+		t.Fatalf("streamed text length=%d, want %d", gotText.Len(), len(want))
+	}
+	if gotThought.String() != "t1t2" || toolCalls != 1 {
+		t.Fatalf("unexpected thought=%q toolCalls=%d", gotThought.String(), toolCalls)
+	}
+	if textCalls >= tokenCount/4 {
+		t.Fatalf("expected token batching to reduce IPC frames, got %d callbacks for %d tokens", textCalls, tokenCount)
+	}
+}

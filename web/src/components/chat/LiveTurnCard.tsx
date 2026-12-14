@@ -49,6 +49,23 @@ const ChecklistIcon: React.FC = () => (
   </svg>
 );
 
+const settleDelayClass = (idx: number): string => {
+  if (idx <= 0) return '';
+  if (idx === 1) return ' settle-d1';
+  if (idx === 2) return ' settle-d2';
+  if (idx === 3) return ' settle-d3';
+  return ' settle-d4';
+};
+
+const splitThoughtLines = (text: string): string[] => {
+  const trimmed = text.trim();
+  if (!trimmed) return [];
+  return trimmed
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean);
+};
+
 export const LiveTurnCard: React.FC<LiveTurnCardProps> = ({
   liveTurn,
   lang,
@@ -125,6 +142,7 @@ export const LiveTurnCard: React.FC<LiveTurnCardProps> = ({
         bubbleEl: bubbleRef.current,
         bodyEl: bodyRef.current,
         durationMs: DEFAULT_VAPORIZE_DURATION_MS,
+        includeSurfaceMotes: false,
         onSwap: () => {
           setDisplayed({ ...latestRef.current });
           setEntering(true);
@@ -202,6 +220,26 @@ export const LiveTurnCard: React.FC<LiveTurnCardProps> = ({
   ]);
 
   const showInterimBubble = Boolean(displayed.text.trim() || displayed.plan);
+  const isProse = displayed.kind === 'prose' && Boolean(displayed.text.trim());
+  const thoughtLines = useMemo(
+    () => (isProse ? [] : splitThoughtLines(displayed.text)),
+    [isProse, displayed.text]
+  );
+  const proseHtml = useMemo(
+    () =>
+      isProse
+        ? renderMarkdownHtml(
+            displayed.text,
+            t('copy'),
+            {
+              details: t('mdDetails'),
+              image: t('mdImage'),
+            },
+            { uncached: true }
+          )
+        : '',
+    [isProse, displayed.text, lang]
+  );
   const hasRawText = Boolean(liveTurn.text && liveTurn.text.trim());
 
   return (
@@ -259,10 +297,15 @@ export const LiveTurnCard: React.FC<LiveTurnCardProps> = ({
                 <div
                   className="agent-reply-content"
                   dangerouslySetInnerHTML={{
-                    __html: renderMarkdownHtml(liveTurn.text, t('copy'), {
-                      details: t('mdDetails'),
-                      image: t('mdImage'),
-                    }),
+                    __html: renderMarkdownHtml(
+                      liveTurn.text,
+                      t('copy'),
+                      {
+                        details: t('mdDetails'),
+                        image: t('mdImage'),
+                      },
+                      { uncached: true }
+                    ),
                   }}
                 />
               ) : toolChips.length === 0 ? (
@@ -274,40 +317,88 @@ export const LiveTurnCard: React.FC<LiveTurnCardProps> = ({
 
         {showInterimBubble && (
           <div ref={slotRef} className="live-reply-slot">
-            <div
-              ref={bubbleRef}
-              className={`interim-bubble${entering ? ' entering' : ''}`}
-              onAnimationEnd={() => setEntering(false)}
-            >
-              {displayed.plan && (
-                <div className="interim-task">
-                  <ChecklistIcon />
-                  <strong>
-                    {t('planProgress', {
-                      done: displayed.plan.done,
-                      total: displayed.plan.total,
-                    })}
-                  </strong>
-                  {displayed.plan.current && (
-                    <>
-                      <span>·</span>
-                      <span className="interim-task-label">{displayed.plan.current}</span>
-                    </>
-                  )}
-                </div>
-              )}
-              {displayed.text.trim() && (
+            {isProse ? (
+              <div
+                key={`prose-${displayed.seq}`}
+                ref={bubbleRef}
+                className={`bubble interim-bubble live-prose-bubble${entering ? ' entering' : ''}`}
+                onAnimationEnd={(e) => {
+                  if (e.target === e.currentTarget) setEntering(false);
+                }}
+              >
+                {displayed.plan && (
+                  <div className="interim-task">
+                    <ChecklistIcon />
+                    <strong>
+                      {t('planProgress', {
+                        done: displayed.plan.done,
+                        total: displayed.plan.total,
+                      })}
+                    </strong>
+                    {displayed.plan.current && (
+                      <>
+                        <span>·</span>
+                        <span className="interim-task-label">{displayed.plan.current}</span>
+                      </>
+                    )}
+                  </div>
+                )}
                 <div
                   ref={bodyRef}
-                  className={`interim-body${displayed.kind === 'prose' ? ' is-prose' : ''}`}
-                >
-                  {displayed.text}
+                  className="live-prose-body"
+                  dangerouslySetInnerHTML={{ __html: proseHtml }}
+                />
+                <div className="interim-foot">
+                  <span className="shimmer-txt">{shimmerLabel}</span>
                 </div>
-              )}
-              <div className="interim-foot">
-                <span className="shimmer-txt">{shimmerLabel}</span>
               </div>
-            </div>
+            ) : (
+              <div
+                key={`thought-${displayed.seq}`}
+                ref={bubbleRef}
+                className={`interim-thought-plain${entering ? ' entering' : ''}`}
+                onAnimationEnd={(e) => {
+                  if (e.target === e.currentTarget) setEntering(false);
+                }}
+              >
+                {displayed.plan && (
+                  <div className="interim-task">
+                    <ChecklistIcon />
+                    <strong>
+                      {t('planProgress', {
+                        done: displayed.plan.done,
+                        total: displayed.plan.total,
+                      })}
+                    </strong>
+                    {displayed.plan.current && (
+                      <>
+                        <span>·</span>
+                        <span className="interim-task-label">{displayed.plan.current}</span>
+                      </>
+                    )}
+                  </div>
+                )}
+                {thoughtLines.length > 0 && (
+                  <div ref={bodyRef} className="interim-body">
+                    {thoughtLines.map((ln, idx) => (
+                      <span
+                        key={`${displayed.seq}-${idx}`}
+                        className={`settle-line${settleDelayClass(idx + (displayed.plan ? 1 : 0))}`}
+                      >
+                        {ln}
+                      </span>
+                    ))}
+                  </div>
+                )}
+                <div
+                  className={`interim-foot${settleDelayClass(
+                    thoughtLines.length + (displayed.plan ? 1 : 0)
+                  )}`}
+                >
+                  <span className="shimmer-txt">{shimmerLabel}</span>
+                </div>
+              </div>
+            )}
           </div>
         )}
       </div>
@@ -354,16 +445,18 @@ export const DepartingInterimVapor: React.FC<DepartingInterimVaporProps> = ({
       bubbleEl,
       bodyEl: bodyRef.current,
       durationMs: DEFAULT_VAPORIZE_DURATION_MS,
+      includeSurfaceMotes: false,
       onSwap: () => onSwapRef.current?.(),
       onDone: () => onDoneRef.current(),
     });
     return cancel;
   }, [snapshot.key]);
 
+  const isProse = snapshot.kind === 'prose';
   return (
     <div className="msg bot live-turn-row departing-interim-row" aria-hidden="true">
       <div ref={slotRef} className="live-reply-slot">
-        <div ref={bubbleRef} className="interim-bubble">
+        <div ref={bubbleRef} className={isProse ? 'bubble interim-bubble' : 'interim-thought-plain'}>
           {snapshot.plan && (
             <div className="interim-task">
               <ChecklistIcon />
@@ -384,7 +477,7 @@ export const DepartingInterimVapor: React.FC<DepartingInterimVaporProps> = ({
           {snapshot.text.trim() && (
             <div
               ref={bodyRef}
-              className={`interim-body${snapshot.kind === 'prose' ? ' is-prose' : ''}`}
+              className={`interim-body${isProse ? ' is-prose' : ''}`}
             >
               {snapshot.text}
             </div>

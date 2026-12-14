@@ -1221,3 +1221,64 @@ func TestLiveTurnOutboundSendThenNoReplyStaysQuiet(t *testing.T) {
 		t.Fatalf("unexpected outbound message: %+v", msgs[1])
 	}
 }
+
+func TestLiveTurnDeltaSegmentsAndPreMarshaledSSEEquivalence(t *testing.T) {
+	t.Parallel()
+	m := &liveTurnMockHarness{}
+	h := newLiveTurnTestHub(t, m)
+
+	sub, ch, _ := h.SubscribeSince(0, false)
+	defer h.Unsubscribe(sub)
+
+	lane := h.lanes["alpha"]
+	h.startLiveTurn(lane, "sess-delta", 1, h.now())
+
+	h.liveAppendText(lane, "seg one")
+	h.emitLiveToolStep(lane, "alpha", "read")
+	h.liveAppendText(lane, strings.Repeat("a", 600))
+	h.liveAppendText(lane, strings.Repeat("b", 600))
+	h.endLiveTurn(lane)
+
+	evts := drainEvents(ch, 200*time.Millisecond)
+	segCarrierCount := 0
+	for _, evt := range evts {
+		if evt.Type != "turn_chunk" {
+			continue
+		}
+		var p map[string]any
+		if err := json.Unmarshal(mustJSON(evt.Payload), &p); err != nil {
+			t.Fatal(err)
+		}
+		if segs, ok := p["segments"].([]any); ok && len(segs) > 0 {
+			segCarrierCount++
+			if len(segs) != 1 {
+				t.Fatalf("expected delta segment count 1, got %d", len(segs))
+			}
+		}
+	}
+	if segCarrierCount != 1 {
+		t.Fatalf("expected archived segment emitted once as delta, got %d events carrying segments", segCarrierCount)
+	}
+
+	sample := Event{
+		Seq:   42,
+		Type:  "turn_chunk",
+		BotID: "alpha",
+		Payload: map[string]any{
+			"chunk": "hello\nworld",
+			"seq":   1,
+		},
+	}
+	wantWire, err := EncodeSSEFrameWithEpoch("ep123", sample)
+	if err != nil {
+		t.Fatal(err)
+	}
+	suffix, err := preMarshalEventSuffix(sample)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotWire := buildSSEFrameFromSuffix("ep123", sample.Seq, sample.Type, suffix)
+	if string(gotWire) != string(wantWire) {
+		t.Fatalf("pre-marshaled SSE mismatch:\ngot:  %q\nwant: %q", string(gotWire), string(wantWire))
+	}
+}

@@ -282,8 +282,13 @@ func (a *ocAPI) do(ctx context.Context, method, path string, body, out any) (int
 }
 
 func waitHealthy(ctx context.Context, base, pw string) error {
-	api := &ocAPI{base: base, pw: pw}
+	api := &ocAPI{
+		base:   base,
+		pw:     pw,
+		client: &http.Client{Timeout: 5 * time.Second},
+	}
 	deadline := time.Now().Add(30 * time.Second)
+	wait := 50 * time.Millisecond
 	for {
 		if code, err := api.do(ctx, http.MethodGet, "/api/info", nil, nil); err == nil && code == http.StatusOK {
 			return nil
@@ -294,7 +299,13 @@ func waitHealthy(ctx context.Context, base, pw string) error {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-time.After(300 * time.Millisecond):
+		case <-time.After(wait):
+		}
+		if wait < 200*time.Millisecond {
+			wait *= 2
+			if wait > 200*time.Millisecond {
+				wait = 200 * time.Millisecond
+			}
 		}
 	}
 }

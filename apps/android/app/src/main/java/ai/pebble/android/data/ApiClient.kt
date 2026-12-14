@@ -6,6 +6,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
@@ -953,8 +954,18 @@ class EventStream {
     private val lock = Any()
     private var job: Job? = null
     private var activeCall: Call? = null
+    private var storedBase: String = ""
+    private var storedCursor = SseCursorTracker()
     @Volatile
     private var streamGen: Long = 0L
+
+    private fun cursorForBase(base: String): SseCursorTracker = synchronized(lock) {
+        if (storedBase != base) {
+            storedBase = base
+            storedCursor = SseCursorTracker()
+        }
+        storedCursor
+    }
 
     fun start(
         scope: CoroutineScope,
@@ -968,99 +979,145 @@ class EventStream {
         stop()
         if (base.isBlank()) return
         val myGen = synchronized(lock) { ++streamGen }
+        val cursor = cursorForBase(base)
         val newJob = scope.launch(Dispatchers.IO) {
-            var delayMs = 1000L
-            var openedCount = 0
-            val cursor = SseCursorTracker()
-            while (isActive && streamGen == myGen) {
-                var call: Call? = null
-                try {
-                    val lastEventId = cursor.lastEventId
-                    val eventPath = if (lastEventId.isNotEmpty()) "/api/events?since=${encodeURIComponent(lastEventId)}" else "/api/events"
-                    val reqBuilder = ApiClient.attachClientHeaders(
-                        Request.Builder()
-                            .url("$base$eventPath")
-                            .header("Accept", "text/event-stream"),
-                    )
-                    if (lastEventId.isNotEmpty()) {
-                        reqBuilder.header("Last-Event-ID", lastEventId)
-                    }
-                    if (token.isNotEmpty()) {
-                        reqBuilder.header("Authorization", "Bearer $token")
-                    }
-                    val created = SharedHttp.sseClient.newCall(reqBuilder.build())
-                    val registered = synchronized(lock) {
-                        if (streamGen == myGen && isActive) {
-                            activeCall = created
-                            true
-                        } else {
-                            false
-                        }
-                    }
-                    if (!registered) {
-                        created.cancel()
-                        break
-                    }
-                    call = created
-                    created.execute().use { resp ->
-                        val code = resp.code
-                        if (code == 401) {
-                            if (streamGen == myGen) {
-                                withContext(Dispatchers.Main) {
-                                    onStatus(false)
-                                    onUnauthorized()
-                                }
-                            }
-                            return@launch
-                        }
-                        if (code != 200) {
-                            throw HubException("HTTP $code", status = code)
-                        }
-                        val source = resp.body?.source() ?: throw IOException("empty sse stream")
-                        readSseLoop(
-                            source = source,
-                            cursor = cursor,
-                            isStillActive = { isActive && streamGen == myGen },
-                            onReady = {
-                                delayMs = 1000L
-                                openedCount += 1
-                                if (streamGen == myGen) {
-                                    withContext(Dispatchers.Main) {
-                                        onStatus(true)
-                                        if (openedCount > 1) {
-                                            onResyncNeeded()
-                                        }
-                                    }
-                                }
-                            },
-                            onResyncNeeded = {
-                                if (streamGen == myGen) {
-                                    withContext(Dispatchers.Main) { onResyncNeeded() }
-                                }
-                            },
-                            onEvent = { ev, obj ->
-                                if (streamGen == myGen) {
-                                    withContext(Dispatchers.Main) { onEvent(ev, obj) }
-                                }
-                            },
-                        )
-                    }
-                } catch (ce: CancellationException) {
-                    throw ce
-                } catch (_: Throwable) {
-                } finally {
-                    if (call != null) {
-                        synchronized(lock) {
-                            if (activeCall === call) {
-                                activeCall = null
-                            }
-                        }
+            val eventQueue = Channel<Pair<String, JsonObject>>(capacity = 512)
+            val dispatchJob = launch(Dispatchers.Main) {
+                val pendingChunks = ArrayList<Pair<String, JsonObject>>()
+                var flushJob: Job? = null
+
+                fun flushPendingChunks() {
+                    flushJob?.cancel()
+                    flushJob = null
+                    if (pendingChunks.isEmpty()) return
+                    val batch = pendingChunks.toList()
+                    pendingChunks.clear()
+                    if (streamGen != myGen) return
+                    for ((ev, obj) in batch) {
+                        onEvent(ev, obj)
                     }
                 }
-                if (!isActive || streamGen != myGen) break
-                withContext(Dispatchers.Main) { onStatus(false) }
-                delay(delayMs)
-                delayMs = min((delayMs * 1.8).toLong(), 12_000L)
+
+                try {
+                    for ((ev, obj) in eventQueue) {
+                        if (streamGen != myGen) break
+                        if (ev == "turn_chunk" || ev == "task_chunk") {
+                            pendingChunks.add(ev to obj)
+                            if (pendingChunks.size >= 24) {
+                                flushPendingChunks()
+                            } else if (flushJob == null) {
+                                flushJob = launch {
+                                    delay(50L)
+                                    flushPendingChunks()
+                                }
+                            }
+                        } else {
+                            flushPendingChunks()
+                            onEvent(ev, obj)
+                        }
+                    }
+                    flushPendingChunks()
+                } finally {
+                    flushJob?.cancel()
+                }
+            }
+
+            try {
+                var delayMs = 1000L
+                var openedCount = 0
+                while (isActive && streamGen == myGen) {
+                    var call: Call? = null
+                    try {
+                        val lastEventId = cursor.lastEventId
+                        val eventPath = if (lastEventId.isNotEmpty()) "/api/events?since=${encodeURIComponent(lastEventId)}" else "/api/events"
+                        val reqBuilder = ApiClient.attachClientHeaders(
+                            Request.Builder()
+                                .url("$base$eventPath")
+                                .header("Accept", "text/event-stream"),
+                        )
+                        if (lastEventId.isNotEmpty()) {
+                            reqBuilder.header("Last-Event-ID", lastEventId)
+                        }
+                        if (token.isNotEmpty()) {
+                            reqBuilder.header("Authorization", "Bearer $token")
+                        }
+                        val created = SharedHttp.sseClient.newCall(reqBuilder.build())
+                        val registered = synchronized(lock) {
+                            if (streamGen == myGen && isActive) {
+                                activeCall = created
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                        if (!registered) {
+                            created.cancel()
+                            break
+                        }
+                        call = created
+                        created.execute().use { resp ->
+                            val code = resp.code
+                            if (code == 401) {
+                                if (streamGen == myGen) {
+                                    withContext(Dispatchers.Main) {
+                                        onStatus(false)
+                                        onUnauthorized()
+                                    }
+                                }
+                                return@launch
+                            }
+                            if (code != 200) {
+                                throw HubException("HTTP $code", status = code)
+                            }
+                            val source = resp.body?.source() ?: throw IOException("empty sse stream")
+                            readSseLoop(
+                                source = source,
+                                cursor = cursor,
+                                isStillActive = { isActive && streamGen == myGen },
+                                onReady = {
+                                    delayMs = 1000L
+                                    openedCount += 1
+                                    if (streamGen == myGen) {
+                                        withContext(Dispatchers.Main) {
+                                            onStatus(true)
+                                            if (openedCount > 1 && lastEventId.isEmpty()) {
+                                                onResyncNeeded()
+                                            }
+                                        }
+                                    }
+                                },
+                                onResyncNeeded = {
+                                    if (streamGen == myGen) {
+                                        withContext(Dispatchers.Main) { onResyncNeeded() }
+                                    }
+                                },
+                                onEvent = { ev, obj ->
+                                    if (streamGen == myGen) {
+                                        eventQueue.send(ev to obj)
+                                    }
+                                },
+                            )
+                        }
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (_: Throwable) {
+                    } finally {
+                        if (call != null) {
+                            synchronized(lock) {
+                                if (activeCall === call) {
+                                    activeCall = null
+                                }
+                            }
+                        }
+                    }
+                    if (!isActive || streamGen != myGen) break
+                    withContext(Dispatchers.Main) { onStatus(false) }
+                    delay(delayMs)
+                    delayMs = min((delayMs * 1.8).toLong(), 12_000L)
+                }
+            } finally {
+                eventQueue.close()
+                dispatchJob.cancel()
             }
         }
         val keep = synchronized(lock) {

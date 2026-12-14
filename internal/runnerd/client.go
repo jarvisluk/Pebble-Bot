@@ -2,6 +2,7 @@ package runnerd
 
 import (
 	"bot-hub/internal/harness"
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -10,8 +11,11 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
+
+const runnerMetaCacheTTL = 3 * time.Second
 
 type ClientOptions struct {
 	StateDir     string
@@ -44,8 +48,10 @@ type Client struct {
 	autoSpawn    bool
 	metaOverride *Meta
 
-	mu       sync.Mutex
-	lastMeta *Meta
+	mu             sync.Mutex
+	lastMeta       *Meta
+	lastVerifiedAt time.Time
+	steerReqSeq    atomic.Uint64
 }
 
 func NewClient(opts ClientOptions) *Client {
@@ -76,22 +82,74 @@ func (c *Client) StateDir() string {
 	return c.stateDir
 }
 
-func (c *Client) dialMeta(ctx context.Context, m Meta) (net.Conn, *frameWriter, error) {
+func (c *Client) cachedMeta(requireFresh bool) (Meta, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.lastMeta == nil {
+		return Meta{}, false
+	}
+	if requireFresh && time.Since(c.lastVerifiedAt) > runnerMetaCacheTTL {
+		return Meta{}, false
+	}
+	if c.lastMeta.PID > 0 && !isProcessAlive(c.lastMeta.PID) {
+		c.lastMeta = nil
+		c.lastVerifiedAt = time.Time{}
+		return Meta{}, false
+	}
+	return *c.lastMeta, true
+}
+
+func (c *Client) cacheMeta(m Meta) {
+	c.mu.Lock()
+	cp := m
+	c.lastMeta = &cp
+	c.lastVerifiedAt = time.Now()
+	c.mu.Unlock()
+}
+
+func (c *Client) clearCachedMeta() {
+	c.mu.Lock()
+	c.lastMeta = nil
+	c.lastVerifiedAt = time.Time{}
+	c.mu.Unlock()
+}
+
+func (c *Client) dialMeta(ctx context.Context, m Meta) (net.Conn, *bufio.Reader, *frameWriter, error) {
 	d := net.Dialer{Timeout: 3 * time.Second}
 	conn, err := d.DialContext(ctx, m.Network, m.Address)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
-	fw := &frameWriter{w: conn}
+	br := newFrameReader(conn)
+	fw := newFrameWriter(conn)
 	if err := fw.Write(Frame{Kind: FrameHello, Token: m.Token, Protocol: ProtocolVersion}); err != nil {
 		_ = conn.Close()
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
-	return conn, fw, nil
+	return conn, br, fw, nil
+}
+
+func (c *Client) dialFast(ctx context.Context) (net.Conn, *bufio.Reader, *frameWriter, bool, error) {
+	if m, ok := c.cachedMeta(false); ok {
+		if conn, br, fw, err := c.dialMeta(ctx, m); err == nil {
+			return conn, br, fw, true, nil
+		}
+		c.clearCachedMeta()
+	}
+	m, _, ok := c.tryExisting(ctx)
+	if !ok {
+		return nil, nil, nil, false, nil
+	}
+	c.cacheMeta(m)
+	conn, br, fw, err := c.dialMeta(ctx, m)
+	if err != nil {
+		return nil, nil, nil, true, err
+	}
+	return conn, br, fw, true, nil
 }
 
 func (c *Client) pingMeta(ctx context.Context, m Meta) (*PingResult, error) {
-	conn, fw, err := c.dialMeta(ctx, m)
+	conn, br, fw, err := c.dialMeta(ctx, m)
 	if err != nil {
 		return nil, err
 	}
@@ -104,7 +162,7 @@ func (c *Client) pingMeta(ctx context.Context, m Meta) (*PingResult, error) {
 	if err := fw.Write(Frame{Kind: FramePing}); err != nil {
 		return nil, err
 	}
-	resp, err := readFrame(conn)
+	resp, err := readFrame(br)
 	if err != nil {
 		return nil, err
 	}
@@ -118,7 +176,7 @@ func (c *Client) pingMeta(ctx context.Context, m Meta) (*PingResult, error) {
 }
 
 func (c *Client) requestUpgradeDrainMeta(ctx context.Context, m Meta) (*PingResult, error) {
-	conn, fw, err := c.dialMeta(ctx, m)
+	conn, br, fw, err := c.dialMeta(ctx, m)
 	if err != nil {
 		return nil, err
 	}
@@ -132,7 +190,7 @@ func (c *Client) requestUpgradeDrainMeta(ctx context.Context, m Meta) (*PingResu
 	}); err != nil {
 		return nil, err
 	}
-	resp, err := readFrame(conn)
+	resp, err := readFrame(br)
 	if err != nil {
 		return nil, err
 	}
@@ -193,10 +251,7 @@ func (c *Client) ProbeExisting(ctx context.Context) (Meta, *PingResult, bool) {
 			p = updated
 		}
 	}
-	c.mu.Lock()
-	cp := m
-	c.lastMeta = &cp
-	c.mu.Unlock()
+	c.cacheMeta(m)
 	return m, p, true
 }
 
@@ -228,6 +283,9 @@ func (c *Client) EnsureReady(ctx context.Context) (Meta, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	if m, ok := c.cachedMeta(true); ok {
+		return m, nil
+	}
 	if m, p, ok := c.tryExisting(ctx); ok {
 		if c.needsUpgrade(p) {
 			if updated, err := c.requestUpgradeDrainMeta(ctx, m); err == nil && updated != nil {
@@ -246,17 +304,11 @@ func (c *Client) EnsureReady(ctx context.Context) (Meta, error) {
 					}
 				}
 			} else {
-				c.mu.Lock()
-				cp := m
-				c.lastMeta = &cp
-				c.mu.Unlock()
+				c.cacheMeta(m)
 				return m, nil
 			}
 		} else {
-			c.mu.Lock()
-			cp := m
-			c.lastMeta = &cp
-			c.mu.Unlock()
+			c.cacheMeta(m)
 			return m, nil
 		}
 	}
@@ -274,6 +326,7 @@ func (c *Client) EnsureReady(ctx context.Context) (Meta, error) {
 	if m, _, ok := c.tryExisting(ctx); ok {
 		cp := m
 		c.lastMeta = &cp
+		c.lastVerifiedAt = time.Now()
 		return m, nil
 	}
 
@@ -283,6 +336,7 @@ func (c *Client) EnsureReady(ctx context.Context) (Meta, error) {
 		if m, _, ok := c.tryExisting(ctx); ok {
 			cp := m
 			c.lastMeta = &cp
+			c.lastVerifiedAt = time.Now()
 			return m, nil
 		}
 		if err := spawnDetachedDaemon(c.binaryPath, c.stateDir, c.configPath); err != nil {
@@ -295,6 +349,7 @@ func (c *Client) EnsureReady(ctx context.Context) (Meta, error) {
 		if m, _, ok := c.tryExisting(ctx); ok {
 			cp := m
 			c.lastMeta = &cp
+			c.lastVerifiedAt = time.Now()
 			return m, nil
 		}
 		select {
@@ -314,7 +369,7 @@ func (c *Client) ListRuns(ctx context.Context) ([]RunSummary, error) {
 	if !ok {
 		return nil, nil
 	}
-	conn, fw, err := c.dialMeta(ctx, m)
+	conn, br, fw, err := c.dialMeta(ctx, m)
 	if err != nil {
 		return nil, err
 	}
@@ -323,7 +378,7 @@ func (c *Client) ListRuns(ctx context.Context) ([]RunSummary, error) {
 	if err := fw.Write(Frame{Kind: FrameListRuns}); err != nil {
 		return nil, err
 	}
-	resp, err := readFrame(conn)
+	resp, err := readFrame(br)
 	if err != nil {
 		return nil, err
 	}
@@ -337,12 +392,8 @@ func (c *Client) AckRun(ctx context.Context, runID string) error {
 	if c == nil || strings.TrimSpace(runID) == "" {
 		return nil
 	}
-	m, _, ok := c.tryExisting(ctx)
-	if !ok {
-		return nil
-	}
-	conn, fw, err := c.dialMeta(ctx, m)
-	if err != nil {
+	conn, br, fw, ok, err := c.dialFast(ctx)
+	if !ok || err != nil {
 		return err
 	}
 	defer conn.Close()
@@ -350,7 +401,7 @@ func (c *Client) AckRun(ctx context.Context, runID string) error {
 	if err := fw.Write(Frame{Kind: FrameAckRun, RunID: strings.TrimSpace(runID)}); err != nil {
 		return err
 	}
-	_, err = readFrame(conn)
+	_, err = readFrame(br)
 	return err
 }
 
@@ -358,12 +409,8 @@ func (c *Client) CancelRun(ctx context.Context, runID, reason string) error {
 	if c == nil || strings.TrimSpace(runID) == "" {
 		return nil
 	}
-	m, _, ok := c.tryExisting(ctx)
-	if !ok {
-		return nil
-	}
-	conn, fw, err := c.dialMeta(ctx, m)
-	if err != nil {
+	conn, br, fw, ok, err := c.dialFast(ctx)
+	if !ok || err != nil {
 		return err
 	}
 	defer conn.Close()
@@ -371,7 +418,7 @@ func (c *Client) CancelRun(ctx context.Context, runID, reason string) error {
 	if err := fw.Write(Frame{Kind: FrameCancelRun, RunID: strings.TrimSpace(runID), Reason: reason}); err != nil {
 		return err
 	}
-	_, err = readFrame(conn)
+	_, err = readFrame(br)
 	return err
 }
 
@@ -379,16 +426,15 @@ func (c *Client) SteerRun(ctx context.Context, runID, prompt string, attachments
 	if c == nil || strings.TrimSpace(runID) == "" {
 		return harness.ErrSteerTurnInactive
 	}
-	m, _, ok := c.tryExisting(ctx)
+	conn, br, fw, ok, err := c.dialFast(ctx)
 	if !ok {
 		return harness.ErrSteerTurnInactive
 	}
-	conn, fw, err := c.dialMeta(ctx, m)
 	if err != nil {
 		return err
 	}
 	defer conn.Close()
-	_ = conn.SetDeadline(time.Now().Add(20 * time.Second))
+	_ = conn.SetDeadline(time.Now().Add(8 * time.Second))
 	if err := fw.Write(Frame{
 		Kind:        FrameSteerRun,
 		RunID:       strings.TrimSpace(runID),
@@ -397,7 +443,7 @@ func (c *Client) SteerRun(ctx context.Context, runID, prompt string, attachments
 	}); err != nil {
 		return err
 	}
-	resp, err := readFrame(conn)
+	resp, err := readFrame(br)
 	if err != nil {
 		return err
 	}
@@ -411,12 +457,8 @@ func (c *Client) ReloadHarness(ctx context.Context, kind string) error {
 	if c == nil || strings.TrimSpace(kind) == "" {
 		return nil
 	}
-	m, _, ok := c.tryExisting(ctx)
-	if !ok {
-		return nil
-	}
-	conn, fw, err := c.dialMeta(ctx, m)
-	if err != nil {
+	conn, br, fw, ok, err := c.dialFast(ctx)
+	if !ok || err != nil {
 		return err
 	}
 	defer conn.Close()
@@ -424,7 +466,7 @@ func (c *Client) ReloadHarness(ctx context.Context, kind string) error {
 	if err := fw.Write(Frame{Kind: FrameReloadHarness, HarnessKind: strings.TrimSpace(kind)}); err != nil {
 		return err
 	}
-	_, err = readFrame(conn)
+	_, err = readFrame(br)
 	return err
 }
 
@@ -432,12 +474,8 @@ func (c *Client) CleanupSession(ctx context.Context, kind, sessionID string) err
 	if c == nil || strings.TrimSpace(kind) == "" || strings.TrimSpace(sessionID) == "" {
 		return nil
 	}
-	m, _, ok := c.tryExisting(ctx)
-	if !ok {
-		return nil
-	}
-	conn, fw, err := c.dialMeta(ctx, m)
-	if err != nil {
+	conn, br, fw, ok, err := c.dialFast(ctx)
+	if !ok || err != nil {
 		return err
 	}
 	defer conn.Close()
@@ -449,7 +487,7 @@ func (c *Client) CleanupSession(ctx context.Context, kind, sessionID string) err
 	}); err != nil {
 		return err
 	}
-	_, err = readFrame(conn)
+	_, err = readFrame(br)
 	return err
 }
 
@@ -458,9 +496,17 @@ func (c *Client) StartRun(ctx context.Context, detachCh <-chan struct{}, req Sta
 	if err != nil {
 		return nil, err
 	}
-	conn, fw, err := c.dialMeta(ctx, m)
+	conn, br, fw, err := c.dialMeta(ctx, m)
 	if err != nil {
-		return nil, err
+		c.clearCachedMeta()
+		m, err = c.EnsureReady(ctx)
+		if err != nil {
+			return nil, err
+		}
+		conn, br, fw, err = c.dialMeta(ctx, m)
+		if err != nil {
+			return nil, err
+		}
 	}
 	defer conn.Close()
 
@@ -468,15 +514,14 @@ func (c *Client) StartRun(ctx context.Context, detachCh <-chan struct{}, req Sta
 	if err := fw.Write(Frame{Kind: FrameStartRun, Start: &reqCopy}); err != nil {
 		return nil, err
 	}
-	return c.consumeRunStream(ctx, detachCh, conn, fw, req.RunID, cbs)
+	return c.consumeRunStream(ctx, detachCh, conn, br, fw, req.RunID, cbs)
 }
 
 func (c *Client) AttachRun(ctx context.Context, detachCh <-chan struct{}, runID string, afterSeq int64, cbs RunCallbacks) (*harness.TurnResult, error) {
-	m, _, ok := c.tryExisting(ctx)
+	conn, br, fw, ok, err := c.dialFast(ctx)
 	if !ok {
 		return nil, ErrRunNotFound
 	}
-	conn, fw, err := c.dialMeta(ctx, m)
 	if err != nil {
 		return nil, err
 	}
@@ -485,7 +530,7 @@ func (c *Client) AttachRun(ctx context.Context, detachCh <-chan struct{}, runID 
 	if err := fw.Write(Frame{Kind: FrameAttachRun, RunID: strings.TrimSpace(runID), AfterSeq: afterSeq}); err != nil {
 		return nil, err
 	}
-	return c.consumeRunStream(ctx, detachCh, conn, fw, runID, cbs)
+	return c.consumeRunStream(ctx, detachCh, conn, br, fw, runID, cbs)
 }
 
 func isChannelClosed(ch <-chan struct{}) bool {
@@ -500,7 +545,7 @@ func isChannelClosed(ch <-chan struct{}) bool {
 	}
 }
 
-func (c *Client) consumeRunStream(ctx context.Context, detachCh <-chan struct{}, conn net.Conn, fw *frameWriter, runID string, cbs RunCallbacks) (*harness.TurnResult, error) {
+func (c *Client) consumeRunStream(ctx context.Context, detachCh <-chan struct{}, conn net.Conn, br *bufio.Reader, fw *frameWriter, runID string, cbs RunCallbacks) (*harness.TurnResult, error) {
 	streamDone := make(chan struct{})
 	defer close(streamDone)
 
@@ -508,9 +553,22 @@ func (c *Client) consumeRunStream(ctx context.Context, detachCh <-chan struct{},
 	defer cancelPrompts()
 
 	var (
-		detachedMu sync.Mutex
-		detached   bool
+		detachedMu     sync.Mutex
+		detached       bool
+		pendingSteerMu sync.Mutex
+		pendingSteers  = make(map[string]chan error)
 	)
+	defer func() {
+		pendingSteerMu.Lock()
+		for id, ch := range pendingSteers {
+			select {
+			case ch <- harness.ErrSteerTurnInactive:
+			default:
+			}
+			delete(pendingSteers, id)
+		}
+		pendingSteerMu.Unlock()
+	}()
 	markDetached := func() {
 		detachedMu.Lock()
 		detached = true
@@ -562,7 +620,37 @@ func (c *Client) consumeRunStream(ctx context.Context, detachCh <-chan struct{},
 					if !ok {
 						return
 					}
-					err := c.SteerRun(promptCtx, runID, req.Prompt, req.Attachments)
+					reqID := fmt.Sprintf("steer-%d", c.steerReqSeq.Add(1))
+					respCh := make(chan error, 1)
+					pendingSteerMu.Lock()
+					pendingSteers[reqID] = respCh
+					pendingSteerMu.Unlock()
+
+					writeErr := fw.Write(Frame{
+						Kind:        FrameSteerRun,
+						RunID:       runID,
+						ReqID:       reqID,
+						Prompt:      req.Prompt,
+						Attachments: req.Attachments,
+					})
+					var err error
+					if writeErr != nil {
+						pendingSteerMu.Lock()
+						delete(pendingSteers, reqID)
+						pendingSteerMu.Unlock()
+						err = writeErr
+					} else {
+						select {
+						case err = <-respCh:
+						case <-streamDone:
+							err = harness.ErrSteerTurnInactive
+						case <-time.After(8 * time.Second):
+							pendingSteerMu.Lock()
+							delete(pendingSteers, reqID)
+							pendingSteerMu.Unlock()
+							err = errors.New("timed out waiting for steer response")
+						}
+					}
 					if req.ResultCh != nil {
 						select {
 						case req.ResultCh <- err:
@@ -575,7 +663,7 @@ func (c *Client) consumeRunStream(ctx context.Context, detachCh <-chan struct{},
 	}
 
 	for {
-		f, err := readFrame(conn)
+		f, err := readFrame(br)
 		if err != nil {
 			if wasDetached() || isChannelClosed(detachCh) {
 				return nil, ErrRunDetached
@@ -591,6 +679,23 @@ func (c *Client) consumeRunStream(ctx context.Context, detachCh <-chan struct{},
 		}
 
 		switch f.Kind {
+		case FrameSteerResp:
+			if f.ReqID != "" {
+				pendingSteerMu.Lock()
+				ch := pendingSteers[f.ReqID]
+				delete(pendingSteers, f.ReqID)
+				pendingSteerMu.Unlock()
+				if ch != nil {
+					var sErr error
+					if f.Error != "" {
+						sErr = errors.New(f.Error)
+					}
+					select {
+					case ch <- sErr:
+					default:
+					}
+				}
+			}
 		case FrameErr:
 			if f.ErrorCode == "run_not_found" {
 				return nil, ErrRunNotFound

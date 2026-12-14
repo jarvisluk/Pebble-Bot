@@ -4,6 +4,7 @@ import (
 	"bot-hub/internal/config"
 	"bot-hub/internal/harness"
 	"bot-hub/internal/mesh"
+	"bufio"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -19,7 +20,12 @@ import (
 	"github.com/fxamacker/cbor/v2"
 )
 
-const maxMeshTurnFrameBytes = 4 << 20
+const (
+	maxMeshTurnFrameBytes   = 4 << 20
+	meshTurnIOBufSize       = 32 << 10
+	meshTurnChunkBatchDelay = 25 * time.Millisecond
+	meshTurnChunkBatchBytes = 512
+)
 
 const (
 	meshTurnFrameStart        = "start"
@@ -100,19 +106,64 @@ func (w *meshTurnFrameWriter) WriteFrame(f meshTurnFrame) error {
 	if len(raw) > maxMeshTurnFrameBytes {
 		return fmt.Errorf("mesh turn frame exceeds %d bytes", maxMeshTurnFrameBytes)
 	}
-	var hdr [4]byte
-	binary.BigEndian.PutUint32(hdr[:], uint32(len(raw)))
+	buf := make([]byte, 4+len(raw))
+	binary.BigEndian.PutUint32(buf[:4], uint32(len(raw)))
+	copy(buf[4:], raw)
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if _, err := w.w.Write(hdr[:]); err != nil {
-		return err
+	_, err = w.w.Write(buf)
+	return err
+}
+
+type meshChunkBatcher struct {
+	mu    sync.Mutex
+	buf   strings.Builder
+	timer *time.Timer
+	send  func(chunk string)
+}
+
+func newMeshChunkBatcher(send func(chunk string)) *meshChunkBatcher {
+	return &meshChunkBatcher{send: send}
+}
+
+func (b *meshChunkBatcher) Append(chunk string) {
+	if chunk == "" {
+		return
 	}
-	if len(raw) > 0 {
-		if _, err := w.w.Write(raw); err != nil {
-			return err
-		}
+	var toSend string
+	b.mu.Lock()
+	b.buf.WriteString(chunk)
+	if b.buf.Len() >= meshTurnChunkBatchBytes {
+		toSend = b.takeLocked()
+	} else if b.timer == nil {
+		b.timer = time.AfterFunc(meshTurnChunkBatchDelay, b.Flush)
 	}
-	return nil
+	b.mu.Unlock()
+	if toSend != "" {
+		b.send(toSend)
+	}
+}
+
+func (b *meshChunkBatcher) Flush() {
+	b.mu.Lock()
+	toSend := b.takeLocked()
+	b.mu.Unlock()
+	if toSend != "" {
+		b.send(toSend)
+	}
+}
+
+func (b *meshChunkBatcher) takeLocked() string {
+	if b.timer != nil {
+		b.timer.Stop()
+		b.timer = nil
+	}
+	if b.buf.Len() == 0 {
+		return ""
+	}
+	out := b.buf.String()
+	b.buf.Reset()
+	return out
 }
 
 func readMeshTurnFrame(r io.Reader) (meshTurnFrame, error) {
@@ -311,8 +362,9 @@ func (s *MeshTurnServer) handleStream(ctx context.Context, remotePeer mesh.PeerI
 		return
 	}
 
+	br := bufio.NewReaderSize(stream, meshTurnIOBufSize)
 	fw := &meshTurnFrameWriter{w: stream}
-	first, err := readMeshTurnFrame(stream)
+	first, err := readMeshTurnFrame(br)
 	if err != nil {
 		return
 	}
@@ -425,7 +477,7 @@ func (s *MeshTurnServer) handleStream(ctx context.Context, remotePeer mesh.PeerI
 	go func() {
 		defer close(readerDone)
 		for {
-			f, rerr := readMeshTurnFrame(stream)
+			f, rerr := readMeshTurnFrame(br)
 			if rerr != nil {
 				turnCancel()
 				return
@@ -515,6 +567,16 @@ func (s *MeshTurnServer) handleStream(ctx context.Context, remotePeer mesh.PeerI
 		}
 	}
 
+	chunkBatcher := newMeshChunkBatcher(func(chunk string) {
+		_ = fw.WriteFrame(meshTurnFrame{
+			Kind:        meshTurnFrameChunk,
+			TaskID:      taskID,
+			DispatchSeq: start.DispatchSeq,
+			Text:        chunk,
+		})
+	})
+	defer chunkBatcher.Flush()
+
 	req := TurnRequest{
 		TaskID:              taskID,
 		DispatchSeq:         start.DispatchSeq,
@@ -542,20 +604,13 @@ func (s *MeshTurnServer) handleStream(ctx context.Context, remotePeer mesh.PeerI
 		ExtraEnv:            cloneStringMap(start.ExtraEnv),
 		TimeoutSec:          start.TimeoutSec,
 		OnText: func(chunk string) {
-			if chunk == "" {
-				return
-			}
-			_ = fw.WriteFrame(meshTurnFrame{
-				Kind:        meshTurnFrameChunk,
-				TaskID:      taskID,
-				DispatchSeq: start.DispatchSeq,
-				Text:        chunk,
-			})
+			chunkBatcher.Append(chunk)
 		},
 		OnToolUse: func(toolName string) {
 			if toolName == "" {
 				return
 			}
+			chunkBatcher.Flush()
 			_ = fw.WriteFrame(meshTurnFrame{
 				Kind:        meshTurnFrameToolUse,
 				TaskID:      taskID,
@@ -567,6 +622,7 @@ func (s *MeshTurnServer) handleStream(ctx context.Context, remotePeer mesh.PeerI
 			if status == "" {
 				return
 			}
+			chunkBatcher.Flush()
 			_ = fw.WriteFrame(meshTurnFrame{
 				Kind:        meshTurnFrameStatus,
 				TaskID:      taskID,
@@ -578,6 +634,7 @@ func (s *MeshTurnServer) handleStream(ctx context.Context, remotePeer mesh.PeerI
 			if ref == "" {
 				return
 			}
+			chunkBatcher.Flush()
 			_ = fw.WriteFrame(meshTurnFrame{
 				Kind:        meshTurnFrameCheckpoint,
 				TaskID:      taskID,
@@ -586,6 +643,7 @@ func (s *MeshTurnServer) handleStream(ctx context.Context, remotePeer mesh.PeerI
 			})
 		},
 		OnPermission: func(pCtx context.Context, pReq harness.PermissionRequest) (harness.PermissionResponse, error) {
+			chunkBatcher.Flush()
 			defer harness.PauseTurnTimeout(pCtx)()
 			defer harness.PauseTurnTimeout(turnCtx)()
 			reqID := strings.TrimSpace(pReq.ID)
@@ -624,6 +682,7 @@ func (s *MeshTurnServer) handleStream(ctx context.Context, remotePeer mesh.PeerI
 			}
 		},
 		OnQuestion: func(qCtx context.Context, qReq harness.QuestionRequest) (harness.QuestionResponse, error) {
+			chunkBatcher.Flush()
 			defer harness.PauseTurnTimeout(qCtx)()
 			defer harness.PauseTurnTimeout(turnCtx)()
 			reqID := strings.TrimSpace(qReq.ID)
@@ -671,6 +730,7 @@ func (s *MeshTurnServer) handleStream(ctx context.Context, remotePeer mesh.PeerI
 	})
 
 	res, runErr := s.local.RunTurn(turnCtx, req)
+	chunkBatcher.Flush()
 	if runErr != nil {
 		_ = fw.WriteFrame(meshTurnFrame{
 			Kind:        meshTurnFrameError,
@@ -872,8 +932,9 @@ func (e *MeshRemoteExecutor) RunTurn(ctx context.Context, req TurnRequest) (*har
 		e.mu.Unlock()
 	}
 
+	br := bufio.NewReaderSize(stream, meshTurnIOBufSize)
 	for {
-		f, rerr := readMeshTurnFrame(stream)
+		f, rerr := readMeshTurnFrame(br)
 		if rerr != nil {
 			if ctx.Err() != nil {
 				return buildPartial(), ctx.Err()

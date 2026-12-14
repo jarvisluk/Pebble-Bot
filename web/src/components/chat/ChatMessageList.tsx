@@ -201,6 +201,8 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
     (InterimSnapshot & { sessionId?: string; turn?: number; startedAt?: number }) | null
   >(null);
   const [heldFinalMsgId, setHeldFinalMsgId] = useState<string | null>(null);
+  const seamlessFinalIdsRef = useRef<Set<string>>(new Set());
+  const settledFinalIdsRef = useRef<Set<string>>(new Set());
   const pendingCarryoverRef = useRef<{
     botId: string;
     sessionId?: string;
@@ -287,17 +289,26 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
             break;
           }
         }
-        setHeldFinalMsgId(matchedFinal ? matchedFinal.id : null);
-        setDepartingInterim({
-          key: `${prev.turnId}:${Date.now()}`,
-          kind: prev.interimKind,
-          text: prev.interimText,
-          plan: prev.plan,
-          shimmer: prev.lastTool ? t('callingToolEllipsis', { tool: prev.lastTool }) : t('thinking'),
-          sessionId: prev.sessionId,
-          turn: prev.turn,
-          startedAt: prev.startedAt,
-        });
+        if (prev.interimKind === 'prose' && matchedFinal) {
+          seamlessFinalIdsRef.current.add(matchedFinal.id);
+          setHeldFinalMsgId(null);
+          setDepartingInterim(null);
+        } else {
+          if (matchedFinal) {
+            settledFinalIdsRef.current.add(matchedFinal.id);
+          }
+          setHeldFinalMsgId(matchedFinal ? matchedFinal.id : null);
+          setDepartingInterim({
+            key: `${prev.turnId}:${Date.now()}`,
+            kind: prev.interimKind,
+            text: prev.interimText,
+            plan: prev.plan,
+            shimmer: prev.lastTool ? t('callingToolEllipsis', { tool: prev.lastTool }) : t('thinking'),
+            sessionId: prev.sessionId,
+            turn: prev.turn,
+            startedAt: prev.startedAt,
+          });
+        }
       }
       prevLiveRef.current = null;
     }
@@ -496,7 +507,13 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
               }
 
               const m = entry.msg;
-              const fresh = seenIds.has(m.id) ? '' : ' fresh';
+              const fresh = seamlessFinalIdsRef.current.has(m.id)
+                ? ''
+                : settledFinalIdsRef.current.has(m.id) && !seenIds.has(m.id)
+                  ? ' settled-enter'
+                  : seenIds.has(m.id)
+                    ? ''
+                    : ' fresh';
 
               if (m.role === 'context_rotation') {
                 const rot = m.rotation;

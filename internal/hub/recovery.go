@@ -152,6 +152,8 @@ type inFlightProgressTracker struct {
 	textBuf   strings.Builder
 	toolOrder []string
 	toolSeen  map[string]bool
+	dirty     bool
+	flushing  bool
 }
 
 func newInFlightProgressTracker(store *state.Store, runID string) *inFlightProgressTracker {
@@ -159,6 +161,34 @@ func newInFlightProgressTracker(store *state.Store, runID string) *inFlightProgr
 		store:    store,
 		runID:    runID,
 		toolSeen: make(map[string]bool),
+	}
+}
+
+func (p *inFlightProgressTracker) scheduleAsyncFlushLocked() {
+	if p.store == nil || p.runID == "" {
+		return
+	}
+	p.dirty = true
+	if p.flushing {
+		return
+	}
+	p.flushing = true
+	go p.drainAsync()
+}
+
+func (p *inFlightProgressTracker) drainAsync() {
+	for {
+		p.mu.Lock()
+		if !p.dirty {
+			p.flushing = false
+			p.mu.Unlock()
+			return
+		}
+		p.dirty = false
+		s, txt, tools := p.snapshotLocked()
+		p.lastFlush = time.Now()
+		p.mu.Unlock()
+		_ = p.store.UpdateInFlightRunProgress(p.runID, s, "", txt, tools)
 	}
 }
 
@@ -170,15 +200,10 @@ func (p *inFlightProgressTracker) onSeq(seq int64) {
 	if seq > p.lastSeq {
 		p.lastSeq = seq
 	}
-	shouldFlush := time.Since(p.lastFlush) >= inFlightProgressMinStep
-	if !shouldFlush {
-		p.mu.Unlock()
-		return
+	if time.Since(p.lastFlush) >= inFlightProgressMinStep {
+		p.scheduleAsyncFlushLocked()
 	}
-	s, txt, tools := p.snapshotLocked()
-	p.lastFlush = time.Now()
 	p.mu.Unlock()
-	_ = p.store.UpdateInFlightRunProgress(p.runID, s, "", txt, tools)
 }
 
 func (p *inFlightProgressTracker) onText(chunk string) {
@@ -192,20 +217,10 @@ func (p *inFlightProgressTracker) onText(chunk string) {
 		p.textBuf.Reset()
 		p.textBuf.WriteString(raw[len(raw)-8000:])
 	}
-	shouldFlush := p.store != nil && p.runID != "" && time.Since(p.lastFlush) >= inFlightProgressMinStep
-	var (
-		s     int64
-		txt   string
-		tools []string
-	)
-	if shouldFlush {
-		s, txt, tools = p.snapshotLocked()
-		p.lastFlush = time.Now()
+	if p.store != nil && p.runID != "" && time.Since(p.lastFlush) >= inFlightProgressMinStep {
+		p.scheduleAsyncFlushLocked()
 	}
 	p.mu.Unlock()
-	if shouldFlush {
-		_ = p.store.UpdateInFlightRunProgress(p.runID, s, "", txt, tools)
-	}
 }
 
 func (p *inFlightProgressTracker) onTool(toolName string) {
@@ -217,20 +232,10 @@ func (p *inFlightProgressTracker) onTool(toolName string) {
 		p.toolSeen[toolName] = true
 		p.toolOrder = append(p.toolOrder, toolName)
 	}
-	var (
-		s     int64
-		txt   string
-		tools []string
-		flush = p.store != nil && p.runID != ""
-	)
-	if flush {
-		s, txt, tools = p.snapshotLocked()
-		p.lastFlush = time.Now()
+	if p.store != nil && p.runID != "" {
+		p.scheduleAsyncFlushLocked()
 	}
 	p.mu.Unlock()
-	if flush {
-		_ = p.store.UpdateInFlightRunProgress(p.runID, s, "", txt, tools)
-	}
 }
 
 func (p *inFlightProgressTracker) flush(runtimeSessionID string) {
@@ -238,6 +243,7 @@ func (p *inFlightProgressTracker) flush(runtimeSessionID string) {
 		return
 	}
 	p.mu.Lock()
+	p.dirty = false
 	s, txt, tools := p.snapshotLocked()
 	p.lastFlush = time.Now()
 	p.mu.Unlock()

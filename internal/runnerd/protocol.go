@@ -3,6 +3,7 @@ package runnerd
 import (
 	"bot-hub/internal/config"
 	"bot-hub/internal/harness"
+	"bufio"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -14,6 +15,7 @@ import (
 const (
 	ProtocolVersion = 1
 	maxFrameBytes   = 16 << 20
+	frameIOBufSize  = 32 << 10
 )
 
 var (
@@ -30,6 +32,7 @@ const (
 	FrameStartRun            = "start_run"
 	FrameAttachRun           = "attach_run"
 	FrameSteerRun            = "steer_run"
+	FrameSteerResp           = "steer_resp"
 	FrameCancelRun           = "cancel_run"
 	FrameAckRun              = "ack_run"
 	FrameReloadHarness       = "reload_harness"
@@ -159,7 +162,25 @@ type Frame struct {
 
 type frameWriter struct {
 	mu sync.Mutex
-	w  io.Writer
+	bw *bufio.Writer
+}
+
+func newFrameWriter(w io.Writer) *frameWriter {
+	return &frameWriter{bw: bufio.NewWriterSize(w, frameIOBufSize)}
+}
+
+func (fw *frameWriter) writeEncodedLocked(raw []byte) error {
+	var hdr [4]byte
+	binary.BigEndian.PutUint32(hdr[:], uint32(len(raw)))
+	if _, err := fw.bw.Write(hdr[:]); err != nil {
+		return err
+	}
+	if len(raw) > 0 {
+		if _, err := fw.bw.Write(raw); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (fw *frameWriter) Write(f Frame) error {
@@ -170,19 +191,44 @@ func (fw *frameWriter) Write(f Frame) error {
 	if len(raw) > maxFrameBytes {
 		return fmt.Errorf("runnerd frame exceeds %d bytes", maxFrameBytes)
 	}
-	var hdr [4]byte
-	binary.BigEndian.PutUint32(hdr[:], uint32(len(raw)))
 	fw.mu.Lock()
 	defer fw.mu.Unlock()
-	if _, err := fw.w.Write(hdr[:]); err != nil {
+	if err := fw.writeEncodedLocked(raw); err != nil {
 		return err
 	}
-	if len(raw) > 0 {
-		if _, err := fw.w.Write(raw); err != nil {
+	return fw.bw.Flush()
+}
+
+func (fw *frameWriter) WriteBatch(frames []Frame) error {
+	if len(frames) == 0 {
+		return nil
+	}
+	encoded := make([][]byte, 0, len(frames))
+	for _, f := range frames {
+		raw, err := json.Marshal(f)
+		if err != nil {
+			return err
+		}
+		if len(raw) > maxFrameBytes {
+			return fmt.Errorf("runnerd frame exceeds %d bytes", maxFrameBytes)
+		}
+		encoded = append(encoded, raw)
+	}
+	fw.mu.Lock()
+	defer fw.mu.Unlock()
+	for _, raw := range encoded {
+		if err := fw.writeEncodedLocked(raw); err != nil {
 			return err
 		}
 	}
-	return nil
+	return fw.bw.Flush()
+}
+
+func newFrameReader(r io.Reader) *bufio.Reader {
+	if br, ok := r.(*bufio.Reader); ok {
+		return br
+	}
+	return bufio.NewReaderSize(r, frameIOBufSize)
 }
 
 func readFrame(r io.Reader) (Frame, error) {

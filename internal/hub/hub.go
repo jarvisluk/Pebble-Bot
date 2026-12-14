@@ -179,6 +179,43 @@ func encodeSSEFrameWithID(id string, evt Event) ([]byte, error) {
 	return buf, nil
 }
 
+func preMarshalEventSuffix(evt Event) ([]byte, error) {
+	evt.Seq = 0
+	raw, err := json.Marshal(evt)
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) < 2 || raw[0] != '{' {
+		return nil, errors.New("unexpected marshaled event json")
+	}
+	return raw[1:], nil
+}
+
+func buildSSEFrameFromSuffix(epoch string, seq uint64, evtType string, bodySuffix []byte) []byte {
+	var seqBuf [20]byte
+	seqBytes := strconv.AppendUint(seqBuf[:0], seq, 10)
+	idLen := len(seqBytes)
+	if epoch != "" {
+		idLen += len(epoch) + 1
+	}
+	n := len("id: ") + idLen + len("\nevent: ") + len(evtType) + len("\ndata: {\"seq\":,") + len(seqBytes) + len(bodySuffix) + len("\n\n")
+	buf := make([]byte, 0, n)
+	buf = append(buf, "id: "...)
+	if epoch != "" {
+		buf = append(buf, epoch...)
+		buf = append(buf, ':')
+	}
+	buf = append(buf, seqBytes...)
+	buf = append(buf, "\nevent: "...)
+	buf = append(buf, evtType...)
+	buf = append(buf, "\ndata: {\"seq\":"...)
+	buf = append(buf, seqBytes...)
+	buf = append(buf, ',')
+	buf = append(buf, bodySuffix...)
+	buf = append(buf, '\n', '\n')
+	return buf
+}
+
 func EncodeSSEFrameWithEpoch(epoch string, evt Event) ([]byte, error) {
 	id := ""
 	if evt.Seq > 0 {
@@ -894,7 +931,7 @@ func (h *Hub) Epoch() string {
 	return h.hubEpoch
 }
 
-func (h *Hub) collectMissedSSELocked(since uint64) []SSEFrame {
+func (h *Hub) collectMissedRingEntriesLocked(since uint64) []eventRingEntry {
 	if h.eventRingCount <= 0 {
 		return nil
 	}
@@ -906,19 +943,30 @@ func (h *Hub) collectMissedSSELocked(since uint64) []SSEFrame {
 	if start >= n {
 		return nil
 	}
-	missed := make([]SSEFrame, 0, n-start)
+	entries := make([]eventRingEntry, 0, n-start)
 	for i := start; i < n; i++ {
-		entry := &h.eventRing[(h.eventRingHead+i)%ringLen]
-		if entry.wire == nil {
-			wire, err := EncodeSSEFrameWithEpoch(h.hubEpoch, entry.evt)
+		entries = append(entries, h.eventRing[(h.eventRingHead+i)%ringLen])
+	}
+	return entries
+}
+
+func materializeMissedSSE(epoch string, entries []eventRingEntry) []SSEFrame {
+	if len(entries) == 0 {
+		return nil
+	}
+	missed := make([]SSEFrame, 0, len(entries))
+	for _, entry := range entries {
+		wire := entry.wire
+		if wire == nil {
+			encoded, err := EncodeSSEFrameWithEpoch(epoch, entry.evt)
 			if err != nil {
 				continue
 			}
-			entry.wire = wire
+			wire = encoded
 		}
 		missed = append(missed, SSEFrame{
 			Seq:  entry.evt.Seq,
-			Wire: entry.wire,
+			Wire: wire,
 		})
 	}
 	return missed
@@ -953,15 +1001,17 @@ func (h *Hub) SubscribeSSESince(since uint64, replay bool) (uint64, <-chan SSEFr
 		ch:     make(chan SSEFrame, h.sseSubscriptionCapacityLocked()),
 		dropCh: make(chan struct{}),
 	}
-	var missed []SSEFrame
+	var entries []eventRingEntry
 	if replay {
-		missed = h.collectMissedSSELocked(since)
+		entries = h.collectMissedRingEntriesLocked(since)
 	}
+	epoch := h.hubEpoch
 	if h.sseSubs == nil {
 		h.sseSubs = make(map[uint64]*sseSubscription)
 	}
 	h.sseSubs[id] = sub
 	h.subsMu.Unlock()
+	missed := materializeMissedSSE(epoch, entries)
 	return id, sub.ch, missed
 }
 
@@ -977,6 +1027,7 @@ func (h *Hub) SubscribeSSEWithResume(lastEventID string) (uint64, <-chan SSEFram
 		LatestSeq: h.eventSeq,
 		Dropped:   sub.dropCh,
 	}
+	var missedEntries []eventRingEntry
 	if raw := strings.TrimSpace(lastEventID); raw != "" {
 		cursor, err := ParseSSECursor(raw)
 		switch {
@@ -999,15 +1050,7 @@ func (h *Hub) SubscribeSSEWithResume(lastEventID string) (uint64, <-chan SSEFram
 					res.NeedsResync = true
 					res.ResyncReason = ResyncReasonRingEvicted
 				} else {
-					res.Missed = h.collectMissedSSELocked(cursor.Seq)
-				}
-			}
-		}
-		if res.NeedsResync {
-			if wire, encErr := EncodeResyncRequiredFrame(h.hubEpoch, h.eventSeq, res.ResyncReason); encErr == nil {
-				res.ResyncFrame = SSEFrame{
-					Seq:  h.eventSeq,
-					Wire: wire,
+					missedEntries = h.collectMissedRingEntriesLocked(cursor.Seq)
 				}
 			}
 		}
@@ -1017,6 +1060,17 @@ func (h *Hub) SubscribeSSEWithResume(lastEventID string) (uint64, <-chan SSEFram
 	}
 	h.sseSubs[id] = sub
 	h.subsMu.Unlock()
+
+	if res.NeedsResync {
+		if wire, encErr := EncodeResyncRequiredFrame(res.Epoch, res.LatestSeq, res.ResyncReason); encErr == nil {
+			res.ResyncFrame = SSEFrame{
+				Seq:  res.LatestSeq,
+				Wire: wire,
+			}
+		}
+	} else if len(missedEntries) > 0 {
+		res.Missed = materializeMissedSSE(res.Epoch, missedEntries)
+	}
 	return id, sub.ch, res
 }
 
@@ -1057,12 +1111,16 @@ func (h *Hub) enrichBroadcastEvent(evt *Event) {
 
 func (h *Hub) broadcast(evt Event) {
 	h.enrichBroadcastEvent(&evt)
+	bodySuffix, preErr := preMarshalEventSuffix(evt)
+
 	h.subsMu.Lock()
 	h.eventSeq++
 	evt.Seq = h.eventSeq
 	var wire []byte
-	if len(h.sseSubs) > 0 {
-		if encoded, err := EncodeSSEFrameWithEpoch(h.hubEpoch, evt); err == nil {
+	if len(h.sseSubs) > 0 || h.eventRingCap > 0 {
+		if preErr == nil {
+			wire = buildSSEFrameFromSuffix(h.hubEpoch, evt.Seq, evt.Type, bodySuffix)
+		} else if encoded, err := EncodeSSEFrameWithEpoch(h.hubEpoch, evt); err == nil {
 			wire = encoded
 		}
 	}

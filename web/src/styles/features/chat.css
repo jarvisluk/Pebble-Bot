@@ -551,6 +551,7 @@
 .msg.sys .sys-t { font-size: var(--fs-sm); color: var(--mute); text-align: center; max-width: 80%; }
 .msg.cmd .bubble { font-family: var(--mono); font-size: var(--fs-sm); white-space: pre-wrap; }
 .msg.fresh { animation: rise .22s ease-out; }
+.msg.settled-enter { animation: lineSettle 440ms var(--ease-out) both; }
 
 .err-row { margin: 10px 0; }
 .err-row + .msg.me { margin-top: 0; }
@@ -969,14 +970,38 @@
   border-radius: var(--r-bubble);
   max-width: min(80%, 540px);
   background: var(--card);
-  color: var(--text-2);
+  color: var(--text);
   display: flex;
   flex-direction: column;
   gap: 6px;
   min-width: 0;
-  will-change: opacity, transform;
+  will-change: opacity, transform, filter;
 }
-.interim-bubble.entering { animation: rise 240ms var(--ease-out) both; }
+.live-prose-bubble.entering { animation: lineSettle 440ms var(--ease-out) both; }
+.live-prose-body { min-width: 0; }
+.interim-thought-plain {
+  max-width: min(80%, 540px);
+  padding: 2px 0;
+  color: var(--text-2);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+  will-change: opacity, transform, filter;
+}
+.interim-thought-plain .settle-line {
+  display: block;
+  will-change: opacity, transform, filter;
+}
+.interim-thought-plain.entering .settle-line,
+.interim-thought-plain.entering .interim-task,
+.interim-thought-plain.entering .interim-foot {
+  animation: lineSettle 440ms var(--ease-out) both;
+}
+.interim-thought-plain.entering .settle-d1 { animation-delay: 85ms; }
+.interim-thought-plain.entering .settle-d2 { animation-delay: 170ms; }
+.interim-thought-plain.entering .settle-d3 { animation-delay: 255ms; }
+.interim-thought-plain.entering .settle-d4 { animation-delay: 340ms; }
 .interim-task {
   display: inline-flex;
   align-items: center;

@@ -15,6 +15,7 @@ import (
 const (
 	liveTextMaxBytes    = 64 << 10
 	liveInterimMaxBytes = 4 << 10
+	liveProseMaxBytes   = 64 << 10
 	liveStepsMax        = 200
 	liveSegmentsMax     = 40
 	liveChunkFlushBytes = 512
@@ -62,26 +63,86 @@ type LiveTurnStatus struct {
 	Segments    []LiveTurnSegment `json:"segments,omitempty"`
 	Plan        *LiveTurnPlan     `json:"plan,omitempty"`
 
-	nextSeq          int64
-	toolOrder        []string
-	toolCounts       map[string]int
-	needNewline      bool
-	proseSealed      bool
-	thoughtSealed    bool
-	sawTool          bool
-	hasStreamedProse bool
-	activeProse              string
-	activeProseFull          string
+	nextSeq             int64
+	toolOrder           []string
+	toolCounts          map[string]int
+	needNewline         bool
+	proseSealed         bool
+	thoughtSealed       bool
+	sawTool             bool
+	hasStreamedProse    bool
+	thoughtDirty        bool
+	textBuf             strings.Builder
+	activeProseBuf      strings.Builder
+	activeProseFullBuf  strings.Builder
+	activeThoughtBuf    strings.Builder
+	activeProse         string
+	activeProseFull     string
 	lastSubstantiveProseFull string
 	lastSubstantiveProseSeq  int64
-	activeThoughtRaw         string
+	pendingSegments     []LiveTurnSegment
+	lastSentInterimSeq  int64
+	lastSentInterimKind string
+	lastSentInterimText string
+}
+
+func (l *LiveTurnStatus) syncThoughtLocked() {
+	if l == nil || !l.thoughtDirty {
+		return
+	}
+	l.thoughtDirty = false
+	if l.InterimKind != "thought" {
+		return
+	}
+	summary := extractThoughtSummary(l.activeThoughtBuf.String())
+	if summary != "" && summary != l.InterimText {
+		l.InterimText = summary
+	}
+}
+
+func (l *LiveTurnStatus) syncTextLocked() {
+	if l == nil {
+		return
+	}
+	if l.textBuf.Len() > 0 {
+		l.Text = l.textBuf.String()
+	}
+	if l.activeProseBuf.Len() > 0 {
+		l.activeProse = l.activeProseBuf.String()
+	}
+	if l.activeProseFullBuf.Len() > 0 {
+		l.activeProseFull = l.activeProseFullBuf.String()
+	}
 }
 
 func (l *LiveTurnStatus) clone() *LiveTurnStatus {
 	if l == nil {
 		return nil
 	}
-	cp := *l
+	l.syncThoughtLocked()
+	l.syncTextLocked()
+	cp := LiveTurnStatus{
+		TurnID:                   l.TurnID,
+		SessionID:                l.SessionID,
+		Turn:                     l.Turn,
+		StartedAt:                l.StartedAt,
+		ToolCount:                l.ToolCount,
+		LastTool:                 l.LastTool,
+		Text:                     l.Text,
+		SegmentSeq:               l.SegmentSeq,
+		InterimKind:              l.InterimKind,
+		InterimText:              l.InterimText,
+		nextSeq:                  l.nextSeq,
+		needNewline:              l.needNewline,
+		proseSealed:              l.proseSealed,
+		thoughtSealed:            l.thoughtSealed,
+		sawTool:                  l.sawTool,
+		hasStreamedProse:         l.hasStreamedProse,
+		activeProse:              l.activeProse,
+		activeProseFull:          l.activeProseFull,
+		lastSubstantiveProseFull: l.lastSubstantiveProseFull,
+		lastSubstantiveProseSeq:  l.lastSubstantiveProseSeq,
+	}
 	if l.Steps != nil {
 		cp.Steps = append([]LiveTurnStep(nil), l.Steps...)
 	}
@@ -95,8 +156,6 @@ func (l *LiveTurnStatus) clone() *LiveTurnStatus {
 		p := *l.Plan
 		cp.Plan = &p
 	}
-	cp.toolOrder = nil
-	cp.toolCounts = nil
 	return &cp
 }
 
@@ -190,17 +249,22 @@ func (h *Hub) endLiveTurn(lane *botLane) *LiveTurnStatus {
 		return nil
 	}
 	lane.liveMu.Lock()
-	h.flushLiveChunkLocked(lane)
+	evt := h.takeLiveChunkEventLocked(lane)
 	snap := lane.live.clone()
 	lane.live = nil
 	lane.liveChunk = nil
 	lane.liveChunkDirty = false
 	lane.stopLiveTimerLocked()
 	lane.liveMu.Unlock()
+	if evt != nil {
+		h.broadcast(*evt)
+	}
 	return snap
 }
 
 func (l *LiveTurnStatus) archiveCurrentInterimLocked(nowMs int64) {
+	l.syncThoughtLocked()
+	l.syncTextLocked()
 	t := strings.TrimSpace(l.InterimText)
 	if t == "" || l.InterimKind == "" {
 		return
@@ -220,7 +284,7 @@ func (l *LiveTurnStatus) archiveCurrentInterimLocked(nowMs int64) {
 	seg := LiveTurnSegment{
 		Seq:       l.SegmentSeq,
 		Kind:      l.InterimKind,
-		Text:      t,
+		Text:      truncateUTF8(t, liveInterimMaxBytes),
 		CreatedAt: nowMs,
 	}
 	if len(l.Segments) >= liveSegmentsMax {
@@ -228,6 +292,12 @@ func (l *LiveTurnStatus) archiveCurrentInterimLocked(nowMs int64) {
 		l.Segments[len(l.Segments)-1] = seg
 	} else {
 		l.Segments = append(l.Segments, seg)
+	}
+	if len(l.pendingSegments) >= liveSegmentsMax {
+		copy(l.pendingSegments, l.pendingSegments[1:])
+		l.pendingSegments[len(l.pendingSegments)-1] = seg
+	} else {
+		l.pendingSegments = append(l.pendingSegments, seg)
 	}
 }
 
@@ -286,10 +356,10 @@ func (h *Hub) liveSealProse(lane *botLane) {
 	}
 	lane.liveMu.Lock()
 	if lt := lane.live; lt != nil {
-		if lt.Text != "" {
+		if lt.textBuf.Len() > 0 || lt.Text != "" {
 			lt.needNewline = true
 		}
-		if strings.TrimSpace(lt.activeProse) != "" {
+		if strings.TrimSpace(lt.activeProseBuf.String()) != "" {
 			lt.proseSealed = true
 		}
 	}
@@ -300,6 +370,9 @@ func (h *Hub) liveAppendText(lane *botLane, chunk string) {
 	if lane == nil || chunk == "" {
 		return
 	}
+	var toBroadcast [2]*Event
+	nEvents := 0
+
 	lane.liveMu.Lock()
 	lt := lane.live
 	if lt == nil {
@@ -307,15 +380,18 @@ func (h *Hub) liveAppendText(lane *botLane, chunk string) {
 		return
 	}
 	lt.hasStreamedProse = true
-	// Transitioning from sealed pre-tool prose or a thought phase into fresh prose:
-	// flush any buffered prior chunk first, archive the previous interim segment,
-	// and bump SegmentSeq so clients trigger the dust-vaporize swap.
 	if lt.proseSealed || lt.InterimKind == "thought" {
-		h.flushLiveChunkLocked(lane)
+		if evt := h.takeLiveChunkEventLocked(lane); evt != nil {
+			toBroadcast[nEvents] = evt
+			nEvents++
+		}
 		lt.archiveCurrentInterimLocked(h.now().UnixMilli())
 		lt.activeProse = ""
 		lt.activeProseFull = ""
-		lt.activeThoughtRaw = ""
+		lt.activeProseBuf.Reset()
+		lt.activeProseFullBuf.Reset()
+		lt.activeThoughtBuf.Reset()
+		lt.thoughtDirty = false
 		lt.proseSealed = false
 		lt.thoughtSealed = false
 		lt.SegmentSeq++
@@ -328,63 +404,69 @@ func (h *Hub) liveAppendText(lane *botLane, chunk string) {
 
 	if lt.needNewline {
 		lt.needNewline = false
-		if lt.Text != "" && !strings.HasSuffix(lt.Text, "\n") && !strings.HasPrefix(chunk, "\n") {
+		curText := lt.textBuf.String()
+		if curText != "" && !strings.HasSuffix(curText, "\n") && !strings.HasPrefix(chunk, "\n") {
 			chunk = "\n" + chunk
 		}
 	}
-	if rem := liveTextMaxBytes - len(lt.Text); rem > 0 {
+	if rem := liveTextMaxBytes - lt.textBuf.Len(); rem > 0 {
 		if len(chunk) > rem {
-			lt.Text += truncateUTF8(chunk, rem)
+			lt.textBuf.WriteString(truncateUTF8(chunk, rem))
 		} else {
-			lt.Text += chunk
+			lt.textBuf.WriteString(chunk)
 		}
 	}
-	if rem := liveInterimMaxBytes - len(lt.activeProse); rem > 0 {
+	if rem := liveProseMaxBytes - lt.activeProseBuf.Len(); rem > 0 {
 		if len(chunk) > rem {
-			lt.activeProse += truncateUTF8(chunk, rem)
+			lt.activeProseBuf.WriteString(truncateUTF8(chunk, rem))
 		} else {
-			lt.activeProse += chunk
+			lt.activeProseBuf.WriteString(chunk)
 		}
+		lt.InterimText = strings.TrimSpace(lt.activeProseBuf.String())
 	}
-	lt.activeProseFull += chunk
-	lt.InterimText = strings.TrimSpace(lt.activeProse)
+	lt.activeProseFullBuf.WriteString(chunk)
 
 	lane.liveChunk = append(lane.liveChunk, chunk...)
 	lane.liveChunkDirty = true
 	if len(lane.liveChunk) >= liveChunkFlushBytes {
-		h.flushLiveChunkLocked(lane)
+		if evt := h.takeLiveChunkEventLocked(lane); evt != nil {
+			toBroadcast[nEvents] = evt
+			nEvents++
+		}
 	} else if lane.liveTimer == nil {
 		lane.liveTimer = time.AfterFunc(liveChunkFlushDelay, func() {
 			h.flushLiveChunk(lane)
 		})
 	}
 	lane.liveMu.Unlock()
+
+	for i := 0; i < nEvents; i++ {
+		h.broadcast(*toBroadcast[i])
+	}
 }
 
-// liveAppendThought distills streaming thought/reasoning chunks into a concise
-// summary when no prose segment is currently occupying the interim bubble.
 func (h *Hub) liveAppendThought(lane *botLane, chunk string) {
 	if lane == nil || chunk == "" {
 		return
 	}
+	var preEvt *Event
 	lane.liveMu.Lock()
 	lt := lane.live
 	if lt == nil {
 		lane.liveMu.Unlock()
 		return
 	}
-	// Prose takes priority over thought (Scheme B: stay-readable prose stays visible
-	// across tool calls until the next prose segment or final reply arrives).
 	if lt.InterimKind == "prose" {
 		lane.liveMu.Unlock()
 		return
 	}
-	newParagraph := lt.thoughtSealed ||
-		(strings.Contains(chunk, "\n\n") && strings.TrimSpace(lt.InterimText) != "")
+	hasExistingThought := lt.activeThoughtBuf.Len() > 0 || strings.TrimSpace(lt.InterimText) != ""
+	newParagraph := lt.thoughtSealed || (strings.Contains(chunk, "\n\n") && hasExistingThought)
 	if newParagraph {
-		h.flushLiveChunkLocked(lane)
+		preEvt = h.takeLiveChunkEventLocked(lane)
 		lt.archiveCurrentInterimLocked(h.now().UnixMilli())
-		lt.activeThoughtRaw = ""
+		lt.activeThoughtBuf.Reset()
+		lt.thoughtDirty = false
 		lt.thoughtSealed = false
 		lt.SegmentSeq++
 		lt.InterimKind = "thought"
@@ -393,16 +475,13 @@ func (h *Hub) liveAppendThought(lane *botLane, chunk string) {
 		lt.SegmentSeq = 1
 		lt.InterimKind = "thought"
 	}
-	if rem := liveInterimMaxBytes - len(lt.activeThoughtRaw); rem > 0 {
+	if rem := liveInterimMaxBytes - lt.activeThoughtBuf.Len(); rem > 0 {
 		if len(chunk) > rem {
-			lt.activeThoughtRaw += truncateUTF8(chunk, rem)
+			lt.activeThoughtBuf.WriteString(truncateUTF8(chunk, rem))
 		} else {
-			lt.activeThoughtRaw += chunk
+			lt.activeThoughtBuf.WriteString(chunk)
 		}
-	}
-	summary := extractThoughtSummary(lt.activeThoughtRaw)
-	if summary != "" && summary != lt.InterimText {
-		lt.InterimText = summary
+		lt.thoughtDirty = true
 		lane.liveChunkDirty = true
 		if lane.liveTimer == nil {
 			lane.liveTimer = time.AfterFunc(liveChunkFlushDelay, func() {
@@ -411,9 +490,11 @@ func (h *Hub) liveAppendThought(lane *botLane, chunk string) {
 		}
 	}
 	lane.liveMu.Unlock()
+	if preEvt != nil {
+		h.broadcast(*preEvt)
+	}
 }
 
-// emitLivePlan updates the optional checklist/plan progress on the active live turn.
 func (h *Hub) emitLivePlan(lane *botLane, done, total int, current string) {
 	if lane == nil || total <= 0 {
 		return
@@ -434,33 +515,35 @@ func (h *Hub) emitLivePlan(lane *botLane, done, total int, current string) {
 		return
 	}
 	lt.Plan = plan
-	payload := map[string]any{
-		"botId":     lane.bot.ID,
-		"turnId":    lt.TurnID,
-		"sessionId": lt.SessionID,
-		"turn":      lt.Turn,
-		"startedAt": lt.StartedAt,
-		"plan":      plan,
+	evt := Event{
+		Type:  "turn_plan",
+		BotID: lane.bot.ID,
+		Payload: map[string]any{
+			"botId":     lane.bot.ID,
+			"turnId":    lt.TurnID,
+			"sessionId": lt.SessionID,
+			"turn":      lt.Turn,
+			"startedAt": lt.StartedAt,
+			"plan":      plan,
+		},
 	}
-	h.broadcast(Event{
-		Type:    "turn_plan",
-		BotID:   lane.bot.ID,
-		Payload: payload,
-	})
 	lane.liveMu.Unlock()
+	h.broadcast(evt)
 }
 
-// flushLiveChunk broadcasts any pending coalesced turn_chunk event.
 func (h *Hub) flushLiveChunk(lane *botLane) {
 	if lane == nil {
 		return
 	}
 	lane.liveMu.Lock()
-	h.flushLiveChunkLocked(lane)
+	evt := h.takeLiveChunkEventLocked(lane)
 	lane.liveMu.Unlock()
+	if evt != nil {
+		h.broadcast(*evt)
+	}
 }
 
-func (h *Hub) flushLiveChunkLocked(lane *botLane) {
+func (h *Hub) takeLiveChunkEventLocked(lane *botLane) *Event {
 	chunk := lane.liveChunk
 	dirty := lane.liveChunkDirty
 	lane.liveChunk = nil
@@ -468,7 +551,14 @@ func (h *Hub) flushLiveChunkLocked(lane *botLane) {
 	lane.stopLiveTimerLocked()
 	lt := lane.live
 	if lt == nil || (len(chunk) == 0 && !dirty) {
-		return
+		return nil
+	}
+	lt.syncThoughtLocked()
+	if lt.textBuf.Len() > 0 {
+		lt.Text = lt.textBuf.String()
+	}
+	if len(chunk) == 0 && lt.InterimText == "" && len(lt.pendingSegments) == 0 {
+		return nil
 	}
 	payload := map[string]any{
 		"botId":     lane.bot.ID,
@@ -484,18 +574,34 @@ func (h *Hub) flushLiveChunkLocked(lane *botLane) {
 	if lt.InterimKind != "" {
 		payload["interimKind"] = lt.InterimKind
 	}
-	if lt.InterimText != "" {
+	segOrKindChanged := lt.SegmentSeq != lt.lastSentInterimSeq || lt.InterimKind != lt.lastSentInterimKind
+	interimChanged := segOrKindChanged || lt.InterimText != lt.lastSentInterimText
+	includeInterimText := false
+	if lt.InterimText != "" && interimChanged {
+		if lt.InterimKind == "thought" || segOrKindChanged || len(chunk) == 0 {
+			includeInterimText = true
+		}
+	}
+	if includeInterimText {
 		payload["interimText"] = lt.InterimText
 	}
-	if len(lt.Segments) > 0 {
-		payload["segments"] = append([]LiveTurnSegment(nil), lt.Segments...)
+	if interimChanged {
+		lt.lastSentInterimSeq = lt.SegmentSeq
+		lt.lastSentInterimKind = lt.InterimKind
+		lt.lastSentInterimText = lt.InterimText
 	}
-	evt := Event{
+	if len(lt.pendingSegments) > 0 {
+		payload["segments"] = append([]LiveTurnSegment(nil), lt.pendingSegments...)
+		lt.pendingSegments = nil
+	}
+	if len(chunk) == 0 && !includeInterimText && payload["segments"] == nil {
+		return nil
+	}
+	return &Event{
 		Type:    "turn_chunk",
 		BotID:   lane.bot.ID,
 		Payload: payload,
 	}
-	h.broadcast(evt)
 }
 
 func (h *Hub) emitLiveToolStep(lane *botLane, botID, tool string) {
@@ -503,15 +609,17 @@ func (h *Hub) emitLiveToolStep(lane *botLane, botID, tool string) {
 		h.broadcast(Event{
 			Type:    "tool_use",
 			BotID:   botID,
-			Payload: liveToolUsePayload(botID, tool, nil),
+			Payload: liveToolUsePayload(botID, tool, nil, nil),
 		})
 		return
 	}
 	lane.liveMu.Lock()
-	h.flushLiveChunkLocked(lane)
+	preEvt := h.takeLiveChunkEventLocked(lane)
 	var snap *LiveTurnStatus
+	var deltaSegments []LiveTurnSegment
 	if tool != "" && lane.live != nil {
 		lt := lane.live
+		lt.syncThoughtLocked()
 		lt.nextSeq++
 		step := LiveTurnStep{
 			Seq:       lt.nextSeq,
@@ -536,26 +644,34 @@ func (h *Hub) emitLiveToolStep(lane *botLane, botID, tool string) {
 		lt.LastTool = tool
 		lt.Tools = formatToolCounts(lt.toolOrder, lt.toolCounts)
 		lt.sawTool = true
-		if lt.Text != "" {
+		if lt.textBuf.Len() > 0 || lt.Text != "" {
 			lt.needNewline = true
 		}
-		if strings.TrimSpace(lt.activeProse) != "" {
+		if strings.TrimSpace(lt.activeProseBuf.String()) != "" {
 			lt.proseSealed = true
 		}
 		if lt.InterimKind == "thought" && strings.TrimSpace(lt.InterimText) != "" {
 			lt.thoughtSealed = true
 		}
+		if len(lt.pendingSegments) > 0 {
+			deltaSegments = append([]LiveTurnSegment(nil), lt.pendingSegments...)
+			lt.pendingSegments = nil
+		}
 		snap = lt.clone()
 	}
-	h.broadcast(Event{
+	toolEvt := Event{
 		Type:    "tool_use",
 		BotID:   botID,
-		Payload: liveToolUsePayload(botID, tool, snap),
-	})
+		Payload: liveToolUsePayload(botID, tool, snap, deltaSegments),
+	}
 	lane.liveMu.Unlock()
+	if preEvt != nil {
+		h.broadcast(*preEvt)
+	}
+	h.broadcast(toolEvt)
 }
 
-func liveToolUsePayload(botID, tool string, lt *LiveTurnStatus) map[string]any {
+func liveToolUsePayload(botID, tool string, lt *LiveTurnStatus, deltaSegments []LiveTurnSegment) map[string]any {
 	payload := map[string]any{
 		"botId": botID,
 		"tool":  tool,
@@ -579,11 +695,11 @@ func liveToolUsePayload(botID, tool string, lt *LiveTurnStatus) map[string]any {
 	if lt.InterimKind != "" {
 		payload["interimKind"] = lt.InterimKind
 	}
-	if lt.InterimText != "" {
+	if lt.InterimText != "" && (lt.InterimKind == "thought" || len(lt.InterimText) <= liveInterimMaxBytes) {
 		payload["interimText"] = lt.InterimText
 	}
-	if len(lt.Segments) > 0 {
-		payload["segments"] = append([]LiveTurnSegment(nil), lt.Segments...)
+	if len(deltaSegments) > 0 {
+		payload["segments"] = deltaSegments
 	}
 	if lt.Plan != nil {
 		payload["plan"] = lt.Plan
@@ -612,6 +728,15 @@ func (h *Hub) emitLiveToolStepByBot(botID, tool string) {
 	h.emitLiveToolStep(lane, botID, tool)
 }
 
+type taskStreamOp struct {
+	isTool    bool
+	chunk     string
+	toolName  string
+	tools     []string
+	toolCount int
+	createdAt int64
+}
+
 type taskLiveStreamer struct {
 	hub       *Hub
 	run       *activeTaskRun
@@ -625,13 +750,17 @@ type taskLiveStreamer struct {
 	closed         bool
 	pending        []byte
 	timer          *time.Timer
-	liveText       string
+	liveTextBuf    strings.Builder
 	needNewline    bool
 	toolOrder      []string
 	toolCounts     map[string]int
 	toolTotal      int
 	formattedTools []string
 	fallbackSeq    int64
+
+	ops        []taskStreamOp
+	writerWake chan struct{}
+	writerDone chan struct{}
 }
 
 func (h *Hub) newTaskLiveStreamer(task *state.BotTask, deviceID string) *taskLiveStreamer {
@@ -646,13 +775,138 @@ func (h *Hub) newTaskLiveStreamer(task *state.BotTask, deviceID string) *taskLiv
 		deviceID:   deviceID,
 		startedAt:  h.now().UnixMilli(),
 		toolCounts: make(map[string]int),
+		writerWake: make(chan struct{}, 1),
+		writerDone: make(chan struct{}),
 	}
 	if task != nil {
 		s.taskID = task.ID
 		s.botID = task.BotID
 		s.kind = task.Kind
 	}
+	go s.writerLoop()
 	return s
+}
+
+func (s *taskLiveStreamer) signalWriter() {
+	select {
+	case s.writerWake <- struct{}{}:
+	default:
+	}
+}
+
+func (s *taskLiveStreamer) writerLoop() {
+	defer close(s.writerDone)
+	for {
+		s.mu.Lock()
+		ops := s.ops
+		s.ops = nil
+		closed := s.closed
+		s.mu.Unlock()
+
+		if len(ops) > 0 {
+			s.persistAndBroadcastBatch(ops)
+			continue
+		}
+		if closed {
+			return
+		}
+		<-s.writerWake
+	}
+}
+
+func coalesceTaskStreamOps(ops []taskStreamOp) []taskStreamOp {
+	if len(ops) <= 1 {
+		return ops
+	}
+	out := make([]taskStreamOp, 0, len(ops))
+	for _, op := range ops {
+		if !op.isTool && len(out) > 0 && !out[len(out)-1].isTool {
+			out[len(out)-1].chunk += op.chunk
+			out[len(out)-1].createdAt = op.createdAt
+			continue
+		}
+		out = append(out, op)
+	}
+	return out
+}
+
+func (s *taskLiveStreamer) persistAndBroadcastBatch(ops []taskStreamOp) {
+	merged := coalesceTaskStreamOps(ops)
+	if len(merged) == 0 {
+		return
+	}
+	var persisted []state.BotTaskEvent
+	if s.hub != nil && s.hub.store != nil {
+		inputs := make([]state.BotTaskEventInput, 0, len(merged))
+		for _, op := range merged {
+			if op.isTool {
+				inputs = append(inputs, state.BotTaskEventInput{
+					TaskID:    s.taskID,
+					BotID:     s.botID,
+					EventType: state.TaskEventToolUse,
+					Payload:   map[string]any{"tool": op.toolName},
+				})
+			} else {
+				inputs = append(inputs, state.BotTaskEventInput{
+					TaskID:    s.taskID,
+					BotID:     s.botID,
+					EventType: state.TaskEventChunk,
+					Payload:   map[string]any{"chunk": op.chunk},
+				})
+			}
+		}
+		if evs, err := s.hub.store.AppendBotTaskEventsBatch(inputs); err == nil {
+			persisted = evs
+		}
+	}
+	for i, op := range merged {
+		var seq int64
+		if i < len(persisted) && persisted[i].Seq > 0 {
+			seq = persisted[i].Seq
+		} else {
+			s.fallbackSeq++
+			seq = s.fallbackSeq
+		}
+		if op.isTool {
+			payload := map[string]any{
+				"taskId":    s.taskID,
+				"botId":     s.botID,
+				"kind":      s.kind,
+				"tool":      op.toolName,
+				"seq":       seq,
+				"createdAt": op.createdAt,
+				"startedAt": s.startedAt,
+				"tools":     op.tools,
+				"toolCount": op.toolCount,
+			}
+			if s.deviceID != "" {
+				payload["deviceId"] = s.deviceID
+			}
+			s.hub.broadcast(Event{
+				Type:    "task_tool_use",
+				BotID:   s.botID,
+				Payload: payload,
+			})
+		} else {
+			payload := map[string]any{
+				"taskId":    s.taskID,
+				"botId":     s.botID,
+				"kind":      s.kind,
+				"chunk":     op.chunk,
+				"seq":       seq,
+				"createdAt": op.createdAt,
+				"startedAt": s.startedAt,
+			}
+			if s.deviceID != "" {
+				payload["deviceId"] = s.deviceID
+			}
+			s.hub.broadcast(Event{
+				Type:    "task_chunk",
+				BotID:   s.botID,
+				Payload: payload,
+			})
+		}
+	}
 }
 
 func (s *taskLiveStreamer) AppendText(chunk string) {
@@ -666,19 +920,20 @@ func (s *taskLiveStreamer) AppendText(chunk string) {
 	}
 	if s.needNewline {
 		s.needNewline = false
-		if s.liveText != "" && !strings.HasSuffix(s.liveText, "\n") && !strings.HasPrefix(chunk, "\n") {
+		cur := s.liveTextBuf.String()
+		if cur != "" && !strings.HasSuffix(cur, "\n") && !strings.HasPrefix(chunk, "\n") {
 			chunk = "\n" + chunk
 		}
 	}
-	if rem := liveTextMaxBytes - len(s.liveText); rem > 0 {
+	if rem := liveTextMaxBytes - s.liveTextBuf.Len(); rem > 0 {
 		if len(chunk) > rem {
-			s.liveText += truncateUTF8(chunk, rem)
+			s.liveTextBuf.WriteString(truncateUTF8(chunk, rem))
 		} else {
-			s.liveText += chunk
+			s.liveTextBuf.WriteString(chunk)
 		}
 	}
 	if s.run != nil {
-		s.run.setLiveState(s.liveText, s.formattedTools)
+		s.run.setLiveState(s.liveTextBuf.String(), s.formattedTools)
 	}
 	s.pending = append(s.pending, chunk...)
 	if len(s.pending) >= liveChunkFlushBytes {
@@ -710,36 +965,11 @@ func (s *taskLiveStreamer) flushLocked() {
 	}
 	chunk := string(s.pending)
 	s.pending = nil
-
-	var seq int64
-	if s.hub != nil && s.hub.store != nil {
-		if ev, err := s.hub.store.AppendBotTaskEvent(s.taskID, s.botID, state.TaskEventChunk, map[string]any{
-			"chunk": chunk,
-		}); err == nil && ev.Seq > 0 {
-			seq = ev.Seq
-		}
-	}
-	if seq == 0 {
-		s.fallbackSeq++
-		seq = s.fallbackSeq
-	}
-	payload := map[string]any{
-		"taskId":    s.taskID,
-		"botId":     s.botID,
-		"kind":      s.kind,
-		"chunk":     chunk,
-		"seq":       seq,
-		"createdAt": s.hub.now().UnixMilli(),
-		"startedAt": s.startedAt,
-	}
-	if s.deviceID != "" {
-		payload["deviceId"] = s.deviceID
-	}
-	s.hub.broadcast(Event{
-		Type:    "task_chunk",
-		BotID:   s.botID,
-		Payload: payload,
+	s.ops = append(s.ops, taskStreamOp{
+		chunk:     chunk,
+		createdAt: s.hub.now().UnixMilli(),
 	})
+	s.signalWriter()
 }
 
 func (s *taskLiveStreamer) RecordTool(toolName string) {
@@ -759,44 +989,20 @@ func (s *taskLiveStreamer) RecordTool(toolName string) {
 	s.toolCounts[toolName]++
 	s.toolTotal++
 	s.formattedTools = formatToolCounts(s.toolOrder, s.toolCounts)
-	if s.liveText != "" {
+	if s.liveTextBuf.Len() > 0 {
 		s.needNewline = true
 	}
 	if s.run != nil {
-		s.run.setLiveState(s.liveText, s.formattedTools)
+		s.run.setLiveState(s.liveTextBuf.String(), s.formattedTools)
 	}
-
-	var seq int64
-	if s.hub != nil && s.hub.store != nil {
-		if ev, err := s.hub.store.AppendBotTaskEvent(s.taskID, s.botID, state.TaskEventToolUse, map[string]any{
-			"tool": toolName,
-		}); err == nil && ev.Seq > 0 {
-			seq = ev.Seq
-		}
-	}
-	if seq == 0 {
-		s.fallbackSeq++
-		seq = s.fallbackSeq
-	}
-	payload := map[string]any{
-		"taskId":    s.taskID,
-		"botId":     s.botID,
-		"kind":      s.kind,
-		"tool":      toolName,
-		"seq":       seq,
-		"createdAt": s.hub.now().UnixMilli(),
-		"startedAt": s.startedAt,
-		"tools":     append([]string(nil), s.formattedTools...),
-		"toolCount": s.toolTotal,
-	}
-	if s.deviceID != "" {
-		payload["deviceId"] = s.deviceID
-	}
-	s.hub.broadcast(Event{
-		Type:    "task_tool_use",
-		BotID:   s.botID,
-		Payload: payload,
+	s.ops = append(s.ops, taskStreamOp{
+		isTool:    true,
+		toolName:  toolName,
+		tools:     append([]string(nil), s.formattedTools...),
+		toolCount: s.toolTotal,
+		createdAt: s.hub.now().UnixMilli(),
 	})
+	s.signalWriter()
 	s.mu.Unlock()
 }
 
@@ -808,9 +1014,11 @@ func (s *taskLiveStreamer) Close() []string {
 	if !s.closed {
 		s.flushLocked()
 		s.closed = true
+		s.signalWriter()
 	}
 	tools := append([]string(nil), s.formattedTools...)
 	s.mu.Unlock()
+	<-s.writerDone
 	if s.run != nil {
 		s.run.clearLiveState()
 	}
