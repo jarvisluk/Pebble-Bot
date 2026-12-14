@@ -4,14 +4,15 @@ package mesh
 
 import (
 	"net"
-	"syscall"
+
+	"golang.org/x/sys/unix"
 )
 
 func setReuseSocketOptions(fd uintptr) error {
-	if err := syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_REUSEADDR, 1); err != nil {
+	if err := unix.SetsockoptInt(int(fd), unix.SOL_SOCKET, unix.SO_REUSEADDR, 1); err != nil {
 		return err
 	}
-	_ = syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_REUSEPORT, 1)
+	_ = unix.SetsockoptInt(int(fd), unix.SOL_SOCKET, unix.SO_REUSEPORT, 1)
 	return nil
 }
 
@@ -24,7 +25,7 @@ func joinMDNSGroup(conn *net.UDPConn) {
 	if err != nil {
 		return
 	}
-	mreq := &syscall.IPMreq{Multiaddr: [4]byte{224, 0, 0, 251}}
+	mreq := &unix.IPMreq{Multiaddr: [4]byte{224, 0, 0, 251}}
 	_ = raw.Control(func(fd uintptr) {
 		joinedAny := false
 		for _, iface := range ifaces {
@@ -45,7 +46,7 @@ func joinMDNSGroup(conn *net.UDPConn) {
 					continue
 				}
 				copy(mreq.Interface[:], ip4)
-				if syscall.SetsockoptIPMreq(int(fd), syscall.IPPROTO_IP, syscall.IP_ADD_MEMBERSHIP, mreq) == nil {
+				if unix.SetsockoptIPMreq(int(fd), unix.IPPROTO_IP, unix.IP_ADD_MEMBERSHIP, mreq) == nil {
 					joinedAny = true
 				}
 				break
@@ -53,9 +54,9 @@ func joinMDNSGroup(conn *net.UDPConn) {
 		}
 		if !joinedAny {
 			mreq.Interface = [4]byte{0, 0, 0, 0}
-			_ = syscall.SetsockoptIPMreq(int(fd), syscall.IPPROTO_IP, syscall.IP_ADD_MEMBERSHIP, mreq)
+			_ = unix.SetsockoptIPMreq(int(fd), unix.IPPROTO_IP, unix.IP_ADD_MEMBERSHIP, mreq)
 		}
-		_ = syscall.SetsockoptInt(int(fd), syscall.IPPROTO_IP, syscall.IP_MULTICAST_TTL, 255)
-		_ = syscall.SetsockoptInt(int(fd), syscall.IPPROTO_IP, syscall.IP_MULTICAST_LOOP, 1)
+		_ = unix.SetsockoptInt(int(fd), unix.IPPROTO_IP, unix.IP_MULTICAST_TTL, 255)
+		_ = unix.SetsockoptInt(int(fd), unix.IPPROTO_IP, unix.IP_MULTICAST_LOOP, 1)
 	})
 }
