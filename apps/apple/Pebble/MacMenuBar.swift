@@ -132,6 +132,15 @@ final class MacStatusBarController: NSObject, NSMenuDelegate {
         return img
     }
 
+    private func applyAlwaysVisibleImage(_ image: NSImage?, to item: NSMenuItem) {
+        item.image = image
+        guard image != nil else { return }
+        let sel = NSSelectorFromString("setPreferredImageVisibility:")
+        if item.responds(to: sel) {
+            item.setValue(NSNumber(value: 1), forKey: "preferredImageVisibility")
+        }
+    }
+
     private func makeActionItem(
         title: String,
         image: NSImage? = nil,
@@ -146,7 +155,7 @@ final class MacStatusBarController: NSObject, NSMenuDelegate {
             keyEquivalent: keyEquivalent
         )
         item.target = self
-        item.image = image
+        applyAlwaysVisibleImage(image, to: item)
         item.isEnabled = enabled
         item.badge = badge
         let tag = nextTag
@@ -376,7 +385,7 @@ final class MacStatusBarController: NSObject, NSMenuDelegate {
 
         if hub.isConnected && snap.desktopTargets.count > 1 {
             let parent = NSMenuItem(title: hub.t("remoteDesktop"), action: nil, keyEquivalent: "")
-            parent.image = symbolImage("display")
+            applyAlwaysVisibleImage(symbolImage("display"), to: parent)
             let sub = NSMenu()
             sub.autoenablesItems = false
             for target in snap.desktopTargets {
