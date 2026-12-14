@@ -44,6 +44,7 @@ struct ChatView: View {
     @State private var expandResetTask: Task<Void, Never>? = nil
     @State private var takeoverExpanded = false
     @State private var expandedTakeoverId: String? = nil
+    @State private var showSyncIndicator = false
 
     private final class LiveInterimCacheBox {
         var value: (turnId: String, sessionId: String?, turn: Int?, startedAt: Int64?, kind: String, text: String, plan: LiveTurnPlan?, lastTool: String, prevCount: Int, prevLastAssistantId: String?)? = nil
@@ -161,6 +162,10 @@ struct ChatView: View {
     private var bot: BotStatus? { index >= 0 ? hub.bots[index] : nil }
     private var name: String { bot?.displayName ?? botId }
     private var list: [ChatMessage] { hub.msgs[botId] ?? [] }
+    private var isSyncingMessages: Bool { hub.loadingMessageBots.contains(botId) || (!hub.isConnected && hub.connState == .connecting) }
+    private var messageSyncSeq: Int { hub.messageSyncSeq[botId] ?? 0 }
+    private var listTailKey: String { "\(list.count)-\(list.last?.id ?? "")" }
+    private var hasTopPendingScroll: Bool { router.pendingChatScroll?.botId == botId && router.pendingChatScroll?.position == "top" }
     private var botApprovals: [PendingApproval] { hub.approvals.filter { $0.botId == botId } }
     private var botQuestions: [PendingQuestion] { hub.questions.filter { $0.botId == botId } }
     private var botSecrets: [PendingSecretRequest] { hub.secrets.filter { $0.botId == botId } }
@@ -284,11 +289,30 @@ struct ChatView: View {
                 awayFromBottom = false
                 newSinceBaseline = nil
                 scrollCtl.didInitialScroll = false
+                scrollCtl.hasUserScrolledAway = false
                 scrollCtl.suppressAwayUntil = .distantPast
+                showSyncIndicator = false
                 resetHistoryWindow()
+            }
+            .task(id: "\(botId)-\(isSyncingMessages)-\(hub.isConnected)") {
+                guard isSyncingMessages else {
+                    showSyncIndicator = false
+                    return
+                }
+                if !hub.isConnected {
+                    showSyncIndicator = true
+                    return
+                }
+                try? await Task.sleep(for: .milliseconds(120))
+                guard !Task.isCancelled, isSyncingMessages else { return }
+                showSyncIndicator = true
             }
             .task(id: "\(botId)-\(hub.isConnected)") {
                 guard hub.isConnected else { return }
+                try? await hub.loadMessages(botId)
+                guard !Task.isCancelled else { return }
+                _ = try? await hub.fetchBotTasks(botId)
+                _ = try? await hub.fetchBotRipples(botId)
                 commands = []
                 if let list = try? await hub.fetchCommands(botId), !Task.isCancelled {
                     commands = list
@@ -742,6 +766,7 @@ struct ChatView: View {
                 onWillSend: {
                     cancelJumpToLatest()
                     scrollCtl.isPinnedToBottom = true
+                    scrollCtl.hasUserScrolledAway = false
                     scrollCtl.isUserScrolling = false
                     setAwayFromBottom(false)
                     scrollCtl.suppressAwayUntil = Date().addingTimeInterval(0.6)
@@ -760,10 +785,22 @@ struct ChatView: View {
         if allEntries.isEmpty && bot?.isBusy != true && bot?.isCompacting != true && !hasQueued && botQuestions.isEmpty && botSecrets.isEmpty && sendErr.isEmpty {
             GeometryReader { geo in
                 ScrollView(.vertical) {
-                    emptyState(pal)
-                        .frame(maxWidth: .infinity, minHeight: max(0, geo.size.height - 96))
-                        .padding(.horizontal, 24)
-                        .containerRelativeFrame(.horizontal, alignment: .center)
+                    Group {
+                        if isSyncingMessages {
+                            VStack(spacing: 10) {
+                                ProgressView()
+                                Text(hub.t("loading"))
+                                    .font(AppFont.font(.secondary))
+                                    .foregroundStyle(p.mute)
+                            }
+                            .frame(maxWidth: .infinity)
+                        } else {
+                            emptyState(pal)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, minHeight: max(0, geo.size.height - 96))
+                    .padding(.horizontal, 24)
+                    .containerRelativeFrame(.horizontal, alignment: .center)
                 }
                 .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
                 .hubChatTopScrollEdge(fadeColor: composerFade)
@@ -907,6 +944,18 @@ struct ChatView: View {
                     errText: $sendErr
                 )
                 if !sendErr.isEmpty { StatusText(text: sendErr) }
+                if showSyncIndicator {
+                    HStack(spacing: 6) {
+                        Spacer(minLength: 0)
+                        ProgressView()
+                            .controlSize(platformInlineProgressControlSize)
+                        Text(hub.t("loading"))
+                            .font(AppFont.font(.caption))
+                            .foregroundStyle(p.mute)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.vertical, 6)
+                }
                 Color.clear
                     .frame(height: 1)
                     .id("bottom")
@@ -945,6 +994,7 @@ struct ChatView: View {
                 if !scrollCtl.isJumpingToLatest && !isExpandingHistory {
                     if !pinned && Date() < scrollCtl.suppressAwayUntil { return }
                     scrollCtl.isPinnedToBottom = pinned
+                    scrollCtl.hasUserScrolledAway = !pinned
                     if pinned { setAwayFromBottom(false) }
                 }
             },
@@ -979,6 +1029,9 @@ struct ChatView: View {
             onNearTop: { contentHeight, normalizedY in
                 guard hasHiddenEarlier, !scrollCtl.isPinnedToBottom, !scrollCtl.isJumpingToLatest, !isExpandingHistory else { return }
                 expandEarlierRows(totalCount: totalRowCount, contentHeight: contentHeight, normalizedY: normalizedY)
+            },
+            isProgrammaticSettling: {
+                Date() < scrollCtl.suppressAwayUntil
             }
         )
         .overlay(alignment: .bottom) {
@@ -1033,22 +1086,39 @@ struct ChatView: View {
             .onChange(of: userSendSeq) { _, _ in
                 requestScrollToBottom(animated: true, force: true, settleAfterAnimation: true)
             }
-            .onChange(of: list.count) { oldCount, newCount in
+            .onChange(of: listTailKey) { oldKey, _ in
                 if let req = router.pendingChatScroll, req.botId == botId {
                     scrollCtl.didInitialScroll = true
                     applyPendingChatScroll()
-                } else if !scrollCtl.didInitialScroll && newCount > 0 {
+                } else if !scrollCtl.didInitialScroll && !list.isEmpty {
                     performInitialBottomScroll()
-                } else {
-                    let userMsg = newCount > oldCount && list.last?.role == "user"
+                } else if !list.isEmpty {
+                    let oldLastId = oldKey.split(separator: "-", maxSplits: 1).dropFirst().first.map(String.init) ?? ""
+                    let curLastId = list.last?.id ?? ""
+                    let userMsg = !curLastId.isEmpty && curLastId != oldLastId && list.last?.role == "user"
                     if userMsg {
                         scrollCtl.isPinnedToBottom = true
+                        scrollCtl.hasUserScrolledAway = false
                         scrollCtl.isUserScrolling = false
                         setAwayFromBottom(false)
                         scrollCtl.suppressAwayUntil = Date().addingTimeInterval(0.6)
                     }
                     requestScrollToBottom(animated: userMsg, force: userMsg, settleAfterAnimation: userMsg)
                 }
+            }
+            .onChange(of: messageSyncSeq) { _, nextSeq in
+                guard nextSeq > 0, !list.isEmpty else { return }
+                if let req = router.pendingChatScroll, req.botId == botId {
+                    scrollCtl.didInitialScroll = true
+                    applyPendingChatScroll()
+                    return
+                }
+                guard ChatSearchLogic.shouldFollowHistorySync(
+                    hasUserScrolledAway: scrollCtl.hasUserScrolledAway,
+                    hasTopScrollRequest: hasTopPendingScroll,
+                    isSearchingJump: searchJump != nil
+                ) else { return }
+                snapToLatestAfterSync()
             }
             .onChange(of: list.last?.body) { _, _ in
                 requestScrollToBottom(animated: false, force: false)
@@ -1085,11 +1155,19 @@ struct ChatView: View {
             .onChange(of: botId) { _, _ in
                 scrollCtl.cancelAllTasks()
                 scrollCtl.isPinnedToBottom = true
+                scrollCtl.hasUserScrolledAway = false
                 scrollCtl.isUserScrolling = false
                 scrollCtl.didInitialScroll = false
                 scrollCtl.suppressAwayUntil = .distantPast
+                showSyncIndicator = false
                 resetHistoryWindow()
                 resetDepartingInterim()
+                if let req = router.pendingChatScroll, req.botId == botId {
+                    scrollCtl.didInitialScroll = true
+                    applyPendingChatScroll()
+                } else if !list.isEmpty {
+                    performInitialBottomScroll()
+                }
             }
     }
 
@@ -1368,6 +1446,7 @@ struct ChatView: View {
         guard !scrollCtl.didInitialScroll else { return }
         scrollCtl.didInitialScroll = true
         scrollCtl.isPinnedToBottom = true
+        scrollCtl.hasUserScrolledAway = false
         setAwayFromBottom(false)
         scrollCtl.suppressAwayUntil = Date().addingTimeInterval(0.8)
         scrollCtl.cancelAutoScroll()
@@ -1385,12 +1464,38 @@ struct ChatView: View {
         }
     }
 
+    private func snapToLatestAfterSync() {
+        scrollCtl.didInitialScroll = true
+        scrollCtl.isPinnedToBottom = true
+        scrollCtl.hasUserScrolledAway = false
+        scrollCtl.isUserScrolling = false
+        setAwayFromBottom(false)
+        if visibleRowLimit > ChatTimelineWindow.initialLimit {
+            visibleRowLimit = ChatTimelineWindow.initialLimit
+        }
+        scrollCtl.suppressAwayUntil = Date().addingTimeInterval(0.8)
+        scrollCtl.cancelAutoScroll()
+        let targetBot = botId
+        scrollCtl.scrollBottomTask = Task { @MainActor in
+            await Task.yield()
+            guard !Task.isCancelled, botId == targetBot, scrollCtl.isPinnedToBottom, !scrollCtl.isUserScrolling else { return }
+            emitScrollEdge(.bottom, animated: false, force: true)
+            try? await Task.sleep(for: .milliseconds(120))
+            guard !Task.isCancelled, botId == targetBot, scrollCtl.isPinnedToBottom, !scrollCtl.isUserScrolling else { return }
+            emitScrollEdge(.bottom, animated: false, force: true)
+            try? await Task.sleep(for: .milliseconds(220))
+            guard !Task.isCancelled, botId == targetBot, scrollCtl.isPinnedToBottom, !scrollCtl.isUserScrolling else { return }
+            emitScrollEdge(.bottom, animated: false)
+        }
+    }
+
     private func applyPendingChatScroll() {
         guard let req = router.pendingChatScroll, req.botId == botId, !list.isEmpty else { return }
         router.pendingChatScroll = nil
         scrollCtl.didInitialScroll = true
         scrollCtl.cancelAutoScroll()
         scrollCtl.isPinnedToBottom = (req.position != "top")
+        scrollCtl.hasUserScrolledAway = (req.position == "top")
         if req.position != "top" {
             setAwayFromBottom(false)
             scrollCtl.suppressAwayUntil = Date().addingTimeInterval(0.6)
@@ -1637,6 +1742,7 @@ struct ChatView: View {
         scrollCtl.searchScrollTask?.cancel()
         scrollCtl.suppressAwayUntil = .distantPast
         scrollCtl.isPinnedToBottom = false
+        scrollCtl.hasUserScrolledAway = true
         let targetBot = botId
         scrollCtl.searchScrollTask = Task { @MainActor in
             if reduceMotion {
@@ -1700,6 +1806,7 @@ struct ChatView: View {
         scrollCtl.jumpSettleTask?.cancel()
         scrollCtl.isJumpingToLatest = true
         scrollCtl.isPinnedToBottom = true
+        scrollCtl.hasUserScrolledAway = false
         scrollCtl.isUserScrolling = false
         jumpLatestFeedbackSeq += 1
         let seq = jumpLatestFeedbackSeq

@@ -5,6 +5,7 @@ import {
   chatSearchPath,
   countNewSince,
   hitPosition,
+  shouldFollowHistorySync,
   splitHighlight,
   stepHit,
 } from './chatSearch.ts';
@@ -73,4 +74,11 @@ test('countNewSince ignores baseline ids and hidden roles', () => {
   const base = new Set(['a']);
   assert.equal(countNewSince(base, [msg('a'), msg('b'), msg('c', 'context_rotation'), msg('d', 'user')]), 2);
   assert.equal(countNewSince(null, [msg('a')]), 0);
+});
+
+test('shouldFollowHistorySync snaps unless user scrolled away or explicitly jumped', () => {
+  assert.equal(shouldFollowHistorySync(false, false, false), true);
+  assert.equal(shouldFollowHistorySync(true, false, false), false);
+  assert.equal(shouldFollowHistorySync(false, true, false), false);
+  assert.equal(shouldFollowHistorySync(false, false, true), false);
 });

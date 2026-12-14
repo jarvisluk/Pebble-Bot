@@ -63,7 +63,7 @@ internal suspend fun PebbleStore.connectProfileImpl(profile: ServerProfile) {
     if (targetScope != activeCacheScope) {
         cancelAllPersistJobs()
         bots = emptyList()
-        msgs.clear(); last.clear()
+        msgs.clear(); messageSyncSeq.clear(); loadingMessageBots = emptySet(); last.clear()
         hydratedMessageBots.clear(); syncedMessageBots.clear(); messageEtags.clear()
         unread.clear(); tools.clear(); liveTurns.clear(); expandedReplyKeys.clear(); routines.clear()
         tasks.clear(); taskEvents.clear(); taskFetchedSeq.clear(); taskTools.clear(); taskToolSeq.clear(); taskStreamText.clear()
@@ -200,10 +200,12 @@ private suspend fun PebbleStore.connectEndpoint(
         bots = list
         if (!sameScope) {
             cancelAllPersistJobs()
-            msgs.clear(); last.clear()
+            msgs.clear(); messageSyncSeq.clear(); loadingMessageBots = emptySet(); last.clear()
             hydratedMessageBots.clear(); messageEtags.clear()
         } else {
             msgs.keys.toList().filter { it !in validIds }.forEach { msgs.remove(it) }
+            messageSyncSeq.keys.toList().filter { it !in validIds }.forEach { messageSyncSeq.remove(it) }
+            loadingMessageBots = loadingMessageBots.filterTo(HashSet()) { it in validIds }
             last.keys.toList().filter { it !in validIds }.forEach { last.remove(it) }
             hydratedMessageBots.retainAll(validIds)
             messageEtags.keys.retainAll(validIds)
@@ -589,7 +591,7 @@ internal suspend fun PebbleStore.removeServerImpl(id: String) {
         stream.stop()
         PebbleTunnel.stop()
         baseURL = ""; authToken = ""
-        bots = emptyList(); msgs.clear(); last.clear(); tools.clear(); liveTurns.clear(); expandedReplyKeys.clear()
+        bots = emptyList(); msgs.clear(); messageSyncSeq.clear(); loadingMessageBots = emptySet(); last.clear(); tools.clear(); liveTurns.clear(); expandedReplyKeys.clear()
         tasks.clear(); taskEvents.clear(); taskFetchedSeq.clear(); taskTools.clear(); taskToolSeq.clear(); taskStreamText.clear()
         cloneActivity.clear()
         takeovers = emptyList(); questions = emptyList(); secrets = emptyList(); approvals = emptyList()

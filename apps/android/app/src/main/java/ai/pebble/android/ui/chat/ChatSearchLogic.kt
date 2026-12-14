@@ -101,7 +101,7 @@ internal fun lazyIndexForEntry(entryIndex: Int, liveInsertIdx: Int?, entryCount:
 /** Keys rendered after the timeline entries (live card, approvals, questions, errors, padding). */
 internal fun isChatTailKey(key: Any?): Boolean {
     val k = key as? String ?: return false
-    return k == "bottom_pad" || k == "send_err" || k == "busy_indicator" || k == "compacting_indicator" ||
+    return k == "bottom_pad" || k == "sync_indicator" || k == "send_err" || k == "busy_indicator" || k == "compacting_indicator" ||
         k.startsWith("departing_") || k.startsWith("apr_") || k.startsWith("q_")
 }
 
@@ -133,3 +133,9 @@ internal fun shouldShowJumpToLatest(entriesBelow: Int, newCount: Int): Boolean =
     entriesBelow >= 2 || (entriesBelow >= 1 && newCount > 0)
 
 internal fun jumpBadgeLabel(count: Int): String = if (count > 99) "99+" else count.toString()
+
+internal fun shouldFollowHistorySync(
+    hasUserScrolledAway: Boolean,
+    hasTopScrollRequest: Boolean,
+    isSearchJumping: Boolean,
+): Boolean = !hasUserScrolledAway && !hasTopScrollRequest && !isSearchJumping

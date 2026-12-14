@@ -101,3 +101,11 @@ export function countNewSince(baseline: Set<string> | null, messages: ChatMessag
   }
   return n;
 }
+
+export function shouldFollowHistorySync(
+  hasUserScrolledAway: boolean,
+  hasTopScrollRequest: boolean,
+  isSearchJumping: boolean
+): boolean {
+  return !hasUserScrolledAway && !hasTopScrollRequest && !isSearchJumping;
+}

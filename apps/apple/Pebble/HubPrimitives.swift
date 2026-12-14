@@ -347,6 +347,7 @@ struct HubSheetScaffold<Content: View>: View {
 @MainActor
 final class HubChatScrollController {
     var isPinnedToBottom = true
+    var hasUserScrolledAway = false
     var isUserScrolling = false
     var isJumpingToLatest = false
     var didInitialScroll = false
@@ -410,6 +411,7 @@ private struct HubChatScrollObserverModifier: ViewModifier {
     var onUserScrollStart: (() -> Void)? = nil
     var onUserScrollStateChanged: ((Bool) -> Void)? = nil
     var onNearTop: ((Double, Double) -> Void)? = nil
+    var isProgrammaticSettling: (() -> Bool)? = nil
     @State private var obs = HubScrollObserverState()
 
     private func emitPin(_ pinned: Bool) {
@@ -488,6 +490,13 @@ private struct HubChatScrollObserverModifier: ViewModifier {
                         }
                         return
                     }
+                    let heightChanged = oldVal.contentHeightBucket != newVal.contentHeightBucket
+                    let settling = isProgrammaticSettling?() == true
+                    let suppressLayoutUnpin = ChatSearchLogic.shouldIgnoreNonUserGeometryUnpin(
+                        userScrolling: obs.userScrolling,
+                        withinSuppressionWindow: settling,
+                        heightChanged: heightChanged
+                    )
                     let upward = ChatSearchLogic.isUserUpwardScroll(
                         prevHeightBucket: oldVal.contentHeightBucket,
                         nextHeightBucket: newVal.contentHeightBucket,
@@ -500,9 +509,21 @@ private struct HubChatScrollObserverModifier: ViewModifier {
                         resized: resized
                     )
                     if upward {
+                        if suppressLayoutUnpin {
+                            if !resized && newVal.needsBottomSnap {
+                                onContentHeightChanged()
+                            }
+                            return
+                        }
                         onUserScrollStart?()
                         emitPin(false)
                     } else if !newVal.isNearBottom {
+                        if !obs.userScrolling && settling {
+                            if !resized && newVal.needsBottomSnap {
+                                onContentHeightChanged()
+                            }
+                            return
+                        }
                         emitPin(false)
                     } else if newVal.isCloseToBottom && (!obs.userScrolling || newVal.offsetBucket >= oldVal.offsetBucket) {
                         emitPin(true)
@@ -689,7 +710,8 @@ extension View {
         onScrollZoneChanged: ((ChatSearchLogic.ScrollZone) -> Void)? = nil,
         onUserScrollStart: (() -> Void)? = nil,
         onUserScrollStateChanged: ((Bool) -> Void)? = nil,
-        onNearTop: ((Double, Double) -> Void)? = nil
+        onNearTop: ((Double, Double) -> Void)? = nil,
+        isProgrammaticSettling: (() -> Bool)? = nil
     ) -> some View {
         modifier(HubChatScrollObserverModifier(
             onPinChanged: onPinChanged,
@@ -697,7 +719,8 @@ extension View {
             onScrollZoneChanged: onScrollZoneChanged,
             onUserScrollStart: onUserScrollStart,
             onUserScrollStateChanged: onUserScrollStateChanged,
-            onNearTop: onNearTop
+            onNearTop: onNearTop,
+            isProgrammaticSettling: isProgrammaticSettling
         ))
     }
 

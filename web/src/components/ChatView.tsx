@@ -28,7 +28,7 @@ import {
   uploadBotAttachment,
 } from '../lib/api';
 import { orderMessagesForDisplay } from '../lib/chatTimeline';
-import { countNewSince } from '../lib/chatSearch';
+import { countNewSince, shouldFollowHistorySync } from '../lib/chatSearch';
 import { botDraftKey, chatDraftStore } from '../lib/chatDrafts';
 import { useChatDraft, useDraftAttachments } from '../hooks/useChatDraft';
 import { clampPermissionMode, resolveHarnessPermissionModes } from '../lib/composerModel';
@@ -67,6 +67,8 @@ interface ChatViewProps {
   bots: BotStatus[];
   activeBot: BotStatus | undefined;
   messages: ChatMessage[];
+  messageSyncSeq?: number;
+  messagesLoading?: boolean;
   tasks?: BotTask[];
   ripples?: Ripple[];
   taskToolMap?: Record<string, string>;
@@ -141,6 +143,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
   bots,
   activeBot,
   messages,
+  messageSyncSeq = 0,
+  messagesLoading = false,
   tasks = [],
   ripples = [],
   taskToolMap = {},
@@ -227,10 +231,14 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const sending = Boolean(activeBot?.id && (sendingByBot[activeBot.id] ?? 0) > 0);
   const scrollRef = useRef<HTMLDivElement>(null);
   const stickToBottomRef = useRef(true);
+  const userScrolledAwayRef = useRef(false);
   const userTouchingRef = useRef(false);
   const lastTouchYRef = useRef<number | null>(null);
+  const lastScrollHeightRef = useRef(0);
   const appliedScrollSeqRef = useRef(0);
   const suppressAutoBottomUntilRef = useRef(0);
+  const prevSyncSeqRef = useRef(messageSyncSeq);
+  const [showSyncIndicator, setShowSyncIndicator] = useState(false);
   const chatColRef = useRef<HTMLDivElement>(null);
   const composerWrapRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -278,6 +286,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     (id: string) => {
       cancelJumpToBottom();
       stickToBottomRef.current = false;
+      userScrolledAwayRef.current = true;
       suppressAutoBottomUntilRef.current = Date.now() + 1000;
       setJumpRequest((prev) => ({ id, seq: (prev?.seq ?? 0) + 1 }));
     },
@@ -307,8 +316,23 @@ export const ChatView: React.FC<ChatViewProps> = ({
     setJumpRequest(null);
     setAwayFromBottom(false);
     awayBaselineRef.current = null;
+    userScrolledAwayRef.current = false;
+    stickToBottomRef.current = true;
+    lastScrollHeightRef.current = 0;
+    setShowSyncIndicator(false);
     cancelJumpToBottom();
   }, [activeBot?.id, cancelJumpToBottom]);
+
+  useEffect(() => {
+    if (!messagesLoading) {
+      setShowSyncIndicator(false);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setShowSyncIndicator(true);
+    }, 120);
+    return () => window.clearTimeout(timer);
+  }, [activeBot?.id, messagesLoading]);
 
   useEffect(() => {
     const sc = scrollRef.current;
@@ -317,6 +341,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
       if (jumpingToBottomRef.current) cancelJumpToBottom();
       if (e.deltaY < 0) {
         stickToBottomRef.current = false;
+        userScrolledAwayRef.current = true;
       }
     };
     const onTouchStart = (e: TouchEvent) => {
@@ -330,6 +355,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
       if (typeof curY === 'number') {
         if (lastTouchYRef.current !== null && curY > lastTouchYRef.current + 2) {
           stickToBottomRef.current = false;
+          userScrolledAwayRef.current = true;
         }
         lastTouchYRef.current = curY;
       }
@@ -387,6 +413,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     if (!sc) return;
     cancelJumpToBottom();
     stickToBottomRef.current = true;
+    userScrolledAwayRef.current = false;
     suppressAutoBottomUntilRef.current = 0;
     if (awayBaselineRef.current) {
       awayBaselineRef.current = null;
@@ -511,13 +538,25 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const handleScrollContainer = useCallback(() => {
     const sc = scrollRef.current;
     if (!sc) return;
+    const heightChanged = lastScrollHeightRef.current > 0 && sc.scrollHeight !== lastScrollHeightRef.current;
+    lastScrollHeightRef.current = sc.scrollHeight;
     const dist = sc.scrollHeight - sc.scrollTop - sc.clientHeight;
     if (jumpingToBottomRef.current) {
       if (dist < 40) cancelJumpToBottom();
       return;
     }
+    if (heightChanged && stickToBottomRef.current && !userTouchingRef.current && Date.now() > suppressAutoBottomUntilRef.current) {
+      sc.scrollTop = sc.scrollHeight;
+      return;
+    }
     if (Date.now() > suppressAutoBottomUntilRef.current) {
-      stickToBottomRef.current = dist < 96;
+      const nearBottom = dist < 96;
+      stickToBottomRef.current = nearBottom;
+      if (nearBottom) {
+        userScrolledAwayRef.current = false;
+      } else {
+        userScrolledAwayRef.current = true;
+      }
     }
     const composerH = composerWrapRef.current?.offsetHeight ?? 0;
     const visibleH = Math.max(160, sc.clientHeight - composerH);
@@ -539,6 +578,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     const ro = new ResizeObserver(() => {
       if (stickToBottomRef.current && Date.now() > suppressAutoBottomUntilRef.current && !jumpingToBottomRef.current) {
         sc.scrollTop = sc.scrollHeight;
+        lastScrollHeightRef.current = sc.scrollHeight;
       }
       handleScrollContainer();
     });
@@ -557,6 +597,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     suppressAutoBottomUntilRef.current =
       scrollRequest.position === 'top' ? Date.now() + 1000 : 0;
     stickToBottomRef.current = scrollRequest.position !== 'top';
+    userScrolledAwayRef.current = scrollRequest.position === 'top';
 
     let settleTimer = 0;
     const rafId = window.requestAnimationFrame(() => {
@@ -592,13 +633,16 @@ export const ChatView: React.FC<ChatViewProps> = ({
     }
   }, []);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const sc = scrollRef.current;
     if (!sc) return;
     const switchedBot = prevScrolledBotIdRef.current !== activeBot?.id;
     prevScrolledBotIdRef.current = activeBot?.id;
+    const syncUpdated = !switchedBot && messageSyncSeq !== prevSyncSeqRef.current;
+    prevSyncSeqRef.current = messageSyncSeq;
     if (switchedBot) {
       stickToBottomRef.current = true;
+      userScrolledAwayRef.current = false;
       prevLastMsgIdRef.current = undefined;
     }
     const lastMsg = messages.length > 0 ? messages[messages.length - 1] : undefined;
@@ -606,15 +650,53 @@ export const ChatView: React.FC<ChatViewProps> = ({
     prevLastMsgIdRef.current = lastMsg?.id;
     if (isNewUserMsg) {
       stickToBottomRef.current = true;
+      userScrolledAwayRef.current = false;
     }
-    if ((switchedBot || isNewUserMsg || (stickToBottomRef.current && !userTouchingRef.current)) && Date.now() > suppressAutoBottomUntilRef.current) {
+    const hasTopScrollReq = Boolean(
+      scrollRequest && scrollRequest.botId === activeBot?.id && scrollRequest.position === 'top'
+    );
+    const shouldSnapSync =
+      syncUpdated &&
+      shouldFollowHistorySync(
+        userScrolledAwayRef.current,
+        hasTopScrollReq,
+        Boolean(jumpRequest)
+      );
+    if (shouldSnapSync) {
+      stickToBottomRef.current = true;
+      userScrolledAwayRef.current = false;
+      if (awayBaselineRef.current) {
+        awayBaselineRef.current = null;
+        setAwayFromBottom(false);
+      }
+    }
+    let rafId = 0;
+    if (
+      (switchedBot || shouldSnapSync || isNewUserMsg || (stickToBottomRef.current && !userTouchingRef.current)) &&
+      Date.now() > suppressAutoBottomUntilRef.current
+    ) {
       sc.scrollTop = sc.scrollHeight;
+      lastScrollHeightRef.current = sc.scrollHeight;
+      if (switchedBot || shouldSnapSync) {
+        rafId = window.requestAnimationFrame(() => {
+          const cur = scrollRef.current;
+          if (cur && stickToBottomRef.current && !userTouchingRef.current && Date.now() > suppressAutoBottomUntilRef.current) {
+            cur.scrollTop = cur.scrollHeight;
+            lastScrollHeightRef.current = cur.scrollHeight;
+          }
+        });
+      }
     } else {
       handleScrollContainer();
     }
     messages.forEach((m) => seenIds.add(m.id));
+    return () => {
+      if (rafId) window.cancelAnimationFrame(rafId);
+    };
   }, [
     messages,
+    messageSyncSeq,
+    showSyncIndicator,
     approvals.length,
     questions.length,
     secrets.length,
@@ -628,6 +710,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
     liveTurn?.toolCount,
     liveTurn?.steps.length,
     seenIds,
+    scrollRequest,
+    jumpRequest,
     handleScrollContainer,
   ]);
 
@@ -1048,6 +1132,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
             bots={bots}
             activeBot={activeBot}
             messages={messages}
+            messagesLoading={messagesLoading}
+            showSyncIndicator={showSyncIndicator}
             tasks={tasks}
             ripples={ripples}
             taskToolMap={taskToolMap}

@@ -315,6 +315,46 @@ enum ChatSearchTests {
             180,
             "non-growing prepend does not move offset backward"
         )
+        expectEqual(
+            ChatSearchLogic.shouldFollowHistorySync(hasUserScrolledAway: false, hasTopScrollRequest: false, isSearchingJump: false),
+            true,
+            "history sync snaps to bottom when user has not scrolled away"
+        )
+        expectEqual(
+            ChatSearchLogic.shouldFollowHistorySync(hasUserScrolledAway: true, hasTopScrollRequest: false, isSearchingJump: false),
+            false,
+            "history sync respects user who scrolled up to read earlier messages"
+        )
+        expectEqual(
+            ChatSearchLogic.shouldFollowHistorySync(hasUserScrolledAway: false, hasTopScrollRequest: true, isSearchingJump: false),
+            false,
+            "history sync does not override explicit top scroll request"
+        )
+        expectEqual(
+            ChatSearchLogic.shouldFollowHistorySync(hasUserScrolledAway: false, hasTopScrollRequest: false, isSearchingJump: true),
+            false,
+            "history sync does not override active search jump"
+        )
+        expectEqual(
+            ChatSearchLogic.shouldIgnoreNonUserGeometryUnpin(userScrolling: false, withinSuppressionWindow: true, heightChanged: true),
+            true,
+            "layout height replacement during suppression window does not unpin"
+        )
+        expectEqual(
+            ChatSearchLogic.shouldIgnoreNonUserGeometryUnpin(userScrolling: false, withinSuppressionWindow: true, heightChanged: false),
+            false,
+            "wheel scroll at constant height still unpins during suppression window"
+        )
+        expectEqual(
+            ChatSearchLogic.shouldIgnoreNonUserGeometryUnpin(userScrolling: true, withinSuppressionWindow: true, heightChanged: true),
+            false,
+            "active user scrolling always unpins"
+        )
+        expectEqual(
+            ChatSearchLogic.shouldIgnoreNonUserGeometryUnpin(userScrolling: false, withinSuppressionWindow: false, heightChanged: true),
+            false,
+            "expired suppression window allows normal geometry checks"
+        )
 
         print("ChatSearchTests: \(passed) passed, \(failed) failed")
         if failed > 0 {

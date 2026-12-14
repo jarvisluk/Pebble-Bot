@@ -69,6 +69,7 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
+import ai.pebble.android.data.ConnState
 import ai.pebble.android.data.MentionCandidate
 import ai.pebble.android.data.MessageMedia
 import ai.pebble.android.data.PebbleStore
@@ -107,11 +108,16 @@ fun ChatScreen(
     val scope = rememberCoroutineScope()
     val listState = remember(botId) { LazyListState() }
     var didInitialScroll by remember(botId) { mutableStateOf(false) }
+    var isPinnedToBottom by remember(botId) { mutableStateOf(true) }
+    var hasUserScrolledAway by remember(botId) { mutableStateOf(false) }
+    var isProgrammaticScroll by remember(botId) { mutableStateOf(false) }
     var userSendSeq by remember(botId) { mutableStateOf(0) }
     var lastHandledSendSeq by remember(botId) { mutableStateOf(0) }
     var lastHandledMsgId by remember(botId) { mutableStateOf<String?>(null) }
+    var lastHandledSyncSeq by remember(botId) { mutableIntStateOf(store.messageSyncSeq[botId] ?: 0) }
     var layoutSettledSeq by remember(botId) { mutableStateOf(0) }
     var composerHeightPx by remember(botId) { mutableStateOf(0) }
+    var showSyncIndicator by remember(botId) { mutableStateOf(false) }
 
     val draftKey = botDraftKey(botId)
     val textFieldState = remember(draftKey) { TextFieldState(initialText = store.getChatDraft(draftKey)) }
@@ -257,6 +263,24 @@ fun ChatScreen(
     }
     val newCount = if (awayFromLatest) countNewSince(newBaseline, messages) else 0
 
+    val isSyncingMessages = botId in store.loadingMessageBots || (!store.isConnected && store.connState == ConnState.CONNECTING)
+    val messageSyncSeq = store.messageSyncSeq[botId] ?: 0
+
+    LaunchedEffect(botId, isSyncingMessages, store.isConnected) {
+        if (!isSyncingMessages) {
+            showSyncIndicator = false
+            return@LaunchedEffect
+        }
+        if (!store.isConnected) {
+            showSyncIndicator = true
+            return@LaunchedEffect
+        }
+        delay(120)
+        if (isSyncingMessages) {
+            showSyncIndicator = true
+        }
+    }
+
     LaunchedEffect(botId) {
         store.setActiveChat(botId)
         runCatching { store.loadMessages(botId) }
@@ -266,6 +290,9 @@ fun ChatScreen(
 
     LaunchedEffect(botId, store.isConnected) {
         if (!store.isConnected) return@LaunchedEffect
+        runCatching { store.loadMessages(botId) }
+        runCatching { store.fetchBotTasks(botId) }
+        runCatching { store.fetchBotRipples(botId) }
         commands = runCatching { store.fetchCommands(botId) }.getOrDefault(emptyList())
     }
 
@@ -292,9 +319,42 @@ fun ChatScreen(
         return lastVisible >= itemCount - 2
     }
 
+    LaunchedEffect(botId, listState) {
+        var wasUserScrolling = false
+        snapshotFlow { Triple(listState.isScrollInProgress, isNearBottom(), awayFromLatest) }
+            .collect { (scrolling, nearBottom, away) ->
+                if (isProgrammaticScroll || isJumpingToLatest) {
+                    wasUserScrolling = false
+                    return@collect
+                }
+                if (scrolling) {
+                    wasUserScrolling = true
+                    if (!nearBottom || away) {
+                        isPinnedToBottom = false
+                        hasUserScrolledAway = true
+                    } else {
+                        isPinnedToBottom = true
+                        hasUserScrolledAway = false
+                    }
+                } else if (wasUserScrolling) {
+                    wasUserScrolling = false
+                    if (!nearBottom || away) {
+                        isPinnedToBottom = false
+                        hasUserScrolledAway = true
+                    } else {
+                        isPinnedToBottom = true
+                        hasUserScrolledAway = false
+                    }
+                }
+            }
+    }
+
+    val lastEntryId = timelineEntries.lastOrNull()?.id
     LaunchedEffect(
         botId,
         timelineEntries.size,
+        lastEntryId,
+        messageSyncSeq,
         botApprovals.size,
         botQuestions.size,
         botSecrets.size,
@@ -305,10 +365,21 @@ fun ChatScreen(
     ) {
         val req = scrollRequest?.takeIf { it.botId == botId }
         val hasContent = timelineEntries.isNotEmpty() || botApprovals.isNotEmpty() || botQuestions.isNotEmpty() || botSecrets.isNotEmpty() || liveTurn != null
+        val syncUpdated = messageSyncSeq != lastHandledSyncSeq
+        if (syncUpdated) {
+            lastHandledSyncSeq = messageSyncSeq
+        }
         if (!hasContent) return@LaunchedEffect
         if (req?.position == "top") {
             didInitialScroll = true
-            runCatching { listState.scrollToItem(0) }
+            isPinnedToBottom = false
+            hasUserScrolledAway = true
+            isProgrammaticScroll = true
+            try {
+                runCatching { listState.scrollToItem(0) }
+            } finally {
+                isProgrammaticScroll = false
+            }
             return@LaunchedEffect
         }
         val lastIdx = (listState.layoutInfo.totalItemsCount - 1)
@@ -320,12 +391,42 @@ fun ChatScreen(
         }
         val justSent = userSendSeq != lastHandledSendSeq
         lastHandledSendSeq = userSendSeq
-        if (!didInitialScroll) {
+        val shouldSnapAfterSync = syncUpdated && shouldFollowHistorySync(
+            hasUserScrolledAway = hasUserScrolledAway,
+            hasTopScrollRequest = false,
+            isSearchJumping = searchJumpJob?.isActive == true,
+        )
+        if (!didInitialScroll || shouldSnapAfterSync) {
             didInitialScroll = true
-            runCatching { listState.scrollToItem(lastIdx) }
+            isPinnedToBottom = true
+            hasUserScrolledAway = false
+            newBaseline = null
+            isProgrammaticScroll = true
+            try {
+                withFrameNanos { }
+                val targetIdx = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(lastIdx)
+                runCatching { listState.scrollToItem(targetIdx) }
+                withFrameNanos { }
+                val settledIdx = listState.layoutInfo.totalItemsCount - 1
+                if (settledIdx >= 0 && listState.canScrollForward) {
+                    runCatching { listState.scrollToItem(settledIdx) }
+                }
+            } finally {
+                isProgrammaticScroll = false
+            }
         } else if (!listState.isScrollInProgress && !isJumpingToLatest) {
-            if (isNearBottom() || req != null || newUserMsg || justSent) {
-                runCatching { listState.animateScrollToItem(lastIdx) }
+            if (req != null || newUserMsg || justSent) {
+                isPinnedToBottom = true
+                hasUserScrolledAway = false
+                newBaseline = null
+            }
+            if (isPinnedToBottom || req != null || newUserMsg || justSent) {
+                isProgrammaticScroll = true
+                try {
+                    runCatching { listState.animateScrollToItem(lastIdx) }
+                } finally {
+                    isProgrammaticScroll = false
+                }
             }
         }
     }
@@ -343,8 +444,13 @@ fun ChatScreen(
         if (!didInitialScroll || listState.isScrollInProgress || isJumpingToLatest) return@LaunchedEffect
         val itemCount = listState.layoutInfo.totalItemsCount
         if (itemCount <= 0) return@LaunchedEffect
-        if (isNearBottom()) {
-            runCatching { listState.scrollToItem(itemCount - 1) }
+        if (isPinnedToBottom || isNearBottom()) {
+            isProgrammaticScroll = true
+            try {
+                runCatching { listState.scrollToItem(itemCount - 1) }
+            } finally {
+                isProgrammaticScroll = false
+            }
         }
     }
 
@@ -497,6 +603,8 @@ fun ChatScreen(
         jumpToLatestJob?.cancel()
         jumpToLatestJob = null
         isJumpingToLatest = false
+        isPinnedToBottom = false
+        hasUserScrolledAway = true
         searchJumpJob?.cancel()
         searchJumpJob = scope.launch {
             var expanded = false
@@ -538,6 +646,8 @@ fun ChatScreen(
         searchJumpJob = null
         jumpToLatestJob?.cancel()
         isJumpingToLatest = true
+        isPinnedToBottom = true
+        hasUserScrolledAway = false
         newBaseline = null
         jumpToLatestJob = scope.launch {
             try {
@@ -758,6 +868,8 @@ fun ChatScreen(
                     botSecrets = botSecrets,
                     sendErr = sendErr,
                     isEmptyMessages = timelineEntries.isEmpty(),
+                    isSyncingMessages = isSyncingMessages,
+                    showSyncIndicator = showSyncIndicator,
                     onCollabClick = { if (it.isNotEmpty()) collabPeerId = it },
                     onPreviewMedia = { previewMedia = it },
                     onOpenStageRef = { ref -> onOpenStageRef(botId, ref) },

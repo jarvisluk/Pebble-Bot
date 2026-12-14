@@ -234,6 +234,22 @@ enum ChatSearchLogic {
         force || distanceToBottom > tolerance
     }
 
+    static func shouldFollowHistorySync(
+        hasUserScrolledAway: Bool,
+        hasTopScrollRequest: Bool,
+        isSearchingJump: Bool
+    ) -> Bool {
+        !hasUserScrolledAway && !hasTopScrollRequest && !isSearchingJump
+    }
+
+    static func shouldIgnoreNonUserGeometryUnpin(
+        userScrolling: Bool,
+        withinSuppressionWindow: Bool,
+        heightChanged: Bool
+    ) -> Bool {
+        !userScrolling && withinSuppressionWindow && heightChanged
+    }
+
     static func nextAwayFromBottom(current: Bool, zone: ScrollZone) -> Bool {
         switch zone {
         case .far: return true

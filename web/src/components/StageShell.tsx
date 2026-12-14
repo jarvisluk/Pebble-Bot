@@ -65,6 +65,8 @@ interface StageShellProps {
   activeBot?: BotStatus;
   activeBotId: string | null;
   msgsMap: Record<string, ChatMessage[]>;
+  messageSyncSeqMap?: Record<string, number>;
+  loadingMessagesMap?: Record<string, boolean>;
   tasksMap: Record<string, BotTask[]>;
   ripplesMap: Record<string, Ripple[]>;
   taskToolMap: Record<string, string>;
@@ -161,6 +163,8 @@ export const StageShell: React.FC<StageShellProps> = ({
   activeBot,
   activeBotId,
   msgsMap,
+  messageSyncSeqMap,
+  loadingMessagesMap,
   tasksMap,
   ripplesMap,
   taskToolMap,
@@ -419,6 +423,8 @@ export const StageShell: React.FC<StageShellProps> = ({
             bots={bots}
             activeBot={activeBot}
             messages={activeBotId ? msgsMap[activeBotId] || [] : []}
+            messageSyncSeq={activeBotId ? messageSyncSeqMap?.[activeBotId] || 0 : 0}
+            messagesLoading={Boolean(activeBotId && loadingMessagesMap?.[activeBotId])}
             tasks={activeBotId ? tasksMap[activeBotId] || [] : []}
             ripples={activeBotRipples}
             taskToolMap={taskToolMap}
