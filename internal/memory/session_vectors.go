@@ -16,10 +16,156 @@ const (
 	sessionTurnEmbedExcerptMax  = 320
 	sessionTurnEmbedBatchSize   = 16
 	sessionTurnEmbedScanCap     = 2000
+	sessionVecCacheMaxEntries   = 8192
 	sessionTurnDefaultMinScore  = 0.32
 	sessionTurnPreRecallMinSim  = 0.72
 	sessionTurnMaxIndexPerFlush = 64
 )
+
+type cachedSessionVec struct {
+	messageID string
+	sessionID string
+	botID     string
+	turn      int
+	excerpt   string
+	createdAt string
+	vec       []float32
+	norm      float64
+}
+
+type sessionVecCacheSnapshot struct {
+	model    string
+	entries  []cachedSessionVec
+	complete bool
+}
+
+func (s *Store) invalidateSessionVecCache() {
+	if s == nil {
+		return
+	}
+	s.vecCacheMu.Lock()
+	s.sessionVecGen++
+	s.sessionVecCache = nil
+	s.vecCacheMu.Unlock()
+}
+
+func (s *Store) getOrLoadSessionVecCache(ctx context.Context, model string) (*sessionVecCacheSnapshot, error) {
+	model = strings.TrimSpace(model)
+	if s == nil || s.readerDB() == nil || model == "" {
+		return nil, nil
+	}
+	s.vecCacheMu.RLock()
+	if s.sessionVecCache != nil && s.sessionVecCache.model == model {
+		snap := s.sessionVecCache
+		s.vecCacheMu.RUnlock()
+		return snap, nil
+	}
+	gen := s.sessionVecGen
+	s.vecCacheMu.RUnlock()
+
+	snap, err := s.loadSessionVecCacheFromDB(ctx, model)
+	if err != nil {
+		return nil, err
+	}
+
+	s.vecCacheMu.Lock()
+	if s.sessionVecGen == gen {
+		s.sessionVecCache = snap
+	}
+	s.vecCacheMu.Unlock()
+	return snap, nil
+}
+
+func (s *Store) loadSessionVecCacheFromDB(ctx context.Context, model string) (*sessionVecCacheSnapshot, error) {
+	rdb := s.readerDB()
+	if rdb == nil {
+		return nil, nil
+	}
+	rows, err := rdb.QueryContext(ctx, `
+		SELECT e.msg_uid, e.session_id, e.bot_id, e.turn, e.excerpt, e.vector, e.created_at
+		FROM session_turn_embeddings e
+		WHERE e.model = ?
+		ORDER BY e.created_at DESC
+		LIMIT ?
+	`, model, sessionVecCacheMaxEntries+1)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var entries []cachedSessionVec
+	complete := true
+	for rows.Next() {
+		if len(entries) >= sessionVecCacheMaxEntries {
+			complete = false
+			break
+		}
+		var (
+			item   cachedSessionVec
+			rawVec []byte
+		)
+		if rows.Scan(&item.messageID, &item.sessionID, &item.botID, &item.turn, &item.excerpt, &rawVec, &item.createdAt) != nil {
+			continue
+		}
+		vec := DecodeFloat32s(rawVec)
+		if len(vec) == 0 {
+			continue
+		}
+		item.vec = vec
+		item.norm = vecNorm(vec)
+		entries = append(entries, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return &sessionVecCacheSnapshot{
+		model:    model,
+		entries:  entries,
+		complete: complete,
+	}, nil
+}
+
+func (s *Store) lookupSessionTurnHashes(ctx context.Context, model string, msgUIDs []string) (map[string]string, error) {
+	if len(msgUIDs) == 0 || s == nil || s.readerDB() == nil {
+		return nil, nil
+	}
+	out := make(map[string]string, len(msgUIDs))
+	const chunkSize = 400
+	for start := 0; start < len(msgUIDs); start += chunkSize {
+		end := start + chunkSize
+		if end > len(msgUIDs) {
+			end = len(msgUIDs)
+		}
+		chunk := msgUIDs[start:end]
+		ph := make([]string, len(chunk))
+		args := make([]any, 0, len(chunk)+1)
+		args = append(args, model)
+		for i, uid := range chunk {
+			ph[i] = "?"
+			args = append(args, uid)
+		}
+		rows, err := s.readerDB().QueryContext(ctx, `
+			SELECT msg_uid, content_hash
+			FROM session_turn_embeddings
+			WHERE model = ? AND msg_uid IN (`+strings.Join(ph, ",")+`)
+		`, args...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var uid, hash string
+			if rows.Scan(&uid, &hash) == nil {
+				out[uid] = hash
+			}
+		}
+		rErr := rows.Err()
+		_ = rows.Close()
+		if rErr != nil {
+			return nil, rErr
+		}
+	}
+	return out, nil
+}
 
 type SessionVectorSearchOpts struct {
 	Query            string
@@ -176,8 +322,9 @@ func (s *Store) IndexSessionTurns(ctx context.Context, botID, sessionID string, 
 		excerpt   string
 		createdAt string
 	}
-	var pending []pendingItem
-	for i := len(order) - 1; i >= 0 && len(pending) < maxTurns; i-- {
+	candidates := make([]pendingItem, 0, len(order))
+	candidateUIDs := make([]string, 0, len(order))
+	for i := len(order) - 1; i >= 0; i-- {
 		doc := byKey[order[i]]
 		body := trimRunesCompact(strings.Join(doc.parts, "\n"), sessionTurnEmbedMaxRunes)
 		if utf8.RuneCountInString(body) < 12 {
@@ -185,22 +332,11 @@ func (s *Store) IndexSessionTurns(ctx context.Context, botID, sessionID string, 
 		}
 		sum := sha256.Sum256([]byte(body))
 		hashHex := hex.EncodeToString(sum[:16])
-
-		var existingHash string
-		err := s.readerDB().QueryRowContext(ctx, `
-			SELECT content_hash FROM session_turn_embeddings
-			WHERE msg_uid = ? AND model = ?
-			LIMIT 1
-		`, doc.msgUID, model).Scan(&existingHash)
-		if err == nil && existingHash == hashHex {
-			continue
-		}
-
 		excerpt := doc.excerpt
 		if excerpt == "" {
 			excerpt = trimRunesCompact(body, sessionTurnEmbedExcerptMax)
 		}
-		pending = append(pending, pendingItem{
+		candidates = append(candidates, pendingItem{
 			msgUID:    doc.msgUID,
 			sessionID: doc.sessionID,
 			botID:     doc.botID,
@@ -210,6 +346,26 @@ func (s *Store) IndexSessionTurns(ctx context.Context, botID, sessionID string, 
 			excerpt:   excerpt,
 			createdAt: doc.createdAt,
 		})
+		candidateUIDs = append(candidateUIDs, doc.msgUID)
+	}
+	if len(candidates) == 0 {
+		return 0, nil
+	}
+
+	existingHashes, err := s.lookupSessionTurnHashes(ctx, model, candidateUIDs)
+	if err != nil {
+		return 0, err
+	}
+
+	pending := make([]pendingItem, 0, min(len(candidates), maxTurns))
+	for _, cand := range candidates {
+		if existingHashes[cand.msgUID] == cand.hash {
+			continue
+		}
+		pending = append(pending, cand)
+		if len(pending) >= maxTurns {
+			break
+		}
 	}
 	if len(pending) == 0 {
 		return 0, nil
@@ -229,12 +385,19 @@ func (s *Store) IndexSessionTurns(ctx context.Context, botID, sessionID string, 
 		}
 		vecs, err := client.Embed(ctx, inputs)
 		if err != nil {
+			if indexed > 0 {
+				s.invalidateSessionVecCache()
+			}
 			return indexed, err
 		}
 		tx, err := s.db.BeginTx(ctx, nil)
 		if err != nil {
+			if indexed > 0 {
+				s.invalidateSessionVecCache()
+			}
 			return indexed, err
 		}
+		batchWritten := 0
 		for i, item := range batch {
 			if i >= len(vecs) || len(vecs[i]) == 0 {
 				continue
@@ -258,13 +421,23 @@ func (s *Store) IndexSessionTurns(ctx context.Context, botID, sessionID string, 
 			`, item.msgUID, item.sessionID, item.botID, item.turn, model, item.hash,
 				item.excerpt, len(vecs[i]), rawVec, item.createdAt, nowStr); err != nil {
 				_ = tx.Rollback()
+				if indexed > 0 {
+					s.invalidateSessionVecCache()
+				}
 				return indexed, err
 			}
-			indexed++
+			batchWritten++
 		}
 		if err := tx.Commit(); err != nil {
+			if indexed > 0 {
+				s.invalidateSessionVecCache()
+			}
 			return indexed, err
 		}
+		indexed += batchWritten
+	}
+	if indexed > 0 {
+		s.invalidateSessionVecCache()
 	}
 	return indexed, nil
 }
@@ -303,6 +476,121 @@ func (s *Store) SearchHistoryVector(ctx context.Context, opts SessionVectorSearc
 		minScore = sessionTurnDefaultMinScore
 	}
 
+	if snap, snapErr := s.getOrLoadSessionVecCache(ctx, model); snapErr == nil && snap != nil {
+		if hits, ok := scanSessionVecCache(snap, qVec, qNorm, opts, limit, minScore); ok {
+			return hits, nil
+		}
+	}
+
+	return s.searchHistoryVectorSQL(ctx, model, qVec, qNorm, opts, limit, minScore)
+}
+
+func scanSessionVecCache(
+	snap *sessionVecCacheSnapshot,
+	qVec []float32,
+	qNorm float64,
+	opts SessionVectorSearchOpts,
+	limit int,
+	minScore float64,
+) ([]SessionVectorHit, bool) {
+	botID := strings.TrimSpace(opts.BotID)
+	if botID == "*" {
+		botID = ""
+	}
+	sid := strings.TrimSpace(opts.SessionID)
+	exSid := strings.TrimSpace(opts.ExcludeSessionID)
+	after := strings.TrimSpace(opts.After)
+	before := strings.TrimSpace(opts.Before)
+	hasSQLFilters := botID != "" || len(opts.ExcludedBotIDs) > 0 || sid != "" || exSid != "" || after != "" || before != ""
+
+	var excludedBots map[string]struct{}
+	if len(opts.ExcludedBotIDs) > 0 {
+		excludedBots = make(map[string]struct{}, len(opts.ExcludedBotIDs))
+		for _, id := range opts.ExcludedBotIDs {
+			excludedBots[id] = struct{}{}
+		}
+	}
+
+	var hits []SessionVectorHit
+	matched := 0
+	for i := range snap.entries {
+		e := &snap.entries[i]
+		if botID != "" && e.botID != botID {
+			continue
+		}
+		if len(excludedBots) > 0 {
+			if _, skip := excludedBots[e.botID]; skip {
+				continue
+			}
+		}
+		if sid != "" && e.sessionID != sid {
+			continue
+		}
+		if exSid != "" && e.sessionID == exSid {
+			continue
+		}
+		if after != "" && e.createdAt < after {
+			if snap.complete {
+				break
+			}
+			continue
+		}
+		if before != "" && e.createdAt >= before {
+			continue
+		}
+		matched++
+		if len(opts.ExcludeMsgIDs) > 0 {
+			if _, skip := opts.ExcludeMsgIDs[e.messageID]; skip {
+				if matched >= sessionTurnEmbedScanCap {
+					break
+				}
+				continue
+			}
+		}
+		if len(e.vec) == len(qVec) && e.norm > 0 {
+			sim := cosineSimilarityWithNorms(qVec, qNorm, e.vec, e.norm)
+			if sim >= minScore {
+				hits = append(hits, SessionVectorHit{
+					MessageID: e.messageID,
+					SessionID: e.sessionID,
+					BotID:     e.botID,
+					Turn:      e.turn,
+					Excerpt:   e.excerpt,
+					Score:     math.Round(sim*10000) / 10000,
+					CreatedAt: e.createdAt,
+				})
+			}
+		}
+		if matched >= sessionTurnEmbedScanCap {
+			break
+		}
+	}
+
+	if !snap.complete && hasSQLFilters && matched < sessionTurnEmbedScanCap {
+		return nil, false
+	}
+
+	sort.Slice(hits, func(i, j int) bool {
+		if hits[i].Score != hits[j].Score {
+			return hits[i].Score > hits[j].Score
+		}
+		return hits[i].CreatedAt > hits[j].CreatedAt
+	})
+	if len(hits) > limit {
+		hits = hits[:limit]
+	}
+	return hits, true
+}
+
+func (s *Store) searchHistoryVectorSQL(
+	ctx context.Context,
+	model string,
+	qVec []float32,
+	qNorm float64,
+	opts SessionVectorSearchOpts,
+	limit int,
+	minScore float64,
+) ([]SessionVectorHit, error) {
 	where := []string{"e.model = ?"}
 	args := []any{model}
 	if botID := strings.TrimSpace(opts.BotID); botID != "" && botID != "*" {

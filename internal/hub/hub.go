@@ -311,7 +311,9 @@ type Hub struct {
 
 	subsMu         sync.Mutex
 	subs           map[uint64]chan Event
+	subList        []chan Event
 	sseSubs        map[uint64]*sseSubscription
+	sseSubCount    atomic.Int32
 	sseSubCap      int
 	subSeq         atomic.Uint64
 	hubEpoch       string
@@ -933,6 +935,7 @@ func (h *Hub) SubscribeSince(since uint64, replay bool) (uint64, <-chan Event, [
 		}
 	}
 	h.subs[id] = ch
+	h.subList = append(h.subList, ch)
 	h.subsMu.Unlock()
 	return id, ch, missed
 }
@@ -958,7 +961,13 @@ func (h *Hub) collectMissedRingEntriesLocked(since uint64) []eventRingEntry {
 	}
 	entries := make([]eventRingEntry, 0, n-start)
 	for i := start; i < n; i++ {
-		entries = append(entries, h.eventRing[(h.eventRingHead+i)%ringLen])
+		pos := (h.eventRingHead + i) % ringLen
+		if h.eventRing[pos].wire == nil {
+			if encoded, err := EncodeSSEFrameWithEpoch(h.hubEpoch, h.eventRing[pos].evt); err == nil {
+				h.eventRing[pos].wire = encoded
+			}
+		}
+		entries = append(entries, h.eventRing[pos])
 	}
 	return entries
 }
@@ -1023,6 +1032,7 @@ func (h *Hub) SubscribeSSESince(since uint64, replay bool) (uint64, <-chan SSEFr
 		h.sseSubs = make(map[uint64]*sseSubscription)
 	}
 	h.sseSubs[id] = sub
+	h.sseSubCount.Store(int32(len(h.sseSubs)))
 	h.subsMu.Unlock()
 	missed := materializeMissedSSE(epoch, entries)
 	return id, sub.ch, missed
@@ -1072,6 +1082,7 @@ func (h *Hub) SubscribeSSEWithResume(lastEventID string) (uint64, <-chan SSEFram
 		h.sseSubs = make(map[uint64]*sseSubscription)
 	}
 	h.sseSubs[id] = sub
+	h.sseSubCount.Store(int32(len(h.sseSubs)))
 	h.subsMu.Unlock()
 
 	if res.NeedsResync {
@@ -1091,10 +1102,20 @@ func (h *Hub) Unsubscribe(id uint64) {
 	h.subsMu.Lock()
 	if ch, ok := h.subs[id]; ok {
 		delete(h.subs, id)
+		for i, c := range h.subList {
+			if c == ch {
+				last := len(h.subList) - 1
+				h.subList[i] = h.subList[last]
+				h.subList[last] = nil
+				h.subList = h.subList[:last]
+				break
+			}
+		}
 		close(ch)
 	}
 	if sub, ok := h.sseSubs[id]; ok {
 		delete(h.sseSubs, id)
+		h.sseSubCount.Store(int32(len(h.sseSubs)))
 		close(sub.ch)
 	}
 	h.subsMu.Unlock()
@@ -1124,14 +1145,20 @@ func (h *Hub) enrichBroadcastEvent(evt *Event) {
 
 func (h *Hub) broadcast(evt Event) {
 	h.enrichBroadcastEvent(&evt)
-	bodySuffix, preErr := preMarshalEventSuffix(evt)
+	var (
+		bodySuffix []byte
+		preErr     error
+	)
+	if h.sseSubCount.Load() > 0 {
+		bodySuffix, preErr = preMarshalEventSuffix(evt)
+	}
 
 	h.subsMu.Lock()
 	h.eventSeq++
 	evt.Seq = h.eventSeq
 	var wire []byte
-	if len(h.sseSubs) > 0 || h.eventRingCap > 0 {
-		if preErr == nil {
+	if len(h.sseSubs) > 0 {
+		if bodySuffix != nil && preErr == nil {
 			wire = buildSSEFrameFromSuffix(h.hubEpoch, evt.Seq, evt.Type, bodySuffix)
 		} else if encoded, err := EncodeSSEFrameWithEpoch(h.hubEpoch, evt); err == nil {
 			wire = encoded
@@ -1148,7 +1175,7 @@ func (h *Hub) broadcast(evt Event) {
 			h.eventRingCount = h.eventRingCap
 		}
 	}
-	for _, ch := range h.subs {
+	for _, ch := range h.subList {
 		select {
 		case ch <- evt:
 		default:
@@ -1156,6 +1183,7 @@ func (h *Hub) broadcast(evt Event) {
 	}
 	if len(wire) > 0 {
 		frame := SSEFrame{Seq: evt.Seq, Wire: wire}
+		dropped := false
 		for subID, sub := range h.sseSubs {
 			select {
 			case sub.ch <- frame:
@@ -1163,7 +1191,11 @@ func (h *Hub) broadcast(evt Event) {
 				delete(h.sseSubs, subID)
 				close(sub.dropCh)
 				close(sub.ch)
+				dropped = true
 			}
+		}
+		if dropped {
+			h.sseSubCount.Store(int32(len(h.sseSubs)))
 		}
 	}
 	h.subsMu.Unlock()

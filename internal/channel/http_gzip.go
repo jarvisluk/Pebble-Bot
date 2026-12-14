@@ -21,6 +21,12 @@ var gzipWriterPool = sync.Pool{
 	},
 }
 
+var gzipResponseWriterPool = sync.Pool{
+	New: func() any {
+		return &gzipResponseWriter{}
+	},
+}
+
 func acceptsGzip(header string) bool {
 	if header == "" {
 		return false
@@ -142,6 +148,7 @@ type gzipResponseWriter struct {
 	decided     bool
 	compressing bool
 	buf         []byte
+	inlineBuf   [gzipMinBytes]byte
 	gz          *gzip.Writer
 }
 
@@ -173,6 +180,9 @@ func (w *gzipResponseWriter) enableGzip() {
 	addVaryAcceptEncoding(h)
 	h.Set("Content-Encoding", "gzip")
 	h.Del("Content-Length")
+	if etag := strings.TrimSpace(h.Get("ETag")); strings.HasPrefix(etag, `"`) {
+		h.Set("ETag", "W/"+etag)
+	}
 	status := w.status
 	if status == 0 {
 		status = http.StatusOK
@@ -266,17 +276,20 @@ func (w *gzipResponseWriter) close() {
 		w.gz.Reset(io.Discard)
 		gzipWriterPool.Put(w.gz)
 		w.gz = nil
-		return
-	}
-	if !w.decided {
+	} else if !w.decided {
 		if w.wroteHeader {
 			w.ResponseWriter.WriteHeader(w.status)
 		}
 		if len(w.buf) > 0 {
 			_, _ = w.ResponseWriter.Write(w.buf)
-			w.buf = nil
 		}
 	}
+	w.ResponseWriter = nil
+	w.buf = nil
+	w.status = 0
+	w.wroteHeader = false
+	w.decided = false
+	w.compressing = false
 }
 
 func withGzip(next http.Handler) http.Handler {
@@ -286,8 +299,13 @@ func withGzip(next http.Handler) http.Handler {
 			return
 		}
 		addVaryAcceptEncoding(w.Header())
-		gw := &gzipResponseWriter{ResponseWriter: w}
-		defer gw.close()
+		gw := gzipResponseWriterPool.Get().(*gzipResponseWriter)
+		gw.ResponseWriter = w
+		gw.buf = gw.inlineBuf[:0]
+		defer func() {
+			gw.close()
+			gzipResponseWriterPool.Put(gw)
+		}()
 		next.ServeHTTP(gw, r)
 	})
 }

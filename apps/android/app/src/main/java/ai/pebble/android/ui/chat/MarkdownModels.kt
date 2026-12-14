@@ -75,7 +75,17 @@ object MarkdownParser {
             size > PARSE_CACHE_MAX
     }
 
-    fun sanitizeHtml(src: String): String = unsafeBlockHtmlRegex.replace(src, "")
+    private data class StreamParseEntry(
+        val prefix: String,
+        val blocks: List<MarkdownBlock>,
+        val lastChar: Char,
+    )
+
+    private const val STREAM_CACHE_MAX = 16
+    private val streamCache = ArrayList<StreamParseEntry>(STREAM_CACHE_MAX)
+
+    fun sanitizeHtml(src: String): String =
+        if (!src.contains('<')) src else unsafeBlockHtmlRegex.replace(src, "")
 
     fun parse(src: String, useCache: Boolean = true): List<MarkdownBlock> {
         if (useCache) {
@@ -83,14 +93,136 @@ object MarkdownParser {
                 parseCache[src]?.let { return it }
             }
         }
-        val cleaned = sanitizeHtml(src.replace("\r\n", "\n"))
-        val parsed = parseUncached(cleaned, useCache = useCache)
-        if (useCache) {
-            synchronized(parseCache) {
-                parseCache[src] = parsed
-            }
+        val normalized = if (src.contains("\r\n")) src.replace("\r\n", "\n") else src
+        val cleaned = sanitizeHtml(normalized)
+        if (!useCache) {
+            return parseStreaming(cleaned)
+        }
+        val parsed = parseUncached(cleaned, useCache = true)
+        synchronized(parseCache) {
+            parseCache[src] = parsed
         }
         return parsed
+    }
+
+    private fun findSafeStreamingSplitOffset(cleaned: String, startOffset: Int): Int {
+        val n = cleaned.length
+        var pos = startOffset
+        var safeSplit = startOffset
+        var fenceChar = '\u0000'
+        var fenceLen = 0
+        var mathCloseDelim: String? = null
+        var inDetails = false
+
+        while (pos < n) {
+            val nl = cleaned.indexOf('\n', pos)
+            if (nl == -1) break
+            val trimmed = cleaned.substring(pos, nl).trim()
+            val nextPos = nl + 1
+
+            if (fenceLen > 0) {
+                if (isFenceClose(trimmed, fenceChar, fenceLen)) {
+                    fenceLen = 0
+                }
+            } else if (mathCloseDelim != null) {
+                if (trimmed.endsWith(mathCloseDelim)) {
+                    mathCloseDelim = null
+                }
+            } else if (inDetails) {
+                if (detailsCloseRegex.containsMatchIn(trimmed)) {
+                    inDetails = false
+                }
+            } else if (trimmed.isEmpty()) {
+                safeSplit = nextPos
+            } else {
+                val fence = matchFenceStart(trimmed)
+                if (fence != null) {
+                    fenceChar = fence.first
+                    fenceLen = fence.second
+                } else if (trimmed.startsWith("$$") || trimmed.startsWith("\\[")) {
+                    val closeDelim = if (trimmed.startsWith("$$")) "$$" else "\\]"
+                    if (!(trimmed.length > 4 && trimmed.endsWith(closeDelim))) {
+                        mathCloseDelim = closeDelim
+                    }
+                } else if (trimmed[0] == '<' && detailsOpenRegex.find(trimmed) != null) {
+                    if (!detailsCloseRegex.containsMatchIn(trimmed)) {
+                        inDetails = true
+                    }
+                }
+            }
+
+            pos = nextPos
+        }
+
+        return safeSplit
+    }
+
+    private fun parseStreaming(cleaned: String): List<MarkdownBlock> {
+        var matchedIdx = -1
+        var matchedEntry: StreamParseEntry? = null
+        synchronized(streamCache) {
+            var bestLen = -1
+            for (i in streamCache.indices) {
+                val e = streamCache[i]
+                val pLen = e.prefix.length
+                if (
+                    pLen > bestLen &&
+                    cleaned.length >= pLen &&
+                    cleaned[pLen - 1] == e.lastChar &&
+                    cleaned.startsWith(e.prefix)
+                ) {
+                    matchedIdx = i
+                    matchedEntry = e
+                    bestLen = pLen
+                }
+            }
+        }
+
+        val baseOffset = matchedEntry?.prefix?.length ?: 0
+        val baseBlocks = matchedEntry?.blocks ?: emptyList()
+        val nextSplit = findSafeStreamingSplitOffset(cleaned, baseOffset)
+
+        val stableBlocks = if (nextSplit > baseOffset) {
+            val delta = cleaned.substring(baseOffset, nextSplit)
+            val deltaBlocks = parseUncached(delta, useCache = false)
+            val combined = ArrayList<MarkdownBlock>(baseBlocks.size + deltaBlocks.size).apply {
+                addAll(baseBlocks)
+                addAll(deltaBlocks)
+            }
+            val newPrefix = cleaned.substring(0, nextSplit)
+            val newEntry = StreamParseEntry(newPrefix, combined, newPrefix[newPrefix.lastIndex])
+            synchronized(streamCache) {
+                val prevPrefix = matchedEntry?.prefix
+                if (prevPrefix != null) {
+                    streamCache.removeAll { it.prefix == prevPrefix }
+                } else if (streamCache.size >= STREAM_CACHE_MAX) {
+                    streamCache.removeAt(streamCache.lastIndex)
+                }
+                streamCache.add(0, newEntry)
+            }
+            combined
+        } else {
+            if (matchedIdx > 0 && matchedEntry != null) {
+                synchronized(streamCache) {
+                    val curIdx = streamCache.indexOfFirst { it.prefix == matchedEntry!!.prefix }
+                    if (curIdx > 0) {
+                        val hit = streamCache.removeAt(curIdx)
+                        streamCache.add(0, hit)
+                    }
+                }
+            }
+            baseBlocks
+        }
+
+        if (nextSplit >= cleaned.length) return stableBlocks
+        val tail = cleaned.substring(nextSplit)
+        if (tail.isEmpty()) return stableBlocks
+        val tailBlocks = parseUncached(tail, useCache = false)
+        if (stableBlocks.isEmpty()) return tailBlocks
+        return ArrayList<MarkdownBlock>(stableBlocks.size + tailBlocks.size).apply {
+            addAll(stableBlocks)
+            addAll(tailBlocks)
+        }
     }
 
     private fun parseUncached(cleaned: String, useCache: Boolean): List<MarkdownBlock> {

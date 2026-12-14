@@ -8,6 +8,7 @@ import java.util.concurrent.ConcurrentHashMap
 class KeyedStateMap<V : Any> : MutableMap<String, V> {
     private val slots = ConcurrentHashMap<String, MutableState<V?>>()
     private val structureVersion = mutableIntStateOf(0)
+    private val activeCount = mutableIntStateOf(0)
 
     private fun slot(key: String): MutableState<V?> =
         slots.computeIfAbsent(key) { mutableStateOf(null) }
@@ -22,22 +23,24 @@ class KeyedStateMap<V : Any> : MutableMap<String, V> {
         if (prev == value) return prev
         s.value = value
         if (prev == null) {
+            activeCount.intValue += 1
             structureVersion.intValue += 1
         }
         return prev
     }
 
     override fun putAll(from: Map<out String, V>) {
-        var added = false
+        var added = 0
         for ((k, v) in from) {
             val s = slot(k)
             val prev = s.value
             if (prev != v) {
                 s.value = v
-                if (prev == null) added = true
+                if (prev == null) added += 1
             }
         }
-        if (added) {
+        if (added > 0) {
+            activeCount.intValue += added
             structureVersion.intValue += 1
         }
     }
@@ -46,6 +49,7 @@ class KeyedStateMap<V : Any> : MutableMap<String, V> {
         val s = slots[key] ?: return null
         val prev = s.value ?: return null
         s.value = null
+        activeCount.intValue = (activeCount.intValue - 1).coerceAtLeast(0)
         structureVersion.intValue += 1
         return prev
     }
@@ -59,29 +63,15 @@ class KeyedStateMap<V : Any> : MutableMap<String, V> {
             }
         }
         if (removed) {
+            activeCount.intValue = 0
             structureVersion.intValue += 1
         }
     }
 
     override val size: Int
-        get() {
-            @Suppress("UNUSED_VARIABLE")
-            val ver = structureVersion.intValue
-            var count = 0
-            for (s in slots.values) {
-                if (s.value != null) count += 1
-            }
-            return count
-        }
+        get() = activeCount.intValue
 
-    override fun isEmpty(): Boolean {
-        @Suppress("UNUSED_VARIABLE")
-        val ver = structureVersion.intValue
-        for (s in slots.values) {
-            if (s.value != null) return false
-        }
-        return true
-    }
+    override fun isEmpty(): Boolean = activeCount.intValue == 0
 
     override fun containsValue(value: V): Boolean {
         @Suppress("UNUSED_VARIABLE")

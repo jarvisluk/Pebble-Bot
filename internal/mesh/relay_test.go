@@ -267,6 +267,10 @@ func TestWSSRelayAuthHealthzReconnectAndSlowReceiver(t *testing.T) {
 	for i := 0; i < 8; i++ {
 		_ = sender.Send(ctx, idB.PeerID, []byte(fmt.Sprintf("msg-%d", i)))
 	}
+	dropDeadline := time.Now().Add(2 * time.Second)
+	for slowWSS.Stats().PacketsDropped == 0 && time.Now().Before(dropDeadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
 	if slowWSS.Stats().PacketsDropped == 0 {
 		t.Fatalf("expected PacketsDropped > 0 when target peer offline")
 	}

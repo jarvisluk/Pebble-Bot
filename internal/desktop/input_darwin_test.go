@@ -210,3 +210,42 @@ func TestMacOSNativeInputDragScrollSplitKeyAndUnicodeChunks(t *testing.T) {
 		t.Fatalf("decoded unicode chunks = %q, want %q", got, payload)
 	}
 }
+
+func TestMacOSNativeTextSplitsNewlinesAndTabs(t *testing.T) {
+	trusted := true
+	_, _, keys, uni := withMockMacNativeOps(t, &trusted)
+
+	if err := injectMacOSNativeInput(context.Background(), UnifiedInput{
+		Kind: "text",
+		Text: "line1\r\nline2\t你好\nend",
+	}); err != nil {
+		t.Fatalf("text with control chars: %v", err)
+	}
+	if len(*keys) != 6 {
+		t.Fatalf("expected 6 key events (Return, Tab, Return down+up), got %+v", *keys)
+	}
+	if (*keys)[0].keyCode != 0x24 || (*keys)[2].keyCode != 0x30 || (*keys)[4].keyCode != 0x24 {
+		t.Fatalf("unexpected control keyCodes: %+v", *keys)
+	}
+	var gotParts []string
+	for _, ch := range *uni {
+		gotParts = append(gotParts, string(utf16.Decode(ch)))
+	}
+	if strings.Join(gotParts, "|") != "line1|line2|你好|end" {
+		t.Fatalf("unexpected unicode segments: %v", gotParts)
+	}
+}
+
+func TestResolveClipboardEnvEnsuresUTF8OnDarwin(t *testing.T) {
+	env := ResolveClipboardEnv([]string{"LANG=C"})
+	hasUTF8 := false
+	for _, kv := range env {
+		if strings.HasPrefix(kv, "LC_CTYPE=") && strings.Contains(strings.ToUpper(kv), "UTF-8") {
+			hasUTF8 = true
+			break
+		}
+	}
+	if !hasUTF8 {
+		t.Fatalf("expected UTF-8 LC_CTYPE in darwin clipboard env, got %v", env)
+	}
+}

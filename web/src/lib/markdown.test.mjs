@@ -178,3 +178,50 @@ test('renderMarkdownHtml handles CRLF, uncached mode, dense angle brackets, and 
   assert.ok(hd.includes('<b>bold</b>'));
   assert.ok(hd.includes('<a href="https://example.com" target="_blank" rel="noopener noreferrer">link</a>'));
 });
+
+test('renderMarkdownHtml streaming incremental prefix cache matches full render byte-for-byte', () => {
+  const doc = [
+    '# Streaming Report',
+    '',
+    'Paragraph with **bold** and `code` and $x^2 + y^2$.',
+    '',
+    '```ts',
+    'function demo() {',
+    '',
+    '  return 42;',
+    '}',
+    '```',
+    '',
+    '$$',
+    '\\frac{a}{b}',
+    '',
+    '+ c',
+    '$$',
+    '',
+    '<details open>',
+    '<summary>More</summary>',
+    '',
+    '- item 1',
+    '- item 2',
+    '</details>',
+    '',
+    '| A | B |',
+    '| --- | ---: |',
+    '| 1 | 2 |',
+    '',
+    '> quoted line 1',
+    '> quoted line 2',
+    '',
+    'Final paragraph.',
+  ].join('\n');
+
+  for (let len = 1; len <= doc.length; len += 7) {
+    const prefix = doc.slice(0, len);
+    const streamed = renderMarkdownHtml(prefix, 'Copy', { details: 'Details', run: 'Run' }, { uncached: true });
+    const full = renderMarkdownHtml(prefix, 'Copy', { details: 'Details', run: 'Run' });
+    assert.equal(streamed, full, `mismatch at streaming prefix length ${len}`);
+  }
+  const streamedEnd = renderMarkdownHtml(doc, 'Copy', { details: 'Details', run: 'Run' }, { uncached: true });
+  const fullEnd = renderMarkdownHtml(doc, 'Copy', { details: 'Details', run: 'Run' });
+  assert.equal(streamedEnd, fullEnd);
+});

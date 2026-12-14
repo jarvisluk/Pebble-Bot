@@ -63,11 +63,36 @@ class PerformancePrimitivesTest {
         assertTrue(observedByA.intersect(writtenByA).isNotEmpty())
 
         assertEquals(setOf("botA", "botB", "botC"), map.keys)
+
+        // Verify size/isEmpty do not subscribe to per-key value updates.
+        val observedBySize = HashSet<Any>()
+        val snapSize = Snapshot.takeSnapshot(readObserver = { observedBySize.add(it) })
+        try {
+            snapSize.enter {
+                assertEquals(3, map.size)
+                assertFalse(map.isEmpty())
+            }
+        } finally {
+            snapSize.dispose()
+        }
+        val writtenValueOnly = HashSet<Any>()
+        val snapValueOnly = Snapshot.takeMutableSnapshot(writeObserver = { writtenValueOnly.add(it) })
+        try {
+            snapValueOnly.enter {
+                map["botB"] = "b3"
+            }
+            snapValueOnly.apply().check()
+        } finally {
+            snapValueOnly.dispose()
+        }
+        assertTrue(observedBySize.intersect(writtenValueOnly).isEmpty())
+
         assertEquals("v2", map.remove("botA"))
         assertNull(map["botA"])
         assertFalse(map.containsKey("botA"))
         assertEquals(2, map.size)
         map.clear()
+        assertEquals(0, map.size)
         assertTrue(map.isEmpty())
     }
 

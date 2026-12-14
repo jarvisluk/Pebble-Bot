@@ -334,3 +334,43 @@ func BenchmarkBotMessagesGzip200(b *testing.B) {
 	b.ReportMetric(float64(gzBytes), "gz_bytes")
 	b.ReportMetric(float64(rawBytes)/float64(gzBytes), "ratio_x")
 }
+
+func TestGzipWeakensStrongETagAndMatchesIfNoneMatch(t *testing.T) {
+	payload := strings.Repeat(`{"msg":"hello world from pebble gzip pool test"},`, 40)
+	h := withGzip(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		const etag = `"m-bot-epoch-1-200"`
+		w.Header().Set("ETag", etag)
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		if etagMatches(r.Header.Get("If-None-Match"), etag) {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, payload)
+	}))
+
+	req1 := httptest.NewRequest(http.MethodGet, "/api/bots/a/messages", nil)
+	req1.Header.Set("Accept-Encoding", "gzip")
+	rec1 := httptest.NewRecorder()
+	h.ServeHTTP(rec1, req1)
+	if rec1.Code != http.StatusOK {
+		t.Fatalf("first status = %d, want 200", rec1.Code)
+	}
+	if rec1.Header().Get("Content-Encoding") != "gzip" {
+		t.Fatalf("Content-Encoding = %q, want gzip", rec1.Header().Get("Content-Encoding"))
+	}
+	gotETag := rec1.Header().Get("ETag")
+	if gotETag != `W/"m-bot-epoch-1-200"` {
+		t.Fatalf("ETag = %q, want weak ETag W/\"m-bot-epoch-1-200\"", gotETag)
+	}
+
+	req2 := httptest.NewRequest(http.MethodGet, "/api/bots/a/messages", nil)
+	req2.Header.Set("Accept-Encoding", "gzip")
+	req2.Header.Set("If-None-Match", gotETag)
+	rec2 := httptest.NewRecorder()
+	h.ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusNotModified {
+		t.Fatalf("second status = %d, want 304", rec2.Code)
+	}
+}
+

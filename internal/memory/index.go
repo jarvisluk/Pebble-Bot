@@ -29,6 +29,13 @@ type diskSyncSnapshot struct {
 	rootExists bool
 	dirs       []trackedDir
 	files      []trackedFile
+	watcher    *kqueueWatcher
+}
+
+func (d *diskSyncSnapshot) close() {
+	if d != nil && d.watcher != nil {
+		d.watcher.close()
+	}
 }
 
 func (d *diskSyncSnapshot) isClean() bool {
@@ -38,6 +45,9 @@ func (d *diskSyncSnapshot) isClean() bool {
 	if !d.rootExists {
 		_, err := os.Lstat(d.rootPath)
 		return os.IsNotExist(err)
+	}
+	if d.watcher != nil {
+		return d.watcher.isClean()
 	}
 	for _, dir := range d.dirs {
 		info, err := os.Lstat(dir.absPath)
@@ -260,7 +270,7 @@ func (s *Store) syncFromDiskLocked(ctx context.Context) (SyncStats, error) {
 		}
 		stats.Deleted++
 	}
-	s.diskCache.Store(snap)
+	s.swapDiskCache(snap)
 	return stats, nil
 }
 
@@ -407,7 +417,7 @@ func (s *Store) reindexAtomicLocked(ctx context.Context) (SyncStats, error) {
 		return SyncStats{}, err
 	}
 	s.invalidateVecCache()
-	s.diskCache.Store(snap)
+	s.swapDiskCache(snap)
 	return stats, nil
 }
 
@@ -415,7 +425,7 @@ func (s *Store) syncSingleFileLocked(ctx context.Context, absPath string) error 
 	if s.db == nil {
 		return nil
 	}
-	s.diskCache.Store(nil)
+	s.swapDiskCache(nil)
 	info, err := os.Stat(absPath)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -699,6 +709,7 @@ func (s *Store) discoverMemoryFilesWithDirs() ([]diskFileMeta, *diskSyncSnapshot
 			rootExists: true,
 			dirs:       dirs,
 			files:      trackedFiles,
+			watcher:    newDiskWatcher(dirs, trackedFiles),
 		}
 	}
 	return out, snap, nil
@@ -860,9 +871,20 @@ func (s *Store) recordAccess(ctx context.Context, docIDs []string) {
 		return err
 	}
 
+	bumpCache := func() {
+		s.vecCacheMu.RLock()
+		snap := s.searchCache
+		s.vecCacheMu.RUnlock()
+		if snap != nil {
+			snap.bumpAccessCounts(unique)
+		}
+	}
+
 	const maxBatch = 200
 	if len(unique) <= maxBatch {
-		_ = execBatch(s.db, unique)
+		if execBatch(s.db, unique) == nil {
+			bumpCache()
+		}
 		return
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -876,5 +898,7 @@ func (s *Store) recordAccess(ctx context.Context, docIDs []string) {
 			return
 		}
 	}
-	_ = tx.Commit()
+	if tx.Commit() == nil {
+		bumpCache()
+	}
 }

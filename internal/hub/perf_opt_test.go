@@ -181,3 +181,30 @@ func BenchmarkListTasks50(b *testing.B) {
 		}
 	})
 }
+
+func TestTaskPlacementCacheInvalidateAndEvictGenerationalSafety(t *testing.T) {
+	st := newHubExecPlaneState()
+	putTaskPlacementCacheLocked(st, "hot-task", cachedTaskPlacement{
+		rec:   taskPlacementRecord{Decision: execplane.PlacementDecision{SelectedHarness: "v1"}},
+		found: true,
+	})
+	delete(st.taskPlacements, "hot-task")
+	putTaskPlacementCacheLocked(st, "hot-task", cachedTaskPlacement{
+		rec:   taskPlacementRecord{Decision: execplane.PlacementDecision{SelectedHarness: "v2"}},
+		found: true,
+	})
+	for i := 0; i < maxCachedTaskPlacements-1; i++ {
+		putTaskPlacementCacheLocked(st, fmt.Sprintf("fill-%d", i), cachedTaskPlacement{found: true})
+	}
+	got, ok := st.taskPlacements["hot-task"]
+	if !ok || got.rec.Decision.SelectedHarness != "v2" {
+		t.Fatalf("hot-task was prematurely evicted by stale order entry: ok=%v got=%+v", ok, got)
+	}
+	if len(st.taskPlacements) > maxCachedTaskPlacements {
+		t.Fatalf("cache size exceeded cap: %d > %d", len(st.taskPlacements), maxCachedTaskPlacements)
+	}
+	if len(st.taskPlacementOrder) > maxCachedTaskPlacements*2 {
+		t.Fatalf("taskPlacementOrder failed to compact: len=%d", len(st.taskPlacementOrder))
+	}
+}
+

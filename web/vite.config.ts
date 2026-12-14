@@ -21,6 +21,19 @@ export default defineConfig({
     emptyOutDir: true,
     assetsDir: 'assets',
     reportCompressedSize: false,
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (id.includes('node_modules/react/') || id.includes('node_modules/react-dom/')) {
+            return 'react-vendor';
+          }
+          if (id.includes('node_modules/@xterm/')) {
+            return 'xterm-vendor';
+          }
+          return undefined;
+        },
+      },
+    },
   },
   server: {
     proxy: {

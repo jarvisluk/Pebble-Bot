@@ -49,9 +49,11 @@ struct MarkdownText: View {
     }
 
     var body: some View {
+        let blocks = Self.parse(text, useCache: !isStreaming)
+        let lastIdx = blocks.count - 1
         VStack(alignment: .leading, spacing: 8) {
-            ForEach(Array(Self.parse(text, useCache: !isStreaming).enumerated()), id: \.offset) { _, b in
-                block(b)
+            ForEach(Array(blocks.enumerated()), id: \.offset) { idx, b in
+                block(b, useInlineCache: !isStreaming || idx < lastIdx)
             }
         }
         .textSelection(.enabled)
@@ -65,7 +67,7 @@ struct MarkdownText: View {
     }
 
     @ViewBuilder
-    private func block(_ b: Block) -> some View {
+    private func block(_ b: Block, useInlineCache: Bool) -> some View {
         let fg = color ?? p.text
         let fgTag: UInt8 = color == nil ? 1 : 0
         switch b {
@@ -77,13 +79,13 @@ struct MarkdownText: View {
             DetailsBlockView(summary: summary, initiallyOpen: isOpen) {
                 VStack(alignment: .leading, spacing: 8) {
                     ForEach(Array(inner.enumerated()), id: \.offset) { _, sub in
-                        AnyView(block(sub))
+                        AnyView(block(sub, useInlineCache: useInlineCache))
                     }
                 }
             }
         case let .heading(level, t):
             let role: AppFont.Role = level == 1 ? .hero : level == 2 ? .title : level == 3 ? .cardTitle : .body
-            inline(t, baseColor: level >= 5 ? p.text2 : fg, colorTag: level >= 5 ? 2 : fgTag)
+            inline(t, baseColor: level >= 5 ? p.text2 : fg, colorTag: level >= 5 ? 2 : fgTag, useCache: useInlineCache)
                 .font(AppFont.font(role, weight: .bold))
                 .foregroundStyle(level >= 5 ? p.text2 : fg)
         case .rule:
@@ -93,7 +95,7 @@ struct MarkdownText: View {
                 ForEach(0..<max(1, min(level, 4)), id: \.self) { _ in
                     RoundedRectangle(cornerRadius: 2).fill(p.s3).frame(width: 3)
                 }
-                inline(t, baseColor: p.text2, colorTag: 2)
+                inline(t, baseColor: p.text2, colorTag: 2, useCache: useInlineCache)
                     .font(AppFont.font(.body))
                     .foregroundStyle(p.text2)
                     .lineSpacing(4)
@@ -101,7 +103,7 @@ struct MarkdownText: View {
             .fixedSize(horizontal: false, vertical: true)
         case let .table(headers, aligns, rows):
             TableBlockView(headers: headers, aligns: aligns, rows: rows, inlineBuilder: { cellText, bold in
-                inline(cellText, baseColor: fg, colorTag: fgTag)
+                inline(cellText, baseColor: fg, colorTag: fgTag, useCache: useInlineCache)
                     .font(AppFont.font(.secondary, weight: bold ? .semibold : .regular))
                     .foregroundStyle(fg)
             })
@@ -118,7 +120,7 @@ struct MarkdownText: View {
                                 .foregroundStyle(p.mute)
                                 .monospacedDigit()
                         }
-                        inline(item.text, baseColor: item.task && item.checked ? p.text2 : fg, colorTag: item.task && item.checked ? 2 : fgTag)
+                        inline(item.text, baseColor: item.task && item.checked ? p.text2 : fg, colorTag: item.task && item.checked ? 2 : fgTag, useCache: useInlineCache)
                             .foregroundStyle(item.task && item.checked ? p.text2 : fg)
                             .strikethrough(item.task && item.checked)
                     }
@@ -131,14 +133,14 @@ struct MarkdownText: View {
                 Text("[\(id)]")
                     .font(AppFont.font(.caption, weight: .semibold))
                     .foregroundStyle(p.mute)
-                inline(t, baseColor: p.text2, colorTag: 2)
+                inline(t, baseColor: p.text2, colorTag: 2, useCache: useInlineCache)
                     .font(AppFont.font(.caption))
                     .foregroundStyle(p.text2)
             }
         case let .image(alt, urlStr):
             MarkdownImageView(alt: alt, urlString: urlStr)
         case let .para(t):
-            inline(t, baseColor: fg, colorTag: fgTag)
+            inline(t, baseColor: fg, colorTag: fgTag, useCache: useInlineCache)
                 .font(AppFont.font(.body))
                 .foregroundStyle(fg)
                 .lineSpacing(4)
@@ -160,8 +162,8 @@ struct MarkdownText: View {
         firstRange(rx, in: s) != nil
     }
 
-    private func inline(_ s: String, baseColor: Color, colorTag: UInt8) -> Text {
+    private func inline(_ s: String, baseColor: Color, colorTag: UInt8, useCache: Bool) -> Text {
         let mathSize = AppFont.scaledPointSize(.body, for: dynamicTypeSize)
-        return Text(Self.buildInlineAttributed(s, palette: p, baseColor: baseColor, mathBaseSize: mathSize, colorTag: colorTag, useCache: !isStreaming))
+        return Text(Self.buildInlineAttributed(s, palette: p, baseColor: baseColor, mathBaseSize: mathSize, colorTag: colorTag, useCache: useCache))
     }
 }

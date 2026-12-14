@@ -143,3 +143,169 @@ func TestHasDailyRunOnDateInLocationAndCompletedSlotKey(t *testing.T) {
 		t.Fatal("ok run must satisfy HasCompletedRoutineSlotKey")
 	}
 }
+
+func TestCountRoutineErrorsMatchesPerRoutineQueries(t *testing.T) {
+	t.Parallel()
+	st, err := NewStore(filepath.Join(t.TempDir(), "sessions.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	_, _ = st.RecordRoutineRun(RoutineRun{BotID: "ops", RoutineID: "r1", Status: "error", StartedAt: "2026-12-12T01:00:00Z"})
+	_, _ = st.RecordRoutineRun(RoutineRun{BotID: "ops", RoutineID: "r1", Status: "ok", StartedAt: "2026-12-12T02:00:00Z"})
+
+	_, _ = st.RecordRoutineRun(RoutineRun{BotID: "ops", RoutineID: "r2", Status: "ok", StartedAt: "2026-12-12T01:00:00Z"})
+	_, _ = st.RecordRoutineRun(RoutineRun{BotID: "ops", RoutineID: "r2", Status: "error", StartedAt: "2026-12-12T02:00:00Z"})
+
+	_, _ = st.RecordRoutineRun(RoutineRun{BotID: "ops", RoutineID: "r3", Status: "ok", StartedAt: "2026-12-12T02:00:00Z"})
+	_ = st.UpsertRoutineWatchState(RoutineWatchState{BotID: "ops", RoutineID: "r3", LastExitCode: 1})
+
+	_, _ = st.RecordRoutineRun(RoutineRun{BotID: "ops", RoutineID: "r4", Status: "error", StartedAt: "2026-12-12T02:00:00Z"})
+	_ = st.UpsertRoutineWatchState(RoutineWatchState{BotID: "ops", RoutineID: "r4", LastExitCode: 2})
+
+	_ = st.UpsertRoutineWatchState(RoutineWatchState{BotID: "ops", RoutineID: "r5", LastExitCode: 0})
+
+	got := st.CountRoutineErrors("ops", []string{"r1", "r2", "r3", "r4", "r5", "r2"}, []string{"r3", "r4", "r5"})
+	if got != 3 {
+		t.Fatalf("CountRoutineErrors = %d, want 3 (r2, r3, r4)", got)
+	}
+	gotNoWatch := st.CountRoutineErrors("ops", []string{"r1", "r2", "r3", "r4", "r5"}, nil)
+	if gotNoWatch != 2 {
+		t.Fatalf("CountRoutineErrors(no watch) = %d, want 2 (r2, r4)", gotNoWatch)
+	}
+}
+
+func TestMarkMessagesBotReadBatchedPreservesOrderAndIdempotency(t *testing.T) {
+	t.Parallel()
+	st, err := NewStore(filepath.Join(t.TempDir(), "sessions.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	var ids []string
+	for i := 0; i < 10; i++ {
+		m, err := st.AppendMessage(ChatMessage{BotID: "ops", Role: "user", From: "user", Text: "msg"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, m.ID)
+	}
+	first, err := st.MarkMessagesBotRead(ids[:3], "2026-12-13T00:00:00Z")
+	if err != nil || len(first) != 3 {
+		t.Fatalf("first batch: len=%d err=%v", len(first), err)
+	}
+	req := append([]string{"", ids[1]}, ids...)
+	req = append(req, ids[9])
+	second, err := st.MarkMessagesBotRead(req, "2026-12-13T01:00:00Z")
+	if err != nil {
+		t.Fatalf("second batch err: %v", err)
+	}
+	if len(second) != 7 {
+		t.Fatalf("second batch len=%d, want 7", len(second))
+	}
+	for i, m := range second {
+		if m.ID != ids[i+3] {
+			t.Fatalf("order mismatch at %d: got %s want %s", i, m.ID, ids[i+3])
+		}
+		if m.BotReadAt == "" {
+			t.Fatalf("expected bot_read_at populated for %s", m.ID)
+		}
+	}
+}
+
+func BenchmarkCountRoutineErrorsBatchedVsLoop(b *testing.B) {
+	st, err := NewStore(filepath.Join(b.TempDir(), "sessions.json"))
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer st.Close()
+
+	const numRoutines = 30
+	routineIDs := make([]string, numRoutines)
+	watchIDs := make([]string, 0, numRoutines/2)
+	for i := 0; i < numRoutines; i++ {
+		rid := "routine_" + string(rune('a'+i%26)) + "_" + time.Duration(i).String()
+		routineIDs[i] = rid
+		for j := 0; j < 5; j++ {
+			status := "ok"
+			if i%5 == 0 && j == 4 {
+				status = "error"
+			}
+			_, _ = st.RecordRoutineRun(RoutineRun{
+				BotID:     "ops",
+				RoutineID: rid,
+				Status:    status,
+				StartedAt: time.Date(2026, 12, 12, 0, j, 0, 0, time.UTC).Format(time.RFC3339),
+			})
+		}
+		if i%2 == 0 {
+			watchIDs = append(watchIDs, rid)
+			exitCode := 0
+			if i%6 == 0 {
+				exitCode = 1
+			}
+			_ = st.UpsertRoutineWatchState(RoutineWatchState{BotID: "ops", RoutineID: rid, LastExitCode: exitCode})
+		}
+	}
+
+	b.Run("PerRoutineLoop", func(b *testing.B) {
+		for i := 0; i < b.N; i++ {
+			count := 0
+			for idx, rid := range routineIDs {
+				failed := false
+				if lr, ok := st.LatestRoutineRun("ops", rid); ok && lr.Status == "error" {
+					failed = true
+				}
+				if !failed && idx%2 == 0 {
+					if ws, ok := st.GetRoutineWatchState("ops", rid); ok && ws.LastExitCode != 0 {
+						failed = true
+					}
+				}
+				if failed {
+					count++
+				}
+			}
+			if count == 0 {
+				b.Fatal("expected errors")
+			}
+		}
+	})
+
+	b.Run("BatchedCountRoutineErrors", func(b *testing.B) {
+		for i := 0; i < b.N; i++ {
+			count := st.CountRoutineErrors("ops", routineIDs, watchIDs)
+			if count == 0 {
+				b.Fatal("expected errors")
+			}
+		}
+	})
+}
+
+func BenchmarkMarkMessagesBotReadBatch50(b *testing.B) {
+	st, err := NewStore(filepath.Join(b.TempDir(), "sessions.json"))
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer st.Close()
+
+	const batchSize = 50
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		b.StopTimer()
+		ids := make([]string, batchSize)
+		for j := 0; j < batchSize; j++ {
+			m, err := st.AppendMessage(ChatMessage{BotID: "ops", Role: "user", From: "user", Text: "bench"})
+			if err != nil {
+				b.Fatal(err)
+			}
+			ids[j] = m.ID
+		}
+		b.StartTimer()
+		updated, err := st.MarkMessagesBotRead(ids, "2026-12-13T00:00:00Z")
+		if err != nil || len(updated) != batchSize {
+			b.Fatalf("MarkMessagesBotRead: len=%d err=%v", len(updated), err)
+		}
+	}
+}

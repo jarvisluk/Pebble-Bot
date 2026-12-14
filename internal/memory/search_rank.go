@@ -123,8 +123,17 @@ func (s *Store) rankAndRerank(ctx context.Context, cands map[string]*searchCandi
 }
 
 func (s *Store) loadAccessCounts(ctx context.Context, cands map[string]*searchCandidate) map[string]int {
+	if len(cands) == 0 {
+		return make(map[string]int)
+	}
+	s.vecCacheMu.RLock()
+	snap := s.searchCache
+	s.vecCacheMu.RUnlock()
+	if snap != nil {
+		return snap.getAccessCounts(cands)
+	}
 	out := make(map[string]int, len(cands))
-	if s.readerDB() == nil || len(cands) == 0 {
+	if s.readerDB() == nil {
 		return out
 	}
 	placeholders := make([]string, 0, len(cands))
@@ -562,6 +571,13 @@ func (s *Store) hydrateTextForLexicalMMR(ctx context.Context, pool []*searchCand
 		}
 	}
 	if !needLexical {
+		return
+	}
+	s.vecCacheMu.RLock()
+	snap := s.searchCache
+	s.vecCacheMu.RUnlock()
+	if snap != nil {
+		snap.hydrateCandidates(pool)
 		return
 	}
 	byID := make(map[string]*searchCandidate, len(pool))

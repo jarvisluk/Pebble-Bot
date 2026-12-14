@@ -75,6 +75,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
@@ -87,7 +88,6 @@ import ai.pebble.android.data.BotTask
 import ai.pebble.android.data.BotTaskEvent
 import ai.pebble.android.data.chatDraftSyncToken
 import ai.pebble.android.data.getChatDraft
-import ai.pebble.android.data.chatDraftSyncToken
 import ai.pebble.android.data.getChatDraftAttachments
 import ai.pebble.android.data.setChatDraft
 import ai.pebble.android.data.setChatDraftAttachments
@@ -654,94 +654,28 @@ internal fun StageTaskView(
         }
     }
 
-    if (showLandConfirm) {
-        AlertDialog(
-            onDismissRequest = { showLandConfirm = false },
-            containerColor = p.card,
-            titleContentColor = p.text,
-            textContentColor = p.text2,
-            title = {
-                Text(
-                    text = store.t("taskLandConfirmTitle", mapOf("title" to displayName)),
-                    fontSize = PebbleFont.title,
-                    fontWeight = FontWeight.Bold,
-                )
-            },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(store.t("taskLandConfirmDesc"), fontSize = PebbleFont.body)
-                    DialogCheckboxRow(
-                        checked = landRemoveWorktree,
-                        label = store.t("taskLandRemoveWorktree"),
-                        onCheckedChange = { landRemoveWorktree = it },
-                    )
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        val remove = landRemoveWorktree
-                        showLandConfirm = false
-                        performLand(removeWorktree = remove)
-                    },
-                    colors = ButtonDefaults.textButtonColors(contentColor = subPal.accent),
-                ) {
-                    Text(store.t("taskLandBtn"), fontWeight = FontWeight.SemiBold)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showLandConfirm = false }) {
-                    Text(store.t("cancel"), color = p.text2)
-                }
-            },
-        )
-    }
-
-    if (showRollbackConfirm) {
-        val hasRemovableWorktree = task?.isolation == "worktree" && !task.worktreePath.isNullOrBlank()
-        AlertDialog(
-            onDismissRequest = { showRollbackConfirm = false },
-            containerColor = p.card,
-            titleContentColor = p.text,
-            textContentColor = p.text2,
-            title = {
-                Text(
-                    text = store.t("taskRollbackConfirmTitle", mapOf("title" to displayName)),
-                    fontSize = PebbleFont.title,
-                    fontWeight = FontWeight.Bold,
-                )
-            },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(store.t("taskRollbackConfirmDesc"), fontSize = PebbleFont.body)
-                    if (hasRemovableWorktree) {
-                        DialogCheckboxRow(
-                            checked = rollbackRemoveWorktree,
-                            label = store.t("taskRollbackRemoveWorktree"),
-                            onCheckedChange = { rollbackRemoveWorktree = it },
-                        )
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        val remove = hasRemovableWorktree && rollbackRemoveWorktree
-                        showRollbackConfirm = false
-                        performRollback(removeWorktree = remove)
-                    },
-                    colors = ButtonDefaults.textButtonColors(contentColor = p.danger),
-                ) {
-                    Text(store.t("taskRollbackBtn"), fontWeight = FontWeight.SemiBold)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showRollbackConfirm = false }) {
-                    Text(store.t("cancel"), color = p.text2)
-                }
-            },
-        )
-    }
+    StageTaskWorktreeDialogs(
+        store = store,
+        task = task,
+        displayName = displayName,
+        accentColor = subPal.accent,
+        showLandConfirm = showLandConfirm,
+        landRemoveWorktree = landRemoveWorktree,
+        onLandRemoveWorktreeChange = { landRemoveWorktree = it },
+        onDismissLand = { showLandConfirm = false },
+        onConfirmLand = { remove ->
+            showLandConfirm = false
+            performLand(removeWorktree = remove)
+        },
+        showRollbackConfirm = showRollbackConfirm,
+        rollbackRemoveWorktree = rollbackRemoveWorktree,
+        onRollbackRemoveWorktreeChange = { rollbackRemoveWorktree = it },
+        onDismissRollback = { showRollbackConfirm = false },
+        onConfirmRollback = { remove ->
+            showRollbackConfirm = false
+            performRollback(removeWorktree = remove)
+        },
+    )
 
     previewMedia?.let { media ->
         MediaPreviewDialog(store = store, media = media, onDismiss = { previewMedia = null })
@@ -760,143 +694,26 @@ internal fun StageTaskView(
             .fillMaxSize()
             .background(bgColor),
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                BotAvatar(id = avatarSeed, size = 28.dp, color = parentColorHex, busy = running, subBot = true)
-
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Text(
-                            text = displayName,
-                            color = p.text,
-                            fontSize = PebbleFont.cardTitle,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false),
-                        )
-                        if (task != null) {
-                            val (fg, bg) = taskStatusColors(task.status, p)
-                            TagPill(text = taskStatusText(task.status, store), bg = bg, fg = fg)
-                        }
-                    }
-
-                    if (task != null) {
-                        val routing = formatTaskRouting(task.placement, task.deviceId, store.nodes, store::t)
-                        val dev = taskDeviceLabel(task.deviceId, store.nodes)
-                        val subtitle = if (liveTool.isNotEmpty()) {
-                            store.t("taskRunningTool", mapOf("tool" to liveTool))
-                        } else {
-                            listOfNotNull(
-                                task.role?.takeIf { it.isNotEmpty() } ?: taskKindText(task.kind, store),
-                                task.model?.takeIf { it.isNotEmpty() } ?: task.harness?.takeIf { it.isNotEmpty() },
-                                routing?.summary?.takeIf { it != routing.badgeText } ?: if (routing == null) dev else null,
-                            ).joinToString(" · ")
-                        }
-                        if (routing != null || subtitle.isNotEmpty()) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                if (routing != null) {
-                                    CompactRoutingBadge(routing)
-                                }
-                                if (subtitle.isNotEmpty()) {
-                                    Text(
-                                        text = subtitle,
-                                        color = if (liveTool.isNotEmpty()) p.busyInk else p.mute,
-                                        fontSize = PebbleFont.caption,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f, fill = false),
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-
-                if (task != null) {
-                    IconButton(
-                        onClick = { inspectorOpen = true },
-                    ) {
-                        Icon(
-                            painter = painterResource(PebbleIcons.Tune),
-                            contentDescription = store.t("subBotDetailsBtn"),
-                            tint = p.text2,
-                            modifier = Modifier.size(18.dp),
-                        )
-                    }
-                }
-            }
-
-            if (task != null) {
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    task.rippleId?.takeIf { it.isNotEmpty() }?.let { rid ->
-                        OutlinedButton(
-                            onClick = { onOpenRipple(rid) },
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                        ) {
-                            Text(store.t("subBotOpenRipple"), color = p.text, fontSize = PebbleFont.caption)
-                        }
-                    }
-
-                    if (hasWorktreeInfo) {
-                        OutlinedButton(
-                            onClick = { inspectorOpen = true },
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                        ) {
-                            Text(
-                                text = if (diffCount > 0) {
-                                    store.t("subBotChangesCount", mapOf("n" to diffCount))
-                                } else {
-                                    store.t("subBotChangesBtn")
-                                },
-                                color = p.text,
-                                fontSize = PebbleFont.caption,
-                            )
-                        }
-                    }
-
-                    if (canLand) {
-                        Button(
-                            onClick = ::openLandConfirm,
-                            enabled = !landing,
-                            colors = ButtonDefaults.buttonColors(containerColor = subPal.accent, contentColor = subPal.onAccent),
-                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                        ) {
-                            Text(store.t("taskLandBtn"), fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold)
-                        }
-                    }
-
-                    if (task.isActive && task.status != "waiting") {
-                        OutlinedButton(
-                            onClick = { cancelCurrentTask() },
-                            enabled = !cancelling,
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                        ) {
-                            Text(store.t("taskCancelBtn"), color = p.danger, fontSize = PebbleFont.caption)
-                        }
-                    }
-                }
-            }
-        }
+        StageTaskHeader(
+            store = store,
+            task = task,
+            avatarSeed = avatarSeed,
+            parentColorHex = parentColorHex,
+            running = running,
+            displayName = displayName,
+            liveTool = liveTool,
+            hasWorktreeInfo = hasWorktreeInfo,
+            diffCount = diffCount,
+            canLand = canLand,
+            landing = landing,
+            cancelling = cancelling,
+            accentColor = subPal.accent,
+            onAccentColor = subPal.onAccent,
+            onOpenInspector = { inspectorOpen = true },
+            onOpenRipple = onOpenRipple,
+            onOpenLandConfirm = ::openLandConfirm,
+            onCancelTask = ::cancelCurrentTask,
+        )
 
         HorizontalDivider(thickness = 0.5.dp, color = p.s2)
 
@@ -1464,268 +1281,587 @@ internal fun StageTaskView(
     }
 
     if (inspectorOpen && task != null) {
-        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-        ModalBottomSheet(
-            onDismissRequest = { inspectorOpen = false },
-            sheetState = sheetState,
-            containerColor = p.page,
+        StageTaskInspectorSheet(
+            store = store,
+            task = task,
+            avatarSeed = avatarSeed,
+            parentColorHex = parentColorHex,
+            running = running,
+            displayName = displayName,
+            accentColor = subPal.accent,
+            onAccentColor = subPal.onAccent,
+            hasWorktreeInfo = hasWorktreeInfo,
+            diff = diff,
+            diffLoading = diffLoading,
+            diffErr = diffErr,
+            landConflicts = landConflicts,
+            landConflictBranch = landConflictBranch,
+            landMsg = landMsg,
+            patchOpen = patchOpen,
+            onTogglePatch = { patchOpen = !patchOpen },
+            canLand = canLand,
+            landing = landing,
+            canRollback = canRollback,
+            rollingBack = rollingBack,
+            onRefreshDiff = { scope.launch { loadDiff() } },
+            onOpenLandConfirm = ::openLandConfirm,
+            onOpenRollbackConfirm = ::openRollbackConfirm,
+            onDismiss = { inspectorOpen = false },
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun StageTaskHeader(
+    store: PebbleStore,
+    task: BotTask?,
+    avatarSeed: String,
+    parentColorHex: String?,
+    running: Boolean,
+    displayName: String,
+    liveTool: String,
+    hasWorktreeInfo: Boolean,
+    diffCount: Int,
+    canLand: Boolean,
+    landing: Boolean,
+    cancelling: Boolean,
+    accentColor: Color,
+    onAccentColor: Color,
+    onOpenInspector: () -> Unit,
+    onOpenRipple: (String) -> Unit,
+    onOpenLandConfirm: () -> Unit,
+    onCancelTask: () -> Unit,
+) {
+    val p = LocalPalette.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            val dev = taskDeviceLabel(task.deviceId, store.nodes) ?: store.t("taskDeviceLocal")
-            val files = diff?.files.orEmpty()
-            val patch = diff?.patch.orEmpty()
+            BotAvatar(id = avatarSeed, size = 28.dp, color = parentColorHex, busy = running, subBot = true)
 
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 20.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
-            ) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    BotAvatar(id = avatarSeed, size = 28.dp, color = parentColorHex, busy = running, subBot = true)
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(displayName, color = p.text, fontSize = PebbleFont.cardTitle, fontWeight = FontWeight.SemiBold)
-                        Text(store.t("subBotDetailsTitle"), color = p.mute, fontSize = PebbleFont.caption)
-                    }
-                    TextButton(onClick = { inspectorOpen = false }) {
-                        Text(store.t("close"), color = p.text2)
+                    Text(
+                        text = displayName,
+                        color = p.text,
+                        fontSize = PebbleFont.cardTitle,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (task != null) {
+                        val (fg, bg) = taskStatusColors(task.status, p)
+                        TagPill(text = taskStatusText(task.status, store), bg = bg, fg = fg)
                     }
                 }
 
-                if (landConflicts.isNotEmpty()) {
-                    WorktreeLandConflictBanner(
-                        store = store,
-                        errorText = diffErr,
-                        conflicts = landConflicts,
-                        branch = landConflictBranch ?: diff?.branch ?: task.effectiveWorktreeBranch,
-                    )
-                } else if (diffErr.isNotEmpty()) {
-                    StatusTextBanner(diffErr)
+                if (task != null) {
+                    val routing = formatTaskRouting(task.placement, task.deviceId, store.nodes, store::t)
+                    val dev = taskDeviceLabel(task.deviceId, store.nodes)
+                    val subtitle = if (liveTool.isNotEmpty()) {
+                        store.t("taskRunningTool", mapOf("tool" to liveTool))
+                    } else {
+                        listOfNotNull(
+                            task.role?.takeIf { it.isNotEmpty() } ?: taskKindText(task.kind, store),
+                            task.model?.takeIf { it.isNotEmpty() } ?: task.harness?.takeIf { it.isNotEmpty() },
+                            routing?.summary?.takeIf { it != routing.badgeText } ?: if (routing == null) dev else null,
+                        ).joinToString(" · ")
+                    }
+                    if (routing != null || subtitle.isNotEmpty()) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            if (routing != null) {
+                                CompactRoutingBadge(routing)
+                            }
+                            if (subtitle.isNotEmpty()) {
+                                Text(
+                                    text = subtitle,
+                                    color = if (liveTool.isNotEmpty()) p.busyInk else p.mute,
+                                    fontSize = PebbleFont.caption,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false),
+                                )
+                            }
+                        }
+                    }
                 }
-                if (landMsg.isNotEmpty()) {
-                    StatusTextBanner(text = landMsg, error = false)
+            }
+
+            if (task != null) {
+                IconButton(onClick = onOpenInspector) {
+                    Icon(
+                        painter = painterResource(PebbleIcons.Tune),
+                        contentDescription = store.t("subBotDetailsBtn"),
+                        tint = p.text2,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+        }
+
+        if (task != null) {
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                task.rippleId?.takeIf { it.isNotEmpty() }?.let { rid ->
+                    OutlinedButton(
+                        onClick = { onOpenRipple(rid) },
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    ) {
+                        Text(store.t("subBotOpenRipple"), color = p.text, fontSize = PebbleFont.caption)
+                    }
                 }
 
                 if (hasWorktreeInfo) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(p.card)
-                            .padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    OutlinedButton(
+                        onClick = onOpenInspector,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                     ) {
-                        Text(store.t("taskDiffTitle"), color = p.mute, fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold)
-                        if (diff?.truncated == true) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(p.s1)
-                                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Icon(
-                                    painter = painterResource(PebbleIcons.Warning),
-                                    contentDescription = null,
-                                    tint = p.busy,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                                Text(
-                                    text = store.t("taskDiffTruncated"),
-                                    color = p.text,
-                                    fontSize = PebbleFont.caption,
-                                    fontWeight = FontWeight.Medium,
-                                )
-                            }
-                        }
-                        if (diffLoading && diff == null) {
-                            CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
-                        } else if (files.isEmpty() && patch.isEmpty()) {
-                            Text(store.t("taskDiffEmpty"), color = p.text2, fontSize = PebbleFont.secondary)
-                        } else {
-                            files.forEach { f ->
-                                val statusCode = f.status?.ifEmpty { "M" } ?: "M"
-                                val statusColor = when (statusCode.firstOrNull()?.uppercaseChar()) {
-                                    'A' -> p.sageInk
-                                    'D' -> p.danger
-                                    'R' -> p.lilacInk
-                                    else -> p.text2
-                                }
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Text(
-                                        text = statusCode,
-                                        color = statusColor,
-                                        fontFamily = MonoFont,
-                                        fontSize = PebbleFont.caption,
-                                        fontWeight = FontWeight.Bold,
-                                    )
-                                    Text(
-                                        text = f.path,
-                                        color = p.text,
-                                        fontFamily = MonoFont,
-                                        fontSize = PebbleFont.caption,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    if (f.binary == true) {
-                                        Text(
-                                            text = "BIN",
-                                            color = p.mute,
-                                            fontFamily = MonoFont,
-                                            fontSize = PebbleFont.caption,
-                                        )
-                                    } else if ((f.additions ?: 0) > 0 || (f.deletions ?: 0) > 0) {
-                                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                            if ((f.additions ?: 0) > 0) {
-                                                Text(
-                                                    text = "+${f.additions}",
-                                                    color = p.sageInk,
-                                                    fontFamily = MonoFont,
-                                                    fontSize = PebbleFont.caption,
-                                                )
-                                            }
-                                            if ((f.deletions ?: 0) > 0) {
-                                                Text(
-                                                    text = "-${f.deletions}",
-                                                    color = p.danger,
-                                                    fontFamily = MonoFont,
-                                                    fontSize = PebbleFont.caption,
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            if (patch.isNotEmpty()) {
-                                TextButton(onClick = { patchOpen = !patchOpen }) {
-                                    Text(
-                                        store.t(if (patchOpen) "taskDiffHidePatch" else "taskDiffShowPatch"),
-                                        color = subPal.accent,
-                                        fontSize = PebbleFont.caption,
-                                    )
-                                }
-                                if (patchOpen) {
-                                    SelectionContainer {
-                                        Box(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .heightIn(max = 320.dp)
-                                                .clip(RoundedCornerShape(10.dp))
-                                                .background(p.s1)
-                                                .verticalScroll(rememberScrollState())
-                                                .horizontalScroll(rememberScrollState())
-                                                .padding(10.dp),
-                                        ) {
-                                            Text(patch, color = p.text, fontFamily = MonoFont, fontSize = PebbleFont.caption)
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            OutlinedButton(
-                                onClick = { scope.launch { loadDiff() } },
-                                enabled = !diffLoading,
-                            ) {
-                                Text(store.t("taskDiffRefresh"), color = p.text, fontSize = PebbleFont.caption)
-                            }
-                            if (canLand) {
-                                Button(
-                                    onClick = ::openLandConfirm,
-                                    enabled = !landing,
-                                    colors = ButtonDefaults.buttonColors(containerColor = subPal.accent, contentColor = subPal.onAccent),
-                                ) {
-                                    Text(store.t("taskLandBtn"), fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold)
-                                }
-                            }
-                            if (canRollback) {
-                                OutlinedButton(
-                                    onClick = ::openRollbackConfirm,
-                                    enabled = !rollingBack,
-                                ) {
-                                    Text(store.t("taskRollbackBtn"), color = p.danger, fontSize = PebbleFont.caption)
-                                }
-                            }
-                        }
+                        Text(
+                            text = if (diffCount > 0) {
+                                store.t("subBotChangesCount", mapOf("n" to diffCount))
+                            } else {
+                                store.t("subBotChangesBtn")
+                            },
+                            color = p.text,
+                            fontSize = PebbleFont.caption,
+                        )
                     }
                 }
 
+                if (canLand) {
+                    Button(
+                        onClick = onOpenLandConfirm,
+                        enabled = !landing,
+                        colors = ButtonDefaults.buttonColors(containerColor = accentColor, contentColor = onAccentColor),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                    ) {
+                        Text(store.t("taskLandBtn"), fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+
+                if (task.isActive && task.status != "waiting") {
+                    OutlinedButton(
+                        onClick = onCancelTask,
+                        enabled = !cancelling,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    ) {
+                        Text(store.t("taskCancelBtn"), color = p.danger, fontSize = PebbleFont.caption)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StageTaskWorktreeDialogs(
+    store: PebbleStore,
+    task: BotTask?,
+    displayName: String,
+    accentColor: Color,
+    showLandConfirm: Boolean,
+    landRemoveWorktree: Boolean,
+    onLandRemoveWorktreeChange: (Boolean) -> Unit,
+    onDismissLand: () -> Unit,
+    onConfirmLand: (Boolean) -> Unit,
+    showRollbackConfirm: Boolean,
+    rollbackRemoveWorktree: Boolean,
+    onRollbackRemoveWorktreeChange: (Boolean) -> Unit,
+    onDismissRollback: () -> Unit,
+    onConfirmRollback: (Boolean) -> Unit,
+) {
+    val p = LocalPalette.current
+    if (showLandConfirm) {
+        AlertDialog(
+            onDismissRequest = onDismissLand,
+            containerColor = p.card,
+            titleContentColor = p.text,
+            textContentColor = p.text2,
+            title = {
+                Text(
+                    text = store.t("taskLandConfirmTitle", mapOf("title" to displayName)),
+                    fontSize = PebbleFont.title,
+                    fontWeight = FontWeight.Bold,
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(store.t("taskLandConfirmDesc"), fontSize = PebbleFont.body)
+                    DialogCheckboxRow(
+                        checked = landRemoveWorktree,
+                        label = store.t("taskLandRemoveWorktree"),
+                        onCheckedChange = onLandRemoveWorktreeChange,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = { onConfirmLand(landRemoveWorktree) },
+                    colors = ButtonDefaults.textButtonColors(contentColor = accentColor),
+                ) {
+                    Text(store.t("taskLandBtn"), fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = onDismissLand) {
+                    Text(store.t("cancel"), color = p.text2)
+                }
+            },
+        )
+    }
+
+    if (showRollbackConfirm) {
+        val hasRemovableWorktree = task?.isolation == "worktree" && !task.worktreePath.isNullOrBlank()
+        AlertDialog(
+            onDismissRequest = onDismissRollback,
+            containerColor = p.card,
+            titleContentColor = p.text,
+            textContentColor = p.text2,
+            title = {
+                Text(
+                    text = store.t("taskRollbackConfirmTitle", mapOf("title" to displayName)),
+                    fontSize = PebbleFont.title,
+                    fontWeight = FontWeight.Bold,
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(store.t("taskRollbackConfirmDesc"), fontSize = PebbleFont.body)
+                    if (hasRemovableWorktree) {
+                        DialogCheckboxRow(
+                            checked = rollbackRemoveWorktree,
+                            label = store.t("taskRollbackRemoveWorktree"),
+                            onCheckedChange = onRollbackRemoveWorktreeChange,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = { onConfirmRollback(hasRemovableWorktree && rollbackRemoveWorktree) },
+                    colors = ButtonDefaults.textButtonColors(contentColor = p.danger),
+                ) {
+                    Text(store.t("taskRollbackBtn"), fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = onDismissRollback) {
+                    Text(store.t("cancel"), color = p.text2)
+                }
+            },
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+private fun StageTaskInspectorSheet(
+    store: PebbleStore,
+    task: BotTask,
+    avatarSeed: String,
+    parentColorHex: String?,
+    running: Boolean,
+    displayName: String,
+    accentColor: Color,
+    onAccentColor: Color,
+    hasWorktreeInfo: Boolean,
+    diff: TaskDiffResult?,
+    diffLoading: Boolean,
+    diffErr: String,
+    landConflicts: List<String>,
+    landConflictBranch: String?,
+    landMsg: String,
+    patchOpen: Boolean,
+    onTogglePatch: () -> Unit,
+    canLand: Boolean,
+    landing: Boolean,
+    canRollback: Boolean,
+    rollingBack: Boolean,
+    onRefreshDiff: () -> Unit,
+    onOpenLandConfirm: () -> Unit,
+    onOpenRollbackConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val p = LocalPalette.current
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = p.page,
+    ) {
+        val dev = taskDeviceLabel(task.deviceId, store.nodes) ?: store.t("taskDeviceLocal")
+        val files = diff?.files.orEmpty()
+        val patch = diff?.patch.orEmpty()
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                BotAvatar(id = avatarSeed, size = 28.dp, color = parentColorHex, busy = running, subBot = true)
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(displayName, color = p.text, fontSize = PebbleFont.cardTitle, fontWeight = FontWeight.SemiBold)
+                    Text(store.t("subBotDetailsTitle"), color = p.mute, fontSize = PebbleFont.caption)
+                }
+                TextButton(onClick = onDismiss) {
+                    Text(store.t("close"), color = p.text2)
+                }
+            }
+
+            if (landConflicts.isNotEmpty()) {
+                WorktreeLandConflictBanner(
+                    store = store,
+                    errorText = diffErr,
+                    conflicts = landConflicts,
+                    branch = landConflictBranch ?: diff?.branch ?: task.effectiveWorktreeBranch,
+                )
+            } else if (diffErr.isNotEmpty()) {
+                StatusTextBanner(diffErr)
+            }
+            if (landMsg.isNotEmpty()) {
+                StatusTextBanner(text = landMsg, error = false)
+            }
+
+            if (hasWorktreeInfo) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(16.dp))
                         .background(p.card)
                         .padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Text(store.t("subBotDetailsBtn"), color = p.mute, fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold)
-                    val inspectorRouting = formatTaskRouting(task.placement, task.deviceId, store.nodes, store::t)
-                    if (inspectorRouting != null) {
-                        val routingValue = if (inspectorRouting.isSplit) {
-                            "${inspectorRouting.modeLabel} · ${inspectorRouting.summary}"
-                        } else {
-                            inspectorRouting.summary
-                        }
-                        InspectorDetailRow(store.t("taskRoutingLabel"), routingValue)
-                        InspectorDetailRow(store.t("taskRoutingAgentHost"), inspectorRouting.agentHostLabel)
-                        InspectorDetailRow(store.t("taskRoutingTargetDevice"), inspectorRouting.targetDeviceLabel)
-                        if (inspectorRouting.reason.isNotEmpty()) {
+                    Text(store.t("taskDiffTitle"), color = p.mute, fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold)
+                    if (diff?.truncated == true) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(p.s1)
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                painter = painterResource(PebbleIcons.Warning),
+                                contentDescription = null,
+                                tint = p.busy,
+                                modifier = Modifier.size(16.dp),
+                            )
                             Text(
-                                text = inspectorRouting.reason,
-                                color = p.mute,
+                                text = store.t("taskDiffTruncated"),
+                                color = p.text,
                                 fontSize = PebbleFont.caption,
+                                fontWeight = FontWeight.Medium,
                             )
                         }
+                    }
+                    if (diffLoading && diff == null) {
+                        CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
+                    } else if (files.isEmpty() && patch.isEmpty()) {
+                        Text(store.t("taskDiffEmpty"), color = p.text2, fontSize = PebbleFont.secondary)
                     } else {
-                        InspectorDetailRow(store.t("taskDeviceLabel"), dev)
-                    }
-                    task.harness?.takeIf { it.isNotEmpty() }?.let { InspectorDetailRow(store.t("taskHarnessLabel"), it) }
-                    task.model?.takeIf { it.isNotEmpty() }?.let { InspectorDetailRow(store.t("taskModelLabel"), it) }
-                    task.permissionMode?.takeIf { it.isNotEmpty() }?.let { pm ->
-                        val norm = store.clampPermissionMode(pm, task.harness.orEmpty())
-                        InspectorDetailRow(store.t("permMode"), store.t("permMode_$norm"))
-                    }
-                    task.isolation?.takeIf { it.isNotBlank() }?.let { iso ->
-                        val isoText = when (iso) {
-                            "worktree" -> store.t("rippleIsolationWorktree")
-                            "current" -> store.t("rippleIsolationShared")
-                            else -> iso
+                        files.forEach { f ->
+                            val statusCode = f.status?.ifEmpty { "M" } ?: "M"
+                            val statusColor = when (statusCode.firstOrNull()?.uppercaseChar()) {
+                                'A' -> p.sageInk
+                                'D' -> p.danger
+                                'R' -> p.lilacInk
+                                else -> p.text2
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = statusCode,
+                                    color = statusColor,
+                                    fontFamily = MonoFont,
+                                    fontSize = PebbleFont.caption,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                                Text(
+                                    text = f.path,
+                                    color = p.text,
+                                    fontFamily = MonoFont,
+                                    fontSize = PebbleFont.caption,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                if (f.binary == true) {
+                                    Text(
+                                        text = "BIN",
+                                        color = p.mute,
+                                        fontFamily = MonoFont,
+                                        fontSize = PebbleFont.caption,
+                                    )
+                                } else if ((f.additions ?: 0) > 0 || (f.deletions ?: 0) > 0) {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        if ((f.additions ?: 0) > 0) {
+                                            Text(
+                                                text = "+${f.additions}",
+                                                color = p.sageInk,
+                                                fontFamily = MonoFont,
+                                                fontSize = PebbleFont.caption,
+                                            )
+                                        }
+                                        if ((f.deletions ?: 0) > 0) {
+                                            Text(
+                                                text = "-${f.deletions}",
+                                                color = p.danger,
+                                                fontFamily = MonoFont,
+                                                fontSize = PebbleFont.caption,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                         }
-                        InspectorDetailRow(store.t("rippleMemberIsolationLabel"), isoText)
+                        if (patch.isNotEmpty()) {
+                            TextButton(onClick = onTogglePatch) {
+                                Text(
+                                    store.t(if (patchOpen) "taskDiffHidePatch" else "taskDiffShowPatch"),
+                                    color = accentColor,
+                                    fontSize = PebbleFont.caption,
+                                )
+                            }
+                            if (patchOpen) {
+                                SelectionContainer {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(max = 320.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(p.s1)
+                                            .verticalScroll(rememberScrollState())
+                                            .horizontalScroll(rememberScrollState())
+                                            .padding(10.dp),
+                                    ) {
+                                        Text(patch, color = p.text, fontFamily = MonoFont, fontSize = PebbleFont.caption)
+                                    }
+                                }
+                            }
+                        }
                     }
-                    (diff?.branch?.takeIf { it.isNotBlank() } ?: task.effectiveWorktreeBranch)?.let {
-                        InspectorDetailRow(store.t("taskWorktreeBranch"), it, mono = true)
-                    }
-                    (diff?.worktreePath?.takeIf { it.isNotBlank() } ?: task.worktreePath?.takeIf { it.isNotBlank() })?.let {
-                        InspectorDetailRow(store.t("taskWorktreePath"), it, mono = true)
-                    }
-                    task.workdir?.takeIf { it.isNotEmpty() }?.let { InspectorDetailRow(store.t("taskWorkdirLabel"), it, mono = true) }
-                    task.delivery?.takeIf { it.isNotEmpty() }?.let { InspectorDetailRow(store.t("taskDeliveryLabel"), it) }
-                    if ((task.costUsd ?: 0.0) > 0.0) {
-                        InspectorDetailRow(store.t("statCost"), String.format(Locale.US, "$%.4f", task.costUsd))
-                    }
-                    if ((task.inputTokens ?: 0) > 0 || (task.outputTokens ?: 0) > 0) {
-                        InspectorDetailRow("Tokens", "${task.inputTokens ?: 0} / ${task.outputTokens ?: 0}")
+
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        OutlinedButton(
+                            onClick = onRefreshDiff,
+                            enabled = !diffLoading,
+                        ) {
+                            Text(store.t("taskDiffRefresh"), color = p.text, fontSize = PebbleFont.caption)
+                        }
+                        if (canLand) {
+                            Button(
+                                onClick = onOpenLandConfirm,
+                                enabled = !landing,
+                                colors = ButtonDefaults.buttonColors(containerColor = accentColor, contentColor = onAccentColor),
+                            ) {
+                                Text(store.t("taskLandBtn"), fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                        if (canRollback) {
+                            OutlinedButton(
+                                onClick = onOpenRollbackConfirm,
+                                enabled = !rollingBack,
+                            ) {
+                                Text(store.t("taskRollbackBtn"), color = p.danger, fontSize = PebbleFont.caption)
+                            }
+                        }
                     }
                 }
-
-                Spacer(Modifier.height(16.dp))
             }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(p.card)
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(store.t("subBotDetailsBtn"), color = p.mute, fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold)
+                val inspectorRouting = formatTaskRouting(task.placement, task.deviceId, store.nodes, store::t)
+                if (inspectorRouting != null) {
+                    val routingValue = if (inspectorRouting.isSplit) {
+                        "${inspectorRouting.modeLabel} · ${inspectorRouting.summary}"
+                    } else {
+                        inspectorRouting.summary
+                    }
+                    InspectorDetailRow(store.t("taskRoutingLabel"), routingValue)
+                    InspectorDetailRow(store.t("taskRoutingAgentHost"), inspectorRouting.agentHostLabel)
+                    InspectorDetailRow(store.t("taskRoutingTargetDevice"), inspectorRouting.targetDeviceLabel)
+                    if (inspectorRouting.reason.isNotEmpty()) {
+                        Text(
+                            text = inspectorRouting.reason,
+                            color = p.mute,
+                            fontSize = PebbleFont.caption,
+                        )
+                    }
+                } else {
+                    InspectorDetailRow(store.t("taskDeviceLabel"), dev)
+                }
+                task.harness?.takeIf { it.isNotEmpty() }?.let { InspectorDetailRow(store.t("taskHarnessLabel"), it) }
+                task.model?.takeIf { it.isNotEmpty() }?.let { InspectorDetailRow(store.t("taskModelLabel"), it) }
+                task.permissionMode?.takeIf { it.isNotEmpty() }?.let { pm ->
+                    val norm = store.clampPermissionMode(pm, task.harness.orEmpty())
+                    InspectorDetailRow(store.t("permMode"), store.t("permMode_$norm"))
+                }
+                task.isolation?.takeIf { it.isNotBlank() }?.let { iso ->
+                    val isoText = when (iso) {
+                        "worktree" -> store.t("rippleIsolationWorktree")
+                        "current" -> store.t("rippleIsolationShared")
+                        else -> iso
+                    }
+                    InspectorDetailRow(store.t("rippleMemberIsolationLabel"), isoText)
+                }
+                (diff?.branch?.takeIf { it.isNotBlank() } ?: task.effectiveWorktreeBranch)?.let {
+                    InspectorDetailRow(store.t("taskWorktreeBranch"), it, mono = true)
+                }
+                (diff?.worktreePath?.takeIf { it.isNotBlank() } ?: task.worktreePath?.takeIf { it.isNotBlank() })?.let {
+                    InspectorDetailRow(store.t("taskWorktreePath"), it, mono = true)
+                }
+                task.workdir?.takeIf { it.isNotEmpty() }?.let { InspectorDetailRow(store.t("taskWorkdirLabel"), it, mono = true) }
+                task.delivery?.takeIf { it.isNotEmpty() }?.let { InspectorDetailRow(store.t("taskDeliveryLabel"), it) }
+                if ((task.costUsd ?: 0.0) > 0.0) {
+                    InspectorDetailRow(store.t("statCost"), String.format(Locale.US, "$%.4f", task.costUsd))
+                }
+                if ((task.inputTokens ?: 0) > 0 || (task.outputTokens ?: 0) > 0) {
+                    InspectorDetailRow("Tokens", "${task.inputTokens ?: 0} / ${task.outputTokens ?: 0}")
+                }
+            }
+
+            Spacer(Modifier.height(16.dp))
         }
     }
 }

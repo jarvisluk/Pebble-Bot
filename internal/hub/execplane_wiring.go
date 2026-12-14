@@ -37,6 +37,12 @@ type taskPlacementRecord struct {
 type cachedTaskPlacement struct {
 	rec   taskPlacementRecord
 	found bool
+	gen   uint64
+}
+
+type taskPlacementOrderEntry struct {
+	taskID string
+	gen    uint64
 }
 
 type hubExecPlaneState struct {
@@ -47,7 +53,9 @@ type hubExecPlaneState struct {
 	meshRemoteExecs        map[string]*execplane.MeshRemoteExecutor
 	meshDeviceCaps         map[string]execplane.PeerCapability
 	taskPlacements         map[string]cachedTaskPlacement
-	taskPlacementOrder     []string
+	taskPlacementOrder     []taskPlacementOrderEntry
+	taskPlacementHead      int
+	taskPlacementGen       uint64
 	localHarnessProbe      func(ctx context.Context) []execplane.HarnessCap
 	localBatteryHook       func() bool
 	localHarnessesCache    []execplane.HarnessCap
@@ -527,14 +535,31 @@ func (h *Hub) peerHasProjectMount(peerID, projectID string) bool {
 }
 
 func putTaskPlacementCacheLocked(st *hubExecPlaneState, taskID string, entry cachedTaskPlacement) {
-	if _, exists := st.taskPlacements[taskID]; !exists {
-		st.taskPlacementOrder = append(st.taskPlacementOrder, taskID)
-	}
+	st.taskPlacementGen++
+	entry.gen = st.taskPlacementGen
 	st.taskPlacements[taskID] = entry
-	for len(st.taskPlacementOrder) > maxCachedTaskPlacements {
-		evict := st.taskPlacementOrder[0]
-		st.taskPlacementOrder = st.taskPlacementOrder[1:]
-		delete(st.taskPlacements, evict)
+	st.taskPlacementOrder = append(st.taskPlacementOrder, taskPlacementOrderEntry{
+		taskID: taskID,
+		gen:    entry.gen,
+	})
+	for len(st.taskPlacements) > maxCachedTaskPlacements && st.taskPlacementHead < len(st.taskPlacementOrder) {
+		evict := st.taskPlacementOrder[st.taskPlacementHead]
+		st.taskPlacementOrder[st.taskPlacementHead] = taskPlacementOrderEntry{}
+		st.taskPlacementHead++
+		if cur, ok := st.taskPlacements[evict.taskID]; ok && cur.gen == evict.gen {
+			delete(st.taskPlacements, evict.taskID)
+		}
+	}
+	if st.taskPlacementHead > 0 && (st.taskPlacementHead >= maxCachedTaskPlacements || st.taskPlacementHead*2 >= len(st.taskPlacementOrder)) {
+		remaining := len(st.taskPlacementOrder) - st.taskPlacementHead
+		if remaining == 0 {
+			st.taskPlacementOrder = st.taskPlacementOrder[:0]
+		} else {
+			copy(st.taskPlacementOrder, st.taskPlacementOrder[st.taskPlacementHead:])
+			clear(st.taskPlacementOrder[remaining:])
+			st.taskPlacementOrder = st.taskPlacementOrder[:remaining]
+		}
+		st.taskPlacementHead = 0
 	}
 }
 
@@ -548,6 +573,7 @@ func (h *Hub) InvalidateTaskPlacementCache(taskID string) {
 	if tid == "" {
 		clear(st.taskPlacements)
 		st.taskPlacementOrder = nil
+		st.taskPlacementHead = 0
 	} else {
 		delete(st.taskPlacements, tid)
 	}

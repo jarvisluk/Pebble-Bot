@@ -322,10 +322,23 @@ func DecodeFloat32s(b []byte) []float32 {
 }
 
 func vecNorm(v []float32) float64 {
-	var sum float64
-	for _, x := range v {
-		fx := float64(x)
-		sum += fx * fx
+	n := len(v)
+	if n == 0 {
+		return 0
+	}
+	var s0, s1, s2, s3 float64
+	i := 0
+	for ; i+3 < n; i += 4 {
+		x0, x1, x2, x3 := float64(v[i]), float64(v[i+1]), float64(v[i+2]), float64(v[i+3])
+		s0 += x0 * x0
+		s1 += x1 * x1
+		s2 += x2 * x2
+		s3 += x3 * x3
+	}
+	sum := (s0 + s1) + (s2 + s3)
+	for ; i < n; i++ {
+		x := float64(v[i])
+		sum += x * x
 	}
 	if sum == 0 {
 		return 0
@@ -334,22 +347,58 @@ func vecNorm(v []float32) float64 {
 }
 
 func cosineSimilarityWithNorms(a []float32, normA float64, b []float32, normB float64) float64 {
-	if len(a) == 0 || len(a) != len(b) || normA == 0 || normB == 0 {
+	n := len(a)
+	if n == 0 || n != len(b) || normA == 0 || normB == 0 {
 		return 0
 	}
-	var dot float64
-	for i := range a {
+	_ = b[n-1]
+	var d0, d1, d2, d3 float64
+	i := 0
+	for ; i+3 < n; i += 4 {
+		d0 += float64(a[i]) * float64(b[i])
+		d1 += float64(a[i+1]) * float64(b[i+1])
+		d2 += float64(a[i+2]) * float64(b[i+2])
+		d3 += float64(a[i+3]) * float64(b[i+3])
+	}
+	dot := (d0 + d1) + (d2 + d3)
+	for ; i < n; i++ {
 		dot += float64(a[i]) * float64(b[i])
 	}
 	return dot / (normA * normB)
 }
 
 func CosineSimilarity(a, b []float32) float64 {
-	if len(a) == 0 || len(a) != len(b) {
+	n := len(a)
+	if n == 0 || n != len(b) {
 		return 0
 	}
-	var dot, normA, normB float64
-	for i := range a {
+	_ = b[n-1]
+	var d0, d1, d2, d3 float64
+	var a0, a1, a2, a3 float64
+	var b0, b1, b2, b3 float64
+	i := 0
+	for ; i+3 < n; i += 4 {
+		fa0, fb0 := float64(a[i]), float64(b[i])
+		fa1, fb1 := float64(a[i+1]), float64(b[i+1])
+		fa2, fb2 := float64(a[i+2]), float64(b[i+2])
+		fa3, fb3 := float64(a[i+3]), float64(b[i+3])
+		d0 += fa0 * fb0
+		a0 += fa0 * fa0
+		b0 += fb0 * fb0
+		d1 += fa1 * fb1
+		a1 += fa1 * fa1
+		b1 += fb1 * fb1
+		d2 += fa2 * fb2
+		a2 += fa2 * fa2
+		b2 += fb2 * fb2
+		d3 += fa3 * fb3
+		a3 += fa3 * fa3
+		b3 += fb3 * fb3
+	}
+	dot := (d0 + d1) + (d2 + d3)
+	normA := (a0 + a1) + (a2 + a3)
+	normB := (b0 + b1) + (b2 + b3)
+	for ; i < n; i++ {
 		fa := float64(a[i])
 		fb := float64(b[i])
 		dot += fa * fb
@@ -415,6 +464,10 @@ func (s *Store) invalidateVecCache() {
 	s.vecCacheGen++
 	s.vecCache = nil
 	s.metaCache = nil
+	s.sessionVecGen++
+	s.sessionVecCache = nil
+	s.searchCache = nil
+	s.searchCacheOverflow = false
 	s.vecCacheMu.Unlock()
 }
 

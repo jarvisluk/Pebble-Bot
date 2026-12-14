@@ -127,6 +127,110 @@ func (s *Store) LatestRoutineRun(botID, routineID string) (RoutineRun, bool) {
 	return r, true
 }
 
+// CountRoutineErrors counts how many of routineIDs for botID currently have
+// an error state (either their latest routine_runs status is "error", or for
+// watchRoutineIDs their routine_watch_state has last_exit_code != 0) using at
+// most two batched SQL queries instead of 2*N per-routine queries.
+func (s *Store) CountRoutineErrors(botID string, routineIDs, watchRoutineIDs []string) int {
+	if s == nil || s.reader() == nil || len(routineIDs) == 0 {
+		return 0
+	}
+	botID = strings.TrimSpace(botID)
+	if botID == "" {
+		return 0
+	}
+
+	uniqRoutines := make([]string, 0, len(routineIDs))
+	seen := make(map[string]struct{}, len(routineIDs))
+	for _, id := range routineIDs {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		uniqRoutines = append(uniqRoutines, id)
+	}
+	if len(uniqRoutines) == 0 {
+		return 0
+	}
+
+	failed := make(map[string]struct{}, len(uniqRoutines))
+	placeholders := make([]string, len(uniqRoutines))
+	args := make([]any, 0, len(uniqRoutines)+1)
+	args = append(args, botID)
+	for i, id := range uniqRoutines {
+		placeholders[i] = "?"
+		args = append(args, id)
+	}
+
+	rows, err := s.reader().Query(`
+		SELECT routine_id, status
+		FROM (
+			SELECT routine_id, status,
+			       ROW_NUMBER() OVER (PARTITION BY routine_id ORDER BY started_at DESC, rowid DESC) AS rn
+			FROM routine_runs
+			WHERE bot_id = ? AND routine_id IN (`+strings.Join(placeholders, ",")+`)
+		)
+		WHERE rn = 1 AND status = 'error'
+	`, args...)
+	if err == nil {
+		for rows.Next() {
+			var rid, status string
+			if scanErr := rows.Scan(&rid, &status); scanErr == nil && status == "error" {
+				failed[rid] = struct{}{}
+			}
+		}
+		_ = rows.Close()
+	}
+
+	if len(watchRoutineIDs) > 0 {
+		pendingWatch := make([]string, 0, len(watchRoutineIDs))
+		watchSeen := make(map[string]struct{}, len(watchRoutineIDs))
+		for _, id := range watchRoutineIDs {
+			id = strings.TrimSpace(id)
+			if id == "" {
+				continue
+			}
+			if _, ok := failed[id]; ok {
+				continue
+			}
+			if _, dup := watchSeen[id]; dup {
+				continue
+			}
+			watchSeen[id] = struct{}{}
+			pendingWatch = append(pendingWatch, id)
+		}
+		if len(pendingWatch) > 0 {
+			wPlaceholders := make([]string, len(pendingWatch))
+			wArgs := make([]any, 0, len(pendingWatch)+1)
+			wArgs = append(wArgs, botID)
+			for i, id := range pendingWatch {
+				wPlaceholders[i] = "?"
+				wArgs = append(wArgs, id)
+			}
+			wRows, wErr := s.reader().Query(`
+				SELECT routine_id
+				FROM routine_watch_state
+				WHERE bot_id = ? AND last_exit_code != 0 AND routine_id IN (`+strings.Join(wPlaceholders, ",")+`)
+			`, wArgs...)
+			if wErr == nil {
+				for wRows.Next() {
+					var rid string
+					if scanErr := wRows.Scan(&rid); scanErr == nil && rid != "" {
+						failed[rid] = struct{}{}
+					}
+				}
+				_ = wRows.Close()
+			}
+		}
+	}
+
+	return len(failed)
+}
+
 func (s *Store) HasDailyRunOnDate(botID, routineID, localDate string) bool {
 	return s.HasDailyRunOnDateInLocation(botID, routineID, localDate, time.Local)
 }

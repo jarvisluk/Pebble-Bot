@@ -397,6 +397,7 @@ func (s *Store) ReassignBotData(oldBotID, newBotID string) error {
 	if err := tx.Commit(); err != nil {
 		return err
 	}
+	s.invalidateHistoryIndex()
 	s.bumpBotMessageVersion(oldBotID)
 	s.bumpBotMessageVersion(newBotID)
 	return nil

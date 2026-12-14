@@ -40,7 +40,7 @@ done
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd -P)"
 
-MAIN_RAW="$(git -C "$ROOT" worktree list --porcelain 2>/dev/null | awk '/^worktree / { sub(/^worktree /, ""); print; exit }')"
+MAIN_RAW="$(git -C "$ROOT" worktree list --porcelain 2>/dev/null | awk '/^worktree / && !found { sub(/^worktree /, ""); print; found=1 }')"
 if [ -z "$MAIN_RAW" ] || [ ! -d "$MAIN_RAW" ]; then
   echo "worktree-bootstrap: unable to detect main worktree; skipping."
   exit 0

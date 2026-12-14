@@ -1026,6 +1026,9 @@ func TestDesktopV2ControlInputFloodCoalescingAcksAndRelease(t *testing.T) {
 	if overResp := readClip(503); overResp.OK || overResp.Code != "clipboard_too_large" {
 		t.Fatalf("expected clipboard_too_large for >256 KiB payload, got %+v", overResp)
 	}
+	if got := truncateUTF8Bytes("你好世界", 5); got != "你" {
+		t.Fatalf("truncateUTF8Bytes split UTF-8 rune: got %q, want %q", got, "你")
+	}
 
 	_ = conn.Write(ctx, websocket.MessageText, []byte(`{"type":"input","id":601,"event":{"kind":"keydown","key":"Shift","code":"ShiftLeft"}}`))
 	for {
@@ -1914,3 +1917,107 @@ func TestDesktopV2CellularTransportAndPriorityPong(t *testing.T) {
 		t.Fatalf("priority pong latency = %v, want <500ms", dur)
 	}
 }
+
+func TestDesktopV2ControlRealtimeClipboardWatchAndEchoSuppression(t *testing.T) {
+	origPoll := v2ClipboardWatchIntervalPoll
+	v2ClipboardWatchIntervalPoll = 25 * time.Millisecond
+	t.Cleanup(func() { v2ClipboardWatchIntervalPoll = origPoll })
+
+	srv, _ := newTestServer(t, `{"http":{"apiToken":"v2-clip-watch-tok"},"bots":[{"id":"a","name":"A"}]}`)
+
+	var (
+		clipMu   sync.Mutex
+		clipText = "seed-initial"
+	)
+	srv.v2LocalHooks = &desktopV2LocalHooks{
+		displayMetrics: func(context.Context, string) desktop.DisplayMetrics {
+			return desktop.DisplayMetrics{LogicalWidth: 1280, LogicalHeight: 720, PixelWidth: 1280, PixelHeight: 720}
+		},
+		permissions: func(context.Context, string) V2PermissionsState {
+			return V2PermissionsState{ScreenRecording: "granted", Accessibility: "granted"}
+		},
+		clipboardGet: func(context.Context, string) (string, error) {
+			clipMu.Lock()
+			defer clipMu.Unlock()
+			return clipText, nil
+		},
+		clipboardSet: func(_ context.Context, _ string, text string) error {
+			clipMu.Lock()
+			clipText = text
+			clipMu.Unlock()
+			return nil
+		},
+	}
+
+	ts := httptest.NewServer(srv.srv.Handler)
+	defer ts.Close()
+	ctrlURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/api/desktop/v2/control/ws?target=local"
+	dialOpts := &websocket.DialOptions{
+		HTTPHeader: http.Header{"Authorization": []string{"Bearer v2-clip-watch-tok"}},
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	conn, _, err := websocket.Dial(ctx, ctrlURL, dialOpts)
+	if err != nil {
+		t.Fatalf("dial control ws: %v", err)
+	}
+	defer conn.CloseNow()
+
+	if _, _, err := conn.Read(ctx); err != nil {
+		t.Fatalf("read hello: %v", err)
+	}
+
+	msgCh := make(chan V2ClipboardDataMsg, 8)
+	readErrCh := make(chan error, 1)
+	go func() {
+		for {
+			_, raw, rerr := conn.Read(ctx)
+			if rerr != nil {
+				readErrCh <- rerr
+				return
+			}
+			var cm V2ClipboardDataMsg
+			if json.Unmarshal(raw, &cm) == nil && cm.Type == "clipboard_data" {
+				msgCh <- cm
+			}
+		}
+	}()
+
+	if err := conn.Write(ctx, websocket.MessageText, []byte(`{"type":"clipboard_set","id":1,"text":"from-client"}`)); err != nil {
+		t.Fatalf("write clipboard_set: %v", err)
+	}
+	select {
+	case ack := <-msgCh:
+		if ack.ID != 1 || !ack.OK {
+			t.Fatalf("unexpected clipboard_set ack: %+v", ack)
+		}
+	case rerr := <-readErrCh:
+		t.Fatalf("read clipboard_set ack failed: %v", rerr)
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for clipboard_set ack")
+	}
+
+	select {
+	case extra := <-msgCh:
+		t.Fatalf("expected no echo push after client clipboard_set, got %+v", extra)
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	clipMu.Lock()
+	clipText = "copied-on-remote-utf8-ok"
+	clipMu.Unlock()
+
+	select {
+	case pushMsg := <-msgCh:
+		if pushMsg.ID != 0 || !pushMsg.OK || pushMsg.Text != "copied-on-remote-utf8-ok" {
+			t.Fatalf("unexpected proactive clipboard push: %+v", pushMsg)
+		}
+	case rerr := <-readErrCh:
+		t.Fatalf("expected proactive clipboard_data push from watcher: %v", rerr)
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for proactive clipboard push")
+	}
+}
+

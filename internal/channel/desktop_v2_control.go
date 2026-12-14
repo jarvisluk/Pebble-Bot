@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"os/exec"
 	"runtime"
 	"strconv"
@@ -17,6 +18,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/coder/websocket"
 
@@ -34,6 +36,11 @@ const (
 	v2InputDiscreteQueueCap  = 64
 	v2InputSendTimeout       = 4 * time.Second
 	errCodeControlHeld       = "control_held"
+)
+
+var (
+	v2ClipboardWatchIntervalNative = 250 * time.Millisecond
+	v2ClipboardWatchIntervalPoll   = 650 * time.Millisecond
 )
 
 type desktopV2LocalHooks struct {
@@ -545,11 +552,13 @@ func (s *HTTPServer) localClipboardSet(ctx context.Context, eng *desktop.Engine,
 }
 
 func readLocalClipboardText(ctx context.Context, extraEnv []string) (string, error) {
+	if txt, supported, err := desktop.NativeClipboardGetText(v2MaxClipboardBytes); supported && err == nil {
+		return txt, nil
+	}
+	env := desktop.ResolveClipboardEnv(extraEnv)
 	runCmd := func(name string, args ...string) (string, error) {
 		cmd := exec.CommandContext(ctx, name, args...)
-		if len(extraEnv) > 0 {
-			cmd.Env = extraEnv
-		}
+		cmd.Env = env
 		var out bytes.Buffer
 		cmd.Stdout = &limitedWriter{w: &out, rem: v2MaxClipboardBytes}
 		if err := cmd.Run(); err != nil {
@@ -561,16 +570,32 @@ func readLocalClipboardText(ctx context.Context, extraEnv []string) (string, err
 	case "darwin":
 		return runCmd("/usr/bin/pbpaste")
 	case "linux":
-		if _, err := exec.LookPath("wl-paste"); err == nil {
-			if txt, rerr := runCmd("wl-paste", "--no-newline"); rerr == nil {
-				return txt, nil
+		hasWayland := false
+		for _, kv := range env {
+			if strings.HasPrefix(kv, "WAYLAND_DISPLAY=") && len(kv) > len("WAYLAND_DISPLAY=") {
+				hasWayland = true
+				break
+			}
+		}
+		if hasWayland {
+			if _, err := exec.LookPath("wl-paste"); err == nil {
+				if txt, rerr := runCmd("wl-paste", "--no-newline"); rerr == nil {
+					return txt, nil
+				}
 			}
 		}
 		if _, err := exec.LookPath("xclip"); err == nil {
-			return runCmd("xclip", "-o", "-selection", "clipboard")
+			if txt, rerr := runCmd("xclip", "-o", "-selection", "clipboard"); rerr == nil {
+				return txt, nil
+			}
 		}
 		if _, err := exec.LookPath("xsel"); err == nil {
 			return runCmd("xsel", "--clipboard", "--output")
+		}
+		return "", errors.New("clipboard tool not available on this host")
+	case "windows":
+		if _, err := exec.LookPath("powershell"); err == nil {
+			return runCmd("powershell", "-NoProfile", "-Command", "[Console]::OutputEncoding = [Text.Encoding]::UTF8; Get-Clipboard -Raw")
 		}
 		return "", errors.New("clipboard tool not available on this host")
 	default:
@@ -579,33 +604,69 @@ func readLocalClipboardText(ctx context.Context, extraEnv []string) (string, err
 }
 
 func writeLocalClipboardText(ctx context.Context, extraEnv []string, text string) error {
-	runCmd := func(name string, args ...string) error {
+	if supported, err := desktop.NativeClipboardSetText(text); supported && err == nil {
+		return nil
+	}
+	env := desktop.ResolveClipboardEnv(extraEnv)
+	runCmd := func(detachOutput bool, name string, args ...string) error {
 		cmd := exec.CommandContext(ctx, name, args...)
-		if len(extraEnv) > 0 {
-			cmd.Env = extraEnv
-		}
+		cmd.Env = env
 		cmd.Stdin = strings.NewReader(text)
+		if detachOutput {
+			if devNull, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0); err == nil {
+				defer devNull.Close()
+				cmd.Stdout = devNull
+				cmd.Stderr = devNull
+			}
+		}
 		return cmd.Run()
 	}
 	switch runtime.GOOS {
 	case "darwin":
-		return runCmd("/usr/bin/pbcopy")
+		return runCmd(false, "/usr/bin/pbcopy")
 	case "linux":
-		if _, err := exec.LookPath("wl-copy"); err == nil {
-			if werr := runCmd("wl-copy"); werr == nil {
+		hasWayland := false
+		for _, kv := range env {
+			if strings.HasPrefix(kv, "WAYLAND_DISPLAY=") && len(kv) > len("WAYLAND_DISPLAY=") {
+				hasWayland = true
+				break
+			}
+		}
+		if hasWayland {
+			if _, err := exec.LookPath("wl-copy"); err == nil {
+				if werr := runCmd(true, "wl-copy"); werr == nil {
+					return nil
+				}
+			}
+		}
+		if _, err := exec.LookPath("xsel"); err == nil {
+			if werr := runCmd(true, "xsel", "--clipboard", "--input"); werr == nil {
 				return nil
 			}
 		}
 		if _, err := exec.LookPath("xclip"); err == nil {
-			return runCmd("xclip", "-i", "-selection", "clipboard")
+			return runCmd(true, "xclip", "-i", "-selection", "clipboard")
 		}
-		if _, err := exec.LookPath("xsel"); err == nil {
-			return runCmd("xsel", "--clipboard", "--input")
+		return errors.New("clipboard tool not available on this host")
+	case "windows":
+		if _, err := exec.LookPath("powershell"); err == nil {
+			return runCmd(false, "powershell", "-NoProfile", "-Command", "[Console]::InputEncoding = [Text.Encoding]::UTF8; $input | Set-Clipboard")
 		}
 		return errors.New("clipboard tool not available on this host")
 	default:
 		return errors.New("clipboard write is not supported on this platform")
 	}
+}
+
+func truncateUTF8Bytes(s string, maxBytes int) string {
+	if maxBytes <= 0 || len(s) <= maxBytes {
+		return s
+	}
+	n := maxBytes
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
 }
 
 type limitedWriter struct {
@@ -978,6 +1039,88 @@ func (s *HTTPServer) serveLocalDesktopV2ControlWS(
 		}
 	}()
 
+	var clipSyncMu sync.Mutex
+	lastSyncedClipText := ""
+	lastClipChangeCount := int64(-1)
+	hasHookClipGet := s.v2LocalHooks != nil && s.v2LocalHooks.clipboardGet != nil
+	useNativeClipWatch := s.v2LocalHooks == nil && desktop.NativeClipboardSupported()
+	canWatchClip := (!peerMode || s.peerDesktopViewAllowed()) && (s.v2LocalHooks == nil || hasHookClipGet)
+	if canWatchClip {
+		if useNativeClipWatch {
+			if cc, ok := desktop.NativeClipboardChangeCount(); ok {
+				lastClipChangeCount = cc
+			} else {
+				useNativeClipWatch = false
+			}
+		}
+		if seedTxt, serr := s.localClipboardGet(ctx, eng, slot); serr == nil {
+			if len(seedTxt) > v2MaxClipboardBytes {
+				seedTxt = truncateUTF8Bytes(seedTxt, v2MaxClipboardBytes)
+			}
+			lastSyncedClipText = seedTxt
+		}
+		go func() {
+			interval := v2ClipboardWatchIntervalPoll
+			if useNativeClipWatch {
+				interval = v2ClipboardWatchIntervalNative
+			}
+			if interval <= 0 {
+				interval = 250 * time.Millisecond
+			}
+			ticker := time.NewTicker(interval)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
+				}
+				if peerMode && !s.peerDesktopViewAllowed() {
+					continue
+				}
+				if useNativeClipWatch {
+					cc, ok := desktop.NativeClipboardChangeCount()
+					if !ok {
+						continue
+					}
+					clipSyncMu.Lock()
+					unchanged := cc == lastClipChangeCount
+					if !unchanged {
+						lastClipChangeCount = cc
+					}
+					clipSyncMu.Unlock()
+					if unchanged {
+						continue
+					}
+				}
+				ctxt, ccancel := context.WithTimeout(ctx, 1200*time.Millisecond)
+				txt, cerr := s.localClipboardGet(ctxt, eng, slot)
+				ccancel()
+				if cerr != nil || txt == "" {
+					continue
+				}
+				if len(txt) > v2MaxClipboardBytes {
+					txt = truncateUTF8Bytes(txt, v2MaxClipboardBytes)
+				}
+				clipSyncMu.Lock()
+				same := txt == lastSyncedClipText
+				if !same {
+					lastSyncedClipText = txt
+				}
+				clipSyncMu.Unlock()
+				if same {
+					continue
+				}
+				_ = writeJSONMsg(V2ClipboardDataMsg{
+					Type: "clipboard_data",
+					ID:   0,
+					OK:   true,
+					Text: txt,
+				})
+			}
+		}()
+	}
+
 	var editableProbeSeq atomic.Uint64
 	dispatcher := newInputDispatcherWithEventResult(
 		ctx,
@@ -1129,8 +1272,16 @@ func (s *HTTPServer) serveLocalDesktopV2ControlWS(
 				continue
 			}
 			if len(txt) > v2MaxClipboardBytes {
-				txt = txt[:v2MaxClipboardBytes]
+				txt = truncateUTF8Bytes(txt, v2MaxClipboardBytes)
 			}
+			clipSyncMu.Lock()
+			lastSyncedClipText = txt
+			if useNativeClipWatch {
+				if cc, ok := desktop.NativeClipboardChangeCount(); ok {
+					lastClipChangeCount = cc
+				}
+			}
+			clipSyncMu.Unlock()
 			_ = writeJSONMsg(V2ClipboardDataMsg{
 				Type: "clipboard_data",
 				ID:   msg.ID,
@@ -1184,6 +1335,9 @@ func (s *HTTPServer) serveLocalDesktopV2ControlWS(
 				})
 				continue
 			}
+			clipSyncMu.Lock()
+			lastSyncedClipText = msg.Text
+			clipSyncMu.Unlock()
 			if cerr := s.localClipboardSet(ctx, eng, slot, msg.Text); cerr != nil {
 				_ = writeJSONMsg(V2ClipboardDataMsg{
 					Type:  "clipboard_data",
@@ -1192,6 +1346,13 @@ func (s *HTTPServer) serveLocalDesktopV2ControlWS(
 					Error: cerr.Error(),
 				})
 				continue
+			}
+			if useNativeClipWatch {
+				if cc, ok := desktop.NativeClipboardChangeCount(); ok {
+					clipSyncMu.Lock()
+					lastClipChangeCount = cc
+					clipSyncMu.Unlock()
+				}
 			}
 			_ = writeJSONMsg(V2ClipboardDataMsg{
 				Type: "clipboard_data",

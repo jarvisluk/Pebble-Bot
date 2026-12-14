@@ -634,6 +634,39 @@ func (r *Registry) Get(nodeID string) (NodeInfo, bool) {
 	return snapshotInfoLocked(e, time.Now()), true
 }
 
+func (r *Registry) ResolveConnected(target string) (NodeInfo, bool) {
+	id := strings.TrimSpace(target)
+	if id == "" {
+		return NodeInfo{}, false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	now := time.Now()
+	if e, ok := r.nodes[id]; ok {
+		info := snapshotInfoLocked(e, now)
+		if info.Connected {
+			return info, true
+		}
+	}
+	var matched NodeInfo
+	matches := 0
+	for _, e := range r.nodes {
+		info := snapshotInfoLocked(e, now)
+		if !info.Connected {
+			continue
+		}
+		if strings.EqualFold(strings.TrimSpace(info.ID), id) ||
+			strings.EqualFold(strings.TrimSpace(info.Name), id) {
+			matched = info
+			matches++
+		}
+	}
+	if matches == 1 {
+		return matched, true
+	}
+	return NodeInfo{}, false
+}
+
 var ErrNodeNotFound = errors.New("node not found")
 
 func (r *Registry) SetPriority(nodeID string, tier *string, weight *int) (NodeInfo, error) {

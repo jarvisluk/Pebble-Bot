@@ -309,8 +309,8 @@ func (s *HTTPServer) handleDesktopTakeoverRequest(w http.ResponseWriter, r *http
 			body.Target = did
 		}
 	}
-	if strings.TrimSpace(body.Target) == "" && s.hub != nil && body.BotID != "" {
-		if resolved, rerr := s.hub.ResolveBotDesktopTarget(body.BotID, ""); rerr == nil && resolved != "" {
+	if s.hub != nil && (strings.TrimSpace(body.Target) != "" || body.BotID != "") {
+		if resolved, rerr := s.hub.ResolveBotDesktopTarget(body.BotID, body.Target); rerr == nil && resolved != "" {
 			body.Target = resolved
 		}
 	}

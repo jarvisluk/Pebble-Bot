@@ -271,20 +271,58 @@ func (l *Log) listIDsInRange(ctx context.Context, lower, upper []byte) ([][32]by
 }
 
 // ComputeRangeFingerprint computes the Negentropy (Count, Fingerprint16) over
-// the half-open range [lower, upper).
+// the half-open range [lower, upper) in O(1) memory by streaming rows.
 func (l *Log) ComputeRangeFingerprint(ctx context.Context, lower, upper []byte) (RangeFingerprint, error) {
 	if err := l.ensureOpen(); err != nil {
 		return RangeFingerprint{}, err
 	}
-	ids, err := l.listIDsInRange(ctx, lower, upper)
+	if err := validateRangeBounds(lower, upper); err != nil {
+		return RangeFingerprint{}, err
+	}
+	var (
+		rows *sql.Rows
+		err  error
+	)
+	switch {
+	case len(lower) == 0 && len(upper) == 0:
+		rows, err = l.db.QueryContext(ctx, `SELECT event_id FROM events ORDER BY event_id ASC`)
+	case len(lower) == 32 && len(upper) == 0:
+		rows, err = l.db.QueryContext(ctx, `SELECT event_id FROM events WHERE event_id >= ? ORDER BY event_id ASC`, lower)
+	case len(lower) == 0 && len(upper) == 32:
+		rows, err = l.db.QueryContext(ctx, `SELECT event_id FROM events WHERE event_id < ? ORDER BY event_id ASC`, upper)
+	default:
+		rows, err = l.db.QueryContext(ctx, `SELECT event_id FROM events WHERE event_id >= ? AND event_id < ? ORDER BY event_id ASC`, lower, upper)
+	}
 	if err != nil {
+		return RangeFingerprint{}, err
+	}
+	defer rows.Close()
+
+	var (
+		fp    [16]byte
+		count uint64
+		raw   []byte
+	)
+	for rows.Next() {
+		if err := rows.Scan(&raw); err != nil {
+			return RangeFingerprint{}, err
+		}
+		if len(raw) != 32 {
+			return RangeFingerprint{}, fmt.Errorf("corrupt event_id length: %d", len(raw))
+		}
+		for j := 0; j < 16; j++ {
+			fp[j] ^= raw[j]
+		}
+		count++
+	}
+	if err := rows.Err(); err != nil {
 		return RangeFingerprint{}, err
 	}
 	return RangeFingerprint{
 		LowerKey:      cloneBound(lower),
 		UpperKey:      cloneBound(upper),
-		Count:         uint64(len(ids)),
-		Fingerprint16: computeFingerprint16(ids),
+		Count:         count,
+		Fingerprint16: fp,
 	}, nil
 }
 

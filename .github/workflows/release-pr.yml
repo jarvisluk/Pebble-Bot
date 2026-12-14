@@ -58,7 +58,7 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           FORCE_BUMP: ${{ inputs.force_bump || '' }}
           FORCE_AUTO_RELEASE: ${{ inputs.auto_release || false }}
-          RAW_THRESHOLD: ${{ vars.AUTO_RELEASE_THRESHOLD || '10' }}
+          RAW_THRESHOLD: ${{ vars.AUTO_RELEASE_THRESHOLD || '30' }}
         run: |
           set -euo pipefail
 

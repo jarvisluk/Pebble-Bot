@@ -15,6 +15,10 @@ import {
   snapViewportAfterGesture,
   type DesktopViewportState,
 } from './desktopInteraction';
+import {
+  shouldSuppressStandaloneMeta,
+  translateDesktopShortcutEvent,
+} from './desktopShortcutMapper';
 import type { DesktopControlHandle } from './useDesktopControl';
 import type { DesktopMode } from './wsH264Client';
 
@@ -42,6 +46,7 @@ export interface UseDesktopInputOpts {
   control: DesktopControlHandle;
   isV2ControlActive: boolean;
   readOnly?: boolean;
+  smartShortcutMap?: boolean;
   onReadOnlyTap?: () => void;
   viewportContainerRef?: React.RefObject<HTMLDivElement | null>;
   viewportRef?: React.MutableRefObject<DesktopViewportState>;
@@ -75,6 +80,7 @@ export function useDesktopInput(opts: UseDesktopInputOpts) {
     control,
     isV2ControlActive,
     readOnly = false,
+    smartShortcutMap = true,
     onReadOnlyTap,
     viewportContainerRef,
     viewportRef,
@@ -119,10 +125,33 @@ export function useDesktopInput(opts: UseDesktopInputOpts) {
   controlRef.current = control;
   const readOnlyRef = useRef(readOnly);
   readOnlyRef.current = readOnly;
+  const smartShortcutMapRef = useRef(smartShortcutMap);
+  smartShortcutMapRef.current = smartShortcutMap;
+  const suppressedKeyUpCodesRef = useRef<Set<string>>(new Set());
+  const lastSyncedClipboardRef = useRef('');
   const onReadOnlyTapRef = useRef(onReadOnlyTap);
   onReadOnlyTapRef.current = onReadOnlyTap;
   const onViewportChangeRef = useRef(onViewportChange);
   onViewportChangeRef.current = onViewportChange;
+
+  const isClientMac = useCallback((): boolean => {
+    if (typeof navigator === 'undefined') return false;
+    return /mac|iphone|ipad|ipod/i.test(navigator.platform || navigator.userAgent || '');
+  }, []);
+
+  const syncLocalClipboardToRemote = useCallback((force = false) => {
+    if (!openRef.current || readOnlyRef.current || !controlRef.current.connectedRef.current) return;
+    if (!navigator.clipboard?.readText) return;
+    void navigator.clipboard
+      .readText()
+      .then((txt) => {
+        if (!txt) return;
+        if (!force && txt === lastSyncedClipboardRef.current) return;
+        lastSyncedClipboardRef.current = txt;
+        controlRef.current.sendClipboardSet(txt);
+      })
+      .catch(() => {});
+  }, [openRef]);
 
   const clearLongPressTimer = useCallback(() => {
     if (longPressTimerRef.current !== null) {
@@ -338,23 +367,34 @@ export function useDesktopInput(opts: UseDesktopInputOpts) {
       releaseHeldButtons(e.clientX, e.clientY);
     };
     const onWindowBlur = () => {
+      suppressedKeyUpCodesRef.current.clear();
       releaseAllInputs();
     };
+    const onWindowFocus = () => {
+      syncLocalClipboardToRemote(false);
+    };
     const onVisibility = () => {
-      if (document.hidden) releaseAllInputs();
+      if (document.hidden) {
+        suppressedKeyUpCodesRef.current.clear();
+        releaseAllInputs();
+      } else {
+        syncLocalClipboardToRemote(false);
+      }
     };
     window.addEventListener('pointerup', onWindowPointerUp);
     window.addEventListener('pointercancel', onWindowPointerCancel);
     window.addEventListener('blur', onWindowBlur);
+    window.addEventListener('focus', onWindowFocus);
     document.addEventListener('visibilitychange', onVisibility);
     return () => {
       window.removeEventListener('pointerup', onWindowPointerUp);
       window.removeEventListener('pointercancel', onWindowPointerCancel);
       window.removeEventListener('blur', onWindowBlur);
+      window.removeEventListener('focus', onWindowFocus);
       document.removeEventListener('visibilitychange', onVisibility);
       releaseHeldButtons();
     };
-  }, [isV2ControlActive, mode, releaseAllInputs, releaseHeldButtons]);
+  }, [isV2ControlActive, mode, releaseAllInputs, releaseHeldButtons, syncLocalClipboardToRemote]);
 
   const computeClickCount = (
     clientX: number,
@@ -853,8 +893,13 @@ export function useDesktopInput(opts: UseDesktopInputOpts) {
       }
     },
 
+    onFocus: () => {
+      syncLocalClipboardToRemote(false);
+    },
+
     onBlur: () => {
       composingRef.current = false;
+      suppressedKeyUpCodesRef.current.clear();
       releaseAllInputs();
     },
 
@@ -903,8 +948,80 @@ export function useDesktopInput(opts: UseDesktopInputOpts) {
       if (composingRef.current || e.nativeEvent.isComposing || e.key === 'Process') {
         return;
       }
+      const isModifierKey = ['Meta', 'Control', 'Alt', 'Shift'].includes(e.key);
+      if (e.repeat && isModifierKey) {
+        return;
+      }
 
       if (controlRef.current.connectedRef.current) {
+        const clientMac = isClientMac();
+        const remotePlatform = controlRef.current.platform || '';
+        const smartEnabled = smartShortcutMapRef.current;
+        const suppressMeta = shouldSuppressStandaloneMeta(clientMac, remotePlatform, smartEnabled);
+        if (e.key === 'Meta' && suppressMeta) {
+          e.preventDefault();
+          e.stopPropagation();
+          return;
+        }
+
+        const translated = translateDesktopShortcutEvent(
+          {
+            kind: e.metaKey && !isModifierKey ? 'key' : 'keydown',
+            key: e.key,
+            code: e.code,
+            shift: e.shiftKey,
+            ctrl: e.ctrlKey,
+            alt: e.altKey,
+            meta: e.metaKey,
+          },
+          clientMac,
+          remotePlatform,
+          smartEnabled
+        );
+
+        const remoteIsMac = remotePlatform.toLowerCase().includes('darwin');
+        const primaryMod = remoteIsMac
+          ? Boolean(translated.meta) && !translated.ctrl && !translated.alt
+          : Boolean(translated.ctrl) && !translated.meta && !translated.alt;
+        const lowerKey = translated.key.toLowerCase();
+        const isPaste =
+          primaryMod && !translated.shift && (translated.code === 'KeyV' || lowerKey === 'v');
+        const isCopyOrCut =
+          primaryMod &&
+          !translated.shift &&
+          (translated.code === 'KeyC' ||
+            translated.code === 'KeyX' ||
+            lowerKey === 'c' ||
+            lowerKey === 'x');
+
+        if (isPaste) {
+          if (navigator.clipboard?.readText) {
+            e.preventDefault();
+            e.stopPropagation();
+            suppressedKeyUpCodesRef.current.add(e.code);
+            const evPayload: DesktopV2InputEvent = {
+              ...translated,
+              kind: 'key',
+              key: 'v',
+              code: 'KeyV',
+            };
+            void navigator.clipboard
+              .readText()
+              .then((txt) => {
+                if (txt) {
+                  lastSyncedClipboardRef.current = txt;
+                  controlRef.current.sendClipboardSet(txt);
+                }
+              })
+              .catch(() => {})
+              .finally(() => {
+                sendInput(evPayload);
+              });
+            return;
+          }
+          return;
+        }
+
         e.preventDefault();
         e.stopPropagation();
         if (
@@ -917,19 +1034,21 @@ export function useDesktopInput(opts: UseDesktopInputOpts) {
           sendInput({ kind: 'text', text: e.key });
           return;
         }
-        sendInput({
-          kind: 'keydown',
-          key: e.key,
-          code: e.code,
-          shift: e.shiftKey,
-          ctrl: e.ctrlKey,
-          alt: e.altKey,
-          meta: e.metaKey,
-        });
+        if (translated.kind === 'key' && !isModifierKey) {
+          suppressedKeyUpCodesRef.current.add(e.code);
+        }
+        sendInput(translated);
+        if (isCopyOrCut) {
+          window.setTimeout(() => {
+            if (controlRef.current.connectedRef.current) {
+              controlRef.current.sendClipboardGet();
+            }
+          }, 180);
+        }
         return;
       }
 
-      if (['Meta', 'Control', 'Alt', 'Shift'].includes(e.key)) return;
+      if (isModifierKey) return;
       e.preventDefault();
       e.stopPropagation();
 
@@ -955,6 +1074,14 @@ export function useDesktopInput(opts: UseDesktopInputOpts) {
         return;
       }
       if (controlRef.current.connectedRef.current) {
+        const clientMac = isClientMac();
+        const remotePlatform = controlRef.current.platform || '';
+        const smartEnabled = smartShortcutMapRef.current;
+        if (e.key === 'Meta' && shouldSuppressStandaloneMeta(clientMac, remotePlatform, smartEnabled)) {
+          e.preventDefault();
+          e.stopPropagation();
+          return;
+        }
         if (
           e.key.length === 1 &&
           !e.metaKey &&
@@ -962,6 +1089,12 @@ export function useDesktopInput(opts: UseDesktopInputOpts) {
           !e.altKey &&
           e.key.charCodeAt(0) > 127
         ) {
+          return;
+        }
+        const isModifierKey = ['Meta', 'Control', 'Alt', 'Shift'].includes(e.key);
+        if (suppressedKeyUpCodesRef.current.delete(e.code) || (e.metaKey && !isModifierKey)) {
+          e.preventDefault();
+          e.stopPropagation();
           return;
         }
         e.preventDefault();
@@ -984,6 +1117,8 @@ export function useDesktopInput(opts: UseDesktopInputOpts) {
       const txt = e.clipboardData?.getData('text/plain');
       if (txt) {
         e.preventDefault();
+        lastSyncedClipboardRef.current = txt;
+        controlRef.current.sendClipboardSet(txt);
         sendInput({ kind: 'text', text: txt });
       }
     },

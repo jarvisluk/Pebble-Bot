@@ -754,3 +754,46 @@ func TestWSDisconnectGracePeriodReconnectAndExpiry(t *testing.T) {
 		t.Fatalf("expected grace-node offline after grace expiry, got %+v", info)
 	}
 }
+
+func TestRegistryResolveConnected(t *testing.T) {
+	t.Parallel()
+	reg := NewRegistry(nil)
+	now := time.Now()
+	reg.mu.Lock()
+	reg.nodes["node_acer"] = &nodeEntry{
+		info:      NodeInfo{ID: "node_acer", Name: "Acer"},
+		connected: true,
+		lastSeen:  now,
+	}
+	reg.nodes["node_offline"] = &nodeEntry{
+		info:      NodeInfo{ID: "node_offline", Name: "OfflineBox"},
+		connected: false,
+	}
+	reg.nodes["node_dup_1"] = &nodeEntry{
+		info:      NodeInfo{ID: "node_dup_1", Name: "SharedName"},
+		connected: true,
+		lastSeen:  now,
+	}
+	reg.nodes["node_dup_2"] = &nodeEntry{
+		info:      NodeInfo{ID: "node_dup_2", Name: "SharedName"},
+		connected: true,
+		lastSeen:  now,
+	}
+	reg.mu.Unlock()
+
+	if info, ok := reg.ResolveConnected("node_acer"); !ok || info.ID != "node_acer" {
+		t.Fatalf("exact ID resolve failed: ok=%v info=%+v", ok, info)
+	}
+	if info, ok := reg.ResolveConnected("NODE_ACER"); !ok || info.ID != "node_acer" {
+		t.Fatalf("case-insensitive ID resolve failed: ok=%v info=%+v", ok, info)
+	}
+	if info, ok := reg.ResolveConnected("acer"); !ok || info.ID != "node_acer" {
+		t.Fatalf("unique display name resolve failed: ok=%v info=%+v", ok, info)
+	}
+	if _, ok := reg.ResolveConnected("OfflineBox"); ok {
+		t.Fatalf("expected offline node not to resolve")
+	}
+	if _, ok := reg.ResolveConnected("SharedName"); ok {
+		t.Fatalf("expected ambiguous duplicate display name not to resolve")
+	}
+}

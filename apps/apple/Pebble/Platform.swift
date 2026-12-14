@@ -189,6 +189,16 @@ func readClipboardString() -> String {
     #endif
 }
 
+func readClipboardChangeCount() -> Int {
+    #if canImport(UIKit)
+    return UIPasteboard.general.changeCount
+    #elseif canImport(AppKit)
+    return NSPasteboard.general.changeCount
+    #else
+    return 0
+    #endif
+}
+
 func openExternalURL(_ url: URL) {
     guard isAllowedExternalWebURL(url) else { return }
     #if canImport(UIKit)
@@ -1996,6 +2006,14 @@ var platformSupportsCaptureShortcuts: Bool {
     return true
     #else
     return false
+    #endif
+}
+
+var platformAppDidBecomeActiveNotification: Notification.Name {
+    #if os(macOS)
+    return NSApplication.didBecomeActiveNotification
+    #else
+    return UIApplication.didBecomeActiveNotification
     #endif
 }
 

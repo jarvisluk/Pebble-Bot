@@ -107,9 +107,17 @@ type UnderlayReleaser interface {
 	Release(addr UnderlayAddr)
 }
 
+var magicConnBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, maxUDPPacketSize)
+		return &b
+	},
+}
+
 type inboundPacket struct {
-	data []byte
-	addr net.Addr
+	data   []byte
+	addr   net.Addr
+	pooled *[]byte
 }
 
 // MagicConn is a pure userland net.PacketConn multiplexing direct UDP traffic
@@ -348,13 +356,28 @@ func (m *MagicConn) readUDPLoop() {
 		if n <= 0 {
 			continue
 		}
-		pkt := make([]byte, n)
+		var (
+			pkt    []byte
+			pooled *[]byte
+		)
+		if n <= maxUDPPacketSize {
+			pooled = magicConnBufPool.Get().(*[]byte)
+			pkt = (*pooled)[:n]
+		} else {
+			pkt = make([]byte, n)
+		}
 		copy(pkt, buf[:n])
 		select {
-		case m.recv <- inboundPacket{data: pkt, addr: addr}:
+		case m.recv <- inboundPacket{data: pkt, addr: addr, pooled: pooled}:
 		case <-m.ctx.Done():
+			if pooled != nil {
+				magicConnBufPool.Put(pooled)
+			}
 			return
 		default:
+			if pooled != nil {
+				magicConnBufPool.Put(pooled)
+			}
 			// Drop when inbound queue is saturated; QUIC handles loss recovery.
 		}
 	}
@@ -379,11 +402,9 @@ func (m *MagicConn) readRelayLoop(ctx context.Context, relay RelayTransport) {
 		if len(payload) == 0 {
 			continue
 		}
-		pkt := make([]byte, len(payload))
-		copy(pkt, payload)
 		addr := RelayAddr{Peer: src, RelayURL: relayURL}
 		select {
-		case m.recv <- inboundPacket{data: pkt, addr: addr}:
+		case m.recv <- inboundPacket{data: payload, addr: addr}:
 		case <-ctx.Done():
 			return
 		default:
@@ -456,6 +477,9 @@ func (m *MagicConn) ReadFrom(p []byte) (int, net.Addr, error) {
 				timer.Stop()
 			}
 			n := copy(p, pkt.data)
+			if pkt.pooled != nil {
+				magicConnBufPool.Put(pkt.pooled)
+			}
 			return n, pkt.addr, nil
 		case <-dlCh:
 			if timer != nil {

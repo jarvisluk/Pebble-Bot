@@ -140,6 +140,7 @@ func cleanWorkspaceRelPath(raw string) (string, error) {
 	}
 	parts := strings.Split(trimmed, "/")
 	cleaned := make([]string, 0, len(parts))
+	prevLower := ""
 	for _, seg := range parts {
 		if seg == "" || seg == "." {
 			continue
@@ -147,13 +148,15 @@ func cleanWorkspaceRelPath(raw string) (string, error) {
 		if seg == ".." || isSensitiveWorkspaceSegment(seg) {
 			return "", ErrWorkspacePathBlocked
 		}
+		curLower := strings.ToLower(strings.TrimSpace(seg))
+		if (prevLower == ".agents" && curLower == "mcp_config.json") ||
+			(prevLower == ".pi" && curLower == "mcp.json") {
+			return "", ErrWorkspacePathBlocked
+		}
+		prevLower = curLower
 		cleaned = append(cleaned, seg)
 	}
-	joined := path.Join(cleaned...)
-	if isSensitiveWorkspaceRelPath(joined) {
-		return "", ErrWorkspacePathBlocked
-	}
-	return joined, nil
+	return path.Join(cleaned...), nil
 }
 
 func evalSymlinksOrClean(p string) string {
@@ -188,14 +191,56 @@ func resolveWorkspacePathForDir(ws, relPath string) (absPath, cleanRel string, i
 		return "", "", false, err
 	}
 
-	wsReal := evalSymlinksOrClean(ws)
-	var sharedReal string
-	if s, sErr := filepath.EvalSymlinks(filepath.Join(ws, "_shared")); sErr == nil {
-		sharedReal = s
+	if cleanRel == "" {
+		if wsReal, ok := resolveCachedRootReal(ws); ok {
+			return wsReal, "", false, nil
+		}
+		return evalSymlinksOrClean(ws), "", false, nil
 	}
 
-	if cleanRel == "" {
-		return wsReal, "", false, nil
+	if isSharedRel(cleanRel) {
+		sharedDir := filepath.Join(ws, "_shared")
+		if sharedReal, ok := resolveCachedRootReal(sharedDir); ok && sharedReal != "" {
+			subRel := strings.TrimPrefix(cleanRel, "_shared")
+			subRel = strings.TrimPrefix(subRel, "/")
+			if resolved, fastOK, fastErr := resolveRelFast(sharedReal, subRel); fastErr != nil {
+				return "", "", false, fastErr
+			} else if fastOK {
+				return resolved, cleanRel, true, nil
+			}
+			candidate := filepath.Join(ws, filepath.FromSlash(cleanRel))
+			resolved, err := filepath.EvalSymlinks(candidate)
+			if err != nil {
+				if errors.Is(err, os.ErrNotExist) {
+					return "", "", false, ErrWorkspaceNotFound
+				}
+				return "", "", false, ErrWorkspacePathBlocked
+			}
+			if !isWithinRoot(sharedReal, resolved) || isResolvedPathSensitive(sharedReal, resolved) {
+				return "", "", false, ErrWorkspacePathBlocked
+			}
+			return resolved, cleanRel, true, nil
+		}
+	} else {
+		if wsReal, ok := resolveCachedRootReal(ws); ok && wsReal != "" {
+			if resolved, fastOK, fastErr := resolveRelFast(wsReal, cleanRel); fastErr != nil {
+				return "", "", false, fastErr
+			} else if fastOK {
+				return resolved, cleanRel, false, nil
+			}
+			candidate := filepath.Join(ws, filepath.FromSlash(cleanRel))
+			resolved, err := filepath.EvalSymlinks(candidate)
+			if err != nil {
+				if errors.Is(err, os.ErrNotExist) {
+					return "", "", false, ErrWorkspaceNotFound
+				}
+				return "", "", false, ErrWorkspacePathBlocked
+			}
+			if !isWithinRoot(wsReal, resolved) || isResolvedPathSensitive(wsReal, resolved) {
+				return "", "", false, ErrWorkspacePathBlocked
+			}
+			return resolved, cleanRel, false, nil
+		}
 	}
 
 	candidate := filepath.Join(ws, filepath.FromSlash(cleanRel))
@@ -208,11 +253,13 @@ func resolveWorkspacePathForDir(ws, relPath string) (absPath, cleanRel string, i
 	}
 
 	if isSharedRel(cleanRel) {
-		if sharedReal == "" || !isWithinRoot(sharedReal, resolved) || isResolvedPathSensitive(sharedReal, resolved) {
+		sharedReal, sErr := filepath.EvalSymlinks(filepath.Join(ws, "_shared"))
+		if sErr != nil || sharedReal == "" || !isWithinRoot(sharedReal, resolved) || isResolvedPathSensitive(sharedReal, resolved) {
 			return "", "", false, ErrWorkspacePathBlocked
 		}
 		return resolved, cleanRel, true, nil
 	}
+	wsReal := evalSymlinksOrClean(ws)
 	if !isWithinRoot(wsReal, resolved) || isResolvedPathSensitive(wsReal, resolved) {
 		return "", "", false, ErrWorkspacePathBlocked
 	}
@@ -591,7 +638,9 @@ func (h *Hub) OpenBotStage(botID string, req StageOpenPayload) (*StageOpenPayloa
 			out.Subtitle = cleanRel
 		}
 	} else if kind == "desktop" {
-		if out.Target == "" {
+		if resolved, err := h.ResolveBotDesktopTarget(botID, out.Target); err == nil && strings.TrimSpace(resolved) != "" {
+			out.Target = resolved
+		} else if out.Target == "" {
 			out.Target = "local"
 		}
 		if out.Subtitle == "" && out.Target != "local" {

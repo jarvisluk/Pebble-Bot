@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.2.101] - 2026-12-14
+
+### Bug Fixes
+- **apple**: break up StageDesktopCanvas modifier chain for Xcode 26 Release (`d6b245ef`)
+
+### Maintenance
+- **release**: raise default auto-release threshold from 10 to 30 (`c51107b6`)
+
+## [v0.2.100] - 2026-12-14
+
+### Features
+- **tools**: enforce bot-first progressive tool guidance and unify long timeouts and node resolution (`fb9b42c3`)
+
+### Bug Fixes
+- **release**: avoid Android Kotlin daemon OOM in CI release packaging (`ca0a9946`)
+- **release**: use macos-26 runner for Xcode 26 SDK (`f5531ba2`)
+
+### Documentation
+- **rules**: track GitHub CI and Auto Release when push hits auto-release threshold (`1976939e`)
+
 ## [v0.2.99] - 2026-12-14
 
 ### Bug Fixes
