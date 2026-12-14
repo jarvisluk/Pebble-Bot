@@ -18,6 +18,7 @@ import (
 
 type ClaudeHarness struct {
 	binary        string
+	interruptWait time.Duration
 	mu            sync.Mutex
 	pool          procPool[*claudeProc]
 	cmdCache      map[string][]SlashCommand
@@ -29,12 +30,20 @@ type claudeProc struct {
 	binary           string
 	workspace        string
 	model            string
+	agent            string
 	sessionID        string
 	permissionMode   string
 	hasPromptTool    bool
 	workspaceSandbox bool
 	envDigest        string
 	readOnlyPaths    map[string]struct{}
+}
+
+func (h *ClaudeHarness) effectiveInterruptWait() time.Duration {
+	if h.interruptWait > 0 {
+		return h.interruptWait
+	}
+	return 500 * time.Millisecond
 }
 
 type claudeUsage struct {
@@ -100,10 +109,11 @@ type claudeEvent struct {
 		ID      string `json:"id"`
 		Model   string `json:"model"`
 		Content []struct {
-			Type string `json:"type"`
-			ID   string `json:"id"`
-			Text string `json:"text"`
-			Name string `json:"name"`
+			Type  string         `json:"type"`
+			ID    string         `json:"id"`
+			Text  string         `json:"text"`
+			Name  string         `json:"name"`
+			Input map[string]any `json:"input"`
 		} `json:"content"`
 		Usage *claudeUsage `json:"usage"`
 	} `json:"message"`
@@ -360,6 +370,7 @@ func (h *ClaudeHarness) proc(opts RunOptions) (*claudeProc, func(), error) {
 	bot := opts.Bot
 	bin := h.effectiveBinary()
 	mode := EffectivePermissionMode(opts)
+	agent := strings.TrimSpace(bot.Agent)
 	needPromptTool := mode != config.PermissionModeAuto && !opts.isTextOnly()
 	envDigest := poolEnvDigest(opts)
 	return h.pool.acquire(
@@ -368,6 +379,7 @@ func (h *ClaudeHarness) proc(opts RunOptions) (*claudeProc, func(), error) {
 			return p.binary == bin &&
 				p.workspace == bot.Workspace &&
 				p.model == bot.Model &&
+				p.agent == agent &&
 				opts.SessionID != "" &&
 				p.sessionID == opts.SessionID &&
 				p.permissionMode == mode &&
@@ -386,6 +398,11 @@ func (h *ClaudeHarness) CleanupSession(_ context.Context, sessionID string) erro
 	sessionID = strings.TrimSpace(sessionID)
 	if sessionID == "" {
 		return nil
+	}
+	for _, p := range h.pool.popMatching(func(p *claudeProc) bool {
+		return p.sessionID == sessionID
+	}) {
+		p.kill()
 	}
 	h.mu.Lock()
 	workDir := ""
@@ -437,6 +454,10 @@ func (h *ClaudeHarness) startProc(bin string, opts RunOptions, ephemeral bool) (
 	}
 	if bot.Model != "" {
 		args = append(args, "--model", bot.Model)
+	}
+	agent := strings.TrimSpace(bot.Agent)
+	if agent != "" && !textOnly {
+		args = append(args, "--agent", agent)
 	}
 	if ephemeral {
 		args = append(args, "--no-session-persistence")
@@ -500,6 +521,7 @@ func (h *ClaudeHarness) startProc(bin string, opts RunOptions, ephemeral bool) (
 		binary:           bin,
 		workspace:        bot.Workspace,
 		model:            bot.Model,
+		agent:            agent,
 		sessionID:        opts.SessionID,
 		permissionMode:   mode,
 		hasPromptTool:    needPromptTool,
@@ -592,6 +614,7 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 	}
 	defer cancelAllPerms()
 
+	var planTracker claudePlanTracker
 	steerCh := opts.SteerCh
 	if opts.isTextOnly() || IsCompactCommand(opts.Prompt) {
 		steerCh = nil
@@ -602,7 +625,43 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 		case <-ctx.Done():
 			cancelAllPerms()
 			partial.Text = partialText()
-			dropProc()
+			graceful := false
+			if !unpooled && p.alive() {
+				intReq := map[string]any{
+					"type":       "control_request",
+					"request_id": "hub-int-" + randHex(6),
+					"request": map[string]any{
+						"subtype": "interrupt",
+					},
+				}
+				if p.send(intReq) == nil {
+					timer := time.NewTimer(h.effectiveInterruptWait())
+				waitInt:
+					for {
+						select {
+						case line, ok := <-p.lines:
+							if !ok {
+								break waitInt
+							}
+							var ie claudeEvent
+							if json.Unmarshal(line, &ie) == nil && ie.Type == "result" {
+								if ie.SessionID != "" {
+									partial.SessionID = ie.SessionID
+									p.sessionID = ie.SessionID
+								}
+								graceful = true
+								break waitInt
+							}
+						case <-timer.C:
+							break waitInt
+						}
+					}
+					timer.Stop()
+				}
+			}
+			if !graceful {
+				dropProc()
+			}
 			return partial, ctxErr(ctx, bot.ID, bot.TimeoutSec)
 
 		case req, ok := <-steerCh:
@@ -611,6 +670,9 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 				continue
 			}
 			sendErr := p.send(buildClaudeUserMessage(req.Prompt, req.Attachments, caps))
+			if sendErr == nil && (len(texts) > 0 || streamedTextBuf.Len() > 0) {
+				needTextBreak = true
+			}
 			if req.ResultCh != nil {
 				select {
 				case req.ResultCh <- sendErr:
@@ -664,6 +726,68 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 				}
 				origInput := evt.Request.Input
 				suggestions := evt.Request.PermissionSuggestions
+				if strings.EqualFold(toolName, "AskUserQuestion") && opts.OnQuestion != nil {
+					if qReq, ok := claudeAskUserQuestionRequest(reqID, origInput); ok {
+						qCtx, qCancel := context.WithCancel(ctx)
+						qEntry := &activePermEntry{cancel: qCancel}
+						permMu.Lock()
+						if prev, exists := activePerms[reqID]; exists {
+							prev.cancel()
+						}
+						activePerms[reqID] = qEntry
+						permMu.Unlock()
+						go func() {
+							defer qCancel()
+							resp, qErr := opts.OnQuestion(qCtx, qReq)
+							permMu.Lock()
+							if activePerms[reqID] == qEntry {
+								delete(activePerms, reqID)
+							}
+							permMu.Unlock()
+							if qCtx.Err() != nil && ctx.Err() == nil {
+								return
+							}
+							if !p.alive() {
+								return
+							}
+							if qErr != nil || resp.Cancelled {
+								reason := strings.TrimSpace(resp.Message)
+								if reason == "" {
+									reason = "User cancelled question"
+								}
+								_ = p.send(map[string]any{
+									"type": "control_response",
+									"response": map[string]any{
+										"subtype":    "success",
+										"request_id": reqID,
+										"response": map[string]any{
+											"behavior": "deny",
+											"message":  reason,
+										},
+									},
+								})
+								return
+							}
+							updatedInput := make(map[string]any, len(origInput)+1)
+							for k, v := range origInput {
+								updatedInput[k] = v
+							}
+							updatedInput["answers"] = claudeAskUserQuestionAnswers(origInput, resp.Answers)
+							_ = p.send(map[string]any{
+								"type": "control_response",
+								"response": map[string]any{
+									"subtype":    "success",
+									"request_id": reqID,
+									"response": map[string]any{
+										"behavior":     "allow",
+										"updatedInput": updatedInput,
+									},
+								},
+							})
+						}()
+						continue
+					}
+				}
 				title, summary := SummarizeToolCall(toolName, origInput)
 				if summary == "" {
 					summary = strings.TrimSpace(evt.Request.BlockedPath)
@@ -825,6 +949,7 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 						} else {
 							streamedToolNames[name]++
 						}
+						partial.Tools = append(partial.Tools, name)
 						if opts.OnToolUse != nil {
 							opts.OnToolUse(name)
 						}
@@ -906,6 +1031,9 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 						if name == "" {
 							continue
 						}
+						if opts.OnPlan != nil && len(c.Input) > 0 {
+							planTracker.handleToolUse(name, c.Input, opts.OnPlan)
+						}
 						id := strings.TrimSpace(c.ID)
 						if id != "" {
 							if streamedToolIDs[id] {
@@ -916,6 +1044,7 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 							streamedToolNames[name]--
 							continue
 						}
+						partial.Tools = append(partial.Tools, name)
 						if opts.OnToolUse != nil {
 							opts.OnToolUse(name)
 						}
@@ -1117,3 +1246,277 @@ func extractClaudeContextWindow(modelUsage map[string]any, runtimeModel, botMode
 	}
 	return bestWin
 }
+
+type claudePlanTask struct {
+	id         string
+	subject    string
+	activeForm string
+	status     string
+}
+
+type claudePlanTracker struct {
+	tasks []claudePlanTask
+	index map[string]int
+}
+
+func (t *claudePlanTracker) handleToolUse(name string, input map[string]any, onPlan func(PlanProgress)) {
+	if onPlan == nil || len(input) == 0 {
+		return
+	}
+	switch {
+	case strings.EqualFold(name, "TodoWrite"):
+		rawTodos, ok := input["todos"].([]any)
+		if !ok || len(rawTodos) == 0 {
+			return
+		}
+		done := 0
+		total := 0
+		current := ""
+		firstPending := ""
+		lastLabel := ""
+		for _, item := range rawTodos {
+			m, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			content, _ := m["content"].(string)
+			activeForm, _ := m["activeForm"].(string)
+			status, _ := m["status"].(string)
+			label := strings.TrimSpace(activeForm)
+			if label == "" {
+				label = strings.TrimSpace(content)
+			}
+			if label == "" {
+				continue
+			}
+			total++
+			lastLabel = label
+			switch strings.ToLower(strings.TrimSpace(status)) {
+			case "completed", "done":
+				done++
+			case "in_progress", "inprogress", "active":
+				if current == "" {
+					current = label
+				}
+			default:
+				if firstPending == "" {
+					firstPending = strings.TrimSpace(content)
+					if firstPending == "" {
+						firstPending = label
+					}
+				}
+			}
+		}
+		if total == 0 {
+			return
+		}
+		if current == "" {
+			current = firstPending
+		}
+		if current == "" {
+			current = lastLabel
+		}
+		onPlan(PlanProgress{Done: done, Total: total, Current: current})
+
+	case strings.EqualFold(name, "TaskCreate"):
+		subject, _ := input["subject"].(string)
+		activeForm, _ := input["activeForm"].(string)
+		subject = strings.TrimSpace(subject)
+		activeForm = strings.TrimSpace(activeForm)
+		if subject == "" {
+			return
+		}
+		if t.index == nil {
+			t.index = make(map[string]int)
+		}
+		id := fmt.Sprintf("%d", len(t.tasks)+1)
+		if rawID, ok := input["id"]; ok && strings.TrimSpace(fmt.Sprint(rawID)) != "" {
+			id = strings.TrimSpace(fmt.Sprint(rawID))
+		}
+		t.index[id] = len(t.tasks)
+		t.tasks = append(t.tasks, claudePlanTask{
+			id:         id,
+			subject:    subject,
+			activeForm: activeForm,
+			status:     "pending",
+		})
+		t.emit(onPlan)
+
+	case strings.EqualFold(name, "TaskUpdate"):
+		rawID, ok := input["taskId"]
+		if !ok {
+			rawID = input["id"]
+		}
+		id := strings.TrimSpace(fmt.Sprint(rawID))
+		if id == "" || t.index == nil {
+			return
+		}
+		idx, exists := t.index[id]
+		if !exists || idx < 0 || idx >= len(t.tasks) {
+			return
+		}
+		if st, ok := input["status"].(string); ok && strings.TrimSpace(st) != "" {
+			t.tasks[idx].status = strings.ToLower(strings.TrimSpace(st))
+		}
+		if subj, ok := input["subject"].(string); ok && strings.TrimSpace(subj) != "" {
+			t.tasks[idx].subject = strings.TrimSpace(subj)
+		}
+		if af, ok := input["activeForm"].(string); ok && strings.TrimSpace(af) != "" {
+			t.tasks[idx].activeForm = strings.TrimSpace(af)
+		}
+		t.emit(onPlan)
+	}
+}
+
+func (t *claudePlanTracker) emit(onPlan func(PlanProgress)) {
+	done := 0
+	total := 0
+	current := ""
+	firstPending := ""
+	lastLabel := ""
+	for _, task := range t.tasks {
+		if task.status == "deleted" {
+			continue
+		}
+		total++
+		label := task.activeForm
+		if label == "" {
+			label = task.subject
+		}
+		lastLabel = label
+		switch task.status {
+		case "completed", "done":
+			done++
+		case "in_progress", "inprogress", "active":
+			if current == "" {
+				current = label
+			}
+		default:
+			if firstPending == "" {
+				firstPending = task.subject
+			}
+		}
+	}
+	if total == 0 {
+		return
+	}
+	if current == "" {
+		current = firstPending
+	}
+	if current == "" {
+		current = lastLabel
+	}
+	onPlan(PlanProgress{Done: done, Total: total, Current: current})
+}
+
+func claudeAskUserQuestionRequest(reqID string, input map[string]any) (QuestionRequest, bool) {
+	if len(input) == 0 {
+		return QuestionRequest{}, false
+	}
+	rawQs, ok := input["questions"].([]any)
+	if !ok || len(rawQs) == 0 {
+		return QuestionRequest{}, false
+	}
+	fields := make([]QuestionField, 0, len(rawQs))
+	for i, item := range rawQs {
+		qm, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		questionText, _ := qm["question"].(string)
+		header, _ := qm["header"].(string)
+		multiSelect, _ := qm["multiSelect"].(bool)
+		questionText = strings.TrimSpace(questionText)
+		header = strings.TrimSpace(header)
+		if questionText == "" && header == "" {
+			continue
+		}
+		key := questionText
+		if key == "" {
+			key = fmt.Sprintf("q%d", i+1)
+		}
+		title := header
+		desc := questionText
+		if title == "" {
+			title = questionText
+			desc = ""
+		}
+		var qOpts []QuestionOption
+		if rawOpts, ok := qm["options"].([]any); ok {
+			for _, oItem := range rawOpts {
+				om, ok := oItem.(map[string]any)
+				if !ok {
+					continue
+				}
+				lbl, _ := om["label"].(string)
+				optDesc, _ := om["description"].(string)
+				lbl = strings.TrimSpace(lbl)
+				if lbl == "" {
+					continue
+				}
+				qOpts = append(qOpts, QuestionOption{
+					Value:       lbl,
+					Label:       lbl,
+					Description: strings.TrimSpace(optDesc),
+				})
+			}
+		}
+		fType := "text"
+		if len(qOpts) > 0 {
+			if multiSelect {
+				fType = "multi"
+			} else {
+				fType = "single"
+			}
+		}
+		fields = append(fields, QuestionField{
+			Key:         key,
+			Title:       title,
+			Description: desc,
+			Type:        fType,
+			Required:    true,
+			Options:     qOpts,
+			Custom:      true,
+		})
+	}
+	if len(fields) == 0 {
+		return QuestionRequest{}, false
+	}
+	return QuestionRequest{
+		ID:     reqID,
+		Fields: fields,
+	}, true
+}
+
+func claudeAskUserQuestionAnswers(input map[string]any, answers map[string]any) map[string]string {
+	out := make(map[string]string, len(answers))
+	for k, v := range answers {
+		vals := toStringList(v)
+		if len(vals) > 0 {
+			out[k] = strings.Join(vals, ", ")
+		}
+	}
+	if rawQs, ok := input["questions"].([]any); ok {
+		for i, item := range rawQs {
+			qm, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			questionText, _ := qm["question"].(string)
+			questionText = strings.TrimSpace(questionText)
+			if questionText == "" {
+				continue
+			}
+			if _, exists := out[questionText]; exists {
+				continue
+			}
+			if v, ok := answers[fmt.Sprintf("q%d", i+1)]; ok {
+				if vals := toStringList(v); len(vals) > 0 {
+					out[questionText] = strings.Join(vals, ", ")
+				}
+			}
+		}
+	}
+	return out
+}
+

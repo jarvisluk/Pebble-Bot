@@ -10,32 +10,41 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 )
 
+type codexPlanStep struct {
+	Step   string `json:"step"`
+	Status string `json:"status"`
+}
+
 type codexEvent struct {
-	Type           string `json:"type"`
-	ThreadID       string `json:"thread_id"`
-	Model          string `json:"model"`
-	Message        string `json:"message"`
-	WillRetry      bool   `json:"willRetry"`
-	WillRetrySnake bool   `json:"will_retry"`
+	Type           string          `json:"type"`
+	ThreadID       string          `json:"thread_id"`
+	Model          string          `json:"model"`
+	Message        string          `json:"message"`
+	WillRetry      bool            `json:"willRetry"`
+	WillRetrySnake bool            `json:"will_retry"`
+	Plan           []codexPlanStep `json:"plan"`
 	Error          *struct {
 		Message string `json:"message"`
 	} `json:"error"`
 	Item *struct {
-		ID      string `json:"id"`
-		Type    string `json:"type"`
-		Text    string `json:"text"`
-		Command string `json:"command"`
-		Tool    string `json:"tool"`
+		ID      string          `json:"id"`
+		Type    string          `json:"type"`
+		Text    string          `json:"text"`
+		Command string          `json:"command"`
+		Tool    string          `json:"tool"`
+		Plan    []codexPlanStep `json:"plan"`
 	} `json:"item"`
 	Usage *struct {
-		InputTokens       int `json:"input_tokens"`
-		OutputTokens      int `json:"output_tokens"`
-		CachedInputTokens int `json:"cached_input_tokens"`
+		InputTokens       int     `json:"input_tokens"`
+		OutputTokens      int     `json:"output_tokens"`
+		CachedInputTokens int     `json:"cached_input_tokens"`
+		CostUSD           float64 `json:"cost_usd"`
 	} `json:"usage"`
 }
 
@@ -160,15 +169,22 @@ func (h *CodexHarness) runAppServerTurn(ctx context.Context, bin string, opts Ru
 	caps := h.MediaCapabilities()
 	inputItems := buildCodexTurnInput(turnPrompt, opts.Attachments, caps)
 
+	sandboxPolicy := map[string]any{"type": sandboxPolicyType}
+	if roDirs := normalizedReadOnlyPaths(opts.ReadOnlyPaths); len(roDirs) > 0 && (sandboxPolicyType == "workspaceWrite" || sandboxPolicyType == "readOnly") {
+		sandboxPolicy["readableRoots"] = roDirs
+	}
 	turnStartParams := map[string]any{
 		"threadId":       p.threadID,
 		"input":          inputItems,
 		"cwd":            cwd,
 		"approvalPolicy": approvalPolicy,
-		"sandboxPolicy":  map[string]any{"type": sandboxPolicyType},
+		"sandboxPolicy":  sandboxPolicy,
 	}
-	if m := strings.TrimSpace(bot.Model); m != "" && m != "default" {
+	if m := normalizeCodexModel(bot.Model); m != "" {
 		turnStartParams["model"] = m
+	}
+	if agent := strings.TrimSpace(bot.Agent); agent != "" {
+		turnStartParams["agent"] = agent
 	}
 
 	resolvedProvider := p.provider
@@ -213,12 +229,17 @@ func (h *CodexHarness) runAppServerTurn(ctx context.Context, bin string, opts Ru
 			var ts struct {
 				ThreadID string `json:"threadId"`
 				Turn     *struct {
-					ID string `json:"id"`
+					ID    string `json:"id"`
+					Model string `json:"model"`
 				} `json:"turn"`
 			}
-			if json.Unmarshal(msg.Params, &ts) == nil && ts.Turn != nil && ts.Turn.ID != "" {
-				if (ts.ThreadID == "" || ts.ThreadID == p.threadID) && turnID == "" {
+			if json.Unmarshal(msg.Params, &ts) == nil && ts.Turn != nil && (ts.ThreadID == "" || ts.ThreadID == p.threadID) {
+				if ts.Turn.ID != "" && turnID == "" {
 					turnID = ts.Turn.ID
+				}
+				if m := strings.TrimSpace(ts.Turn.Model); m != "" {
+					partial.Model = m
+					p.appliedModel = m
 				}
 			}
 		case "item/agentMessage/delta":
@@ -336,22 +357,32 @@ func (h *CodexHarness) runAppServerTurn(ctx context.Context, bin string, opts Ru
 			var tu struct {
 				ThreadID   string `json:"threadId"`
 				TokenUsage *struct {
-					ModelContextWindow *int `json:"modelContextWindow"`
+					ModelContextWindow *int    `json:"modelContextWindow"`
+					CostUSD            float64 `json:"costUsd"`
 					Total              *struct {
-						InputTokens       int `json:"inputTokens"`
-						CachedInputTokens int `json:"cachedInputTokens"`
-						OutputTokens      int `json:"outputTokens"`
+						InputTokens       int     `json:"inputTokens"`
+						CachedInputTokens int     `json:"cachedInputTokens"`
+						OutputTokens      int     `json:"outputTokens"`
+						CostUSD           float64 `json:"costUsd"`
 					} `json:"total"`
 					Last *struct {
-						InputTokens       int `json:"inputTokens"`
-						CachedInputTokens int `json:"cachedInputTokens"`
-						OutputTokens      int `json:"outputTokens"`
+						InputTokens       int     `json:"inputTokens"`
+						CachedInputTokens int     `json:"cachedInputTokens"`
+						OutputTokens      int     `json:"outputTokens"`
+						CostUSD           float64 `json:"costUsd"`
 					} `json:"last"`
 				} `json:"tokenUsage"`
 			}
 			if json.Unmarshal(msg.Params, &tu) == nil && tu.TokenUsage != nil && (tu.ThreadID == "" || tu.ThreadID == p.threadID) {
 				if w := tu.TokenUsage.ModelContextWindow; w != nil && *w > 0 {
 					usage.ContextWindowTokens = *w
+				}
+				if tu.TokenUsage.CostUSD > 0 {
+					usage.CostUSD = tu.TokenUsage.CostUSD
+				} else if tu.TokenUsage.Total != nil && tu.TokenUsage.Total.CostUSD > 0 {
+					usage.CostUSD = tu.TokenUsage.Total.CostUSD
+				} else if tu.TokenUsage.Last != nil && tu.TokenUsage.Last.CostUSD > 0 {
+					usage.CostUSD += tu.TokenUsage.Last.CostUSD
 				}
 				if tot := tu.TokenUsage.Total; tot != nil {
 					if hasLatestTotal &&
@@ -489,6 +520,10 @@ func (h *CodexHarness) runAppServerTurn(ctx context.Context, bin string, opts Ru
 			}
 			return partial, false, fmt.Errorf("codex failed for bot %q: %w", bot.ID, err)
 		}
+	}
+	if m := normalizeCodexModel(bot.Model); m != "" {
+		p.model = m
+		p.appliedModel = m
 	}
 	var startOut struct {
 		Turn *struct {
@@ -657,10 +692,16 @@ func (h *CodexHarness) runExecTurn(ctx context.Context, bin string, opts RunOpti
 	}
 	args = append(args, "--json")
 	args = append(args, codexExecModeArgsWithSandbox(mode, opts.WorkspaceSandbox)...)
+	for _, dir := range normalizedReadOnlyPaths(opts.ReadOnlyPaths) {
+		args = append(args, "--add-dir", dir)
+	}
 	mcpArgs, mcpEnvKeys := codexMCPConfigArgs(opts)
 	args = append(args, mcpArgs...)
-	if m := strings.TrimSpace(bot.Model); m != "" && m != "default" {
+	if m := normalizeCodexModel(bot.Model); m != "" {
 		args = append(args, "--model", m)
+	}
+	if agent := strings.TrimSpace(bot.Agent); agent != "" {
+		args = append(args, "-c", "agent="+strconv.Quote(agent))
 	}
 	caps := h.MediaCapabilities()
 	imgCount := 0
@@ -797,6 +838,17 @@ func (h *CodexHarness) runExecTurn(ctx context.Context, bin string, opts RunOpti
 							if opts.OnToolUse != nil {
 								opts.OnToolUse("shell")
 							}
+						case "file_change":
+							if evt.Item.ID != "" {
+								if seenToolIDs[evt.Item.ID] {
+									break
+								}
+								seenToolIDs[evt.Item.ID] = true
+							}
+							tools = append(tools, "file_change")
+							if opts.OnToolUse != nil {
+								opts.OnToolUse("file_change")
+							}
 						case "mcp_tool_call":
 							if evt.Item.ID != "" {
 								if seenToolIDs[evt.Item.ID] {
@@ -812,14 +864,21 @@ func (h *CodexHarness) runExecTurn(ctx context.Context, bin string, opts RunOpti
 							if opts.OnToolUse != nil {
 								opts.OnToolUse(name)
 							}
+						case "plan":
+							emitCodexPlan(evt.Item.Plan, opts.OnPlan)
 						}
 					}
+				case "turn.plan.updated":
+					emitCodexPlan(evt.Plan, opts.OnPlan)
 				case "turn.completed":
 					errMsg = ""
 					if evt.Usage != nil {
 						usage.InputTokens = evt.Usage.InputTokens
 						usage.OutputTokens = evt.Usage.OutputTokens
 						usage.CacheReadTokens = evt.Usage.CachedInputTokens
+						if evt.Usage.CostUSD > 0 {
+							usage.CostUSD = evt.Usage.CostUSD
+						}
 					}
 					if len(tools) > 0 {
 						usage.AggregatedOnly = true
@@ -878,4 +937,36 @@ func (h *CodexHarness) runExecTurn(ctx context.Context, bin string, opts RunOpti
 	res := finish(partial, finalText, usage, started)
 	res.Tools = tools
 	return res, nil
+}
+
+func emitCodexPlan(steps []codexPlanStep, onPlan func(PlanProgress)) {
+	if onPlan == nil || len(steps) == 0 {
+		return
+	}
+	done := 0
+	current := ""
+	firstPending := ""
+	for _, step := range steps {
+		st := strings.ToLower(strings.TrimSpace(step.Status))
+		label := strings.TrimSpace(step.Step)
+		switch st {
+		case "completed", "done":
+			done++
+		case "inprogress", "in_progress", "active":
+			if current == "" && label != "" {
+				current = label
+			}
+		default:
+			if firstPending == "" && label != "" {
+				firstPending = label
+			}
+		}
+	}
+	if current == "" {
+		current = firstPending
+	}
+	if current == "" {
+		current = strings.TrimSpace(steps[len(steps)-1].Step)
+	}
+	onPlan(PlanProgress{Done: done, Total: len(steps), Current: current})
 }

@@ -31,6 +31,7 @@ type piProc struct {
 	binary        string
 	workspace     string
 	model         string
+	agent         string
 	sessionID     string
 	envDigest     string
 	seq           int
@@ -38,6 +39,15 @@ type piProc struct {
 	stateChecked  bool
 	tempDir       string
 	cleanOnce     sync.Once
+}
+
+type piPlanItem struct {
+	Content    string `json:"content"`
+	Step       string `json:"step"`
+	Title      string `json:"title"`
+	ActiveForm string `json:"activeForm"`
+	Status     string `json:"status"`
+	Completed  bool   `json:"completed"`
 }
 
 func (p *piProc) kill() {
@@ -75,6 +85,9 @@ type piEvent struct {
 	ErrorMessage string          `json:"errorMessage"`
 	FinalError   string          `json:"finalError"`
 	Message      json.RawMessage `json:"message"`
+	Plan         []piPlanItem    `json:"plan"`
+	Todos        []piPlanItem    `json:"todos"`
+	Steps        []piPlanItem    `json:"steps"`
 	AME          *struct {
 		Type  string `json:"type"`
 		Delta string `json:"delta"`
@@ -308,6 +321,19 @@ func (h *PiHarness) drop(botID string, p *piProc) {
 	h.pool.drop(botID, p)
 }
 
+func (h *PiHarness) CleanupSession(_ context.Context, sessionID string) error {
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return nil
+	}
+	for _, p := range h.pool.popMatching(func(p *piProc) bool {
+		return p.sessionID == sessionID
+	}) {
+		p.kill()
+	}
+	return nil
+}
+
 func (h *PiHarness) effectiveBinary() string {
 	if bin, ok := h.resolveBinary(); ok {
 		return bin
@@ -322,6 +348,8 @@ func (h *PiHarness) proc(opts RunOptions, sessionID string) (*piProc, func(), er
 	bot := opts.Bot
 	bin := h.effectiveBinary()
 	envDigest := poolEnvDigest(opts)
+	reqModel := strings.TrimSpace(bot.Model)
+	reqAgent := strings.TrimSpace(bot.Agent)
 	return h.pool.acquire(
 		bot.ID,
 		func(p *piProc) bool {
@@ -329,7 +357,9 @@ func (h *PiHarness) proc(opts RunOptions, sessionID string) (*piProc, func(), er
 				p.workspace == bot.Workspace &&
 				sessionID != "" &&
 				p.sessionID == sessionID &&
-				p.envDigest == envDigest
+				p.envDigest == envDigest &&
+				p.agent == reqAgent &&
+				!(reqModel == "" && strings.TrimSpace(p.model) != "")
 		},
 		func() (*piProc, error) {
 			return h.startProc(bin, opts, sessionID, false)
@@ -388,6 +418,10 @@ func (h *PiHarness) startProc(bin string, opts RunOptions, sessionID string, eph
 	if bot.Model != "" {
 		args = append(args, "--model", bot.Model)
 	}
+	reqAgent := strings.TrimSpace(bot.Agent)
+	if !textOnly && reqAgent != "" {
+		args = append(args, "--agent", reqAgent)
+	}
 	if !textOnly {
 		if appendPrompt := strings.TrimSpace(opts.SystemPromptAppend); appendPrompt != "" {
 			args = append(args, "--append-system-prompt", appendPrompt)
@@ -411,7 +445,7 @@ func (h *PiHarness) startProc(bin string, opts RunOptions, sessionID string, eph
 		}
 		return nil, err
 	}
-	return &piProc{lineProc: lp, binary: bin, workspace: bot.Workspace, model: bot.Model, sessionID: sessionID, envDigest: poolEnvDigest(opts), tempDir: isoAgentDir}, nil
+	return &piProc{lineProc: lp, binary: bin, workspace: bot.Workspace, model: bot.Model, agent: reqAgent, sessionID: sessionID, envDigest: poolEnvDigest(opts), tempDir: isoAgentDir}, nil
 }
 
 func piAgentDir(opts RunOptions) string {
@@ -787,6 +821,7 @@ func (h *PiHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, 
 	}
 
 	var texts []string
+	var streamedText bool
 	var needTextBreak bool
 	var usage Usage
 	var lastErr string
@@ -864,10 +899,10 @@ func (h *PiHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, 
 			steerMsg := map[string]any{
 				"id":      reqID,
 				"type":    "steer",
-				"message": AppendAttachmentContext(req.Prompt, req.Attachments),
+				"message": AppendAttachmentContextWithCaps(req.Prompt, req.Attachments, caps),
 			}
 			var sImgs []map[string]any
-			for _, img := range readImageAttachments(req.Attachments) {
+			for _, img := range readImageAttachmentsWithCaps(req.Attachments, caps) {
 				sImgs = append(sImgs, map[string]any{
 					"type":     "image",
 					"data":     img.DataB64,
@@ -885,6 +920,9 @@ func (h *PiHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, 
 					}
 				}
 				continue
+			}
+			if len(texts) > 0 || streamedText {
+				needTextBreak = true
 			}
 			pendingSteers[reqID] = req.ResultCh
 		case line, ok := <-p.lines:
@@ -920,24 +958,37 @@ func (h *PiHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, 
 					}
 				}
 			case "message_update":
-				if evt.AME != nil && evt.AME.Type == "text_delta" && evt.AME.Delta != "" {
-					if needTextBreak {
-						needTextBreak = false
-						if opts.OnTextBreak != nil {
-							opts.OnTextBreak()
+				if evt.AME != nil && evt.AME.Delta != "" {
+					switch evt.AME.Type {
+					case "text_delta":
+						streamedText = true
+						if needTextBreak {
+							needTextBreak = false
+							if opts.OnTextBreak != nil {
+								opts.OnTextBreak()
+							}
 						}
-					}
-					if opts.OnText != nil {
-						opts.OnText(evt.AME.Delta)
+						if opts.OnText != nil {
+							opts.OnText(evt.AME.Delta)
+						}
+					case "thinking_delta", "reasoning_delta":
+						if opts.OnThought != nil {
+							opts.OnThought(evt.AME.Delta)
+						}
 					}
 				}
 			case "tool_execution_start":
-				if len(texts) > 0 {
+				if len(texts) > 0 || streamedText {
 					needTextBreak = true
+				}
+				if name := strings.TrimSpace(evt.ToolName); name != "" {
+					partial.Tools = append(partial.Tools, name)
 				}
 				if opts.OnToolUse != nil {
 					opts.OnToolUse(evt.ToolName)
 				}
+			case "plan_update", "todo_update":
+				emitPiPlan(evt, opts.OnPlan)
 			case "auto_retry_start":
 				if msg := strings.TrimSpace(evt.ErrorMessage); msg != "" {
 					lastErr = msg
@@ -1124,6 +1175,40 @@ func piText(raw json.RawMessage) string {
 		}
 	}
 	return strings.Join(parts, "")
+}
+
+func emitPiPlan(evt piEvent, onPlan func(PlanProgress)) {
+	if onPlan == nil {
+		return
+	}
+	items := evt.Plan
+	if len(items) == 0 {
+		items = evt.Todos
+	}
+	if len(items) == 0 {
+		items = evt.Steps
+	}
+	if len(items) == 0 {
+		return
+	}
+	var done int
+	var current string
+	for _, item := range items {
+		status := strings.ToLower(strings.TrimSpace(item.Status))
+		if item.Completed || status == "completed" || status == "done" {
+			done++
+			continue
+		}
+		if current == "" && (status == "in_progress" || status == "in-progress" || status == "running" || status == "active") {
+			for _, cand := range []string{item.ActiveForm, item.Content, item.Step, item.Title} {
+				if s := strings.TrimSpace(cand); s != "" {
+					current = s
+					break
+				}
+			}
+		}
+	}
+	onPlan(PlanProgress{Done: done, Total: len(items), Current: current})
 }
 
 func piQuestionRequest(evt piEvent) (QuestionRequest, bool) {

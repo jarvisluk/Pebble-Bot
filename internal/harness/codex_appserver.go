@@ -46,11 +46,15 @@ type codexAppProc struct {
 	workspace          string
 	threadID           string
 	model              string
+	agent              string
 	appliedModel       string
 	provider           string
+	serverName         string
+	serverVersion      string
 	permissionMode     string
 	workspaceSandbox   bool
 	envDigest          string
+	readOnlyPaths      map[string]struct{}
 	needsInstructions  bool
 	hasTotalBaseline   bool
 	prevTotalInput     int
@@ -59,6 +63,27 @@ type codexAppProc struct {
 	nextID             atomic.Int64
 	tempDir            string
 	cleanOnce          sync.Once
+}
+
+func normalizeCodexModel(m string) string {
+	m = strings.TrimSpace(m)
+	if m == "default" {
+		return ""
+	}
+	return m
+}
+
+func (p *codexAppProc) coversReadOnlyPaths(paths []string) bool {
+	for _, dir := range paths {
+		dir = strings.TrimSpace(dir)
+		if dir == "" {
+			continue
+		}
+		if _, ok := p.readOnlyPaths[dir]; !ok {
+			return false
+		}
+	}
+	return true
 }
 
 func (p *codexAppProc) kill() {
@@ -74,16 +99,23 @@ func (h *CodexHarness) appProcFor(ctx context.Context, bin string, opts RunOptio
 	bot := opts.Bot
 	mode := EffectivePermissionMode(opts)
 	envDigest := poolEnvDigest(opts)
+	agent := strings.TrimSpace(bot.Agent)
+	explicitDefault := strings.EqualFold(strings.TrimSpace(bot.Model), "default")
 	return h.pool.acquire(
 		bot.ID,
 		func(p *codexAppProc) bool {
+			if explicitDefault && p.model != "" {
+				return false
+			}
 			return p.binary == bin &&
 				p.workspace == bot.Workspace &&
+				p.agent == agent &&
 				opts.SessionID != "" &&
 				p.threadID == opts.SessionID &&
 				p.permissionMode == mode &&
 				p.workspaceSandbox == opts.WorkspaceSandbox &&
-				p.envDigest == envDigest
+				p.envDigest == envDigest &&
+				p.coversReadOnlyPaths(opts.ReadOnlyPaths)
 		},
 		func() (*codexAppProc, error) {
 			return h.startAppServerProc(ctx, bin, opts, false)
@@ -98,6 +130,15 @@ func (h *CodexHarness) startAppServerProc(ctx context.Context, bin string, opts 
 		return nil, err
 	}
 	args := []string{"app-server", "--stdio"}
+	roDirs := normalizedReadOnlyPaths(opts.ReadOnlyPaths)
+	var readOnlySet map[string]struct{}
+	if len(roDirs) > 0 {
+		readOnlySet = make(map[string]struct{}, len(roDirs))
+		for _, dir := range roDirs {
+			readOnlySet[dir] = struct{}{}
+			args = append(args, "--add-dir", dir)
+		}
+	}
 	mcpArgs, mcpEnvKeys := codexMCPConfigArgs(opts)
 	args = append(args, mcpArgs...)
 	cmd := exec.Command(bin, args...)
@@ -122,10 +163,12 @@ func (h *CodexHarness) startAppServerProc(ctx context.Context, bin string, opts 
 		lineProc:         lp,
 		binary:           bin,
 		workspace:        bot.Workspace,
-		model:            strings.TrimSpace(bot.Model),
+		model:            normalizeCodexModel(bot.Model),
+		agent:            strings.TrimSpace(bot.Agent),
 		permissionMode:   EffectivePermissionMode(opts),
 		workspaceSandbox: opts.WorkspaceSandbox,
 		envDigest:        poolEnvDigest(opts),
+		readOnlyPaths:    readOnlySet,
 		tempDir:          iso.tempDir,
 	}
 
@@ -151,7 +194,7 @@ func (h *CodexHarness) startAppServerProc(ctx context.Context, bin string, opts 
 func (p *codexAppProc) initialize(ctx context.Context, timeout time.Duration) error {
 	initCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	_, err := p.call(initCtx, "initialize", map[string]any{
+	raw, err := p.call(initCtx, "initialize", map[string]any{
 		"clientInfo": map[string]any{
 			"name":    "pebble",
 			"version": "1.0.0",
@@ -159,6 +202,16 @@ func (p *codexAppProc) initialize(ctx context.Context, timeout time.Duration) er
 	}, nil)
 	if err != nil {
 		return err
+	}
+	var initOut struct {
+		ServerInfo *struct {
+			Name    string `json:"name"`
+			Version string `json:"version"`
+		} `json:"serverInfo"`
+	}
+	if json.Unmarshal(raw, &initOut) == nil && initOut.ServerInfo != nil {
+		p.serverName = strings.TrimSpace(initOut.ServerInfo.Name)
+		p.serverVersion = strings.TrimSpace(initOut.ServerInfo.Version)
 	}
 	return p.send(map[string]any{
 		"jsonrpc": "2.0",
@@ -178,10 +231,8 @@ func (p *codexAppProc) openThread(ctx context.Context, opts RunOptions, ephemera
 	if cwd == "" {
 		cwd, _ = os.Getwd()
 	}
-	model := strings.TrimSpace(bot.Model)
-	if model == "default" {
-		model = ""
-	}
+	model := normalizeCodexModel(bot.Model)
+	agent := strings.TrimSpace(bot.Agent)
 
 	var res json.RawMessage
 	var err error
@@ -194,6 +245,9 @@ func (p *codexAppProc) openThread(ctx context.Context, opts RunOptions, ephemera
 		}
 		if model != "" {
 			params["model"] = model
+		}
+		if agent != "" {
+			params["agent"] = agent
 		}
 		resumeCtx, resumeCancel := context.WithTimeout(ctx, codexSessionOpenTimeout)
 		res, err = p.call(resumeCtx, "thread/resume", params, nil)
@@ -221,6 +275,9 @@ func (p *codexAppProc) openThread(ctx context.Context, opts RunOptions, ephemera
 		}
 		if model != "" {
 			params["model"] = model
+		}
+		if agent != "" {
+			params["agent"] = agent
 		}
 		startCtx, startCancel := context.WithTimeout(ctx, codexSessionOpenTimeout)
 		res, err = p.call(startCtx, "thread/start", params, nil)

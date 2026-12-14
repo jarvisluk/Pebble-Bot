@@ -103,6 +103,25 @@ func (h *CodexHarness) Reload() {
 	h.probeMu.Unlock()
 }
 
+func (h *CodexHarness) CleanupSession(ctx context.Context, sessionID string) error {
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return nil
+	}
+	procs := h.pool.popMatching(func(p *codexAppProc) bool {
+		return p.threadID == sessionID
+	})
+	for _, p := range procs {
+		if p.alive() && p.threadID != "" {
+			archCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+			_, _ = p.call(archCtx, "thread/archive", map[string]any{"threadId": p.threadID}, nil)
+			cancel()
+		}
+		p.kill()
+	}
+	return nil
+}
+
 func (h *CodexHarness) ListCommands(_ context.Context, bot config.BotConfig) ([]SlashCommand, error) {
 	builtins := []SlashCommand{
 		{Name: "compact", Description: "Compact current session context", Source: "harness"},

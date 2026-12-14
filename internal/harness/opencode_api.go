@@ -53,8 +53,12 @@ func (h *OpenCodeHarness) Models(ctx context.Context) ([]string, error) {
 		}
 		var out struct {
 			Data []struct {
-				ID         string `json:"id"`
-				ProviderID string `json:"providerID"`
+				ID            string `json:"id"`
+				ProviderID    string `json:"providerID"`
+				ContextWindow int    `json:"contextWindow"`
+				Limit         *struct {
+					Context int `json:"context"`
+				} `json:"limit"`
 			} `json:"data"`
 		}
 		if _, err := h.apiClient(srv.baseURL, srv.password).do(ctx, http.MethodGet, "/api/model", nil, &out); err != nil {
@@ -65,7 +69,18 @@ func (h *OpenCodeHarness) Models(ctx context.Context) ([]string, error) {
 		}
 		list := make([]string, 0, len(out.Data))
 		for _, m := range out.Data {
-			list = append(list, m.ProviderID+"/"+m.ID)
+			fullID := m.ProviderID + "/" + m.ID
+			list = append(list, fullID)
+			cw := m.ContextWindow
+			if cw == 0 && m.Limit != nil {
+				cw = m.Limit.Context
+			}
+			if cw > 0 {
+				h.modelWindows.Store(fullID, cw)
+				if m.ID != "" {
+					h.modelWindows.Store(m.ID, cw)
+				}
+			}
 		}
 		return list, len(list) > 0
 	})
@@ -183,31 +198,30 @@ func (h *OpenCodeHarness) ListCommands(ctx context.Context, bot config.BotConfig
 
 func (h *OpenCodeHarness) ListAgents(ctx context.Context, bot config.BotConfig) ([]AgentInfo, error) {
 	h.mu.Lock()
-	var base, pw string
-	if h.server != nil {
-		base, pw = h.server.baseURL, h.server.password
-	}
+	ready := h.server != nil || h.external != ""
 	h.mu.Unlock()
 
 	var remote []AgentInfo
-	if base != "" {
-		q := ""
-		if bot.Workspace != "" {
-			q = "?location[directory]=" + url.QueryEscape(bot.Workspace)
-		}
-		var raw json.RawMessage
-		type ocAgent struct {
-			Name        string `json:"name"`
-			Description string `json:"description"`
-			Hidden      bool   `json:"hidden"`
-		}
-		if _, err := h.apiClient(base, pw).do(ctx, http.MethodGet, "/api/agent"+q, nil, &raw); err == nil {
-			if items, ok := decodeOpenCodeDataList[ocAgent](raw); ok {
-				for _, a := range items {
-					if a.Hidden || a.Name == "" {
-						continue
+	if ready {
+		if srv, err := h.ensure(ctx); err == nil {
+			q := ""
+			if bot.Workspace != "" {
+				q = "?location[directory]=" + url.QueryEscape(bot.Workspace)
+			}
+			var raw json.RawMessage
+			type ocAgent struct {
+				Name        string `json:"name"`
+				Description string `json:"description"`
+				Hidden      bool   `json:"hidden"`
+			}
+			if _, err := h.apiClient(srv.baseURL, srv.password).do(ctx, http.MethodGet, "/api/agent"+q, nil, &raw); err == nil {
+				if items, ok := decodeOpenCodeDataList[ocAgent](raw); ok {
+					for _, a := range items {
+						if a.Hidden || a.Name == "" {
+							continue
+						}
+						remote = append(remote, AgentInfo{Name: a.Name, Description: a.Description})
 					}
-					remote = append(remote, AgentInfo{Name: a.Name, Description: a.Description})
 				}
 			}
 		}

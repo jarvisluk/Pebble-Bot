@@ -24,7 +24,7 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 	)
 	if h.needsIsolatedServer(opts) {
 		var releaseServer func()
-		srv, releaseServer, err = h.startIsolatedServer(ctx, opts)
+		srv, releaseServer, err = h.acquireIsolatedServer(ctx, opts)
 		if err != nil {
 			return nil, err
 		}
@@ -149,10 +149,14 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 			return nil, cerr
 		}
 	}
+	if !opts.Ephemeral && sid != "" {
+		h.sessionSrv.Store(sid, srv)
+	}
 	if opts.Ephemeral && sid != "" {
 		defer func(ephemeralSID string) {
 			h.applied.Delete(ephemeralSID)
 			h.appliedAgent.Delete(ephemeralSID)
+			h.sessionSrv.Delete(ephemeralSID)
 			dctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			defer cancel()
 			_, _ = api.do(dctx, http.MethodDelete, "/api/session/"+ephemeralSID, nil, nil)
@@ -243,7 +247,11 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 			if cerr != nil {
 				return partial, cerr
 			}
+			h.sessionSrv.Delete(sid)
 			sid = newSID
+			if !opts.Ephemeral && sid != "" {
+				h.sessionSrv.Store(sid, srv)
+			}
 			partial.SessionID = sid
 			sub = srv.subscribe(sid)
 			sseResync = srv.resyncChan()
@@ -255,8 +263,10 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 	}
 
 	var texts []string
+	var tools []string
 	var lastStepText string
 	var stepSealed bool
+	var streamedText bool
 	var needTextBreak bool
 	var usage Usage
 	sawTurnActivity := false
@@ -314,12 +324,18 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 		if isCompact && text == "" {
 			text = "Session context compacted."
 		}
+		if usage.ContextWindowTokens == 0 {
+			if cw := h.lookupModelContextWindow(partial.Provider, partial.Model, bot.Model); cw > 0 {
+				usage.ContextWindowTokens = cw
+			}
+		}
 		return &TurnResult{
 			BotID:      bot.ID,
 			SessionID:  sid,
 			Provider:   partial.Provider,
 			Model:      partial.Model,
 			Text:       text,
+			Tools:      tools,
 			DurationMs: dur.Milliseconds(),
 			Duration:   dur,
 			Usage:      usage,
@@ -328,27 +344,33 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 
 	handleEvent := func(evt ocEvent) (*TurnResult, error, bool) {
 		var d struct {
-			ID          string         `json:"id"`
-			RequestID   string         `json:"requestID"`
-			ExecutionID string         `json:"executionID"`
-			Action      string         `json:"action"`
-			Permission  string         `json:"permission"`
-			Resources   []string       `json:"resources"`
-			Patterns    []string       `json:"patterns"`
-			Metadata    map[string]any `json:"metadata"`
-			Message     string         `json:"message"`
-			Title       string         `json:"title"`
-			Delta       string         `json:"delta"`
-			Text        string         `json:"text"`
-			Name        string         `json:"name"`
-			ProviderID  string         `json:"providerID"`
-			ModelID     string         `json:"modelID"`
-			Model       *struct {
-				ProviderID string `json:"providerID"`
-				ID         string `json:"id"`
-				ModelID    string `json:"modelID"`
+			ID            string         `json:"id"`
+			RequestID     string         `json:"requestID"`
+			ExecutionID   string         `json:"executionID"`
+			Action        string         `json:"action"`
+			Permission    string         `json:"permission"`
+			Resources     []string       `json:"resources"`
+			Patterns      []string       `json:"patterns"`
+			Metadata      map[string]any `json:"metadata"`
+			Message       string         `json:"message"`
+			Title         string         `json:"title"`
+			Delta         string         `json:"delta"`
+			Text          string         `json:"text"`
+			Name          string         `json:"name"`
+			ProviderID    string         `json:"providerID"`
+			ModelID       string         `json:"modelID"`
+			ContextWindow int            `json:"contextWindow"`
+			Todos         []ocTodoItem   `json:"todos"`
+			Model         *struct {
+				ProviderID    string `json:"providerID"`
+				ID            string `json:"id"`
+				ModelID       string `json:"modelID"`
+				ContextWindow int    `json:"contextWindow"`
+				Limit         *struct {
+					Context int `json:"context"`
+				} `json:"limit"`
 			} `json:"model"`
-			Cost   float64
+			Cost   float64 `json:"cost"`
 			Tokens *struct {
 				Input  int `json:"input"`
 				Output int `json:"output"`
@@ -386,6 +408,7 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 			sawTurnActivity = true
 			h.clearPendingInterrupt(sid)
 			if d.Delta != "" {
+				streamedText = true
 				if needTextBreak {
 					needTextBreak = false
 					if opts.OnTextBreak != nil {
@@ -417,14 +440,24 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 			sawToolUse = true
 			h.clearPendingInterrupt(sid)
 			markStepBoundary()
+			if name := strings.TrimSpace(d.Name); name != "" {
+				tools = append(tools, name)
+				partial.Tools = tools
+			}
 			if opts.OnToolUse != nil {
 				opts.OnToolUse(d.Name)
 			}
+		case "todo.updated", "session.todo.updated":
+			sawTurnActivity = true
+			emitOpenCodeTodos(d.Todos, opts.OnPlan)
 		case "session.step.ended":
 			sawTurnActivity = true
 			h.clearPendingInterrupt(sid)
 			markStepBoundary()
 			usage.CostUSD += d.Cost
+			if d.ContextWindow > 0 {
+				usage.ContextWindowTokens = d.ContextWindow
+			}
 			if p := strings.TrimSpace(d.ProviderID); p != "" {
 				partial.Provider = p
 			}
@@ -439,6 +472,11 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 					partial.Model = m
 				} else if m := strings.TrimSpace(d.Model.ID); m != "" {
 					partial.Model = m
+				}
+				if d.Model.ContextWindow > 0 {
+					usage.ContextWindowTokens = d.Model.ContextWindow
+				} else if d.Model.Limit != nil && d.Model.Limit.Context > 0 {
+					usage.ContextWindowTokens = d.Model.Limit.Context
 				}
 			}
 			if d.Tokens != nil && (d.Tokens.Input > 0 || d.Tokens.Cache.Read > 0 || d.Tokens.Cache.Write > 0) {
@@ -736,8 +774,53 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 		}
 	}
 
+	steerCh := opts.SteerCh
+	if isCompact || opts.isTextOnly() {
+		steerCh = nil
+	}
 	for {
 		select {
+		case req, ok := <-steerCh:
+			if !ok {
+				steerCh = nil
+				continue
+			}
+			var sFiles []map[string]any
+			sImgCount := 0
+			for _, att := range req.Attachments {
+				if att.Path != "" {
+					filePath := att.Path
+					if att.Kind == "image" {
+						sImgCount++
+						if sImgCount <= caps.effectiveMaxImages() {
+							filePath = prepareLocalImagePath(att, caps)
+						}
+					}
+					sFiles = append(sFiles, map[string]any{
+						"uri":  "file://" + filePath,
+						"name": att.Name,
+					})
+				}
+			}
+			steerBody := map[string]any{"text": AppendAttachmentContextWithCaps(req.Prompt, req.Attachments, caps)}
+			if len(sFiles) > 0 {
+				steerBody["files"] = sFiles
+			}
+			sctx, scancel := context.WithTimeout(ctx, 10*time.Second)
+			_, _, steerErr := api.doRaw(sctx, http.MethodPost, "/api/session/"+sid+"/prompt", steerBody)
+			scancel()
+			if steerErr == nil {
+				markStepBoundary()
+				if streamedText || len(texts) > 0 || lastStepText != "" {
+					needTextBreak = true
+				}
+			}
+			if req.ResultCh != nil {
+				select {
+				case req.ResultCh <- steerErr:
+				default:
+				}
+			}
 		case <-srv.down:
 			cancelAllForms()
 			cancelAllPerms()
@@ -1056,6 +1139,38 @@ func parseOpenCodeTimestamp(v any) (time.Time, bool) {
 	return time.Time{}, false
 }
 
+type ocTodoItem struct {
+	Content    string `json:"content"`
+	Title      string `json:"title"`
+	ActiveForm string `json:"activeForm"`
+	Status     string `json:"status"`
+	Completed  bool   `json:"completed"`
+}
+
+func emitOpenCodeTodos(todos []ocTodoItem, onPlan func(PlanProgress)) {
+	if onPlan == nil || len(todos) == 0 {
+		return
+	}
+	var done int
+	var current string
+	for _, item := range todos {
+		status := strings.ToLower(strings.TrimSpace(item.Status))
+		if item.Completed || status == "completed" || status == "done" {
+			done++
+			continue
+		}
+		if current == "" && (status == "in_progress" || status == "in-progress" || status == "running" || status == "active") {
+			for _, cand := range []string{item.ActiveForm, item.Content, item.Title} {
+				if s := strings.TrimSpace(cand); s != "" {
+					current = s
+					break
+				}
+			}
+		}
+	}
+	onPlan(PlanProgress{Done: done, Total: len(todos), Current: current})
+}
+
 func (h *OpenCodeHarness) CleanupSession(ctx context.Context, sessionID string) error {
 	sessionID = strings.TrimSpace(sessionID)
 	if sessionID == "" {
@@ -1063,6 +1178,19 @@ func (h *OpenCodeHarness) CleanupSession(ctx context.Context, sessionID string) 
 	}
 	h.applied.Delete(sessionID)
 	h.appliedAgent.Delete(sessionID)
+	if rawSrv, ok := h.sessionSrv.LoadAndDelete(sessionID); ok {
+		if srv, ok := rawSrv.(*ocServer); ok && srv != nil && !srv.isDown() {
+			api := h.apiClient(srv.baseURL, srv.password)
+			_, err := api.do(ctx, http.MethodDelete, "/api/session/"+sessionID, nil, nil)
+			return err
+		}
+	}
+	h.mu.Lock()
+	ready := h.server != nil || h.external != ""
+	h.mu.Unlock()
+	if !ready {
+		return nil
+	}
 	srv, err := h.ensure(ctx)
 	if err != nil {
 		return err

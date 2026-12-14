@@ -4,6 +4,7 @@ import (
 	"bot-hub/internal/config"
 	"bufio"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -31,6 +32,7 @@ type OpenCodeHarness struct {
 	mu        sync.Mutex
 	server    *ocServer
 	isolated  map[*ocServer]struct{}
+	isoPool   map[string]*ocServer
 	reloadGen uint64
 	reloadCh  chan struct{}
 	closed    bool
@@ -41,6 +43,8 @@ type OpenCodeHarness struct {
 
 	applied      sync.Map
 	appliedAgent sync.Map
+	sessionSrv   sync.Map
+	modelWindows sync.Map
 }
 
 type ocSub struct {
@@ -57,6 +61,8 @@ type ocServer struct {
 	down     chan struct{}
 	downOnce sync.Once
 	tempDir  string
+	poolKey  string
+	isoKey   string
 
 	resyncMu sync.Mutex
 	resyncCh chan struct{}
@@ -113,6 +119,8 @@ var ocEventTypes = []string{
 	"form.created",
 	"form.replied",
 	"form.cancelled",
+	"todo.updated",
+	"session.todo.updated",
 }
 
 func NewOpenCodeHarness(externalURL string) *OpenCodeHarness {
@@ -131,6 +139,7 @@ func NewOpenCodeHarnessWithDB(externalURL, dbPath string) *OpenCodeHarness {
 		httpClient:       &http.Client{Timeout: 60 * time.Second},
 		modelsCache:      ttlCache[[]string]{ttl: time.Minute},
 		isolated:         make(map[*ocServer]struct{}),
+		isoPool:          make(map[string]*ocServer),
 		reloadCh:         make(chan struct{}),
 		closeCh:          make(chan struct{}),
 		pendingInterrupt: make(map[string]time.Time),
@@ -427,6 +436,30 @@ func buildIsolatedOpenCodeConfig(opts RunOptions) (tmpDir, cfgPath string, cfgJS
 	mcpMap["servers"] = servers
 	doc["mcp"] = mcpMap
 
+	if !textOnly {
+		if roDirs := normalizedReadOnlyPaths(opts.ReadOnlyPaths); len(roDirs) > 0 {
+			permMap, _ := doc["permission"].(map[string]any)
+			if permMap == nil && doc["permission"] == nil {
+				permMap = map[string]any{}
+			}
+			if permMap != nil {
+				extDir, _ := permMap["external_directory"].(map[string]any)
+				if extDir == nil && permMap["external_directory"] == nil {
+					extDir = map[string]any{}
+				}
+				if extDir != nil {
+					for _, dir := range roDirs {
+						if _, exists := extDir[dir]; !exists {
+							extDir[dir] = "allow"
+						}
+					}
+					permMap["external_directory"] = extDir
+					doc["permission"] = permMap
+				}
+			}
+		}
+	}
+
 	cfgJSON, err = json.Marshal(doc)
 	if err != nil {
 		cleanupOnErr()
@@ -461,6 +494,34 @@ func (h *OpenCodeHarness) PermissionCapabilities() PermissionCapabilities {
 }
 
 func (h *OpenCodeHarness) SupportsCompact() bool { return true }
+
+func (h *OpenCodeHarness) SupportsSteer() bool { return true }
+
+func (h *OpenCodeHarness) lookupModelContextWindow(provider, model, fallback string) int {
+	var cands []string
+	p := strings.TrimSpace(provider)
+	m := strings.TrimSpace(model)
+	if p != "" && m != "" {
+		cands = append(cands, p+"/"+m)
+	}
+	if m != "" {
+		cands = append(cands, m)
+	}
+	if f := strings.TrimSpace(fallback); f != "" {
+		cands = append(cands, f)
+		if _, id, ok := strings.Cut(f, "/"); ok && strings.TrimSpace(id) != "" {
+			cands = append(cands, strings.TrimSpace(id))
+		}
+	}
+	for _, key := range cands {
+		if v, ok := h.modelWindows.Load(key); ok {
+			if cw, ok := v.(int); ok && cw > 0 {
+				return cw
+			}
+		}
+	}
+	return 0
+}
 
 func (h *OpenCodeHarness) MediaCapabilities() MediaCapabilities {
 	return MediaCapabilities{
@@ -673,6 +734,92 @@ func (h *OpenCodeHarness) ensure(ctx context.Context) (*ocServer, error) {
 	return srv, nil
 }
 
+func opencodeIsolatedPoolKey(opts RunOptions) string {
+	h := sha256.New()
+	writePart := func(k, v string) {
+		_, _ = fmt.Fprintf(h, "%s=%d:%s\n", k, len(v), v)
+	}
+	writePart("ws", opts.Bot.Workspace)
+	writePart("cfgws", opts.ConfigWorkspace)
+	writePart("sys", strings.TrimSpace(opts.SystemPromptAppend))
+	writePart("plat", strings.TrimSpace(opts.PlatformInstructionsPath))
+	writePart("skip", fmt.Sprint(opts.SkipWorkspaceWrites))
+	writePart("role", opts.mcpRole())
+	writePart("task", opencodeTaskIDFromOpts(opts))
+	writePart("env", poolEnvDigest(opts))
+	for _, arg := range opts.MCPCommand {
+		writePart("mcp", arg)
+	}
+	for _, dir := range normalizedReadOnlyPaths(opts.ReadOnlyPaths) {
+		writePart("ro", dir)
+	}
+	return fmt.Sprintf("%x", h.Sum(nil))
+}
+
+func (h *OpenCodeHarness) acquireIsolatedServer(ctx context.Context, opts RunOptions) (*ocServer, func(), error) {
+	if opts.Ephemeral || opts.NoPool || opts.isTextOnly() || strings.TrimSpace(opts.Bot.ID) == "" {
+		return h.startIsolatedServer(ctx, opts)
+	}
+	poolKey := strings.TrimSpace(opts.Bot.ID)
+	if taskID := opencodeTaskIDFromOpts(opts); taskID != "" {
+		poolKey = "task:" + taskID
+	}
+	isoKey := opencodeIsolatedPoolKey(opts)
+
+	h.mu.Lock()
+	if h.closed {
+		h.mu.Unlock()
+		return nil, nil, errors.New("opencode harness closed")
+	}
+	if existing := h.isoPool[poolKey]; existing != nil && !existing.isDown() && existing.isoKey == isoKey {
+		h.mu.Unlock()
+		return existing, func() {}, nil
+	}
+	h.mu.Unlock()
+
+	srv, release, err := h.startIsolatedServer(ctx, opts)
+	if err != nil {
+		return nil, nil, err
+	}
+	var replaced *ocServer
+	h.mu.Lock()
+	if h.closed {
+		h.mu.Unlock()
+		release()
+		return nil, nil, errors.New("opencode harness closed")
+	}
+	if h.isoPool == nil {
+		h.isoPool = make(map[string]*ocServer)
+	}
+	if existing := h.isoPool[poolKey]; existing != nil && existing != srv {
+		if !existing.isDown() && existing.isoKey == isoKey {
+			h.mu.Unlock()
+			release()
+			return existing, func() {}, nil
+		}
+		replaced = existing
+		delete(h.isolated, existing)
+	}
+	srv.poolKey = poolKey
+	srv.isoKey = isoKey
+	h.isoPool[poolKey] = srv
+	h.mu.Unlock()
+
+	if replaced != nil {
+		if replaced.stopEv != nil {
+			replaced.stopEv()
+		}
+		replaced.markDown()
+		if replaced.cmd != nil {
+			terminateProcessGroup(replaced.cmd, replaced.exited, h.effectiveKillGrace())
+		}
+		if replaced.tempDir != "" {
+			_ = os.RemoveAll(replaced.tempDir)
+		}
+	}
+	return srv, func() {}, nil
+}
+
 func (h *OpenCodeHarness) startIsolatedServer(ctx context.Context, opts RunOptions) (*ocServer, func(), error) {
 	h.mu.Lock()
 	if h.closed {
@@ -764,6 +911,9 @@ func (h *OpenCodeHarness) startIsolatedServer(ctx context.Context, opts RunOptio
 		srv.markDown()
 		h.mu.Lock()
 		delete(h.isolated, srv)
+		if srv.poolKey != "" && h.isoPool[srv.poolKey] == srv {
+			delete(h.isoPool, srv.poolKey)
+		}
 		h.mu.Unlock()
 	}()
 
@@ -882,6 +1032,7 @@ func (h *OpenCodeHarness) Close() {
 		iso = append(iso, s)
 		delete(h.isolated, s)
 	}
+	h.isoPool = make(map[string]*ocServer)
 	h.mu.Unlock()
 	grace := h.effectiveKillGrace()
 	if srv != nil && srv.cmd != nil {
@@ -910,17 +1061,44 @@ func (h *OpenCodeHarness) Reload() {
 	}
 	srv := h.server
 	h.resetLocked()
+	var pooledIso []*ocServer
+	for k, s := range h.isoPool {
+		if s.stopEv != nil {
+			s.stopEv()
+		}
+		s.markDown()
+		pooledIso = append(pooledIso, s)
+		delete(h.isolated, s)
+		delete(h.isoPool, k)
+	}
 	h.mu.Unlock()
+	grace := h.effectiveKillGrace()
 	if srv != nil && srv.cmd != nil {
-		terminateProcessGroup(srv.cmd, srv.exited, h.effectiveKillGrace())
+		terminateProcessGroup(srv.cmd, srv.exited, grace)
+	}
+	for _, s := range pooledIso {
+		if s.cmd != nil {
+			terminateProcessGroup(s.cmd, s.exited, grace)
+		}
+		if s.tempDir != "" {
+			_ = os.RemoveAll(s.tempDir)
+		}
 	}
 	h.modelsCache.invalidate()
+	h.modelWindows.Range(func(k, _ any) bool {
+		h.modelWindows.Delete(k)
+		return true
+	})
 	h.applied.Range(func(k, _ any) bool {
 		h.applied.Delete(k)
 		return true
 	})
 	h.appliedAgent.Range(func(k, _ any) bool {
 		h.appliedAgent.Delete(k)
+		return true
+	})
+	h.sessionSrv.Range(func(k, _ any) bool {
+		h.sessionSrv.Delete(k)
 		return true
 	})
 }
