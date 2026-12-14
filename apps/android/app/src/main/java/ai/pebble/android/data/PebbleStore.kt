@@ -59,6 +59,8 @@ class PebbleStore(context: Context) {
         internal set
     var manualOrder by mutableStateOf(loadStringList("pebble.manualOrder"))
         internal set
+    var botListLayout by mutableStateOf(loadBotListLayout())
+        internal set
     var langRevision by mutableIntStateOf(0)
         internal set
     var unboxPermsDone by mutableStateOf(prefs.getBoolean("pebble.unboxPermsDone", false))
@@ -423,15 +425,89 @@ class PebbleStore(context: Context) {
     }
 
     fun togglePin(id: String) {
-        val list = pinnedIds.toMutableList()
-        if (id in list) list.remove(id) else list.add(0, id)
-        pinnedIds = list
-        saveStringList("pebble.pinned", list)
+        updateBotListLayout(botListLayout.togglePin(id))
     }
 
     fun moveManualOrder(newOrder: List<String>) {
-        manualOrder = newOrder
-        saveStringList("pebble.manualOrder", newOrder)
+        updateBotListLayout(
+            botListLayout.copy(entries = newOrder.map { BotManualEntry.bot(it) }),
+        )
+    }
+
+    fun reorderPinned(draggedId: String, targetId: String) {
+        val next = botListLayout.reorderPinned(draggedId, targetId, bots.map { it.id })
+        if (next != botListLayout) updateBotListLayout(next)
+    }
+
+    fun createBotGroup(name: String, initialBotId: String? = null): String? {
+        val (next, id) = botListLayout.createGroup(name, initialBotId, bots.map { it.id })
+        if (id != null) {
+            updateBotListLayout(next)
+            if (sortMode != BotSortMode.MANUAL) updateSortMode(BotSortMode.MANUAL)
+        }
+        return id
+    }
+
+    fun renameBotGroup(groupId: String, name: String) {
+        val next = botListLayout.renameGroup(groupId, name)
+        if (next != botListLayout) updateBotListLayout(next)
+    }
+
+    fun dissolveBotGroup(groupId: String) {
+        val next = botListLayout.dissolveGroup(groupId)
+        if (next != botListLayout) updateBotListLayout(next)
+    }
+
+    fun toggleBotGroupCollapsed(groupId: String) {
+        val next = botListLayout.toggleGroupCollapsed(groupId)
+        if (next != botListLayout) updateBotListLayout(next)
+    }
+
+    fun moveBotToGroup(botId: String, groupId: String?) {
+        val next = botListLayout.moveBotToGroup(botId, groupId, bots.map { it.id })
+        if (next != botListLayout) {
+            updateBotListLayout(next)
+            if (groupId != null && sortMode != BotSortMode.MANUAL) updateSortMode(BotSortMode.MANUAL)
+        }
+    }
+
+    fun reorderManualBot(draggedId: String, targetBotId: String) {
+        val next = botListLayout.reorderManualBot(draggedId, targetBotId, bots.map { it.id })
+        if (next != botListLayout) updateBotListLayout(next)
+    }
+
+    fun reorderManualGroup(draggedGroupId: String, targetEntry: BotManualEntry) {
+        val next = botListLayout.reorderManualGroup(draggedGroupId, targetEntry, bots.map { it.id })
+        if (next != botListLayout) updateBotListLayout(next)
+    }
+
+    private fun loadBotListLayout(): BotListLayoutState {
+        val pinned = loadStringList("pebble.pinned")
+        val groupsRaw = prefs.getString("pebble.botGroups", null)
+        val groups = if (groupsRaw != null) {
+            runCatching { HubJson.decodeFromString<List<BotGroup>>(groupsRaw) }.getOrDefault(emptyList())
+        } else {
+            emptyList()
+        }
+        val entriesRaw = prefs.getString("pebble.manualEntries", null)
+        val entries = if (entriesRaw != null) {
+            runCatching { HubJson.decodeFromString<List<BotManualEntry>>(entriesRaw) }.getOrDefault(emptyList())
+        } else {
+            loadStringList("pebble.manualOrder").map { BotManualEntry.bot(it) }
+        }
+        return BotListLayoutState(pinnedIds = pinned, groups = groups, entries = entries)
+    }
+
+    private fun updateBotListLayout(next: BotListLayoutState) {
+        botListLayout = next
+        pinnedIds = next.pinnedIds
+        manualOrder = next.flattenedManualBotIds()
+        prefs.edit()
+            .putString("pebble.pinned", HubJson.encodeToString(next.pinnedIds))
+            .putString("pebble.botGroups", HubJson.encodeToString(next.groups))
+            .putString("pebble.manualEntries", HubJson.encodeToString(next.entries))
+            .putString("pebble.manualOrder", HubJson.encodeToString(manualOrder))
+            .apply()
     }
 
     private fun loadStringList(key: String): List<String> {

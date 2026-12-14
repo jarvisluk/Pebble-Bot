@@ -12,9 +12,8 @@ import type {
 } from '../types';
 import { safeHttpsUrl } from '../lib/api';
 import { translate } from '../lib/i18n';
-import { formatShortTime, plainPreviewText } from '../lib/theme';
 import type { ViewDir, ViewState } from '../lib/useViewTransition';
-import { BotAvatar } from './BotAvatar';
+import { SidebarBotList } from './SidebarBotList';
 import { isSelfControlDesktopTarget } from './desktop/desktopV2Protocol';
 
 interface SidebarProps {
@@ -150,9 +149,74 @@ export const Sidebar: React.FC<SidebarProps> = ({
       return aSelf - bSelf;
     });
   }, [clientSameHost, desktopTargets, selfHostId, takeoverTargetSet]);
-  const q = filter.toLowerCase();
-  const filteredBots = bots.filter(
-    (b) => !q || `${b.name} ${b.tag || ''} ${b.id} ${b.description || ''}`.toLowerCase().includes(q)
+
+  const listBanners = (
+    <>
+      {(connecting || connError) && (
+        <div className={`note compat-note${connError ? ' compat-note-warn' : ''}`} data-testid="connection-banner">
+          <div className="compat-note-row">
+            <span>
+              {connError
+                ? connError === 'failed'
+                  ? t('offline')
+                  : connError
+                : t('desktopSetupStarting')}
+            </span>
+            {connError && onRetryConnect && (
+              <button type="button" className="mp" onClick={onRetryConnect}>
+                {t('retryConnect')}
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+      {compatNotice && (
+        <div className={`note compat-note${compatNotice.required ? ' compat-note-warn' : ''}`}>
+          <div className="compat-note-row">
+            <span>{compatNotice.text}</span>
+            {!compatNotice.required && onDismissCompatNotice && (
+              <button type="button" className="mp" onClick={onDismissCompatNotice}>
+                {t('dismiss')}
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+      {updateNotice && (
+        <div className="note compat-note">
+          <div className="compat-note-row">
+            <span>{updateNotice.text}</span>
+            <div className="row-inline-sm">
+              {safeUpdateUrl && (
+                <a
+                  className="mp go"
+                  href={safeUpdateUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  {t('updateBannerView')}
+                </a>
+              )}
+              {onDismissUpdateNotice && (
+                <button type="button" className="mp" onClick={onDismissUpdateNotice}>
+                  {t('dismiss')}
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+      {totalRoutineErrors > 0 && (
+        <div className="note compat-note compat-note-warn" data-testid="routine-errors-banner">
+          <div className="compat-note-row">
+            <span>{t('rtBannerErrors', { n: totalRoutineErrors })}</span>
+            <button type="button" className="mp" onClick={onOpenRoutines}>
+              {t('updateBannerView')}
+            </button>
+          </div>
+        </div>
+      )}
+    </>
   );
 
   return (
@@ -206,235 +270,25 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </button>
           </div>
         </div>
-        <label className="search">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
-            <circle cx="11" cy="11" r="7" />
-            <path d="m20 20-3.5-3.5" />
-          </svg>
-          <input
-            ref={filterInputRef}
-            id="filter"
-            placeholder={t('searchBot')}
-            autoComplete="off"
-            value={filter}
-            onChange={(e) => onFilterChange(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Escape' && filter) {
-                e.stopPropagation();
-                onFilterChange('');
-              } else if (e.key === 'Enter' && filteredBots[0]) {
-                onSelectBot(filteredBots[0].id);
-              }
-            }}
-          />
-        </label>
-        <nav id="bots" className="list">
-          {(connecting || connError) && (
-            <div className={`note compat-note${connError ? ' compat-note-warn' : ''}`} data-testid="connection-banner">
-              <div className="compat-note-row">
-                <span>
-                  {connError
-                    ? connError === 'failed'
-                      ? t('offline')
-                      : connError
-                    : t('desktopSetupStarting')}
-                </span>
-                {connError && onRetryConnect && (
-                  <button type="button" className="mp" onClick={onRetryConnect}>
-                    {t('retryConnect')}
-                  </button>
-                )}
-              </div>
-            </div>
-          )}
-          {compatNotice && (
-            <div className={`note compat-note${compatNotice.required ? ' compat-note-warn' : ''}`}>
-              <div className="compat-note-row">
-                <span>{compatNotice.text}</span>
-                {!compatNotice.required && onDismissCompatNotice && (
-                  <button type="button" className="mp" onClick={onDismissCompatNotice}>
-                    {t('dismiss')}
-                  </button>
-                )}
-              </div>
-            </div>
-          )}
-          {updateNotice && (
-            <div className="note compat-note">
-              <div className="compat-note-row">
-                <span>{updateNotice.text}</span>
-                <div className="row-inline-sm">
-                  {safeUpdateUrl && (
-                    <a
-                      className="mp go"
-                      href={safeUpdateUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                    >
-                      {t('updateBannerView')}
-                    </a>
-                  )}
-                  {onDismissUpdateNotice && (
-                    <button type="button" className="mp" onClick={onDismissUpdateNotice}>
-                      {t('dismiss')}
-                    </button>
-                  )}
-                </div>
-              </div>
-            </div>
-          )}
-          {totalRoutineErrors > 0 && (
-            <div className="note compat-note compat-note-warn" data-testid="routine-errors-banner">
-              <div className="compat-note-row">
-                <span>{t('rtBannerErrors', { n: totalRoutineErrors })}</span>
-                <button type="button" className="mp" onClick={onOpenRoutines}>
-                  {t('updateBannerView')}
-                </button>
-              </div>
-            </div>
-          )}
-          {filteredBots.length === 0 ? (
-            q || (!connecting && !connError) ? (
-              <div className="none">{q ? t('noMatchedBots') : t('noBotsYetSide')}</div>
-            ) : null
-          ) : (
-            filteredBots.map((b) => {
-              const count = unread[b.id] || 0;
-              const unreadDot = count > 0 ? <i className="unread-dot" role="img" aria-label={t('unreadMessages')} /> : null;
-              const m = lastMessages[b.id];
-              const tool = toolUse[b.id] || b.liveTurn?.lastTool || '';
-              const hasTakeover = takeovers.some((item) => item.botId === b.id);
-              const hasApproval = approvals.some((item) => item.botId === b.id);
-              const hasSecret = secrets.some((item) => item.botId === b.id);
-              const hasQuestion = questions.some((item) => item.botId === b.id);
-              let previewNode: React.ReactNode;
-              if (hasTakeover) {
-                previewNode = (
-                  <div className="pv run">
-                    <span>{t('takeoverWaitingBadge')}</span>
-                    {unreadDot}
-                  </div>
-                );
-              } else if (hasSecret) {
-                previewNode = (
-                  <div className="pv run">
-                    <span>{t('secretWaitingBadge')}</span>
-                    {unreadDot}
-                  </div>
-                );
-              } else if (hasApproval) {
-                previewNode = (
-                  <div className="pv run">
-                    <span>{t('approvalWaitingBadge')}</span>
-                    {unreadDot}
-                  </div>
-                );
-              } else if (hasQuestion) {
-                previewNode = (
-                  <div className="pv run">
-                    <span>{t('questionWaitingBadge')}</span>
-                    {unreadDot}
-                  </div>
-                );
-              } else if (b.compacting || b.busy) {
-                previewNode = (
-                  <div className="pv run">
-                    <span>
-                      {b.compacting
-                        ? t('compactingContext')
-                        : tool
-                          ? t('callingTool', { tool })
-                          : t('processing')}
-                    </span>
-                    {unreadDot}
-                  </div>
-                );
-              } else if ((b.routineErrorCount || 0) > 0) {
-                previewNode = (
-                  <div className="pv err">
-                    <span>{t('rtBannerErrors', { n: b.routineErrorCount || 0 })}</span>
-                    {unreadDot}
-                  </div>
-                );
-              } else if (!m) {
-                previewNode = (
-                  <div className="pv empty">
-                    <span>{b.description || t('noMessages')}</span>
-                    {unreadDot}
-                  </div>
-                );
-              } else {
-                const who =
-                  m.role === 'user'
-                    ? t('youPrefix')
-                    : m.role === 'bot_out'
-                      ? `→ ${(m.to || '').replace(/^bot:/, '')}: `
-                      : '';
-                const att = m.media && m.media.length > 0 ? m.media[0] : null;
-                const attPreview = att
-                  ? att.kind === 'file' || (att.kind !== 'image' && att.mimeType && !att.mimeType.startsWith('image/'))
-                    ? `[${t('fileAltFallback')}] ${att.name || ''}`.trim()
-                    : `[${t('imageAltFallback')}]`
-                  : '';
-                const cardPreview =
-                  m.role === 'card' && m.card
-                    ? `${t('cardPreviewPrefix')}${m.card.title}`.trim()
-                    : '';
-                const stagePreview =
-                  m.role === 'stage' && m.stage
-                    ? m.stage.title ||
-                      m.stage.path ||
-                      (m.stage.kind === 'desktop'
-                        ? t('stageDesktopTab')
-                        : m.stage.kind === 'files'
-                          ? t('stageFilesTab')
-                          : m.stage.kind)
-                    : '';
-                const basePreview = cardPreview || stagePreview || plainPreviewText(m.text, lang) || attPreview;
-                const previewTxt =
-                  m.role === 'agent_reply'
-                    ? basePreview
-                      ? t('agentReplyPreview', { text: basePreview })
-                      : t('agentReplyLabel')
-                    : basePreview;
-                previewNode = (
-                  <div className="pv">
-                    <span>
-                      {who}
-                      {previewTxt}
-                    </span>
-                    {unreadDot}
-                  </div>
-                );
-              }
-
-              const parentSelected = b.id === activeBotId;
-
-              return (
-                <button
-                  key={b.id}
-                  type="button"
-                  className={`item${parentSelected ? ' on' : ''}`}
-                  data-bot={b.id}
-                  title={b.description || b.name}
-                  onClick={() => onSelectBot(b.id)}
-                >
-                  <BotAvatar id={b.id} bots={bots} busy={Boolean(b.busy || b.compacting)} />
-                  <div className="txt">
-                    <div className="nm">
-                      <div className="nm-main">
-                        <span className="nm-text">{b.name}</span>
-                        {b.tag ? <span className="bot-tag">{b.tag}</span> : null}
-                      </div>
-                      <time>{formatShortTime(m?.createdAt, lang)}</time>
-                    </div>
-                    {previewNode}
-                  </div>
-                </button>
-              );
-            })
-          )}
-        </nav>
+        <SidebarBotList
+          bots={bots}
+          activeBotId={activeBotId}
+          lastMessages={lastMessages}
+          unread={unread}
+          toolUse={toolUse}
+          takeovers={takeovers}
+          approvals={approvals}
+          questions={questions}
+          secrets={secrets}
+          filter={filter}
+          lang={lang}
+          connecting={connecting}
+          connError={connError}
+          filterInputRef={filterInputRef}
+          onFilterChange={onFilterChange}
+          onSelectBot={onSelectBot}
+          banners={listBanners}
+        />
       </div>
 
       <div
