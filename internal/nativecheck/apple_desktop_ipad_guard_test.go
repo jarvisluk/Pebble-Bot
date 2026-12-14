@@ -1089,3 +1089,68 @@ let inspectorPresented = Binding<Bool>(
 		t.Fatalf("expected 1 violation for stale selectedBotId capture in inspectorPresented, got %d: %v", len(got), got)
 	}
 }
+
+func checkAppleChatLayoutUnconstrainedVerticalHeight(src string) []string {
+	var violations []string
+	lines := stripCommentsLineByLine(src)
+	colIdx := -1
+	bubIdx := -1
+	for i, line := range lines {
+		if strings.Contains(line, "struct ChatThreadColumnLayout: Layout") {
+			colIdx = i
+		}
+		if strings.Contains(line, "struct ChatBubbleRowLayout: Layout") {
+			bubIdx = i
+		}
+	}
+	if colIdx >= 0 {
+		end := len(lines)
+		if bubIdx > colIdx {
+			end = bubIdx
+		}
+		colBlock := strings.Join(lines[colIdx:end], "\n")
+		if placePos := strings.Index(colBlock, "func placeSubviews"); placePos >= 0 {
+			placeBody := colBlock[placePos:]
+			if !strings.Contains(placeBody, "height: nil") {
+				violations = append(violations, "MessageBubble.swift: ChatThreadColumnLayout.placeSubviews must propose height: nil to its VStack child so SwiftUI never compresses tall message bubbles into overlap")
+			}
+		}
+	}
+	if bubIdx >= 0 {
+		end := min(len(lines), bubIdx+130)
+		bubBlock := strings.Join(lines[bubIdx:end], "\n")
+		if strings.Contains(bubBlock, "proposal.height") {
+			violations = append(violations, "MessageBubble.swift: ChatBubbleRowLayout must not forward proposal.height in sizeThatFits (causes VStack constrained-height compression while placeSubviews draws full natural height)")
+		}
+	}
+	return violations
+}
+
+func TestAppleChatLayoutUnconstrainedVerticalHeight(t *testing.T) {
+	t.Parallel()
+	root := repoRoot(t)
+	raw, err := os.ReadFile(filepath.Join(root, "apps", "apple", "Pebble", "Chat", "MessageBubble.swift"))
+	if err != nil {
+		t.Fatalf("read MessageBubble.swift: %v", err)
+	}
+	if violations := checkAppleChatLayoutUnconstrainedVerticalHeight(string(raw)); len(violations) > 0 {
+		t.Fatalf("Apple chat layout vertical height guard violations:\n%s", strings.Join(violations, "\n"))
+	}
+
+	bad := `
+struct ChatThreadColumnLayout: Layout {
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        child.place(at: .zero, anchor: .topLeading, proposal: ProposedViewSize(width: contentW, height: contentH))
+    }
+}
+struct ChatBubbleRowLayout: Layout {
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout CacheData) -> CGSize {
+        let resolved = resolvedBubbleSize(content: subviews[1], cappedW: cappedW, heightProposal: proposal.height, cache: &cache)
+        return CGSize(width: containerW, height: resolved.height)
+    }
+}
+`
+	if got := checkAppleChatLayoutUnconstrainedVerticalHeight(bad); len(got) != 2 {
+		t.Fatalf("expected 2 violations for constrained vertical height in chat layouts, got %d: %v", len(got), got)
+	}
+}

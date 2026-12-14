@@ -59,21 +59,15 @@ struct ChatThreadColumnLayout: Layout {
             horizontalPadding: horizontalPadding,
             maxContentWidth: maxContentWidth
         ) ?? maxContentWidth
-        let contentH = max(0, bounds.height - verticalPadding * 2)
         let x = bounds.minX + max(horizontalPadding, (bounds.width - contentW) / 2)
         child.place(
             at: CGPoint(x: x, y: bounds.minY + verticalPadding),
             anchor: .topLeading,
-            proposal: ProposedViewSize(width: contentW, height: contentH)
+            proposal: ProposedViewSize(width: contentW, height: nil)
         )
     }
 }
 
-/// 主对话与侧栏对话气泡的左右对称布局容器：
-/// - 单子节点模式：仅做最大宽上限与贴边对齐（用于折叠 `AgentReplyBubble`、`LiveTurnCardView`）。
-/// - 双子节点模式（subview[0]=背景形状, subview[1]=内边距内容）：短消息按内容自然收缩；
-///   一旦触发自动折行（idealW >= cappedW）或含弹性块（fitted.width >= cappedW），
-///   背景与内容严格锁齐 cappedW 基线，杜绝折行词边界回缩造成的边缘参差。
 struct ChatBubbleRowLayout: Layout {
     var alignment: HorizontalAlignment
     var maxWidthFraction: CGFloat
@@ -103,23 +97,17 @@ struct ChatBubbleRowLayout: Layout {
         return max(1, fracCap)
     }
 
-    private func resolvedBubbleSize(
+    private func measureBubbleSize(
         content: LayoutSubview,
         cappedW: CGFloat,
-        heightProposal: CGFloat?,
         cache: inout CacheData
     ) -> (width: CGFloat, height: CGFloat) {
-        if heightProposal == nil, abs(cache.lastCappedWidth - cappedW) < 0.5, cache.lastResolvedSize.width > 0 {
-            return (cache.lastResolvedSize.width, cache.lastResolvedSize.height)
-        }
-        let fitted = content.sizeThatFits(ProposedViewSize(width: cappedW, height: heightProposal))
+        let fitted = content.sizeThatFits(ProposedViewSize(width: cappedW, height: nil))
         let targetW: CGFloat = fitted.width >= cappedW - 1
             ? cappedW
             : min(cappedW, max(ceil(fitted.width), 1))
-        if heightProposal == nil {
-            cache.lastCappedWidth = cappedW
-            cache.lastResolvedSize = CGSize(width: targetW, height: fitted.height)
-        }
+        cache.lastCappedWidth = cappedW
+        cache.lastResolvedSize = CGSize(width: targetW, height: fitted.height)
         return (targetW, fitted.height)
     }
 
@@ -128,21 +116,16 @@ struct ChatBubbleRowLayout: Layout {
         let containerW = proposal.width ?? .infinity
         if !containerW.isFinite {
             let content = subviews.count >= 2 ? subviews[1] : first
-            return content.sizeThatFits(proposal)
+            return content.sizeThatFits(ProposedViewSize(width: proposal.width, height: nil))
         }
         let cappedW = cappedWidth(for: containerW)
         if subviews.count >= 2 {
-            let resolved = resolvedBubbleSize(content: subviews[1], cappedW: cappedW, heightProposal: proposal.height, cache: &cache)
+            let resolved = measureBubbleSize(content: subviews[1], cappedW: cappedW, cache: &cache)
             return CGSize(width: containerW, height: resolved.height)
         }
-        if proposal.height == nil, abs(cache.lastSingleCappedWidth - cappedW) < 0.5, cache.lastSingleSize.width > 0 {
-            return CGSize(width: containerW, height: cache.lastSingleSize.height)
-        }
-        let childSize = first.sizeThatFits(ProposedViewSize(width: cappedW, height: proposal.height))
-        if proposal.height == nil {
-            cache.lastSingleCappedWidth = cappedW
-            cache.lastSingleSize = childSize
-        }
+        let childSize = first.sizeThatFits(ProposedViewSize(width: cappedW, height: nil))
+        cache.lastSingleCappedWidth = cappedW
+        cache.lastSingleSize = childSize
         return CGSize(width: containerW, height: childSize.height)
     }
 
@@ -152,7 +135,12 @@ struct ChatBubbleRowLayout: Layout {
         if subviews.count >= 2 {
             let bg = first
             let content = subviews[1]
-            let resolved = resolvedBubbleSize(content: content, cappedW: cappedW, heightProposal: nil, cache: &cache)
+            let resolved: (width: CGFloat, height: CGFloat)
+            if abs(cache.lastCappedWidth - cappedW) < 0.5, cache.lastResolvedSize.width > 0 {
+                resolved = (cache.lastResolvedSize.width, cache.lastResolvedSize.height)
+            } else {
+                resolved = measureBubbleSize(content: content, cappedW: cappedW, cache: &cache)
+            }
             let x: CGFloat = alignment == .trailing ? bounds.maxX - resolved.width : bounds.minX
             let childProposal = ProposedViewSize(width: resolved.width, height: resolved.height)
             bg.place(at: CGPoint(x: x, y: bounds.minY), anchor: .topLeading, proposal: childProposal)
@@ -169,7 +157,7 @@ struct ChatBubbleRowLayout: Layout {
         }
         let w = min(childSize.width, cappedW)
         let x: CGFloat = alignment == .trailing ? bounds.maxX - w : bounds.minX
-        first.place(at: CGPoint(x: x, y: bounds.minY), anchor: .topLeading, proposal: ProposedViewSize(width: w, height: bounds.height))
+        first.place(at: CGPoint(x: x, y: bounds.minY), anchor: .topLeading, proposal: ProposedViewSize(width: w, height: childSize.height))
     }
 }
 
