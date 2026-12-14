@@ -602,13 +602,12 @@ func parseACPSessionUpdate(msg rpcMessage) (acpSessionUpdateParams, bool) {
 }
 
 func (u acpSessionUpdate) toolDisplayName() string {
-	if s := strings.TrimSpace(u.Title); s != "" {
-		return s
+	for _, raw := range []string{u.Title, u.ToolName, u.Kind} {
+		if fields := strings.Fields(raw); len(fields) > 0 {
+			return strings.Join(fields, " ")
+		}
 	}
-	if s := strings.TrimSpace(u.ToolName); s != "" {
-		return s
-	}
-	return strings.TrimSpace(u.Kind)
+	return ""
 }
 
 func extractACPChunkText(raw json.RawMessage) string {

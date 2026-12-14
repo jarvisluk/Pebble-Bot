@@ -168,12 +168,13 @@ class LiveTurnsAndComposerTest {
         assertEquals(ToolSummaryCategory.READ, classifyToolName("mcp__fs__read_file"))
         assertEquals(ToolSummaryCategory.RUN, classifyToolName("Bash"))
         assertEquals(
-            listOf("read_file \u00d72", "bash"),
+            listOf("read_file \u00d72", "ssh macbook ' echo ok ' \u00d72"),
             aggregateToolChips(
                 listOf(
                     LiveTurnStep(1, "tool", "read_file", 1),
-                    LiveTurnStep(2, "tool", "bash", 2),
+                    LiveTurnStep(2, "tool", "ssh macbook '\necho ok\n'", 2),
                     LiveTurnStep(3, "tool", "read_file", 3),
+                    LiveTurnStep(4, "tool", "ssh macbook '  echo ok '", 4),
                 )
             )
         )

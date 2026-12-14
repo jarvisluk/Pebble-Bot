@@ -11,16 +11,17 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -88,6 +89,7 @@ import ai.pebble.android.data.formatCompactTokens
 import ai.pebble.android.data.formatDurationMs
 import ai.pebble.android.data.formatPercent
 import ai.pebble.android.data.formatToolSummary
+import ai.pebble.android.data.normalizeToolLabel
 import ai.pebble.android.ui.theme.LocalPalette
 import ai.pebble.android.ui.theme.PebbleFont
 import ai.pebble.android.ui.theme.MonoFont
@@ -570,7 +572,6 @@ internal fun formatAgentReplyPillMeta(
     return parts.joinToString(" \u00b7 ")
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun AgentReplyBubble(
     store: PebbleStore,
@@ -582,13 +583,10 @@ private fun AgentReplyBubble(
 ) {
     val p = LocalPalette.current
     val expanded = store.expandedReplyKeys[msg.id] == true
-    val hPad = if (inSidebar) 12.dp else 16.dp
-    val vPad = if (inSidebar) 9.dp else 10.dp
-    val msgTools = msg.tools.orEmpty().filter { it.isNotBlank() }
+    val msgTools = msg.tools.orEmpty().map { normalizeToolLabel(it) }.filter { it.isNotEmpty() }
     val semanticSummary = formatToolSummary(msgTools, store::t)
     val pillMeta = formatAgentReplyPillMeta(store::t, msg, omitToolCount = semanticSummary.isNotEmpty())
     val surface = if (inSidebar) p.s2 else p.s1
-    val drawerRadius = if (inSidebar) 16.dp else 20.dp
 
     ChatBubbleRow(
         alignEnd = false,
@@ -656,34 +654,36 @@ private fun AgentReplyBubble(
                     if (cost > 0.0) add(String.format(Locale.US, "$%.4f", cost))
                 }
 
-                Surface(
-                    color = surface,
-                    shape = RoundedCornerShape(drawerRadius),
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(IntrinsicSize.Min)
+                        .padding(start = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
+                    Box(
+                        modifier = Modifier
+                            .width(2.dp)
+                            .fillMaxHeight()
+                            .background(p.s2),
+                    )
                     Column(
-                        modifier = Modifier.padding(horizontal = hPad, vertical = vPad),
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(vertical = 2.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         if (msgTools.isNotEmpty()) {
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                 msgTools.forEach { toolName ->
-                                    Surface(
-                                        color = p.card,
-                                        shape = RoundedCornerShape(8.dp),
-                                    ) {
-                                        Text(
-                                            text = toolName,
-                                            color = p.text2,
-                                            fontSize = PebbleFont.caption,
-                                            fontFamily = MonoFont,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
-                                        )
-                                    }
+                                    Text(
+                                        text = toolName,
+                                        color = p.text2,
+                                        fontSize = PebbleFont.caption,
+                                        fontFamily = MonoFont,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
                                 }
                             }
                         }

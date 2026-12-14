@@ -11,17 +11,20 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
@@ -483,7 +486,6 @@ private fun VaporizingInterimBubble(
  * Unified Pebble live-turn pill + expandable drawer + stay-readable interim bubble
  * with 600ms whole-bubble dust vaporization on interim transitions.
  */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun LiveTurnCard(
     store: PebbleStore,
@@ -579,7 +581,6 @@ internal fun LiveTurnCard(
 
     val showInterim = displayed.text.isNotEmpty() || (displayed.plan?.total ?: 0) > 0
     val surface = if (inSidebar) p.s2 else p.s1
-    val drawerRadius = if (inSidebar) 16.dp else 20.dp
 
     ChatBubbleRow(
         alignEnd = false,
@@ -641,39 +642,36 @@ internal fun LiveTurnCard(
 
             AnimatedVisibility(visible = expanded) {
                 val text = liveTurn.text.orEmpty().trim()
-                Surface(
-                    color = surface,
-                    shape = RoundedCornerShape(drawerRadius),
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(IntrinsicSize.Min)
+                        .padding(start = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
+                    Box(
+                        modifier = Modifier
+                            .width(2.dp)
+                            .fillMaxHeight()
+                            .background(p.s2),
+                    )
                     Column(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(
-                                horizontal = if (inSidebar) 12.dp else 16.dp,
-                                vertical = if (inSidebar) 9.dp else 10.dp,
-                            ),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                            .weight(1f)
+                            .padding(vertical = 2.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         if (toolChips.isNotEmpty()) {
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                 toolChips.forEach { chip ->
-                                    Surface(
-                                        color = if (inSidebar) p.s1 else p.card,
-                                        shape = CircleShape,
-                                    ) {
-                                        Text(
-                                            text = chip,
-                                            color = p.text2,
-                                            fontSize = PebbleFont.caption,
-                                            fontFamily = MonoFont,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                                        )
-                                    }
+                                    Text(
+                                        text = chip,
+                                        color = p.text2,
+                                        fontSize = PebbleFont.caption,
+                                        fontFamily = MonoFont,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
                                 }
                             }
                         }

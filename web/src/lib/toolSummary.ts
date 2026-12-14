@@ -135,11 +135,15 @@ export function summarizeToolCounts(tools?: string[]): ToolCategoryCounts {
   return counts;
 }
 
+export function normalizeToolLabel(raw: string): string {
+  return raw.trim().replace(/\s+/g, ' ');
+}
+
 export function aggregateToolChips(steps: Array<{ tool: string }>): string[] {
   const order: string[] = [];
   const map = new Map<string, number>();
   for (const step of steps) {
-    const tool = step.tool.trim();
+    const tool = normalizeToolLabel(step.tool);
     if (!tool) continue;
     if (!map.has(tool)) order.push(tool);
     map.set(tool, (map.get(tool) || 0) + 1);

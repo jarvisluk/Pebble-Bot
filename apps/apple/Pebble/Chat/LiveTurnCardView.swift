@@ -470,7 +470,6 @@ struct LiveTurnCardView: View {
 
     var body: some View {
         let surface = inSidebar ? p.s2 : p.s1
-        let radius: CGFloat = inSidebar ? 16 : 20
 
         if let live {
             let expanded = isExpanded(for: live)
@@ -531,18 +530,16 @@ struct LiveTurnCardView: View {
                     .accessibilityIdentifier("chat.liveTurn.card")
 
                     if expanded {
-                        VStack(alignment: .leading, spacing: 8) {
+                        VStack(alignment: .leading, spacing: 6) {
                             if !chips.isEmpty {
-                                FlowLayout(spacing: 6) {
+                                VStack(alignment: .leading, spacing: 3) {
                                     ForEach(Array(chips.enumerated()), id: \.offset) { _, chip in
                                         Text(chip)
                                             .font(AppFont.font(.caption, design: .monospaced))
                                             .foregroundStyle(p.text2)
                                             .lineLimit(1)
-                                            .truncationMode(.middle)
-                                            .padding(.horizontal, 8)
-                                            .padding(.vertical, 3)
-                                            .background(inSidebar ? p.s1 : p.card, in: Capsule())
+                                            .truncationMode(.tail)
+                                            .frame(maxWidth: .infinity, alignment: .leading)
                                     }
                                 }
                             }
@@ -574,10 +571,14 @@ struct LiveTurnCardView: View {
                                     .foregroundStyle(p.mute)
                             }
                         }
-                        .padding(.horizontal, 13)
-                        .padding(.vertical, 9)
-                        .background(surface, in: RoundedRectangle(cornerRadius: radius, style: .continuous))
-                        .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
+                        .padding(.leading, 12)
+                        .padding(.vertical, 4)
+                        .overlay(alignment: .leading) {
+                            Rectangle()
+                                .fill(p.s2)
+                                .frame(width: 2)
+                        }
+                        .padding(.leading, 6)
                         .transition(.opacity)
                     }
 
