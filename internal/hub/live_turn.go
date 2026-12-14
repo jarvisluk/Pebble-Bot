@@ -70,9 +70,11 @@ type LiveTurnStatus struct {
 	thoughtSealed    bool
 	sawTool          bool
 	hasStreamedProse bool
-	activeProse      string
-	activeProseFull  string
-	activeThoughtRaw string
+	activeProse              string
+	activeProseFull          string
+	lastSubstantiveProseFull string
+	lastSubstantiveProseSeq  int64
+	activeThoughtRaw         string
 }
 
 func (l *LiveTurnStatus) clone() *LiveTurnStatus {
@@ -101,6 +103,13 @@ func (l *LiveTurnStatus) clone() *LiveTurnStatus {
 // finalizeTurnTexts splits a finished turn's output into:
 //   - finalText: prose written after the last tool call (falling back to fallbackText)
 //   - processTrace: archived pre-tool prose / thought summaries for the collapsible pill
+func isNoReplyMarker(s string) bool {
+	clean := strings.TrimSpace(s)
+	clean = strings.Trim(clean, "`*")
+	clean = strings.TrimSpace(clean)
+	return strings.EqualFold(clean, "NO_REPLY")
+}
+
 func (l *LiveTurnStatus) finalizeTurnTexts(fallbackText string) (finalText, processTrace string) {
 	fallback := strings.TrimSpace(fallbackText)
 	if l == nil {
@@ -115,18 +124,30 @@ func (l *LiveTurnStatus) finalizeTurnTexts(fallbackText string) (finalText, proc
 	} else {
 		finalText = fallback
 	}
+	var recoveredSeq int64
+	if isNoReplyMarker(finalText) {
+		if cur := strings.TrimSpace(l.activeProseFull); cur != "" && !isNoReplyMarker(cur) {
+			finalText = cur
+		} else if l.lastSubstantiveProseFull != "" {
+			finalText = l.lastSubstantiveProseFull
+			recoveredSeq = l.lastSubstantiveProseSeq
+		}
+	}
 
 	var traceParts []string
 	seen := make(map[string]bool)
 	addTrace := func(s string) {
 		t := strings.TrimSpace(s)
-		if t == "" || t == finalText || seen[t] {
+		if t == "" || t == finalText || isNoReplyMarker(t) || seen[t] {
 			return
 		}
 		seen[t] = true
 		traceParts = append(traceParts, t)
 	}
 	for _, seg := range l.Segments {
+		if recoveredSeq != 0 && seg.Seq == recoveredSeq {
+			continue
+		}
 		addTrace(seg.Text)
 	}
 	if l.InterimKind == "thought" {
@@ -183,6 +204,15 @@ func (l *LiveTurnStatus) archiveCurrentInterimLocked(nowMs int64) {
 	t := strings.TrimSpace(l.InterimText)
 	if t == "" || l.InterimKind == "" {
 		return
+	}
+	if l.InterimKind == "prose" {
+		if full := strings.TrimSpace(l.activeProseFull); full != "" && !isNoReplyMarker(full) {
+			l.lastSubstantiveProseFull = full
+			l.lastSubstantiveProseSeq = l.SegmentSeq
+		}
+		if isNoReplyMarker(t) {
+			return
+		}
 	}
 	if n := len(l.Segments); n > 0 && l.Segments[n-1].Text == t && l.Segments[n-1].Kind == l.InterimKind {
 		return
