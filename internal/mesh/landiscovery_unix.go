@@ -21,35 +21,18 @@ func joinMDNSGroup(conn *net.UDPConn) {
 	if err != nil {
 		return
 	}
-	ifaces, err := net.Interfaces()
-	if err != nil {
-		return
-	}
 	mreq := &unix.IPMreq{Multiaddr: [4]byte{224, 0, 0, 251}}
+	lanIPs := CollectLANIPv4s()
 	_ = raw.Control(func(fd uintptr) {
 		joinedAny := false
-		for _, iface := range ifaces {
-			if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagMulticast == 0 || iface.Flags&net.FlagLoopback != 0 {
+		for _, ip4 := range lanIPs {
+			v4 := ip4.To4()
+			if v4 == nil {
 				continue
 			}
-			addrs, aerr := iface.Addrs()
-			if aerr != nil {
-				continue
-			}
-			for _, a := range addrs {
-				ipNet, ok := a.(*net.IPNet)
-				if !ok {
-					continue
-				}
-				ip4 := ipNet.IP.To4()
-				if ip4 == nil || ip4.IsLoopback() {
-					continue
-				}
-				copy(mreq.Interface[:], ip4)
-				if unix.SetsockoptIPMreq(int(fd), unix.IPPROTO_IP, unix.IP_ADD_MEMBERSHIP, mreq) == nil {
-					joinedAny = true
-				}
-				break
+			copy(mreq.Interface[:], v4)
+			if unix.SetsockoptIPMreq(int(fd), unix.IPPROTO_IP, unix.IP_ADD_MEMBERSHIP, mreq) == nil {
+				joinedAny = true
 			}
 		}
 		if !joinedAny {
@@ -59,4 +42,40 @@ func joinMDNSGroup(conn *net.UDPConn) {
 		_ = unix.SetsockoptInt(int(fd), unix.IPPROTO_IP, unix.IP_MULTICAST_TTL, 255)
 		_ = unix.SetsockoptInt(int(fd), unix.IPPROTO_IP, unix.IP_MULTICAST_LOOP, 1)
 	})
+}
+
+func writeMDNSMulticast(conn *net.UDPConn, pkt []byte, mcast *net.UDPAddr) {
+	if conn == nil || mcast == nil || len(pkt) == 0 {
+		return
+	}
+	lanIPs := CollectLANIPv4s()
+	if len(lanIPs) == 0 {
+		_, _ = conn.WriteToUDP(pkt, mcast)
+		return
+	}
+	raw, err := conn.SyscallConn()
+	if err != nil {
+		_, _ = conn.WriteToUDP(pkt, mcast)
+		return
+	}
+	sentAny := false
+	for _, ip4 := range lanIPs {
+		v4 := ip4.To4()
+		if v4 == nil {
+			continue
+		}
+		var ifAddr [4]byte
+		copy(ifAddr[:], v4)
+		var setErr error
+		if ctrlErr := raw.Control(func(fd uintptr) {
+			setErr = unix.SetsockoptInet4Addr(int(fd), unix.IPPROTO_IP, unix.IP_MULTICAST_IF, ifAddr)
+		}); ctrlErr == nil && setErr == nil {
+			if _, werr := conn.WriteToUDP(pkt, mcast); werr == nil {
+				sentAny = true
+			}
+		}
+	}
+	if !sentAny {
+		_, _ = conn.WriteToUDP(pkt, mcast)
+	}
 }

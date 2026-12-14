@@ -18,10 +18,11 @@ import (
 )
 
 type JoinMeshRequest struct {
-	Link         string `json:"link"`
-	Token        string `json:"token,omitempty"`
-	DeviceName   string `json:"deviceName,omitempty"`
-	PriorityTier string `json:"priorityTier,omitempty"`
+	Link          string `json:"link"`
+	Token         string `json:"token,omitempty"`
+	DeviceName    string `json:"deviceName,omitempty"`
+	PriorityTier  string `json:"priorityTier,omitempty"`
+	LegacyMigrate bool   `json:"legacyMigrate,omitempty"`
 }
 
 type LANDiscoveryResponse struct {
@@ -224,7 +225,7 @@ func (h *Host) resolveDeviceIdentityForJoin(deviceName, priorityTier string) (*m
 	return id, name, tier, nil
 }
 
-func (h *Host) applyJoinedBootstrapAndStart(devName, tier string, bootstrap tunnel.MeshBootstrapResult) error {
+func (h *Host) applyJoinedBootstrapAndStart(devName, tier string, bootstrap tunnel.MeshBootstrapResult, skipLocalUnbox bool) error {
 	if err := EnsureConfig(h.dir); err != nil {
 		return err
 	}
@@ -281,7 +282,11 @@ func (h *Host) applyJoinedBootstrapAndStart(devName, tier string, bootstrap tunn
 		return err
 	}
 	if st, serr := state.NewStore(cfg.StateFile); serr == nil {
-		_ = st.SetMeta("local_setup_completed", "0")
+		if skipLocalUnbox {
+			_ = st.SetMeta("local_setup_completed", "1")
+		} else {
+			_ = st.SetMeta("local_setup_completed", "0")
+		}
 		_ = st.Close()
 	}
 
@@ -295,6 +300,24 @@ func (h *Host) applyJoinedBootstrapAndStart(devName, tier string, bootstrap tunn
 	if !ok {
 		return errors.New("failed to start local peer after join")
 	}
+	syncBase := strings.TrimRight(modeURL, "/")
+	syncTok := h.Snapshot().ActiveToken
+	go func() {
+		sctx, scancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer scancel()
+		req, rerr := http.NewRequestWithContext(sctx, http.MethodPost, syncBase+"/api/sync/now", strings.NewReader(`{"direction":"both"}`))
+		if rerr != nil {
+			return
+		}
+		req.Header.Set("Content-Type", "application/json")
+		if syncTok != "" {
+			req.Header.Set("Authorization", "Bearer "+syncTok)
+		}
+		resp, derr := (&http.Client{Timeout: 20 * time.Second}).Do(req)
+		if derr == nil && resp != nil {
+			_ = resp.Body.Close()
+		}
+	}()
 	if h.hooks.OnModeURL != nil {
 		h.hooks.OnModeURL(modeURL)
 	}
@@ -312,11 +335,20 @@ func (h *Host) StartJoinMesh(req JoinMeshRequest) {
 
 	link := strings.TrimSpace(req.Link)
 	tok := strings.TrimSpace(req.Token)
+	skipUnbox := req.LegacyMigrate
+	pSnap := h.Prefs()
 	if link == "" {
-		p := h.Prefs()
-		link = strings.TrimSpace(p.LegacyRemoteLink)
+		link = strings.TrimSpace(pSnap.LegacyRemoteLink)
+		if link != "" {
+			skipUnbox = true
+		}
 		if tok == "" {
-			tok = strings.TrimSpace(p.LegacyRemoteToken)
+			tok = strings.TrimSpace(pSnap.LegacyRemoteToken)
+		}
+	} else if !skipUnbox && strings.TrimSpace(pSnap.LegacyRemoteLink) != "" && link == strings.TrimSpace(pSnap.LegacyRemoteLink) {
+		skipUnbox = true
+		if tok == "" {
+			tok = strings.TrimSpace(pSnap.LegacyRemoteToken)
 		}
 	}
 	if link == "" {
@@ -354,7 +386,7 @@ func (h *Host) StartJoinMesh(req JoinMeshRequest) {
 		}
 		return
 	}
-	if err := h.applyJoinedBootstrapAndStart(devName, tier, bs); err != nil {
+	if err := h.applyJoinedBootstrapAndStart(devName, tier, bs, skipUnbox); err != nil {
 		h.setStatusState("error", err.Error())
 	}
 }
@@ -440,7 +472,7 @@ func (h *Host) pollLANJoinLoop(ctx context.Context, pending tunnel.LANJoinPendin
 					return
 				}
 				h.opMu.Lock()
-				err := h.applyJoinedBootstrapAndStart(devName, tier, *res.Bootstrap)
+				err := h.applyJoinedBootstrapAndStart(devName, tier, *res.Bootstrap, false)
 				h.opMu.Unlock()
 				if err != nil {
 					h.setStatusState("error", err.Error())

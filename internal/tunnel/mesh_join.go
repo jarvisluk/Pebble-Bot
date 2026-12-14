@@ -248,6 +248,32 @@ func JoinMeshByInvite(ctx context.Context, rawLink string, opts MeshJoinClientOp
 	}
 	defer cleanup()
 
+	if tok != "" {
+		payload := map[string]any{
+			"peerId":       peerID,
+			"name":         strings.TrimSpace(opts.Name),
+			"os":           runtime.GOOS,
+			"arch":         runtime.GOARCH,
+			"role":         role,
+			"priorityTier": strings.TrimSpace(opts.PriorityTier),
+			"listenAddrs":  opts.ListenAddrs,
+		}
+		var joinResp struct {
+			OK        bool                `json:"ok"`
+			Bootstrap MeshBootstrapResult `json:"bootstrap"`
+		}
+		if _, _, jerr := doJoinJSON(dctx, cli, http.MethodPost, base+"/api/mesh/join", tok, nil, payload, &joinResp); jerr == nil && joinResp.OK {
+			bs := joinResp.Bootstrap
+			if strings.TrimSpace(bs.MeshLink) == "" {
+				bs.MeshLink = strings.TrimSpace(cleanLink)
+			}
+			if strings.TrimSpace(bs.Token) == "" {
+				bs.Token = tok
+			}
+			return bs, nil
+		}
+	}
+
 	var meta struct {
 		HostID string `json:"hostId"`
 	}

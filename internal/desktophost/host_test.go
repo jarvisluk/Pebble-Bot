@@ -3,6 +3,7 @@ package desktophost
 import (
 	"bot-hub/internal/config"
 	"bot-hub/internal/mesh"
+	"bot-hub/internal/state"
 	"bot-hub/internal/tunnel"
 	"context"
 	"encoding/json"
@@ -206,4 +207,46 @@ func TestStartJoinMeshAndLANJoinLifecycle(t *testing.T) {
 		time.Sleep(100 * time.Millisecond)
 	}
 	t.Fatalf("timed out waiting for LAN join approval to start local peer, snap=%+v", h.Snapshot())
+}
+
+func TestLegacyMigrationSkipsLocalUnboxWizard(t *testing.T) {
+	dir := t.TempDir()
+	h := New(dir, Hooks{
+		ServeLocal: startDummyLocalHTTP(t, dir),
+	})
+	defer h.Halt()
+
+	h.joinInviteFn = func(_ context.Context, rawLink string, opts tunnel.MeshJoinClientOptions) (tunnel.MeshBootstrapResult, error) {
+		return tunnel.MeshBootstrapResult{
+			MeshID:        "mesh-predator",
+			RemoteHostID:  "predator",
+			InviterPeerID: "peer-predator",
+			InviterName:   "Predator",
+			MeshLink:      "mesh://peer-predator@192.168.31.13:47077",
+			Token:         opts.ExplicitTok,
+			Role:          opts.Role,
+		}, nil
+	}
+	h.StartJoinMesh(JoinMeshRequest{
+		Link:          "tailcat://connect/legacy-link?port=3789",
+		Token:         "legacy-tok",
+		DeviceName:    "MacBook",
+		LegacyMigrate: true,
+	})
+	snap := h.Snapshot()
+	if snap.Mode != "local" || snap.ActiveURL == "" {
+		t.Fatalf("expected local peer running after legacy migration, got %+v", snap)
+	}
+	cfg, _, err := config.Load(dir, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := state.NewStore(cfg.StateFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if v := st.GetMeta("local_setup_completed"); v != "1" {
+		t.Fatalf("expected local_setup_completed=1 after legacy migration, got v=%q", v)
+	}
 }

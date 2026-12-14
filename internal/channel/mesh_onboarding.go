@@ -947,7 +947,15 @@ func (s *HTTPServer) handleMeshJoin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	tok := strings.TrimSpace(body.EnrollToken)
+	bearerAuthorized := false
 	if tok == "" {
+		apiTok := strings.TrimSpace(s.apiToken())
+		gotBearer := strings.TrimSpace(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
+		if apiTok != "" && gotBearer != "" && subtle.ConstantTimeCompare([]byte(gotBearer), []byte(apiTok)) == 1 {
+			bearerAuthorized = true
+		}
+	}
+	if tok == "" && !bearerAuthorized {
 		writeJSON(w, http.StatusUnauthorized, map[string]any{
 			"error": "enrollToken is required",
 			"code":  "invalid_or_expired_invite",
@@ -979,29 +987,31 @@ func (s *HTTPServer) handleMeshJoin(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	now := time.Now().UTC()
-	s.meshOnboard.mu.Lock()
-	s.pruneMeshOnboardingLocked(now)
-	var matched *meshInviteRecord
-	for _, inv := range s.meshOnboard.invites {
-		if subtle.ConstantTimeCompare([]byte(tok), []byte(inv.EnrollToken)) == 1 {
-			matched = inv
-			break
+	if !bearerAuthorized {
+		now := time.Now().UTC()
+		s.meshOnboard.mu.Lock()
+		s.pruneMeshOnboardingLocked(now)
+		var matched *meshInviteRecord
+		for _, inv := range s.meshOnboard.invites {
+			if subtle.ConstantTimeCompare([]byte(tok), []byte(inv.EnrollToken)) == 1 {
+				matched = inv
+				break
+			}
 		}
-	}
-	if matched == nil {
+		if matched == nil {
+			s.meshOnboard.mu.Unlock()
+			writeJSON(w, http.StatusUnauthorized, map[string]any{
+				"error": "invite is invalid, expired, or already used",
+				"code":  "invalid_or_expired_invite",
+			})
+			return
+		}
+		matched.UsedCount++
+		if matched.UsedCount >= matched.MaxUses {
+			delete(s.meshOnboard.invites, matched.ID)
+		}
 		s.meshOnboard.mu.Unlock()
-		writeJSON(w, http.StatusUnauthorized, map[string]any{
-			"error": "invite is invalid, expired, or already used",
-			"code":  "invalid_or_expired_invite",
-		})
-		return
 	}
-	matched.UsedCount++
-	if matched.UsedCount >= matched.MaxUses {
-		delete(s.meshOnboard.invites, matched.ID)
-	}
-	s.meshOnboard.mu.Unlock()
 
 	role := normalizeJoinRole(body.Role)
 	tier := strings.TrimSpace(body.PriorityTier)

@@ -323,3 +323,40 @@ func TestLANPeersEndpointUsesBrowseAndGroups(t *testing.T) {
 		t.Fatalf("unexpected lan-peers result: %+v", resp)
 	}
 }
+
+func TestMeshJoinAcceptsAdminBearerTokenForLegacyMigration(t *testing.T) {
+	srv, _ := newMeshOnboardingTestServer(t, "secret-admin-tok")
+	joiner, err := mesh.GenerateIdentity()
+	if err != nil {
+		t.Fatalf("gen joiner: %v", err)
+	}
+	payload := `{"peerId":"` + joiner.PeerID.String() + `","name":"Migrated Mac","role":"peer","priorityTier":"standard"}`
+
+	badReq := httptest.NewRequest(http.MethodPost, "/api/mesh/join", strings.NewReader(payload))
+	badReq.Host = "127.0.0.1:3789"
+	badReq.Header.Set("Authorization", "Bearer wrong-tok")
+	badRec := httptest.NewRecorder()
+	srv.srv.Handler.ServeHTTP(badRec, badReq)
+	if badRec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 with wrong bearer token, got %d %s", badRec.Code, badRec.Body.String())
+	}
+
+	okReq := httptest.NewRequest(http.MethodPost, "/api/mesh/join", strings.NewReader(payload))
+	okReq.Host = "127.0.0.1:3789"
+	okReq.Header.Set("Authorization", "Bearer secret-admin-tok")
+	okRec := httptest.NewRecorder()
+	srv.srv.Handler.ServeHTTP(okRec, okReq)
+	if okRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 with valid admin bearer token, got %d %s", okRec.Code, okRec.Body.String())
+	}
+	var resp struct {
+		OK        bool              `json:"ok"`
+		Bootstrap meshJoinBootstrap `json:"bootstrap"`
+	}
+	if err := json.Unmarshal(okRec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode join resp: %v", err)
+	}
+	if !resp.OK || resp.Bootstrap.Token != "secret-admin-tok" || resp.Bootstrap.MeshLink == "" {
+		t.Fatalf("unexpected bearer join bootstrap: %+v", resp)
+	}
+}

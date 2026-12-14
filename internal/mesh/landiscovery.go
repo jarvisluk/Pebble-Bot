@@ -562,6 +562,10 @@ func decodeMDNSTXT(rdata []byte) map[string]string {
 }
 
 func BuildMDNSQueryPacket(serviceType string) ([]byte, error) {
+	return buildMDNSQueryPacket(serviceType, false)
+}
+
+func buildMDNSQueryPacket(serviceType string, unicastResponse bool) ([]byte, error) {
 	if strings.TrimSpace(serviceType) == "" {
 		serviceType = MDNSServiceType
 	}
@@ -572,9 +576,13 @@ func BuildMDNSQueryPacket(serviceType string) ([]byte, error) {
 	if err := encodeDNSName(&buf, serviceType); err != nil {
 		return nil, err
 	}
+	qclass := dnsClassIN
+	if unicastResponse {
+		qclass |= 0x8000
+	}
 	var qtail [4]byte
 	binary.BigEndian.PutUint16(qtail[0:2], dnsTypePTR)
-	binary.BigEndian.PutUint16(qtail[2:4], dnsClassIN)
+	binary.BigEndian.PutUint16(qtail[2:4], qclass)
 	buf.Write(qtail[:])
 	return buf.Bytes(), nil
 }
@@ -679,27 +687,49 @@ func BuildMDNSResponsePacket(info LANServiceInfo, ttl uint32) ([]byte, error) {
 }
 
 func isMDNSQueryForPebble(pkt []byte) bool {
+	matched, _, _ := parseMDNSQueryForPebble(pkt)
+	return matched
+}
+
+func parseMDNSQueryForPebble(pkt []byte) (matched bool, wantsUnicast bool, txID uint16) {
 	if len(pkt) < 12 {
-		return false
+		return false, false, 0
 	}
 	flags := binary.BigEndian.Uint16(pkt[2:4])
 	if flags&0x8000 != 0 {
-		return false
+		return false, false, 0
 	}
+	txID = binary.BigEndian.Uint16(pkt[0:2])
 	qdCount := int(binary.BigEndian.Uint16(pkt[4:6]))
 	offset := 12
+	svcLower := strings.ToLower(MDNSServiceType)
+	instSuffix := "." + svcLower
 	for i := 0; i < qdCount; i++ {
 		name, next, err := decodeDNSName(pkt, offset)
 		if err != nil || next+4 > len(pkt) {
-			return false
+			return matched, wantsUnicast, txID
 		}
 		qtype := binary.BigEndian.Uint16(pkt[next : next+2])
+		qclass := binary.BigEndian.Uint16(pkt[next+2 : next+4])
 		offset = next + 4
-		if strings.EqualFold(name, MDNSServiceType) && (qtype == dnsTypePTR || qtype == dnsTypeANY) {
-			return true
+		lower := strings.ToLower(name)
+		hit := false
+		switch {
+		case lower == svcLower && (qtype == dnsTypePTR || qtype == dnsTypeANY):
+			hit = true
+		case strings.HasSuffix(lower, instSuffix) && (qtype == dnsTypeSRV || qtype == dnsTypeTXT || qtype == dnsTypeANY):
+			hit = true
+		case strings.HasPrefix(lower, "pebble-") && strings.HasSuffix(lower, ".local.") && (qtype == dnsTypeA || qtype == dnsTypeANY):
+			hit = true
+		}
+		if hit {
+			matched = true
+			if qclass&0x8000 != 0 {
+				wantsUnicast = true
+			}
 		}
 	}
-	return false
+	return matched, wantsUnicast, txID
 }
 
 func ParseMDNSResponsePacket(pkt []byte, srcIP net.IP) ([]LANDiscoveredPeer, bool) {
@@ -877,7 +907,7 @@ func listenMDNSPacketConn() (*net.UDPConn, error) {
 			return sockErr
 		},
 	}
-	pc, err := lc.ListenPacket(context.Background(), "udp4", fmt.Sprintf("224.0.0.251:%d", MDNSPort))
+	pc, err := lc.ListenPacket(context.Background(), "udp4", fmt.Sprintf("0.0.0.0:%d", MDNSPort))
 	if err != nil {
 		return nil, err
 	}
@@ -931,7 +961,25 @@ func (a *LANDiscoveryAdvertiser) announce(ttl uint32) {
 	if err != nil {
 		return
 	}
-	_, _ = a.conn.WriteToUDP(pkt, a.mcast)
+	writeMDNSMulticast(a.conn, pkt, a.mcast)
+}
+
+func (a *LANDiscoveryAdvertiser) replyUnicast(dst *net.UDPAddr, txID uint16) {
+	if dst == nil {
+		return
+	}
+	info, ok := a.infoFn()
+	if !ok {
+		return
+	}
+	pkt, err := BuildMDNSResponsePacket(info, mdnsDefaultTTL)
+	if err != nil || len(pkt) < 12 {
+		return
+	}
+	if dst.Port != MDNSPort && txID != 0 {
+		binary.BigEndian.PutUint16(pkt[0:2], txID)
+	}
+	_, _ = a.conn.WriteToUDP(pkt, dst)
 }
 
 func (a *LANDiscoveryAdvertiser) loop(ctx context.Context) {
@@ -955,7 +1003,7 @@ func (a *LANDiscoveryAdvertiser) loop(ctx context.Context) {
 	buf := make([]byte, 4096)
 	for {
 		_ = a.conn.SetReadDeadline(time.Now().Add(2 * time.Second))
-		n, _, err := a.conn.ReadFromUDP(buf)
+		n, src, err := a.conn.ReadFromUDP(buf)
 		if err != nil {
 			if ctx.Err() != nil {
 				return
@@ -965,8 +1013,13 @@ func (a *LANDiscoveryAdvertiser) loop(ctx context.Context) {
 			}
 			return
 		}
-		if n > 0 && isMDNSQueryForPebble(buf[:n]) {
-			a.announce(mdnsDefaultTTL)
+		if n > 0 {
+			if matched, wantsUnicast, txID := parseMDNSQueryForPebble(buf[:n]); matched {
+				a.announce(mdnsDefaultTTL)
+				if src != nil && (wantsUnicast || src.Port != MDNSPort) {
+					a.replyUnicast(src, txID)
+				}
+			}
 		}
 	}
 }
@@ -1000,51 +1053,60 @@ func BrowseLANPeers(ctx context.Context, timeout time.Duration, excludePeerID st
 	bctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4zero, Port: 0})
+	uconn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4zero, Port: 0})
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = conn.Close() }()
+	defer func() { _ = uconn.Close() }()
 
-	query, err := BuildMDNSQueryPacket(MDNSServiceType)
+	mconn, _ := listenMDNSPacketConn()
+	if mconn != nil {
+		defer func() { _ = mconn.Close() }()
+	}
+
+	quQuery, err := buildMDNSQueryPacket(MDNSServiceType, true)
+	if err != nil {
+		return nil, err
+	}
+	qmQuery, err := buildMDNSQueryPacket(MDNSServiceType, false)
 	if err != nil {
 		return nil, err
 	}
 	mcast := &net.UDPAddr{IP: net.ParseIP(MDNSMulticastIP4), Port: MDNSPort}
-	_, _ = conn.WriteToUDP(query, mcast)
+
+	sendQueries := func() {
+		writeMDNSMulticast(uconn, quQuery, mcast)
+		if mconn != nil {
+			writeMDNSMulticast(mconn, qmQuery, mcast)
+		}
+	}
+	sendQueries()
 
 	go func() {
-		t := time.NewTimer(500 * time.Millisecond)
+		t := time.NewTimer(450 * time.Millisecond)
 		defer t.Stop()
 		select {
 		case <-t.C:
-			_, _ = conn.WriteToUDP(query, mcast)
+			sendQueries()
 		case <-bctx.Done():
 		}
 	}()
 
 	exclude := strings.ToLower(strings.TrimSpace(excludePeerID))
+	var foundMu sync.Mutex
 	found := make(map[string]LANDiscoveredPeer)
-	buf := make([]byte, 4096)
 
-	for {
-		dl, _ := bctx.Deadline()
-		_ = conn.SetReadDeadline(dl)
-		n, src, rerr := conn.ReadFromUDP(buf)
-		if rerr != nil {
-			break
-		}
-		if n <= 0 {
-			continue
-		}
+	ingestPacket := func(data []byte, src *net.UDPAddr) {
 		var srcIP net.IP
 		if src != nil {
 			srcIP = src.IP
 		}
-		peers, ok := ParseMDNSResponsePacket(buf[:n], srcIP)
+		peers, ok := ParseMDNSResponsePacket(data, srcIP)
 		if !ok {
-			continue
+			return
 		}
+		foundMu.Lock()
+		defer foundMu.Unlock()
 		for _, p := range peers {
 			key := strings.ToLower(strings.TrimSpace(p.PeerID))
 			if key == "" || (exclude != "" && key == exclude) {
@@ -1070,6 +1132,36 @@ func BrowseLANPeers(ctx context.Context, timeout time.Duration, excludePeerID st
 			found[key] = p
 		}
 	}
+
+	readLoop := func(c *net.UDPConn) {
+		buf := make([]byte, 4096)
+		for {
+			dl, _ := bctx.Deadline()
+			_ = c.SetReadDeadline(dl)
+			n, src, rerr := c.ReadFromUDP(buf)
+			if rerr != nil {
+				return
+			}
+			if n > 0 {
+				ingestPacket(buf[:n], src)
+			}
+		}
+	}
+
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		readLoop(uconn)
+	}()
+	if mconn != nil {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			readLoop(mconn)
+		}()
+	}
+	wg.Wait()
 
 	out := make([]LANDiscoveredPeer, 0, len(found))
 	for _, p := range found {

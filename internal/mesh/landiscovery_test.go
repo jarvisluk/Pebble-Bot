@@ -1,9 +1,11 @@
 package mesh
 
 import (
+	"context"
 	"net"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestComputeSASCodeDeterministicAndFormatted(t *testing.T) {
@@ -167,5 +169,56 @@ func TestIsLANAdvertiseIPv4(t *testing.T) {
 		if got := IsLANAdvertiseIPv4(net.ParseIP(tc.ip)); got != tc.want {
 			t.Fatalf("IsLANAdvertiseIPv4(%s) = %v, want %v", tc.ip, got, tc.want)
 		}
+	}
+}
+
+func TestMDNSQueryParseQUAndLiveBrowseRoundTrip(t *testing.T) {
+	qu, err := buildMDNSQueryPacket(MDNSServiceType, true)
+	if err != nil {
+		t.Fatalf("build qu query: %v", err)
+	}
+	matched, wantsUnicast, _ := parseMDNSQueryForPebble(qu)
+	if !matched || !wantsUnicast {
+		t.Fatalf("expected QU query to match with wantsUnicast=true, got matched=%v unicast=%v", matched, wantsUnicast)
+	}
+
+	id, err := GenerateIdentity()
+	if err != nil {
+		t.Fatalf("gen id: %v", err)
+	}
+	adv, err := StartLANDiscoveryAdvertiser(func() (LANServiceInfo, bool) {
+		return LANServiceInfo{
+			PeerID:       id.PeerID.String(),
+			MeshID:       "roundtrip123",
+			HostID:       "test-host",
+			Name:         "Test Host",
+			PriorityTier: "primary",
+			MeshPort:     47077,
+			HTTPPort:     3789,
+			Version:      "0.2.94",
+			IPs:          []net.IP{net.ParseIP("192.168.31.99")},
+		}, true
+	})
+	if err != nil {
+		t.Skipf("mDNS socket unavailable in test env: %v", err)
+	}
+	defer func() { _ = adv.Close() }()
+
+	peers, err := BrowseLANPeers(context.Background(), 1200*time.Millisecond, "")
+	if err != nil {
+		t.Fatalf("browse lan peers: %v", err)
+	}
+	found := false
+	for _, p := range peers {
+		if p.PeerID == id.PeerID.String() {
+			found = true
+			if p.MeshPort != 47077 || p.Name != "Test Host" {
+				t.Fatalf("unexpected discovered peer: %+v", p)
+			}
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("expected BrowseLANPeers to discover live advertiser %s, got %+v", id.PeerID.String(), peers)
 	}
 }

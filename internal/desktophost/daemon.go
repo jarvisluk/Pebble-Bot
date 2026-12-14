@@ -465,6 +465,14 @@ func RunDaemon(ctx context.Context, opts DaemonOptions) error {
 	p := host.Prefs()
 	if p.Mode == "local" {
 		go host.Start(p)
+	} else if strings.TrimSpace(p.LegacyRemoteLink) != "" {
+		go host.StartJoinMesh(JoinMeshRequest{
+			Link:          p.LegacyRemoteLink,
+			Token:         p.LegacyRemoteToken,
+			DeviceName:    p.DeviceName,
+			PriorityTier:  p.PriorityTier,
+			LegacyMigrate: true,
+		})
 	} else {
 		go host.WarmupCaches()
 	}
