@@ -13,7 +13,7 @@ permissions:
   contents: read
 
 jobs:
-  verify-web-and-scripts:
+  verify-web:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -30,11 +30,6 @@ jobs:
 
       - name: Build Web UI and run unit tests
         run: cd web && npm ci && npm run build && npm test
-
-      - name: Run release and regression script unit tests
-        run: |
-          python3 -m unittest discover -s scripts -p 'test_*.py' -v
-          python3 -m unittest discover -s scripts/e2e -p 'test_*.py' -v
 
   verify-go-channel:
     runs-on: ubuntu-latest
@@ -108,6 +103,11 @@ jobs:
           if [ -n "$REMAINING_PKGS" ]; then
             echo "$REMAINING_PKGS" | xargs go test -count=1 -tags="$GO_TAGS"
           fi
+
+      - name: Run release and regression script unit tests
+        run: |
+          python3 -m unittest discover -s scripts -p 'test_*.py' -v
+          python3 -m unittest discover -s scripts/e2e -p 'test_*.py' -v
 
   verify-cross:
     runs-on: ubuntu-latest
