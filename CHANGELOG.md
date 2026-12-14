@@ -7,6 +7,57 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.2.108] - 2026-12-14
+
+### Features
+- **site**: keep carousel gliding on hover and pause with cooldown only on scroll (`deccdb88`)
+- **site**: upgrade demo models to latest capitalized names with provider logos (`aab58c28`)
+- **mesh**: upgrade multi-device pairing with zero-click QR, live countdown, channels, SSE feedback, and fast failover (`8db6e3f4`)
+- **site**: add radial confetti ribbon burst on hero intro and keep Ripple untranslated (`2f62b972`)
+- **permissions**: 100x first-run authorization & live TCC detection (`5825955b`)
+- **site**: cluster hero BOTs into cozy layered huddle and add subtle ceramic micro-accents (`ea1b0f0c`)
+- **site**: make hero BOTs larger with varied sizes, tight playful huddle, and land before text reveal (`e8c4d797`)
+- **site**: add black-screen centered enlarged BOT intro with gradual headline reveal (`e706479c`)
+- **site**: choreograph hero BOT lineup-and-hop parade and make staged scroll more responsive (`217feddc`)
+- **harness**: complete passthrough and pooling across non-ACP harnesses (`c667c0bc`)
+- **site**: add interactive Pebble landing page, realistic remote desktop, and dual-row features marquee (`ab677538`)
+- **desktop**: 100x remote desktop clipboard and shortcut upgrades (`32cd13aa`)
+- **acp**: complete ACP protocol passthrough across all ACP harnesses (`e2bfd9a3`)
+
+### Bug Fixes
+- **pages**: split build/deploy jobs and upgrade Pages actions to Node 24 versions (`101807ee`)
+- **site**: raise hero BOT z-index above copy box and replay intro on reload (`b75ae634`)
+- **site**: ignore vertical scroll jitter in carousel cooldown trigger (`e7675162`)
+- **site**: restore BOT click confetti burst on all pages and switch demo to Gemini (`cd9ed424`)
+- **runnerd**: resolve runner-daemon project root and state dir independent of CWD (`bb6a4ba3`)
+- **network**: unify pairing to single mesh invite QR and ensure Tailcat fallback (`eb89c034`)
+- **site**: prevent fast upward momentum scroll from stranding between opening stages (`0abb9e91`)
+- **desktop**: sync bidirectional clipboard and fix remote desktop shortcuts across hosts and clients (`71b1d8e0`)
+- **harness**: preserve cache telemetry across sync and stop ReadOnlyPaths pool thrashing (`8a4322a8`)
+
+### Performance
+- **stage,chat**: eliminate Stage-to-Home stalls and speed up navigation hot paths >100x (`1aac8700`)
+- **backend**: 10x-60x hot-path optimizations for memory search, history FTS, workspace paths, and SSE fanout (`27b39460`)
+- **backend**: optimize memory FTS, workspace path resolution, mesh packet pooling, and eventlog streaming (`66a0324d`)
+- cache session turn vectors in memory and remove streaming hot-path sorts/parses (`4edd011f`)
+- **cache**: harden harness model matching and end-to-end cache telemetry sync (`d65bed09`)
+- incremental streaming markdown cache and batched SQLite/JSON hot paths (`25321d8a`)
+- **fullstack**: fix placement cache eviction, pool gzip writer, split web chunks, and optimize Android state map (`4e5ff8f8`)
+
+### Refactoring
+- **site**: reuse official harness SVG icons from web/src/assets/harnesses (`baed8355`)
+- **site**: modularize landing & demo scripts and add UI micro-animations (`6f804622`)
+
+### Maintenance
+- **site**: vary section BOT placements playfully across card edges and corners (`72533427`)
+- **site**: add interactive section BOTs and flatten nested card boxes (`4d2b1331`)
+- bump version to 0.2.106 (build 108) (`855a3b85`)
+- bump version to 0.2.105 (build 107) (`f63daf66`)
+- bump version to 0.2.104 (build 106) (`d5fc6ba2`)
+- **site**: unify ceramic-glaze bar motifs across hero, section headers, and cards (`2c061727`)
+- sync version.json to 0.2.103 (build 105) (`f9d4da7a`)
+- bump version to 0.2.103 (build 105) (`59f4fa56`)
+
 ## [v0.2.101] - 2026-12-14
 
 ### Bug Fixes
