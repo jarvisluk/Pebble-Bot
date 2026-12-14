@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.2.99] - 2026-12-14
+
+### Bug Fixes
+- **release**: fix Android SDK setup and macOS Release type-check failure (`40c1c1d5`)
+- **macos**: parse host-daemon SSE byte-by-byte so blank delimiters are not dropped by AsyncBytes.lines (`ec4c943f`)
+- **apple**: prevent chat bubble vertical overlap from constrained VStack layout (`c5b2bac5`)
+- **models**: isolate global defaultModel by defaultHarness and propagate SetDefaultHarness to inherited bots (`59ec2af7`)
+- **secrets**: prompt proactive request_secret usage and fix wait timeouts and target resolution (`d1310c85`)
+
 ## [v0.2.95] - 2026-12-14
 
 ### Features
