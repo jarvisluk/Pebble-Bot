@@ -511,6 +511,31 @@ fun applyBotSessionContextPatch(
 internal suspend fun PebbleStore.deleteBotImpl(botId: String) {
     api.rawText("/api/bots/${encodeURIComponent(botId)}", method = "DELETE")
     removeBotState(botId)
+    runCatching { loadTrashedBotsImpl() }
+}
+
+internal suspend fun PebbleStore.loadTrashedBotsImpl(): List<TrashedBotSummary> {
+    val resp = api.call<TrashedBotsResp>("/api/bots/trash")
+    trashedBots = resp.bots
+    return resp.bots
+}
+
+internal suspend fun PebbleStore.restoreTrashedBotImpl(botId: String): BotStatus {
+    val st = api.call<BotStatus>("/api/bots/trash/${encodeURIComponent(botId)}/restore", method = "POST")
+    val idx = bots.indexOfFirst { it.id == st.id }
+    bots = if (idx >= 0) {
+        bots.toMutableList().also { it[idx] = st }
+    } else {
+        bots + st
+    }
+    trashedBots = trashedBots.filterNot { it.id == botId }
+    scheduleBotSnapshotPersist()
+    return st
+}
+
+internal suspend fun PebbleStore.purgeTrashedBotImpl(botId: String) {
+    api.rawText("/api/bots/trash/${encodeURIComponent(botId)}", method = "DELETE")
+    trashedBots = trashedBots.filterNot { it.id == botId }
 }
 
 internal val PebbleStore.totalRoutineErrors: Int

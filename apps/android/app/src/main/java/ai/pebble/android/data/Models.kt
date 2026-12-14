@@ -174,6 +174,7 @@ data class BotStatus(
     val workspace: String? = null,
     val harness: String? = null,
     val model: String? = null,
+    val isPrimary: Boolean = false,
     val modelInherited: Boolean? = null,
     val privateSessions: Boolean? = null,
     val desktopTarget: String? = null,
@@ -788,7 +789,32 @@ data class DesktopSharingSettings(
 )
 
 @Serializable
+data class TrashedBotSummary(
+    val id: String,
+    val name: String,
+    val tag: String? = null,
+    val description: String? = null,
+    val avatar: String? = null,
+    val color: String? = null,
+    val harness: String? = null,
+    val model: String? = null,
+    val workspace: String? = null,
+    val privateSessions: Boolean = false,
+    val deletedAt: String = "",
+    val expiresAt: String = "",
+    val deletedBy: String? = null,
+    val remainingSec: Long = 0L,
+)
+
+@Serializable
+data class TrashedBotsResp(
+    val bots: List<TrashedBotSummary> = emptyList(),
+    val retentionDays: Int = 7,
+)
+
+@Serializable
 data class SettingsData(
+    val primaryBotId: String? = null,
     val desktopHarness: String? = null,
     val desktopModel: String? = null,
     val desktop: DesktopSharingSettings? = null,

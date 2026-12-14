@@ -253,6 +253,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               lang={lang}
               langPref={langPref}
               themePref={themePref}
+              bots={bots}
+              primaryBotId={settings?.primaryBotId || ''}
               defaultRunningSendMode={settings?.defaultRunningSendMode || 'steer'}
               serverInfo={serverInfo}
               updateStatus={updateStatus}
@@ -261,6 +263,20 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               canApplyUpdate={canApplyUpdate}
               onThemeChange={onThemeChange}
               onLangChange={onLangChange}
+              onPrimaryBotChange={async (botId) => {
+                try {
+                  const updated = await api<SettingsData>('/api/settings', {
+                    method: 'PATCH',
+                    body: { primaryBotId: botId },
+                  });
+                  onSettingsUpdated(updated);
+                  await onReloadBots();
+                } catch (e) {
+                  if (e instanceof Error && e.message !== 'unauthorized') {
+                    onToast(e.message);
+                  }
+                }
+              }}
               onRunningSendModeChange={async (mode) => {
                 try {
                   const updated = await api<SettingsData>('/api/settings', {
@@ -279,6 +295,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               onCancelUpdate={onCancelUpdate}
               onSaveUpdateConfig={onSaveUpdateConfig}
               onReopenUnbox={onReopenUnbox}
+              onConfirm={onConfirm}
+              onToast={onToast}
+              onReloadBots={onReloadBots}
             />
           )}
           {tab === 'models' && (

@@ -147,6 +147,14 @@ extension HubStore {
         settings = updated
     }
 
+    func setPrimaryBot(_ botId: String) async throws {
+        let trimmed = botId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let updated: SettingsData = try await callAPI("/api/settings", method: "PATCH", body: ["primaryBotId": trimmed])
+        settings = updated
+        try? await refreshBots()
+    }
+
     @discardableResult
     func loadContextStats(botId: String? = nil, days: Int = 30, limit: Int = 20) async throws -> ContextStatsSummary {
         let trimmedBotId = botId?.trimmingCharacters(in: .whitespacesAndNewlines)

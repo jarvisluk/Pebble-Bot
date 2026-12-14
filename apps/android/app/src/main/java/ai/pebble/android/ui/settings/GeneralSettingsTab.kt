@@ -162,6 +162,10 @@ fun GeneralSettingsTab(store: PebbleStore) {
         }
     }
 
+    if (store.isConnected) {
+        PrimaryBotAndTrashSections(store)
+    }
+
     SectionHeader(store.t("pushSection"))
     SectionCard {
         Column(

@@ -5,17 +5,152 @@ struct SettingsGeneralTab: View {
     @Environment(\.palette) private var p
 
     @State private var notesExpanded = false
+    @State private var trashLoading = false
+    @State private var trashBusyId: String? = nil
+    @State private var pendingPurgeBot: TrashedBotSummary? = nil
 
     var body: some View {
         appearanceSection
         if hub.isConnected {
             messagingSection
+            primaryBotSection
+            botTrashSection
         }
         notificationsSection
         if hub.isConnected && hub.supports("update.check") {
             updateSection
         }
         aboutSection
+            .alert(
+                hub.t("botTrashPurgeTitle", ["name": pendingPurgeBot?.name ?? ""]),
+                isPresented: Binding(
+                    get: { pendingPurgeBot != nil },
+                    set: { if !$0 { pendingPurgeBot = nil } }
+                )
+            ) {
+                Button(hub.t("cancel"), role: .cancel) {
+                    pendingPurgeBot = nil
+                }
+                Button(hub.t("botTrashPurge"), role: .destructive) {
+                    guard let target = pendingPurgeBot else { return }
+                    pendingPurgeBot = nil
+                    trashBusyId = target.id
+                    Task {
+                        try? await hub.purgeTrashedBot(target.id)
+                        trashBusyId = nil
+                    }
+                }
+            } message: {
+                Text(hub.t("botTrashPurgeDesc"))
+            }
+    }
+
+    @ViewBuilder
+    private var primaryBotSection: some View {
+        if !hub.bots.isEmpty {
+            let currentPrimary = hub.settings?.primaryBotId
+                ?? hub.bots.first(where: { $0.isPrimaryBot })?.id
+                ?? hub.bots.first?.id
+                ?? ""
+            let options: [(String, String)] = hub.bots.map { ($0.id, $0.displayName) }
+            Section {
+                HubMenuPicker(
+                    title: hub.t("primaryBotLabel"),
+                    selection: Binding<String>(
+                        get: { currentPrimary },
+                        set: { next in
+                            Task { @MainActor in
+                                try? await hub.setPrimaryBot(next)
+                            }
+                        }
+                    ),
+                    options: options
+                )
+            } footer: {
+                Text(hub.t("primaryBotDesc"))
+                    .font(AppFont.font(.caption))
+                    .foregroundStyle(p.mute)
+            }
+        }
+    }
+
+    private func trashRemainingText(_ remSec: Int) -> String {
+        if remSec >= 86400 {
+            let days = max(1, (remSec + 86399) / 86400)
+            return hub.t("botTrashDaysLeft", ["days": days])
+        }
+        let hours = max(1, (remSec + 3599) / 3600)
+        return hub.t("botTrashHoursLeft", ["hours": hours])
+    }
+
+    private var botTrashSection: some View {
+        Section {
+            if trashLoading && hub.trashedBots.isEmpty {
+                HStack(spacing: 8) {
+                    ProgressView()
+                        .controlSize(platformInlineProgressControlSize)
+                    Text(hub.t("loading"))
+                        .font(AppFont.font(.secondary))
+                        .foregroundStyle(p.mute)
+                }
+            } else if hub.trashedBots.isEmpty {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(hub.t("botTrashEmpty"))
+                        .font(AppFont.font(.body))
+                        .foregroundStyle(p.text)
+                    Text(hub.t("botTrashSubtitle"))
+                        .font(AppFont.font(.caption))
+                        .foregroundStyle(p.mute)
+                }
+            } else {
+                ForEach(hub.trashedBots) { item in
+                    HStack(spacing: 10) {
+                        BotAvatar(id: item.id, size: 28, avatar: item.avatar, color: item.color)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(item.name)
+                                .font(AppFont.font(.body))
+                                .foregroundStyle(p.text)
+                                .lineLimit(1)
+                            Text("\(item.id) · \(trashRemainingText(item.remainingSec))")
+                                .font(AppFont.font(.caption))
+                                .foregroundStyle(p.mute)
+                                .lineLimit(1)
+                        }
+                        Spacer(minLength: 8)
+                        Button(hub.t("botTrashRestore")) {
+                            trashBusyId = item.id
+                            Task {
+                                _ = try? await hub.restoreTrashedBot(item.id)
+                                trashBusyId = nil
+                            }
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(platformControlSize)
+                        .disabled(trashBusyId == item.id)
+
+                        Button(hub.t("botTrashPurge"), role: .destructive) {
+                            pendingPurgeBot = item
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(platformControlSize)
+                        .disabled(trashBusyId == item.id)
+                    }
+                }
+            }
+        } header: {
+            Text(hub.t("botTrashSection"))
+        } footer: {
+            if !hub.trashedBots.isEmpty {
+                Text(hub.t("botTrashSubtitle"))
+                    .font(AppFont.font(.caption))
+                    .foregroundStyle(p.mute)
+            }
+        }
+        .task {
+            trashLoading = true
+            _ = try? await hub.loadTrashedBots()
+            trashLoading = false
+        }
     }
 
     private var messagingSection: some View {

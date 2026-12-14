@@ -646,10 +646,10 @@ export const BotDetailPanel: React.FC<BotDetailPanelProps> = ({
               type="button"
               id="pDelete"
               className="btn ghost-bad"
-              disabled={bots.length <= 1}
-              title={bots.length <= 1 ? t('keepOneBot') : ''}
+              disabled={bots.length <= 1 || Boolean(detail?.isPrimary)}
+              title={detail?.isPrimary ? t('primaryBotCannotDelete') : bots.length <= 1 ? t('keepOneBot') : ''}
               onClick={() => {
-                if (!detail || bots.length <= 1) return;
+                if (!detail || bots.length <= 1 || detail.isPrimary) return;
                 onConfirm({
                   title: t('deleteBotTitle', { name: detail.name }),
                   text: t('deleteBotDesc'),

@@ -148,6 +148,17 @@ internal suspend fun PebbleStore.setDefaultRunningSendModeImpl(mode: String) {
     )
 }
 
+internal suspend fun PebbleStore.setPrimaryBotImpl(botId: String) {
+    val trimmed = botId.trim()
+    if (trimmed.isEmpty()) return
+    settings = api.call(
+        "/api/settings",
+        method = "PATCH",
+        body = mapOf("primaryBotId" to trimmed),
+    )
+    runCatching { refreshBots() }
+}
+
 internal suspend fun PebbleStore.loadContextStatsImpl(
     botId: String? = null,
     days: Int = 30,

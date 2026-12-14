@@ -218,6 +218,13 @@ private fun PebbleStore.handleEvent(type: String, p: JsonObject, url: String, to
             val bid = p["id"]?.asDisplayString() ?: p["botId"]?.asDisplayString() ?: return
             removeBotState(bid)
         }
+        "bot_trash_updated" -> {
+            scope.launch {
+                if (seq == connSeq) {
+                    runCatching { loadTrashedBots() }
+                }
+            }
+        }
         "nodes_changed" -> {
             val arr = p["nodes"] as? JsonArray ?: return
             nodes = runCatching { HubJson.decodeFromJsonElement<List<NodeInfo>>(arr) }.getOrDefault(nodes)
