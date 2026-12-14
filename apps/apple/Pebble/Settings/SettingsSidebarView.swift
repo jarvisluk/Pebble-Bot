@@ -84,14 +84,16 @@ struct SettingsSidebarView: View {
             .navigationTitle(hub.t("settings"))
             .inlineNavTitle()
             .toolbar {
-                ToolbarItem(placement: .hubLeading) {
+                ToolbarItem(placement: .hubSidebarLeading) {
                     Button {
                         router.requestExitSettings()
                     } label: {
                         Label(hub.t("backToChat"), systemImage: "chevron.left")
+                            .labelStyle(.iconOnly)
                     }
                     .disabled(router.settingsSaving)
                     .help(hub.t("backToChat"))
+                    .accessibilityLabel(hub.t("backToChat"))
                 }
             }
             .sensoryFeedback(.selection, trigger: router.settingsTab)
