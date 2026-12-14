@@ -715,6 +715,9 @@ func (s *Scheduler) executeReserved(ctx context.Context, botID string, sched con
 	if watchErr != nil {
 		return nil, watchErr
 	}
+	if watchOut.fatalErr != nil {
+		return watchOut.skippedRun, watchOut.fatalErr
+	}
 	if watchOut.skip {
 		if trigger == "schedule" && effectiveSlotKind == "once" {
 			s.disableOneShotRoutine(botID, rid, sched)
@@ -908,6 +911,26 @@ func (s *Scheduler) executeReserved(ctx context.Context, botID string, sched con
 	}
 
 	if isSilentOutput(finishedTask.Output) {
+		if watchOut.pendingState != nil && watchOut.pendingState.LastExitCode != 0 {
+			errText := watchOut.probeError
+			if errText == "" {
+				errText = fmt.Sprintf("watch probe failed (exit %d)", watchOut.pendingState.LastExitCode)
+			}
+			run.Status = "error"
+			run.Error = errText
+			if effectiveSlotKind == "once" {
+				run.SlotKey = ""
+			}
+			saved, recErr := s.hub.RecordRoutineRun(run)
+			if recErr == nil {
+				run = saved
+			}
+			s.commitWatchState(watchOut.pendingState)
+			s.notifyRoutineFailure(botID, rid, sched.Name, run.Error, trigger)
+			s.hub.BroadcastRoutineRun(run)
+			log.Printf("[scheduler] watch probe error not suppressed by silent reply %s/%s in %dms: %s", botID, rid, run.DurationMs, errText)
+			return &run, errors.New(errText)
+		}
 		run.Status = "silent"
 		saved, recErr := s.hub.RecordRoutineRun(run)
 		if recErr == nil {

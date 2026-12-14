@@ -939,3 +939,177 @@ func TestWatchFailureBackoffChatErrorDedupAndRecovery(t *testing.T) {
 		t.Fatalf("expected RoutineErrorCount=0 after watch recovery, got %+v err=%v", sts, err)
 	}
 }
+
+func TestWatchMissingScriptFailsFastPostsChatErrorAndRecovers(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell test uses POSIX sh commands")
+	}
+	t.Parallel()
+
+	fh := &controllableRoutineHarness{reply: "NO_REPLY"}
+	h, store, _ := newControllableTestHub(t, fh, nil, "master-secret", false)
+	s := New(h)
+
+	now := time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC)
+	s.nowFn = func() time.Time { return now }
+	advance := func(d time.Duration) time.Time {
+		now = now.Add(d)
+		return now
+	}
+
+	ws := h.Config().Bots[0].Workspace
+	scriptPath := filepath.Join(ws, "scripts", "check_mail.sh")
+	sched, err := h.CreateRoutine("ops", config.ScheduleConfig{
+		ID:              "mail-watch",
+		Name:            "Mail Watch",
+		EveryMinutes:    10,
+		WatchCommand:    scriptPath,
+		WatchTimeoutSec: 10,
+		Prompt:          "Notify on urgent emails, otherwise reply NO_REPLY.",
+		MainDelivery:    config.RoutineDeliveryReceipt,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	countErrorCards := func() []state.ChatMessage {
+		msgs, _ := store.ListMessages("ops", 50)
+		var out []state.ChatMessage
+		for _, m := range msgs {
+			if m.Role == "system" && m.From == "error" {
+				out = append(out, m)
+			}
+		}
+		return out
+	}
+
+	// 1. Missing script on scheduled tick: fails fast without waking LLM, records error run, posts chat error card.
+	run, err := s.executeWithSlotKind(context.Background(), "ops", sched, "schedule", "", now, "interval")
+	if err == nil || run == nil || run.Status != "error" {
+		t.Fatalf("expected error run on missing watch script, got run=%+v err=%v", run, err)
+	}
+	if fh.callCount() != 0 {
+		t.Fatalf("expected 0 LLM calls when watch script is missing, got %d", fh.callCount())
+	}
+	if !strings.Contains(run.Error, "watch probe failed") {
+		t.Fatalf("expected watch probe failure detail in run.Error, got %q", run.Error)
+	}
+	wsState, ok := store.GetRoutineWatchState("ops", "mail-watch")
+	if !ok || wsState.LastExitCode == 0 {
+		t.Fatalf("expected non-zero watch LastExitCode, got ok=%v state=%+v", ok, wsState)
+	}
+	if errs := countErrorCards(); len(errs) != 1 || !strings.Contains(errs[0].Text, `Routine "Mail Watch" failed:`) {
+		t.Fatalf("expected 1 chat error card for missing watch script, got %+v", errs)
+	}
+	if sts, err := h.Status("ops"); err != nil || len(sts) != 1 || sts[0].RoutineErrorCount != 1 {
+		t.Fatalf("expected RoutineErrorCount=1, got %+v err=%v", sts, err)
+	}
+
+	// 2. Repeated scheduled tick with identical missing-script error deduplicates run & chat card.
+	t10 := advance(10 * time.Minute)
+	run, err = s.executeWithSlotKind(context.Background(), "ops", sched, "schedule", "", t10, "interval")
+	if err != nil || run != nil {
+		t.Fatalf("expected unchanged missing-script error to deduplicate on schedule tick, got run=%+v err=%v", run, err)
+	}
+	if fh.callCount() != 0 {
+		t.Fatalf("expected 0 LLM calls on repeated missing script, got %d", fh.callCount())
+	}
+	if errs := countErrorCards(); len(errs) != 1 {
+		t.Fatalf("expected deduplicated chat error card count=1, got %d", len(errs))
+	}
+
+	// 3. Manual RunNow on missing script must STILL return error (never silent) and post fresh error card.
+	run, err = s.RunNow(context.Background(), "ops", "mail-watch")
+	if err == nil || run == nil || run.Status != "error" || run.Trigger != "manual" {
+		t.Fatalf("expected manual RunNow on missing script to fail with error, got run=%+v err=%v", run, err)
+	}
+	if fh.callCount() != 0 {
+		t.Fatalf("expected 0 LLM calls on manual RunNow with missing script, got %d", fh.callCount())
+	}
+	if errs := countErrorCards(); len(errs) != 2 {
+		t.Fatalf("expected manual RunNow failure to post fresh error card (count=2), got %d", len(errs))
+	}
+
+	// 4. Restoring the script clears error state cleanly on next tick.
+	if err := os.MkdirAll(filepath.Dir(scriptPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(scriptPath, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t20 := advance(10 * time.Minute)
+	run, err = s.executeWithSlotKind(context.Background(), "ops", sched, "schedule", "", t20, "interval")
+	if err != nil || run == nil || run.Status != "silent" {
+		t.Fatalf("expected silent recovery run after script restored, got run=%+v err=%v", run, err)
+	}
+	if sts, err := h.Status("ops"); err != nil || len(sts) != 1 || sts[0].RoutineErrorCount != 0 {
+		t.Fatalf("expected RoutineErrorCount=0 after recovery, got %+v err=%v", sts, err)
+	}
+
+	// 5. Interpreter missing-file error (e.g. python3 exit 2 "can't open file ... No such file or directory") also fails fast.
+	interpSched, err := h.CreateRoutine("ops", config.ScheduleConfig{
+		ID:              "py-mail-watch",
+		Name:            "Python Mail Watch",
+		EveryMinutes:    10,
+		WatchCommand:    `echo "python3: can't open file '/tmp/missing_mail.py': [Errno 2] No such file or directory" >&2; exit 2`,
+		WatchTimeoutSec: 10,
+		Prompt:          "Check mail.",
+		MainDelivery:    config.RoutineDeliveryReceipt,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err = s.executeWithSlotKind(context.Background(), "ops", interpSched, "schedule", "", advance(10*time.Minute), "interval")
+	if err == nil || run == nil || run.Status != "error" || fh.callCount() != 0 {
+		t.Fatalf("expected interpreter missing-script error to fail fast with 0 LLM calls, got run=%+v err=%v calls=%d", run, err, fh.callCount())
+	}
+	if !strings.Contains(run.Error, "No such file or directory") {
+		t.Fatalf("expected stderr detail in run.Error, got %q", run.Error)
+	}
+}
+
+func TestWatchNonZeroExitNotSwallowedBySilentLLMReply(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell test uses POSIX sh commands")
+	}
+	t.Parallel()
+
+	fh := &controllableRoutineHarness{reply: "NO_REPLY"}
+	h, store, _ := newControllableTestHub(t, fh, nil, "master-secret", false)
+	s := New(h)
+
+	sched, err := h.CreateRoutine("ops", config.ScheduleConfig{
+		ID:              "api-watch",
+		Name:            "API Watch",
+		EveryMinutes:    10,
+		WatchCommand:    `echo "upstream returned 500" >&2; exit 2`,
+		WatchTimeoutSec: 10,
+		Prompt:          "Only reply if urgent, otherwise NO_REPLY.",
+		MainDelivery:    config.RoutineDeliveryReceipt,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t0 := time.Date(2026, 12, 14, 11, 0, 0, 0, time.UTC)
+	run, err := s.executeWithSlotKind(context.Background(), "ops", sched, "schedule", "", t0, "interval")
+	if err == nil || run == nil || run.Status != "error" {
+		t.Fatalf("expected non-zero watch error not to be swallowed as silent, got run=%+v err=%v", run, err)
+	}
+	if fh.callCount() != 1 {
+		t.Fatalf("expected 1 LLM call for non-exec watch error, got %d", fh.callCount())
+	}
+	if !strings.Contains(run.Error, "watch probe failed (exit 2)") {
+		t.Fatalf("expected watch probe error message, got %q", run.Error)
+	}
+	msgs, _ := store.ListMessages("ops", 20)
+	errCards := 0
+	for _, m := range msgs {
+		if m.Role == "system" && m.From == "error" && strings.Contains(m.Text, `Routine "API Watch" failed:`) {
+			errCards++
+		}
+	}
+	if errCards != 1 {
+		t.Fatalf("expected 1 chat error card when LLM replied NO_REPLY to failing watch probe, got %d", errCards)
+	}
+}
