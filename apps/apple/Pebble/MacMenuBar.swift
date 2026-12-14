@@ -1,5 +1,6 @@
 #if os(macOS)
 import AppKit
+import Observation
 import SwiftUI
 
 private enum MacMenuBarAvatarCache {
@@ -24,89 +25,147 @@ private enum MacMenuBarAvatarCache {
         ) else {
             return nil
         }
-        let img = NSImage(cgImage: cg, size: NSSize(width: 16, height: 16))
+        let rep = NSBitmapImageRep(cgImage: cg)
+        rep.size = NSSize(width: 16, height: 16)
+        let img = NSImage(size: NSSize(width: 16, height: 16))
+        img.addRepresentation(rep)
         img.isTemplate = false
         cache.setObject(img, forKey: key)
         return img
     }
 }
 
-struct MacMenuBarLabel: View {
-    @Environment(HubStore.self) private var hub
-    var appDelegate: MacAppDelegate
-    @Environment(\.openWindow) private var openWindow
+@MainActor
+final class MacStatusBarController: NSObject, NSMenuDelegate {
+    static let shared = MacStatusBarController()
 
-    private var attentionCount: Int {
-        hub.takeovers.count + hub.approvals.count + hub.questions.count + hub.secrets.count
+    private weak var hub: HubStore?
+    private weak var host: DesktopHostManager?
+    private weak var router: Router?
+    private var openMainWindow: (() -> Void)?
+
+    private var statusItem: NSStatusItem?
+    private let menu = NSMenu()
+    private var actions: [Int: () -> Void] = [:]
+    private var nextTag = 1
+    private var observing = false
+
+    private override init() {
+        super.init()
+        menu.delegate = self
+        menu.autoenablesItems = false
     }
 
-    var body: some View {
-        Group {
-            if attentionCount > 0 {
-                HStack(spacing: 3) {
-                    Image("MenuBarIcon")
-                    Text("\(attentionCount)")
-                        .monospacedDigit()
-                }
-                .accessibilityLabel("Pebble (\(attentionCount))")
-            } else {
-                Label("Pebble", image: "MenuBarIcon")
-            }
+    func configure(
+        hub: HubStore,
+        host: DesktopHostManager,
+        router: Router,
+        openMainWindow: @escaping () -> Void
+    ) {
+        self.hub = hub
+        self.host = host
+        self.router = router
+        self.openMainWindow = openMainWindow
+        updateStatusItem()
+        if !observing {
+            observing = true
+            startObserving()
         }
-        .onAppear {
-            appDelegate.onReopenWindow = {
-                openWindow(id: "main")
-            }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-                let hasMain = NSApp.windows.contains { $0.canBecomeMain && $0.isVisible }
-                if !hasMain {
-                    openWindow(id: "main")
-                }
+    }
+
+    func teardown() {
+        observing = false
+        if let item = statusItem {
+            NSStatusBar.system.removeStatusItem(item)
+            statusItem = nil
+        }
+        actions.removeAll()
+    }
+
+    private func startObserving() {
+        guard observing, let hub else { return }
+        withObservationTracking {
+            _ = hub.showMenuBarIcon
+            _ = hub.takeovers.count
+            _ = hub.approvals.count
+            _ = hub.questions.count
+            _ = hub.secrets.count
+        } onChange: { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self, self.observing else { return }
+                self.updateStatusItem()
+                self.startObserving()
             }
         }
     }
-}
 
-struct MacMenuBarContent: View {
-    @Environment(HubStore.self) private var hub
-    @Environment(DesktopHostManager.self) private var host
-    @Environment(Router.self) private var router
-    @Environment(\.openWindow) private var openWindow
+    private func updateStatusItem() {
+        guard let hub else { return }
+        if !hub.showMenuBarIcon {
+            if let item = statusItem {
+                NSStatusBar.system.removeStatusItem(item)
+                statusItem = nil
+            }
+            return
+        }
+        if statusItem == nil {
+            let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+            item.menu = menu
+            statusItem = item
+        }
+        guard let button = statusItem?.button else { return }
+        let attentionCount = hub.takeovers.count + hub.approvals.count + hub.questions.count + hub.secrets.count
+        if let icon = NSImage(named: "MenuBarIcon") {
+            icon.isTemplate = true
+            button.image = icon
+        }
+        button.imagePosition = attentionCount > 0 ? .imageLeading : .imageOnly
+        button.title = attentionCount > 0 ? " \(attentionCount)" : ""
+        button.setAccessibilityLabel(attentionCount > 0 ? "Pebble (\(attentionCount))" : "Pebble")
+    }
 
-    private var snapshot: MacMenuBarSnapshot {
-        let pinnedIds = UserDefaults.standard.stringArray(forKey: "bothub_pinned_bots") ?? []
-        return MacMenuBarPlanner.build(
-            bots: hub.bots,
-            unread: hub.unread,
-            tools: hub.tools,
-            lastMessages: hub.last,
-            tasks: hub.tasks,
-            pinnedIds: pinnedIds,
-            approvals: hub.approvals,
-            questions: hub.questions,
-            secrets: hub.secrets,
-            takeovers: hub.takeovers,
-            desktopTargets: hub.desktopTargets,
-            resolveDesktopName: { hub.desktopTargetDisplayName($0) },
-            isSelfControlDesktop: { hub.isSelfControlDesktopTarget($0) },
-            isConnected: hub.isConnected,
-            connIsError: hub.connState == .error || hub.connState == .unauthorized,
-            hostMode: host.snapshot.mode,
-            hostLink: host.snapshot.link,
-            hostStatusState: host.snapshot.statusState,
-            hostDaemonError: host.daemonError,
-            failoverActive: host.snapshot.isFailoverActive,
-            canFailback: host.snapshot.canFailback,
-            remoteFallbackName: hub.t("macRemoteDeviceFallback")
+    private func symbolImage(_ name: String) -> NSImage? {
+        let cfg = NSImage.SymbolConfiguration(pointSize: 13, weight: .regular)
+        let img = NSImage(systemSymbolName: name, accessibilityDescription: nil)?
+            .withSymbolConfiguration(cfg)
+        img?.isTemplate = true
+        return img
+    }
+
+    private func makeActionItem(
+        title: String,
+        image: NSImage? = nil,
+        keyEquivalent: String = "",
+        enabled: Bool = true,
+        badge: NSMenuItemBadge? = nil,
+        action: @escaping () -> Void
+    ) -> NSMenuItem {
+        let item = NSMenuItem(
+            title: title,
+            action: #selector(handleMenuItem(_:)),
+            keyEquivalent: keyEquivalent
         )
+        item.target = self
+        item.image = image
+        item.isEnabled = enabled
+        item.badge = badge
+        let tag = nextTag
+        nextTag += 1
+        item.tag = tag
+        actions[tag] = action
+        return item
+    }
+
+    @objc private func handleMenuItem(_ sender: NSMenuItem) {
+        actions[sender.tag]?()
     }
 
     private func bringMainWindowFront() {
         NSApp.activate(ignoringOtherApps: true)
-        openWindow(id: "main")
+        openMainWindow?()
     }
 
-    private func attentionKindTitle(_ kind: MacMenuBarAttentionKind) -> String {
+    private func attentionKindTitle(_ kind: MacMenuBarAttentionKind, hub: HubStore) -> String {
         switch kind {
         case .approval: return hub.t("macMenuAttnApproval")
         case .question: return hub.t("macMenuAttnQuestion")
@@ -125,6 +184,7 @@ struct MacMenuBarContent: View {
     }
 
     private func openAttention(_ item: MacMenuBarAttentionItem) {
+        guard let hub, let router else { return }
         bringMainWindowFront()
         DispatchQueue.main.async {
             if item.kind == .takeover {
@@ -160,6 +220,7 @@ struct MacMenuBarContent: View {
     }
 
     private func openBot(_ botId: String) {
+        guard let router else { return }
         bringMainWindowFront()
         DispatchQueue.main.async {
             router.sheet = nil
@@ -170,186 +231,213 @@ struct MacMenuBarContent: View {
         }
     }
 
-    private func botRowTitle(_ bot: MacMenuBarBotItem) -> String {
-        if bot.isBusy {
-            return "\(bot.name) · \(hub.t("macMenuBotWorking"))"
-        }
-        if bot.unreadCount > 0 {
-            return "\(bot.name) (\(bot.unreadCount))"
-        }
-        return bot.name
-    }
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.removeAllItems()
+        actions.removeAll()
+        nextTag = 1
 
-    private func botRowIcon(_ bot: MacMenuBarBotItem) -> String {
-        if bot.isBusy { return "ellipsis.circle" }
-        if bot.unreadCount > 0 { return "message.badge.filled.fill" }
-        return "bubble.left"
-    }
+        guard let hub, let host, let router else { return }
 
-    var body: some View {
-        let snap = snapshot
+        let pinnedIds = UserDefaults.standard.stringArray(forKey: "bothub_pinned_bots") ?? []
+        let snap = MacMenuBarPlanner.build(
+            bots: hub.bots,
+            unread: hub.unread,
+            tools: hub.tools,
+            lastMessages: hub.last,
+            tasks: hub.tasks,
+            pinnedIds: pinnedIds,
+            approvals: hub.approvals,
+            questions: hub.questions,
+            secrets: hub.secrets,
+            takeovers: hub.takeovers,
+            desktopTargets: hub.desktopTargets,
+            resolveDesktopName: { hub.desktopTargetDisplayName($0) },
+            isSelfControlDesktop: { hub.isSelfControlDesktopTarget($0) },
+            isConnected: hub.isConnected,
+            connIsError: hub.connState == .error || hub.connState == .unauthorized,
+            hostMode: host.snapshot.mode,
+            hostLink: host.snapshot.link,
+            hostStatusState: host.snapshot.statusState,
+            hostDaemonError: host.daemonError,
+            failoverActive: host.snapshot.isFailoverActive,
+            canFailback: host.snapshot.canFailback,
+            remoteFallbackName: hub.t("macRemoteDeviceFallback")
+        )
 
         switch snap.hostBanner {
         case .none:
-            EmptyView()
+            break
         case let .remoteOffline(hostLabel):
-            Text(hub.t("macMenuHostOffline", ["host": hostLabel]))
-            Button {
+            let header = NSMenuItem(title: hub.t("macMenuHostOffline", ["host": hostLabel]), action: nil, keyEquivalent: "")
+            header.isEnabled = false
+            menu.addItem(header)
+            menu.addItem(makeActionItem(
+                title: hub.t("retry"),
+                image: symbolImage("arrow.clockwise")
+            ) {
                 Task { await host.retryCurrentMode() }
-            } label: {
-                Label(hub.t("retry"), systemImage: "arrow.clockwise")
-            }
+            })
             if host.snapshot.canFailover {
-                Button {
-                    bringMainWindowFront()
+                menu.addItem(makeActionItem(
+                    title: hub.t("macMenuOfflineTakeover"),
+                    image: symbolImage("laptopcomputer")
+                ) { [weak self] in
+                    self?.bringMainWindowFront()
                     DispatchQueue.main.async {
                         NotificationCenter.default.post(name: .hubRequestFailover, object: nil)
                     }
-                } label: {
-                    Label(hub.t("macMenuOfflineTakeover"), systemImage: "laptopcomputer")
-                }
+                })
             }
-            Divider()
+            menu.addItem(.separator())
         case let .localFailover(hostLabel):
-            Text(hub.t("macMenuFailoverActive", ["host": hostLabel]))
-            Button {
-                bringMainWindowFront()
+            let header = NSMenuItem(title: hub.t("macMenuFailoverActive", ["host": hostLabel]), action: nil, keyEquivalent: "")
+            header.isEnabled = false
+            menu.addItem(header)
+            menu.addItem(makeActionItem(
+                title: hub.t("macMenuFailbackAction", ["host": hostLabel]),
+                image: symbolImage("arrow.triangle.2.circlepath")
+            ) { [weak self] in
+                self?.bringMainWindowFront()
                 DispatchQueue.main.async {
                     NotificationCenter.default.post(name: .hubRequestFailback, object: nil)
                 }
-            } label: {
-                Label(hub.t("macMenuFailbackAction", ["host": hostLabel]), systemImage: "arrow.triangle.2.circlepath")
-            }
-            Divider()
+            })
+            menu.addItem(.separator())
         }
 
         if !snap.attentions.isEmpty {
-            Section(hub.t("macMenuAttentionSection")) {
-                ForEach(snap.attentions) { item in
-                    Button {
-                        openAttention(item)
-                    } label: {
-                        if let avatarImg = MacMenuBarAvatarCache.image(
-                            botId: item.botId,
-                            avatar: item.botAvatar,
-                            color: item.botColor,
-                            index: item.botIndex
-                        ) {
-                            Label {
-                                Text("\(item.botName) · \(attentionKindTitle(item.kind))")
-                            } icon: {
-                                Image(nsImage: avatarImg)
-                            }
-                        } else {
-                            Label("\(item.botName) · \(attentionKindTitle(item.kind))", systemImage: attentionKindIcon(item.kind))
-                        }
-                    }
-                }
+            menu.addItem(NSMenuItem.sectionHeader(title: hub.t("macMenuAttentionSection")))
+            for item in snap.attentions {
+                let icon = MacMenuBarAvatarCache.image(
+                    botId: item.botId,
+                    avatar: item.botAvatar,
+                    color: item.botColor,
+                    index: item.botIndex
+                ) ?? symbolImage(attentionKindIcon(item.kind))
+                menu.addItem(makeActionItem(
+                    title: item.botName,
+                    image: icon,
+                    badge: NSMenuItemBadge(string: attentionKindTitle(item.kind, hub: hub))
+                ) { [weak self] in
+                    self?.openAttention(item)
+                })
             }
+            menu.addItem(.separator())
         }
 
         if hub.isConnected && !snap.bots.isEmpty {
-            Section(hub.t(snap.hasBusyBots ? "macMenuActiveBotsSection" : "macMenuRecentBotsSection")) {
-                ForEach(snap.bots) { bot in
-                    Button {
-                        openBot(bot.id)
-                    } label: {
-                        if let avatarImg = MacMenuBarAvatarCache.image(
-                            botId: bot.id,
-                            avatar: bot.avatar,
-                            color: bot.color,
-                            index: bot.botIndex
-                        ) {
-                            Label {
-                                Text(botRowTitle(bot))
-                            } icon: {
-                                Image(nsImage: avatarImg)
-                            }
-                        } else {
-                            Label(botRowTitle(bot), systemImage: botRowIcon(bot))
-                        }
+            let titleKey = snap.hasBusyBots ? "macMenuActiveBotsSection" : "macMenuRecentBotsSection"
+            menu.addItem(NSMenuItem.sectionHeader(title: hub.t(titleKey)))
+            for bot in snap.bots {
+                let icon = MacMenuBarAvatarCache.image(
+                    botId: bot.id,
+                    avatar: bot.avatar,
+                    color: bot.color,
+                    index: bot.botIndex
+                ) ?? symbolImage(bot.isBusy ? "ellipsis.circle" : "bubble.left")
+                let badge: NSMenuItemBadge? = {
+                    if bot.isBusy {
+                        return NSMenuItemBadge(string: hub.t("macMenuBotWorking"))
                     }
-                }
+                    if bot.unreadCount > 0 {
+                        return NSMenuItemBadge(count: bot.unreadCount)
+                    }
+                    return nil
+                }()
+                menu.addItem(makeActionItem(
+                    title: bot.name,
+                    image: icon,
+                    badge: badge
+                ) { [weak self] in
+                    self?.openBot(bot.id)
+                })
             }
+            menu.addItem(.separator())
         }
 
-        if !snap.attentions.isEmpty || (hub.isConnected && !snap.bots.isEmpty) {
-            Divider()
-        }
+        menu.addItem(makeActionItem(
+            title: hub.t("macOpenApp"),
+            image: symbolImage("macwindow")
+        ) { [weak self] in
+            self?.bringMainWindowFront()
+        })
 
-        Button {
-            bringMainWindowFront()
-        } label: {
-            Label(hub.t("macOpenApp"), systemImage: "macwindow")
-        }
-
-        Button {
-            bringMainWindowFront()
+        menu.addItem(makeActionItem(
+            title: hub.t("macMenuNewBot"),
+            image: symbolImage("plus"),
+            keyEquivalent: "n",
+            enabled: hub.isConnected
+        ) { [weak self] in
+            self?.bringMainWindowFront()
             DispatchQueue.main.async {
                 NotificationCenter.default.post(name: .hubNewBot, object: nil)
             }
-        } label: {
-            Label(hub.t("macMenuNewBot"), systemImage: "plus")
-        }
-        .disabled(!hub.isConnected)
+        })
 
         if hub.isConnected && snap.desktopTargets.count > 1 {
-            Menu {
-                ForEach(snap.desktopTargets) { target in
-                    let label = target.isSelfControl
-                        ? "\(target.name) (\(hub.t("deskSelfControlTag")))"
-                        : target.name
-                    Button {
-                        bringMainWindowFront()
-                        DispatchQueue.main.async {
-                            router.openStandaloneDesktop(target: target.id)
-                        }
-                    } label: {
-                        Label(
-                            label,
-                            systemImage: target.hasTakeover ? "exclamationmark.circle.fill" : "display"
-                        )
-                    }
-                }
-                Divider()
-                Button {
-                    bringMainWindowFront()
+            let parent = NSMenuItem(title: hub.t("remoteDesktop"), action: nil, keyEquivalent: "")
+            parent.image = symbolImage("display")
+            let sub = NSMenu()
+            sub.autoenablesItems = false
+            for target in snap.desktopTargets {
+                let label = target.isSelfControl
+                    ? "\(target.name) (\(hub.t("deskSelfControlTag")))"
+                    : target.name
+                sub.addItem(makeActionItem(
+                    title: label,
+                    image: symbolImage(target.hasTakeover ? "exclamationmark.circle.fill" : "display")
+                ) { [weak self] in
+                    self?.bringMainWindowFront()
                     DispatchQueue.main.async {
-                        router.openStandaloneDesktopGrid()
+                        router.openStandaloneDesktop(target: target.id)
                     }
-                } label: {
-                    Label(hub.t("stageAllScreens"), systemImage: "square.grid.2x2")
-                }
-            } label: {
-                Label(hub.t("remoteDesktop"), systemImage: "display")
+                })
             }
+            sub.addItem(.separator())
+            sub.addItem(makeActionItem(
+                title: hub.t("stageAllScreens"),
+                image: symbolImage("square.grid.2x2")
+            ) { [weak self] in
+                self?.bringMainWindowFront()
+                DispatchQueue.main.async {
+                    router.openStandaloneDesktopGrid()
+                }
+            })
+            parent.submenu = sub
+            menu.addItem(parent)
         } else {
-            Button {
-                bringMainWindowFront()
+            menu.addItem(makeActionItem(
+                title: hub.t("remoteDesktop"),
+                image: symbolImage("display"),
+                enabled: hub.isConnected
+            ) { [weak self] in
+                self?.bringMainWindowFront()
                 DispatchQueue.main.async {
                     NotificationCenter.default.post(name: .hubOpenDesktop, object: nil)
                 }
-            } label: {
-                Label(hub.t("remoteDesktop"), systemImage: "display")
-            }
-            .disabled(!hub.isConnected)
+            })
         }
 
-        Divider()
+        menu.addItem(.separator())
 
-        Button {
-            bringMainWindowFront()
+        menu.addItem(makeActionItem(
+            title: hub.t("macMenuSettings"),
+            image: symbolImage("gearshape"),
+            keyEquivalent: ","
+        ) { [weak self] in
+            self?.bringMainWindowFront()
             DispatchQueue.main.async {
                 NotificationCenter.default.post(name: .hubOpenSettings, object: nil)
             }
-        } label: {
-            Label(hub.t("macMenuSettings"), systemImage: "gearshape")
-        }
+        })
 
-        Button(hub.t("macQuit")) {
+        menu.addItem(makeActionItem(
+            title: hub.t("macQuit"),
+            keyEquivalent: "q"
+        ) {
             host.shutdown()
             NSApp.terminate(nil)
-        }
+        })
     }
 }
 #endif

@@ -405,6 +405,7 @@ final class MacAppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationC
 
     func applicationWillTerminate(_ notification: Notification) {
         Task { @MainActor in
+            MacStatusBarController.shared.teardown()
             DesktopHostManager.shared.shutdown()
         }
     }
