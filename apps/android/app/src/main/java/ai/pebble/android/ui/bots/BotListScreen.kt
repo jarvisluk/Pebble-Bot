@@ -84,37 +84,21 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import ai.pebble.android.data.BotSortMode
 import ai.pebble.android.data.BotStatus
-import ai.pebble.android.data.BotTask
 import ai.pebble.android.data.ConnState
 import ai.pebble.android.data.PebbleStore
 import ai.pebble.android.data.totalRoutineErrors
-import ai.pebble.android.data.Ripple
 import ai.pebble.android.data.formatLastMessagePreview
 import ai.pebble.android.data.formatShortTime
-import ai.pebble.android.ui.chat.SidebarSubBotTree
-import ai.pebble.android.ui.chat.isSubBotRunning
 import ai.pebble.android.ui.desktop.StageStateOps
-import ai.pebble.android.ui.chat.parentBotColorHex
-import ai.pebble.android.ui.chat.subBotAvatarSeed
-import ai.pebble.android.ui.chat.subBotLabel
-import ai.pebble.android.ui.chat.taskStatusColors
-import ai.pebble.android.ui.chat.taskStatusText
-import ai.pebble.android.ui.chat.visibleSubBotsForSidebar
 import ai.pebble.android.ui.nav.resolveQuickDesktopDestination
 import ai.pebble.android.ui.theme.BotAvatar
 import ai.pebble.android.ui.theme.BotTagBadge
-import ai.pebble.android.ui.theme.MonoFont
 import ai.pebble.android.ui.theme.PebbleFont
 import ai.pebble.android.ui.theme.ConfirmAlertDialog
 import ai.pebble.android.ui.theme.ConfirmItem
 import ai.pebble.android.ui.theme.LocalPalette
 import ai.pebble.android.ui.theme.PebbleDimens
 import kotlinx.coroutines.launch
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.ui.res.painterResource
 import ai.pebble.android.ui.theme.PebbleIcons
 
@@ -124,11 +108,7 @@ fun BotListScreen(
     store: PebbleStore,
     selectedBotId: String?,
     compact: Boolean,
-    activeStageTaskId: String? = null,
-    activeStageRippleId: String? = null,
     onSelectBot: (String) -> Unit,
-    onSelectSubBot: (String, BotTask) -> Unit = { _, _ -> },
-    onSelectRipple: (String, Ripple) -> Unit = { _, _ -> },
     onDeletedBot: (String) -> Unit,
     onOpenSettings: () -> Unit,
     onOpenRoutines: () -> Unit = onOpenSettings,
@@ -145,7 +125,6 @@ fun BotListScreen(
     var refreshing by remember { mutableStateOf(false) }
     var sortMenuOpen by remember { mutableStateOf(false) }
     var desktopMenuOpen by remember { mutableStateOf(false) }
-    var collapsedTrees by remember { mutableStateOf<Set<String>>(emptySet()) }
     var confirm by remember { mutableStateOf<ConfirmItem?>(null) }
 
     val orderedBots by remember(store) {
@@ -741,82 +720,44 @@ fun BotListScreen(
                 val pinned = bot.id in store.pinnedIds
                 val isUnread = (store.unread[bot.id] ?: 0) > 0
                 val showMove = store.sortMode == BotSortMode.MANUAL && query.isEmpty() && !pinned && orderedBots.size > 1
-                val tree = visibleSubBotsForSidebar(
-                    tasks = store.tasks[bot.id].orEmpty(),
-                    ripples = store.ripples[bot.id].orEmpty(),
-                )
-                val expanded = !tree.isEmpty && bot.id !in collapsedTrees
-                val parentSelected = !compact && selectedBotId == bot.id && activeStageTaskId == null && activeStageRippleId == null
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                ) {
-                    BotListRow(
-                        store = store,
-                        bot = bot,
-                        index = rawIdx,
-                        selected = parentSelected,
-                        pinned = pinned,
-                        isUnread = isUnread,
-                        subBotCount = tree.totalSubCount,
-                        hasSubTree = !tree.isEmpty,
-                        treeExpanded = expanded,
-                        onToggleTree = if (tree.isEmpty) null else {
-                            {
-                                collapsedTrees = if (bot.id in collapsedTrees) {
-                                    collapsedTrees - bot.id
-                                } else {
-                                    collapsedTrees + bot.id
-                                }
-                            }
-                        },
-                        showMoveControls = showMove,
-                        canMoveUp = pos > 0 && orderedBots[pos - 1].second.id !in store.pinnedIds,
-                        canMoveDown = pos < orderedBots.lastIndex,
-                        onMoveUp = { moveBot(bot.id, -1) },
-                        onMoveDown = { moveBot(bot.id, 1) },
-                        onClick = { onSelectBot(bot.id) },
-                        onTogglePin = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            store.togglePin(bot.id)
-                        },
-                        onToggleUnread = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            store.toggleUnread(bot.id)
-                        },
-                        onDelete = if (store.bots.size > 1 && !bot.isPrimary) {
-                            {
-                                confirm = ConfirmItem(
-                                    title = store.t("deleteBotTitle", mapOf("name" to bot.displayName)),
-                                    message = store.t("deleteBotDesc"),
-                                ) {
-                                    scope.launch {
-                                        runCatching {
-                                            store.deleteBot(bot.id)
-                                            onDeletedBot(bot.id)
-                                        }
+                val parentSelected = !compact && selectedBotId == bot.id
+                BotListRow(
+                    store = store,
+                    bot = bot,
+                    index = rawIdx,
+                    selected = parentSelected,
+                    pinned = pinned,
+                    isUnread = isUnread,
+                    showMoveControls = showMove,
+                    canMoveUp = pos > 0 && orderedBots[pos - 1].second.id !in store.pinnedIds,
+                    canMoveDown = pos < orderedBots.lastIndex,
+                    onMoveUp = { moveBot(bot.id, -1) },
+                    onMoveDown = { moveBot(bot.id, 1) },
+                    onClick = { onSelectBot(bot.id) },
+                    onTogglePin = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        store.togglePin(bot.id)
+                    },
+                    onToggleUnread = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        store.toggleUnread(bot.id)
+                    },
+                    onDelete = if (store.bots.size > 1 && !bot.isPrimary) {
+                        {
+                            confirm = ConfirmItem(
+                                title = store.t("deleteBotTitle", mapOf("name" to bot.displayName)),
+                                message = store.t("deleteBotDesc"),
+                            ) {
+                                scope.launch {
+                                    runCatching {
+                                        store.deleteBot(bot.id)
+                                        onDeletedBot(bot.id)
                                     }
                                 }
                             }
-                        } else null,
-                    )
-                    AnimatedVisibility(
-                        visible = expanded,
-                        enter = expandVertically() + fadeIn(),
-                        exit = shrinkVertically() + fadeOut(),
-                    ) {
-                        SubBotTreeSection(
-                            store = store,
-                            bot = bot,
-                            tree = tree,
-                            compact = compact,
-                            activeTaskId = activeStageTaskId,
-                            activeRippleId = activeStageRippleId,
-                            onSelectSubBot = { tk -> onSelectSubBot(bot.id, tk) },
-                            onSelectRipple = { rp -> onSelectRipple(bot.id, rp) },
-                        )
-                    }
-                }
+                        }
+                    } else null,
+                )
             }
         }
     }
@@ -1054,256 +995,6 @@ fun BotListScreen(
     }
 }
 
-@Composable
-private fun SubBotTreeSection(
-    store: PebbleStore,
-    bot: BotStatus,
-    tree: SidebarSubBotTree,
-    compact: Boolean,
-    activeTaskId: String?,
-    activeRippleId: String?,
-    onSelectSubBot: (BotTask) -> Unit,
-    onSelectRipple: (Ripple) -> Unit,
-) {
-    val p = LocalPalette.current
-    val scope = rememberCoroutineScope()
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(IntrinsicSize.Min)
-            .padding(start = 20.dp, end = 0.dp, bottom = 4.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Box(
-            modifier = Modifier
-                .width(1.dp)
-                .fillMaxHeight()
-                .padding(vertical = 4.dp)
-                .background(p.s2),
-        )
-        Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
-        ) {
-            tree.activeRipples.forEach { rp ->
-                val members = tree.tasksByRipple[rp.id].orEmpty().ifEmpty { rp.members.orEmpty() }
-                val selected = !compact && activeRippleId == rp.id
-                val isIdle = rp.id in tree.idleRippleIds
-                if (isIdle) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 48.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(if (selected) p.sel else Color.Transparent)
-                                .clickable { onSelectRipple(rp) }
-                                .padding(horizontal = 8.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(scaledIconDp(24.dp, maxScale = 1.35f))
-                                    .clip(CircleShape)
-                                    .background(p.s1),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(
-                                    painter = painterResource(PebbleIcons.Hub),
-                                    contentDescription = null,
-                                    tint = p.mute,
-                                    modifier = Modifier.size(scaledIconDp(14.dp, maxScale = 1.35f)),
-                                )
-                            }
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = rp.displayTitle,
-                                    color = p.text2,
-                                    fontSize = PebbleFont.secondary,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Text(
-                                    text = if (members.isEmpty()) {
-                                        store.t("subBotIdleBadge")
-                                    } else {
-                                        "${store.t("subBotIdleBadge")} · ${store.t("subBotIdleMembersHint", mapOf("n" to members.size))}"
-                                    },
-                                    color = p.mute,
-                                    fontSize = PebbleFont.caption,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                        }
-                        OutlinedButton(
-                            onClick = {
-                                scope.launch {
-                                    runCatching {
-                                        store.updateRipple(rp.id, status = "completed", cleanupWorktrees = true)
-                                    }
-                                }
-                            },
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                        ) {
-                            Text(
-                                text = store.t("subBotEndAction"),
-                                fontSize = PebbleFont.caption,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                            )
-                        }
-                    }
-                } else {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(if (selected) p.sel else Color.Transparent)
-                            .clickable { onSelectRipple(rp) }
-                            .padding(horizontal = 8.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(scaledIconDp(24.dp, maxScale = 1.35f))
-                                .clip(CircleShape)
-                                .background(p.s1),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                painter = painterResource(PebbleIcons.Hub),
-                                contentDescription = null,
-                                tint = p.text2,
-                                modifier = Modifier.size(scaledIconDp(14.dp, maxScale = 1.35f)),
-                            )
-                        }
-                        Text(
-                            text = rp.displayTitle,
-                            color = p.text,
-                            fontSize = PebbleFont.secondary,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Text(
-                            text = "${rp.activeCount ?: 0}/${members.size}",
-                            color = p.mute,
-                            fontFamily = MonoFont,
-                            fontSize = PebbleFont.caption,
-                        )
-                    }
-                    members.forEach { tk ->
-                        SubBotTreeRow(
-                            store = store,
-                            task = tk,
-                            selected = !compact && activeTaskId == tk.id,
-                            onClick = { onSelectSubBot(tk) },
-                        )
-                    }
-                }
-            }
-            tree.standalone.forEach { tk ->
-                SubBotTreeRow(
-                    store = store,
-                    task = tk,
-                    selected = !compact && activeTaskId == tk.id,
-                    onClick = { onSelectSubBot(tk) },
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun SubBotTreeRow(
-    store: PebbleStore,
-    task: BotTask,
-    selected: Boolean,
-    onClick: () -> Unit,
-) {
-    val p = LocalPalette.current
-    val running = isSubBotRunning(task.status)
-    val (fg, _) = taskStatusColors(task.status, p)
-    val activeTool = if (running) store.taskTools[task.id].orEmpty() else ""
-    val statusLine = if (activeTool.isNotEmpty()) {
-        store.t("taskRunningTool", mapOf("tool" to activeTool))
-    } else {
-        taskStatusText(task.status, store)
-    }
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
-            .background(if (selected) p.sel else Color.Transparent)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        BotAvatar(
-            id = subBotAvatarSeed(task),
-            size = 24.dp,
-            color = parentBotColorHex(task.botId, store.bots),
-            busy = running,
-            subBot = true,
-        )
-        Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(1.dp),
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Text(
-                    text = subBotLabel(task),
-                    color = p.text,
-                    fontSize = PebbleFont.secondary,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false),
-                )
-                task.role?.takeIf { it.isNotEmpty() }?.let { role ->
-                    Text(
-                        text = role,
-                        color = p.mute,
-                        fontSize = PebbleFont.caption,
-                        maxLines = 1,
-                    )
-                }
-            }
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(6.dp)
-                        .clip(CircleShape)
-                        .background(fg),
-                )
-                Text(
-                    text = statusLine,
-                    color = p.mute,
-                    fontSize = PebbleFont.caption,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }
-    }
-}
-
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun BotListRow(
@@ -1313,10 +1004,6 @@ private fun BotListRow(
     selected: Boolean,
     pinned: Boolean,
     isUnread: Boolean,
-    subBotCount: Int = 0,
-    hasSubTree: Boolean = false,
-    treeExpanded: Boolean = true,
-    onToggleTree: (() -> Unit)? = null,
     showMoveControls: Boolean,
     canMoveUp: Boolean,
     canMoveDown: Boolean,
@@ -1443,29 +1130,6 @@ private fun BotListRow(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
                     )
-                    if (hasSubTree && onToggleTree != null) {
-                        TextButton(
-                            onClick = onToggleTree,
-                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
-                            modifier = Modifier.heightIn(min = 28.dp),
-                        ) {
-                            if (subBotCount > 0) {
-                                Text(
-                                    text = "$subBotCount",
-                                    color = p.text2,
-                                    fontFamily = MonoFont,
-                                    fontSize = PebbleFont.caption,
-                                    fontWeight = FontWeight.SemiBold,
-                                )
-                            }
-                            Icon(
-                                painter = painterResource(if (treeExpanded) PebbleIcons.ExpandMore else PebbleIcons.ChevronRight),
-                                contentDescription = store.t(if (treeExpanded) "subBotCollapse" else "subBotExpand"),
-                                tint = p.text2,
-                                modifier = Modifier.size(scaledIconDp(16.dp)),
-                            )
-                        }
-                    }
                     if (unreadCount > 0) {
                         val unreadDesc = store.t("unreadMessages")
                         Box(

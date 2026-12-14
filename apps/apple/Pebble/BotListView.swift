@@ -16,38 +16,9 @@ struct BotListView: View {
     @AppStorage("bothub_bot_sort_mode") private var sortModeRaw = BotSortMode.recent.rawValue
     @State private var pinnedIds: [String] = UserDefaults.standard.stringArray(forKey: "bothub_pinned_bots") ?? []
     @State private var manualOrder: [String] = UserDefaults.standard.stringArray(forKey: "bothub_manual_order") ?? []
-    @State private var collapsedTrees: Set<String> = []
     @State private var confirm: ConfirmItem?
     @State private var hapticSelectionSeq = 0
-    @ScaledMetric(relativeTo: .caption) private var rippleIconSize: CGFloat = 24
-    @ScaledMetric(relativeTo: .caption) private var subDotSize: CGFloat = 6
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-
-    private func activeStageSelection(for botId: String) -> (taskId: String?, rippleId: String?) {
-        guard router.desktop != nil, router.selected == botId,
-              let st = router.botStages[botId],
-              let tab = st.tabs.first(where: { $0.id == st.activeTabId }) else {
-            return (nil, nil)
-        }
-        switch tab.kind {
-        case .task:
-            return (tab.taskId ?? (tab.id.hasPrefix("task:") ? String(tab.id.dropFirst(5)) : tab.id), nil)
-        case .ripple:
-            return (nil, tab.rippleId ?? (tab.id.hasPrefix("ripple:") ? String(tab.id.dropFirst(7)) : tab.id))
-        default:
-            return (nil, nil)
-        }
-    }
-
-    private func toggleTree(_ botId: String) {
-        withAnimation(.easeInOut(duration: 0.18)) {
-            if collapsedTrees.contains(botId) {
-                collapsedTrees.remove(botId)
-            } else {
-                collapsedTrees.insert(botId)
-            }
-        }
-    }
 
     private var sortMode: BotSortMode {
         BotSortMode(rawValue: sortModeRaw) ?? .recent
@@ -376,14 +347,8 @@ struct BotListView: View {
         ForEach(orderedBots, id: \.1.id) { idx, bot in
             let pinned = pinnedIds.contains(bot.id)
             let isUnread = (hub.unread[bot.id] ?? 0) > 0
-            let tree = visibleSubBotsForSidebar(
-                tasks: hub.tasks[bot.id] ?? [],
-                ripples: hub.ripples[bot.id] ?? []
-            )
-            let expanded = !tree.isEmpty && !collapsedTrees.contains(bot.id)
-            let stageSel = activeStageSelection(for: bot.id)
 
-            botRowItem(idx: idx, bot: bot, pinned: pinned, active: false, tree: tree, expanded: expanded, stageSel: stageSel)
+            botRowItem(idx: idx, bot: bot, pinned: pinned, active: false)
                 .listRowInsets(EdgeInsets(top: 2, leading: 12, bottom: 2, trailing: 12))
                 .listRowBackground(Color.clear)
                 .listRowSeparator(.hidden)
@@ -546,55 +511,23 @@ struct BotListView: View {
         idx: Int,
         bot: BotStatus,
         pinned: Bool,
-        active: Bool,
-        tree: SidebarSubBotTree,
-        expanded: Bool,
-        stageSel: (taskId: String?, rippleId: String?)
+        active: Bool
     ) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            HStack(spacing: 4) {
-                Button {
-                    router.openBot(bot.id)
-                } label: {
-                    BotRow(
-                        bot: bot,
-                        index: idx,
-                        pinned: pinned,
-                        selected: active
-                    )
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 10)
-                }
-                .buttonStyle(HubListRowButtonStyle(selected: active, cornerRadius: 12))
-                .accessibilityIdentifier("bot.row.\(bot.id)")
-
-                if !tree.isEmpty {
-                    Button {
-                        toggleTree(bot.id)
-                    } label: {
-                        HStack(spacing: 3) {
-                            if tree.totalSubCount > 0 {
-                                Text("\(tree.totalSubCount)")
-                                    .font(AppFont.font(.caption, weight: .semibold, design: .monospaced))
-                            }
-                            Image(systemName: expanded ? "chevron.down" : "chevron.right")
-                                .font(AppFont.font(.caption, weight: .semibold))
-                        }
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(platformControlSize)
-                    .accessibilityLabel(hub.t(expanded ? "subBotCollapse" : "subBotExpand"))
-                    .help(hub.t(expanded ? "subBotCollapse" : "subBotExpand"))
-                    .accessibilityValue("\(tree.totalSubCount)")
-                    .sensoryFeedback(.selection, trigger: expanded)
-                }
-            }
-            .contextMenu { botContextMenu(bot, pinned: pinned) }
-
-            if expanded {
-                subBotTreeView(bot: bot, tree: tree, activeTaskId: stageSel.taskId, activeRippleId: stageSel.rippleId)
-            }
+        Button {
+            router.openBot(bot.id)
+        } label: {
+            BotRow(
+                bot: bot,
+                index: idx,
+                pinned: pinned,
+                selected: active
+            )
+            .padding(.horizontal, 10)
+            .padding(.vertical, 10)
         }
+        .buttonStyle(HubListRowButtonStyle(selected: active, cornerRadius: 12))
+        .accessibilityIdentifier("bot.row.\(bot.id)")
+        .contextMenu { botContextMenu(bot, pinned: pinned) }
     }
 
     @ViewBuilder
@@ -636,14 +569,8 @@ struct BotListView: View {
         }
         ForEach(orderedBots, id: \.1.id) { idx, bot in
             let pinned = pinnedIds.contains(bot.id)
-            let tree = visibleSubBotsForSidebar(
-                tasks: hub.tasks[bot.id] ?? [],
-                ripples: hub.ripples[bot.id] ?? []
-            )
-            let expanded = !tree.isEmpty && !collapsedTrees.contains(bot.id)
-            let stageSel = activeStageSelection(for: bot.id)
-            let active = !compact && router.selected == bot.id && stageSel.taskId == nil && stageSel.rippleId == nil
-            let row = botRowItem(idx: idx, bot: bot, pinned: pinned, active: active, tree: tree, expanded: expanded, stageSel: stageSel)
+            let active = !compact && router.selected == bot.id
+            let row = botRowItem(idx: idx, bot: bot, pinned: pinned, active: active)
 
             if canReorder {
                 row
@@ -813,164 +740,6 @@ struct BotListView: View {
         }
         .padding(.vertical, 2)
         .accessibilityIdentifier("botlist.routine_errors_banner")
-    }
-
-    @ViewBuilder
-    private func subBotTreeView(
-        bot: BotStatus,
-        tree: SidebarSubBotTree,
-        activeTaskId: String?,
-        activeRippleId: String?
-    ) -> some View {
-        HStack(alignment: .top, spacing: 8) {
-            Rectangle()
-                .fill(p.s2)
-                .frame(width: 1)
-                .padding(.vertical, 4)
-
-            VStack(alignment: .leading, spacing: 2) {
-                ForEach(tree.activeRipples) { rp in
-                    let members = (tree.tasksByRipple[rp.id]?.isEmpty == false)
-                        ? (tree.tasksByRipple[rp.id] ?? [])
-                        : (rp.members ?? [])
-                    let rpSelected = activeRippleId == rp.id
-                    let isIdle = tree.idleRippleIds.contains(rp.id)
-                    if isIdle {
-                        HStack(spacing: 6) {
-                            Button {
-                                router.openRipple(botId: bot.id, ripple: rp)
-                            } label: {
-                                HStack(spacing: 8) {
-                                    let rippleBox = min(rippleIconSize, 32)
-                                    Image(systemName: StageStateOps.symbolName(for: .ripple))
-                                        .font(AppFont.font(.caption, weight: .semibold))
-                                        .foregroundStyle(p.mute)
-                                        .frame(width: rippleBox, height: rippleBox)
-                                        .background(p.s1, in: Circle())
-                                    VStack(alignment: .leading, spacing: 1) {
-                                        Text(rp.displayTitle)
-                                            .font(AppFont.font(.secondary, weight: .semibold))
-                                            .foregroundStyle(p.text2)
-                                            .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
-                                        Text(
-                                            members.isEmpty
-                                                ? hub.t("subBotIdleBadge")
-                                                : "\(hub.t("subBotIdleBadge")) · \(hub.t("subBotIdleMembersHint", ["n": "\(members.count)"]))"
-                                        )
-                                        .font(AppFont.font(.caption))
-                                        .foregroundStyle(p.mute)
-                                        .lineLimit(1)
-                                    }
-                                    Spacer(minLength: 4)
-                                }
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 5)
-                                .frame(minHeight: platformMinHitTarget)
-                            }
-                            .buttonStyle(HubListRowButtonStyle(selected: !compact && rpSelected, cornerRadius: 10))
-
-                            Button {
-                                Task {
-                                    _ = try? await hub.updateRipple(rp.id, status: "completed", cleanupWorktrees: true)
-                                }
-                            } label: {
-                                Text(hub.t("subBotEndAction"))
-                                    .font(AppFont.font(.caption, weight: .semibold))
-                            }
-                            .buttonStyle(.bordered)
-                            .controlSize(platformControlSize)
-                        }
-                    } else {
-                        Button {
-                            router.openRipple(botId: bot.id, ripple: rp)
-                        } label: {
-                            HStack(spacing: 8) {
-                                let rippleBox = min(rippleIconSize, 32)
-                                Image(systemName: StageStateOps.symbolName(for: .ripple))
-                                    .font(AppFont.font(.caption, weight: .semibold))
-                                    .foregroundStyle(p.text2)
-                                    .frame(width: rippleBox, height: rippleBox)
-                                    .background(p.s1, in: Circle())
-                                Text(rp.displayTitle)
-                                    .font(AppFont.font(.secondary, weight: .semibold))
-                                    .foregroundStyle(p.text)
-                                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
-                                Spacer(minLength: 4)
-                                Text("\(rp.activeCount ?? 0)/\(members.count)")
-                                    .font(AppFont.font(.caption, design: .monospaced))
-                                    .foregroundStyle(p.mute)
-                            }
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 5)
-                            .frame(minHeight: platformMinHitTarget)
-                        }
-                        .buttonStyle(HubListRowButtonStyle(selected: !compact && rpSelected, cornerRadius: 10))
-
-                        ForEach(members) { tk in
-                            subBotTreeRow(bot: bot, task: tk, selected: activeTaskId == tk.id)
-                        }
-                    }
-                }
-
-                ForEach(tree.standalone) { tk in
-                    subBotTreeRow(bot: bot, task: tk, selected: activeTaskId == tk.id)
-                }
-            }
-        }
-        .padding(.leading, 20)
-    }
-
-    private func subBotTreeRow(bot: BotStatus, task: BotTask, selected: Bool) -> some View {
-        let running = isSubBotRunning(task.status)
-        let vis = taskStatusVisual(task.status, palette: p)
-        let activeTool = running ? (hub.taskTools[task.id] ?? "") : ""
-        let statusLine = !activeTool.isEmpty
-            ? hub.t("taskRunningTool", ["tool": activeTool])
-            : taskStatusText(task.status, hub: hub)
-
-        return Button {
-            router.openTask(botId: bot.id, task: task)
-        } label: {
-            HStack(spacing: 8) {
-                BotAvatar(
-                    id: subBotAvatarSeed(task),
-                    size: 24,
-                    color: parentBotColorHex(bot.id, bots: hub.bots),
-                    busy: running,
-                    subBot: true
-                )
-                VStack(alignment: .leading, spacing: 1) {
-                    HStack(spacing: 6) {
-                        Text(subBotLabel(task))
-                            .font(AppFont.font(.secondary, weight: .semibold))
-                            .foregroundStyle(p.text)
-                            .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
-                        if let role = task.role, !role.isEmpty {
-                            Text(role)
-                                .font(AppFont.font(.caption))
-                                .foregroundStyle(p.mute)
-                                .lineLimit(1)
-                        }
-                    }
-                    HStack(spacing: 5) {
-                        let dot = min(subDotSize, 10)
-                        Circle()
-                            .fill(vis.fg)
-                            .frame(width: dot, height: dot)
-                            .accessibilityHidden(true)
-                        Text(statusLine)
-                            .font(AppFont.font(.caption))
-                            .foregroundStyle(p.mute)
-                            .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
-                    }
-                }
-                Spacer(minLength: 0)
-            }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 5)
-            .frame(minHeight: platformMinHitTarget)
-        }
-        .buttonStyle(HubListRowButtonStyle(selected: !compact && selected, cornerRadius: 10))
     }
 
     private func takeoverCard(_ to: TakeoverRequest) -> some View {

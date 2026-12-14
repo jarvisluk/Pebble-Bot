@@ -184,60 +184,6 @@ internal fun isRippleIdle(ripple: Ripple, tasks: List<BotTask>): Boolean {
     return true
 }
 
-internal data class SidebarSubBotTree(
-    val activeRipples: List<Ripple>,
-    val idleRippleIds: Set<String>,
-    val tasksByRipple: Map<String, List<BotTask>>,
-    val standalone: List<BotTask>,
-) {
-    val isEmpty: Boolean get() = activeRipples.isEmpty() && standalone.isEmpty()
-    val totalSubCount: Int
-        get() = standalone.size + activeRipples.sumOf { rp ->
-            if (rp.id in idleRippleIds) {
-                1
-            } else {
-                maxOf(tasksByRipple[rp.id]?.size ?: rp.members?.size ?: 1, 1)
-            }
-        }
-}
-
-internal fun visibleSubBotsForSidebar(
-    tasks: List<BotTask>,
-    ripples: List<Ripple>,
-): SidebarSubBotTree {
-    val activeRipples = ripples.filter { it.isActive }
-    val activeRippleIds = activeRipples.map { it.id }.toHashSet()
-    val byRipple = mutableMapOf<String, MutableList<BotTask>>()
-    val standalone = mutableListOf<BotTask>()
-
-    fun rank(status: String): Int = when (status) {
-        "waiting_takeover", "waiting_secret", "waiting_approval", "waiting_question" -> 0
-        "paused_quota" -> 1
-        "running", "queued" -> 2
-        "waiting" -> 3
-        else -> 4
-    }
-
-    fun sortList(list: List<BotTask>): List<BotTask> =
-        list.sortedWith(compareBy<BotTask> { rank(it.status) }.thenByDescending { it.createdAt.orEmpty() })
-
-    for (tk in tasks) {
-        val rid = tk.rippleId
-        if (!rid.isNullOrEmpty() && rid in activeRippleIds) {
-            byRipple.getOrPut(rid) { mutableListOf() }.add(tk)
-        } else if (isSubBotLive(tk.status)) {
-            standalone.add(tk)
-        }
-    }
-    val idleRippleIds = activeRipples.filter { isRippleIdle(it, tasks) }.map { it.id }.toHashSet()
-    return SidebarSubBotTree(
-        activeRipples = activeRipples,
-        idleRippleIds = idleRippleIds,
-        tasksByRipple = byRipple.mapValues { (_, v) -> sortList(v) },
-        standalone = sortList(standalone),
-    )
-}
-
 @Composable
 fun BotChatTaskStrip(
     store: PebbleStore,

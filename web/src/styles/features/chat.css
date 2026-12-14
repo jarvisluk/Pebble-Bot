@@ -810,11 +810,9 @@
 .queue-tray-edit-input:focus { border-color: var(--accent); }
 .queue-tray-edit-btn { min-height: 28px; padding: 0 10px; border-radius: 6px; font-size: var(--fs-xs); font-weight: 600; color: var(--text-2); background: var(--s1); flex: none; }
 .queue-tray-edit-btn.primary { background: var(--bot-accent); color: var(--bot-accent-text); }
-.msg-steer-status { display: inline-flex; align-items: center; gap: 4px; font-size: var(--fs-xs); color: var(--mute); padding: 2px 4px 0; align-self: flex-end; }
+.msg-steer-status { display: inline-flex; align-items: center; gap: 3px; font-size: var(--fs-xs); color: var(--mute); padding: 2px 4px 0; align-self: flex-end; }
 .msg-steer-status.is-inline { padding: 0; align-self: center; }
-.msg-steer-status.is-read { color: var(--text-2); }
-.msg-steer-status.is-read svg { color: var(--sage-ink); }
-.msg-steer-status svg { width: 13px; height: 13px; flex: none; }
+.msg-steer-status svg { width: 12px; height: 12px; flex: none; }
 @media (max-width: 820px), (pointer: coarse) {
   .queue-tray-act { min-width: 44px; min-height: 44px; }
   .queue-tray-resume, .queue-tray-link, .queue-tray-edit-btn { min-height: 44px; }

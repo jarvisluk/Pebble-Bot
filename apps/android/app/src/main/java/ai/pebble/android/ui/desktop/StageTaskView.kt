@@ -1007,11 +1007,24 @@ internal fun StageTaskView(
                                                     )
                                                     if (item.steered) {
                                                         val isRead = item.botReadAt.isNotBlank()
-                                                        Text(
-                                                            text = store.t(if (isRead) "queueSteerRead" else "queueSteerUnread"),
-                                                            color = if (isRead) p.sageInk else p.mute,
-                                                            fontSize = PebbleFont.caption,
-                                                        )
+                                                        Row(
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                                        ) {
+                                                            if (isRead) {
+                                                                Icon(
+                                                                    painter = painterResource(PebbleIcons.Check),
+                                                                    contentDescription = null,
+                                                                    tint = p.mute,
+                                                                    modifier = Modifier.size(12.dp),
+                                                                )
+                                                            }
+                                                            Text(
+                                                                text = store.t(if (isRead) "queueSteerRead" else "queueSteerUnread"),
+                                                                color = p.mute,
+                                                                fontSize = PebbleFont.caption,
+                                                            )
+                                                        }
                                                     }
                                                 }
                                                 if (ts.isNotEmpty()) {
