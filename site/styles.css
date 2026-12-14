@@ -754,47 +754,92 @@ html[data-stage="demo"] .showcase-wrap {
 #clients .section-kicker { --kicker-accent: #9a7bc0; }
 #security .section-kicker { --kicker-accent: #d9774b; }
 
-.section-head-aside {
-  display: inline-flex;
-  align-items: flex-end;
-  gap: 16px;
-  flex-shrink: 0;
+.card-has-peek {
+  position: relative;
 }
 
-.section-bots {
-  display: inline-flex;
-  align-items: flex-end;
-  gap: 0;
-  padding-bottom: 2px;
+.carousel-foot {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin-top: 12px;
+  min-height: 24px;
 }
 
-.section-bot {
+.carousel-foot .carousel-dots {
+  margin-top: 0;
+}
+
+.peek-bot {
   display: inline-block;
   will-change: transform;
   animation: pebbleFloat 5.2s ease-in-out var(--float-delay, 0s) infinite;
-  filter: drop-shadow(0 8px 16px rgba(0, 0, 0, 0.08));
+  filter: drop-shadow(0 8px 18px rgba(0, 0, 0, 0.1));
   transition: transform 220ms var(--ease-out);
+  z-index: 4;
 }
 
-html[data-theme="dark"] .section-bot {
-  filter: drop-shadow(0 10px 20px rgba(0, 0, 0, 0.45));
+html[data-theme="dark"] .peek-bot {
+  filter: drop-shadow(0 12px 24px rgba(0, 0, 0, 0.52));
 }
 
-.section-bot-sm {
-  margin-left: -8px;
+.peek-bot:hover {
+  animation-play-state: paused;
+  transform: translateY(-4px) scale(1.1) rotate(var(--rot, 0deg));
+}
+
+.peek-cluster {
+  position: absolute;
+  display: inline-flex;
+  align-items: flex-end;
+  pointer-events: auto;
+  z-index: 4;
+}
+
+.peek-buddy {
+  margin-left: -10px;
   margin-bottom: 4px;
 }
 
-.section-bot:hover {
-  animation-play-state: paused;
-  transform: translateY(-4px) scale(1.1) rotate(var(--rot, 0deg));
+.peek-sub {
+  margin-left: -6px;
+  margin-bottom: 18px;
+}
+
+.peek-feat-bl {
+  position: absolute;
+  left: 18px;
+  top: -18px;
+}
+
+.peek-mesh-tr {
+  top: -36px;
+  right: 124px;
+}
+
+.peek-code-tr {
+  top: -32px;
+  right: 98px;
+}
+
+.peek-sec-tl {
+  position: absolute;
+  top: -22px;
+  left: -14px;
+}
+
+.peek-sec-br {
+  position: absolute;
+  right: 18px;
+  bottom: -26px;
 }
 
 .section-glaze-bars {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding-bottom: 10px;
+  padding-bottom: 6px;
   flex-shrink: 0;
   opacity: 0.78;
 }

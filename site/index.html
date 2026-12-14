@@ -124,15 +124,9 @@
             Synced multi-device state, multi-agent orchestration over your existing harness subscriptions, non-intrusive native remote desktop, and a lightweight built-in private network.
           </p>
         </div>
-        <div class="section-head-aside">
-          <div class="section-bots" aria-hidden="true">
-            <span class="section-bot" style="--rot:-7deg;--float-delay:-0.4s" data-pebble-seed="pebble-4" data-pebble-color="#7aaa98" data-pebble-size="52" data-pebble-gaze="360"></span>
-            <span class="section-bot section-bot-sm" style="--rot:9deg;--float-delay:-1.7s" data-pebble-seed="pebble-7" data-pebble-color="#7fa14a" data-pebble-size="36" data-pebble-gaze="320"></span>
-          </div>
-          <div class="carousel-controls" aria-label="Scroll feature cards">
-            <button id="feat-prev" class="carousel-btn" type="button" aria-label="Previous card">←</button>
-            <button id="feat-next" class="carousel-btn" type="button" aria-label="Next card">→</button>
-          </div>
+        <div class="carousel-controls" aria-label="Scroll feature cards">
+          <button id="feat-prev" class="carousel-btn" type="button" aria-label="Previous card">←</button>
+          <button id="feat-next" class="carousel-btn" type="button" aria-label="Next card">→</button>
         </div>
       </div>
 
@@ -290,7 +284,10 @@
           </article>
         </div>
       </div>
-      <div id="feat-dots" class="carousel-dots" aria-hidden="true"></div>
+      <div class="carousel-foot">
+        <span class="peek-bot peek-feat-bl" style="--rot:9deg;--float-delay:-0.5s" aria-hidden="true" data-pebble-seed="pebble-4" data-pebble-color="#7aaa98" data-pebble-size="52" data-pebble-gaze="380"></span>
+        <div id="feat-dots" class="carousel-dots" aria-hidden="true"></div>
+      </div>
     </section>
 
     <section id="mesh" class="section wrap">
@@ -302,21 +299,19 @@
             No heavy external VPN required—and your harness subscriptions never leave the machine where you logged in. Pebble connects peers over its own QUIC tunnel and splits work cleanly between Agent Host and Target Device.
           </p>
         </div>
-        <div class="section-head-aside">
-          <div class="section-bots" aria-hidden="true">
-            <span class="section-bot" style="--rot:6deg;--float-delay:-0.9s" data-pebble-seed="pebble-2" data-pebble-color="#5b8bb5" data-pebble-size="56" data-pebble-gaze="360"></span>
-            <span class="section-bot section-bot-sm" style="--rot:-10deg;--float-delay:-2.3s" data-pebble-seed="pebble-1" data-pebble-color="#d9774b" data-pebble-size="36" data-pebble-gaze="320"></span>
-          </div>
-          <div class="section-glaze-bars" aria-hidden="true">
-            <span style="--w:44px;--bg:#5b8bb5"></span>
-            <span style="--w:24px;--bg:#7aaa98"></span>
-            <span style="--w:14px;--bg:#c49a3c"></span>
-          </div>
+        <div class="section-glaze-bars" aria-hidden="true">
+          <span style="--w:44px;--bg:#5b8bb5"></span>
+          <span style="--w:24px;--bg:#7aaa98"></span>
+          <span style="--w:14px;--bg:#c49a3c"></span>
         </div>
       </div>
 
       <div class="bento">
-        <div class="card span-12">
+        <div class="card span-12 card-has-peek">
+          <div class="peek-cluster peek-mesh-tr" aria-hidden="true">
+            <span class="peek-bot" style="--rot:-7deg;--float-delay:-1.1s" data-pebble-seed="pebble-2" data-pebble-color="#5b8bb5" data-pebble-size="64" data-pebble-gaze="400"></span>
+            <span class="peek-bot peek-buddy" style="--rot:12deg;--float-delay:-2.4s" data-pebble-seed="pebble-1" data-pebble-color="#d9774b" data-pebble-size="36" data-pebble-gaze="340"></span>
+          </div>
           <div class="topo-box">
             <svg class="topo-svg" viewBox="0 0 920 210" role="img" aria-label="Symmetric Peer Capability Mesh Topology">
               <path class="topo-line-active" d="M 240 62 C 330 62, 350 105, 440 105" />
@@ -364,16 +359,10 @@
             Pure white and pure black neutral chrome, system typography, per-bot ceramic glaze pebble avatars, and full English / Simplified Chinese localization.
           </p>
         </div>
-        <div class="section-head-aside">
-          <div class="section-bots" aria-hidden="true">
-            <span class="section-bot" style="--rot:-6deg;--float-delay:-1.2s" data-pebble-seed="pebble-6" data-pebble-color="#9a7bc0" data-pebble-size="54" data-pebble-gaze="360"></span>
-            <span class="section-bot section-bot-sm" style="--rot:10deg;--float-delay:-2.8s" data-pebble-seed="pebble-5" data-pebble-color="#7aaa98" data-pebble-size="34" data-pebble-sub="true" data-pebble-busy="true" data-pebble-gaze="320"></span>
-          </div>
-          <div class="section-glaze-bars" aria-hidden="true">
-            <span style="--w:40px;--bg:#9a7bc0"></span>
-            <span style="--w:26px;--bg:#5b8bb5"></span>
-            <span style="--w:14px;--bg:#7fa14a"></span>
-          </div>
+        <div class="section-glaze-bars" aria-hidden="true">
+          <span style="--w:40px;--bg:#9a7bc0"></span>
+          <span style="--w:26px;--bg:#5b8bb5"></span>
+          <span style="--w:14px;--bg:#7fa14a"></span>
         </div>
       </div>
 
@@ -435,7 +424,11 @@
         </article>
       </div>
 
-      <div class="code-card">
+      <div class="code-card card-has-peek">
+        <div class="peek-cluster peek-code-tr" aria-hidden="true">
+          <span class="peek-bot" style="--rot:8deg;--float-delay:-1.4s" data-pebble-seed="pebble-6" data-pebble-color="#9a7bc0" data-pebble-size="54" data-pebble-gaze="380"></span>
+          <span class="peek-bot peek-sub" style="--rot:-12deg;--float-delay:-2.9s" data-pebble-seed="pebble-5" data-pebble-color="#7aaa98" data-pebble-size="30" data-pebble-sub="true" data-pebble-busy="true" data-pebble-gaze="320"></span>
+        </div>
         <pre id="mesh-cmd">./bin/pebble serve              # Start local hub, Web UI &amp; QUIC mesh
 ./bin/pebble mesh init          # Generate short-lived LAN / invite pairing
 ./bin/pebble ssh predator       # Authenticated remote shell over StreamSSH</pre>
@@ -449,21 +442,16 @@
           <div class="section-kicker" data-i18n="sec.kicker">Security</div>
           <h2 data-i18n="sec.title">Local data. Explicit boundaries.</h2>
         </div>
-        <div class="section-head-aside">
-          <div class="section-bots" aria-hidden="true">
-            <span class="section-bot" style="--rot:7deg;--float-delay:-0.6s" data-pebble-seed="pebble-1" data-pebble-color="#d9774b" data-pebble-size="54" data-pebble-gaze="360"></span>
-            <span class="section-bot section-bot-sm" style="--rot:-9deg;--float-delay:-2.1s" data-pebble-seed="pebble-4" data-pebble-color="#7aaa98" data-pebble-size="36" data-pebble-gaze="320"></span>
-          </div>
-          <div class="section-glaze-bars" aria-hidden="true">
-            <span style="--w:42px;--bg:#d9774b"></span>
-            <span style="--w:24px;--bg:#7aaa98"></span>
-            <span style="--w:14px;--bg:#9a7bc0"></span>
-          </div>
+        <div class="section-glaze-bars" aria-hidden="true">
+          <span style="--w:42px;--bg:#d9774b"></span>
+          <span style="--w:24px;--bg:#7aaa98"></span>
+          <span style="--w:14px;--bg:#9a7bc0"></span>
         </div>
       </div>
 
       <div class="sec-grid">
-        <article class="card">
+        <article class="card card-has-peek">
+          <span class="peek-bot peek-sec-tl" style="--rot:-11deg;--float-delay:-0.8s" aria-hidden="true" data-pebble-seed="pebble-7" data-pebble-color="#7fa14a" data-pebble-size="40" data-pebble-gaze="340"></span>
           <h3 data-i18n="sec.1.title">Zero-trust peer mTLS</h3>
           <p data-i18n="sec.1.desc">
             Ed25519 PeerID mutual TLS 1.3 with post-quantum KEX and live ClusterManifest revocation—no static cluster passwords and no exposed SSH port 22.
@@ -475,7 +463,8 @@
             CLI OAuth sessions and API keys stay strictly on the peer where you authenticated. Config rewrites preserve ${VAR} references on disk.
           </p>
         </article>
-        <article class="card">
+        <article class="card card-has-peek">
+          <span class="peek-bot peek-sec-br" style="--rot:9deg;--float-delay:-2.1s" aria-hidden="true" data-pebble-seed="pebble-1" data-pebble-color="#d9774b" data-pebble-size="56" data-pebble-gaze="380"></span>
           <h3 data-i18n="sec.3.title">Scoped workers &amp; secrets</h3>
           <p data-i18n="sec.3.desc">
             Computer-use workers enforce a 4-tool allowlist, StreamSSH pins allowed workspace roots, and request_secret collapses into a redacted receipt.
