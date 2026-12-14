@@ -15,6 +15,15 @@ enum ChatThreadMetrics {
     static func bubbleMaxWidthCap(inSidebar: Bool) -> CGFloat? {
         inSidebar ? nil : maxBubbleWidth
     }
+
+    static func resolvedContentWidth(
+        viewportWidth: CGFloat,
+        horizontalPadding: CGFloat,
+        maxContentWidth: CGFloat = Self.maxContentWidth
+    ) -> CGFloat? {
+        guard viewportWidth.isFinite, viewportWidth > 0 else { return nil }
+        return min(maxContentWidth, max(0, viewportWidth - horizontalPadding * 2))
+    }
 }
 
 /// 主对话与侧栏对话气泡的左右对称布局容器：

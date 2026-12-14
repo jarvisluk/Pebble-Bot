@@ -784,6 +784,7 @@ struct ChatView: View {
         let hasQueued = (bot?.queued ?? 0) > 0 || !(bot?.queuedItems?.isEmpty ?? true) || bot?.queueHeld == true
         if allEntries.isEmpty && bot?.isBusy != true && bot?.isCompacting != true && !hasQueued && botQuestions.isEmpty && botSecrets.isEmpty && sendErr.isEmpty {
             GeometryReader { geo in
+                let viewportWidth = geo.size.width
                 ScrollView(.vertical) {
                     Group {
                         if isSyncingMessages {
@@ -800,7 +801,8 @@ struct ChatView: View {
                     }
                     .frame(maxWidth: .infinity, minHeight: max(0, geo.size.height - 96))
                     .padding(.horizontal, 24)
-                    .containerRelativeFrame(.horizontal, alignment: .center)
+                    .frame(width: viewportWidth > 0 ? viewportWidth : nil, alignment: .center)
+                    .frame(maxWidth: viewportWidth > 0 ? nil : .infinity)
                 }
                 .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
                 .hubChatTopScrollEdge(fadeColor: composerFade)
@@ -879,7 +881,15 @@ struct ChatView: View {
             }
         } : nil
 
-        return ScrollView(.vertical) {
+        let hPad = ChatThreadMetrics.horizontalPadding(compact: compact, inSidebar: inDesktopSidebar)
+
+        return GeometryReader { geo in
+            let viewportWidth = geo.size.width
+            let contentWidth = ChatThreadMetrics.resolvedContentWidth(
+                viewportWidth: viewportWidth,
+                horizontalPadding: hPad
+            )
+            ScrollView(.vertical) {
             VStack(alignment: .leading, spacing: 6) {
                 Color.clear.frame(height: 1).id("top")
                 if hasHiddenEarlier {
@@ -971,10 +981,12 @@ struct ChatView: View {
                     }
             }
             .environment(\.runCodeBlock, runCodeAction)
-            .frame(maxWidth: ChatThreadMetrics.maxContentWidth)
-            .padding(.horizontal, ChatThreadMetrics.horizontalPadding(compact: compact, inSidebar: inDesktopSidebar))
+            .frame(width: contentWidth, alignment: .leading)
+            .frame(maxWidth: contentWidth == nil ? ChatThreadMetrics.maxContentWidth : nil)
+            .padding(.horizontal, hPad)
             .padding(.vertical, 12)
-            .containerRelativeFrame(.horizontal, alignment: .center)
+            .frame(width: viewportWidth > 0 ? viewportWidth : nil, alignment: .center)
+            .frame(maxWidth: viewportWidth > 0 ? nil : .infinity)
         }
         .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
         .hubChatScrollAnchor()
@@ -1057,6 +1069,8 @@ struct ChatView: View {
         .hubFloatingComposerBar(fadeColor: composerFade) {
             bottomComposerDock(pal)
         }
+        }
+        .hubIgnoreUndockedKeyboard()
     }
 
     private func applyCoreScrollObservers<V: View>(to view: V, proxy: ScrollViewProxy) -> some View {

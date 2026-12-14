@@ -2,6 +2,7 @@ package nativecheck
 
 import (
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -1007,5 +1008,53 @@ struct RootView: View {
 `
 	if got := checkAppleMacStageCloseDoesNotCrossFadeSplitViews(bad); len(got) != 4 {
 		t.Fatalf("expected 4 violations for bad macOS stage close snippet, got %d: %v", len(got), got)
+	}
+}
+
+func checkAppleScrollViewAvoidsContainerRelativeFrame(rel, src string) []string {
+	var violations []string
+	for idx, line := range stripCommentsLineByLine(src) {
+		if strings.Contains(line, ".containerRelativeFrame(.horizontal") {
+			violations = append(violations, fmt.Sprintf("%s:%d: avoid .containerRelativeFrame(.horizontal) inside ScrollView (resolves stale/outer split-view width on macOS/iPadOS and clips chat under sidebar); size from an enclosing GeometryReader width instead", rel, idx+1))
+		}
+	}
+	return violations
+}
+
+func TestAppleScrollViewAvoidsContainerRelativeFrame(t *testing.T) {
+	t.Parallel()
+	root := repoRoot(t)
+	appleDir := filepath.Join(root, "apps", "apple", "Pebble")
+	var violations []string
+	err := filepath.WalkDir(appleDir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() || !strings.HasSuffix(path, ".swift") {
+			return nil
+		}
+		raw, rerr := os.ReadFile(path)
+		if rerr != nil {
+			return rerr
+		}
+		rel, _ := filepath.Rel(root, path)
+		violations = append(violations, checkAppleScrollViewAvoidsContainerRelativeFrame(filepath.ToSlash(rel), string(raw))...)
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk %s: %v", appleDir, err)
+	}
+	if len(violations) > 0 {
+		t.Fatalf("Apple ScrollView containerRelativeFrame guard violations:\n%s", strings.Join(violations, "\n"))
+	}
+
+	bad := `
+ScrollView(.vertical) {
+    VStack { Text("hi") }
+        .containerRelativeFrame(.horizontal, alignment: .center)
+}
+`
+	if got := checkAppleScrollViewAvoidsContainerRelativeFrame("ChatView.swift", bad); len(got) != 1 {
+		t.Fatalf("expected 1 violation for .containerRelativeFrame(.horizontal), got %d: %v", len(got), got)
 	}
 }
