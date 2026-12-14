@@ -1,7 +1,9 @@
 package desktop
 
 import (
+	"bytes"
 	"context"
+	"runtime"
 	"testing"
 	"time"
 )
@@ -43,6 +45,9 @@ func TestEnginePermissionsListAndUnknownRequest(t *testing.T) {
 		if it.ID == "screen_recording" {
 			hasSR = true
 		}
+		if runtime.GOOS == "darwin" && it.ID == "input_monitoring" {
+			t.Fatalf("did not expect redundant input_monitoring in darwin permissions list")
+		}
 		switch it.Status {
 		case "granted", "denied", "not_determined", "unsupported":
 		default:
@@ -51,6 +56,11 @@ func TestEnginePermissionsListAndUnknownRequest(t *testing.T) {
 	}
 	if !hasSR {
 		t.Fatalf("expected screen_recording in permissions list")
+	}
+
+	var probeBuf bytes.Buffer
+	if code := RunPermissionProbe(&probeBuf); code != 0 || probeBuf.Len() == 0 {
+		t.Fatalf("RunPermissionProbe() code=%d out=%q", code, probeBuf.String())
 	}
 
 	if _, err := eng.RequestPermission(context.Background(), "nonexistent_perm", false); err == nil {

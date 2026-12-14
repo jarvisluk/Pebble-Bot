@@ -322,6 +322,7 @@ func (s *controlServer) handler() http.Handler {
 		var req struct {
 			Permission   string `json:"permission"`
 			OpenSettings bool   `json:"openSettings"`
+			Reset        bool   `json:"reset"`
 		}
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req); err != nil || strings.TrimSpace(req.Permission) == "" {
 			writeControlJSON(w, http.StatusBadRequest, map[string]any{"error": "permission is required"})
@@ -329,7 +330,11 @@ func (s *controlServer) handler() http.Handler {
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 		defer cancel()
-		res, err := desktop.RequestSystemPermission(ctx, req.Permission, req.OpenSettings)
+		res, err := desktop.RequestSystemPermissionWithOptions(ctx, desktop.PermissionRequestOptions{
+			ID:           req.Permission,
+			OpenSettings: req.OpenSettings,
+			Reset:        req.Reset,
+		})
 		if err != nil {
 			writeControlJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return

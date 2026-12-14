@@ -1481,6 +1481,7 @@ func (s *HTTPServer) handlePeerDesktopPermissionRequest(w http.ResponseWriter, r
 		Slot         string `json:"slot"`
 		Permission   string `json:"permission"`
 		OpenSettings bool   `json:"openSettings"`
+		Reset        bool   `json:"reset"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&body); err != nil || strings.TrimSpace(body.Permission) == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "permission is required"})
@@ -1493,7 +1494,11 @@ func (s *HTTPServer) handlePeerDesktopPermissionRequest(w http.ResponseWriter, r
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
-	rp, err := eng.RequestPermission(ctx, body.Permission, body.OpenSettings)
+	rp, err := eng.RequestPermissionWithOptions(ctx, desktop.PermissionRequestOptions{
+		ID:           body.Permission,
+		OpenSettings: body.OpenSettings,
+		Reset:        body.Reset,
+	})
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return

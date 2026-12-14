@@ -81,8 +81,14 @@ export const UnboxPage: React.FC<UnboxPageProps> = ({
   const [loadingModels, setLoadingModels] = useState<Record<string, boolean>>({});
   const inflightModelsRef = useRef<Record<string, number>>({});
   const [deskPerms, setDeskPerms] = useState<DesktopPermissionItem[]>([]);
+  const [deskTranslocated, setDeskTranslocated] = useState(false);
   const [deskPermsLoading, setDeskPermsLoading] = useState(false);
   const [permBusyId, setPermBusyId] = useState('');
+  const [attemptedPerms, setAttemptedPerms] = useState<Record<string, boolean>>({});
+  const [guidedPermId, setGuidedPermId] = useState('');
+  const guidedChainRef = useRef(false);
+  const attemptedPermsRef = useRef<Record<string, boolean>>({});
+  const permBoostUntilRef = useRef(0);
   const permTimerRef = useRef<number | null>(null);
   const mountedRef = useRef(true);
 
@@ -90,6 +96,7 @@ export const UnboxPage: React.FC<UnboxPageProps> = ({
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      guidedChainRef.current = false;
       if (permTimerRef.current !== null) {
         window.clearTimeout(permTimerRef.current);
         permTimerRef.current = null;
@@ -97,34 +104,36 @@ export const UnboxPage: React.FC<UnboxPageProps> = ({
     };
   }, []);
 
-  const loadDesktopPermissions = useCallback(async () => {
-    setDeskPermsLoading(true);
+  const loadDesktopPermissions = useCallback(async (silent = false) => {
+    if (!silent) setDeskPermsLoading(true);
     try {
       const res = await api<DesktopPermissionsResponse>('/api/desktop/permissions?target=local');
       if (mountedRef.current) {
         setDeskPerms(res.items || []);
+        setDeskTranslocated(Boolean(res.translocated));
       }
     } catch {
-      if (mountedRef.current) {
+      if (mountedRef.current && !silent) {
         setDeskPerms([]);
       }
     } finally {
-      if (mountedRef.current) {
+      if (mountedRef.current && !silent) {
         setDeskPermsLoading(false);
       }
     }
   }, []);
 
   const schedulePermRefresh = useCallback(() => {
+    permBoostUntilRef.current = Date.now() + 60_000;
     if (permTimerRef.current !== null) {
       window.clearTimeout(permTimerRef.current);
     }
     permTimerRef.current = window.setTimeout(() => {
       permTimerRef.current = null;
       if (mountedRef.current) {
-        void loadDesktopPermissions();
+        void loadDesktopPermissions(true);
       }
-    }, 1500);
+    }, 700);
   }, [loadDesktopPermissions]);
 
   const pickDefaultHarness = useCallback(
@@ -219,17 +228,22 @@ export const UnboxPage: React.FC<UnboxPageProps> = ({
   }, [loadDesktopPermissions, onLoadSettings, onResetModels, onToast, t]);
 
   const requestPermissions = useCallback(
-    async (permissionId: string, openSettings: boolean) => {
+    async (permissionId: string, openSettings: boolean, reset = false) => {
       setPermBusyId(permissionId);
       setErr('');
+      if (permissionId !== 'all') {
+        attemptedPermsRef.current = { ...attemptedPermsRef.current, [permissionId]: true };
+        setAttemptedPerms(attemptedPermsRef.current);
+      }
       try {
         const res = await api<DesktopPermissionRequestResponse>('/api/desktop/permissions/request', {
           method: 'POST',
-          body: { target: 'local', permission: permissionId, openSettings },
+          body: { target: 'local', permission: permissionId, openSettings, ...(reset ? { reset: true } : {}) },
         });
         if (!mountedRef.current) return;
         if (res.items) setDeskPerms(res.items);
-        if (res.openedSettings) onToast(t('deskPermOpened'));
+        if (reset) onToast(t('deskPermResetDone'));
+        else if (res.openedSettings) onToast(t('deskPermOpened'));
         else if (res.prompted) onToast(t('deskPermPrompted'));
         schedulePermRefresh();
       } catch (e) {
@@ -240,6 +254,57 @@ export const UnboxPage: React.FC<UnboxPageProps> = ({
     },
     [onToast, schedulePermRefresh, t]
   );
+
+  const stopGuidedPermissions = useCallback(() => {
+    guidedChainRef.current = false;
+    setGuidedPermId('');
+  }, []);
+
+  const startGuidedPermissions = useCallback(async () => {
+    const pending = deskPerms.find(
+      (p) => p.status !== 'unsupported' && p.id !== 'full_disk_access' && p.status !== 'granted'
+    );
+    if (!pending) {
+      stopGuidedPermissions();
+      return;
+    }
+    guidedChainRef.current = true;
+    setGuidedPermId(pending.id);
+    const alreadyTried = Boolean(attemptedPermsRef.current[pending.id]);
+    await requestPermissions(pending.id, alreadyTried, false);
+  }, [deskPerms, requestPermissions, stopGuidedPermissions]);
+
+  useEffect(() => {
+    if (!open || safeStep !== 'permissions') {
+      stopGuidedPermissions();
+      return;
+    }
+    const id = window.setInterval(() => {
+      const hasUngranted = deskPerms.some(
+        (p) => p.status !== 'unsupported' && p.id !== 'full_disk_access' && p.status !== 'granted'
+      );
+      if (hasUngranted || guidedChainRef.current || Date.now() < permBoostUntilRef.current) {
+        void loadDesktopPermissions(true);
+      }
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [open, safeStep, deskPerms, loadDesktopPermissions, stopGuidedPermissions]);
+
+  useEffect(() => {
+    if (!guidedChainRef.current || !guidedPermId) return;
+    const current = deskPerms.find((p) => p.id === guidedPermId);
+    if (!current || current.status !== 'granted') return;
+    const next = deskPerms.find(
+      (p) => p.status !== 'unsupported' && p.id !== 'full_disk_access' && p.status !== 'granted'
+    );
+    if (!next) {
+      stopGuidedPermissions();
+      return;
+    }
+    setGuidedPermId(next.id);
+    const alreadyTried = Boolean(attemptedPermsRef.current[next.id]);
+    void requestPermissions(next.id, alreadyTried, false);
+  }, [deskPerms, guidedPermId, requestPermissions, stopGuidedPermissions]);
 
   const persistHarness = async () => {
     if (isJoinedPeerLocalSetup) return;
@@ -404,12 +469,16 @@ export const UnboxPage: React.FC<UnboxPageProps> = ({
                 <StepPermissions
                   t={t}
                   permissions={deskPerms}
+                  translocated={deskTranslocated}
                   loading={deskPermsLoading}
                   busy={busy}
                   busyPermId={permBusyId}
+                  guidedActiveId={guidedPermId}
+                  attemptedIds={attemptedPerms}
                   onRefresh={loadDesktopPermissions}
-                  onRequestAll={() => requestPermissions('all', false)}
-                  onRequestItem={(item, openSettings) => requestPermissions(item.id, openSettings)}
+                  onStartGuided={startGuidedPermissions}
+                  onStopGuided={stopGuidedPermissions}
+                  onRequestItem={(item, openSettings, reset) => requestPermissions(item.id, openSettings, Boolean(reset))}
                 />
               )}
               {safeStep === 'pair' && (

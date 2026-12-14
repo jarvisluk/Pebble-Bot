@@ -1398,6 +1398,7 @@ data class DesktopPermissionItem(
     val status: String,
     val canPrompt: Boolean? = null,
     val canOpenSettings: Boolean? = null,
+    val needsRestart: Boolean? = null,
 )
 
 @Serializable
@@ -1405,6 +1406,9 @@ data class DesktopPermissionsResp(
     val target: String? = null,
     val platform: String? = null,
     val items: List<DesktopPermissionItem>? = null,
+    val needsRestart: Boolean? = null,
+    val translocated: Boolean? = null,
+    val bundlePath: String? = null,
 )
 
 @Serializable
@@ -1412,6 +1416,8 @@ data class DesktopPermissionRequestResp(
     val ok: Boolean? = null,
     val prompted: Boolean? = null,
     val openedSettings: Boolean? = null,
+    val reset: Boolean? = null,
+    val needsRestart: Boolean? = null,
     val item: DesktopPermissionItem? = null,
     val items: List<DesktopPermissionItem>? = null,
 )

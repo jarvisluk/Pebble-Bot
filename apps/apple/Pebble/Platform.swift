@@ -2112,6 +2112,34 @@ func platformRelaunchPebbleApp() {
     #endif
 }
 
+@MainActor
+func platformCanHotReloadLocalDesktopDaemon(hub: HubStore, target: String) -> Bool {
+    #if os(macOS)
+    return hub.managedMode
+        && !hub.managedIsRemote
+        && hub.isLocalDesktopTarget(target)
+        && DesktopHostManager.shared.ready
+    #else
+    return false
+    #endif
+}
+
+@MainActor
+func platformHotReloadLocalDesktopDaemon() async -> Bool {
+    #if os(macOS)
+    return await DesktopHostManager.shared.reloadDaemonForPermissions()
+    #else
+    return false
+    #endif
+}
+
+@MainActor
+func platformRevealRunningAppInFinder() {
+    #if os(macOS)
+    NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])
+    #endif
+}
+
 let hubComposerMaxInputHeight: CGFloat = {
     #if canImport(AppKit)
     return 132

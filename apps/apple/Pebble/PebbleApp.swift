@@ -303,7 +303,7 @@ private struct MacWindowRootView: View {
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .hubOpenUnboxPermissions)) { _ in
-            if !isRegressionMode && !showSetup {
+            if !showSetup {
                 showMacPermsUnbox = true
             }
         }

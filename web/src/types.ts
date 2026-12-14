@@ -1211,18 +1211,24 @@ export interface DesktopPermissionItem {
   status: 'granted' | 'denied' | 'not_determined' | 'unsupported' | string;
   canPrompt?: boolean;
   canOpenSettings?: boolean;
+  needsRestart?: boolean;
 }
 
 export interface DesktopPermissionsResponse {
   target?: string;
   platform: string;
   items: DesktopPermissionItem[];
+  needsRestart?: boolean;
+  translocated?: boolean;
+  bundlePath?: string;
 }
 
 export interface DesktopPermissionRequestResponse {
   ok: boolean;
   prompted?: boolean;
   openedSettings?: boolean;
+  reset?: boolean;
+  needsRestart?: boolean;
   item: DesktopPermissionItem;
   items: DesktopPermissionItem[];
 }

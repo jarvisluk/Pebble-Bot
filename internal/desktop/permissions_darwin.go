@@ -68,12 +68,19 @@ static int bhAutomationSystemEventsStatus(int askIfNeeded) {
 import "C"
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"flag"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"runtime"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -84,7 +91,248 @@ const (
 	macPrivacyListenEvent   = "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent"
 	macPrivacyAutomation    = "x-apple.systempreferences:com.apple.preference.security?Privacy_Automation"
 	macPrivacyAllFiles      = "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles"
+
+	defaultMacAppBundleID = "local.pebble.desktop"
+	macPermProbeCacheTTL  = 450 * time.Millisecond
 )
+
+type macPermProbePayload struct {
+	ScreenRecording bool `json:"screenRecording"`
+	Accessibility   bool `json:"accessibility"`
+	Automation      int  `json:"automation"`
+}
+
+type macAppBundleInfo struct {
+	BundlePath   string
+	BundleID     string
+	Translocated bool
+}
+
+var (
+	reCFBundleIDPlist = regexp.MustCompile(`(?s)<key>\s*CFBundleIdentifier\s*</key>\s*<string>\s*([A-Za-z0-9._-]+)\s*</string>`)
+	reSafeBundleID    = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
+
+	macPermProbeCache struct {
+		mu      sync.Mutex
+		checked time.Time
+		payload macPermProbePayload
+		valid   bool
+	}
+
+	macPermPromptState struct {
+		mu     sync.Mutex
+		counts map[string]int
+	}
+)
+
+func invalidatePermissionProbeCache() {
+	macPermProbeCache.mu.Lock()
+	macPermProbeCache.checked = time.Time{}
+	macPermProbeCache.valid = false
+	macPermProbeCache.mu.Unlock()
+}
+
+func recordSessionPrompt(id string) int {
+	macPermPromptState.mu.Lock()
+	defer macPermPromptState.mu.Unlock()
+	if macPermPromptState.counts == nil {
+		macPermPromptState.counts = make(map[string]int)
+	}
+	macPermPromptState.counts[id]++
+	return macPermPromptState.counts[id]
+}
+
+func clearSessionPrompt(id string) {
+	macPermPromptState.mu.Lock()
+	defer macPermPromptState.mu.Unlock()
+	if macPermPromptState.counts == nil {
+		return
+	}
+	if id == "all" {
+		clear(macPermPromptState.counts)
+		return
+	}
+	delete(macPermPromptState.counts, id)
+}
+
+func sessionPromptCount(id string) int {
+	macPermPromptState.mu.Lock()
+	defer macPermPromptState.mu.Unlock()
+	if macPermPromptState.counts == nil {
+		return 0
+	}
+	return macPermPromptState.counts[id]
+}
+
+func parseBundleIDFromInfoPlist(raw []byte) string {
+	m := reCFBundleIDPlist.FindSubmatch(raw)
+	if len(m) < 2 {
+		return ""
+	}
+	id := strings.TrimSpace(string(m[1]))
+	if !reSafeBundleID.MatchString(id) {
+		return ""
+	}
+	return id
+}
+
+func isTranslocatedOrReadOnlyVolumePath(p string) bool {
+	if p == "" {
+		return false
+	}
+	clean := filepath.Clean(p)
+	return strings.HasPrefix(clean, "/Volumes/") || strings.Contains(clean, "/AppTranslocation/")
+}
+
+func detectMacAppBundleInfoFromPath(exePath string) macAppBundleInfo {
+	if strings.TrimSpace(exePath) == "" {
+		return macAppBundleInfo{}
+	}
+	clean := filepath.Clean(exePath)
+	if resolved, err := filepath.EvalSymlinks(clean); err == nil && resolved != "" {
+		clean = filepath.Clean(resolved)
+	}
+	cur := clean
+	for {
+		if strings.HasSuffix(strings.ToLower(cur), ".app") {
+			plistPath := filepath.Join(cur, "Contents", "Info.plist")
+			var bundleID string
+			if raw, err := os.ReadFile(plistPath); err == nil {
+				bundleID = parseBundleIDFromInfoPlist(raw)
+			}
+			if bundleID == "" {
+				bundleID = defaultMacAppBundleID
+			}
+			translocated := isTranslocatedOrReadOnlyVolumePath(cur) || isTranslocatedOrReadOnlyVolumePath(exePath)
+			return macAppBundleInfo{
+				BundlePath:   cur,
+				BundleID:     bundleID,
+				Translocated: translocated,
+			}
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur || parent == "." || parent == "/" {
+			break
+		}
+		cur = parent
+	}
+	return macAppBundleInfo{
+		Translocated: isTranslocatedOrReadOnlyVolumePath(exePath),
+	}
+}
+
+func detectCurrentMacAppBundleInfo() macAppBundleInfo {
+	exe, err := os.Executable()
+	if err != nil {
+		return macAppBundleInfo{}
+	}
+	return detectMacAppBundleInfoFromPath(exe)
+}
+
+func checkAutomationSystemEventsCode(ctx context.Context) int {
+	code := int(C.bhAutomationSystemEventsStatus(0))
+	if code != -600 {
+		return code
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	wctx, cancel := context.WithTimeout(ctx, 800*time.Millisecond)
+	_ = exec.CommandContext(wctx, "/usr/bin/open", "-g", "-j", "-b", "com.apple.systemevents").Run()
+	cancel()
+	for i := 0; i < 4; i++ {
+		time.Sleep(35 * time.Millisecond)
+		code = int(C.bhAutomationSystemEventsStatus(0))
+		if code != -600 {
+			break
+		}
+	}
+	return code
+}
+
+func runPlatformPermissionProbe(out io.Writer) int {
+	payload := macPermProbePayload{
+		ScreenRecording: C.bhScreenRecordingGranted() == 1,
+		Accessibility:   C.bhAccessibilityGranted() == 1,
+		Automation:      checkAutomationSystemEventsCode(context.Background()),
+	}
+	if err := json.NewEncoder(out).Encode(payload); err != nil {
+		return 1
+	}
+	return 0
+}
+
+func parsePermissionProbeOutput(raw []byte) (macPermProbePayload, bool) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return macPermProbePayload{}, false
+	}
+	if idx := bytes.LastIndexByte(trimmed, '{'); idx > 0 {
+		trimmed = trimmed[idx:]
+	}
+	var payload macPermProbePayload
+	if err := json.Unmarshal(trimmed, &payload); err != nil {
+		return macPermProbePayload{}, false
+	}
+	return payload, true
+}
+
+func isGoTestBinary(exe string) bool {
+	if flag.Lookup("test.v") != nil {
+		return true
+	}
+	base := strings.ToLower(filepath.Base(exe))
+	return strings.HasSuffix(base, ".test") || strings.HasSuffix(base, ".test.exe")
+}
+
+func cachedFreshScreenRecordingGranted() bool {
+	macPermProbeCache.mu.Lock()
+	defer macPermProbeCache.mu.Unlock()
+	return macPermProbeCache.valid && macPermProbeCache.payload.ScreenRecording
+}
+
+// probeFreshMacPermissions spawns a short-lived child process (`pebble __perm-probe`)
+// to read live TCC status without the long-lived daemon's per-process SkyLight/CoreGraphics
+// denial cache (notably CGPreflightScreenCaptureAccess).
+func probeFreshMacPermissions(ctx context.Context) (macPermProbePayload, bool) {
+	if os.Getenv("PEBBLE_PERM_PROBE_CHILD") == "1" {
+		return macPermProbePayload{}, false
+	}
+	exe, err := os.Executable()
+	if err != nil || strings.TrimSpace(exe) == "" || isGoTestBinary(exe) {
+		return macPermProbePayload{}, false
+	}
+	macPermProbeCache.mu.Lock()
+	if macPermProbeCache.valid && time.Since(macPermProbeCache.checked) < macPermProbeCacheTTL {
+		p := macPermProbeCache.payload
+		macPermProbeCache.mu.Unlock()
+		return p, true
+	}
+	macPermProbeCache.mu.Unlock()
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	pctx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+	defer cancel()
+
+	cmd := exec.CommandContext(pctx, exe, "__perm-probe")
+	cmd.Env = append(os.Environ(), "PEBBLE_PERM_PROBE_CHILD=1")
+	out, err := cmd.Output()
+	if err != nil {
+		return macPermProbePayload{}, false
+	}
+	payload, ok := parsePermissionProbeOutput(out)
+	if !ok {
+		return macPermProbePayload{}, false
+	}
+
+	macPermProbeCache.mu.Lock()
+	macPermProbeCache.payload = payload
+	macPermProbeCache.checked = time.Now()
+	macPermProbeCache.valid = true
+	macPermProbeCache.mu.Unlock()
+	return payload, true
+}
 
 func checkFullDiskAccessStatus() string {
 	home, err := os.UserHomeDir()
@@ -130,59 +378,92 @@ func mapAutomationStatus(code int) string {
 }
 
 func nativeScreenRecordingGranted() (granted bool, supported bool) {
-	return C.bhScreenRecordingGranted() == 1, true
+	if C.bhScreenRecordingGranted() == 1 {
+		return true, true
+	}
+	if cachedFreshScreenRecordingGranted() {
+		return true, true
+	}
+	return false, true
 }
 
-func platformPermissions(_ context.Context) []PermissionItem {
-	sr := "denied"
-	if C.bhScreenRecordingGranted() == 1 {
-		sr = "granted"
+func platformPermissions(ctx context.Context) []PermissionItem {
+	resp := platformPermissionsResponse(ctx)
+	if resp == nil {
+		return nil
 	}
-	ax := "denied"
-	if C.bhAccessibilityGranted() == 1 {
-		ax = "granted"
-	}
-	im := "not_determined"
-	switch C.bhInputMonitoringStatus() {
-	case 1:
-		im = "granted"
-	case 0:
-		im = "denied"
-	}
-	auto := mapAutomationStatus(int(C.bhAutomationSystemEventsStatus(0)))
-	fda := checkFullDiskAccessStatus()
+	return resp.Items
+}
 
-	return []PermissionItem{
+func platformPermissionsResponse(ctx context.Context) *PermissionsResponse {
+	inProcSR := C.bhScreenRecordingGranted() == 1
+	inProcAX := C.bhAccessibilityGranted() == 1
+	autoCode := checkAutomationSystemEventsCode(ctx)
+
+	liveSR := inProcSR
+	liveAX := inProcAX
+	srNeedsRestart := false
+	axNeedsRestart := false
+
+	if !inProcSR || !inProcAX {
+		if probe, ok := probeFreshMacPermissions(ctx); ok {
+			if !inProcSR && probe.ScreenRecording {
+				liveSR = true
+				srNeedsRestart = true
+			}
+			if !inProcAX && probe.Accessibility {
+				liveAX = true
+				axNeedsRestart = true
+			}
+			if autoCode != 0 && probe.Automation == 0 {
+				autoCode = 0
+			}
+		}
+	}
+
+	sr := "not_determined"
+	if liveSR {
+		sr = "granted"
+	} else if sessionPromptCount("screen_recording") > 0 {
+		sr = "denied"
+	}
+
+	ax := "not_determined"
+	if liveAX {
+		ax = "granted"
+	} else if sessionPromptCount("accessibility") > 0 {
+		ax = "denied"
+	}
+
+	auto := mapAutomationStatus(autoCode)
+	fda := checkFullDiskAccessStatus()
+	bundle := detectCurrentMacAppBundleInfo()
+
+	items := []PermissionItem{
 		{
 			ID:              "screen_recording",
 			Name:            "Screen Recording",
 			Description:     "Capture this device's desktop screen for live remote desktop preview.",
 			Status:          sr,
-			CanPrompt:       true,
+			CanPrompt:       !liveSR,
 			CanOpenSettings: true,
+			NeedsRestart:    srNeedsRestart,
 		},
 		{
 			ID:              "accessibility",
 			Name:            "Accessibility",
-			Description:     "Inject remote mouse, scroll, and keyboard input and inspect desktop windows.",
+			Description:     "Control mouse, scroll, keyboard shortcuts, and desktop windows remotely.",
 			Status:          ax,
-			CanPrompt:       true,
+			CanPrompt:       !liveAX,
 			CanOpenSettings: true,
-		},
-		{
-			ID:              "input_monitoring",
-			Name:            "Input Monitoring",
-			Description:     "Inject remote keyboard events and pass through keyboard shortcuts.",
-			Status:          im,
-			CanPrompt:       true,
-			CanOpenSettings: true,
+			NeedsRestart:    axNeedsRestart,
 		},
 		{
 			ID:              "automation",
 			Name:            "Automation (System Events)",
 			Description:     "Focus applications, list desktop windows, and run AppleScript automation.",
 			Status:          auto,
-			CanPrompt:       true,
+			CanPrompt:       auto != "granted",
 			CanOpenSettings: true,
 		},
 		{
@@ -194,12 +475,71 @@ func platformPermissions(_ context.Context) []PermissionItem {
 			CanOpenSettings: true,
 		},
 	}
+
+	return &PermissionsResponse{
+		Platform:     runtime.GOOS,
+		Items:        items,
+		NeedsRestart: srNeedsRestart || axNeedsRestart,
+		Translocated: bundle.Translocated,
+		BundlePath:   bundle.BundlePath,
+	}
 }
 
 func openMacSystemSettings(uri string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	return exec.CommandContext(ctx, "/usr/bin/open", uri).Run()
+}
+
+func tccServiceForPermissionID(id string) string {
+	switch id {
+	case "screen_recording":
+		return "ScreenCapture"
+	case "accessibility":
+		return "Accessibility"
+	case "automation":
+		return "AppleEvents"
+	case "input_monitoring":
+		return "ListenEvent"
+	default:
+		return ""
+	}
+}
+
+func resetMacTCCService(ctx context.Context, id string) bool {
+	bundle := detectCurrentMacAppBundleInfo()
+	bundleID := bundle.BundleID
+	if bundleID == "" {
+		bundleID = defaultMacAppBundleID
+	}
+	if !reSafeBundleID.MatchString(bundleID) {
+		return false
+	}
+	var services []string
+	if id == "all" {
+		services = []string{"ScreenCapture", "Accessibility", "AppleEvents"}
+	} else if svc := tccServiceForPermissionID(id); svc != "" {
+		services = []string{svc}
+	}
+	if len(services) == 0 {
+		return false
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	didReset := false
+	for _, svc := range services {
+		rctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		err := exec.CommandContext(rctx, "/usr/bin/tccutil", "reset", svc, bundleID).Run()
+		cancel()
+		if err == nil {
+			didReset = true
+		}
+	}
+	clearSessionPrompt(id)
+	invalidateAccessibilityCache()
+	invalidatePermissionProbeCache()
+	return didReset
 }
 
 func triggerAutomationSystemEventsPrompt(ctx context.Context) error {
@@ -222,59 +562,90 @@ func triggerAutomationTimed(wait time.Duration) (timedOut bool, err error) {
 	}
 }
 
-func requestPlatformPermission(ctx context.Context, id string, openSettings bool) (*PermissionRequestResult, error) {
-	id = strings.ToLower(strings.TrimSpace(id))
-	var uri string
+func privacyURIForPermissionID(id string) (string, error) {
 	switch id {
 	case "all":
-		uri = macPrivacyRoot
+		return macPrivacyRoot, nil
 	case "screen_recording":
-		uri = macPrivacyScreenCapture
+		return macPrivacyScreenCapture, nil
 	case "accessibility":
-		uri = macPrivacyAccessibility
+		return macPrivacyAccessibility, nil
 	case "input_monitoring":
-		uri = macPrivacyListenEvent
+		return macPrivacyListenEvent, nil
 	case "automation":
-		uri = macPrivacyAutomation
+		return macPrivacyAutomation, nil
 	case "full_disk_access":
-		uri = macPrivacyAllFiles
+		return macPrivacyAllFiles, nil
 	default:
-		return nil, fmt.Errorf("unknown permission id %q", id)
+		return "", fmt.Errorf("unknown permission id %q", id)
+	}
+}
+
+func firstPendingRemotePermissionID(items []PermissionItem) string {
+	for _, want := range []string{"screen_recording", "accessibility", "automation"} {
+		for _, it := range items {
+			if it.ID == want && it.Status != "granted" {
+				return want
+			}
+		}
+	}
+	return ""
+}
+
+func requestPlatformPermission(ctx context.Context, opts PermissionRequestOptions) (*PermissionRequestResult, error) {
+	id := strings.ToLower(strings.TrimSpace(opts.ID))
+	uri, err := privacyURIForPermissionID(id)
+	if err != nil {
+		return nil, err
+	}
+
+	didReset := false
+	if opts.Reset {
+		didReset = resetMacTCCService(ctx, id)
+	}
+
+	targetID := id
+	if id == "all" && !opts.OpenSettings {
+		snap := platformPermissionsResponse(ctx)
+		if next := firstPendingRemotePermissionID(snap.Items); next != "" {
+			targetID = next
+			if nextURI, uerr := privacyURIForPermissionID(next); uerr == nil {
+				uri = nextURI
+			}
+		} else {
+			return &PermissionRequestResult{
+				OK:           true,
+				Reset:        didReset,
+				NeedsRestart: snap.NeedsRestart,
+				Items:        snap.Items,
+			}, nil
+		}
 	}
 
 	prompted := false
 	opened := false
-	if !openSettings {
-		switch id {
-		case "all":
-			if C.bhScreenRecordingGranted() == 0 {
-				_ = C.bhRequestScreenRecording()
-				prompted = true
-			}
-			if C.bhAccessibilityGranted() == 0 {
-				_ = C.bhRequestAccessibility()
-				prompted = true
-			}
-			if C.bhInputMonitoringStatus() == -1 {
-				_ = C.bhRequestInputMonitoring()
-				prompted = true
-			}
-			if int(C.bhAutomationSystemEventsStatus(0)) == -1744 {
-				_, _ = triggerAutomationTimed(600 * time.Millisecond)
-				prompted = true
-			}
+	if !opts.OpenSettings {
+		switch targetID {
 		case "screen_recording":
+			attempt := recordSessionPrompt("screen_recording")
 			granted := C.bhRequestScreenRecording()
 			prompted = true
-			if granted == 0 {
+			if granted == 0 && (attempt >= 2 || opts.Reset) {
 				if err := openMacSystemSettings(uri); err != nil {
 					return nil, err
 				}
 				opened = true
 			}
 		case "accessibility":
-			C.bhRequestAccessibility()
+			attempt := recordSessionPrompt("accessibility")
+			granted := C.bhRequestAccessibility()
 			prompted = true
+			if granted == 0 && (attempt >= 2 || opts.Reset) {
+				if err := openMacSystemSettings(uri); err != nil {
+					return nil, err
+				}
+				opened = true
+			}
 		case "input_monitoring":
 			if C.bhInputMonitoringStatus() == 0 {
 				if err := openMacSystemSettings(uri); err != nil {
@@ -292,8 +663,9 @@ func requestPlatformPermission(ctx context.Context, id string, openSettings bool
 				}
 			}
 		case "automation":
-			st := int(C.bhAutomationSystemEventsStatus(0))
-			if st == -1743 {
+			recordSessionPrompt("automation")
+			st := checkAutomationSystemEventsCode(ctx)
+			if st == -1743 && !opts.Reset {
 				if err := openMacSystemSettings(uri); err != nil {
 					return nil, err
 				}
@@ -316,16 +688,18 @@ func requestPlatformPermission(ctx context.Context, id string, openSettings bool
 			opened = true
 		}
 	} else {
+		recordSessionPrompt(targetID)
 		if err := openMacSystemSettings(uri); err != nil {
 			return nil, err
 		}
 		opened = true
 	}
 
-	items := platformPermissions(ctx)
+	invalidatePermissionProbeCache()
+	resp := platformPermissionsResponse(ctx)
 	var cur PermissionItem
-	for _, it := range items {
-		if strings.EqualFold(it.ID, id) {
+	for _, it := range resp.Items {
+		if strings.EqualFold(it.ID, targetID) {
 			cur = it
 			break
 		}
@@ -334,7 +708,9 @@ func requestPlatformPermission(ctx context.Context, id string, openSettings bool
 		OK:             true,
 		Prompted:       prompted,
 		OpenedSettings: opened,
+		Reset:          didReset,
+		NeedsRestart:   resp.NeedsRestart,
 		Item:           cur,
-		Items:          items,
+		Items:          resp.Items,
 	}, nil
 }

@@ -4,31 +4,38 @@ import type { DesktopPermissionItem } from '../../types';
 interface StepPermissionsProps {
   t: (k: string, vars?: Record<string, string | number>) => string;
   permissions: DesktopPermissionItem[];
+  translocated?: boolean;
   loading: boolean;
   busy: boolean;
   busyPermId: string;
-  onRefresh: () => Promise<void>;
-  onRequestAll: () => Promise<void>;
-  onRequestItem: (item: DesktopPermissionItem, openSettings: boolean) => Promise<void>;
+  guidedActiveId?: string;
+  attemptedIds?: Record<string, boolean>;
+  onRefresh: (silent?: boolean) => Promise<void>;
+  onStartGuided: () => Promise<void>;
+  onStopGuided: () => void;
+  onRequestItem: (item: DesktopPermissionItem, openSettings: boolean, reset?: boolean) => Promise<void>;
 }
 
 export const StepPermissions: React.FC<StepPermissionsProps> = ({
   t,
   permissions,
+  translocated = false,
   loading,
   busy,
   busyPermId,
+  guidedActiveId = '',
+  attemptedIds = {},
   onRefresh,
-  onRequestAll,
+  onStartGuided,
+  onStopGuided,
   onRequestItem,
 }) => {
-  const [detailsOpen, setDetailsOpen] = useState(false);
   const [advancedOpen, setAdvancedOpen] = useState(false);
 
   useEffect(() => {
     const refreshIfVisible = () => {
       if (document.visibilityState === 'visible') {
-        void onRefresh();
+        void onRefresh(true);
       }
     };
     window.addEventListener('focus', refreshIfVisible);
@@ -50,45 +57,91 @@ export const StepPermissions: React.FC<StepPermissionsProps> = ({
 
   const remoteGranted = remoteItems.filter((p) => p.status === 'granted').length;
   const allRemoteGranted = remoteItems.length > 0 && remoteGranted === remoteItems.length;
-  const hasPromptableRemote = remoteItems.some((p) => p.canPrompt && p.status !== 'granted');
+  const hasPendingRemote = remoteItems.some((p) => (p.canPrompt || p.canOpenSettings) && p.status !== 'granted');
+  const guidedItem = guidedActiveId ? remoteItems.find((p) => p.id === guidedActiveId) : undefined;
 
-  const renderDetailRow = (perm: DesktopPermissionItem) => {
+  const renderPermissionRow = (perm: DesktopPermissionItem, isRemote: boolean) => {
     const granted = perm.status === 'granted';
     const isBusy = busy || busyPermId === perm.id || busyPermId === 'all';
     const permName = permText(`deskPermName_${perm.id}`, perm.name);
     const permDesc = permText(`deskPermDesc_${perm.id}`, perm.description);
+    const capPurpose = isRemote ? permText(`ubPermCap_${perm.id}`, '') : '';
+    const attempted = Boolean(attemptedIds[perm.id]);
+    const canReset = isRemote && !granted && attempted;
+    const isGuidedTarget = Boolean(guidedActiveId) && guidedActiveId === perm.id && !granted;
+    const preferDirectSettings = attempted || perm.status === 'denied';
 
     return (
-      <div key={perm.id} className="unbox-perm-detail-row">
+      <div key={perm.id} className={`unbox-perm-detail-row${granted ? ' ok' : ''}`}>
         <div className="unbox-perm-info">
           <div className="desk-perm-head">
-            <span className="unbox-item-name">{permName}</span>
-            <span className={`mp${granted ? ' ok' : ''}`}>
-              {granted ? t('ubPermEnabled') : t('ubPermNotEnabled')}
+            <span className="unbox-item-name">
+              {permName}
+              {capPurpose && <span className="unbox-perm-cap-purpose"> · {capPurpose}</span>}
+            </span>
+            <span className={`st-ind${granted ? ' ok' : isGuidedTarget ? ' warn' : ' mute'}`}>
+              <span className="st-dot" aria-hidden="true" />
+              {granted ? t('ubPermEnabled') : isGuidedTarget ? t('ubPermAutoDetecting') : t('ubPermNotEnabled')}
             </span>
           </div>
-          <div className="unbox-perm-desc">{permDesc}</div>
+          {!granted && <div className="unbox-perm-desc">{permDesc}</div>}
+          {canReset && <div className="unbox-perm-reset-hint">{t('deskPermResetHint')}</div>}
         </div>
         {!granted && (
           <div className="desk-perm-acts">
-            {perm.canPrompt && (
-              <button
-                type="button"
-                className="mp go"
-                disabled={isBusy}
-                onClick={() => void onRequestItem(perm, false)}
-              >
-                {t('deskPermRequest')}
-              </button>
+            {perm.canPrompt && !preferDirectSettings ? (
+              <>
+                <button
+                  type="button"
+                  className="mp go"
+                  disabled={isBusy}
+                  onClick={() => void onRequestItem(perm, false)}
+                >
+                  {t('ubPermEnableBtn')}
+                </button>
+                {perm.canOpenSettings && isRemote && (
+                  <button
+                    type="button"
+                    className="mp"
+                    disabled={isBusy}
+                    onClick={() => void onRequestItem(perm, true)}
+                  >
+                    {t('deskPermOpenSettings')}
+                  </button>
+                )}
+              </>
+            ) : (
+              <>
+                {perm.canOpenSettings && (
+                  <button
+                    type="button"
+                    className="mp go"
+                    disabled={isBusy}
+                    onClick={() => void onRequestItem(perm, true)}
+                  >
+                    {t('deskPermOpenSettings')}
+                  </button>
+                )}
+                {perm.canPrompt && isRemote && (
+                  <button
+                    type="button"
+                    className="mp"
+                    disabled={isBusy}
+                    onClick={() => void onRequestItem(perm, false)}
+                  >
+                    {t('deskPermRequest')}
+                  </button>
+                )}
+              </>
             )}
-            {perm.canOpenSettings && (
+            {canReset && (
               <button
                 type="button"
                 className="mp"
                 disabled={isBusy}
-                onClick={() => void onRequestItem(perm, true)}
+                onClick={() => void onRequestItem(perm, false, true)}
               >
-                {t('deskPermOpenSettings')}
+                {t('deskPermResetRetry')}
               </button>
             )}
           </div>
@@ -103,77 +156,67 @@ export const StepPermissions: React.FC<StepPermissionsProps> = ({
         <span className="set-card-desc">{t('ubPermNoNeedBanner')}</span>
       </div>
 
+      {translocated && (
+        <div className="note unbox-perm-warn">
+          <strong>{t('ubPermTranslocatedTitle')}</strong>
+          <span className="set-card-desc">{t('ubPermTranslocatedDesc')}</span>
+        </div>
+      )}
+
       {remoteItems.length > 0 && (
         <section className="unbox-perm-card">
           <div className="row-between row-wrap">
             <div className="row-inline row-wrap">
               <strong>{t('ubPermRemoteTitle')}</strong>
-              <span className={`mp${allRemoteGranted ? ' ok' : ''}`}>
+              <span className={`st-ind${allRemoteGranted ? ' ok' : ' mute'}`}>
+                <span className="st-dot" aria-hidden="true" />
                 {allRemoteGranted
                   ? t('ubPermRemoteAllReady')
                   : t('ubPermRemoteProgress', { granted: remoteGranted, total: remoteItems.length })}
               </span>
             </div>
-            <button
-              type="button"
-              id="ubPermRefresh"
-              className="mp"
-              disabled={loading || busy}
-              onClick={() => void onRefresh()}
-            >
-              {loading ? t('loading') : t('refresh')}
-            </button>
-          </div>
-
-          <p className="unbox-perm-desc">{t('ubPermRemoteDesc')}</p>
-
-          <div className="unbox-perm-caps">
-            {remoteItems.map((perm) => {
-              const granted = perm.status === 'granted';
-              const permName = permText(`deskPermName_${perm.id}`, perm.name);
-              const capPurpose = permText(`ubPermCap_${perm.id}`, '');
-              return (
-                <div key={perm.id} className={`unbox-perm-cap${granted ? ' on' : ''}`}>
-                  <span className="unbox-perm-cap-dot" aria-hidden="true" />
-                  <span className="unbox-perm-cap-name">{permName}</span>
-                  {capPurpose && <span className="unbox-perm-cap-purpose">· {capPurpose}</span>}
-                </div>
-              );
-            })}
-          </div>
-
-          <div className="row-between row-wrap">
             <div className="row-inline-sm">
-              {hasPromptableRemote && (
+              {!guidedItem && !allRemoteGranted && hasPendingRemote && (
                 <button
                   type="button"
                   id="ubPermRequestAll"
                   className="mp go"
                   disabled={busy || Boolean(busyPermId)}
-                  onClick={() => {
-                    setDetailsOpen(true);
-                    void onRequestAll();
-                  }}
+                  onClick={() => void onStartGuided()}
                 >
                   {t('ubPermRemoteEnableBtn')}
                 </button>
               )}
               <button
                 type="button"
-                id="ubPermDetailsToggle"
+                id="ubPermRefresh"
                 className="mp"
-                onClick={() => setDetailsOpen((v) => !v)}
+                disabled={loading || busy}
+                onClick={() => void onRefresh(false)}
               >
-                {detailsOpen ? t('ubPermHideDetails') : t('ubPermShowDetails')}
+                {loading ? t('loading') : t('refresh')}
               </button>
             </div>
           </div>
 
-          {detailsOpen && (
-            <div id="ubPermsList" className="unbox-perm-details">
-              {remoteItems.map(renderDetailRow)}
+          <p className="unbox-perm-desc">{t('ubPermRemoteDesc')}</p>
+
+          {guidedItem && (
+            <div className="unbox-perm-guided-bar">
+              <span className="unbox-perm-guided-txt">
+                {t('ubPermGuidedActive', {
+                  name: permText(`deskPermName_${guidedItem.id}`, guidedItem.name),
+                })}
+              </span>
+              <button type="button" className="mp" onClick={onStopGuided}>
+                {t('ubPermGuidedStop')}
+              </button>
             </div>
           )}
+
+          <div id="ubPermsList" className="unbox-perm-details">
+            {remoteItems.map((perm) => renderPermissionRow(perm, true))}
+          </div>
         </section>
       )}
 
@@ -193,7 +236,11 @@ export const StepPermissions: React.FC<StepPermissionsProps> = ({
               {advancedOpen ? t('ubCollapseConfig') : t('ubExpandConfig')}
             </button>
           </div>
-          {advancedOpen && <div className="unbox-perm-details">{advancedItems.map(renderDetailRow)}</div>}
+          {advancedOpen && (
+            <div className="unbox-perm-details">
+              {advancedItems.map((perm) => renderPermissionRow(perm, false))}
+            </div>
+          )}
         </section>
       )}
     </div>

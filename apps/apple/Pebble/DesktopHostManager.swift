@@ -60,6 +60,7 @@ final class DesktopHostManager {
     @ObservationIgnored private var sseTask: Task<Void, Never>?
     @ObservationIgnored private var starting = false
     @ObservationIgnored private var terminatingForUpdate = false
+    @ObservationIgnored private var reloadingDaemon = false
 
     private init() {
         if !Self.hasCustomDataDirEnv {
@@ -128,7 +129,7 @@ final class DesktopHostManager {
                     self.hasReceivedStatus = false
                     self.starting = false
                     self.daemonProtocol = 0
-                    if p.terminationStatus != 0 && !self.terminatingForUpdate {
+                    if p.terminationStatus != 0 && !self.terminatingForUpdate && !self.reloadingDaemon {
                         self.daemonError = L.t("macDaemonExited", ["code": p.terminationStatus])
                     }
                 }
@@ -386,23 +387,61 @@ final class DesktopHostManager {
         NSWorkspace.shared.open(URL(fileURLWithPath: dir, isDirectory: true))
     }
 
-    func fetchHostPermissions() async -> [DesktopPermissionItem] {
-        guard let data = try? await controlRequest("/control/permissions"),
-              let resp = try? JSONDecoder().decode(DesktopPermissionsResp.self, from: data) else {
-            return []
+    func fetchHostPermissionsResponse() async -> DesktopPermissionsResp? {
+        guard let data = try? await controlRequest("/control/permissions") else {
+            return nil
         }
-        return resp.items ?? []
+        return try? JSONDecoder().decode(DesktopPermissionsResp.self, from: data)
     }
 
-    func requestHostPermission(_ permissionId: String, openSettings: Bool) async -> DesktopPermissionRequestResp? {
+    func fetchHostPermissions() async -> [DesktopPermissionItem] {
+        await fetchHostPermissionsResponse()?.items ?? []
+    }
+
+    func requestHostPermission(_ permissionId: String, openSettings: Bool, reset: Bool = false) async -> DesktopPermissionRequestResp? {
+        var body: [String: Any] = ["permission": permissionId, "openSettings": openSettings]
+        if reset {
+            body["reset"] = true
+        }
         guard let data = try? await controlRequest(
             "/control/permissions/request",
             method: "POST",
-            body: ["permission": permissionId, "openSettings": openSettings]
+            body: body
         ) else {
             return nil
         }
         return try? JSONDecoder().decode(DesktopPermissionRequestResp.self, from: data)
+    }
+
+    func waitUntilReady(maxWaitMs: Int = 2000) async -> Bool {
+        if ready { return true }
+        if process == nil && !starting {
+            startDaemonIfNeeded()
+        }
+        var elapsed = 0
+        while !ready && elapsed < maxWaitMs {
+            if Task.isCancelled { return ready }
+            try? await Task.sleep(for: .milliseconds(80))
+            elapsed += 80
+        }
+        return ready
+    }
+
+    /// Hot-restarts the `host-daemon` sidecar without closing the SwiftUI window so per-process
+    /// SkyLight/CoreGraphics TCC caches (`CGPreflightScreenCaptureAccess`) immediately pick up newly granted permissions.
+    func reloadDaemonForPermissions() async -> Bool {
+        guard !reloadingDaemon else { return ready }
+        reloadingDaemon = true
+        defer { reloadingDaemon = false }
+        daemonError = ""
+        stopDaemon()
+        try? await Task.sleep(for: .milliseconds(80))
+        startDaemonIfNeeded()
+        let ok = await waitUntilReady(maxWaitMs: 3000)
+        if ok {
+            await refreshStatus()
+        }
+        return ok
     }
 
     func shutdown() {

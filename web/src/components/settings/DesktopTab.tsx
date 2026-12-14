@@ -60,6 +60,8 @@ export const DesktopTab: React.FC<DesktopTabProps> = ({
   const [deskPerms, setDeskPerms] = useState<DesktopPermissionItem[]>([]);
   const [deskPermsLoading, setDeskPermsLoading] = useState(false);
   const [permBusyId, setPermBusyId] = useState('');
+  const [attemptedPerms, setAttemptedPerms] = useState<Record<string, boolean>>({});
+  const [permPollUntil, setPermPollUntil] = useState(0);
   const [deskPermErr, setDeskPermErr] = useState('');
 
   const [localDeskEngine, setLocalDeskEngine] = useState('');
@@ -227,20 +229,32 @@ export const DesktopTab: React.FC<DesktopTabProps> = ({
     return () => window.removeEventListener('focus', onFocus);
   }, [active, permTarget, loadDesktopPermissions, refreshDesktopTab]);
 
-  const handleRequestPermission = async (item: DesktopPermissionItem, openSettings: boolean) => {
+  useEffect(() => {
+    if (!active || permPollUntil <= Date.now()) return;
+    const id = window.setInterval(() => {
+      if (Date.now() >= permPollUntil) {
+        window.clearInterval(id);
+        return;
+      }
+      void loadDesktopPermissions(permTarget);
+    }, 1100);
+    return () => window.clearInterval(id);
+  }, [active, permPollUntil, permTarget, loadDesktopPermissions]);
+
+  const handleRequestPermission = async (item: DesktopPermissionItem, openSettings: boolean, reset = false) => {
     setPermBusyId(item.id);
     setDeskPermErr('');
+    setAttemptedPerms((prev) => ({ ...prev, [item.id]: true }));
     try {
       const res = await api<DesktopPermissionRequestResponse>('/api/desktop/permissions/request', {
         method: 'POST',
-        body: { target: permTarget, permission: item.id, openSettings },
+        body: { target: permTarget, permission: item.id, openSettings, ...(reset ? { reset: true } : {}) },
       });
       if (res.items) setDeskPerms(res.items);
-      if (res.openedSettings) onToast(t('deskPermOpened'));
+      if (reset) onToast(t('deskPermResetDone'));
+      else if (res.openedSettings) onToast(t('deskPermOpened'));
       else if (res.prompted) onToast(t('deskPermPrompted'));
-      window.setTimeout(() => {
-        void loadDesktopPermissions(permTarget);
-      }, 1500);
+      setPermPollUntil(Date.now() + 45_000);
     } catch (e) {
       if (e instanceof Error && e.message !== 'unauthorized') setDeskPermErr(e.message);
     } finally {
@@ -374,6 +388,11 @@ export const DesktopTab: React.FC<DesktopTabProps> = ({
             const isBusy = permBusyId === perm.id;
             const permName = permText(`deskPermName_${perm.id}`, perm.name);
             const permDesc = permText(`deskPermDesc_${perm.id}`, perm.description);
+            const canReset =
+              perm.status !== 'granted' &&
+              perm.status !== 'unsupported' &&
+              perm.id !== 'full_disk_access' &&
+              Boolean(attemptedPerms[perm.id]);
             return (
               <div key={perm.id} className="node-row desk-perm-row">
                 <div className="desk-perm-info">
@@ -385,6 +404,7 @@ export const DesktopTab: React.FC<DesktopTabProps> = ({
                     </span>
                   </div>
                   {perm.status !== 'granted' && <div className="meta">{permDesc}</div>}
+                  {canReset && <div className="unbox-perm-reset-hint">{t('deskPermResetHint')}</div>}
                 </div>
                 <div className="desk-perm-acts">
                   {perm.canPrompt && perm.status !== 'granted' && (
@@ -405,6 +425,16 @@ export const DesktopTab: React.FC<DesktopTabProps> = ({
                       onClick={() => void handleRequestPermission(perm, true)}
                     >
                       {t('deskPermOpenSettings')}
+                    </button>
+                  )}
+                  {canReset && (
+                    <button
+                      type="button"
+                      className="mp"
+                      disabled={isBusy}
+                      onClick={() => void handleRequestPermission(perm, false, true)}
+                    >
+                      {t('deskPermResetRetry')}
                     </button>
                   )}
                 </div>

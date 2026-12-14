@@ -845,6 +845,7 @@ func (s *HTTPServer) handleDesktopPermissionRequest(w http.ResponseWriter, r *ht
 		Target       string `json:"target"`
 		Permission   string `json:"permission"`
 		OpenSettings bool   `json:"openSettings"`
+		Reset        bool   `json:"reset"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&body); err != nil || strings.TrimSpace(body.Permission) == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "permission is required"})
@@ -863,7 +864,11 @@ func (s *HTTPServer) handleDesktopPermissionRequest(w http.ResponseWriter, r *ht
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return
 		}
-		rp, err := eng.RequestPermission(ctx, body.Permission, body.OpenSettings)
+		rp, err := eng.RequestPermissionWithOptions(ctx, desktop.PermissionRequestOptions{
+			ID:           body.Permission,
+			OpenSettings: body.OpenSettings,
+			Reset:        body.Reset,
+		})
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return
@@ -875,6 +880,7 @@ func (s *HTTPServer) handleDesktopPermissionRequest(w http.ResponseWriter, r *ht
 		reqBody := map[string]any{
 			"permission":   body.Permission,
 			"openSettings": body.OpenSettings,
+			"reset":        body.Reset,
 		}
 		if spec.VirtualSlot != "" {
 			reqBody["slot"] = spec.VirtualSlot
@@ -900,6 +906,7 @@ func (s *HTTPServer) handleDesktopPermissionRequest(w http.ResponseWriter, r *ht
 		if err := s.callRemoteDesktop(ctx, spec.NodeID, "desktop_permission_request", withSlotArg(map[string]any{
 			"permission":   body.Permission,
 			"openSettings": body.OpenSettings,
+			"reset":        body.Reset,
 		}, spec.VirtualSlot), 10*time.Second, &res); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return

@@ -39,6 +39,9 @@ struct MacUnboxFlowView: View {
             if step == .permissions {
                 UnboxPermissionsView(
                     onBack: stepIndex > 0 ? { step = steps[stepIndex - 1] } : nil,
+                    onSkip: { Task { await finish() } },
+                    continueTitleKey: stepIndex + 1 < steps.count ? "ubNext" : "ubFinish",
+                    footerInWizard: true,
                     onDone: {
                         if stepIndex + 1 < steps.count {
                             step = steps[stepIndex + 1]
