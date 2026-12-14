@@ -45,6 +45,7 @@ struct StageTaskView: View {
     @State private var isPinnedToBottom = true
     @State private var awayFromBottom = false
     @State private var jumpToBottomSeq = 0
+    @State private var scrollEdgeCmd: HubScrollEdgeCommand? = nil
     @State private var isJumpingToLatest = false
     @State private var jumpSettleTask: Task<Void, Never>?
     @State private var feedbackCount = 0
@@ -668,6 +669,7 @@ struct StageTaskView: View {
 
                         Color.clear.frame(height: 1).id("__subchat_bottom__")
                     }
+                    .scrollTargetLayout()
                     .frame(maxWidth: 760, alignment: .leading)
                     .padding(16)
                     .frame(maxWidth: .infinity)
@@ -677,6 +679,7 @@ struct StageTaskView: View {
                 .hubDismissKeyboardOnTap()
                 .hubSmoothScrollToBottom(
                     trigger: jumpToBottomSeq,
+                    edgeCommand: scrollEdgeCmd,
                     reduceMotion: reduceMotion,
                     bottomId: "__subchat_bottom__",
                     fallbackProxy: proxy
@@ -694,7 +697,7 @@ struct StageTaskView: View {
                     },
                     onContentHeightChanged: {
                         if isPinnedToBottom && !isJumpingToLatest {
-                            proxy.scrollTo("__subchat_bottom__", anchor: .bottom)
+                            scrollEdgeCmd = HubScrollEdgeCommand(seq: (scrollEdgeCmd?.seq ?? 0) + 1, edge: .bottom, animated: false)
                         }
                     },
                     onScrollZoneChanged: { zone in
@@ -747,24 +750,20 @@ struct StageTaskView: View {
                 }
                 .onChange(of: items.count) { _, _ in
                     guard isPinnedToBottom && !isJumpingToLatest else { return }
-                    withAnimation(reduceMotion ? .easeOut(duration: 0.12) : .easeOut(duration: 0.18)) {
-                        proxy.scrollTo("__subchat_bottom__", anchor: .bottom)
-                    }
+                    scrollEdgeCmd = HubScrollEdgeCommand(seq: (scrollEdgeCmd?.seq ?? 0) + 1, edge: .bottom, animated: !reduceMotion)
                 }
                 .onChange(of: hub.taskEvents[taskId]?.count) { _, _ in
                     guard isPinnedToBottom && !isJumpingToLatest else { return }
-                    withAnimation(reduceMotion ? .easeOut(duration: 0.10) : .easeOut(duration: 0.16)) {
-                        proxy.scrollTo("__subchat_bottom__", anchor: .bottom)
-                    }
+                    scrollEdgeCmd = HubScrollEdgeCommand(seq: (scrollEdgeCmd?.seq ?? 0) + 1, edge: .bottom, animated: !reduceMotion)
                 }
                 .onChange(of: liveTool) { _, _ in
                     if running && isPinnedToBottom && !isJumpingToLatest {
-                        proxy.scrollTo("__subchat_bottom__", anchor: .bottom)
+                        scrollEdgeCmd = HubScrollEdgeCommand(seq: (scrollEdgeCmd?.seq ?? 0) + 1, edge: .bottom, animated: false)
                     }
                 }
                 .onChange(of: liveStream) { _, _ in
                     if isPinnedToBottom && !isJumpingToLatest {
-                        proxy.scrollTo("__subchat_bottom__", anchor: .bottom)
+                        scrollEdgeCmd = HubScrollEdgeCommand(seq: (scrollEdgeCmd?.seq ?? 0) + 1, edge: .bottom, animated: false)
                     }
                 }
                 .onDisappear {

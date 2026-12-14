@@ -149,6 +149,21 @@ enum ChatSearchLogic {
         min(360, max(200, viewport * 0.45))
     }
 
+    static func distanceToBottom(
+        contentSizeHeight: Double,
+        visibleRectMaxY: Double,
+        bottomInset: Double
+    ) -> Double {
+        max(0, contentSizeHeight - (visibleRectMaxY - bottomInset))
+    }
+
+    static func bottomScrollTargetY(
+        contentSizeHeight: Double,
+        containerHeight: Double
+    ) -> Double {
+        max(0, contentSizeHeight - containerHeight)
+    }
+
     static func scrollZone(distance: Double, viewport: Double) -> ScrollZone {
         if distance < nearBottomThreshold { return .nearBottom }
         if distance > farThreshold(viewport: viewport) { return .far }
@@ -165,6 +180,21 @@ enum ChatSearchLogic {
         let heightGrew = nextHeightBucket > prevHeightBucket
         let offsetMovedUp = nextOffsetBucket < prevOffsetBucket
         return heightGrew && !userScrolling && !offsetMovedUp
+    }
+
+    static func isPassiveViewportShrink(
+        prevViewportBucket: Int,
+        nextViewportBucket: Int,
+        prevBottomInsetBucket: Int = 0,
+        nextBottomInsetBucket: Int = 0,
+        prevOffsetBucket: Int,
+        nextOffsetBucket: Int,
+        userScrolling: Bool
+    ) -> Bool {
+        let viewportShrank = (prevViewportBucket > 0 && nextViewportBucket < prevViewportBucket) ||
+            (prevBottomInsetBucket > 0 && nextBottomInsetBucket > prevBottomInsetBucket)
+        let offsetMovedUp = nextOffsetBucket < prevOffsetBucket
+        return viewportShrank && !userScrolling && !offsetMovedUp
     }
 
     static func nextAwayFromBottom(current: Bool, zone: ScrollZone) -> Bool {

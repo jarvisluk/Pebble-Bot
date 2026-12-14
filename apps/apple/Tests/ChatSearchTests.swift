@@ -114,6 +114,56 @@ enum ChatSearchTests {
             false,
             "upward scroll during growth unpins immediately"
         )
+        expectEqual(
+            ChatSearchLogic.distanceToBottom(contentSizeHeight: 1500, visibleRectMaxY: 1620, bottomInset: 120),
+            0,
+            "at bottom with safe-area insets reports zero distance"
+        )
+        expectEqual(
+            ChatSearchLogic.distanceToBottom(contentSizeHeight: 1500, visibleRectMaxY: 520, bottomInset: 120),
+            1100,
+            "at top with safe-area insets reports exact remaining height"
+        )
+        expectEqual(
+            ChatSearchLogic.distanceToBottom(contentSizeHeight: 200, visibleRectMaxY: 520, bottomInset: 120),
+            0,
+            "short content clamps distance to zero"
+        )
+        expectEqual(
+            ChatSearchLogic.isPassiveViewportShrink(prevViewportBucket: 155, nextViewportBucket: 70, prevOffsetBucket: 200, nextOffsetBucket: 200, userScrolling: false),
+            true,
+            "keyboard opening shrinks viewport without unpinning"
+        )
+        expectEqual(
+            ChatSearchLogic.isPassiveViewportShrink(prevViewportBucket: 155, nextViewportBucket: 70, prevOffsetBucket: 200, nextOffsetBucket: 160, userScrolling: false),
+            false,
+            "upward scroll during viewport shrink still unpins"
+        )
+        expectEqual(
+            ChatSearchLogic.isPassiveViewportShrink(prevViewportBucket: 155, nextViewportBucket: 70, prevOffsetBucket: 200, nextOffsetBucket: 200, userScrolling: true),
+            false,
+            "user scrolling during viewport shrink is not passive"
+        )
+        expectEqual(
+            ChatSearchLogic.isPassiveViewportShrink(prevViewportBucket: 0, nextViewportBucket: 155, prevOffsetBucket: 0, nextOffsetBucket: 0, userScrolling: false),
+            false,
+            "initial viewport layout is not a shrink"
+        )
+        expectEqual(
+            ChatSearchLogic.isPassiveViewportShrink(prevViewportBucket: 86, nextViewportBucket: 86, prevBottomInsetBucket: 37, nextBottomInsetBucket: 112, prevOffsetBucket: 200, nextOffsetBucket: 200, userScrolling: false),
+            true,
+            "bottom inset growth during keyboard animation is a passive shrink"
+        )
+        expectEqual(
+            ChatSearchLogic.bottomScrollTargetY(contentSizeHeight: 1588, containerHeight: 331),
+            1257,
+            "normalized bottom target Y equals content minus container height"
+        )
+        expectEqual(
+            ChatSearchLogic.bottomScrollTargetY(contentSizeHeight: 200, containerHeight: 642),
+            0,
+            "short content clamps bottom target Y to zero"
+        )
 
         print("ChatSearchTests: \(passed) passed, \(failed) failed")
         if failed > 0 {
