@@ -50,7 +50,7 @@ export const DiagnosticsLogsModal: React.FC<DiagnosticsLogsModalProps> = ({
       });
       setEntries(res.entries || []);
     } catch (e) {
-      setErrorMsg(e instanceof Error ? e.message : t('connFailed'));
+      setErrorMsg(e instanceof Error ? e.message : t('failed'));
     } finally {
       setLoading(false);
     }
@@ -119,7 +119,7 @@ export const DiagnosticsLogsModal: React.FC<DiagnosticsLogsModalProps> = ({
       await navigator.clipboard.writeText(lines.join('\n'));
       onToast(t('debugLogsCopied'));
     } catch {
-      onToast(t('connFailed'));
+      onToast(t('failed'));
     }
   };
 
