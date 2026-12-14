@@ -257,7 +257,7 @@ func (s *Store) deleteDocFromIndexLocked(ctx context.Context, docID string) erro
 		return err
 	}
 	s.invalidateVecCache()
-	s.diskCache.Store(nil)
+	s.swapDiskCache(nil)
 	return nil
 }
 

@@ -164,6 +164,14 @@ type Store struct {
 	msgVerMu     sync.RWMutex
 	msgVers      map[string]*atomic.Uint64
 	msgGlobalVer atomic.Uint64
+
+	stmtInsertMessage *sql.Stmt
+	stmtTouchSession  *sql.Stmt
+
+	histIdxMu       sync.RWMutex
+	histIdx         *historySearchIndex
+	histIdxOverflow bool
+	histIdxGen      uint64
 }
 
 func NewStore(filePath string) (*Store, error) {
@@ -203,6 +211,16 @@ func NewStore(filePath string) (*Store, error) {
 		}
 		s.readDB = readDB
 	}
+	s.stmtInsertMessage, _ = db.Prepare(`
+		INSERT INTO messages(msg_uid, session_id, bot_id, turn, role, sender, recipient, text, media_json, stage_json, card_json, tools_json, duration_ms, cost_usd, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, context_tokens, first_step_context_tokens, cache_hit_rate, rotation_json, client_msg_id, origin_host, steered, bot_read_at, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`)
+	s.stmtTouchSession, _ = db.Prepare(`
+		UPDATE sessions
+		SET title = CASE WHEN title = '' THEN ? ELSE title END,
+		    last_active_at = ?
+		WHERE id = ?
+	`)
 	return s, nil
 }
 
@@ -234,6 +252,15 @@ func (s *Store) Close() error {
 		return nil
 	}
 	s.closed = true
+	s.invalidateHistoryIndex()
+	if s.stmtInsertMessage != nil {
+		_ = s.stmtInsertMessage.Close()
+		s.stmtInsertMessage = nil
+	}
+	if s.stmtTouchSession != nil {
+		_ = s.stmtTouchSession.Close()
+		s.stmtTouchSession = nil
+	}
 	var readErr, writeErr error
 	if s.readDB != nil {
 		readErr = s.readDB.Close()

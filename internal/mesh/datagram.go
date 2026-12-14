@@ -165,25 +165,26 @@ func FragmentDatagram(kind DatagramKind, frameID uint32, flags uint8, displaySlo
 	if total > math.MaxUint16 {
 		return nil, fmt.Errorf("%w: frame requires %d fragments (max %d)", ErrDatagramTooLarge, total, math.MaxUint16)
 	}
-	packets := make([][]byte, 0, total)
+	packets := make([][]byte, total)
+	slab := make([]byte, total*DatagramHeaderSize+len(payload))
+	offset := 0
 	for i := 0; i < total; i++ {
 		start := i * maxPayload
 		end := start + maxPayload
 		if end > len(payload) {
 			end = len(payload)
 		}
-		pkt, err := EncodeDatagram(DatagramHeader{
-			Kind:        kind,
-			FrameID:     frameID,
-			FragIdx:     uint16(i),
-			FragTotal:   uint16(total),
-			Flags:       flags,
-			DisplaySlot: displaySlot,
-		}, payload[start:end])
-		if err != nil {
-			return nil, err
-		}
-		packets = append(packets, pkt)
+		chunkLen := end - start
+		pkt := slab[offset : offset+DatagramHeaderSize+chunkLen]
+		pkt[0] = byte(kind)
+		binary.BigEndian.PutUint32(pkt[1:5], frameID)
+		binary.BigEndian.PutUint16(pkt[5:7], uint16(i))
+		binary.BigEndian.PutUint16(pkt[7:9], uint16(total))
+		pkt[9] = flags
+		binary.BigEndian.PutUint16(pkt[10:12], displaySlot)
+		copy(pkt[DatagramHeaderSize:], payload[start:end])
+		packets[i] = pkt
+		offset += DatagramHeaderSize + chunkLen
 	}
 	return packets, nil
 }

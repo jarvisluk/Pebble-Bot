@@ -139,25 +139,39 @@ func (s *Store) AppendMessage(msg ChatMessage) (ChatMessage, error) {
 		}
 	}
 
-	tx, err := s.db.Begin()
-	if err != nil {
-		return msg, err
-	}
-	defer func() { _ = tx.Rollback() }()
-
 	steeredInt := 0
 	if msg.Steered {
 		steeredInt = 1
 	}
-	if _, err := tx.Exec(`
-		INSERT INTO messages(msg_uid, session_id, bot_id, turn, role, sender, recipient, text, media_json, stage_json, card_json, tools_json, duration_ms, cost_usd, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, context_tokens, first_step_context_tokens, cache_hit_rate, rotation_json, client_msg_id, origin_host, steered, bot_read_at, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, msg.ID, msg.SessionID, msg.BotID, msg.Turn, msg.Role, msg.From, msg.To, msg.Text, mediaJSON, stageJSON, cardJSON, toolsJSON, msg.DurationMs, msg.CostUSD, msg.InputTokens, msg.OutputTokens, msg.CacheReadTokens, msg.CacheWriteTokens, msg.ContextTokens, msg.FirstStepContextTokens, cacheHitRate, rotationJSON, msg.ClientMsgID, msg.OriginHost, steeredInt, strings.TrimSpace(msg.BotReadAt), msg.CreatedAt); err != nil {
-		return msg, err
+	botReadAt := strings.TrimSpace(msg.BotReadAt)
+	var summary string
+	if msg.SessionID != "" && (msg.Role == "user" || (msg.Role == "bot_in" && msg.To == "")) {
+		summary = firstLineSummary(msg.Text, 120)
 	}
 
-	if msg.SessionID != "" && (msg.Role == "user" || (msg.Role == "bot_in" && msg.To == "")) {
-		summary := firstLineSummary(msg.Text, 120)
+	var rowID int64
+	if summary == "" && s.stmtInsertMessage != nil {
+		res, err := s.stmtInsertMessage.Exec(msg.ID, msg.SessionID, msg.BotID, msg.Turn, msg.Role, msg.From, msg.To, msg.Text, mediaJSON, stageJSON, cardJSON, toolsJSON, msg.DurationMs, msg.CostUSD, msg.InputTokens, msg.OutputTokens, msg.CacheReadTokens, msg.CacheWriteTokens, msg.ContextTokens, msg.FirstStepContextTokens, cacheHitRate, rotationJSON, msg.ClientMsgID, msg.OriginHost, steeredInt, botReadAt, msg.CreatedAt)
+		if err != nil {
+			return msg, err
+		}
+		rowID, _ = res.LastInsertId()
+	} else {
+		tx, err := s.db.Begin()
+		if err != nil {
+			return msg, err
+		}
+		defer func() { _ = tx.Rollback() }()
+
+		res, err := tx.Exec(`
+			INSERT INTO messages(msg_uid, session_id, bot_id, turn, role, sender, recipient, text, media_json, stage_json, card_json, tools_json, duration_ms, cost_usd, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, context_tokens, first_step_context_tokens, cache_hit_rate, rotation_json, client_msg_id, origin_host, steered, bot_read_at, created_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		`, msg.ID, msg.SessionID, msg.BotID, msg.Turn, msg.Role, msg.From, msg.To, msg.Text, mediaJSON, stageJSON, cardJSON, toolsJSON, msg.DurationMs, msg.CostUSD, msg.InputTokens, msg.OutputTokens, msg.CacheReadTokens, msg.CacheWriteTokens, msg.ContextTokens, msg.FirstStepContextTokens, cacheHitRate, rotationJSON, msg.ClientMsgID, msg.OriginHost, steeredInt, botReadAt, msg.CreatedAt)
+		if err != nil {
+			return msg, err
+		}
+		rowID, _ = res.LastInsertId()
+
 		if summary != "" {
 			_, _ = tx.Exec(`
 				UPDATE sessions
@@ -166,11 +180,12 @@ func (s *Store) AppendMessage(msg ChatMessage) (ChatMessage, error) {
 				WHERE id = ?
 			`, summary, msg.CreatedAt, msg.SessionID)
 		}
-	}
 
-	if err := tx.Commit(); err != nil {
-		return msg, err
+		if err := tx.Commit(); err != nil {
+			return msg, err
+		}
 	}
+	s.appendToHistoryIndex(rowID, msg)
 	s.bumpBotMessageVersion(msg.BotID)
 	return msg, nil
 }
@@ -207,6 +222,7 @@ func (s *Store) ReassignMessageSession(msgID, sessionID string, turn int) error 
 	if err := tx.Commit(); err != nil {
 		return err
 	}
+	s.invalidateHistoryIndex()
 	s.bumpBotMessageVersion(botID)
 	return nil
 }
@@ -262,6 +278,7 @@ func (s *Store) UpdateMessageMeta(msgID string, tools []string, durationMs int64
 		}
 		return ChatMessage{}, false, err
 	}
+	s.invalidateHistoryIndex()
 	s.bumpBotMessageVersion(msg.BotID)
 	return msg, true, nil
 }
@@ -312,6 +329,7 @@ func (s *Store) UpdateMessageTurnMeta(msgID string, meta MessageTurnMeta) (ChatM
 		}
 		return ChatMessage{}, false, err
 	}
+	s.invalidateHistoryIndex()
 	s.bumpBotMessageVersion(msg.BotID)
 	return msg, true, nil
 }

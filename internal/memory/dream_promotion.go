@@ -622,7 +622,7 @@ func (s *Store) pruneOldDatedFiles(ctx context.Context, scope, botID, subdir str
 					_ = s.deleteDocFromIndexLocked(ctx, docID)
 				}
 			}
-			s.diskCache.Store(nil)
+			s.swapDiskCache(nil)
 			pruned++
 		}
 		s.mu.Unlock()

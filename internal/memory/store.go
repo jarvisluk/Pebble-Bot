@@ -34,12 +34,14 @@ type Store struct {
 	embedMu       sync.Mutex
 	embedInFlight atomic.Bool
 
-	vecCacheMu      sync.RWMutex
-	vecCache        *vecCacheSnapshot
-	metaCache       *metaCacheSnapshot
-	sessionVecCache *sessionVecCacheSnapshot
-	vecCacheGen     uint64
-	sessionVecGen   uint64
+	vecCacheMu          sync.RWMutex
+	vecCache            *vecCacheSnapshot
+	metaCache           *metaCacheSnapshot
+	sessionVecCache     *sessionVecCacheSnapshot
+	searchCache         *searchCacheSnapshot
+	searchCacheOverflow bool
+	vecCacheGen         uint64
+	sessionVecGen       uint64
 
 	diskCache atomic.Pointer[diskSyncSnapshot]
 
@@ -222,9 +224,18 @@ func (s *Store) Close() {
 	}
 	s.bgWG.Wait()
 	s.invalidateVecCache()
-	s.diskCache.Store(nil)
+	s.swapDiskCache(nil)
 	if s.localLlama != nil {
 		s.localLlama.Close()
+	}
+}
+
+func (s *Store) swapDiskCache(snap *diskSyncSnapshot) {
+	if s == nil {
+		return
+	}
+	if old := s.diskCache.Swap(snap); old != nil && old != snap {
+		old.close()
 	}
 }
 
@@ -617,7 +628,7 @@ func (s *Store) Forget(ctx context.Context, id string, opts ForgetOpts) (*Forget
 			_ = s.deleteDocFromIndexLocked(ctx, fm.ID)
 			_, _ = s.db.ExecContext(ctx, `DELETE FROM memory_stats WHERE doc_id = ?`, fm.ID)
 		}
-		s.diskCache.Store(nil)
+		s.swapDiskCache(nil)
 		s.mu.Unlock()
 		return &ForgetResult{ID: fm.ID, Action: "deleted", Dismissed: opts.Dismiss, Path: relPath}, nil
 	}
