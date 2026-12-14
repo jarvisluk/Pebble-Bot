@@ -69,8 +69,10 @@ internal fun prepareMessagesForCache(
 }
 
 internal fun mergeMessageUpdate(existing: ChatMessage, incoming: ChatMessage): ChatMessage {
-    return if (incoming.text.isNullOrEmpty() && !existing.text.isNullOrEmpty()) {
-        incoming.copy(text = existing.text)
+    val text = if (incoming.text.isNullOrEmpty() && !existing.text.isNullOrEmpty()) existing.text else incoming.text
+    val botReadAt = if (incoming.botReadAt.isNullOrBlank() && !existing.botReadAt.isNullOrBlank()) existing.botReadAt else incoming.botReadAt
+    return if (text != incoming.text || botReadAt != incoming.botReadAt) {
+        incoming.copy(text = text, botReadAt = botReadAt)
     } else {
         incoming
     }

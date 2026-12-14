@@ -312,6 +312,7 @@ func (h *Hub) executeRemoteBotTaskTurn(
 	req TaskSpawnRequest,
 	isFollowUp bool,
 	dispatchSeq int64,
+	excludeEventSeqs map[int64]bool,
 ) (*harness.TurnResult, error) {
 	brainNodeID := strings.TrimSpace(task.DeviceID)
 	placementRec, hasPlacement := h.getTaskPlacementRecord(task.ID)
@@ -338,9 +339,14 @@ func (h *Hub) executeRemoteBotTaskTurn(
 		turnCtx, turnCancel = context.WithCancel(turnCtx)
 	}
 	defer turnCancel()
-	if run := h.lookupTaskRun(task.ID); run != nil {
-		run.setActivePauseGroup(pauseGroup)
-		defer run.setActivePauseGroup(nil)
+	activeRun := h.lookupTaskRun(task.ID)
+	if activeRun != nil {
+		activeRun.setActivePauseGroup(pauseGroup)
+		defer activeRun.setActivePauseGroup(nil)
+		activeRun.clearPendingSteerEvents()
+		for seq := range excludeEventSeqs {
+			activeRun.addPendingSteerEvent(seq)
+		}
 	}
 
 	isComputerUse := strings.EqualFold(strings.TrimSpace(req.MCPRole), "computer_use") ||
@@ -414,6 +420,7 @@ func (h *Hub) executeRemoteBotTaskTurn(
 		OnText: func(chunk string) {
 			bridge.markStartedOnNode()
 			if chunk != "" {
+				h.markTaskSteeredRead(task, activeRun)
 				streamer.AppendText(chunk)
 			}
 			if req.OnText != nil {
@@ -423,6 +430,7 @@ func (h *Hub) executeRemoteBotTaskTurn(
 		OnToolUse: func(toolName string) {
 			bridge.markStartedOnNode()
 			if toolName != "" {
+				h.markTaskSteeredRead(task, activeRun)
 				streamer.RecordTool(toolName)
 			}
 			if req.OnToolUse != nil {
@@ -495,6 +503,13 @@ func (h *Hub) executeRemoteBotTaskTurn(
 	}
 
 	res, err := remoteExec.RunTurn(turnCtx, turnReq)
+	if activeRun != nil {
+		if err == nil {
+			h.markTaskSteeredRead(task, activeRun)
+		} else {
+			activeRun.clearPendingSteerEvents()
+		}
+	}
 	tools := streamer.Close()
 	if tracker, ok := remoteExec.(meshRemoteTaskTracker); ok && tracker.HasStartedTask(task.ID) {
 		bridge.markStartedOnNode()

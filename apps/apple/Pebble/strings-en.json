@@ -956,6 +956,7 @@
   "moveDown": "Move down",
   "moveUp": "Move up",
   "msgBotPh": "Message {name}…",
+  "msgBotUnread": "Unread by bot",
   "msgDuration": "{dur}",
   "msgToolCalls": "{count} calls",
   "nameRequired": "Name is required",

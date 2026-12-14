@@ -1,0 +1,4 @@
+module PebbleTunnelC {
+  header "libbothub.h"
+  export *
+}

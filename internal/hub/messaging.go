@@ -398,6 +398,10 @@ func (h *Hub) SendOutboundMessage(botID, text string, images []OutboundImage, fi
 	}
 	lane.turnMu.Unlock()
 	lane.turnSentCount.Add(1)
+	if lane.turnSteeredByUser.Load() {
+		lane.turnSentAfterUserSteer.Add(1)
+	}
+	h.markLaneSteeredRead(lane)
 	return saved, nil
 }
 

@@ -1,0 +1,209 @@
+[
+  {
+    "allConformances": [
+      {
+        "conformanceDefiningModule": "PebbleLiveActivity",
+        "protocolName": "AppIntents.LiveActivityIntent"
+      },
+      {
+        "conformanceDefiningModule": "PebbleLiveActivity",
+        "protocolName": "AppIntents.SystemIntent"
+      },
+      {
+        "conformanceDefiningModule": "PebbleLiveActivity",
+        "protocolName": "AppIntents.AppIntent"
+      },
+      {
+        "conformanceDefiningModule": "PebbleLiveActivity",
+        "protocolName": "AppIntents.PersistentlyIdentifiable"
+      },
+      {
+        "conformanceDefiningModule": "PebbleLiveActivity",
+        "protocolName": "AppIntents._SupportsAppDependencies"
+      },
+      {
+        "conformanceDefiningModule": "PebbleLiveActivity",
+        "protocolName": "Swift.Sendable"
+      },
+      {
+        "conformanceDefiningModule": "PebbleLiveActivity",
+        "protocolName": "Swift.SendableMetatype"
+      }
+    ],
+    "associatedTypeAliases": [
+      {
+        "opaqueTypeProtocolRequirements": [
+          "AppIntents.IntentResult"
+        ],
+        "opaqueTypeSameTypeRequirements": [],
+        "substitutedMangledTypeName": "18PebbleLiveActivity18InterruptBotIntentV7performQryYaKFQOy_Qo_",
+        "substitutedTypeName": "some AppIntents.IntentResult",
+        "typeAliasName": "PerformResult"
+      },
+      {
+        "opaqueTypeProtocolRequirements": [
+          "AppIntents.ParameterSummary"
+        ],
+        "opaqueTypeSameTypeRequirements": [],
+        "substitutedMangledTypeName": "10AppIntents0A6IntentPAAE16parameterSummaryQrvpZQOy18PebbleLiveActivity012InterruptBotC0V_Qo_",
+        "substitutedTypeName": "some AppIntents.ParameterSummary",
+        "typeAliasName": "SummaryContent"
+      }
+    ],
+    "conformances": [
+      "AppIntents.LiveActivityIntent",
+      "AppIntents.SystemIntent",
+      "AppIntents.AppIntent",
+      "AppIntents.PersistentlyIdentifiable",
+      "AppIntents._SupportsAppDependencies",
+      "Swift.Sendable",
+      "Swift.SendableMetatype"
+    ],
+    "file": "/Users/junrong/codespace/bot-hub/apps/apple/Shared/PebbleActivityAttributes.swift",
+    "kind": "struct",
+    "line": 173,
+    "mangledTypeName": "18PebbleLiveActivity18InterruptBotIntentV",
+    "properties": [
+      {
+        "file": "/Users/junrong/codespace/bot-hub/apps/apple/Shared/PebbleActivityAttributes.swift",
+        "isComputed": "false",
+        "isStatic": "false",
+        "label": "_botId",
+        "line": 178,
+        "mangledTypeName": "n/a - deprecated",
+        "type": "AppIntents.IntentParameter<Swift.String>",
+        "value": {
+          "arguments": [
+            {
+              "label": "title",
+              "type": "Foundation.LocalizedStringResource",
+              "value": "Bot ID",
+              "valueKind": "RawLiteral"
+            },
+            {
+              "label": "description",
+              "type": "Swift.Optional<Foundation.LocalizedStringResource>",
+              "valueKind": "NilLiteral"
+            },
+            {
+              "label": "default",
+              "type": "Swift.Optional<Swift.String>",
+              "valueKind": "NilLiteral"
+            },
+            {
+              "label": "inputOptions",
+              "type": "Swift.Optional<Swift.String.IntentInputOptions>",
+              "valueKind": "NilLiteral"
+            },
+            {
+              "label": "requestValueDialog",
+              "type": "Swift.Optional<AppIntents.IntentDialog>",
+              "valueKind": "NilLiteral"
+            },
+            {
+              "label": "inputConnectionBehavior",
+              "type": "AppIntents.InputConnectionBehavior",
+              "valueKind": "Runtime"
+            }
+          ],
+          "type": "AppIntents.IntentParameter<Swift.String>"
+        },
+        "valueKind": "InitCall"
+      },
+      {
+        "file": "/Users/junrong/codespace/bot-hub/apps/apple/Shared/PebbleActivityAttributes.swift",
+        "isComputed": "false",
+        "isStatic": "true",
+        "label": "title",
+        "line": 174,
+        "mangledTypeName": "n/a - deprecated",
+        "type": "Foundation.LocalizedStringResource",
+        "value": "Interrupt Task",
+        "valueKind": "RawLiteral"
+      },
+      {
+        "file": "/Users/junrong/codespace/bot-hub/apps/apple/Shared/PebbleActivityAttributes.swift",
+        "isComputed": "false",
+        "isStatic": "true",
+        "label": "openAppWhenRun",
+        "line": 175,
+        "mangledTypeName": "n/a - deprecated",
+        "type": "Swift.Bool",
+        "value": "true",
+        "valueKind": "RawLiteral"
+      },
+      {
+        "file": "/Users/junrong/codespace/bot-hub/apps/apple/Shared/PebbleActivityAttributes.swift",
+        "isComputed": "true",
+        "isStatic": "false",
+        "label": "botId",
+        "line": 178,
+        "mangledTypeName": "n/a - deprecated",
+        "propertyWrappers": [
+          {
+            "arguments": [
+              {
+                "label": "title",
+                "type": "Foundation.LocalizedStringResource",
+                "value": "Bot ID",
+                "valueKind": "RawLiteral"
+              }
+            ],
+            "file": "/Users/junrong/codespace/bot-hub/apps/apple/Shared/PebbleActivityAttributes.swift",
+            "line": 177,
+            "type": "AppIntents.IntentParameter"
+          }
+        ],
+        "type": "Swift.String",
+        "value": {
+          "arguments": [
+            {
+              "label": "title",
+              "type": "Foundation.LocalizedStringResource",
+              "value": "Bot ID",
+              "valueKind": "RawLiteral"
+            },
+            {
+              "label": "description",
+              "type": "Swift.Optional<Foundation.LocalizedStringResource>",
+              "valueKind": "NilLiteral"
+            },
+            {
+              "label": "default",
+              "type": "Swift.Optional<Swift.String>",
+              "valueKind": "NilLiteral"
+            },
+            {
+              "label": "inputOptions",
+              "type": "Swift.Optional<Swift.String.IntentInputOptions>",
+              "valueKind": "NilLiteral"
+            },
+            {
+              "label": "requestValueDialog",
+              "type": "Swift.Optional<AppIntents.IntentDialog>",
+              "valueKind": "NilLiteral"
+            },
+            {
+              "label": "inputConnectionBehavior",
+              "type": "AppIntents.InputConnectionBehavior",
+              "valueKind": "Runtime"
+            }
+          ],
+          "type": "AppIntents.IntentParameter<Swift.String>"
+        },
+        "valueKind": "InitCall"
+      },
+      {
+        "file": "/Users/junrong/codespace/bot-hub/apps/apple/Shared/PebbleActivityAttributes.swift",
+        "isComputed": "true",
+        "isStatic": "false",
+        "label": "$botId",
+        "line": 178,
+        "mangledTypeName": "n/a - deprecated",
+        "type": "AppIntents.IntentParameter<Swift.String>",
+        "valueKind": "Runtime"
+      }
+    ],
+    "typeName": "PebbleLiveActivity.InterruptBotIntent"
+  }
+]

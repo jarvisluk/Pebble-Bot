@@ -1,0 +1,21 @@
+{
+  "" : {
+    "const-values" : "/Users/junrong/codespace/bot-hub/build/apple-ios/Build/Intermediates.noindex/Pebble.build/Release-iphoneos/PebbleNotificationService.build/Objects-normal/arm64/PebbleNotificationService-primary.swiftconstvalues",
+    "dependencies" : "/Users/junrong/codespace/bot-hub/build/apple-ios/Build/Intermediates.noindex/Pebble.build/Release-iphoneos/PebbleNotificationService.build/Objects-normal/arm64/PebbleNotificationService-primary.d",
+    "diagnostics" : "/Users/junrong/codespace/bot-hub/build/apple-ios/Build/Intermediates.noindex/Pebble.build/Release-iphoneos/PebbleNotificationService.build/Objects-normal/arm64/PebbleNotificationService-primary.dia",
+    "emit-module-dependencies" : "/Users/junrong/codespace/bot-hub/build/apple-ios/Build/Intermediates.noindex/Pebble.build/Release-iphoneos/PebbleNotificationService.build/Objects-normal/arm64/PebbleNotificationService-primary-emit-module.d",
+    "emit-module-diagnostics" : "/Users/junrong/codespace/bot-hub/build/apple-ios/Build/Intermediates.noindex/Pebble.build/Release-iphoneos/PebbleNotificationService.build/Objects-normal/arm64/PebbleNotificationService-primary-emit-module.dia",
+    "pch" : "/Users/junrong/codespace/bot-hub/build/apple-ios/Build/Intermediates.noindex/Pebble.build/Release-iphoneos/PebbleNotificationService.build/Objects-normal/arm64/PebbleNotificationService-primary-Bridging-header.pch",
+    "swift-dependencies" : "/Users/junrong/codespace/bot-hub/build/apple-ios/Build/Intermediates.noindex/Pebble.build/Release-iphoneos/PebbleNotificationService.build/Objects-normal/arm64/PebbleNotificationService-primary.swiftdeps"
+  },
+  "/Users/junrong/codespace/bot-hub/apps/apple/PebbleNotificationService/NotificationService.swift" : {
+    "index-unit-output-path" : "/Pebble.build/Release-iphoneos/PebbleNotificationService.build/Objects-normal/arm64/NotificationService.o",
+    "llvm-bc" : "/Users/junrong/codespace/bot-hub/build/apple-ios/Build/Intermediates.noindex/Pebble.build/Release-iphoneos/PebbleNotificationService.build/Objects-normal/arm64/NotificationService.bc",
+    "object" : "/Users/junrong/codespace/bot-hub/build/apple-ios/Build/Intermediates.noindex/Pebble.build/Release-iphoneos/PebbleNotificationService.build/Objects-normal/arm64/NotificationService.o"
+  },
+  "/Users/junrong/codespace/bot-hub/apps/apple/Shared/PebbleBotNotificationAvatar.swift" : {
+    "index-unit-output-path" : "/Pebble.build/Release-iphoneos/PebbleNotificationService.build/Objects-normal/arm64/PebbleBotNotificationAvatar.o",
+    "llvm-bc" : "/Users/junrong/codespace/bot-hub/build/apple-ios/Build/Intermediates.noindex/Pebble.build/Release-iphoneos/PebbleNotificationService.build/Objects-normal/arm64/PebbleBotNotificationAvatar.bc",
+    "object" : "/Users/junrong/codespace/bot-hub/build/apple-ios/Build/Intermediates.noindex/Pebble.build/Release-iphoneos/PebbleNotificationService.build/Objects-normal/arm64/PebbleBotNotificationAvatar.o"
+  }
+}

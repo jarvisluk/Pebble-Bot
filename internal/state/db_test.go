@@ -2,6 +2,7 @@ package state
 
 import (
 	"database/sql"
+	"encoding/json"
 	"path/filepath"
 	"testing"
 )
@@ -597,5 +598,112 @@ func TestChatCardMessagePersistenceUpdateAndSync(t *testing.T) {
 	importedMsg, ok, err := targetStore.GetMessageByUID("crd_test_1")
 	if err != nil || !ok || importedMsg.Card == nil || importedMsg.Card.ResultSummary != "gemini-4-hydrogen-medium" {
 		t.Fatalf("GetMessageByUID on targetStore: ok=%v err=%v msg=%+v", ok, err, importedMsg)
+	}
+}
+
+func TestBackfillHistoricalUserMessageBotReadAt(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "sessions.json")
+	store, err := NewStore(dbPath)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	sess, err := store.EnsureActiveSession("alpha", "agy", "gemini-4-neon")
+	if err != nil {
+		t.Fatalf("EnsureActiveSession: %v", err)
+	}
+	u1, err := store.AppendMessage(ChatMessage{
+		ID:        "msg_hist_u1",
+		BotID:     "alpha",
+		SessionID: sess.ID,
+		Turn:      1,
+		Role:      "user",
+		From:      "web",
+		Text:      "answered question",
+		CreatedAt: "2026-12-14T10:00:00.000000000Z",
+	})
+	if err != nil {
+		t.Fatalf("AppendMessage u1: %v", err)
+	}
+	if _, err := store.AppendMessage(ChatMessage{
+		ID:        "msg_hist_a1",
+		BotID:     "alpha",
+		SessionID: sess.ID,
+		Turn:      1,
+		Role:      "assistant",
+		From:      "bot:alpha",
+		Text:      "reply 1",
+		CreatedAt: "2026-12-14T10:00:05.000000000Z",
+	}); err != nil {
+		t.Fatalf("AppendMessage a1: %v", err)
+	}
+	u2, err := store.AppendMessage(ChatMessage{
+		ID:        "msg_hist_u2",
+		BotID:     "alpha",
+		SessionID: sess.ID,
+		Turn:      2,
+		Role:      "user",
+		From:      "web",
+		Text:      "unanswered question",
+		CreatedAt: "2026-12-14T10:01:00.000000000Z",
+	})
+	if err != nil {
+		t.Fatalf("AppendMessage u2: %v", err)
+	}
+	tk, err := store.CreateBotTask(BotTask{
+		ID:     "tsk_hist_read_1",
+		BotID:  "alpha",
+		Kind:   TaskKindWorker,
+		Title:  "hist task",
+		Prompt: "do it",
+		Status: TaskStatusCompleted,
+	})
+	if err != nil {
+		t.Fatalf("CreateBotTask: %v", err)
+	}
+	evU1, err := store.AppendBotTaskEvent(tk.ID, tk.BotID, TaskEventMessage, map[string]any{"role": "user", "text": "follow up 1"})
+	if err != nil {
+		t.Fatalf("AppendBotTaskEvent u1: %v", err)
+	}
+	if _, err := store.AppendBotTaskEvent(tk.ID, tk.BotID, TaskEventMessage, map[string]any{"role": "assistant", "text": "done 1"}); err != nil {
+		t.Fatalf("AppendBotTaskEvent a1: %v", err)
+	}
+	evU2, err := store.AppendBotTaskEvent(tk.ID, tk.BotID, TaskEventMessage, map[string]any{"role": "user", "text": "unanswered follow up"})
+	if err != nil {
+		t.Fatalf("AppendBotTaskEvent u2: %v", err)
+	}
+	_ = store.Close()
+
+	reopened, err := NewStore(dbPath)
+	if err != nil {
+		t.Fatalf("re-Open: %v", err)
+	}
+	defer reopened.Close()
+
+	gotU1, ok, err := reopened.GetMessageByUID(u1.ID)
+	if err != nil || !ok || gotU1.BotReadAt != "2026-12-14T10:00:05.000000000Z" {
+		t.Fatalf("expected u1 backfilled botReadAt=2026-12-14T10:00:05.000000000Z, got ok=%v err=%v msg=%+v", ok, err, gotU1)
+	}
+	gotU2, ok, err := reopened.GetMessageByUID(u2.ID)
+	if err != nil || !ok || gotU2.BotReadAt != "" {
+		t.Fatalf("expected u2 to remain unread, got ok=%v err=%v msg=%+v", ok, err, gotU2)
+	}
+
+	evs, err := reopened.ListBotTaskEvents(tk.ID, 0, 20)
+	if err != nil {
+		t.Fatalf("ListBotTaskEvents: %v", err)
+	}
+	bySeq := make(map[int64]map[string]any, len(evs))
+	for _, ev := range evs {
+		raw, _ := json.Marshal(ev.Payload)
+		var m map[string]any
+		_ = json.Unmarshal(raw, &m)
+		bySeq[ev.Seq] = m
+	}
+	if v, _ := bySeq[evU1.Seq]["botReadAt"].(string); v == "" {
+		t.Fatalf("expected task user event %d backfilled botReadAt, got %+v", evU1.Seq, bySeq[evU1.Seq])
+	}
+	if v, _ := bySeq[evU2.Seq]["botReadAt"].(string); v != "" {
+		t.Fatalf("expected unanswered task user event %d unread, got %+v", evU2.Seq, bySeq[evU2.Seq])
 	}
 }

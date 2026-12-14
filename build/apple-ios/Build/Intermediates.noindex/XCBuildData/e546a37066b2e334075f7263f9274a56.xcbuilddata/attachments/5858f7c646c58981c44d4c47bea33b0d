@@ -1,0 +1,31 @@
+{
+  "" : {
+    "const-values" : "/Users/junrong/codespace/bot-hub/build/apple-ios/Build/Intermediates.noindex/Pebble.build/Release-iphoneos/PebbleLiveActivity.build/Objects-normal/arm64/PebbleLiveActivity-primary.swiftconstvalues",
+    "dependencies" : "/Users/junrong/codespace/bot-hub/build/apple-ios/Build/Intermediates.noindex/Pebble.build/Release-iphoneos/PebbleLiveActivity.build/Objects-normal/arm64/PebbleLiveActivity-primary.d",
+    "diagnostics" : "/Users/junrong/codespace/bot-hub/build/apple-ios/Build/Intermediates.noindex/Pebble.build/Release-iphoneos/PebbleLiveActivity.build/Objects-normal/arm64/PebbleLiveActivity-primary.dia",
+    "emit-module-dependencies" : "/Users/junrong/codespace/bot-hub/build/apple-ios/Build/Intermediates.noindex/Pebble.build/Release-iphoneos/PebbleLiveActivity.build/Objects-normal/arm64/PebbleLiveActivity-primary-emit-module.d",
+    "emit-module-diagnostics" : "/Users/junrong/codespace/bot-hub/build/apple-ios/Build/Intermediates.noindex/Pebble.build/Release-iphoneos/PebbleLiveActivity.build/Objects-normal/arm64/PebbleLiveActivity-primary-emit-module.dia",
+    "pch" : "/Users/junrong/codespace/bot-hub/build/apple-ios/Build/Intermediates.noindex/Pebble.build/Release-iphoneos/PebbleLiveActivity.build/Objects-normal/arm64/PebbleLiveActivity-primary-Bridging-header.pch",
+    "swift-dependencies" : "/Users/junrong/codespace/bot-hub/build/apple-ios/Build/Intermediates.noindex/Pebble.build/Release-iphoneos/PebbleLiveActivity.build/Objects-normal/arm64/PebbleLiveActivity-primary.swiftdeps"
+  },
+  "/Users/junrong/codespace/bot-hub/apps/apple/PebbleLiveActivity/PebbleActivityGlyph.swift" : {
+    "index-unit-output-path" : "/Pebble.build/Release-iphoneos/PebbleLiveActivity.build/Objects-normal/arm64/PebbleActivityGlyph.o",
+    "llvm-bc" : "/Users/junrong/codespace/bot-hub/build/apple-ios/Build/Intermediates.noindex/Pebble.build/Release-iphoneos/PebbleLiveActivity.build/Objects-normal/arm64/PebbleActivityGlyph.bc",
+    "object" : "/Users/junrong/codespace/bot-hub/build/apple-ios/Build/Intermediates.noindex/Pebble.build/Release-iphoneos/PebbleLiveActivity.build/Objects-normal/arm64/PebbleActivityGlyph.o"
+  },
+  "/Users/junrong/codespace/bot-hub/apps/apple/PebbleLiveActivity/PebbleLiveActivityBundle.swift" : {
+    "index-unit-output-path" : "/Pebble.build/Release-iphoneos/PebbleLiveActivity.build/Objects-normal/arm64/PebbleLiveActivityBundle.o",
+    "llvm-bc" : "/Users/junrong/codespace/bot-hub/build/apple-ios/Build/Intermediates.noindex/Pebble.build/Release-iphoneos/PebbleLiveActivity.build/Objects-normal/arm64/PebbleLiveActivityBundle.bc",
+    "object" : "/Users/junrong/codespace/bot-hub/build/apple-ios/Build/Intermediates.noindex/Pebble.build/Release-iphoneos/PebbleLiveActivity.build/Objects-normal/arm64/PebbleLiveActivityBundle.o"
+  },
+  "/Users/junrong/codespace/bot-hub/apps/apple/PebbleLiveActivity/PebbleLiveActivityView.swift" : {
+    "index-unit-output-path" : "/Pebble.build/Release-iphoneos/PebbleLiveActivity.build/Objects-normal/arm64/PebbleLiveActivityView.o",
+    "llvm-bc" : "/Users/junrong/codespace/bot-hub/build/apple-ios/Build/Intermediates.noindex/Pebble.build/Release-iphoneos/PebbleLiveActivity.build/Objects-normal/arm64/PebbleLiveActivityView.bc",
+    "object" : "/Users/junrong/codespace/bot-hub/build/apple-ios/Build/Intermediates.noindex/Pebble.build/Release-iphoneos/PebbleLiveActivity.build/Objects-normal/arm64/PebbleLiveActivityView.o"
+  },
+  "/Users/junrong/codespace/bot-hub/apps/apple/Shared/PebbleActivityAttributes.swift" : {
+    "index-unit-output-path" : "/Pebble.build/Release-iphoneos/PebbleLiveActivity.build/Objects-normal/arm64/PebbleActivityAttributes.o",
+    "llvm-bc" : "/Users/junrong/codespace/bot-hub/build/apple-ios/Build/Intermediates.noindex/Pebble.build/Release-iphoneos/PebbleLiveActivity.build/Objects-normal/arm64/PebbleActivityAttributes.bc",
+    "object" : "/Users/junrong/codespace/bot-hub/build/apple-ios/Build/Intermediates.noindex/Pebble.build/Release-iphoneos/PebbleLiveActivity.build/Objects-normal/arm64/PebbleActivityAttributes.o"
+  }
+}

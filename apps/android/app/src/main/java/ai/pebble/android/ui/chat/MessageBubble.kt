@@ -257,28 +257,31 @@ fun MessageBubble(
                         }
                     }
                 }
-                if (msg.steered == true) {
-                    val isRead = !msg.botReadAt.isNullOrBlank()
-                    Row(
-                        modifier = Modifier.padding(end = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(3.dp),
-                    ) {
-                        if (isRead) {
-                            Icon(
-                                painter = painterResource(PebbleIcons.Check),
-                                contentDescription = null,
-                                tint = p.mute,
-                                modifier = Modifier.size(12.dp),
-                            )
-                        }
-                        Text(
-                            text = store.t(if (isRead) "queueSteerRead" else "queueSteerUnread"),
-                            color = p.mute,
-                            fontSize = PebbleFont.caption,
-                            maxLines = 1,
+                val isRead = !msg.botReadAt.isNullOrBlank()
+                val readLabelKey = when {
+                    isRead -> "queueSteerRead"
+                    msg.steered == true -> "queueSteerUnread"
+                    else -> "msgBotUnread"
+                }
+                Row(
+                    modifier = Modifier.padding(end = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    if (isRead) {
+                        Icon(
+                            painter = painterResource(PebbleIcons.Check),
+                            contentDescription = null,
+                            tint = p.mute,
+                            modifier = Modifier.size(12.dp),
                         )
                     }
+                    Text(
+                        text = store.t(readLabelKey),
+                        color = p.mute,
+                        fontSize = PebbleFont.caption,
+                        maxLines = 1,
+                    )
                 }
             }
         }

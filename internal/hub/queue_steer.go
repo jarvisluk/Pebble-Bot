@@ -483,6 +483,13 @@ func (h *Hub) enqueueOrSteerBot(ctx context.Context, botID, prompt string, opts 
 				if !internalWakeup && userMsg.ID != "" {
 					lane.addPendingSteerRead(userMsg.ID)
 				}
+				if isUserDirectSource(steeredOpts) {
+					lane.turnSteeredByUser.Store(true)
+					lane.turnSentAfterUserSteer.Store(0)
+					if h.ensureLiveTurn(lane, sessID, turnNum, h.now()) {
+						h.emitStatus(lane)
+					}
+				}
 				h.broadcast(Event{
 					Type:  "turn_steered",
 					BotID: botID,
@@ -830,6 +837,11 @@ func (h *Hub) SteerBotQueueItem(ctx context.Context, botID string, itemID int64)
 		userMsg, _, internalWakeup := h.persistUserMessageForTurn(botID, laneBot, target.job.prompt, target.media, steeredOpts, sessID, turnNum)
 		if !internalWakeup && userMsg.ID != "" {
 			lane.addPendingSteerRead(userMsg.ID)
+		}
+		if isUserDirectSource(steeredOpts) {
+			lane.turnSteeredByUser.Store(true)
+			lane.turnSentAfterUserSteer.Store(0)
+			h.ensureLiveTurn(lane, sessID, turnNum, h.now())
 		}
 		h.broadcast(Event{
 			Type:  "turn_steered",

@@ -958,6 +958,7 @@ export const zhCN: Record<string, string> = {
   model: '模型',
   modelDefaultOptional: '模型 <em>留空用默认</em>',
   msgBotPh: '发消息给 {name}',
+  msgBotUnread: 'Bot 未读',
   msgCacheCold: '未命中',
   msgCacheHitPct: '缓存 {pct}%',
   msgCtxTokens: '{tokens} 上下文',

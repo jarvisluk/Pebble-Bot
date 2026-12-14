@@ -734,24 +734,28 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
                         )}
                       </div>
                     )}
-                    {m.steered && (
-                      <div className={`msg-steer-status${m.botReadAt ? ' is-read' : ''}`}>
-                        {m.botReadAt && (
-                          <svg
-                            viewBox="0 0 24 24"
-                            fill="none"
-                            stroke="currentColor"
-                            strokeWidth="2"
-                            strokeLinecap="round"
-                            strokeLinejoin="round"
-                            aria-hidden="true"
-                          >
-                            <path d="M5 13l4.5 4.5L19 8" />
-                          </svg>
-                        )}
-                        <span>{m.botReadAt ? t('queueSteerRead') : t('queueSteerUnread')}</span>
-                      </div>
-                    )}
+                    <div className={`msg-steer-status${m.botReadAt ? ' is-read' : ''}`}>
+                      {m.botReadAt && (
+                        <svg
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth="2"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          aria-hidden="true"
+                        >
+                          <path d="M5 13l4.5 4.5L19 8" />
+                        </svg>
+                      )}
+                      <span>
+                        {m.botReadAt
+                          ? t('queueSteerRead')
+                          : m.steered
+                            ? t('queueSteerUnread')
+                            : t('msgBotUnread')}
+                      </span>
+                    </div>
                   </div>
                 );
               } else if (m.role === 'assistant') {

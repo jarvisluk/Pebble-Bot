@@ -902,6 +902,7 @@ internal val zhStrings: Map<String, String> = mapOf(
     "moveDown" to "下移",
     "moveUp" to "上移",
     "msgBotPh" to "发消息给 {name}…",
+    "msgBotUnread" to "Bot 未读",
     "msgCacheCold" to "冷启动",
     "msgCacheHit" to "{pct} 命中",
     "msgCtxTokens" to "{tokens} 上下文",

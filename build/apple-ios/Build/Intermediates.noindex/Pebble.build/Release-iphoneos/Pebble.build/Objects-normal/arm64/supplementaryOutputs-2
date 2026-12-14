@@ -1,0 +1,12 @@
+{
+  "/^src/Shared/PebbleActivityAttributes.swift" : {
+    "abi-baseline-json" : "/Users/junrong/codespace/bot-hub/build/apple-ios/Build/Intermediates.noindex/Pebble.build/Release-iphoneos/Pebble.build/Objects-normal/arm64/Pebble.abi.json",
+    "const-values" : "/Users/junrong/codespace/bot-hub/build/apple-ios/Build/Intermediates.noindex/Pebble.build/Release-iphoneos/Pebble.build/Objects-normal/arm64/Pebble-primary.swiftconstvalues",
+    "dependencies" : "/Users/junrong/codespace/bot-hub/build/apple-ios/Build/Intermediates.noindex/Pebble.build/Release-iphoneos/Pebble.build/Objects-normal/arm64/Pebble-primary.d",
+    "diagnostics" : "/Users/junrong/codespace/bot-hub/build/apple-ios/Build/Intermediates.noindex/Pebble.build/Release-iphoneos/Pebble.build/Objects-normal/arm64/Pebble-primary.dia",
+    "objc-header" : "/Users/junrong/codespace/bot-hub/build/apple-ios/Build/Intermediates.noindex/Pebble.build/Release-iphoneos/Pebble.build/Objects-normal/arm64/Pebble-Swift.h",
+    "swiftdoc" : "/Users/junrong/codespace/bot-hub/build/apple-ios/Build/Intermediates.noindex/Pebble.build/Release-iphoneos/Pebble.build/Objects-normal/arm64/Pebble.swiftdoc",
+    "swiftmodule" : "/Users/junrong/codespace/bot-hub/build/apple-ios/Build/Intermediates.noindex/Pebble.build/Release-iphoneos/Pebble.build/Objects-normal/arm64/Pebble.swiftmodule",
+    "swiftsourceinfo" : "/Users/junrong/codespace/bot-hub/build/apple-ios/Build/Intermediates.noindex/Pebble.build/Release-iphoneos/Pebble.build/Objects-normal/arm64/Pebble.swiftsourceinfo"
+  }
+}

@@ -1533,7 +1533,7 @@
 .subchat-prompt-hd {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-start;
   gap: 8px;
   font-size: var(--fs-xs);
 }
@@ -1542,6 +1542,7 @@
   color: var(--text-2);
 }
 .subchat-prompt-time {
+  margin-left: auto;
   color: var(--mute);
   font-variant-numeric: tabular-nums;
 }

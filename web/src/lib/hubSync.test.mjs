@@ -138,6 +138,10 @@ test('mergeMessageUpdate preserves existing text when incoming update has empty 
 
   const fullUpdate = { ...msg('m1', 'Final answer'), durationMs: 950 };
   assert.equal(mergeMessageUpdate(existing, fullUpdate).text, 'Final answer');
+
+  const readMsg = { ...msg('u1', 'Hello'), role: 'user', botReadAt: '2026-12-14T10:00:05Z' };
+  const staleMsg = { ...msg('u1', 'Hello'), role: 'user', botReadAt: undefined };
+  assert.equal(mergeMessageUpdate(readMsg, staleMsg).botReadAt, '2026-12-14T10:00:05Z');
 });
 
 test('appendBoundedTaskChunk caps per-task buffer length and evicts oldest task entries', () => {

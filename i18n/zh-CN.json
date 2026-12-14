@@ -977,6 +977,7 @@
     "queueSteerNow": "立即发送",
     "queueSteerRead": "Bot 已读",
     "queueSteerUnread": "已引导 · 未读",
+    "msgBotUnread": "Bot 未读",
     "refresh": "刷新",
     "refreshFiles": "刷新",
     "remoteDesktop": "远程桌面",
