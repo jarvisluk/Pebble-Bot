@@ -227,6 +227,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const sending = Boolean(activeBot?.id && (sendingByBot[activeBot.id] ?? 0) > 0);
   const scrollRef = useRef<HTMLDivElement>(null);
   const stickToBottomRef = useRef(true);
+  const userTouchingRef = useRef(false);
+  const lastTouchYRef = useRef<number | null>(null);
   const appliedScrollSeqRef = useRef(0);
   const suppressAutoBottomUntilRef = useRef(0);
   const chatColRef = useRef<HTMLDivElement>(null);
@@ -311,22 +313,53 @@ export const ChatView: React.FC<ChatViewProps> = ({
   useEffect(() => {
     const sc = scrollRef.current;
     if (!sc) return;
-    const onInterrupt = () => {
+    const onWheel = (e: WheelEvent) => {
+      if (jumpingToBottomRef.current) cancelJumpToBottom();
+      if (e.deltaY < 0) {
+        stickToBottomRef.current = false;
+      }
+    };
+    const onTouchStart = (e: TouchEvent) => {
+      if (jumpingToBottomRef.current) cancelJumpToBottom();
+      userTouchingRef.current = true;
+      lastTouchYRef.current = e.touches[0]?.clientY ?? null;
+    };
+    const onTouchMove = (e: TouchEvent) => {
+      if (jumpingToBottomRef.current) cancelJumpToBottom();
+      const curY = e.touches[0]?.clientY;
+      if (typeof curY === 'number') {
+        if (lastTouchYRef.current !== null && curY > lastTouchYRef.current + 2) {
+          stickToBottomRef.current = false;
+        }
+        lastTouchYRef.current = curY;
+      }
+    };
+    const onTouchEnd = () => {
+      userTouchingRef.current = false;
+      lastTouchYRef.current = null;
+    };
+    const onPointerDown = () => {
       if (jumpingToBottomRef.current) cancelJumpToBottom();
     };
     const onScrollEnd = () => {
       if (jumpingToBottomRef.current) cancelJumpToBottom();
     };
-    sc.addEventListener('wheel', onInterrupt, { passive: true });
-    sc.addEventListener('touchstart', onInterrupt, { passive: true });
-    sc.addEventListener('touchmove', onInterrupt, { passive: true });
-    sc.addEventListener('pointerdown', onInterrupt, { passive: true });
+    sc.addEventListener('wheel', onWheel, { passive: true });
+    sc.addEventListener('touchstart', onTouchStart, { passive: true });
+    sc.addEventListener('touchmove', onTouchMove, { passive: true });
+    sc.addEventListener('touchend', onTouchEnd, { passive: true });
+    sc.addEventListener('touchcancel', onTouchEnd, { passive: true });
+    sc.addEventListener('pointerdown', onPointerDown, { passive: true });
     sc.addEventListener('scrollend', onScrollEnd, { passive: true });
     return () => {
-      sc.removeEventListener('wheel', onInterrupt);
-      sc.removeEventListener('touchstart', onInterrupt);
-      sc.removeEventListener('touchmove', onInterrupt);
-      sc.removeEventListener('pointerdown', onInterrupt);
+      userTouchingRef.current = false;
+      lastTouchYRef.current = null;
+      sc.removeEventListener('wheel', onWheel);
+      sc.removeEventListener('touchstart', onTouchStart);
+      sc.removeEventListener('touchmove', onTouchMove);
+      sc.removeEventListener('touchend', onTouchEnd);
+      sc.removeEventListener('touchcancel', onTouchEnd);
+      sc.removeEventListener('pointerdown', onPointerDown);
       sc.removeEventListener('scrollend', onScrollEnd);
       cancelJumpToBottom();
     };
@@ -463,7 +496,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
       const h = Math.ceil(el.getBoundingClientRect().height);
       const sc = scrollRef.current;
       col.style.setProperty('--composer-h', `${h}px`);
-      if (h !== prevH && stickToBottomRef.current && sc && Date.now() > suppressAutoBottomUntilRef.current) {
+      if (h !== prevH && stickToBottomRef.current && !userTouchingRef.current && sc && Date.now() > suppressAutoBottomUntilRef.current) {
         sc.scrollTop = sc.scrollHeight;
       }
       prevH = h;
@@ -547,9 +580,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const handleLayoutSettled = useCallback(() => {
     const sc = scrollRef.current;
     if (!sc) return;
-    if (stickToBottomRef.current && Date.now() > suppressAutoBottomUntilRef.current) {
+    if (stickToBottomRef.current && !userTouchingRef.current && Date.now() > suppressAutoBottomUntilRef.current) {
       window.requestAnimationFrame(() => {
-        if (scrollRef.current && stickToBottomRef.current && Date.now() > suppressAutoBottomUntilRef.current) {
+        if (scrollRef.current && stickToBottomRef.current && !userTouchingRef.current && Date.now() > suppressAutoBottomUntilRef.current) {
           scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
         }
       });
@@ -571,7 +604,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     if (isNewUserMsg) {
       stickToBottomRef.current = true;
     }
-    if ((switchedBot || stickToBottomRef.current) && Date.now() > suppressAutoBottomUntilRef.current) {
+    if ((switchedBot || isNewUserMsg || (stickToBottomRef.current && !userTouchingRef.current)) && Date.now() > suppressAutoBottomUntilRef.current) {
       sc.scrollTop = sc.scrollHeight;
     } else {
       handleScrollContainer();

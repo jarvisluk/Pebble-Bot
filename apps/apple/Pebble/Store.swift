@@ -158,6 +158,10 @@ final class HubStore {
     @ObservationIgnored var resyncPending = false
     @ObservationIgnored var persistCacheTasks: [String: Task<Void, Never>] = [:]
     @ObservationIgnored var persistBotSnapshotTask: Task<Void, Never>? = nil
+    @ObservationIgnored var pendingTurnChunks: [String: PendingTurnChunkBatch] = [:]
+    @ObservationIgnored var turnChunkFlushTask: Task<Void, Never>? = nil
+    @ObservationIgnored var pendingTaskChunks: [String: String] = [:]
+    @ObservationIgnored var taskChunkFlushTask: Task<Void, Never>? = nil
     #if os(iOS)
     @ObservationIgnored private var lastCachedNotificationProfiles: [PebbleNotificationBotProfile] = []
 

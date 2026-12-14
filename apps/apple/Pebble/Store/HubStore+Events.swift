@@ -1,5 +1,17 @@
 import Foundation
 
+struct PendingTurnChunkBatch {
+    var turnId: String
+    var sessionId: String?
+    var turnNum: Int?
+    var startedAt: Int64?
+    var chunk: String
+    var segSeq: Int?
+    var interimKind: String?
+    var interimText: String?
+    var segments: [LiveTurnSegment]?
+}
+
 extension HubStore {
     func setActiveChat(_ botId: String?) {
         activeChat = botId
@@ -21,6 +33,7 @@ extension HubStore {
     }
 
     func removeBotState(_ id: String) {
+        pendingTurnChunks.removeValue(forKey: id)
         bots.removeAll { $0.id == id }
         msgs[id] = nil
         last[id] = nil
@@ -40,6 +53,7 @@ extension HubStore {
         }
         if let removedTasks = tasks.removeValue(forKey: id) {
             for t in removedTasks {
+                pendingTaskChunks.removeValue(forKey: t.id)
                 taskEvents.removeValue(forKey: t.id)
                 taskTools.removeValue(forKey: t.id)
                 taskStreamText.removeValue(forKey: t.id)
@@ -60,6 +74,7 @@ extension HubStore {
     }
 
     func syncLiveTurns(from list: [BotStatus]) {
+        flushAllPendingTurnChunks()
         let validIds = Set(list.map(\.id))
         for key in Array(liveTurns.keys) where !validIds.contains(key) {
             if let old = liveTurns.removeValue(forKey: key) {
@@ -353,10 +368,150 @@ extension HubStore {
                      })
     }
 
+    func clearPendingStreamChunks() {
+        turnChunkFlushTask?.cancel()
+        turnChunkFlushTask = nil
+        pendingTurnChunks.removeAll(keepingCapacity: false)
+        taskChunkFlushTask?.cancel()
+        taskChunkFlushTask = nil
+        pendingTaskChunks.removeAll(keepingCapacity: false)
+    }
+
+    func flushPendingTurnChunks(for botId: String) {
+        guard let batch = pendingTurnChunks.removeValue(forKey: botId) else { return }
+        applyTurnChunkBatch(botId: botId, batch: batch)
+        if pendingTurnChunks.isEmpty {
+            turnChunkFlushTask?.cancel()
+            turnChunkFlushTask = nil
+        }
+    }
+
+    func flushAllPendingTurnChunks() {
+        turnChunkFlushTask?.cancel()
+        turnChunkFlushTask = nil
+        guard !pendingTurnChunks.isEmpty else { return }
+        let batches = pendingTurnChunks
+        pendingTurnChunks.removeAll(keepingCapacity: true)
+        for (bid, batch) in batches {
+            applyTurnChunkBatch(botId: bid, batch: batch)
+        }
+    }
+
+    private func scheduleTurnChunkFlush() {
+        guard turnChunkFlushTask == nil else { return }
+        turnChunkFlushTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(50))
+            guard let self, !Task.isCancelled else { return }
+            self.turnChunkFlushTask = nil
+            self.flushAllPendingTurnChunks()
+        }
+    }
+
+    private func applyTurnChunkBatch(botId bid: String, batch: PendingTurnChunkBatch) {
+        let chunk = batch.chunk
+        let segSeq = batch.segSeq
+        let interimKind = batch.interimKind
+        let interimText = batch.interimText
+        let segments = batch.segments
+        let hasInterim = !(interimText ?? "").isEmpty || (segSeq ?? 0) > 0
+        if chunk.isEmpty && !hasInterim { return }
+
+        let turnId = batch.turnId
+        let startedAt = batch.startedAt
+        let sessionId = batch.sessionId
+        let turnNum = batch.turnNum
+        let maxLiveChars = 64 * 1024
+        if var cur = liveTurns[bid],
+           (cur.turnId == turnId || turnId.isEmpty || cur.turnId.isEmpty) {
+            if !turnId.isEmpty && cur.turnId.isEmpty { cur.turnId = turnId }
+            if (cur.startedAt ?? 0) <= 0, let startedAt, startedAt > 0 { cur.startedAt = startedAt }
+            if (cur.sessionId ?? "").isEmpty, let sessionId, !sessionId.isEmpty { cur.sessionId = sessionId }
+            if (cur.turn ?? 0) <= 0, let turnNum, turnNum > 0 { cur.turn = turnNum }
+            if !chunk.isEmpty {
+                let existing = cur.text ?? ""
+                if existing.count < maxLiveChars {
+                    let rem = maxLiveChars - existing.count
+                    cur.text = existing + (chunk.count > rem ? String(chunk.prefix(rem)) : chunk)
+                }
+            }
+            let fallbackInterim = !hasInterim && !chunk.isEmpty
+                ? (cur.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                : interimText
+            let fallbackKind = !hasInterim && !chunk.isEmpty ? "prose" : interimKind
+            mergeInterimState(
+                into: &cur,
+                from: LiveTurn(
+                    turnId: turnId,
+                    segmentSeq: segSeq,
+                    interimKind: fallbackKind,
+                    interimText: fallbackInterim,
+                    segments: segments
+                )
+            )
+            liveTurns[bid] = cur
+        } else {
+            if let old = liveTurns[bid] {
+                expandedLiveTurnIds.remove(liveTurnExpandKey(botId: bid, turnId: old.turnId))
+            }
+            let trimmedChunk = chunk.count > maxLiveChars ? String(chunk.prefix(maxLiveChars)) : chunk
+            let effectiveInterim = (interimText ?? "").isEmpty
+                ? trimmedChunk.trimmingCharacters(in: .whitespacesAndNewlines)
+                : (interimText ?? "")
+            let effectiveKind = (interimKind ?? "").isEmpty && !effectiveInterim.isEmpty ? "prose" : interimKind
+            liveTurns[bid] = LiveTurn(
+                turnId: turnId,
+                sessionId: sessionId,
+                turn: turnNum,
+                startedAt: startedAt ?? Int64(Date().timeIntervalSince1970 * 1000),
+                steps: nil,
+                tools: nil,
+                toolCount: nil,
+                lastTool: nil,
+                text: trimmedChunk.isEmpty ? nil : trimmedChunk,
+                segmentSeq: segSeq ?? (effectiveInterim.isEmpty ? nil : 1),
+                interimKind: effectiveKind,
+                interimText: effectiveInterim.isEmpty ? nil : effectiveInterim,
+                segments: segments,
+                plan: nil
+            )
+        }
+    }
+
+    private func flushPendingTaskChunks(for taskId: String) {
+        guard let chunk = pendingTaskChunks.removeValue(forKey: taskId), !chunk.isEmpty else { return }
+        taskStreamText[taskId, default: ""] += chunk
+        if pendingTaskChunks.isEmpty {
+            taskChunkFlushTask?.cancel()
+            taskChunkFlushTask = nil
+        }
+    }
+
+    private func flushAllPendingTaskChunks() {
+        taskChunkFlushTask?.cancel()
+        taskChunkFlushTask = nil
+        guard !pendingTaskChunks.isEmpty else { return }
+        let pending = pendingTaskChunks
+        pendingTaskChunks.removeAll(keepingCapacity: true)
+        for (taskId, chunk) in pending where !chunk.isEmpty {
+            taskStreamText[taskId, default: ""] += chunk
+        }
+    }
+
+    private func scheduleTaskChunkFlush() {
+        guard taskChunkFlushTask == nil else { return }
+        taskChunkFlushTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(50))
+            guard let self, !Task.isCancelled else { return }
+            self.taskChunkFlushTask = nil
+            self.flushAllPendingTaskChunks()
+        }
+    }
+
     private func handleEvent(_ type: String, _ p: [String: Any], url: String, tok: String) {
         switch type {
         case "message":
             if let bid = p["botId"] as? String, let m = decodeAny(p, as: ChatMessage.self) {
+                flushPendingTurnChunks(for: bid)
                 if m.role == "agent_reply" {
                     let matchesLive: Bool = {
                         guard let cur = liveTurns[bid] else { return false }
@@ -394,6 +549,7 @@ extension HubStore {
             if let bid = p["botId"] as? String, let m = decodeAny(p, as: ChatMessage.self) { updateIncoming(bid, m) }
         case "bot_status":
             if let st = decodeAny(p, as: BotStatus.self) {
+                flushPendingTurnChunks(for: st.id)
                 upsertBot(st)
                 if !st.isBusy || st.isCompacting {
                     tools.removeValue(forKey: st.id)
@@ -415,6 +571,7 @@ extension HubStore {
             }
         case "tool_use":
             if let bid = p["botId"] as? String {
+                flushPendingTurnChunks(for: bid)
                 let tool = (p["tool"] as? String) ?? ""
                 if tools[bid] != tool { tools[bid] = tool }
                 let seqVal = (p["seq"] as? NSNumber)?.intValue ?? 0
@@ -457,64 +614,49 @@ extension HubStore {
                 let startedAt = epochMsFromAny(p["startedAt"])
                 let sessionId = p["sessionId"] as? String
                 let turnNum = (p["turn"] as? NSNumber)?.intValue
-                let maxLiveChars = 64 * 1024
-                if var cur = liveTurns[bid],
+                let incomingBatch = PendingTurnChunkBatch(
+                    turnId: turnId,
+                    sessionId: sessionId,
+                    turnNum: turnNum,
+                    startedAt: startedAt,
+                    chunk: chunk,
+                    segSeq: segSeq,
+                    interimKind: interimKind,
+                    interimText: interimText,
+                    segments: segments
+                )
+
+                if let cur = liveTurns[bid],
                    (cur.turnId == turnId || turnId.isEmpty || cur.turnId.isEmpty) {
-                    if !turnId.isEmpty && cur.turnId.isEmpty { cur.turnId = turnId }
-                    if (cur.startedAt ?? 0) <= 0, let startedAt, startedAt > 0 { cur.startedAt = startedAt }
-                    if (cur.sessionId ?? "").isEmpty, let sessionId, !sessionId.isEmpty { cur.sessionId = sessionId }
-                    if (cur.turn ?? 0) <= 0, let turnNum, turnNum > 0 { cur.turn = turnNum }
-                    if !chunk.isEmpty {
-                        let existing = cur.text ?? ""
-                        if existing.count < maxLiveChars {
-                            let rem = maxLiveChars - existing.count
-                            cur.text = existing + (chunk.count > rem ? String(chunk.prefix(rem)) : chunk)
-                        }
+                    let curSeq = pendingTurnChunks[bid]?.segSeq ?? cur.segmentSeq ?? 0
+                    let inSeq = segSeq ?? 0
+                    if inSeq > curSeq {
+                        flushPendingTurnChunks(for: bid)
+                        applyTurnChunkBatch(botId: bid, batch: incomingBatch)
+                    } else if var existing = pendingTurnChunks[bid] {
+                        if existing.turnId.isEmpty && !turnId.isEmpty { existing.turnId = turnId }
+                        if (existing.sessionId ?? "").isEmpty, let sessionId, !sessionId.isEmpty { existing.sessionId = sessionId }
+                        if (existing.turnNum ?? 0) <= 0, let turnNum, turnNum > 0 { existing.turnNum = turnNum }
+                        if (existing.startedAt ?? 0) <= 0, let startedAt, startedAt > 0 { existing.startedAt = startedAt }
+                        if !chunk.isEmpty { existing.chunk += chunk }
+                        if let segSeq, segSeq > (existing.segSeq ?? 0) { existing.segSeq = segSeq }
+                        if let interimKind, !interimKind.isEmpty { existing.interimKind = interimKind }
+                        if let interimText, !interimText.isEmpty { existing.interimText = interimText }
+                        if let segments, !segments.isEmpty { existing.segments = segments }
+                        pendingTurnChunks[bid] = existing
+                        scheduleTurnChunkFlush()
+                    } else {
+                        pendingTurnChunks[bid] = incomingBatch
+                        scheduleTurnChunkFlush()
                     }
-                    let fallbackInterim = !hasInterim && !chunk.isEmpty
-                        ? (cur.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                        : interimText
-                    let fallbackKind = !hasInterim && !chunk.isEmpty ? "prose" : interimKind
-                    mergeInterimState(
-                        into: &cur,
-                        from: LiveTurn(
-                            turnId: turnId,
-                            segmentSeq: segSeq,
-                            interimKind: fallbackKind,
-                            interimText: fallbackInterim,
-                            segments: segments
-                        )
-                    )
-                    liveTurns[bid] = cur
                 } else {
-                    if let old = liveTurns[bid] {
-                        expandedLiveTurnIds.remove(liveTurnExpandKey(botId: bid, turnId: old.turnId))
-                    }
-                    let trimmedChunk = chunk.count > maxLiveChars ? String(chunk.prefix(maxLiveChars)) : chunk
-                    let effectiveInterim = (interimText ?? "").isEmpty
-                        ? trimmedChunk.trimmingCharacters(in: .whitespacesAndNewlines)
-                        : (interimText ?? "")
-                    let effectiveKind = (interimKind ?? "").isEmpty && !effectiveInterim.isEmpty ? "prose" : interimKind
-                    liveTurns[bid] = LiveTurn(
-                        turnId: turnId,
-                        sessionId: sessionId,
-                        turn: turnNum,
-                        startedAt: startedAt ?? Int64(Date().timeIntervalSince1970 * 1000),
-                        steps: nil,
-                        tools: nil,
-                        toolCount: nil,
-                        lastTool: nil,
-                        text: trimmedChunk.isEmpty ? nil : trimmedChunk,
-                        segmentSeq: segSeq ?? (effectiveInterim.isEmpty ? nil : 1),
-                        interimKind: effectiveKind,
-                        interimText: effectiveInterim.isEmpty ? nil : effectiveInterim,
-                        segments: segments,
-                        plan: nil
-                    )
+                    flushPendingTurnChunks(for: bid)
+                    applyTurnChunkBatch(botId: bid, batch: incomingBatch)
                 }
             }
         case "turn_plan":
             if let bid = p["botId"] as? String, let plan = decodeLiveTurnPlan(p["plan"]) {
+                flushPendingTurnChunks(for: bid)
                 let incoming = LiveTurn(
                     turnId: (p["turnId"] as? String) ?? "",
                     sessionId: p["sessionId"] as? String,
@@ -684,23 +826,27 @@ extension HubStore {
             }
         case "task_created":
             if let task = decodeAny(p, as: BotTask.self) {
+                pendingTaskChunks.removeValue(forKey: task.id)
                 taskStreamText[task.id] = task.liveText ?? ""
                 taskTools.removeValue(forKey: task.id)
                 upsertBotTask(task)
             }
         case "task_updated":
             if let task = decodeAny(p, as: BotTask.self) {
+                flushPendingTaskChunks(for: task.id)
                 upsertBotTask(task)
             }
         case "task_completed":
             if let task = decodeAny(p, as: BotTask.self) {
+                pendingTaskChunks.removeValue(forKey: task.id)
                 upsertBotTask(task)
                 taskTools.removeValue(forKey: task.id)
                 taskStreamText.removeValue(forKey: task.id)
             }
         case "task_chunk":
             if let taskId = p["taskId"] as? String, let chunk = p["chunk"] as? String, !chunk.isEmpty {
-                taskStreamText[taskId, default: ""] += chunk
+                pendingTaskChunks[taskId, default: ""] += chunk
+                scheduleTaskChunkFlush()
             }
         case "task_tool_use":
             if let taskId = p["taskId"] as? String {

@@ -126,6 +126,92 @@ export function useHubEvents(opts: UseHubEventsOpts) {
   const pendingHiddenReconnectRef = useRef(false);
   const resyncInFlightRef = useRef(false);
   const lastResyncAtRef = useRef(0);
+  const pendingTurnChunksRef = useRef<Map<string, TurnChunkPayload[]>>(new Map());
+  const turnChunkFlushTimerRef = useRef<number | null>(null);
+  const pendingTaskChunksRef = useRef<Map<string, string>>(new Map());
+  const taskChunkFlushTimerRef = useRef<number | null>(null);
+
+  const flushPendingTurnChunks = useCallback((botId?: string) => {
+    const queue = pendingTurnChunksRef.current;
+    if (queue.size === 0) return;
+    if (botId) {
+      const items = queue.get(botId);
+      if (!items || items.length === 0) return;
+      queue.delete(botId);
+      if (queue.size === 0 && turnChunkFlushTimerRef.current !== null) {
+        window.clearTimeout(turnChunkFlushTimerRef.current);
+        turnChunkFlushTimerRef.current = null;
+      }
+      optsRef.current.setLiveTurnMap((prev) => {
+        let next = prev;
+        for (const item of items) {
+          next = applyTurnChunkEvent(next, botId, item);
+        }
+        return next;
+      });
+      return;
+    }
+    if (turnChunkFlushTimerRef.current !== null) {
+      window.clearTimeout(turnChunkFlushTimerRef.current);
+      turnChunkFlushTimerRef.current = null;
+    }
+    const entries = Array.from(queue.entries());
+    queue.clear();
+    optsRef.current.setLiveTurnMap((prev) => {
+      let next = prev;
+      for (const [bid, items] of entries) {
+        for (const item of items) {
+          next = applyTurnChunkEvent(next, bid, item);
+        }
+      }
+      return next;
+    });
+  }, []);
+
+  const scheduleTurnChunkFlush = useCallback(() => {
+    if (turnChunkFlushTimerRef.current !== null) return;
+    turnChunkFlushTimerRef.current = window.setTimeout(() => {
+      turnChunkFlushTimerRef.current = null;
+      flushPendingTurnChunks();
+    }, 50);
+  }, [flushPendingTurnChunks]);
+
+  const flushPendingTaskChunks = useCallback((taskId?: string) => {
+    const queue = pendingTaskChunksRef.current;
+    if (queue.size === 0) return;
+    if (taskId) {
+      const chunk = queue.get(taskId);
+      if (!chunk) return;
+      queue.delete(taskId);
+      if (queue.size === 0 && taskChunkFlushTimerRef.current !== null) {
+        window.clearTimeout(taskChunkFlushTimerRef.current);
+        taskChunkFlushTimerRef.current = null;
+      }
+      optsRef.current.setTaskChunksMap((prev) => appendBoundedTaskChunk(prev, taskId, chunk));
+      return;
+    }
+    if (taskChunkFlushTimerRef.current !== null) {
+      window.clearTimeout(taskChunkFlushTimerRef.current);
+      taskChunkFlushTimerRef.current = null;
+    }
+    const entries = Array.from(queue.entries());
+    queue.clear();
+    optsRef.current.setTaskChunksMap((prev) => {
+      let next = prev;
+      for (const [tid, chunk] of entries) {
+        next = appendBoundedTaskChunk(next, tid, chunk);
+      }
+      return next;
+    });
+  }, []);
+
+  const scheduleTaskChunkFlush = useCallback(() => {
+    if (taskChunkFlushTimerRef.current !== null) return;
+    taskChunkFlushTimerRef.current = window.setTimeout(() => {
+      taskChunkFlushTimerRef.current = null;
+      flushPendingTaskChunks();
+    }, 50);
+  }, [flushPendingTaskChunks]);
 
   const clearReconnectTimer = useCallback(() => {
     if (reconnectTimerRef.current !== null) {
@@ -317,6 +403,7 @@ export function useHubEvents(opts: UseHubEventsOpts) {
 
     on('message', ({ payload: m }: { payload?: ChatMessage }) => {
       if (!m?.botId) return;
+      flushPendingTurnChunks(m.botId);
       const cur = optsRef.current;
       const alreadySeen = Boolean(
         m.id &&
@@ -436,6 +523,7 @@ export function useHubEvents(opts: UseHubEventsOpts) {
 
     on('bot_status', ({ payload: st }: { payload?: BotStatus }) => {
       if (!st) return;
+      flushPendingTurnChunks(st.id);
       const cur = optsRef.current;
       cur.setBots((prev) => {
         const idx = prev.findIndex((b) => b.id === st.id);
@@ -468,6 +556,7 @@ export function useHubEvents(opts: UseHubEventsOpts) {
 
     on('tool_use', ({ payload: p }: { payload?: ToolUsePayload }) => {
       if (!p?.botId) return;
+      flushPendingTurnChunks(p.botId);
       optsRef.current.setToolMap((prev) => ({ ...prev, [p.botId!]: p.tool || '' }));
       optsRef.current.setLiveTurnMap((prev) => applyToolUseEvent(prev, p.botId!, p));
     });
@@ -475,11 +564,29 @@ export function useHubEvents(opts: UseHubEventsOpts) {
     on('turn_chunk', ({ payload: p }: { payload?: TurnChunkPayload }) => {
       if (!p?.botId || !p.turnId) return;
       if (!p.chunk && !p.interimText && !(p.segmentSeq && p.segmentSeq > 0)) return;
-      optsRef.current.setLiveTurnMap((prev) => applyTurnChunkEvent(prev, p.botId!, p));
+      const bid = p.botId;
+      const queue = pendingTurnChunksRef.current;
+      const existing = queue.get(bid);
+      if (existing && existing.length > 0) {
+        const last = existing[existing.length - 1];
+        const segAdvanced =
+          typeof p.segmentSeq === 'number' &&
+          p.segmentSeq > (typeof last.segmentSeq === 'number' ? last.segmentSeq : 0);
+        if (last.turnId !== p.turnId || segAdvanced) {
+          flushPendingTurnChunks(bid);
+          optsRef.current.setLiveTurnMap((prev) => applyTurnChunkEvent(prev, bid, p));
+          return;
+        }
+        existing.push(p);
+      } else {
+        queue.set(bid, [p]);
+      }
+      scheduleTurnChunkFlush();
     });
 
     on('turn_plan', ({ payload: p }: { payload?: TurnPlanPayload }) => {
       if (!p?.botId || !p.turnId || !p.plan) return;
+      flushPendingTurnChunks(p.botId);
       optsRef.current.setLiveTurnMap((prev) => applyTurnPlanEvent(prev, p.botId!, p));
     });
 
@@ -626,6 +733,7 @@ export function useHubEvents(opts: UseHubEventsOpts) {
         [task.botId]: upsertTaskList(prev[task.botId] || [], task),
       }));
       if (task.status !== 'running') {
+        pendingTaskChunksRef.current.delete(task.id);
         cur.setTaskChunksMap((prev) => {
           if (!prev[task.id]) return prev;
           const copy = { ...prev };
@@ -654,6 +762,7 @@ export function useHubEvents(opts: UseHubEventsOpts) {
 
     on('task_completed', ({ payload: task }: { payload?: BotTask }) => {
       if (!task?.id || !task.botId) return;
+      pendingTaskChunksRef.current.delete(task.id);
       const cur = optsRef.current;
       cur.setTasksMap((prev) => ({
         ...prev,
@@ -685,7 +794,9 @@ export function useHubEvents(opts: UseHubEventsOpts) {
 
     on('task_chunk', ({ payload: p }: { payload?: { taskId?: string; chunk?: string } }) => {
       if (!p?.taskId || !p.chunk) return;
-      optsRef.current.setTaskChunksMap((prev) => appendBoundedTaskChunk(prev, p.taskId!, p.chunk!));
+      const prev = pendingTaskChunksRef.current.get(p.taskId) || '';
+      pendingTaskChunksRef.current.set(p.taskId, prev + p.chunk);
+      scheduleTaskChunkFlush();
     });
 
     on(
@@ -768,7 +879,14 @@ export function useHubEvents(opts: UseHubEventsOpts) {
       }));
     });
   },
-  [clearReconnectTimer, triggerResync]
+  [
+    clearReconnectTimer,
+    flushPendingTaskChunks,
+    flushPendingTurnChunks,
+    scheduleTaskChunkFlush,
+    scheduleTurnChunkFlush,
+    triggerResync,
+  ]
   );
 
   useEffect(() => {
@@ -837,6 +955,16 @@ export function useHubEvents(opts: UseHubEventsOpts) {
     runBoot();
     return () => {
       clearReconnectTimer();
+      if (turnChunkFlushTimerRef.current !== null) {
+        window.clearTimeout(turnChunkFlushTimerRef.current);
+        turnChunkFlushTimerRef.current = null;
+      }
+      if (taskChunkFlushTimerRef.current !== null) {
+        window.clearTimeout(taskChunkFlushTimerRef.current);
+        taskChunkFlushTimerRef.current = null;
+      }
+      pendingTurnChunksRef.current.clear();
+      pendingTaskChunksRef.current.clear();
       pendingHiddenReconnectRef.current = false;
       if (optsRef.current.sseOnlineRef) optsRef.current.sseOnlineRef.current = false;
       optsRef.current.esRef.current?.close();

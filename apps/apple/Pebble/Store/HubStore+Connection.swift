@@ -16,6 +16,7 @@ extension HubStore {
             hydratedMessageBots = []; syncedMessageBots = []; messageEtags = [:]
             unread = [:]; tools = [:]; routines = [:]
             tasks = [:]; taskEvents = [:]; taskTools = [:]; taskStreamText = [:]; taskUnsequencedToolTick = [:]; taskFetchedMaxSeq = [:]
+            clearPendingStreamChunks()
             liveTurns = [:]; expandedLiveTurnIds = []; expandedAgentReplyIds = []
             ripples = [:]; ripplePosts = [:]; rippleEventSeq = [:]
             activeCacheScope = targetScope
@@ -149,6 +150,7 @@ extension HubStore {
             activeCacheScope = nextScope
             unread = [:]; tools = [:]; routines = [:]
             tasks = [:]; taskEvents = [:]; taskTools = [:]; taskStreamText = [:]; taskUnsequencedToolTick = [:]; taskFetchedMaxSeq = [:]
+            clearPendingStreamChunks()
             liveTurns = [:]; expandedLiveTurnIds = []; expandedAgentReplyIds = []
             syncLiveTurns(from: list)
             ripples = [:]; ripplePosts = [:]; rippleEventSeq = [:]; rippleFetchedMaxSeq = [:]
@@ -460,6 +462,7 @@ extension HubStore {
             baseURL = ""; authToken = ""
             PushManager.shared.configureConnection(base: "", token: "")
             bots = []; msgs = [:]; last = [:]
+            clearPendingStreamChunks()
             tools = [:]; liveTurns = [:]; expandedLiveTurnIds = []; expandedAgentReplyIds = []
             taskTools = [:]; taskStreamText = [:]; taskUnsequencedToolTick = [:]; taskFetchedMaxSeq = [:]
             cacheWindowProfiles = []; activeCacheProbes = []; contextStats = nil
@@ -535,6 +538,7 @@ extension HubStore {
             activeCacheScope = nextScope
             unread = [:]; tools = [:]; routines = [:]
             tasks = [:]; taskEvents = [:]; taskTools = [:]; taskStreamText = [:]; taskUnsequencedToolTick = [:]; taskFetchedMaxSeq = [:]
+            clearPendingStreamChunks()
             liveTurns = [:]; expandedLiveTurnIds = []; expandedAgentReplyIds = []
             syncLiveTurns(from: list)
             ripples = [:]; ripplePosts = [:]; rippleEventSeq = [:]; rippleFetchedMaxSeq = [:]
@@ -603,6 +607,7 @@ extension HubStore {
         taskUnsequencedToolTick = [:]
         taskFetchedMaxSeq = [:]
         rippleFetchedMaxSeq = [:]
+        clearPendingStreamChunks()
         liveTurns = [:]
         expandedLiveTurnIds = []
         expandedAgentReplyIds = []

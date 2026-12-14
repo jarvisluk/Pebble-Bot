@@ -17,12 +17,10 @@ struct ChatView: View {
     @State private var pendingDrop: (seq: Int, urls: [URL])?
     @State private var chatDropTargeted = false
     @State private var departingInterim: DepartingInterimSnapshot? = nil
-    @State private var departingFallbackTask: Task<Void, Never>? = nil
     @State private var heldFinalMsgId: String? = nil
-    @State private var scrollBottomTask: Task<Void, Never>? = nil
-    @State private var isPinnedToBottom = true
     @State private var userSendSeq = 0
-    @State private var cachedLiveInterim: (turnId: String, sessionId: String?, turn: Int?, startedAt: Int64?, kind: String, text: String, plan: LiveTurnPlan?, lastTool: String, prevCount: Int, prevLastAssistantId: String?)? = nil
+    @State private var scrollCtl = HubChatScrollController()
+    @State private var liveInterimBox = LiveInterimCacheBox()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var searchQuery = ""
     @State private var searchPresented = false
@@ -32,7 +30,6 @@ struct ChatView: View {
     @State private var searchCurrent = -1
     @State private var searchResultsVisible = true
     @State private var searchJump: SearchJump?
-    @State private var searchScrollTask: Task<Void, Never>? = nil
     @State private var searchFeedbackSeq = 0
     @State private var flashEntryId: String?
     @State private var flashVisible = false
@@ -41,17 +38,16 @@ struct ChatView: View {
     @State private var newSinceBaseline: Set<String>?
     @State private var jumpLatestFeedbackSeq = 0
     @State private var jumpToBottomSeq = 0
-    @State private var scrollEdgeCmd: HubScrollEdgeCommand? = nil
-    @State private var isJumpingToLatest = false
-    @State private var jumpSettleTask: Task<Void, Never>? = nil
-    @State private var didInitialScroll = false
-    @State private var suppressAwayUntil = Date.distantPast
     @State private var visibleRowLimit = ChatTimelineWindow.initialLimit
     @State private var prependAnchor: HubScrollPrependAnchor? = nil
     @State private var isExpandingHistory = false
     @State private var expandResetTask: Task<Void, Never>? = nil
     @State private var takeoverExpanded = false
     @State private var expandedTakeoverId: String? = nil
+
+    private final class LiveInterimCacheBox {
+        var value: (turnId: String, sessionId: String?, turn: Int?, startedAt: Int64?, kind: String, text: String, plan: LiveTurnPlan?, lastTool: String, prevCount: Int, prevLastAssistantId: String?)? = nil
+    }
 
     private struct SearchJump: Equatable {
         let seq: Int
@@ -287,8 +283,8 @@ struct ChatView: View {
                 cancelJumpToLatest()
                 awayFromBottom = false
                 newSinceBaseline = nil
-                didInitialScroll = false
-                suppressAwayUntil = .distantPast
+                scrollCtl.didInitialScroll = false
+                scrollCtl.suppressAwayUntil = .distantPast
                 resetHistoryWindow()
             }
             .task(id: "\(botId)-\(hub.isConnected)") {
@@ -745,9 +741,10 @@ struct ChatView: View {
                 sendErr: $sendErr,
                 onWillSend: {
                     cancelJumpToLatest()
-                    isPinnedToBottom = true
+                    scrollCtl.isPinnedToBottom = true
+                    scrollCtl.isUserScrolling = false
                     setAwayFromBottom(false)
-                    suppressAwayUntil = Date().addingTimeInterval(0.6)
+                    scrollCtl.suppressAwayUntil = Date().addingTimeInterval(0.6)
                     userSendSeq += 1
                 }
             )
@@ -761,11 +758,13 @@ struct ChatView: View {
         let composerFade = inDesktopSidebar ? p.card : p.page
         if allEntries.isEmpty && bot?.isBusy != true && bot?.isCompacting != true && botQuestions.isEmpty && botSecrets.isEmpty && sendErr.isEmpty {
             GeometryReader { geo in
-                ScrollView {
+                ScrollView(.vertical) {
                     emptyState(pal)
                         .frame(maxWidth: .infinity, minHeight: max(0, geo.size.height - 96))
                         .padding(.horizontal, 24)
+                        .containerRelativeFrame(.horizontal, alignment: .center)
                 }
+                .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
                 .hubChatTopScrollEdge(fadeColor: composerFade)
                 .scrollDismissesKeyboard(.interactively)
                 .hubDismissKeyboardOnTap()
@@ -828,7 +827,21 @@ struct ChatView: View {
         composerFade: Color,
         proxy: ScrollViewProxy
     ) -> some View {
-        ScrollView {
+        let suppressedTaskIds = stageTaskIds
+        let standaloneLiveTasks = trailingLiveStandaloneTasks(excluding: suppressedTaskIds)
+        let runCodeAction: ((String) -> Void)? = hub.supports("stage.terminal") ? { code in
+            Task {
+                do {
+                    let term = try await hub.runScriptInTerminal(botId: botId, command: code)
+                    let tab = StageStateOps.terminalTab(session: term, defaultTitle: hub.t("stageTerminalTab"))
+                    router.openStage(botId: botId, tab: tab, replaceNew: false)
+                } catch {
+                    hub.showToast(errText(error, hub.t("terminalCreateFailed")))
+                }
+            }
+        } : nil
+
+        return ScrollView(.vertical) {
             VStack(alignment: .leading, spacing: 6) {
                 Color.clear.frame(height: 1).id("top")
                 if hasHiddenEarlier {
@@ -840,13 +853,13 @@ struct ChatView: View {
                         Spacer(minLength: 0)
                     }
                     .onAppear {
-                        if #unavailable(iOS 18.0, macOS 15.0), !isPinnedToBottom, let firstId = beforeRows.first?.id ?? afterRows.first?.id {
+                        if #unavailable(iOS 18.0, macOS 15.0), !scrollCtl.isPinnedToBottom, let firstId = beforeRows.first?.id ?? afterRows.first?.id {
                             expandEarlierRowsLegacy(totalCount: totalRowCount, anchorId: firstId, proxy: proxy)
                         }
                     }
                 }
                 ForEach(beforeRows) { row in
-                    timelineRowView(row, pal: pal)
+                    timelineRowView(row, pal: pal, suppressedTaskIds: suppressedTaskIds)
                         .id(row.id)
                 }
                 if hasLiveTurnSection {
@@ -854,10 +867,10 @@ struct ChatView: View {
                         .id("live-turn-section")
                 }
                 ForEach(afterRows) { row in
-                    timelineRowView(row, pal: pal)
+                    timelineRowView(row, pal: pal, suppressedTaskIds: suppressedTaskIds)
                         .id(row.id)
                 }
-                ForEach(trailingLiveStandaloneTasks) { tk in
+                ForEach(standaloneLiveTasks) { tk in
                     HStack {
                         SubBotTimelineCard(
                             botId: botId,
@@ -874,27 +887,29 @@ struct ChatView: View {
                     .id("bottom")
                     .onAppear {
                         if #unavailable(iOS 18.0, macOS 15.0) {
-                            isPinnedToBottom = true
+                            scrollCtl.isPinnedToBottom = true
                         }
                     }
                     .onDisappear {
                         if #unavailable(iOS 18.0, macOS 15.0) {
-                            isPinnedToBottom = false
+                            scrollCtl.isPinnedToBottom = false
                         }
                     }
             }
+            .environment(\.runCodeBlock, runCodeAction)
             .frame(maxWidth: ChatThreadMetrics.maxContentWidth)
             .padding(.horizontal, ChatThreadMetrics.horizontalPadding(compact: compact, inSidebar: inDesktopSidebar))
             .padding(.vertical, 12)
-            .frame(maxWidth: .infinity)
+            .containerRelativeFrame(.horizontal, alignment: .center)
         }
+        .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
         .hubChatScrollAnchor()
         .hubChatTopScrollEdge(fadeColor: composerFade)
         .scrollDismissesKeyboard(.interactively)
         .hubDismissKeyboardOnTap()
         .hubSmoothScrollToBottom(
             trigger: jumpToBottomSeq,
-            edgeCommand: scrollEdgeCmd,
+            controller: scrollCtl,
             prependAnchor: prependAnchor,
             reduceMotion: reduceMotion,
             bottomId: "bottom",
@@ -902,32 +917,42 @@ struct ChatView: View {
         )
         .hubChatScrollObserver(
             onPinChanged: { pinned in
-                if !isJumpingToLatest && !isExpandingHistory {
-                    if !pinned && Date() < suppressAwayUntil { return }
-                    isPinnedToBottom = pinned
+                if !scrollCtl.isJumpingToLatest && !isExpandingHistory {
+                    if !pinned && Date() < scrollCtl.suppressAwayUntil { return }
+                    scrollCtl.isPinnedToBottom = pinned
                     if pinned { setAwayFromBottom(false) }
                 }
             },
             onContentHeightChanged: {
-                if isPinnedToBottom && !isJumpingToLatest && !isExpandingHistory {
+                if !isExpandingHistory && ChatSearchLogic.shouldAutoFollow(
+                    isPinned: scrollCtl.isPinnedToBottom,
+                    isJumpingToLatest: scrollCtl.isJumpingToLatest,
+                    isUserScrolling: scrollCtl.isUserScrolling,
+                    force: false
+                ) {
                     emitScrollEdge(.bottom, animated: false)
                 }
             },
             onScrollZoneChanged: { zone in
-                guard !isJumpingToLatest else { return }
-                if zone == .far && Date() < suppressAwayUntil { return }
+                guard !scrollCtl.isJumpingToLatest else { return }
+                if zone == .far && Date() < scrollCtl.suppressAwayUntil { return }
                 setAwayFromBottom(ChatSearchLogic.nextAwayFromBottom(current: awayFromBottom, zone: zone))
             },
             onUserScrollStart: {
-                suppressAwayUntil = .distantPast
-                scrollBottomTask?.cancel()
-                scrollBottomTask = nil
-                if isJumpingToLatest {
+                scrollCtl.suppressAwayUntil = .distantPast
+                scrollCtl.cancelAutoScroll()
+                if scrollCtl.isJumpingToLatest {
                     cancelJumpToLatest()
                 }
             },
+            onUserScrollStateChanged: { active in
+                scrollCtl.isUserScrolling = active
+                if active {
+                    scrollCtl.cancelAutoScroll()
+                }
+            },
             onNearTop: { contentHeight, normalizedY in
-                guard hasHiddenEarlier, !isPinnedToBottom, !isJumpingToLatest, !isExpandingHistory else { return }
+                guard hasHiddenEarlier, !scrollCtl.isPinnedToBottom, !scrollCtl.isJumpingToLatest, !isExpandingHistory else { return }
                 expandEarlierRows(totalCount: totalRowCount, contentHeight: contentHeight, normalizedY: normalizedY)
             }
         )
@@ -964,22 +989,18 @@ struct ChatView: View {
             }
             .onAppear {
                 if let req = router.pendingChatScroll, req.botId == botId {
-                    didInitialScroll = true
+                    scrollCtl.didInitialScroll = true
                     applyPendingChatScroll()
                 } else if !list.isEmpty {
                     performInitialBottomScroll()
                 }
             }
             .onDisappear {
-                scrollBottomTask?.cancel()
-                scrollBottomTask = nil
-                searchScrollTask?.cancel()
-                searchScrollTask = nil
+                scrollCtl.cancelAllTasks()
                 expandResetTask?.cancel()
                 expandResetTask = nil
                 isExpandingHistory = false
-                suppressAwayUntil = .distantPast
-                cancelJumpToLatest()
+                scrollCtl.suppressAwayUntil = .distantPast
             }
             .onChange(of: router.pendingChatScroll) { _, _ in
                 applyPendingChatScroll()
@@ -989,18 +1010,19 @@ struct ChatView: View {
             }
             .onChange(of: list.count) { oldCount, newCount in
                 if let req = router.pendingChatScroll, req.botId == botId {
-                    didInitialScroll = true
+                    scrollCtl.didInitialScroll = true
                     applyPendingChatScroll()
-                } else if !didInitialScroll && newCount > 0 {
+                } else if !scrollCtl.didInitialScroll && newCount > 0 {
                     performInitialBottomScroll()
                 } else {
                     let userMsg = newCount > oldCount && list.last?.role == "user"
                     if userMsg {
-                        isPinnedToBottom = true
+                        scrollCtl.isPinnedToBottom = true
+                        scrollCtl.isUserScrolling = false
                         setAwayFromBottom(false)
-                        suppressAwayUntil = Date().addingTimeInterval(0.6)
+                        scrollCtl.suppressAwayUntil = Date().addingTimeInterval(0.6)
                     }
-                    requestScrollToBottom(animated: true, force: userMsg, settleAfterAnimation: true)
+                    requestScrollToBottom(animated: userMsg, force: userMsg, settleAfterAnimation: userMsg)
                 }
             }
             .onChange(of: list.last?.body) { _, _ in
@@ -1033,21 +1055,22 @@ struct ChatView: View {
                 handleLiveTurnChange(oldLive: oldLive, nextLive: nextLive)
             }
             .onChange(of: botId) { _, _ in
-                scrollBottomTask?.cancel()
-                scrollBottomTask = nil
-                searchScrollTask?.cancel()
-                searchScrollTask = nil
-                cancelJumpToLatest()
-                isPinnedToBottom = true
-                didInitialScroll = false
-                suppressAwayUntil = .distantPast
+                scrollCtl.cancelAllTasks()
+                scrollCtl.isPinnedToBottom = true
+                scrollCtl.isUserScrolling = false
+                scrollCtl.didInitialScroll = false
+                scrollCtl.suppressAwayUntil = .distantPast
                 resetHistoryWindow()
                 resetDepartingInterim()
             }
     }
 
     @ViewBuilder
-    private func timelineRowView(_ row: TimelineRow, pal: (accent: Color, text: Color, soft: Color)) -> some View {
+    private func timelineRowView(
+        _ row: TimelineRow,
+        pal: (accent: Color, text: Color, soft: Color),
+        suppressedTaskIds: Set<String>
+    ) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             if row.stampVisible {
                 Text(formatStamp(row.entry.createdAt))
@@ -1067,20 +1090,9 @@ struct ChatView: View {
                         soft: pal.soft,
                         botId: botId,
                         inSidebar: inDesktopSidebar,
-                        suppressedTaskFooterIds: stageTaskIds,
+                        suppressedTaskFooterIds: suppressedTaskIds,
                         onPreviewMedia: { previewMedia = $0 }
                     )
-                    .environment(\.runCodeBlock, hub.supports("stage.terminal") ? { code in
-                        Task {
-                            do {
-                                let term = try await hub.runScriptInTerminal(botId: botId, command: code)
-                                let tab = StageStateOps.terminalTab(session: term, defaultTitle: hub.t("stageTerminalTab"))
-                                router.openStage(botId: botId, tab: tab, replaceNew: false)
-                            } catch {
-                                hub.showToast(errText(error, hub.t("terminalCreateFailed")))
-                            }
-                        }
-                    } : nil)
                 }
             }
             .padding(.top, row.switchedSide ? 6 : 0)
@@ -1107,9 +1119,8 @@ struct ChatView: View {
         return ids
     }
 
-    private var trailingLiveStandaloneTasks: [BotTask] {
-        let existing = stageTaskIds
-        return (hub.tasks[botId] ?? []).filter { tk in
+    private func trailingLiveStandaloneTasks(excluding existing: Set<String>) -> [BotTask] {
+        (hub.tasks[botId] ?? []).filter { tk in
             (tk.rippleId ?? "").isEmpty && isSubBotLive(tk.status) && !existing.contains(tk.id)
         }
     }
@@ -1184,8 +1195,8 @@ struct ChatView: View {
                 inSidebar: inDesktopSidebar,
                 onSwap: { heldFinalMsgId = nil },
                 onDone: {
-                    departingFallbackTask?.cancel()
-                    departingFallbackTask = nil
+                    scrollCtl.departingFallbackTask?.cancel()
+                    scrollCtl.departingFallbackTask = nil
                     heldFinalMsgId = nil
                     departingInterim = nil
                 }
@@ -1195,8 +1206,8 @@ struct ChatView: View {
         }
     }
 
-    private func emitScrollEdge(_ edge: Edge, animated: Bool) {
-        scrollEdgeCmd = HubScrollEdgeCommand(seq: (scrollEdgeCmd?.seq ?? 0) + 1, edge: edge, animated: animated)
+    private func emitScrollEdge(_ edge: Edge, animated: Bool, force: Bool = false) {
+        scrollCtl.scrollToEdge(edge, animated: animated, force: force)
     }
 
     private func requestScrollToBottom(
@@ -1204,41 +1215,57 @@ struct ChatView: View {
         force: Bool,
         settleAfterAnimation: Bool = false
     ) {
-        guard force || isPinnedToBottom else { return }
-        scrollBottomTask?.cancel()
-        scrollBottomTask = Task { @MainActor in
+        guard ChatSearchLogic.shouldAutoFollow(
+            isPinned: scrollCtl.isPinnedToBottom,
+            isJumpingToLatest: scrollCtl.isJumpingToLatest,
+            isUserScrolling: scrollCtl.isUserScrolling,
+            force: force
+        ) else { return }
+        scrollCtl.cancelAutoScroll()
+        scrollCtl.scrollBottomTask = Task { @MainActor in
             await Task.yield()
-            guard !Task.isCancelled, (force || isPinnedToBottom) else { return }
-            emitScrollEdge(.bottom, animated: animated)
+            guard !Task.isCancelled, ChatSearchLogic.shouldAutoFollow(
+                isPinned: scrollCtl.isPinnedToBottom,
+                isJumpingToLatest: scrollCtl.isJumpingToLatest,
+                isUserScrolling: scrollCtl.isUserScrolling,
+                force: force
+            ) else { return }
+            emitScrollEdge(.bottom, animated: animated, force: force)
             if animated && settleAfterAnimation {
                 try? await Task.sleep(for: .milliseconds(260))
-                guard !Task.isCancelled, (force || isPinnedToBottom) else { return }
-                emitScrollEdge(.bottom, animated: false)
+                guard !Task.isCancelled, ChatSearchLogic.shouldAutoFollow(
+                    isPinned: scrollCtl.isPinnedToBottom,
+                    isJumpingToLatest: scrollCtl.isJumpingToLatest,
+                    isUserScrolling: scrollCtl.isUserScrolling,
+                    force: force
+                ) else { return }
+                emitScrollEdge(.bottom, animated: false, force: force)
             }
         }
     }
 
     private func resetDepartingInterim() {
-        departingFallbackTask?.cancel()
-        departingFallbackTask = nil
-        cachedLiveInterim = nil
+        scrollCtl.departingFallbackTask?.cancel()
+        scrollCtl.departingFallbackTask = nil
+        liveInterimBox.value = nil
         departingInterim = nil
         heldFinalMsgId = nil
     }
 
     private func handleLiveTurnChange(oldLive: LiveTurn?, nextLive: LiveTurn?) {
         if let nextLive {
-            departingFallbackTask?.cancel()
-            departingFallbackTask = nil
-            departingInterim = nil
-            heldFinalMsgId = nil
-            let sameTurn = cachedLiveInterim?.turnId == nextLive.turnId
-            let prevCount = sameTurn ? (cachedLiveInterim?.prevCount ?? list.count) : list.count
+            scrollCtl.departingFallbackTask?.cancel()
+            scrollCtl.departingFallbackTask = nil
+            if departingInterim != nil { departingInterim = nil }
+            if heldFinalMsgId != nil { heldFinalMsgId = nil }
+            let prevCache = liveInterimBox.value
+            let sameTurn = prevCache?.turnId == nextLive.turnId
+            let prevCount = sameTurn ? (prevCache?.prevCount ?? list.count) : list.count
             let prevLastAssistantId = sameTurn
-                ? cachedLiveInterim?.prevLastAssistantId
+                ? prevCache?.prevLastAssistantId
                 : list.last(where: { $0.role == "assistant" })?.id
             let trimmed = (nextLive.interimText ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            cachedLiveInterim = (
+            liveInterimBox.value = (
                 turnId: nextLive.turnId,
                 sessionId: nextLive.sessionId,
                 turn: nextLive.turn,
@@ -1250,14 +1277,16 @@ struct ChatView: View {
                 prevCount: prevCount,
                 prevLastAssistantId: prevLastAssistantId
             )
-            if oldLive?.turnId != nextLive.turnId || oldLive?.segmentSeq != nextLive.segmentSeq || oldLive?.steps?.count != nextLive.steps?.count {
-                requestScrollToBottom(animated: true, force: false)
-            } else if oldLive?.text != nextLive.text || oldLive?.interimText != nextLive.interimText {
+            if oldLive?.turnId != nextLive.turnId ||
+                oldLive?.segmentSeq != nextLive.segmentSeq ||
+                oldLive?.steps?.count != nextLive.steps?.count ||
+                oldLive?.text != nextLive.text ||
+                oldLive?.interimText != nextLive.interimText {
                 requestScrollToBottom(animated: false, force: false)
             }
             return
         }
-        guard let prev = cachedLiveInterim else { return }
+        guard let prev = liveInterimBox.value else { return }
         if !prev.text.isEmpty && bot?.isCompacting != true {
             var matchedFinal: ChatMessage? = nil
             for i in stride(from: list.count - 1, through: 0, by: -1) {
@@ -1290,34 +1319,34 @@ struct ChatView: View {
                 turn: prev.turn,
                 startedAt: prev.startedAt
             )
-            departingFallbackTask?.cancel()
-            departingFallbackTask = Task { @MainActor in
+            scrollCtl.departingFallbackTask?.cancel()
+            scrollCtl.departingFallbackTask = Task { @MainActor in
                 try? await Task.sleep(for: .milliseconds(750))
                 guard !Task.isCancelled, departingInterim?.id == snapId else { return }
                 heldFinalMsgId = nil
                 departingInterim = nil
             }
         }
-        cachedLiveInterim = nil
+        liveInterimBox.value = nil
     }
 
     private func performInitialBottomScroll() {
-        guard !didInitialScroll else { return }
-        didInitialScroll = true
-        isPinnedToBottom = true
+        guard !scrollCtl.didInitialScroll else { return }
+        scrollCtl.didInitialScroll = true
+        scrollCtl.isPinnedToBottom = true
         setAwayFromBottom(false)
-        suppressAwayUntil = Date().addingTimeInterval(0.8)
-        scrollBottomTask?.cancel()
+        scrollCtl.suppressAwayUntil = Date().addingTimeInterval(0.8)
+        scrollCtl.cancelAutoScroll()
         let targetBot = botId
-        scrollBottomTask = Task { @MainActor in
+        scrollCtl.scrollBottomTask = Task { @MainActor in
             await Task.yield()
-            guard !Task.isCancelled, botId == targetBot, isPinnedToBottom else { return }
-            emitScrollEdge(.bottom, animated: false)
+            guard !Task.isCancelled, botId == targetBot, scrollCtl.isPinnedToBottom, !scrollCtl.isUserScrolling else { return }
+            emitScrollEdge(.bottom, animated: false, force: true)
             try? await Task.sleep(for: .milliseconds(120))
-            guard !Task.isCancelled, botId == targetBot, isPinnedToBottom else { return }
+            guard !Task.isCancelled, botId == targetBot, scrollCtl.isPinnedToBottom, !scrollCtl.isUserScrolling else { return }
             emitScrollEdge(.bottom, animated: false)
             try? await Task.sleep(for: .milliseconds(220))
-            guard !Task.isCancelled, botId == targetBot, isPinnedToBottom else { return }
+            guard !Task.isCancelled, botId == targetBot, scrollCtl.isPinnedToBottom, !scrollCtl.isUserScrolling else { return }
             emitScrollEdge(.bottom, animated: false)
         }
     }
@@ -1325,21 +1354,20 @@ struct ChatView: View {
     private func applyPendingChatScroll() {
         guard let req = router.pendingChatScroll, req.botId == botId, !list.isEmpty else { return }
         router.pendingChatScroll = nil
-        didInitialScroll = true
-        scrollBottomTask?.cancel()
-        scrollBottomTask = nil
-        isPinnedToBottom = (req.position != "top")
+        scrollCtl.didInitialScroll = true
+        scrollCtl.cancelAutoScroll()
+        scrollCtl.isPinnedToBottom = (req.position != "top")
         if req.position != "top" {
             setAwayFromBottom(false)
-            suppressAwayUntil = Date().addingTimeInterval(0.6)
+            scrollCtl.suppressAwayUntil = Date().addingTimeInterval(0.6)
         } else {
-            suppressAwayUntil = .distantPast
+            scrollCtl.suppressAwayUntil = .distantPast
         }
         if req.position == "top" {
             visibleRowLimit = max(visibleRowLimit, timelineEntries.count)
         }
         let edge: Edge = req.position == "top" ? .top : .bottom
-        emitScrollEdge(edge, animated: false)
+        emitScrollEdge(edge, animated: false, force: true)
     }
 
     private func resetHistoryWindow() {
@@ -1570,14 +1598,13 @@ struct ChatView: View {
     }
 
     private func scrollToSearchTarget(_ entryId: String, proxy: ScrollViewProxy) {
-        scrollBottomTask?.cancel()
-        scrollBottomTask = nil
+        scrollCtl.cancelAutoScroll()
         cancelJumpToLatest()
-        searchScrollTask?.cancel()
-        suppressAwayUntil = .distantPast
-        isPinnedToBottom = false
+        scrollCtl.searchScrollTask?.cancel()
+        scrollCtl.suppressAwayUntil = .distantPast
+        scrollCtl.isPinnedToBottom = false
         let targetBot = botId
-        searchScrollTask = Task { @MainActor in
+        scrollCtl.searchScrollTask = Task { @MainActor in
             if reduceMotion {
                 proxy.scrollTo(entryId, anchor: .center)
             } else {
@@ -1585,7 +1612,6 @@ struct ChatView: View {
                     proxy.scrollTo(entryId, anchor: .center)
                 }
             }
-            // 懒加载行与展开后的回复卡高度稳定后再校正一次，保证目标居中。
             try? await Task.sleep(for: .milliseconds(240))
             guard !Task.isCancelled, botId == targetBot else { return }
             if reduceMotion {
@@ -1630,19 +1656,17 @@ struct ChatView: View {
     }
 
     private func cancelJumpToLatest() {
-        jumpSettleTask?.cancel()
-        jumpSettleTask = nil
-        isJumpingToLatest = false
+        scrollCtl.cancelJumpToLatest()
     }
 
     private func jumpToLatest() {
-        scrollBottomTask?.cancel()
-        scrollBottomTask = nil
-        searchScrollTask?.cancel()
-        searchScrollTask = nil
-        jumpSettleTask?.cancel()
-        isJumpingToLatest = true
-        isPinnedToBottom = true
+        scrollCtl.cancelAutoScroll()
+        scrollCtl.searchScrollTask?.cancel()
+        scrollCtl.searchScrollTask = nil
+        scrollCtl.jumpSettleTask?.cancel()
+        scrollCtl.isJumpingToLatest = true
+        scrollCtl.isPinnedToBottom = true
+        scrollCtl.isUserScrolling = false
         jumpLatestFeedbackSeq += 1
         let seq = jumpLatestFeedbackSeq
         let targetBot = botId
@@ -1655,13 +1679,13 @@ struct ChatView: View {
             }
         }
         jumpToBottomSeq += 1
-        jumpSettleTask = Task { @MainActor in
+        scrollCtl.jumpSettleTask = Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(360))
             guard !Task.isCancelled, botId == targetBot, jumpLatestFeedbackSeq == seq else { return }
-            emitScrollEdge(.bottom, animated: !reduceMotion)
+            emitScrollEdge(.bottom, animated: !reduceMotion, force: true)
             try? await Task.sleep(for: .milliseconds(160))
             guard !Task.isCancelled, botId == targetBot, jumpLatestFeedbackSeq == seq else { return }
-            isJumpingToLatest = false
+            scrollCtl.isJumpingToLatest = false
         }
     }
 }
