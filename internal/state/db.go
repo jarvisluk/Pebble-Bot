@@ -585,6 +585,56 @@ CREATE TABLE IF NOT EXISTS inflight_runs (
 );
 CREATE INDEX IF NOT EXISTS idx_inflight_runs_status ON inflight_runs(status, created_at ASC);
 CREATE INDEX IF NOT EXISTS idx_inflight_runs_owner  ON inflight_runs(owner_kind, owner_id, status);
+
+CREATE TABLE IF NOT EXISTS vault_items (
+  id                TEXT PRIMARY KEY,
+  kind              TEXT NOT NULL,
+  subkind           TEXT NOT NULL DEFAULT '',
+  title             TEXT NOT NULL,
+  subtitle          TEXT NOT NULL DEFAULT '',
+  url               TEXT NOT NULL DEFAULT '',
+  hosts_json        TEXT NOT NULL DEFAULT '[]',
+  username          TEXT NOT NULL DEFAULT '',
+  env_keys_json     TEXT NOT NULL DEFAULT '[]',
+  ssh_public_key    TEXT NOT NULL DEFAULT '',
+  ssh_fingerprint   TEXT NOT NULL DEFAULT '',
+  ssh_algorithm     TEXT NOT NULL DEFAULT '',
+  ssh_host          TEXT NOT NULL DEFAULT '',
+  ssh_port          INTEGER NOT NULL DEFAULT 0,
+  target_node_id    TEXT NOT NULL DEFAULT '',
+  tags_json         TEXT NOT NULL DEFAULT '[]',
+  auto_approve      INTEGER NOT NULL DEFAULT 1,
+  allowed_bots_json TEXT NOT NULL DEFAULT '[]',
+  has_totp          INTEGER NOT NULL DEFAULT 0,
+  has_note          INTEGER NOT NULL DEFAULT 0,
+  key_id            TEXT NOT NULL,
+  salt_hex          TEXT NOT NULL,
+  nonce_hex         TEXT NOT NULL,
+  ciphertext_b64    TEXT NOT NULL,
+  origin_host       TEXT NOT NULL DEFAULT '',
+  origin_peer_id    TEXT NOT NULL DEFAULT '',
+  pq_sig_json       TEXT NOT NULL DEFAULT '',
+  last_used_at      TEXT NOT NULL DEFAULT '',
+  last_used_by      TEXT NOT NULL DEFAULT '',
+  usage_count       INTEGER NOT NULL DEFAULT 0,
+  created_at        TEXT NOT NULL,
+  updated_at        TEXT NOT NULL,
+  deleted_at        TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_vault_items_kind_updated ON vault_items(kind, updated_at DESC) WHERE deleted_at = '';
+CREATE INDEX IF NOT EXISTS idx_vault_items_updated      ON vault_items(updated_at ASC);
+
+CREATE TABLE IF NOT EXISTS vault_audit (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  item_id    TEXT NOT NULL,
+  item_title TEXT NOT NULL DEFAULT '',
+  actor_kind TEXT NOT NULL DEFAULT '',
+  actor_id   TEXT NOT NULL DEFAULT '',
+  caller_cwd TEXT NOT NULL DEFAULT '',
+  action     TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_vault_audit_created ON vault_audit(created_at DESC, id DESC);
 `
 
 func (s *Store) DB() *sql.DB {

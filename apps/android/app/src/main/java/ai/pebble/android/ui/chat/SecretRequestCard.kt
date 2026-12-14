@@ -61,6 +61,7 @@ import ai.pebble.android.ui.theme.LocalPalette
 import ai.pebble.android.ui.theme.MonoFont
 import ai.pebble.android.ui.theme.PebbleFont
 import ai.pebble.android.ui.theme.PebbleIcons
+import ai.pebble.android.ui.theme.PebbleSwitch
 import ai.pebble.android.ui.theme.TagPill
 import ai.pebble.android.ui.theme.copyToClipboard
 import ai.pebble.android.ui.theme.pebbleFieldColors
@@ -112,10 +113,12 @@ fun SecretRequestCardView(
     val fields = request.fields.orEmpty()
     val isMultiField = fields.isNotEmpty()
     val allowAutofill = request.preset == "website_login" || request.preset == "otp"
+    val showSaveToVaultToggle = request.preset != "otp" && request.defaultSaveToVault != false
 
     var singleValue by remember(request.id) { mutableStateOf("") }
     val fieldValues = remember(request.id) { mutableStateMapOf<String, String>() }
     val revealed = remember(request.id) { mutableStateMapOf<String, Boolean>() }
+    var saveToVault by remember(request.id) { mutableStateOf(request.defaultSaveToVault ?: true) }
     var submitting by remember(request.id) { mutableStateOf(false) }
     var copiedHost by remember(request.id) { mutableStateOf(false) }
     var localError by remember(request.id) { mutableStateOf("") }
@@ -124,6 +127,7 @@ fun SecretRequestCardView(
         singleValue = ""
         fieldValues.clear()
         revealed.clear()
+        saveToVault = request.defaultSaveToVault ?: true
         submitting = false
         copiedHost = false
         localError = ""
@@ -163,12 +167,13 @@ fun SecretRequestCardView(
         val prevFields = fieldValues.toMap()
         singleValue = ""
         fieldValues.clear()
+        val saveOpt = if (showSaveToVaultToggle) saveToVault else null
         scope.launch {
             runCatching {
                 if (isMultiField) {
-                    store.respondSecret(id = request.id, action = "submit", values = prevFields)
+                    store.respondSecret(id = request.id, action = "submit", values = prevFields, saveToVault = saveOpt)
                 } else {
-                    store.respondSecret(id = request.id, action = "submit", value = prevSingle)
+                    store.respondSecret(id = request.id, action = "submit", value = prevSingle, saveToVault = saveOpt)
                 }
             }.onFailure { err ->
                 singleValue = prevSingle
@@ -380,7 +385,11 @@ fun SecretRequestCardView(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                TagPill(text = "1Password", bg = p.lilac, fg = p.lilacInk)
+                                TagPill(
+                                    text = if (match.provider == "vault") store.t("vaultProviderBadge") else "1Password",
+                                    bg = if (match.provider == "vault") p.sage else p.lilac,
+                                    fg = if (match.provider == "vault") p.sageInk else p.lilacInk,
+                                )
                                 Text(
                                     text = match.title,
                                     color = p.text,
@@ -518,6 +527,27 @@ fun SecretRequestCardView(
                         modifier = Modifier
                             .fillMaxWidth()
                             .then(if (cType != null) Modifier.semantics { contentType = cType } else Modifier),
+                    )
+                }
+            }
+
+            if (showSaveToVaultToggle) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = store.t("vaultSaveToVault"),
+                        color = p.text2,
+                        fontSize = PebbleFont.caption,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.weight(1f),
+                    )
+                    PebbleSwitch(
+                        checked = saveToVault,
+                        onCheckedChange = { saveToVault = it },
+                        enabled = !submitting,
                     )
                 }
             }

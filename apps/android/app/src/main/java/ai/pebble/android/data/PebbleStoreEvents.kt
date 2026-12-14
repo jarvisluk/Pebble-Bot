@@ -263,6 +263,15 @@ private fun PebbleStore.handleEvent(type: String, p: JsonObject, url: String, to
                 }
             }
         }
+        "vault_updated" -> {
+            vaultRefreshSeq += 1
+            if (vaultStatus != null || vaultItems.isNotEmpty()) {
+                scope.launch {
+                    if (seq != connSeq || !supports("vault")) return@launch
+                    runCatching { refreshVault(quiet = true) }
+                }
+            }
+        }
         "desktop_target" -> {
             val at = runCatching { HubJson.decodeFromJsonElement<ActiveDesktopTarget>(p) }.getOrNull() ?: return
             activeDesktopTarget = at

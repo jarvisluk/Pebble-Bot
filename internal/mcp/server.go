@@ -80,6 +80,9 @@ func resolveToolset(explicit string) string {
 	if v == ToolsetFull {
 		return ToolsetFull
 	}
+	if v == ToolsetVault {
+		return ToolsetVault
+	}
 	return ToolsetCore
 }
 
@@ -139,6 +142,8 @@ func FullToolNames() []string {
 		"ripple_land",
 		"ripple_retire",
 		"ripple_close",
+		"list_vault_items",
+		"use_vault_item",
 	}
 }
 
@@ -1493,6 +1498,7 @@ func toolDefinitions() []map[string]any {
 		},
 	}
 	defs = append(defs, memoryToolDefinitions()...)
+	defs = append(defs, vaultToolDefinitions()...)
 	return append(defs, attachmentToolDefinitions()...)
 }
 
@@ -1507,6 +1513,9 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 		return name + " requires coordinator scope and cannot be called from inside a sub-bot task", true
 	}
 	if text, isErr, handled := s.callMemoryTool(ctx, name, rawArgs); handled {
+		return text, isErr
+	}
+	if text, isErr, handled := s.handleVaultTool(ctx, name, rawArgs); handled {
 		return text, isErr
 	}
 	if text, isErr, handled := s.callAttachmentTool(ctx, name, rawArgs); handled {
@@ -2370,6 +2379,17 @@ func (s *Server) visibleTools(ctx context.Context) []map[string]any {
 
 	if s.client.Policy().IsComputerUse() {
 		names := ComputerUseToolNames()
+		out := make([]map[string]any, 0, len(names))
+		for _, n := range names {
+			if def, ok := byName[n]; ok {
+				out = append(out, def)
+			}
+		}
+		return out
+	}
+
+	if s.toolset == ToolsetVault {
+		names := VaultToolNames()
 		out := make([]map[string]any, 0, len(names))
 		for _, n := range names {
 			if def, ok := byName[n]; ok {

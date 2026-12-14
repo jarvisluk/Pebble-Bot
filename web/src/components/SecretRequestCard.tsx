@@ -55,6 +55,7 @@ export const SecretRequestCard: React.FC<SecretRequestCardProps> = ({
   const [revealed, setRevealed] = useState<Record<string, boolean>>({});
   const [submitting, setSubmitting] = useState(false);
   const [copiedHost, setCopiedHost] = useState(false);
+  const [saveToVault, setSaveToVault] = useState(request.defaultSaveToVault !== false);
   const [localError, setLocalError] = useState('');
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -64,8 +65,9 @@ export const SecretRequestCard: React.FC<SecretRequestCardProps> = ({
     setRevealed({});
     setSubmitting(false);
     setCopiedHost(false);
+    setSaveToVault(request.defaultSaveToVault !== false);
     setLocalError('');
-  }, [request.id]);
+  }, [request.id, request.defaultSaveToVault]);
 
   const canSubmit = isMultiField
     ? fields.every((f) => !f.required || (fieldValues[f.name] || '').trim().length > 0)
@@ -82,9 +84,9 @@ export const SecretRequestCard: React.FC<SecretRequestCardProps> = ({
     setFieldValues({});
     try {
       if (isMultiField) {
-        await onRespond(request.id, { action: 'submit', values: prevFields });
+        await onRespond(request.id, { action: 'submit', values: prevFields, saveToVault });
       } else {
-        await onRespond(request.id, { action: 'submit', value: prevSingle });
+        await onRespond(request.id, { action: 'submit', value: prevSingle, saveToVault });
       }
     } catch (err) {
       setSingleValue(prevSingle);
@@ -254,7 +256,9 @@ export const SecretRequestCard: React.FC<SecretRequestCardProps> = ({
               disabled={submitting}
               onClick={() => void handleProviderFill(m.provider, m.itemId)}
             >
-              <span className="sc-provider-badge">1Password</span>
+              <span className="sc-provider-badge">
+                {m.provider === 'vault' ? t('vaultProviderBadge') : '1Password'}
+              </span>
               <span className="sc-provider-name">{m.title}</span>
               {m.username ? <span className="sc-provider-user">{m.username}</span> : null}
             </button>
@@ -406,6 +410,18 @@ export const SecretRequestCard: React.FC<SecretRequestCardProps> = ({
           </div>
         )}
       </div>
+
+      {request.preset !== 'otp' && request.defaultSaveToVault !== false ? (
+        <label className="sc-save-vault">
+          <input
+            type="checkbox"
+            checked={saveToVault}
+            disabled={submitting}
+            onChange={(e) => setSaveToVault(e.target.checked)}
+          />
+          <span>{t('vaultSaveToVault')}</span>
+        </label>
+      ) : null}
 
       {localError ? <div className="sc-err">{localError}</div> : null}
 

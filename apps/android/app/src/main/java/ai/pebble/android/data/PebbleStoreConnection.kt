@@ -94,6 +94,9 @@ internal suspend fun PebbleStore.connectProfileImpl(profile: ServerProfile) {
     projectStatuses.clear()
     projectsLoading = false
     projectsBusy = emptySet()
+    vaultStatus = null
+    vaultItems = emptyList()
+    vaultLoading = false
 
     try {
         connectEndpoint(profile, profile.address, profile.token, isStandby = false, seq = seq)
@@ -664,6 +667,7 @@ internal suspend fun PebbleStore.removeServerImpl(id: String) {
         updateStatus = null; updateChecking = false
         cacheWindowProfiles = emptyList(); activeCacheProbes = emptyList(); lastCacheProbeEvent = null; contextStats = null; localEmbedStatus = null
         projects = emptyList(); projectStatuses.clear(); projectsLoading = false; projectsBusy = emptySet()
+        vaultStatus = null; vaultItems = emptyList(); vaultLoading = false
         connState = ConnState.IDLE
         connError = ""
         syncBackgroundService()

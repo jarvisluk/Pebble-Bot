@@ -2003,6 +2003,7 @@ struct PendingSecretRequest: Codable, Identifiable, Hashable {
     var fields: [SecretFieldSpec]?
     var canTakeover: Bool?
     var providerMatches: [SecretProviderMatch]?
+    var defaultSaveToVault: Bool? = nil
     var ttlSec: Int?
     var timeoutSec: Int?
     var expiresAt: String?
@@ -3716,4 +3717,177 @@ func slugifyProjectID(_ raw: String) -> String {
         slug = String(slug.prefix(64)).trimmingCharacters(in: trimSet)
     }
     return slug
+}
+
+struct VaultSecretPayload: Codable, Hashable {
+    var password: String?
+    var env: [String: String]?
+    var privateKey: String?
+    var passphrase: String?
+    var totpSecret: String?
+    var customFields: [String: String]?
+    var note: String?
+}
+
+struct VaultItemSummary: Codable, Identifiable, Hashable {
+    var id: String
+    var kind: String
+    var subkind: String?
+    var title: String
+    var subtitle: String?
+    var url: String?
+    var hosts: [String]?
+    var username: String?
+    var envKeys: [String]?
+    var sshPublicKey: String?
+    var sshFingerprint: String?
+    var sshAlgorithm: String?
+    var sshHost: String?
+    var sshPort: Int?
+    var targetNodeId: String?
+    var tags: [String]?
+    var autoApprove: Bool
+    var allowedBots: [String]?
+    var hasTotp: Bool
+    var hasNote: Bool
+    var keyId: String?
+    var pqProtected: Bool?
+    var originHost: String?
+    var originPeerId: String?
+    var lastUsedAt: String?
+    var lastUsedBy: String?
+    var usageCount: Int?
+    var createdAt: String?
+    var updatedAt: String?
+}
+
+struct VaultRevealedItem: Codable, Hashable {
+    var item: VaultItemSummary
+    var secret: VaultSecretPayload
+    var totpCode: String?
+    var totpRemainingSec: Int?
+}
+
+struct VaultAuditEntry: Codable, Identifiable, Hashable {
+    var id: Int64
+    var itemId: String
+    var itemTitle: String
+    var actorKind: String
+    var actorId: String
+    var callerCwd: String?
+    var action: String
+    var createdAt: String
+}
+
+struct VaultStatus: Codable, Hashable {
+    var unlocked: Bool
+    var suite: String
+    var activeKeyId: String
+    var keyCount: Int
+    var kemPublicFingerprint: String
+    var totalItems: Int
+    var systemKeyCount: Int
+    var sshKeyCount: Int
+    var websiteLoginCount: Int
+    var externalAgentEnabled: Bool
+    var externalAgentTokenPath: String?
+    var sshAgentSockEnabled: Bool
+    var sshAgentSockPath: String?
+    var recentAudit: [VaultAuditEntry]?
+}
+
+struct VaultConfigPatch: Encodable {
+    var externalAgentEnabled: Bool?
+    var sshAgentSockEnabled: Bool?
+}
+
+struct VaultInstallAgentResult: Codable, Hashable {
+    var skillPath: String
+    var tokenPath: String
+    var mcpCommand: String
+    var mcpConfigJson: String
+}
+
+struct VaultUpsertInput: Encodable {
+    var kind: String
+    var subkind: String?
+    var title: String
+    var url: String?
+    var hosts: [String]?
+    var username: String?
+    var password: String?
+    var env: [String: String]?
+    var generateSsh: Bool?
+    var privateKey: String?
+    var passphrase: String?
+    var sshHost: String?
+    var sshPort: Int?
+    var totpSecret: String?
+    var customFields: [String: String]?
+    var note: String?
+    var targetNodeId: String?
+    var tags: [String]?
+    var autoApprove: Bool?
+    var allowedBots: [String]?
+}
+
+struct VaultImportRequest: Encodable {
+    var format: String?
+    var content: String
+    var filename: String?
+    var passphrase: String?
+    var keyPassphrase: String?
+    var title: String?
+    var targetNodeId: String?
+    var dotEnvMode: String?
+    var selectedKeys: [String]?
+    var onConflict: String?
+    var dryRun: Bool?
+}
+
+struct VaultImportPreviewItem: Codable, Hashable {
+    var title: String
+    var kind: String
+    var subkind: String?
+    var subtitle: String?
+    var envKeys: [String]?
+    var conflict: Bool
+    var existingId: String?
+}
+
+struct VaultImportResult: Codable, Hashable {
+    var detectedFormat: String
+    var dryRun: Bool
+    var total: Int
+    var added: Int
+    var updated: Int
+    var skipped: Int
+    var conflicts: Int
+    var availableKeys: [String]?
+    var preview: [VaultImportPreviewItem]?
+}
+
+struct VaultExportRequest: Encodable {
+    var format: String
+    var mode: String?
+    var passphrase: String?
+    var itemIds: [String]?
+}
+
+struct VaultExportResult: Codable, Hashable {
+    var filename: String
+    var mimeType: String
+    var format: String
+    var mode: String?
+    var count: Int
+    var content: String
+}
+
+struct VaultItemsListResponse: Decodable {
+    var items: [VaultItemSummary]?
+}
+
+struct VaultItemUpsertResponse: Decodable {
+    var ok: Bool?
+    var item: VaultItemSummary
 }

@@ -244,6 +244,7 @@ enum DecodedSSEEvent {
     case meshJoinRequestResolved(String)
     case meshInviteUsed(MeshInviteUsedEvent)
     case projectChanged(projectId: String, action: String)
+    case vaultUpdated
     case desktopTarget(ActiveDesktopTarget)
     case stageOpen(StageOpenEvent)
     case takeover([TakeoverRequest])
@@ -348,6 +349,9 @@ enum SSEEventDecoder {
             let pid = env.payload.projectId ?? env.payload.id ?? ""
             let act = env.payload.action ?? ""
             return DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .projectChanged(projectId: pid, action: act))
+        case "vault_updated":
+            let env = try? decoder.decode(SSEEnvelope<EmptySSEPayload>.self, from: rawData)
+            return DecodedSSEFrame(seq: env?.seq, epoch: nil, latestSeq: nil, event: .vaultUpdated)
         case "desktop_target":
             guard let env = try? decoder.decode(SSEEnvelope<ActiveDesktopTarget>.self, from: rawData) else { return nil }
             return DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .desktopTarget(env.payload))

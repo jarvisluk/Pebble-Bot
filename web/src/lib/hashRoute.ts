@@ -42,6 +42,7 @@ export const VALID_SETTINGS_TABS: readonly SettingsTab[] = [
   'desktop',
   'remote',
   'projects',
+  'vault',
 ];
 
 export const VALID_BOT_PANELS: readonly BotHashPanel[] = [

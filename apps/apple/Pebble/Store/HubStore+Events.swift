@@ -775,6 +775,15 @@ extension HubStore {
                     _ = try? await self.refreshProjects(quiet: true)
                 }
             }
+        case .vaultUpdated:
+            vaultRefreshSeq &+= 1
+            let seq = connSeq
+            if vaultStatus != nil || !vaultItems.isEmpty {
+                Task { [weak self] in
+                    guard let self, self.connSeq == seq else { return }
+                    await self.refreshVault(quiet: true)
+                }
+            }
         case let .desktopTarget(at):
             activeDesktopTarget = at
         case let .stageOpen(ev):

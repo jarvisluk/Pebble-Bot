@@ -7,6 +7,7 @@ import (
 	"bot-hub/internal/node"
 	"bot-hub/internal/secretstore"
 	"bot-hub/internal/state"
+	"bot-hub/internal/vault"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -84,9 +85,10 @@ type PendingSecretRequest struct {
 	Placeholder     string                      `json:"placeholder,omitempty"`
 	Multiline       bool                        `json:"multiline,omitempty"`
 	Fields          []SecretFieldSpec           `json:"fields,omitempty"`
-	CanTakeover     bool                        `json:"canTakeover,omitempty"`
-	ProviderMatches []secretstore.ProviderMatch `json:"providerMatches,omitempty"`
-	TTLSec          int                         `json:"ttlSec,omitempty"`
+	CanTakeover        bool                        `json:"canTakeover,omitempty"`
+	DefaultSaveToVault bool                        `json:"defaultSaveToVault,omitempty"`
+	ProviderMatches    []secretstore.ProviderMatch `json:"providerMatches,omitempty"`
+	TTLSec             int                         `json:"ttlSec,omitempty"`
 	TimeoutSec      int                         `json:"timeoutSec,omitempty"`
 	ExpiresAt       string                      `json:"expiresAt,omitempty"`
 	CreatedAt       string                      `json:"createdAt"`
@@ -109,34 +111,40 @@ type SecretRequestParams struct {
 	Values          map[string]string  `json:"values,omitempty"`
 	ClientRequestID string             `json:"clientRequestId,omitempty"`
 	AllowTakeover   *bool              `json:"allowTakeover,omitempty"`
+	VaultItemID     string             `json:"vaultItemId,omitempty"`
+	ForcePrompt     bool               `json:"forcePrompt,omitempty"`
+	CallerLabel     string             `json:"callerLabel,omitempty"`
 	ForceFileOnly   bool               `json:"-"`
 }
 
 type SecretRequestResult struct {
-	Status    string            `json:"status"`
-	SecretID  string            `json:"secretId,omitempty"`
-	NodeID    string            `json:"nodeId,omitempty"`
-	File      string            `json:"file,omitempty"`
-	Files     map[string]string `json:"files,omitempty"`
-	SecretRef string            `json:"secretRef,omitempty"`
-	ExpiresAt string            `json:"expiresAt,omitempty"`
-	Note      string            `json:"note,omitempty"`
+	Status      string            `json:"status"`
+	SecretID    string            `json:"secretId,omitempty"`
+	VaultItemID string            `json:"vaultItemId,omitempty"`
+	NodeID      string            `json:"nodeId,omitempty"`
+	File        string            `json:"file,omitempty"`
+	Files       map[string]string `json:"files,omitempty"`
+	SecretRef   string            `json:"secretRef,omitempty"`
+	ExpiresAt   string            `json:"expiresAt,omitempty"`
+	Note        string            `json:"note,omitempty"`
 }
 
 type SecretRespondParams struct {
-	Action   string            `json:"action"`
-	Value    string            `json:"value,omitempty"`
-	Values   map[string]string `json:"values,omitempty"`
-	Provider string            `json:"provider,omitempty"`
-	ItemID   string            `json:"itemId,omitempty"`
-	Note     string            `json:"note,omitempty"`
+	Action      string            `json:"action"`
+	Value       string            `json:"value,omitempty"`
+	Values      map[string]string `json:"values,omitempty"`
+	Provider    string            `json:"provider,omitempty"`
+	ItemID      string            `json:"itemId,omitempty"`
+	SaveToVault *bool             `json:"saveToVault,omitempty"`
+	Note        string            `json:"note,omitempty"`
 }
 
 type pendingSecretEntry struct {
-	item            PendingSecretRequest
-	clientRequestID string
-	ttl             time.Duration
-	waiters         []chan SecretRequestResult
+	item              PendingSecretRequest
+	clientRequestID   string
+	updateVaultItemID string
+	ttl               time.Duration
+	waiters           []chan SecretRequestResult
 }
 
 func newSecretID() string {
@@ -454,15 +462,26 @@ func (h *Hub) RequestSecret(ctx context.Context, botID string, params SecretRequ
 		ctx = context.Background()
 	}
 	botID = strings.TrimSpace(botID)
-	h.lanesMu.RLock()
-	lane, ok := h.lanes[botID]
 	var botCfg config.BotConfig
-	if ok && lane != nil {
-		botCfg = lane.bot
-	}
-	h.lanesMu.RUnlock()
-	if !ok {
-		return SecretRequestResult{}, fmt.Errorf("bot %q not found: %w", botID, ErrBotNotFound)
+	if botID == ExternalAgentVirtualBotID {
+		callerName := strings.TrimSpace(params.CallerLabel)
+		if callerName == "" {
+			callerName = "External Agent"
+		}
+		botCfg = config.BotConfig{
+			ID:   ExternalAgentVirtualBotID,
+			Name: callerName,
+		}
+	} else {
+		h.lanesMu.RLock()
+		lane, ok := h.lanes[botID]
+		if ok && lane != nil {
+			botCfg = lane.bot
+		}
+		h.lanesMu.RUnlock()
+		if !ok {
+			return SecretRequestResult{}, fmt.Errorf("bot %q not found: %w", botID, ErrBotNotFound)
+		}
 	}
 
 	taskID := strings.TrimSpace(params.TaskID)
@@ -503,13 +522,88 @@ func (h *Hub) RequestSecret(ctx context.Context, botID string, params SecretRequ
 	if label == "" {
 		return SecretRequestResult{}, fmt.Errorf("label is required")
 	}
+
+	preset := normalizeSecretPreset(params.Preset, normURL != "", fields)
+	var (
+		vaultMatches      []secretstore.ProviderMatch
+		updateVaultItemID string
+	)
+	if svc, vErr := h.EnsureVault(); vErr == nil {
+		vaultQuery := strings.TrimSpace(params.VaultItemID)
+		vaultKind := ""
+		if vaultQuery == "" {
+			if normURL != "" {
+				vaultQuery = normURL
+				vaultKind = vault.KindWebsiteLogin
+			} else if preset == SecretPresetAPIToken {
+				vaultQuery = label
+				vaultKind = vault.SubkindAPIEnv
+			} else if preset != SecretPresetOTP {
+				vaultQuery = label
+			}
+		}
+		callerBot := botID
+		if callerBot == ExternalAgentVirtualBotID {
+			callerBot = ""
+		}
+		if vaultQuery != "" {
+			if cands, lErr := svc.LoadItemForExecution(vaultQuery, vaultKind, nodeID, callerBot); lErr == nil && len(cands) > 0 {
+				if len(cands) == 1 && !params.ForcePrompt && cands[0].AutoApprove && !h.wasVaultItemRecentlyServed(botID, taskID, cands[0].ID) {
+					if sec, dErr := svc.DecryptRecord(cands[0]); dErr == nil {
+						if single, multi, mErr := h.mapVaultRecordToFields(cands[0], sec, fields); mErr == nil {
+							secID := newSecretID()
+							if autoRes, wErr := h.writeSecretToTarget(ctx, secID, botID, nodeID, delivery, ttl, single, multi); wErr == nil {
+								autoRes.VaultItemID = cands[0].ID
+								h.markVaultItemServed(botID, taskID, cands[0].ID)
+								actorKind := "bot"
+								actorID := botCfg.ID
+								if botID == ExternalAgentVirtualBotID {
+									actorKind = "external_agent"
+									actorID = botCfg.Name
+								}
+								svc.RecordUsage(cands[0], actorKind, actorID, "", "auto_secret")
+								h.BroadcastVaultUpdated()
+								taskAlias, taskTitle, rippleID := h.lookupTaskAttribution(taskID)
+								h.appendSecretReceiptWithNote(PendingSecretRequest{
+									ID:        secID,
+									BotID:     botCfg.ID,
+									BotName:   botCfg.Name,
+									TaskID:    taskID,
+									TaskAlias: taskAlias,
+									TaskTitle: taskTitle,
+									RippleID:  rippleID,
+									NodeID:    nodeID,
+									NodeName:  nodeName,
+									Label:     label,
+									Preset:    preset,
+								}, SecretStatusSaved, "Vault · "+cands[0].Title)
+								return autoRes, nil
+							}
+						}
+					}
+				}
+				if len(cands) == 1 && (params.ForcePrompt || h.wasVaultItemRecentlyServed(botID, taskID, cands[0].ID)) {
+					updateVaultItemID = cands[0].ID
+				} else {
+					for _, c := range cands {
+						vaultMatches = append(vaultMatches, secretstore.ProviderMatch{
+							Provider: "vault",
+							ItemID:   c.ID,
+							Title:    c.Title,
+							Username: c.Username,
+							Vault:    "Vault",
+						})
+					}
+				}
+			}
+		}
+	}
+
 	if taskID != "" && h.store != nil {
 		if tk, found, gErr := h.store.GetBotTask(taskID); gErr == nil && found && tk.Kind == state.TaskKindRoutine {
 			return SecretRequestResult{}, ErrInteractiveSecretUnavailable
 		}
 	}
-
-	preset := normalizeSecretPreset(params.Preset, normURL != "", fields)
 	timeoutSec := params.TimeoutSec
 	if timeoutSec <= 0 {
 		timeoutSec = defaultSecretTimeoutSec
@@ -563,20 +657,23 @@ func (h *Hub) RequestSecret(ctx context.Context, botID string, params SecretRequ
 		Host:        host,
 		Placeholder: strings.TrimSpace(params.Placeholder),
 		Multiline:   params.Multiline && len(fields) == 0,
-		Fields:      fields,
-		CanTakeover: canTakeover,
-		TTLSec:      int(ttl.Seconds()),
-		TimeoutSec:  timeoutSec,
-		ExpiresAt:   now.Add(time.Duration(timeoutSec) * time.Second).Format(time.RFC3339),
-		CreatedAt:   now.Format(time.RFC3339Nano),
+		Fields:             fields,
+		CanTakeover:        canTakeover,
+		DefaultSaveToVault: preset != SecretPresetOTP,
+		ProviderMatches:    vaultMatches,
+		TTLSec:             int(ttl.Seconds()),
+		TimeoutSec:         timeoutSec,
+		ExpiresAt:          now.Add(time.Duration(timeoutSec) * time.Second).Format(time.RFC3339),
+		CreatedAt:          now.Format(time.RFC3339Nano),
 	}
 
 	waitCh := make(chan SecretRequestResult, 1)
 	entry := &pendingSecretEntry{
-		item:            item,
-		clientRequestID: clientReqID,
-		ttl:             ttl,
-		waiters:         []chan SecretRequestResult{waitCh},
+		item:              item,
+		clientRequestID:   clientReqID,
+		updateVaultItemID: updateVaultItemID,
+		ttl:               ttl,
+		waiters:           []chan SecretRequestResult{waitCh},
 	}
 
 	h.secretsMu.Lock()
@@ -662,7 +759,7 @@ func (h *Hub) populateSecretProviderMatches(id, rawURL string) {
 		h.secretsMu.Unlock()
 		return
 	}
-	entry.item.ProviderMatches = matches
+	entry.item.ProviderMatches = append(entry.item.ProviderMatches, matches...)
 	items := h.listSecretsLocked("")
 	h.secretsMu.Unlock()
 	h.broadcastSecrets(items)
@@ -731,12 +828,14 @@ func (h *Hub) RespondSecret(ctx context.Context, id string, params SecretRespond
 	}
 	item := entry.item
 	ttl := entry.ttl
+	updateVaultID := entry.updateVaultItemID
 	h.secretsMu.Unlock()
 
 	var (
-		res    SecretRequestResult
-		status string
-		err    error
+		res           SecretRequestResult
+		status        string
+		resolvedLabel string
+		err           error
 	)
 
 	switch action {
@@ -757,30 +856,68 @@ func (h *Hub) RespondSecret(ctx context.Context, id string, params SecretRespond
 			Note:     strings.TrimSpace(params.Note),
 		}
 	case "provider":
-		if !strings.EqualFold(strings.TrimSpace(params.Provider), "onepassword") {
+		prov := strings.ToLower(strings.TrimSpace(params.Provider))
+		if prov == "vault" {
+			svc, vErr := h.EnsureVault()
+			if vErr != nil {
+				return nil, vErr
+			}
+			rec, found, gErr := h.store.GetVaultRecord(strings.TrimSpace(params.ItemID), false)
+			if gErr != nil {
+				return nil, gErr
+			}
+			if !found {
+				return nil, vault.ErrItemNotFound
+			}
+			sec, dErr := svc.DecryptRecord(rec)
+			if dErr != nil {
+				return nil, dErr
+			}
+			single, multi, mErr := h.mapVaultRecordToFields(rec, sec, item.Fields)
+			if mErr != nil {
+				return nil, mErr
+			}
+			res, err = h.writeSecretToTarget(ctx, id, item.BotID, item.NodeID, item.Delivery, ttl, single, multi)
+			if err != nil {
+				return nil, err
+			}
+			res.VaultItemID = rec.ID
+			h.markVaultItemServed(item.BotID, item.TaskID, rec.ID)
+			actorKind := "bot"
+			actorID := item.BotID
+			if item.BotID == ExternalAgentVirtualBotID {
+				actorKind = "external_agent"
+				actorID = item.BotName
+			}
+			svc.RecordUsage(rec, actorKind, actorID, "", "approved_secret")
+			h.BroadcastVaultUpdated()
+			status = SecretStatusSaved
+			resolvedLabel = "Vault · " + rec.Title
+		} else if prov == "onepassword" {
+			mappings := make([]secretstore.FieldMapping, 0, len(item.Fields))
+			for _, f := range item.Fields {
+				mappings = append(mappings, secretstore.FieldMapping{
+					Name:   f.Name,
+					Kind:   f.Kind,
+					Secret: f.Secret,
+				})
+			}
+			loaded, pErr := secretstore.ReadOnePasswordItem(ctx, params.ItemID, mappings)
+			if pErr != nil {
+				return nil, pErr
+			}
+			if len(item.Fields) > 0 {
+				res, err = h.writeSecretToTarget(ctx, id, item.BotID, item.NodeID, item.Delivery, ttl, "", loaded)
+			} else {
+				res, err = h.writeSecretToTarget(ctx, id, item.BotID, item.NodeID, item.Delivery, ttl, loaded[""], nil)
+			}
+			if err != nil {
+				return nil, err
+			}
+			status = SecretStatusSaved
+		} else {
 			return nil, fmt.Errorf("unsupported secret provider %q", params.Provider)
 		}
-		mappings := make([]secretstore.FieldMapping, 0, len(item.Fields))
-		for _, f := range item.Fields {
-			mappings = append(mappings, secretstore.FieldMapping{
-				Name:   f.Name,
-				Kind:   f.Kind,
-				Secret: f.Secret,
-			})
-		}
-		loaded, pErr := secretstore.ReadOnePasswordItem(ctx, params.ItemID, mappings)
-		if pErr != nil {
-			return nil, pErr
-		}
-		if len(item.Fields) > 0 {
-			res, err = h.writeSecretToTarget(ctx, id, item.BotID, item.NodeID, item.Delivery, ttl, "", loaded)
-		} else {
-			res, err = h.writeSecretToTarget(ctx, id, item.BotID, item.NodeID, item.Delivery, ttl, loaded[""], nil)
-		}
-		if err != nil {
-			return nil, err
-		}
-		status = SecretStatusSaved
 	case "submit":
 		if len(item.Fields) > 0 {
 			vals := make(map[string]string, len(item.Fields))
@@ -801,6 +938,16 @@ func (h *Hub) RespondSecret(ctx context.Context, id string, params SecretRespond
 		if err != nil {
 			return nil, err
 		}
+		shouldSave := item.DefaultSaveToVault
+		if params.SaveToVault != nil {
+			shouldSave = *params.SaveToVault
+		}
+		if shouldSave {
+			if vID := h.saveSubmittedSecretToVault(item, params, updateVaultID); vID != "" {
+				res.VaultItemID = vID
+				h.markVaultItemServed(item.BotID, item.TaskID, vID)
+			}
+		}
 		status = SecretStatusSaved
 	default:
 		return nil, fmt.Errorf("unsupported action %q", params.Action)
@@ -820,7 +967,7 @@ func (h *Hub) RespondSecret(ctx context.Context, id string, params SecretRespond
 	h.secretsMu.Unlock()
 
 	deliverSecretResult(current, res)
-	h.appendSecretReceipt(item, status)
+	h.appendSecretReceiptWithNote(item, status, resolvedLabel)
 	h.broadcastSecrets(items)
 	return items, nil
 }
@@ -859,6 +1006,7 @@ func (h *Hub) RevokeSecret(ctx context.Context, secretID string) (int, error) {
 	if st != nil {
 		removed += st.Revoke(secretID)
 	}
+	removed += h.revokeVaultSSHSocket(secretID)
 	return removed, nil
 }
 
@@ -960,7 +1108,11 @@ func secretReceiptFallbackLabel(status string) string {
 }
 
 func (h *Hub) appendSecretReceipt(item PendingSecretRequest, status string) {
-	if h == nil || h.store == nil || strings.TrimSpace(item.BotID) == "" {
+	h.appendSecretReceiptWithNote(item, status, "")
+}
+
+func (h *Hub) appendSecretReceiptWithNote(item PendingSecretRequest, status, customLabel string) {
+	if h == nil || h.store == nil || strings.TrimSpace(item.BotID) == "" || item.BotID == ExternalAgentVirtualBotID {
 		return
 	}
 	if item.TaskID != "" {
@@ -1007,7 +1159,10 @@ func (h *Hub) appendSecretReceipt(item PendingSecretRequest, status string) {
 		badge = item.NodeName
 	}
 
-	fallbackLbl := secretReceiptFallbackLabel(status)
+	fallbackLbl := strings.TrimSpace(customLabel)
+	if fallbackLbl == "" {
+		fallbackLbl = secretReceiptFallbackLabel(status)
+	}
 	card := state.ChatCard{
 		ID:               "rcpt_" + item.ID,
 		Kind:             "secret_receipt",

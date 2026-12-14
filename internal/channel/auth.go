@@ -6,6 +6,7 @@ import (
 	"bot-hub/internal/hub"
 	"bot-hub/internal/node"
 	"bot-hub/internal/project"
+	"bot-hub/internal/vault"
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -21,6 +22,7 @@ const (
 	principalAdmin principalKind = iota
 	principalDevice
 	principalScoped
+	principalExternalAgent
 )
 
 type authPrincipal struct {
@@ -104,6 +106,20 @@ func (s *HTTPServer) authenticateRequest(r *http.Request, tunneled bool) (authPr
 			}
 		}
 		if strings.HasPrefix(got, hub.ScopedTokenPrefix) {
+			return authPrincipal{}, http.StatusUnauthorized, false
+		}
+		if strings.HasPrefix(got, vault.ExternalAgentTokenPrefix) {
+			if s.hub != nil {
+				if svc, vErr := s.hub.EnsureVault(); vErr == nil && svc.VerifyExternalAgentToken(got) {
+					if !externalAgentTokenAllowsRequest(r.Method, r.URL.Path) {
+						return authPrincipal{}, http.StatusForbidden, false
+					}
+					return authPrincipal{
+						Kind: principalExternalAgent,
+						Role: "external_agent",
+					}, 0, true
+				}
+			}
 			return authPrincipal{}, http.StatusUnauthorized, false
 		}
 
@@ -511,7 +527,28 @@ func isMCPRoute(method, reqPath string) bool {
 		seg := strings.TrimPrefix(p, "/api/secrets/")
 		return method == http.MethodDelete && isSingleSegment(seg)
 	}
+	if p == "/api/vault/items" && method == http.MethodGet {
+		return true
+	}
+	if p == "/api/vault/checkout" && method == http.MethodPost {
+		return true
+	}
 
+	return false
+}
+
+func externalAgentTokenAllowsRequest(method, reqPath string) bool {
+	cp := cleanAPIPath(reqPath)
+	switch cp {
+	case "/api/vault/items", "/api/health", "/api/status":
+		return method == http.MethodGet
+	case "/api/vault/checkout":
+		return method == http.MethodPost
+	}
+	if strings.HasPrefix(cp, "/api/secrets/") && method == http.MethodDelete {
+		seg := strings.TrimPrefix(cp, "/api/secrets/")
+		return isSingleSegment(seg)
+	}
 	return false
 }
 
@@ -629,6 +666,12 @@ func scopedTokenAllowsRequest(p authPrincipal, method, reqPath string) bool {
 
 	if strings.EqualFold(strings.TrimSpace(p.Role), "computer_use") {
 		if cp == "/api/desktop/takeover/request" && method == http.MethodPost {
+			return true
+		}
+		if cp == "/api/vault/items" && method == http.MethodGet {
+			return true
+		}
+		if cp == "/api/vault/checkout" && method == http.MethodPost {
 			return true
 		}
 		if botID, rest, ok := splitBotRoute(cp); ok && len(rest) == 1 && rest[0] == "secrets" && method == http.MethodPost {

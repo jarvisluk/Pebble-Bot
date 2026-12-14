@@ -121,6 +121,10 @@ final class HubStore {
     var projectsLoading = false
     var projectsSyncingIds: Set<String> = []
     var projectsSyncingAll = false
+    var vaultStatus: VaultStatus?
+    var vaultItems: [VaultItemSummary] = []
+    var vaultLoading = false
+    var vaultRefreshSeq: Int = 0
     var tailcat: TailcatStatus?
     var mobileTailscale: MobileTailscaleStatus?
     var hostTailscale: HostTailscaleStatus?

@@ -448,6 +448,29 @@ const SidebarInner: React.FC<SidebarProps> = ({
           </button>
           <button
             type="button"
+            className={`snav-item${settingsTab === 'vault' ? ' on' : ''}`}
+            role="tab"
+            aria-selected={settingsTab === 'vault'}
+            data-stab="vault"
+            onClick={() => onSwitchSettingsTab('vault')}
+          >
+            <svg
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.9"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
+              <circle cx="8" cy="15" r="4" />
+              <path d="M10.85 12.15L19 4" />
+              <path d="M18 5l2 2" />
+              <path d="M15 8l2 2" />
+            </svg>
+            <span>{t('tabVault')}</span>
+          </button>
+          <button
+            type="button"
             className={`snav-item${settingsTab === 'routines' ? ' on' : ''}`}
             role="tab"
             aria-selected={settingsTab === 'routines'}

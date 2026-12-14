@@ -243,6 +243,9 @@ func (c *Client) token() string {
 		c.selfBotID == "" && !c.policy.ScopedToken && !c.policy.IsComputerUse() {
 		c.cachedToken = config.ReadAPIToken(c.configPath)
 	}
+	if c.cachedToken == "" && c.selfBotID == "" && !c.policy.ScopedToken && !c.policy.IsComputerUse() {
+		c.cachedToken = readLocalExternalAgentToken()
+	}
 	return c.cachedToken
 }
 
@@ -264,7 +267,8 @@ func isLongRunningEndpoint(method, path string) bool {
 		cleanPath == "/api/memory/reindex",
 		cleanPath == "/api/memory/import/magpie",
 		cleanPath == "/api/memory/local-embed/install",
-		cleanPath == "/api/update/apply":
+		cleanPath == "/api/update/apply",
+		cleanPath == "/api/vault/checkout":
 		return true
 	case strings.HasSuffix(cleanPath, "/wait"):
 		return true

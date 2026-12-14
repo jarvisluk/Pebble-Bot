@@ -134,6 +134,14 @@ class PebbleStore(context: Context) {
         internal set
     var projectsBusy by mutableStateOf<Set<String>>(emptySet())
         internal set
+    var vaultStatus by mutableStateOf<VaultStatus?>(null)
+        internal set
+    var vaultItems by mutableStateOf<List<VaultItemSummary>>(emptyList())
+        internal set
+    var vaultLoading by mutableStateOf(false)
+        internal set
+    var vaultRefreshSeq by mutableIntStateOf(0)
+        internal set
     var tailcat by mutableStateOf<TailcatStatus?>(null)
         internal set
     var mobileTailscale by mutableStateOf<MobileTailscaleStatus?>(null)
@@ -1071,6 +1079,19 @@ class PebbleStore(context: Context) {
     fun projectErrorText(error: Throwable, fallbackKey: String = "projectErrGeneric"): String =
         projectErrorTextImpl(error, fallbackKey)
 
+    suspend fun refreshVault(quiet: Boolean = false) = refreshVaultImpl(quiet)
+    suspend fun updateVaultConfig(
+        externalAgentEnabled: Boolean? = null,
+        sshAgentSockEnabled: Boolean? = null,
+    ): VaultStatus = updateVaultConfigImpl(externalAgentEnabled, sshAgentSockEnabled)
+    suspend fun installVaultExternalAgent(): VaultInstallAgentResult = installVaultExternalAgentImpl()
+    suspend fun createVaultItem(input: VaultUpsertInput): VaultItemSummary = createVaultItemImpl(input)
+    suspend fun updateVaultItem(id: String, input: VaultUpsertInput): VaultItemSummary = updateVaultItemImpl(id, input)
+    suspend fun deleteVaultItem(id: String) = deleteVaultItemImpl(id)
+    suspend fun revealVaultItem(id: String): VaultRevealedItem = revealVaultItemImpl(id)
+    suspend fun importVaultItems(req: VaultImportRequest): VaultImportResult = importVaultItemsImpl(req)
+    suspend fun exportVaultItems(req: VaultExportRequest): VaultExportResult = exportVaultItemsImpl(req)
+
     suspend fun refreshTailcat() = refreshTailcatImpl()
     suspend fun revealTailcatToken() : String = revealTailcatTokenImpl()
     suspend fun setTailcat(body: Map<String, Any?>) : TailcatStatus = setTailcatImpl(body)
@@ -1148,7 +1169,8 @@ class PebbleStore(context: Context) {
         values: Map<String, String>? = null,
         provider: String? = null,
         itemId: String? = null,
-    ) = respondSecretImpl(id, action, value, values, provider, itemId)
+        saveToVault: Boolean? = null,
+    ) = respondSecretImpl(id, action, value, values, provider, itemId, saveToVault)
     fun harnessInfo(id: String?) : HarnessInfo? = harnessInfoImpl(id)
     fun supportsNativeSandbox(harnessId: String?): Boolean = supportsNativeSandboxImpl(harnessId)
     fun supportedPermissionModes(harnessId: String?) : List<String> = supportedPermissionModesImpl(harnessId)

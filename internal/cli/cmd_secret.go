@@ -27,7 +27,7 @@ func runSecretCmd(ctx context.Context, args []string, cwd string, stdout, stderr
 		fmt.Fprintln(stdout, `Usage:
   pebble secret request --label <title> [--reason <text>] [--preset website_login|terminal_secret|otp|api_token] [--delivery file|secretRef] [--node <id>] [--url <url>] [--placeholder <text>] [--multiline] [--fields-json <json>] [--ttl-sec N] [--timeout-sec N] [--value <raw>] [--client-request-id <id>]
   pebble secret revoke <secretId>
-  pebble secret exec --env NAME=FILE [--env NAME2=FILE2 ...] [--raw] [--revoke <secretId>] -- <cmd> [args...]`)
+  pebble secret exec [--env NAME=FILE ...] [--vault <itemIdOrName> ...] [--raw] [--revoke <secretId>] -- <cmd> [args...]`)
 		return nil
 	}
 	sub := args[0]
@@ -115,7 +115,9 @@ func runSecretExecCmd(ctx context.Context, args []string, cwd string, stdout, st
 	var co connOpts
 	fs := newSubFlagSet("secret exec", stderr, &co)
 	var envSpecs stringSliceFlag
+	var vaultItems stringSliceFlag
 	fs.Var(&envSpecs, "env", "inject NAME=FILE into child environment (repeatable)")
+	fs.Var(&vaultItems, "vault", "inject Pebble Vault item ID or title into child environment (repeatable)")
 	keepRaw := fs.Bool("raw", false, "preserve trailing CR/LF from secret files")
 	revokeID := fs.String("revoke", "", "revoke secretId after command exits")
 	if err := fs.Parse(args); err != nil {
@@ -125,12 +127,24 @@ func runSecretExecCmd(ctx context.Context, args []string, cwd string, stdout, st
 	if len(cmdArgs) == 0 {
 		return errors.New("command is required after --")
 	}
-	if len(envSpecs) == 0 {
-		return errors.New("at least one --env NAME=FILE is required")
+	if len(envSpecs) == 0 && len(vaultItems) == 0 {
+		return errors.New("at least one --env NAME=FILE or --vault <item> is required")
 	}
 
 	env := os.Environ()
-	secrets := make([]string, 0, len(envSpecs))
+	secrets := make([]string, 0, len(envSpecs)+len(vaultItems))
+	if len(vaultItems) > 0 {
+		c := resolveClient(co, cwd)
+		vEnv, vSecrets, vRevokes, vErr := loadVaultEnvIntoProcess(ctx, c, vaultItems, cwd, *keepRaw)
+		for _, rid := range vRevokes {
+			_, _ = c.RevokeSecret(context.Background(), rid)
+		}
+		if vErr != nil {
+			return vErr
+		}
+		env = append(env, vEnv...)
+		secrets = append(secrets, vSecrets...)
+	}
 	for _, spec := range envSpecs {
 		eq := strings.IndexByte(spec, '=')
 		if eq <= 0 || eq >= len(spec)-1 {

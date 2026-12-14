@@ -741,6 +741,58 @@ struct APIClient {
         }
         return req
     }
+
+    func fetchVaultStatus() async throws -> VaultStatus {
+        try await call("/api/vault/status")
+    }
+
+    func updateVaultConfig(_ patch: VaultConfigPatch) async throws -> VaultStatus {
+        try await callEncodable("/api/vault/config", method: "POST", body: patch)
+    }
+
+    func installVaultExternalAgent() async throws -> VaultInstallAgentResult {
+        try await call("/api/vault/install-agent", method: "POST", body: [:])
+    }
+
+    func listVaultItems(kind: String? = nil, query: String? = nil) async throws -> [VaultItemSummary] {
+        var items: [URLQueryItem] = []
+        if let kind, !kind.isEmpty { items.append(URLQueryItem(name: "kind", value: kind)) }
+        if let query, !query.isEmpty { items.append(URLQueryItem(name: "q", value: query)) }
+        var qs = ""
+        if !items.isEmpty {
+            var comps = URLComponents()
+            comps.queryItems = items
+            qs = comps.percentEncodedQuery.map { "?\($0)" } ?? ""
+        }
+        let resp: VaultItemsListResponse = try await call("/api/vault/items\(qs)")
+        return resp.items ?? []
+    }
+
+    func createVaultItem(_ input: VaultUpsertInput) async throws -> VaultItemSummary {
+        let resp: VaultItemUpsertResponse = try await callEncodable("/api/vault/items", method: "POST", body: input)
+        return resp.item
+    }
+
+    func updateVaultItem(id: String, _ input: VaultUpsertInput) async throws -> VaultItemSummary {
+        let resp: VaultItemUpsertResponse = try await callEncodable("/api/vault/items/\(enc(id))", method: "PATCH", body: input)
+        return resp.item
+    }
+
+    func deleteVaultItem(id: String) async throws {
+        _ = try await raw("/api/vault/items/\(enc(id))", method: "DELETE")
+    }
+
+    func revealVaultItem(id: String) async throws -> VaultRevealedItem {
+        try await call("/api/vault/items/\(enc(id))/reveal", method: "POST", body: [:])
+    }
+
+    func importVaultItems(_ req: VaultImportRequest) async throws -> VaultImportResult {
+        try await callEncodable("/api/vault/import", method: "POST", body: req, timeout: 60)
+    }
+
+    func exportVaultItems(_ req: VaultExportRequest) async throws -> VaultExportResult {
+        try await callEncodable("/api/vault/export", method: "POST", body: req, timeout: 60)
+    }
 }
 
 final class EventStream {

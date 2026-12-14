@@ -19,6 +19,7 @@ import (
 	"bot-hub/internal/state"
 	"bot-hub/internal/terminal"
 	"bot-hub/internal/update"
+	"bot-hub/internal/vault"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -377,8 +378,12 @@ type Hub struct {
 	secretsMu     sync.Mutex
 	secrets       map[string]*pendingSecretEntry
 	secretNodes   map[string]string
-	secretStoreMu sync.Mutex
-	secretStore   *secretstore.Store
+	secretStoreMu  sync.Mutex
+	secretStore    *secretstore.Store
+	vaultMu        sync.Mutex
+	vaultSvc       *vault.Service
+	vaultAutoCache map[string]time.Time
+	vaultSSHSocks  map[string]*vault.SSHAgentServer
 
 	cardsMu                sync.Mutex
 	resolvingCards         map[string]bool
@@ -852,6 +857,7 @@ func (h *Hub) Close() {
 	if secStore != nil {
 		secStore.Close()
 	}
+	h.closeVault()
 	h.closeMesh()
 	h.closeExecPlane()
 	h.closeDurable()
