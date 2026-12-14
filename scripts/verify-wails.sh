@@ -96,10 +96,13 @@ cleanup() {
 }
 trap cleanup EXIT
 
-echo "==> [1/2] Running headless Wails & desktophost tests (-race)"
+echo "==> [1/3] Running go vet on cmd/bot-hub-desktop"
+go vet "${GO_TAG_ARGS[@]}" ./cmd/bot-hub-desktop/...
+
+echo "==> [2/3] Running headless Wails & desktophost tests (-race)"
 go test -race -count=1 -v "${GO_TAG_ARGS[@]}" ./cmd/bot-hub-desktop/... ./internal/desktophost/...
 
-echo "==> [2/2] Building cmd/bot-hub-desktop into temporary output"
+echo "==> [3/3] Building cmd/bot-hub-desktop into temporary output"
 TMP_BIN="$TMP_DIR/bot-hub-desktop"
 go build -trimpath "${GO_TAG_ARGS[@]}" -o "$TMP_BIN" ./cmd/bot-hub-desktop
 if [ ! -x "$TMP_BIN" ]; then

@@ -12,20 +12,20 @@ jobs:
   verify:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Check version consistency
         run: python3 scripts/version.py check
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: "22"
           cache: npm
           cache-dependency-path: web/package-lock.json
 
       - name: Setup Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
 
@@ -48,7 +48,8 @@ jobs:
             ./internal/hub/... ./internal/channel/... ./internal/harness/... \
             ./internal/memory/... ./internal/state/... ./internal/syncer/... \
             ./internal/desktop/... ./internal/desktophost/... ./internal/push/... \
-            ./internal/config/... ./internal/update/... ./cmd/libbothub/...
+            ./internal/config/... ./internal/update/... ./internal/scheduler/... \
+            ./internal/tunnel/... ./internal/mcp/... ./internal/cli/... ./cmd/libbothub/...
 
       - name: Verify Wails desktop shell
         run: make verify-wails
@@ -76,17 +77,17 @@ jobs:
   verify-wails:
     runs-on: macos-15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: "22"
           cache: npm
           cache-dependency-path: web/package-lock.json
 
       - name: Setup Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
 
@@ -99,10 +100,10 @@ jobs:
   verify-windows:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Setup Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
 

@@ -231,10 +231,18 @@ status:
 	go run ./cmd/pebble status
 
 vet:
-	go vet $(GO_TAG_FLAGS) ./...
+	@tags="$(GO_TAGS)"; \
+	if [ "$$(uname -s)" = "Linux" ] && { ! command -v pkg-config >/dev/null 2>&1 || ! pkg-config --exists gtk4 webkitgtk-6.0 x11 2>/dev/null; }; then \
+		tags="$${tags:+$${tags},}purego"; \
+	fi; \
+	go vet $${tags:+-tags="$$tags"} ./...
 
 test:
-	go test $(GO_TAG_FLAGS) ./...
+	@tags="$(GO_TAGS)"; \
+	if [ "$$(uname -s)" = "Linux" ] && { ! command -v pkg-config >/dev/null 2>&1 || ! pkg-config --exists gtk4 webkitgtk-6.0 x11 2>/dev/null; }; then \
+		tags="$${tags:+$${tags},}purego"; \
+	fi; \
+	go test $${tags:+-tags="$$tags"} ./...
 
 test-fast:
 	go test $(GO_TAG_FLAGS) ./internal/... ./cmd/pebble ./cmd/libbothub
