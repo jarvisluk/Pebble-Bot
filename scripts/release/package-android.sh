@@ -45,12 +45,19 @@ else
   echo "note: PEBBLE_KEYSTORE_PATH not set; Android release APK will fall back to debug signing"
 fi
 
-GRADLE_TASKS=(":app:assembleRelease")
-if [ "$SKIP_TESTS" != "1" ]; then
-  GRADLE_TASKS=(":app:testDebugUnitTest" ":app:assembleRelease")
+GRADLE_COMMON_ARGS=()
+if [ "${CI:-}" = "true" ] || [ "${GITHUB_ACTIONS:-}" = "true" ]; then
+  GRADLE_COMMON_ARGS+=(
+    "-Dorg.gradle.jvmargs=-Xmx4096m -XX:MaxMetaspaceSize=1024m -Dfile.encoding=UTF-8"
+    "-Dkotlin.daemon.jvmargs=-Xmx4096m"
+    "-Pkotlin.parallel.tasks.in.project=false"
+  )
 fi
 
-(cd "$ROOT/apps/android" && ./gradlew "${GRADLE_TASKS[@]}")
+if [ "$SKIP_TESTS" != "1" ]; then
+  (cd "$ROOT/apps/android" && ./gradlew "${GRADLE_COMMON_ARGS[@]}" :app:testDebugUnitTest)
+fi
+(cd "$ROOT/apps/android" && ./gradlew "${GRADLE_COMMON_ARGS[@]}" :app:assembleRelease)
 
 SRC_APK="$ROOT/apps/android/app/build/outputs/apk/release/app-release.apk"
 if [ ! -f "$SRC_APK" ]; then
