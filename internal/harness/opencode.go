@@ -149,9 +149,11 @@ func NewOpenCodeHarnessWithDB(externalURL, dbPath string) *OpenCodeHarness {
 func resolveOpenCodeDBPath(cfg *config.HubConfig) string {
 	if cfg != nil {
 		if sf := strings.TrimSpace(cfg.StateFile); sf != "" {
-			return filepath.Join(filepath.Dir(sf), "opencode.db")
+			if dir := filepath.Dir(sf); !isFilesystemRootPath(dir) {
+				return filepath.Join(dir, "opencode.db")
+			}
 		}
-		if root := strings.TrimSpace(cfg.ProjectRoot); root != "" {
+		if root := strings.TrimSpace(cfg.ProjectRoot); root != "" && !isFilesystemRootPath(root) {
 			return filepath.Join(root, "state", "opencode.db")
 		}
 	}

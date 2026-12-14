@@ -75,6 +75,33 @@ func NewClient(opts ClientOptions) *Client {
 	}
 }
 
+func resolveDaemonWorkDir(stateDir, configPath string) string {
+	var candidates []string
+	if cp := strings.TrimSpace(configPath); cp != "" {
+		cfgDir := filepath.Dir(filepath.Clean(cp))
+		if strings.EqualFold(filepath.Base(cfgDir), "config") {
+			candidates = append(candidates, filepath.Dir(cfgDir))
+		}
+	}
+	if sd := strings.TrimSpace(stateDir); sd != "" {
+		cleanSD := filepath.Clean(sd)
+		if strings.EqualFold(filepath.Base(cleanSD), "state") {
+			candidates = append(candidates, filepath.Dir(cleanSD))
+		}
+		candidates = append(candidates, cleanSD)
+	}
+	for _, cand := range candidates {
+		clean := filepath.Clean(cand)
+		if clean == "" || filepath.Dir(clean) == clean {
+			continue
+		}
+		if info, err := os.Stat(clean); err == nil && info.IsDir() {
+			return clean
+		}
+	}
+	return ""
+}
+
 func (c *Client) StateDir() string {
 	if c == nil {
 		return ""

@@ -38,6 +38,9 @@ func spawnDetachedDaemon(binaryPath, stateDir, configPath string) error {
 		args = append(args, "--config", configPath)
 	}
 	cmd := exec.Command(binaryPath, args...)
+	if workDir := resolveDaemonWorkDir(stateDir, configPath); workDir != "" {
+		cmd.Dir = workDir
+	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{
 		CreationFlags: syscall.CREATE_NEW_PROCESS_GROUP | 0x00000008,
 	}
