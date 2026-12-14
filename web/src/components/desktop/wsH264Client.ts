@@ -1,6 +1,7 @@
 import type React from 'react';
 import type { DesktopFrame } from '../../types';
 import { withProtocolQuery } from '../../lib/api';
+import { diagLogger } from '../../lib/diagnosticsLogger';
 import {
   DESKTOP_V2_HEADER_SIZE,
   DesktopV2Flag,
@@ -618,6 +619,11 @@ export function connectDesktopV2VideoWs(
           ts?: number;
         };
         if (msg.type === 'video_ready') {
+          diagLogger.log('info', 'desktop', 'video_ready', {
+            codec: msg.codec || '',
+            preset: msg.preset || '',
+            target,
+          });
           if (typeof msg.preset === 'string') setActivePreset(msg.preset);
           if (typeof msg.bitrateKbps === 'number') setBitrateKbps(msg.bitrateKbps);
           if (msg.codec === 'hevc' || msg.codec === 'h264' || msg.codec === 'jpeg') {
@@ -631,6 +637,12 @@ export function connectDesktopV2VideoWs(
           if (typeof msg.preset === 'string') setActivePreset(msg.preset);
           if (typeof msg.bitrateKbps === 'number') setBitrateKbps(msg.bitrateKbps);
         } else if (msg.type === 'target_state' && msg.state) {
+          diagLogger.log(msg.state === 'live' ? 'info' : 'warn', 'desktop', 'video target_state', {
+            target,
+            state: msg.state,
+            code: msg.code || '',
+            error: msg.error || '',
+          });
           if (
             msg.state === 'permission_denied' ||
             msg.state === 'offline' ||
@@ -640,6 +652,11 @@ export function connectDesktopV2VideoWs(
             latchAndCall(() => onTargetState(attemptId, msg.state!, msg.code, msg.error));
           }
         } else if (msg.type === 'error') {
+          diagLogger.log('error', 'desktop', 'video server error', {
+            target,
+            code: msg.code || '',
+            error: msg.error || '',
+          });
           if (msg.code === 'capability_unsupported') {
             onUnsupportedCap?.('desktop.v2');
           }
@@ -1075,6 +1092,12 @@ export function connectDesktopV1VideoWs(
           if (typeof msg.preset === 'string') setActivePreset(msg.preset);
           if (typeof msg.bitrateKbps === 'number') setBitrateKbps(msg.bitrateKbps);
         } else if (msg.type === 'target_state' && msg.state) {
+          diagLogger.log(msg.state === 'live' ? 'info' : 'warn', 'desktop', 'video target_state', {
+            target,
+            state: msg.state,
+            code: msg.code || '',
+            error: msg.error || '',
+          });
           if (
             msg.state === 'permission_denied' ||
             msg.state === 'offline' ||
@@ -1084,6 +1107,11 @@ export function connectDesktopV1VideoWs(
             latchAndCall(() => onTargetState(attemptId, msg.state!, msg.code, msg.error));
           }
         } else if (msg.type === 'error') {
+          diagLogger.log('error', 'desktop', 'video server error', {
+            target,
+            code: msg.code || '',
+            error: msg.error || '',
+          });
           if (msg.code === 'capability_unsupported') {
             onUnsupportedCap?.('desktop.ws_h264');
           }

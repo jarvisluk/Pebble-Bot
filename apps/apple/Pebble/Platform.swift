@@ -2070,6 +2070,27 @@ var platformDesktopClientName: String {
     #endif
 }
 
+var platformDiagSource: String {
+    #if os(macOS)
+    return "macos"
+    #elseif canImport(UIKit)
+    return UIDevice.current.userInterfaceIdiom == .pad ? "ipados" : "ios"
+    #else
+    return "ios"
+    #endif
+}
+
+@MainActor
+var platformDiagDeviceName: String {
+    #if os(macOS)
+    return Host.current().localizedName ?? ProcessInfo.processInfo.hostName
+    #elseif canImport(UIKit)
+    return UIDevice.current.name
+    #else
+    return "Apple Device"
+    #endif
+}
+
 var platformCanHostLocalDesktop: Bool {
     #if os(macOS)
     return true

@@ -163,6 +163,17 @@ extension HubStore {
             usingStandby = isStandby
             connState = .connected
             connError = ""
+            ClientDiagnosticsLogger.shared.attach(hub: self)
+            ClientDiagnosticsLogger.shared.log(
+                "info",
+                category: "conn",
+                "connected to hub",
+                fields: [
+                    "standby": isStandby ? "true" : "false",
+                    "tailcat": norm.isTailcat ? "true" : "false",
+                    "tailscale": norm.isTailscale ? "true" : "false",
+                ]
+            )
 
             if let bid = activeChat, validIds.contains(bid) {
                 Task { [weak self] in
@@ -557,6 +568,13 @@ extension HubStore {
             managedStatusText = ""
             connState = .connected
             connError = ""
+            ClientDiagnosticsLogger.shared.attach(hub: self)
+            ClientDiagnosticsLogger.shared.log(
+                "info",
+                category: "conn",
+                "connected to managed endpoint",
+                fields: ["remote": isRemote ? "true" : "false"]
+            )
 
             if let bid = activeChat, validIds.contains(bid) {
                 Task { [weak self] in

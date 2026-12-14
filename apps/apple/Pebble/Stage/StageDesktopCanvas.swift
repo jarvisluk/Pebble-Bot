@@ -96,6 +96,25 @@ final class DesktopStageCoordinator {
         if !clean.isEmpty {
             lastTargetState = clean
         }
+        ClientDiagnosticsLogger.shared.log(
+            clean == "live" ? "info" : "warn",
+            category: "desktop",
+            "control target_state",
+            fields: [
+                "target": activeTarget,
+                "state": clean,
+                "code": code,
+                "fsmState": fsm.state.rawValue,
+                "error": error,
+            ]
+        )
+        if clean == "offline" && fsm.state == .streaming {
+            return
+        }
+        if clean == "live" && fsm.state == .error && fsm.lastErrorCode == "target_offline" {
+            manualRetry()
+            return
+        }
         let aid = fsm.attemptId
         dispatch(.targetStateChanged(attemptId: aid, state: clean, code: code, message: error))
     }
@@ -109,7 +128,24 @@ final class DesktopStageCoordinator {
     }
 
     func dispatch(_ event: DesktopSessionEvent) {
+        let prevState = fsm.state
+        let prevTier = fsm.currentTier
         let effects = fsm.handle(event)
+        if fsm.state != prevState || fsm.currentTier != prevTier || fsm.state == .error {
+            let lvl = (fsm.state == .error || fsm.state == .blockedPermission) ? "error" : (fsm.state == .reconnecting ? "warn" : "info")
+            ClientDiagnosticsLogger.shared.log(
+                lvl,
+                category: "desktop",
+                "fsm transition \(prevState.rawValue) -> \(fsm.state.rawValue)",
+                fields: [
+                    "target": activeTarget,
+                    "tier": fsm.currentTier.rawValue,
+                    "attemptId": "\(fsm.attemptId)",
+                    "errorCode": fsm.lastErrorCode,
+                    "error": fsm.lastErrorMessage,
+                ]
+            )
+        }
         apply(effects: effects, clearImageOnStop: false)
     }
 

@@ -1231,6 +1231,16 @@ final class H264StreamController {
                         if self.error.isEmpty { self.error = msg }
                         let code = self.lastErrorCode
                         self.recordPreFrameFailure(code: code)
+                        ClientDiagnosticsLogger.shared.log(
+                            "warn",
+                            category: "desktop",
+                            "video ws dropped",
+                            fields: [
+                                "attemptId": "\(attemptId)",
+                                "code": code,
+                                "error": msg,
+                            ]
+                        )
                         self.callbacks.onStreamDropped?(attemptId, code, msg)
                     }
                 }
@@ -1338,6 +1348,17 @@ final class H264StreamController {
         if isV2 {
             switch type {
             case "video_ready":
+                ClientDiagnosticsLogger.shared.log(
+                    "info",
+                    category: "desktop",
+                    "video_ready",
+                    fields: [
+                        "codec": (obj["codec"] as? String) ?? "",
+                        "preset": (obj["preset"] as? String) ?? "",
+                        "backend": (obj["backend"] as? String) ?? "",
+                        "transport": (obj["transportClass"] as? String) ?? "",
+                    ]
+                )
                 var next = meta ?? H264StreamMeta()
                 if let codec = obj["codec"] as? String, !codec.isEmpty { next.codec = codec }
                 if let preset = obj["preset"] as? String { next.preset = preset }
@@ -1394,6 +1415,17 @@ final class H264StreamController {
                 let state = (obj["state"] as? String) ?? ""
                 let code = (obj["code"] as? String) ?? ""
                 let msg = (obj["error"] as? String) ?? ""
+                ClientDiagnosticsLogger.shared.log(
+                    state == "live" ? "info" : "warn",
+                    category: "desktop",
+                    "video target_state",
+                    fields: [
+                        "attemptId": "\(attemptId)",
+                        "state": state,
+                        "code": code,
+                        "error": msg,
+                    ]
+                )
                 if state == "permission_denied" || code == "screen_recording_denied" {
                     screenRecordingDenied = true
                     lastErrorCode = "screen_recording_denied"

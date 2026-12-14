@@ -29,6 +29,11 @@ func (a *Agent) execDesktop(ctx context.Context, action string, raw json.RawMess
 	}
 	jsonOut := func(v any, err error) Result {
 		if err != nil {
+			a.emitDiag("warn", "desktop", "node desktop action failed", map[string]string{
+				"action": action,
+				"slot":   slotArgs.Slot,
+				"err":    err.Error(),
+			})
 			return Result{OK: false, Error: err.Error()}
 		}
 		b, merr := json.Marshal(v)
@@ -101,6 +106,10 @@ func (a *Agent) execDesktop(ctx context.Context, action string, raw json.RawMess
 			}, nil)
 		}
 		if err != nil {
+			a.emitDiag("warn", "desktop", "node desktop_thumb failed", map[string]string{
+				"slot": slotArgs.Slot,
+				"err":  err.Error(),
+			})
 			return Result{OK: false, Error: err.Error()}
 		}
 		if args.IfNoneMatchHash != "" && hash == args.IfNoneMatchHash {

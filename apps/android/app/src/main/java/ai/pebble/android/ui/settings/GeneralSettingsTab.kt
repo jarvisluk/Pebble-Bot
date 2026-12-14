@@ -12,6 +12,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -23,6 +25,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
@@ -47,6 +50,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import ai.pebble.android.BuildConfig
+import ai.pebble.android.data.ClientDiagnosticsLogger
 import ai.pebble.android.data.PebbleStore
 import ai.pebble.android.data.UpdateStatus
 import ai.pebble.android.notify.NotificationHelper
@@ -472,6 +476,58 @@ fun GeneralSettingsTab(store: PebbleStore) {
                     }
                 }
             }
+        }
+    }
+
+    if (store.isConnected && store.supports("debug.logs")) {
+        var showDebugLogs by remember { mutableStateOf(false) }
+        var diagUploading by remember { mutableStateOf(false) }
+        var diagNotice by remember { mutableStateOf("") }
+
+        SectionHeader(store.t("debugLogsSection"))
+        SectionCard {
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                @OptIn(ExperimentalLayoutApi::class)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Button(
+                        onClick = { showDebugLogs = true },
+                        colors = ButtonDefaults.buttonColors(containerColor = p.accent, contentColor = p.onAccent),
+                    ) {
+                        Text(store.t("debugLogsOpenBtn"), fontSize = PebbleFont.secondary)
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            scope.launch {
+                                diagUploading = true
+                                diagNotice = ""
+                                val n = ClientDiagnosticsLogger.flushNow(includeRecentIfEmpty = true)
+                                diagNotice = store.t("debugLogsUploaded", mapOf("n" to n))
+                                diagUploading = false
+                            }
+                        },
+                        enabled = !diagUploading,
+                    ) {
+                        Text(store.t("debugLogsUploadBtn"), fontSize = PebbleFont.secondary)
+                    }
+                }
+                if (diagNotice.isNotEmpty()) {
+                    Text(diagNotice, color = p.text2, fontSize = PebbleFont.caption)
+                }
+            }
+        }
+        SectionFooter(store.t("debugLogsDesc"))
+
+        if (showDebugLogs) {
+            DiagnosticsLogsSheet(
+                store = store,
+                onDismiss = { showDebugLogs = false },
+            )
         }
     }
 

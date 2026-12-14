@@ -15,6 +15,7 @@ import (
 
 	"github.com/coder/websocket"
 
+	"bot-hub/internal/diaglog"
 	"bot-hub/internal/execplane"
 	"bot-hub/internal/hub"
 	"bot-hub/internal/node"
@@ -44,6 +45,22 @@ func (s *HTTPServer) nodes() *node.Registry {
 			MinNodeVersion:      protocol.MinNodeVersion,
 			SelfBundleAvailable: target.Supported,
 		}
+	})
+	reg.SetDiagLogHandler(func(nodeID, nodeName string, entries []diaglog.Entry) {
+		st := s.diagLogs()
+		if st == nil || len(entries) == 0 {
+			return
+		}
+		batch := make([]diaglog.Entry, len(entries))
+		copy(batch, entries)
+		for i := range batch {
+			batch[i].Source = "node"
+			batch[i].SourceID = nodeID
+			if strings.TrimSpace(batch[i].SourceName) == "" {
+				batch[i].SourceName = nodeName
+			}
+		}
+		st.AppendBatch(batch)
 	})
 	return reg
 }

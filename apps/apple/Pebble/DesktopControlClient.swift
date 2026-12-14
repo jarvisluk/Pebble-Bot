@@ -297,6 +297,15 @@ final class DesktopControlClient {
         if connected { connected = false }
 
         guard let req = activeRequest else { return }
+        ClientDiagnosticsLogger.shared.log(
+            "warn",
+            category: "desktop",
+            "control ws dropped",
+            fields: [
+                "target": activeTarget,
+                "attempt": "\(reconnectAttempt)",
+            ]
+        )
         let delayMs = DesktopSessionTiming.backoffDelayMs(attempt: reconnectAttempt)
         reconnectAttempt += 1
         let expectedGen = generation
@@ -350,6 +359,16 @@ final class DesktopControlClient {
 
         switch type {
         case "hello":
+            ClientDiagnosticsLogger.shared.log(
+                "info",
+                category: "desktop",
+                "control ws hello",
+                fields: [
+                    "target": activeTarget,
+                    "targetState": (obj["targetState"] as? String) ?? "",
+                    "platform": (obj["platform"] as? String) ?? "",
+                ]
+            )
             if let ct = obj["canonicalTarget"] as? String, !ct.isEmpty {
                 canonicalTarget = ct
             }

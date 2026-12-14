@@ -425,6 +425,21 @@ fun DesktopScreen(
         }
     }
 
+    LaunchedEffect(controlClient.targetState) {
+        val st = controlClient.targetState.trim().lowercase()
+        if (st == "live" && fsm.currentState == DesktopSessionState.Error && fsmSnap.errorCode == DesktopV2Protocol.ERR_TARGET_OFFLINE) {
+            ai.pebble.android.data.ClientDiagnosticsLogger.log(
+                "info",
+                "desktop",
+                "auto retrying after control target recovered live",
+                mapOf("target" to target),
+            )
+            val nextLadder = buildDesktopLadder(store, target)
+            currentLadder = nextLadder
+            syncFsm(fsm.resetLadder(nextLadder, SystemClock.elapsedRealtime()))
+        }
+    }
+
     LaunchedEffect(controlClient.displayMetrics) {
         val metrics = controlClient.displayMetrics ?: return@LaunchedEffect
         if (streamMeta == null) {

@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { diagLogger } from './lib/diagnosticsLogger';
 import type {
   ActiveDesktopTarget,
   BotDetail,
@@ -142,6 +143,15 @@ export default function App() {
   const [liveScreen, setLiveScreen] = useState<ScreenState | null>(null);
   const [screenSeq, setScreenSeq] = useState(0);
   const [serverInfo, setServerInfo] = useState<ServerInfo | null>(null);
+  useEffect(() => {
+    const enabled = Boolean(serverInfo?.capabilities?.includes('debug.logs'));
+    diagLogger.setUploadEnabled(enabled);
+    if (enabled) {
+      diagLogger.log('info', 'conn', 'web connected to hub', {
+        version: serverInfo?.version || '',
+      });
+    }
+  }, [serverInfo]);
   const [unsupportedCaps, setUnsupportedCaps] = useState<Set<string>>(() => new Set());
   const [compatDismissedProto, setCompatDismissedProto] = useState(0);
   const [updateStatus, setUpdateStatus] = useState<UpdateStatus | null>(null);

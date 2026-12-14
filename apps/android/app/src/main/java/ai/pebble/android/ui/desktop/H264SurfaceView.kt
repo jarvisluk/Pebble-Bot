@@ -782,6 +782,12 @@ class DesktopStreamHub {
                             val st = obj.optString("state", "").lowercase()
                             val code = obj.optString("code", "")
                             val errMsg = obj.optString("error", "")
+                            ai.pebble.android.data.ClientDiagnosticsLogger.log(
+                                if (st == "live") "info" else "warn",
+                                "desktop",
+                                "video target_state",
+                                mapOf("state" to st, "code" to code, "error" to errMsg),
+                            )
                             when {
                                 st == "permission_denied" || code == DesktopV2Protocol.ERR_SCREEN_RECORDING_DENIED -> {
                                     webSocket.cancel()
@@ -808,6 +814,12 @@ class DesktopStreamHub {
                         "error" -> {
                             val code = obj.optString("code", "")
                             val msg = obj.optString("error", "stream error")
+                            ai.pebble.android.data.ClientDiagnosticsLogger.log(
+                                "error",
+                                "desktop",
+                                "video server error",
+                                mapOf("code" to code, "error" to msg),
+                            )
                             webSocket.cancel()
                             emitAttemptError(myGen, myAttemptId, attemptFailedLatch, code, msg)
                         }

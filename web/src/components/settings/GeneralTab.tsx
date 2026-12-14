@@ -1,8 +1,10 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import type { BotStatus, ConfirmOptions, LangPref, ResolvedLang, RunningSendMode, ServerInfo, ThemePref, UpdateStatus } from '../../types';
 import { CLIENT_PROTOCOL, safeHttpsUrl } from '../../lib/api';
 import { translate } from '../../lib/i18n';
+import { diagLogger } from '../../lib/diagnosticsLogger';
 import { BotTrashSection } from './BotTrashSection';
+import { DiagnosticsLogsModal } from './DiagnosticsLogsModal';
 
 interface GeneralTabProps {
   lang: ResolvedLang;
@@ -72,6 +74,13 @@ export const GeneralTab: React.FC<GeneralTabProps> = ({
   onReloadBots,
 }) => {
   const t = (k: string, vars?: Record<string, string | number>) => translate(lang, k, vars);
+  const [diagOpen, setDiagOpen] = useState(false);
+  const [diagUploading, setDiagUploading] = useState(false);
+  const canDebugLogs = Boolean(serverInfo?.capabilities?.includes('debug.logs'));
+
+  useEffect(() => {
+    diagLogger.setUploadEnabled(canDebugLogs);
+  }, [canDebugLogs]);
 
   const state = updateStatus?.state || 'idle';
   const isChecking = updateChecking || state === 'checking';
@@ -436,6 +445,46 @@ export const GeneralTab: React.FC<GeneralTabProps> = ({
             </section>
           )}
         </>
+      )}
+
+      {canDebugLogs && (
+        <div className="set-group">
+          <div className="set-group-hd">
+            <h2>{t('debugLogsSection')}</h2>
+          </div>
+          <section className="set-card set-card-rows">
+            <div className="set-row">
+              <div className="diag-actions">
+                <button type="button" className="btn pri" onClick={() => setDiagOpen(true)}>
+                  {t('debugLogsOpenBtn')}
+                </button>
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={diagUploading}
+                  onClick={async () => {
+                    setDiagUploading(true);
+                    try {
+                      const n = await diagLogger.flushNow(true);
+                      onToast(t('debugLogsUploaded', { n }));
+                    } finally {
+                      setDiagUploading(false);
+                    }
+                  }}
+                >
+                  {t('debugLogsUploadBtn')}
+                </button>
+              </div>
+            </div>
+          </section>
+          <p className="set-group-ft">{t('debugLogsDesc')}</p>
+          <DiagnosticsLogsModal
+            open={diagOpen}
+            lang={lang}
+            onClose={() => setDiagOpen(false)}
+            onToast={onToast}
+          />
+        </div>
       )}
 
       <div className="set-group">
