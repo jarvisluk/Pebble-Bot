@@ -88,6 +88,14 @@ final class TerminalSurfaceController: NSObject, WKScriptMessageHandler {
         evalJS("window.__pebbleTerm && window.__pebbleTerm.focus();")
     }
 
+    func blur() {
+        evalJS("window.__pebbleTerm && window.__pebbleTerm.blur();")
+        #if os(iOS) // nativecheck:allow
+        webView?.endEditing(true)
+        webView?.resignFirstResponder()
+        #endif
+    }
+
     func fit() {
         evalJS("window.__pebbleTerm && window.__pebbleTerm.fit();")
     }
@@ -234,6 +242,7 @@ struct TerminalSurfaceView: UIViewRepresentable {
         view.isOpaque = false
         view.backgroundColor = .clear
         view.scrollView.isScrollEnabled = false
+        view.scrollView.contentInsetAdjustmentBehavior = .never
         return view
     }
 

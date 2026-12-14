@@ -9,23 +9,24 @@ struct StageTabBar: View {
     var activeTabId: String
     var inCard: Bool = false
     var inToolbar: Bool = false
+    var maxToolbarWidth: CGFloat? = nil
     var onSelect: (String) -> Void
     var onClose: (String) -> Void
     var onNewTab: () -> Void
 
-    @ScaledMetric(relativeTo: .caption) private var dividerHeight: CGFloat = 14
     @State private var hoveredTabId: String? = nil
     @State private var selectionFeedback = 0
+    @State private var measuredStripWidth: CGFloat = 0
 
     var body: some View {
-        let pillVerticalInset: CGFloat = platformIsTouch ? 5 : 0
-        let pillCornerRadius: CGFloat = platformIsTouch ? 9 : 8
+        let pillVerticalInset: CGFloat = platformIsTouch ? 5 : 2
+        let pillCornerRadius: CGFloat = platformIsTouch ? 10 : 8
         let addButton = Button {
             selectionFeedback += 1
             onNewTab()
         } label: {
             Image(systemName: "plus")
-                .font(AppFont.font(.secondary, weight: .medium))
+                .font(AppFont.font(.secondary, weight: .semibold))
                 .dynamicTypeSize(...DynamicTypeSize.xLarge)
                 .foregroundStyle(p.text2)
                 .frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget)
@@ -37,101 +38,95 @@ struct StageTabBar: View {
         .accessibilityLabel(hub.t("stageOpenNewTab"))
 
         let strip = ScrollViewReader { proxy in
-            HStack(spacing: 2) {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 2) {
-                        ForEach(Array(tabs.enumerated()), id: \.element.id) { idx, tab in
-                            let active = tab.id == activeTabId
-                            let hovered = hoveredTabId == tab.id
-                            let nextActive = idx + 1 < tabs.count && tabs[idx + 1].id == activeTabId
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    ForEach(tabs) { tab in
+                        let active = tab.id == activeTabId
+                        let hovered = hoveredTabId == tab.id
+                        let tabFill = active ? p.sel : (hovered ? p.s1 : p.card)
+                        let tabStroke = active ? p.s3 : (hovered ? p.s3 : p.s2)
+                        let tabStrokeWidth: CGFloat = active ? 1 : 0.75
 
-                            HStack(spacing: 0) {
+                        HStack(spacing: 0) {
+                            Button {
+                                selectionFeedback += 1
+                                onSelect(tab.id)
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Image(systemName: StageStateOps.symbolName(for: tab.kind, rawKind: tab.rawKind))
+                                        .font(AppFont.font(.caption, weight: active ? .semibold : .medium))
+                                        .dynamicTypeSize(...DynamicTypeSize.xLarge)
+                                        .foregroundStyle(active ? p.text : p.text2)
+                                        .accessibilityHidden(true)
+                                    Text(tab.title)
+                                        .font(AppFont.font(.secondary, weight: active ? .semibold : .medium))
+                                        .foregroundStyle(active ? p.text : p.text2)
+                                        .lineLimit(1)
+                                        .truncationMode(.tail)
+                                }
+                                .padding(.leading, inToolbar ? 10 : 12)
+                                .padding(.trailing, tab.closable ? 2 : (inToolbar ? 10 : 12))
+                                .frame(minHeight: platformMinHitTarget)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(StageTabTriggerButtonStyle())
+                            .accessibilityAddTraits(active ? .isSelected : [])
+
+                            if tab.closable {
                                 Button {
                                     selectionFeedback += 1
-                                    onSelect(tab.id)
+                                    onClose(tab.id)
                                 } label: {
-                                    HStack(spacing: 6) {
-                                        Image(systemName: StageStateOps.symbolName(for: tab.kind, rawKind: tab.rawKind))
-                                            .font(AppFont.font(.caption, weight: .medium))
-                                            .dynamicTypeSize(...DynamicTypeSize.xLarge)
-                                            .foregroundStyle(active ? p.text : p.text2)
-                                            .accessibilityHidden(true)
-                                        Text(tab.title)
-                                            .font(AppFont.font(.secondary, weight: active ? .semibold : .medium))
-                                            .foregroundStyle(active ? p.text : p.text2)
-                                            .lineLimit(1)
-                                            .truncationMode(.tail)
-                                    }
-                                    .padding(.leading, inToolbar ? 8 : 12)
-                                    .padding(.trailing, tab.closable ? 0 : (inToolbar ? 8 : 12))
-                                    .frame(minHeight: platformMinHitTarget)
-                                    .contentShape(Rectangle())
+                                    Image(systemName: "xmark")
+                                        .font(AppFont.font(.caption, weight: .semibold))
+                                        .dynamicTypeSize(...DynamicTypeSize.xLarge)
+                                        .foregroundStyle(p.text2.opacity(active ? 0.95 : 0.8))
+                                        .frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget)
+                                        .contentShape(Rectangle())
                                 }
                                 .buttonStyle(StageTabTriggerButtonStyle())
-                                .accessibilityAddTraits(active ? .isSelected : [])
-
-                                if tab.closable {
-                                    Button {
-                                        selectionFeedback += 1
-                                        onClose(tab.id)
-                                    } label: {
-                                        Image(systemName: "xmark")
-                                            .font(AppFont.font(.caption, weight: .semibold))
-                                            .dynamicTypeSize(...DynamicTypeSize.xLarge)
-                                            .foregroundStyle(p.text2.opacity(active ? 0.95 : 0.8))
-                                            .frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget)
-                                            .contentShape(Rectangle())
-                                    }
-                                    .buttonStyle(StageTabTriggerButtonStyle())
-                                    .layoutPriority(1)
-                                    .accessibilityLabel("\(hub.t("stageCloseTab")): \(tab.title)")
-                                    .help("\(hub.t("stageCloseTab")): \(tab.title)")
-                                }
-                            }
-                            .frame(maxWidth: inToolbar ? 190 : 230)
-                            .background(
-                                RoundedRectangle(cornerRadius: pillCornerRadius, style: .continuous)
-                                    .fill(active ? p.s1 : (hovered ? p.s1.opacity(0.55) : Color.clear))
-                                    .padding(.vertical, pillVerticalInset)
-                            )
-                            .hubHoverEffect()
-                            .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: active)
-                            .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: hovered)
-                            .onHover { over in
-                                hoveredTabId = over ? tab.id : (hoveredTabId == tab.id ? nil : hoveredTabId)
-                            }
-                            .id(tab.id)
-
-                            if idx < tabs.count - 1 && !active && !nextActive {
-                                Rectangle()
-                                    .fill(p.s2)
-                                    .frame(width: 0.5, height: min(dividerHeight, 22))
-                                    .padding(.horizontal, 2)
+                                .layoutPriority(1)
+                                .accessibilityLabel("\(hub.t("stageCloseTab")): \(tab.title)")
+                                .help("\(hub.t("stageCloseTab")): \(tab.title)")
                             }
                         }
-
-                        if !inToolbar {
-                            addButton
-                                .padding(.leading, 2)
+                        .frame(maxWidth: inToolbar ? 196 : 230)
+                        .background(
+                            RoundedRectangle(cornerRadius: pillCornerRadius, style: .continuous)
+                                .fill(tabFill)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: pillCornerRadius, style: .continuous)
+                                        .strokeBorder(tabStroke, lineWidth: tabStrokeWidth)
+                                )
+                                .padding(.vertical, pillVerticalInset)
+                        )
+                        .hubHoverEffect()
+                        .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: active)
+                        .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: hovered)
+                        .onHover { over in
+                            hoveredTabId = over ? tab.id : (hoveredTabId == tab.id ? nil : hoveredTabId)
                         }
+                        .id(tab.id)
                     }
-                    .padding(.horizontal, inToolbar ? 2 : 12)
-                    .padding(.vertical, inToolbar ? 0 : (platformIsTouch ? 2 : 6))
-                }
-                .onChange(of: activeTabId) { _, nextId in
-                    guard !nextId.isEmpty else { return }
-                    if reduceMotion {
-                        proxy.scrollTo(nextId, anchor: .center)
-                    } else {
-                        withAnimation(.easeOut(duration: 0.2)) {
-                            proxy.scrollTo(nextId, anchor: .center)
-                        }
-                    }
-                }
 
-                if inToolbar {
                     addButton
-                        .layoutPriority(1)
+                }
+                .padding(.horizontal, inToolbar ? 2 : 12)
+                .padding(.vertical, inToolbar ? 0 : (platformIsTouch ? 2 : 6))
+                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { nextWidth in
+                    if abs(nextWidth - measuredStripWidth) > 1 {
+                        measuredStripWidth = nextWidth
+                    }
+                }
+            }
+            .onChange(of: activeTabId) { _, nextId in
+                guard !nextId.isEmpty else { return }
+                if reduceMotion {
+                    proxy.scrollTo(nextId, anchor: .center)
+                } else {
+                    withAnimation(.easeOut(duration: 0.2)) {
+                        proxy.scrollTo(nextId, anchor: .center)
+                    }
                 }
             }
         }
@@ -140,14 +135,18 @@ struct StageTabBar: View {
             if inToolbar {
                 strip
                     .frame(minHeight: platformMinHitTarget)
-                    .hubStageToolbarTabFrame(tabCount: tabs.count)
+                    .hubStageToolbarTabFrame(
+                        tabCount: tabs.count,
+                        maxWidth: maxToolbarWidth,
+                        contentWidth: measuredStripWidth
+                    )
             } else {
                 strip
                     .frame(minHeight: platformMinHitTarget)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(inCard ? p.card : p.page)
                     .overlay(alignment: .bottom) {
-                        Rectangle().fill(p.s2).frame(height: 0.5)
+                        Rectangle().fill(p.s2).frame(height: 1)
                     }
             }
         }
@@ -171,16 +170,21 @@ private struct StageTabAddButtonStyle: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         let fill: Color = if configuration.isPressed {
-            p.s1
+            p.sel
         } else if hovering {
-            p.s1.opacity(0.65)
+            p.s1
         } else {
-            Color.clear
+            p.card
         }
+        let stroke: Color = (hovering || configuration.isPressed) ? p.s3 : p.s2
         configuration.label
             .background(
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                     .fill(fill)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                            .strokeBorder(stroke, lineWidth: 0.75)
+                    )
                     .padding(inset)
             )
             .animation(.easeOut(duration: 0.12), value: hovering)

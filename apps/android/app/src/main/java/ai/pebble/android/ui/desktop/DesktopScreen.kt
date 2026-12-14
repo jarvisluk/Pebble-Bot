@@ -69,6 +69,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
@@ -201,7 +202,7 @@ fun DesktopScreen(
     var legacyControlHolderName by remember { mutableStateOf("") }
     var desktopOwnerClientName by remember { mutableStateOf("") }
 
-    var settingsMenuOpen by remember { mutableStateOf(false) }
+    val keyboardController = LocalSoftwareKeyboardController.current
     val viewerClientId = remember { "android-stage-${java.util.UUID.randomUUID().toString().take(8)}" }
 
     fun toggleInputMode() {
@@ -249,9 +250,16 @@ fun DesktopScreen(
     }
 
     LaunchedEffect(standalone, activeTab?.id, activeTab?.target) {
+        keyboardController?.hide()
         if (standalone) return@LaunchedEffect
-        if (activeKind != StageKind.DESKTOP && (fsState.isFullscreen || fsState.dismissedLandscapeAuto)) {
-            fsState = fsState.reset()
+        if (activeKind != StageKind.DESKTOP) {
+            if (showText) {
+                lastKeyboardClosedMs = SystemClock.elapsedRealtime()
+                showText = false
+            }
+            if (fsState.isFullscreen || fsState.dismissedLandscapeAuto) {
+                fsState = fsState.reset()
+            }
         }
         if (activeKind == StageKind.DESKTOP) {
             val tabTarget = activeTab?.target?.trim().orEmpty().ifEmpty { initialTarget.ifEmpty { "local" } }
@@ -819,180 +827,6 @@ fun DesktopScreen(
                         Icon(painterResource(PebbleIcons.Refresh), contentDescription = store.t("refreshFiles"), tint = p.text, modifier = Modifier.size(20.dp))
                     }
                 }
-                StageKind.DESKTOP -> {
-                    if (isWide) {
-                        IconButton(
-                            onClick = {
-                                streaming = !streaming
-                            },
-                        ) {
-                            Icon(
-                                painter = painterResource(if (streaming) PebbleIcons.Pause else PebbleIcons.PlayArrow),
-                                contentDescription = store.t(if (streaming) "pause" else "resume"),
-                                tint = p.text,
-                                modifier = Modifier.size(20.dp),
-                            )
-                        }
-                    }
-                    if (isWide) {
-                        IconButton(
-                            onClick = { toggleInputMode() },
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(36.dp)
-                                    .clip(CircleShape)
-                                    .background(if (inputMode == DesktopInputMode.TRACKPAD) p.s1 else Color.Transparent),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(
-                                    painter = painterResource(PebbleIcons.PanTool),
-                                    contentDescription = store.t(
-                                        if (inputMode == DesktopInputMode.TRACKPAD) "deskInputTrackpad" else "deskInputDirectTouch",
-                                    ),
-                                    tint = p.text,
-                                    modifier = Modifier.size(20.dp),
-                                )
-                            }
-                        }
-                    }
-                    IconButton(
-                        onClick = {
-                            if (showText) {
-                                lastKeyboardClosedMs = SystemClock.elapsedRealtime()
-                                showText = false
-                            } else {
-                                showText = true
-                            }
-                        },
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(36.dp)
-                                .clip(CircleShape)
-                                .background(if (showText) p.s1 else Color.Transparent),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                painterResource(PebbleIcons.Keyboard),
-                                contentDescription = store.t("aaInput"),
-                                tint = p.text,
-                                modifier = Modifier.size(20.dp),
-                            )
-                        }
-                    }
-                    IconButton(
-                        onClick = { fsState = fsState.onUserSetFullscreen(true, inCompactLandscape = isCompactLandscape) },
-                    ) {
-                        Icon(
-                            painter = painterResource(PebbleIcons.OpenInFull),
-                            contentDescription = store.t("fullscreen"),
-                            tint = p.text,
-                            modifier = Modifier.size(20.dp),
-                        )
-                    }
-                    Box {
-                        IconButton(onClick = { settingsMenuOpen = true }) {
-                            Icon(painterResource(PebbleIcons.Tune), contentDescription = store.t("settings"), tint = p.text, modifier = Modifier.size(20.dp))
-                        }
-                        DropdownMenu(
-                            expanded = settingsMenuOpen,
-                            onDismissRequest = { settingsMenuOpen = false },
-                            containerColor = p.card,
-                        ) {
-                            if (!isWide) {
-                                DropdownMenuItem(
-                                    text = { Text(store.t(if (streaming) "pause" else "resume"), color = p.text) },
-                                    leadingIcon = {
-                                        Icon(
-                                            painter = painterResource(if (streaming) PebbleIcons.Pause else PebbleIcons.PlayArrow),
-                                            contentDescription = null,
-                                            tint = p.text,
-                                            modifier = Modifier.size(18.dp),
-                                        )
-                                    },
-                                    onClick = {
-                                        streaming = !streaming
-                                        settingsMenuOpen = false
-                                    },
-                                )
-                                DropdownMenuItem(
-                                    text = {
-                                        Text(
-                                            store.t(
-                                                if (inputMode == DesktopInputMode.TRACKPAD) "deskInputDirectTouch" else "deskInputTrackpad",
-                                            ),
-                                            color = p.text,
-                                        )
-                                    },
-                                    leadingIcon = {
-                                        Icon(
-                                            painter = painterResource(PebbleIcons.PanTool),
-                                            contentDescription = null,
-                                            tint = p.text,
-                                            modifier = Modifier.size(18.dp),
-                                        )
-                                    },
-                                    onClick = {
-                                        toggleInputMode()
-                                        settingsMenuOpen = false
-                                    },
-                                )
-                                HorizontalDivider(color = p.s2)
-                            }
-                            if (fsmSnap.tier == DesktopTransportTier.DEGRADED_POLLING && fallbackBitmap != null) {
-                                DropdownMenuItem(
-                                    text = { Text(store.t("deskFrameModeLabel", mapOf("fps" to "$frameFps")), color = p.mute, fontSize = PebbleFont.secondary) },
-                                    enabled = false,
-                                    onClick = {},
-                                )
-                                HorizontalDivider(color = p.s2)
-                            } else if (fsmSnap.state == DesktopSessionState.Streaming) {
-                                val codecLabel = activeCodecLabel.ifEmpty { fsmSnap.tier.displayCodec }
-                                DropdownMenuItem(
-                                    text = { Text("$codecLabel · $streamFps fps", color = p.mute, fontSize = PebbleFont.secondary) },
-                                    enabled = false,
-                                    onClick = {},
-                                )
-                                HorizontalDivider(color = p.s2)
-                            }
-                            val presets = listOf(
-                                "auto" to store.t("deskPresetAuto"),
-                                "ultra" to store.t("deskPresetUltra"),
-                                "high" to store.t("deskPresetHigh"),
-                                "medium" to store.t("deskPresetMedium"),
-                                "low" to store.t("deskPresetLow"),
-                            )
-                            presets.forEach { (id, lbl) ->
-                                DropdownMenuItem(
-                                    text = { Text(lbl, color = p.text, fontSize = PebbleFont.body) },
-                                    trailingIcon = {
-                                        if (preset == id) Icon(painterResource(PebbleIcons.Check), contentDescription = null, tint = p.text, modifier = Modifier.size(16.dp))
-                                    },
-                                    onClick = {
-                                        preset = id
-                                        settingsMenuOpen = false
-                                    },
-                                )
-                            }
-                            if (targets.size > 1) {
-                                HorizontalDivider(color = p.s2)
-                                targets.forEach { tr ->
-                                    DropdownMenuItem(
-                                        text = { Text(tr.name ?: tr.id, color = p.text, fontSize = PebbleFont.body) },
-                                        trailingIcon = {
-                                            if (target == tr.id) Icon(painterResource(PebbleIcons.Check), contentDescription = null, tint = p.text, modifier = Modifier.size(16.dp))
-                                        },
-                                        onClick = {
-                                            target = tr.id
-                                            settingsMenuOpen = false
-                                        },
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
                 else -> Unit
             }
         }
@@ -1124,7 +958,7 @@ fun DesktopScreen(
                                         onSelectBot = selectBot,
                                     )
                                 }
-                                HorizontalDivider(thickness = 0.5.dp, color = p.s2)
+                                HorizontalDivider(thickness = 1.dp, color = p.s2)
                                 Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                                     ChatScreen(
                                         store = store,
@@ -1232,7 +1066,7 @@ fun DesktopScreen(
                                         stageActionButtons()
                                     }
                                 }
-                                HorizontalDivider(thickness = 0.5.dp, color = p.s2)
+                                HorizontalDivider(thickness = 1.dp, color = p.s2)
                             } else {
                                 StageTabBar(
                                     store = store,
@@ -1436,6 +1270,7 @@ fun DesktopScreen(
                                     standalone = standalone,
                                     allTargets = targets,
                                     onSelectTarget = { nextTarget -> target = nextTarget },
+                                    onSelectPreset = { nextPreset -> preset = nextPreset },
                                     onOpenAllScreens = { standaloneGridMode = true },
                                     onDraftChange = { draft = it },
                                     onCloseText = {

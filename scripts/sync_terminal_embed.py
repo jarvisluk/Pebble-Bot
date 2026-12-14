@@ -109,6 +109,12 @@ html, body {{
     }},
     clear: function() {{ term.clear(); }},
     focus: function() {{ term.focus(); }},
+    blur: function() {{
+      term.blur();
+      if (document.activeElement && typeof document.activeElement.blur === 'function') {{
+        document.activeElement.blur();
+      }}
+    }},
     fit: function() {{ syncSize(); }},
     getSelection: function() {{ return term.getSelection() || ''; }},
     setTheme: function(bg, fg, cursor, selection) {{

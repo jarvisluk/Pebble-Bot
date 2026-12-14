@@ -153,7 +153,10 @@ export const StageTerminalPane: React.FC<StageTerminalPaneProps> = ({
   }, [terminalId, reconnectSeq]);
 
   useEffect(() => {
-    if (!active) return;
+    if (!active) {
+      termRef.current?.blur();
+      return;
+    }
     const id = window.requestAnimationFrame(() => {
       const fit = fitRef.current;
       const term = termRef.current;
@@ -161,7 +164,13 @@ export const StageTerminalPane: React.FC<StageTerminalPaneProps> = ({
         try {
           fit.fit();
           sendFrame({ type: 'resize', cols: term.cols, rows: term.rows });
-          term.focus();
+          const isCoarse =
+            typeof window !== 'undefined' &&
+            typeof window.matchMedia === 'function' &&
+            window.matchMedia('(pointer: coarse)').matches;
+          if (!isCoarse) {
+            term.focus();
+          }
         } catch {}
       }
     });
@@ -222,6 +231,8 @@ export const StageTerminalPane: React.FC<StageTerminalPaneProps> = ({
             type="button"
             className="stage-term-btn"
             disabled={handingBack}
+            title={t('terminalHandbackHint')}
+            aria-label={t('terminalHandbackHint')}
             onClick={() => void handleHandback()}
           >
             {t('terminalHandback')}
