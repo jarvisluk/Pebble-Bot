@@ -521,18 +521,22 @@ function initHeroPebbleParade() {
   root.dataset.intro = 'blackout';
   constellation.classList.add('is-parading');
 
-  // Tight, cozy huddle with organic varied sizes and playful poses (like a little squad playing together)
-  const PARADE_SCALE = 1.16;
-  const EDGE_GAP = 10;
-  const yJitter = [14, -18, 22, -26, -8, 16];
-  const poseRot = [-11, 9, -7, 15, -8, 12];
+  // Cozy, tightly snuggled layered huddle (compensating for SVG canvas padding so pebbles press right up next to each other like a playful group hug)
+  const PARADE_SCALE = 1.14;
+  const cx = stageRect.width / 2;
+  const cy = Math.round(stageRect.height * 0.42);
+  // Hand-tuned cozy cluster offsets (x, y, zIndex, tiltDeg) for order: [blue, coral, olive, sub-mint, big-mint, lavender]
+  const huddlePos = [
+    { x: -136, y: 14, z: 5, rot: -10 }, // .flock-2 blue (left anchor)
+    { x: -58, y: -40, z: 3, rot: 11 },  // .flock-1 coral (peeking over shoulder)
+    { x: -28, y: 38, z: 6, rot: -7 },   // .flock-6 olive (snuggled low in front)
+    { x: 16, y: -56, z: 7, rot: 15 },   // .flock-4 tiny mint (perched playfully high)
+    { x: 64, y: -2, z: 4, rot: -6 },    // .flock-3 big mint (flagship right-center)
+    { x: 154, y: 20, z: 3, rot: 12 },   // .flock-5 lavender (snuggled right)
+  ];
   const rects = items.map((el) => el.getBoundingClientRect());
-  const scaledWidths = rects.map((r) => r.width * PARADE_SCALE);
-  const totalRowW = scaledWidths.reduce((sum, w) => sum + w, 0) + EDGE_GAP * (items.length - 1);
-  let cursorX = (stageRect.width - totalRowW) / 2;
-  const baseLineupY = Math.round(stageRect.height * 0.42);
 
-  // Beat 3: reveal the background headline ONLY AFTER the BOTs have cleared the center and are landing in place
+  // Beat 3: reveal the background headline & micro accents ONLY AFTER the BOTs have cleared the center
   const revealTimer = setTimeout(() => {
     root.dataset.intro = 'reveal';
   }, 1480);
@@ -541,20 +545,22 @@ function initHeroPebbleParade() {
 
   items.forEach((el, i) => {
     const rect = rects[i];
+    const pose = huddlePos[i] || { x: 0, y: 0, z: 4, rot: 0 };
+    el.style.zIndex = String(pose.z);
+
     const homeX = rect.left - stageRect.left + rect.width / 2;
     const homeY = rect.top - stageRect.top + rect.height / 2;
-    const slotX = cursorX + scaledWidths[i] / 2;
-    cursorX += scaledWidths[i] + EDGE_GAP;
-    const slotY = baseLineupY + (yJitter[i] || 0);
+    const slotX = cx + pose.x;
+    const slotY = cy + pose.y;
 
     const dx = Math.round(slotX - homeX);
     const dy = Math.round(slotY - homeY);
     const midX = Math.round(dx * 0.46);
     const midY = Math.round(Math.min(dy, 0) - 108 - (i % 2) * 26);
-    const rot0 = poseRot[i] || 0;
+    const rot0 = pose.rot;
     const tilt = dx > 0 ? -18 : 18;
 
-    // Beat 1: cozy huddle + playful buddy wiggle on black screen -> Beat 2: hop out to home spots FIRST
+    // Beat 1: cozy snuggled huddle + playful buddy wiggle -> Beat 2: hop out to home spots FIRST
     const popDelay = 35 + i * 55;
     const popPeak = popDelay + 170;
     const popLand = popDelay + 300;
@@ -569,8 +575,8 @@ function initHeroPebbleParade() {
       { offset: at(popDelay), opacity: 0, transform: `translate(${dx}px, ${dy + 34}px) scale(0.18) rotate(${rot0}deg)` },
       { offset: at(popPeak), opacity: 1, transform: `translate(${dx}px, ${dy - 16}px) scale(${(PARADE_SCALE * 1.12).toFixed(2)}, ${(PARADE_SCALE * 0.92).toFixed(2)}) rotate(${rot0}deg)`, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' },
       { offset: at(popLand), opacity: 1, transform: `translate(${dx}px, ${dy}px) scale(${PARADE_SCALE}) rotate(${rot0}deg)` },
-      { offset: at(Math.min(wiggleAt, hopStart - 130)), opacity: 1, transform: `translate(${dx + (i % 2 === 0 ? 4 : -4)}px, ${dy - 12}px) scale(${(PARADE_SCALE * 1.03).toFixed(2)}) rotate(${-rot0 * 0.6}deg)` },
-      { offset: at(hopStart - 70), opacity: 1, transform: `translate(${dx}px, ${dy}px) scale(${PARADE_SCALE}) rotate(${rot0 * 0.5}deg)` },
+      { offset: at(Math.min(wiggleAt, hopStart - 130)), opacity: 1, transform: `translate(${dx + (i % 2 === 0 ? 5 : -5)}px, ${dy - 12}px) scale(${(PARADE_SCALE * 1.03).toFixed(2)}) rotate(${-rot0 * 0.55}deg)` },
+      { offset: at(hopStart - 70), opacity: 1, transform: `translate(${dx}px, ${dy}px) scale(${PARADE_SCALE}) rotate(${rot0 * 0.45}deg)` },
       { offset: at(hopStart), opacity: 1, transform: `translate(${dx}px, ${dy + 13}px) scale(${(PARADE_SCALE * 1.14).toFixed(2)}, ${(PARADE_SCALE * 0.84).toFixed(2)}) rotate(0deg)`, easing: 'cubic-bezier(0.2, 0.9, 0.3, 1)' },
       { offset: at(hopStart + hopDur * 0.42), opacity: 1, transform: `translate(${midX}px, ${midY}px) scale(0.96, 1.16) rotate(${tilt}deg)`, easing: 'cubic-bezier(0.32, 0, 0.22, 1)' },
       { offset: at(hopStart + hopDur * 0.82), opacity: 1, transform: `translate(0px, 7px) scale(1.14, 0.86) rotate(${Math.round(-tilt * 0.25)}deg)`, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' },
@@ -584,6 +590,7 @@ function initHeroPebbleParade() {
 
   Promise.all(animations).then(() => {
     clearTimeout(revealTimer);
+    items.forEach((el) => { el.style.zIndex = ''; });
     constellation.classList.remove('is-parading');
     clearIntro();
   });
