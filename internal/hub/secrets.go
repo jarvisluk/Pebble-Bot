@@ -2,6 +2,7 @@ package hub
 
 import (
 	"bot-hub/internal/config"
+	"bot-hub/internal/desktop"
 	"bot-hub/internal/harness"
 	"bot-hub/internal/node"
 	"bot-hub/internal/secretstore"
@@ -246,20 +247,49 @@ func (h *Hub) resolveSecretNodeTarget(nodeID, taskID string) (string, string, er
 	target := strings.TrimSpace(nodeID)
 	if target == "" && taskID != "" && h.store != nil {
 		if tk, ok, err := h.store.GetBotTask(taskID); err == nil && ok {
-			if dev := strings.TrimSpace(tk.DeviceID); dev != "" && !strings.EqualFold(dev, "local") {
+			if dev := strings.TrimSpace(tk.DeviceID); dev != "" {
 				target = dev
 			}
 		}
 	}
-	if target == "" || strings.EqualFold(target, "local") {
+	if target == "" {
+		return "local", "", nil
+	}
+	spec := desktop.ParseTarget(target)
+	if spec.IsLocalFor(h.HostID()) {
+		return "local", "", nil
+	}
+	lookupID := strings.TrimSpace(spec.NodeID)
+	if lookupID == "" && spec.Kind == desktop.TargetKindHost {
+		lookupID = strings.TrimSpace(spec.HostID)
+	}
+	if lookupID == "" {
 		return "local", "", nil
 	}
 	if h.nodes == nil {
-		return "", "", fmt.Errorf("remote node %q is not available", target)
+		return "", "", fmt.Errorf("remote node %q is not available", lookupID)
 	}
-	info, ok := h.nodes.Get(target)
+	info, ok := h.nodes.Get(lookupID)
 	if !ok || !info.Connected {
-		return "", "", fmt.Errorf("remote node %q is offline", target)
+		var matched node.NodeInfo
+		matches := 0
+		for _, cand := range h.nodes.List() {
+			if !cand.Connected {
+				continue
+			}
+			if strings.EqualFold(strings.TrimSpace(cand.ID), lookupID) ||
+				strings.EqualFold(strings.TrimSpace(cand.Name), lookupID) {
+				matched = cand
+				matches++
+			}
+		}
+		if matches == 1 {
+			info = matched
+			ok = true
+		}
+	}
+	if !ok || !info.Connected {
+		return "", "", fmt.Errorf("remote node %q is offline", lookupID)
 	}
 	name := strings.TrimSpace(info.Name)
 	if name == "" {
@@ -615,10 +645,8 @@ func (h *Hub) RequestSecret(ctx context.Context, botID string, params SecretRequ
 
 	resumeTurnTimeout := harness.PauseTurnTimeout(ctx)
 	defer resumeTurnTimeout()
-	if taskID != "" && h.isManagedDeliveryTask(taskID) {
-		resumeLaneTimeout := h.pauseBotLaneTurnTimeout(botCfg.ID)
-		defer resumeLaneTimeout()
-	}
+	resumeWaitTimeout := h.PauseTurnTimeoutForTakeover(taskID, botCfg.ID)
+	defer resumeWaitTimeout()
 
 	timer := time.NewTimer(time.Duration(timeoutSec) * time.Second)
 	defer timer.Stop()

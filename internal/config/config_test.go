@@ -165,7 +165,7 @@ func TestPlatformInstructionsAndOpenCodeSync(t *testing.T) {
 		!strings.Contains(string(pebbleMD), "pebble memory") || !strings.Contains(string(pebbleMD), "External Memory Boundary") ||
 		strings.Contains(strings.ToLower(string(pebbleMD)), "magpie") ||
 		!strings.Contains(string(pebbleMD), "agent-desktop") || !strings.Contains(string(pebbleMD), "agent-browser") ||
-		!strings.Contains(string(pebbleMD), "request_takeover") || !strings.Contains(string(pebbleMD), "pebble bot") ||
+		!strings.Contains(string(pebbleMD), "request_takeover") || !strings.Contains(string(pebbleMD), "Call `request_secret` immediately") || !strings.Contains(string(pebbleMD), "pebble bot") ||
 		!strings.Contains(string(pebbleMD), "pebble stage") || !strings.Contains(string(pebbleMD), "pebble task") ||
 		!strings.Contains(string(pebbleMD), "pebble cache") || !strings.Contains(string(pebbleMD), ".pebble/context.json") ||
 		!strings.Contains(string(pebbleMD), "pebble settings") || !strings.Contains(string(pebbleMD), "pebble-setup") ||

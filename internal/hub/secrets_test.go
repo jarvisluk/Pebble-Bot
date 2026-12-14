@@ -276,3 +276,95 @@ func TestHubSecretSubBotWaitingAndInterruptIsolation(t *testing.T) {
 		t.Fatalf("expected task status restored to running, got %+v", cur)
 	}
 }
+
+func TestHubSecretResolveTargetNormalizesVirtualAndHostTargets(t *testing.T) {
+	t.Parallel()
+	h, store, _ := newSecretTestHub(t)
+
+	selfID := h.HostID()
+	for _, raw := range []string{"", "local", "virtual:1", "local:virtual:2", "host:" + selfID, "host:" + selfID + ":virtual:1"} {
+		nodeID, nodeName, err := h.resolveSecretNodeTarget(raw, "")
+		if err != nil || nodeID != "local" || nodeName != "" {
+			t.Fatalf("resolveSecretNodeTarget(%q) = (%q, %q, %v), want (local, \"\", nil)", raw, nodeID, nodeName, err)
+		}
+	}
+
+	tk := state.BotTask{
+		ID:        "tsk_virt_1",
+		BotID:     "ops",
+		Kind:      state.TaskKindDesktop,
+		Title:     "Virtual browser",
+		Prompt:    "login",
+		DeviceID:  "virtual:1",
+		Status:    state.TaskStatusRunning,
+		CreatedAt: time.Now().UTC().Format(time.RFC3339Nano),
+	}
+	if _, err := store.CreateBotTask(tk); err != nil {
+		t.Fatalf("create task: %v", err)
+	}
+	if nodeID, _, err := h.resolveSecretNodeTarget("", tk.ID); err != nil || nodeID != "local" {
+		t.Fatalf("resolveSecretNodeTarget from virtual task = (%q, %v), want (local, nil)", nodeID, err)
+	}
+}
+
+func TestHubSecretWaitPausesMainSessionTurnTimeout(t *testing.T) {
+	t.Parallel()
+	h, _, _ := newSecretTestHub(t)
+
+	h.lanesMu.RLock()
+	lane := h.lanes["ops"]
+	h.lanesMu.RUnlock()
+	if lane == nil {
+		t.Fatal("expected ops lane")
+	}
+
+	baseCtx, group := harness.WithTurnTimeoutPauseGroup(context.Background())
+	turnCtx, cancelTurn := harness.NewPausableTimeout(baseCtx, 120*time.Millisecond)
+	defer cancelTurn()
+	lane.cancelMu.Lock()
+	lane.activePauseGroup = group
+	lane.cancelMu.Unlock()
+	defer func() {
+		lane.cancelMu.Lock()
+		lane.activePauseGroup = nil
+		lane.cancelMu.Unlock()
+	}()
+
+	done := make(chan SecretRequestResult, 1)
+	go func() {
+		res, _ := h.RequestSecret(context.Background(), "ops", SecretRequestParams{
+			Label:  "Portal Login",
+			Preset: SecretPresetWebsiteLogin,
+		})
+		done <- res
+	}()
+
+	var secretID string
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if items := h.ListSecrets("ops"); len(items) == 1 {
+			secretID = items[0].ID
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if secretID == "" {
+		t.Fatal("expected pending secret")
+	}
+
+	time.Sleep(200 * time.Millisecond)
+	if err := turnCtx.Err(); err != nil {
+		t.Fatalf("expected main-session turn timeout to stay paused while waiting on secret card, got %v", err)
+	}
+
+	if _, err := h.RespondSecret(context.Background(), secretID, SecretRespondParams{
+		Action: "submit",
+		Value:  "pw-ok",
+	}); err != nil {
+		t.Fatalf("RespondSecret: %v", err)
+	}
+	res := <-done
+	if res.Status != SecretStatusSaved {
+		t.Fatalf("expected saved status, got %+v", res)
+	}
+}
