@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import type { QueuedItem, QueuedItemKind, ResolvedLang } from '../../types';
 import { translate } from '../../lib/i18n';
 
@@ -18,6 +18,7 @@ interface QueuedTrayProps {
 }
 
 const MAX_COLLAPSED = 3;
+export const QUEUE_REVEAL_DELAY_MS = 180;
 
 export function resolveQueuedItemMeta(
   item: QueuedItem,
@@ -96,11 +97,86 @@ export const QueuedTray: React.FC<QueuedTrayProps> = ({
   const [editText, setEditText] = useState('');
   const [busyId, setBusyId] = useState<number | null>(null);
   const [resuming, setResuming] = useState(false);
+  const [revealedIds, setRevealedIds] = useState<Set<number>>(() => new Set());
+  const [summaryRevealed, setSummaryRevealed] = useState(false);
+  const revealedIdsRef = useRef<Set<number>>(new Set());
+  const revealTimersRef = useRef<Map<number, number>>(new Map());
 
-  const count = items.length > 0 ? items.length : queuedCount;
-  if (count <= 0 && !queueHeld) return null;
+  useEffect(() => {
+    const activeIds = new Set(items.map((item) => item.id));
+    const timers = revealTimersRef.current;
 
-  if (items.length === 0) {
+    for (const [id, timerId] of Array.from(timers.entries())) {
+      if (!activeIds.has(id) || queueHeld) {
+        window.clearTimeout(timerId);
+        timers.delete(id);
+      }
+    }
+
+    const nextRevealed = new Set<number>();
+    let changed = false;
+    for (const id of revealedIdsRef.current) {
+      if (activeIds.has(id)) {
+        nextRevealed.add(id);
+      } else {
+        changed = true;
+      }
+    }
+    if (queueHeld) {
+      for (const id of activeIds) {
+        if (!nextRevealed.has(id)) {
+          nextRevealed.add(id);
+          changed = true;
+        }
+      }
+    }
+    if (changed) {
+      revealedIdsRef.current = nextRevealed;
+      setRevealedIds(nextRevealed);
+    }
+
+    if (queueHeld) return;
+
+    for (const item of items) {
+      if (revealedIdsRef.current.has(item.id) || timers.has(item.id)) continue;
+      const timerId = window.setTimeout(() => {
+        timers.delete(item.id);
+        if (revealedIdsRef.current.has(item.id)) return;
+        const updated = new Set(revealedIdsRef.current);
+        updated.add(item.id);
+        revealedIdsRef.current = updated;
+        setRevealedIds(updated);
+      }, QUEUE_REVEAL_DELAY_MS);
+      timers.set(item.id, timerId);
+    }
+  }, [items, queueHeld]);
+
+  useEffect(() => {
+    return () => {
+      for (const timerId of revealTimersRef.current.values()) {
+        window.clearTimeout(timerId);
+      }
+      revealTimersRef.current.clear();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (queueHeld || items.length > 0 || queuedCount <= 0) {
+      setSummaryRevealed(false);
+      return;
+    }
+    const timerId = window.setTimeout(() => {
+      setSummaryRevealed(true);
+    }, QUEUE_REVEAL_DELAY_MS);
+    return () => window.clearTimeout(timerId);
+  }, [queueHeld, items.length, queuedCount]);
+
+  const shownItems = queueHeld ? items : items.filter((item) => revealedIds.has(item.id));
+  const showSummaryOnly = items.length === 0 && (queueHeld || (queuedCount > 0 && summaryRevealed));
+  const count = shownItems.length > 0 ? shownItems.length : queuedCount;
+  if (!queueHeld && shownItems.length === 0 && !showSummaryOnly) return null;
+
+  if (shownItems.length === 0) {
     return (
       <div
         className="queued-stream"
@@ -128,8 +204,8 @@ export const QueuedTray: React.FC<QueuedTrayProps> = ({
     );
   }
 
-  const visible = expanded ? items : items.slice(0, MAX_COLLAPSED);
-  const hiddenCount = Math.max(0, items.length - visible.length);
+  const visible = expanded ? shownItems : shownItems.slice(0, MAX_COLLAPSED);
+  const hiddenCount = Math.max(0, shownItems.length - visible.length);
 
   const startEdit = (item: QueuedItem) => {
     setEditingId(item.id);
@@ -255,18 +331,18 @@ export const QueuedTray: React.FC<QueuedTrayProps> = ({
     <div
       className={`queued-stream${variant === 'subbot' ? ' is-subbot' : ''}`}
       role="region"
-      aria-label={t('queueCount', { n: items.length })}
+      aria-label={t('queueCount', { n: shownItems.length })}
       data-testid={inDesktopSidebar ? undefined : 'chat.composer.queueTray'}
     >
-      {(queueHeld || items.length > MAX_COLLAPSED) && (
+      {(queueHeld || shownItems.length > MAX_COLLAPSED) && (
         <div className={`queued-held-bar${queueHeld ? ' is-held' : ''}`}>
           <span className="queued-held-title">
             <span className="queue-tray-dot" aria-hidden="true" />
-            <span>{queueHeld ? t('queuePaused') : t('queueCount', { n: items.length })}</span>
-            {queueHeld && <span className="queue-tray-sub">· {t('queueCount', { n: items.length })}</span>}
+            <span>{queueHeld ? t('queuePaused') : t('queueCount', { n: shownItems.length })}</span>
+            {queueHeld && <span className="queue-tray-sub">· {t('queueCount', { n: shownItems.length })}</span>}
           </span>
           <div className="queue-tray-hd-actions">
-            {items.length > MAX_COLLAPSED && (
+            {shownItems.length > MAX_COLLAPSED && (
               <button
                 type="button"
                 className="queue-tray-link"

@@ -362,6 +362,7 @@ func (h *Hub) snapshotLaneLocked(lane *botLane) botLaneSnapshot {
 			hasWatch: strings.TrimSpace(sc.WatchCommand) != "",
 		})
 	}
+	queuedItems := lane.snapshotQueuedItems()
 	return botLaneSnapshot{
 		bot:             botCopy,
 		isPrimary:       h.isPrimaryBotLocked(lane.bot.ID),
@@ -370,9 +371,9 @@ func (h *Hub) snapshotLaneLocked(lane *botLane) botLaneSnapshot {
 		busy:            lane.busy.Load(),
 		compacting:      lane.compacting.Load(),
 		supportsSteer:   h.botSupportsSteer(botCopy),
-		queued:          lane.queued.Load(),
+		queued:          int64(len(queuedItems)),
 		queueHeld:       lane.queueHeld.Load(),
-		queuedItems:     lane.snapshotQueuedItems(),
+		queuedItems:     queuedItems,
 		live:            lane.liveTurnSnapshot(),
 	}
 }

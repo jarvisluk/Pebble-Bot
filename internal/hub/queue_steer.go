@@ -281,7 +281,7 @@ func (l *botLane) snapshotQueuedItems() []state.QueuedItem {
 	}
 	out := make([]state.QueuedItem, 0, len(l.pendingJobs))
 	for _, q := range l.pendingJobs {
-		if isAutoCompactSource(q.job.opts) {
+		if isAutoCompactSource(q.job.opts) || q.msgPersisted {
 			continue
 		}
 		out = append(out, q.toQueuedItem())
@@ -658,7 +658,9 @@ func (h *Hub) enqueueOrSteerBot(ctx context.Context, botID, prompt string, opts 
 	lane.enqueueMu.Unlock()
 
 	lane.signalWake()
-	h.emitStatus(lane)
+	if !fastStart {
+		h.emitStatus(lane)
+	}
 	h.notifyDrainState()
 
 	receipt := SendReceipt{
@@ -921,6 +923,9 @@ func (h *Hub) hydrateTaskQueueState(t *state.BotTask) {
 	items := make([]state.QueuedItem, 0, len(pending))
 	for _, d := range pending {
 		p := decodeTaskDeliveryPayload(d.PayloadJSON)
+		if p.EventSeq > 0 {
+			continue
+		}
 		txt := strings.TrimSpace(p.Text)
 		if txt == "" && strings.HasPrefix(d.Source, "ripple:") && d.BoardSeq > 0 {
 			if grp, ok := rippleGroups[d.Source]; ok {
@@ -966,7 +971,11 @@ func (h *Hub) hydrateTaskQueueState(t *state.BotTask) {
 		})
 	}
 	t.Queued = len(items)
-	t.QueuedItems = items
+	if len(items) == 0 {
+		t.QueuedItems = nil
+	} else {
+		t.QueuedItems = items
+	}
 	if h.isTaskQueueHeld(t.ID) {
 		t.QueueHeld = true
 	}
