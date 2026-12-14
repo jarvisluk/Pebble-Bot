@@ -935,7 +935,7 @@ internal val enStrings: Map<String, String> = mapOf(
     "model" to "Model",
     "modelOptional" to "Model (optional)",
     "moreActions" to "More",
-    "moreOptions" to "More Options (Name / Token / Standby)",
+    "moreOptions" to "More Options (Name / Token)",
     "moveDown" to "Move down",
     "moveUp" to "Move up",
     "msgBotPh" to "Message {name}…",

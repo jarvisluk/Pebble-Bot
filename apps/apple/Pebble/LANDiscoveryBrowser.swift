@@ -38,6 +38,7 @@ final class LANDiscoveryBrowser {
     @ObservationIgnored private var activeResolvers: [String: NetService] = [:]
     @ObservationIgnored private var resolverDelegates: [String: ServiceResolverDelegate] = [:]
     @ObservationIgnored private var discoveredByPeer: [String: LANDiscoveredPeer] = [:]
+    @ObservationIgnored private var serviceKeyToPeer: [String: String] = [:]
     @ObservationIgnored private var excludePeerId: String = ""
 
     func start(excludePeerId: String = "") {
@@ -74,10 +75,12 @@ final class LANDiscoveryBrowser {
         }
         activeResolvers.removeAll()
         resolverDelegates.removeAll()
+        serviceKeyToPeer.removeAll()
         scanning = false
     }
 
     private func handleResults(_ results: Set<NWBrowser.Result>) {
+        var currentKeys = Set<String>()
         for res in results {
             guard case let .service(name, type, domain, _) = res.endpoint else { continue }
             var txt: [String: String] = [:]
@@ -89,10 +92,12 @@ final class LANDiscoveryBrowser {
                 }
             }
             let key = "\(name).\(type).\(domain)"
+            currentKeys.insert(key)
             if activeResolvers[key] != nil { continue }
             let svc = NetService(domain: domain, type: type, name: name)
             let delegate = ServiceResolverDelegate(txt: txt) { [weak self] peer in
                 Task { @MainActor [weak self] in
+                    self?.serviceKeyToPeer[key] = peer.peerId.lowercased()
                     self?.ingest(peer: peer)
                 }
             }
@@ -100,6 +105,20 @@ final class LANDiscoveryBrowser {
             activeResolvers[key] = svc
             resolverDelegates[key] = delegate
             svc.resolve(withTimeout: 4.0)
+        }
+        var removedAny = false
+        for staleKey in Array(activeResolvers.keys) where !currentKeys.contains(staleKey) {
+            activeResolvers.removeValue(forKey: staleKey)?.stop()
+            resolverDelegates.removeValue(forKey: staleKey)
+            if let pid = serviceKeyToPeer.removeValue(forKey: staleKey) {
+                if !serviceKeyToPeer.values.contains(pid) {
+                    discoveredByPeer.removeValue(forKey: pid)
+                    removedAny = true
+                }
+            }
+        }
+        if removedAny {
+            rebuildGroups()
         }
     }
 
@@ -174,7 +193,7 @@ private final class ServiceResolverDelegate: NSObject, NetServiceDelegate {
                     var buf = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
                     if inet_ntop(AF_INET, &sin.sin_addr, &buf, socklen_t(INET_ADDRSTRLEN)) != nil {
                         let ip = String(cString: buf)
-                        if !ip.hasPrefix("127.") && !ip.hasPrefix("169.254.") {
+                        if isPrivateLANIPv4(ip) {
                             let ep = "\(ip):\(mport)"
                             if !addrs.contains(ep) { addrs.append(ep) }
                         }
@@ -198,4 +217,13 @@ private final class ServiceResolverDelegate: NSObject, NetServiceDelegate {
         )
         onResolved(peer)
     }
+}
+
+private func isPrivateLANIPv4(_ ip: String) -> Bool {
+    let parts = ip.split(separator: ".").compactMap { Int($0) }
+    guard parts.count == 4 else { return false }
+    if parts[0] == 10 { return true }
+    if parts[0] == 172 && parts[1] >= 16 && parts[1] <= 31 { return true }
+    if parts[0] == 192 && parts[1] == 168 { return true }
+    return false
 }

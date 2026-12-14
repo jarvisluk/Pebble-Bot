@@ -176,6 +176,15 @@ func (s *HTTPServer) attachLANDiscoveryAdvertiser(mn *mesh.Node) {
 	if s == nil || mn == nil {
 		return
 	}
+	if la := mn.LocalAddr(); la != nil {
+		host := strings.TrimSpace(la.String())
+		if h, _, err := net.SplitHostPort(host); err == nil {
+			host = h
+		}
+		if ip := net.ParseIP(strings.Trim(host, "[]")); ip != nil && ip.IsLoopback() {
+			return
+		}
+	}
 	s.meshOnboard.mu.Lock()
 	if s.meshOnboard.lanAdvClosed || s.meshOnboard.lanAdv != nil {
 		s.meshOnboard.mu.Unlock()

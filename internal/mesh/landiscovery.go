@@ -346,6 +346,27 @@ func GroupLANPeersByMesh(peers []LANDiscoveredPeer) []LANMeshGroup {
 	return groups
 }
 
+func isExcludedLANInterface(name string) bool {
+	lower := strings.ToLower(strings.TrimSpace(name))
+	for _, prefix := range []string{"utun", "tun", "tap", "tailscale", "wg", "awdl", "llw", "lo", "docker", "veth", "br-"} {
+		if strings.HasPrefix(lower, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+func IsLANAdvertiseIPv4(ip net.IP) bool {
+	if ip == nil {
+		return false
+	}
+	ip4 := ip.To4()
+	if ip4 == nil || ip4.IsLoopback() || ip4.IsLinkLocalUnicast() || ip4.IsMulticast() {
+		return false
+	}
+	return ip4.IsPrivate()
+}
+
 func CollectLANIPv4s() []net.IP {
 	ifaces, err := net.Interfaces()
 	if err != nil {
@@ -354,7 +375,7 @@ func CollectLANIPv4s() []net.IP {
 	var out []net.IP
 	seen := make(map[string]struct{})
 	for _, iface := range ifaces {
-		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
+		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 || isExcludedLANInterface(iface.Name) {
 			continue
 		}
 		addrs, err := iface.Addrs()
@@ -369,13 +390,10 @@ func CollectLANIPv4s() []net.IP {
 			case *net.IPAddr:
 				ip = v.IP
 			}
-			if ip == nil {
+			if !IsLANAdvertiseIPv4(ip) {
 				continue
 			}
 			ip4 := ip.To4()
-			if ip4 == nil || ip4.IsLoopback() || ip4.IsLinkLocalUnicast() || ip4.IsMulticast() {
-				continue
-			}
 			key := ip4.String()
 			if _, ok := seen[key]; ok {
 				continue

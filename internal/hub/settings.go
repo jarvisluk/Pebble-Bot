@@ -26,8 +26,6 @@ func (h *Hub) NodeSettings() NodeSettingsSnapshot {
 	if h.cfg != nil {
 		nc = h.cfg.Node
 	}
-	h.lanesMu.RUnlock()
-
 	snap := NodeSettingsSnapshot{
 		PriorityTier:   nc.EffectivePriorityTier(),
 		PriorityWeight: nc.EffectivePriorityWeight(),
@@ -36,6 +34,8 @@ func (h *Hub) NodeSettings() NodeSettingsSnapshot {
 		snap.ID = strings.TrimSpace(nc.ID)
 		snap.Name = strings.TrimSpace(nc.Name)
 	}
+	h.lanesMu.RUnlock()
+
 	if snap.Name == "" {
 		if snap.ID != "" {
 			snap.Name = snap.ID

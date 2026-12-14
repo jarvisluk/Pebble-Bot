@@ -147,3 +147,25 @@ func TestGroupLANPeersByMeshPrefersPrimary(t *testing.T) {
 		t.Fatalf("expected m1 primary peer p-mini, got %+v", m1)
 	}
 }
+
+func TestIsLANAdvertiseIPv4(t *testing.T) {
+	cases := []struct {
+		ip   string
+		want bool
+	}{
+		{"192.168.31.6", true},
+		{"10.0.0.5", true},
+		{"172.16.1.2", true},
+		{"172.31.255.1", true},
+		{"100.103.254.44", false},
+		{"198.18.0.1", false},
+		{"127.0.0.1", false},
+		{"169.254.1.1", false},
+		{"8.8.8.8", false},
+	}
+	for _, tc := range cases {
+		if got := IsLANAdvertiseIPv4(net.ParseIP(tc.ip)); got != tc.want {
+			t.Fatalf("IsLANAdvertiseIPv4(%s) = %v, want %v", tc.ip, got, tc.want)
+		}
+	}
+}

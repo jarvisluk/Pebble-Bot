@@ -210,11 +210,9 @@ extension HubStore {
         guard !candidates.isEmpty else {
             throw HubError(message: t("connFailed"))
         }
-        let peerId = mobileClientPeerId()
         let devName = mobileClientDeviceName()
         let bodyObj: [String: Any] = [
             "enrollToken": parsed.enrollToken,
-            "peerId": peerId,
             "name": devName,
             "os": "ios",
             "role": "client_only",
@@ -256,7 +254,6 @@ extension HubStore {
         let joinAPI = APIClient(base: tun.url, token: "")
         let nonce = randomHexNonce(16)
         let bodyObj: [String: Any] = [
-            "peerId": mobileClientPeerId(),
             "name": mobileClientDeviceName(),
             "os": "ios",
             "role": "client_only",

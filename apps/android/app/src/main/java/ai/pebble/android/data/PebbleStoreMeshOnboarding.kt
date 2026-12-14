@@ -207,7 +207,6 @@ suspend fun PebbleStore.joinMeshViaInvite(rawInvite: String, label: String = "")
 
     val body = mapOf<String, Any?>(
         "enrollToken" to parsed.enrollToken,
-        "peerId" to mobileClientPeerId(),
         "name" to mobileClientDeviceName(),
         "os" to "android",
         "role" to "client_only",
@@ -244,7 +243,6 @@ suspend fun PebbleStore.requestMobileLANJoin(peer: LANDiscoveredPeer): MobileLAN
     val joinClient = ApiClient(tun.url, "")
     val nonce = randomHexNonce(16)
     val body = mapOf<String, Any?>(
-        "peerId" to mobileClientPeerId(),
         "name" to mobileClientDeviceName(),
         "os" to "android",
         "role" to "client_only",

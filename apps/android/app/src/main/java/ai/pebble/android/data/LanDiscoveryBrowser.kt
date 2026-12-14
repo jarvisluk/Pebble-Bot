@@ -168,7 +168,7 @@ class LanDiscoveryBrowser(private val context: Context) {
         }
         val ipv4s = hosts
             .filterIsInstance<Inet4Address>()
-            .mapNotNull { it.hostAddress?.takeIf { ip -> !ip.startsWith("127.") && !ip.startsWith("169.254.") } }
+            .mapNotNull { it.hostAddress?.takeIf { ip -> isPrivateLanIPv4(ip) } }
             .distinct()
         if (ipv4s.isEmpty()) return
 
@@ -196,6 +196,15 @@ class LanDiscoveryBrowser(private val context: Context) {
     companion object {
         private const val SERVICE_TYPE = "_pebble._tcp."
     }
+}
+
+private fun isPrivateLanIPv4(ip: String): Boolean {
+    val parts = ip.split('.').mapNotNull { it.toIntOrNull() }
+    if (parts.size != 4) return false
+    if (parts[0] == 10) return true
+    if (parts[0] == 172 && parts[1] in 16..31) return true
+    if (parts[0] == 192 && parts[1] == 168) return true
+    return false
 }
 
 private fun tierRank(tier: String): Int = when (tier.lowercase()) {

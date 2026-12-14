@@ -935,7 +935,7 @@ internal val zhStrings: Map<String, String> = mapOf(
     "model" to "模型",
     "modelOptional" to "模型（选填）",
     "moreActions" to "更多操作",
-    "moreOptions" to "更多选项（名称 / 口令 / 备用地址）",
+    "moreOptions" to "更多选项（名称 / 口令）",
     "moveDown" to "下移",
     "moveUp" to "上移",
     "msgBotPh" to "发消息给 {name}…",

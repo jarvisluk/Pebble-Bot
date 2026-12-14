@@ -111,7 +111,7 @@ export const StepPair: React.FC<StepPairProps> = ({
                   {t('meshInviteCopy')}
                 </button>
               </div>
-              <div className="set-card-desc">
+              <div className="pair-link-text">
                 {t('meshInviteCliHint', { uri: invite.uri })}
               </div>
             </div>

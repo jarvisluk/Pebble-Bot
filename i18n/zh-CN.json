@@ -1656,7 +1656,7 @@
     "memWhyPrefix": "原因：",
     "modelOptional": "模型（选填）",
     "moreActions": "更多操作",
-    "moreOptions": "更多选项（名称 / 口令 / 备用地址）",
+    "moreOptions": "更多选项（名称 / 口令）",
     "moveDown": "下移",
     "moveUp": "上移",
     "needsToken": "需要口令",
