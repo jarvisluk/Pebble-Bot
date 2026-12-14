@@ -110,11 +110,9 @@ private struct MacWindowRootView: View {
 
     var appDelegate: MacAppDelegate
     var regressionConfig: RegressionLaunchConfig? = nil
+    @State private var showMacUnbox = false
     @State private var showMacPermsUnbox = false
-    @State private var checkingMacPerms = false
-    @State private var pendingRemoteConnect: (link: String, token: String)? = nil
-    @State private var showFailoverConfirm = false
-    @State private var showFailbackConfirm = false
+    @State private var pendingJoinInvite: (link: String, token: String)? = nil
 
     private var skipMacPermsUnbox: Bool {
         ProcessInfo.processInfo.environment["PEBBLE_E2E_SKIP_UNBOX"] == "1"
@@ -165,18 +163,6 @@ private struct MacWindowRootView: View {
         }
     }
 
-    private func checkAndShowMacPermsUnbox() async {
-        guard !isRegressionMode, !skipMacPermsUnbox, !checkingMacPerms, !showMacPermsUnbox, !PermissionsManager.shared.unboxDone else { return }
-        checkingMacPerms = true
-        defer { checkingMacPerms = false }
-        await PermissionsManager.shared.refresh()
-        if PermissionsManager.shared.hasUngrantedCore {
-            showMacPermsUnbox = true
-        } else {
-            PermissionsManager.shared.markUnboxDone()
-        }
-    }
-
     private var endpointTaskId: String {
         if let reg = regressionConfig {
             return "regression|\(reg.url)|\(reg.token)"
@@ -190,7 +176,7 @@ private struct MacWindowRootView: View {
             hub: hub,
             router: router,
             compact: false,
-            canNavigate: !showSetup && !showMacPermsUnbox,
+            canNavigate: !showSetup && !showMacUnbox && !showMacPermsUnbox,
             regressionConfig: regressionConfig
         )
     }
@@ -215,7 +201,7 @@ private struct MacWindowRootView: View {
             hub: hub,
             router: router,
             compact: false,
-            canNavigate: !showSetup && !showMacPermsUnbox,
+            canNavigate: !showSetup && !showMacUnbox && !showMacPermsUnbox,
             regressionConfig: regressionConfig
         )
     }
@@ -226,6 +212,8 @@ private struct MacWindowRootView: View {
         Group {
             if showSetup {
                 MacSetupView()
+            } else if showMacUnbox {
+                MacUnboxFlowView(onDone: { showMacUnbox = false })
             } else if showMacPermsUnbox {
                 UnboxPermissionsView(onDone: { showMacPermsUnbox = false })
             } else {
@@ -252,9 +240,9 @@ private struct MacWindowRootView: View {
             }
             router.onMacConfirmedConnect = { link, token in
                 if host.ready {
-                    Task { await host.startRemote(link: link, token: token) }
+                    Task { await host.joinMesh(link: link, token: token) }
                 } else {
-                    pendingRemoteConnect = (link: link, token: token)
+                    pendingJoinInvite = (link: link, token: token)
                 }
             }
             if let envBot = ProcessInfo.processInfo.environment["PEBBLE_E2E_BOT_ID"]?
@@ -283,9 +271,9 @@ private struct MacWindowRootView: View {
             syncManagedHostState()
             if ready && !isRegressionMode {
                 Task { await PermissionsManager.shared.refresh() }
-                if let pending = pendingRemoteConnect {
-                    pendingRemoteConnect = nil
-                    Task { await host.startRemote(link: pending.link, token: pending.token) }
+                if let pending = pendingJoinInvite {
+                    pendingJoinInvite = nil
+                    Task { await host.joinMesh(link: pending.link, token: pending.token) }
                 }
             }
         }
@@ -298,16 +286,20 @@ private struct MacWindowRootView: View {
         .onChange(of: host.snapshot) { _, _ in
             syncManagedHostState()
         }
-        .onChange(of: showSetup) { wasSetup, isSetup in
+        .onChange(of: showSetup) { _, isSetup in
             if isSetup {
+                showMacUnbox = false
                 showMacPermsUnbox = false
-            } else if !isRegressionMode && !skipMacPermsUnbox && wasSetup && !PermissionsManager.shared.unboxDone {
-                Task { await checkAndShowMacPermsUnbox() }
             }
         }
         .onChange(of: hub.settings?.onboarding?.needsSetup) { _, needs in
-            if needs == true && !isRegressionMode && !skipMacPermsUnbox && !showSetup && !PermissionsManager.shared.unboxDone {
-                Task { await checkAndShowMacPermsUnbox() }
+            if needs == true && !isRegressionMode && !skipMacPermsUnbox && !showSetup && !showMacUnbox {
+                showMacUnbox = true
+            }
+        }
+        .onChange(of: hub.settings?.onboarding?.needsLocalSetup) { _, needs in
+            if needs == true && !isRegressionMode && !skipMacPermsUnbox && !showSetup && !showMacUnbox {
+                showMacUnbox = true
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .hubOpenUnboxPermissions)) { _ in
@@ -330,7 +322,7 @@ private struct MacWindowRootView: View {
                 await hub.connectManagedEndpoint(
                     url: snap.activeUrl,
                     token: snap.activeToken,
-                    isRemote: snap.mode == "remote"
+                    isRemote: false
                 )
             } else {
                 syncManagedHostState()
@@ -356,40 +348,14 @@ private struct MacWindowRootView: View {
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .hubOpenSettings)) { _ in
-            if !showSetup && !showMacPermsUnbox {
+            if !showSetup && !showMacUnbox && !showMacPermsUnbox {
                 router.openSettings(compact: false)
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .hubNewBot)) { _ in
-            if !showSetup && !showMacPermsUnbox && hub.isConnected {
+            if !showSetup && !showMacUnbox && !showMacPermsUnbox && hub.isConnected {
                 router.sheet = .createBot
             }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .hubRequestFailover)) { _ in
-            if host.snapshot.canFailover {
-                showFailoverConfirm = true
-            }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .hubRequestFailback)) { _ in
-            if host.snapshot.canFailback {
-                showFailbackConfirm = true
-            }
-        }
-        .alert(hub.t("macFailoverConfirmTitle"), isPresented: $showFailoverConfirm) {
-            Button(hub.t("cancel"), role: .cancel) {}
-            Button(hub.t("macFailover")) {
-                Task { await host.failoverToLocal() }
-            }
-        } message: {
-            Text(hub.t("macFailoverConfirmDesc"))
-        }
-        .alert(hub.t("macFailbackConfirmTitle"), isPresented: $showFailbackConfirm) {
-            Button(hub.t("cancel"), role: .cancel) {}
-            Button(hub.t("macFailback")) {
-                Task { await host.failbackToRemote() }
-            }
-        } message: {
-            Text(hub.t("macFailbackConfirmDesc"))
         }
     }
 }
@@ -1004,12 +970,6 @@ struct RootView: View {
                         .buttonStyle(.borderedProminent)
                         .tint(palette.accent)
                         .hubProminentForeground()
-                        if DesktopHostManager.shared.snapshot.canFailover {
-                            Button(hub.t("macMenuOfflineTakeover")) {
-                                NotificationCenter.default.post(name: .hubRequestFailover, object: nil)
-                            }
-                            .buttonStyle(.bordered)
-                        }
                         Button(hub.t("macSwitchMode")) {
                             Task { await DesktopHostManager.shared.resetMode() }
                         }
@@ -1157,6 +1117,7 @@ struct RootView: View {
         .onChange(of: router.selected) { _, id in
             if id == nil { router.detailOpen = false }
         }
+        .lanJoinApprovalAlert()
         #if os(iOS)
         .deepLinkConfirmationAlerts(active: router.sheet == nil && router.desktop == nil)
         .fullScreenCover(item: $r.desktop) { pres in
@@ -1418,7 +1379,7 @@ private struct DeepLinkConfirmationAlertsModifier: ViewModifier {
         } else if let handler = router.onMacConfirmedConnect {
             handler(pending.link, pending.token)
         } else {
-            Task { await DesktopHostManager.shared.startRemote(link: pending.link, token: pending.token) }
+            Task { await DesktopHostManager.shared.joinMesh(link: pending.link, token: pending.token) }
         }
         #endif
     }
@@ -1434,9 +1395,46 @@ private struct DeepLinkConfirmationAlertsModifier: ViewModifier {
     }
 }
 
+private struct LANJoinApprovalAlertModifier: ViewModifier {
+    @Environment(HubStore.self) private var hub
+
+    private var activeRequest: LANJoinRequestView? {
+        hub.lanJoinRequests.first
+    }
+
+    func body(content: Content) -> some View {
+        content.alert(
+            hub.t("lanApproveTitle"),
+            isPresented: Binding(
+                get: { activeRequest != nil },
+                set: { presented in
+                    if !presented, let req = activeRequest {
+                        Task { await hub.rejectLANJoinRequest(req) }
+                    }
+                }
+            ),
+            presenting: activeRequest
+        ) { req in
+            Button(hub.t("lanApproveReject"), role: .destructive) {
+                Task { await hub.rejectLANJoinRequest(req) }
+            }
+            Button(hub.t("lanApproveAllow")) {
+                Task { await hub.approveLANJoinRequest(req) }
+            }
+        } message: { req in
+            let roleLabel = hub.t(req.role == "client_only" ? "meshRoleClientOnly" : "meshRolePeer")
+            Text("\(hub.t("lanApproveDesc", ["name": req.name, "role": roleLabel]))\n\n\(hub.t("lanJoinCodeLabel")): \(req.sasCode)")
+        }
+    }
+}
+
 private extension View {
     func deepLinkConfirmationAlerts(active: Bool) -> some View {
         modifier(DeepLinkConfirmationAlertsModifier(active: active))
+    }
+
+    func lanJoinApprovalAlert() -> some View {
+        modifier(LANJoinApprovalAlertModifier())
     }
 }
 

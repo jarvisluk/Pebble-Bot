@@ -751,6 +751,15 @@ extension HubStore {
             Task { [weak self] in _ = try? await self?.loadTrashedBots() }
         case "nodes_changed":
             if let arr = p["nodes"], let list = decodeAny(arr, as: [NodeInfo].self) { nodes = list }
+        case "mesh_join_request":
+            if let req = decodeAny(p, as: LANJoinRequestView.self) {
+                lanJoinRequests.removeAll { $0.id == req.id }
+                lanJoinRequests.append(req)
+            }
+        case "mesh_join_request_resolved":
+            if let id = p["id"] as? String {
+                lanJoinRequests.removeAll { $0.id == id }
+            }
         case "projects_changed", "project_updated", "project_synced":
             let projectId = (p["projectId"] as? String) ?? (p["id"] as? String) ?? ""
             let action = (p["action"] as? String) ?? ""

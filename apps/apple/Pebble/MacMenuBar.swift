@@ -265,11 +265,11 @@ final class MacStatusBarController: NSObject, NSMenuDelegate {
             isConnected: hub.isConnected,
             connIsError: hub.connState == .error || hub.connState == .unauthorized,
             hostMode: host.snapshot.mode,
-            hostLink: host.snapshot.link,
+            hostLink: "",
             hostStatusState: host.snapshot.statusState,
             hostDaemonError: host.daemonError,
-            failoverActive: host.snapshot.isFailoverActive,
-            canFailback: host.snapshot.canFailback,
+            failoverActive: false,
+            canFailback: false,
             remoteFallbackName: hub.t("macRemoteDeviceFallback")
         )
 
@@ -286,32 +286,9 @@ final class MacStatusBarController: NSObject, NSMenuDelegate {
             ) {
                 Task { await host.retryCurrentMode() }
             })
-            if host.snapshot.canFailover {
-                menu.addItem(makeActionItem(
-                    title: hub.t("macMenuOfflineTakeover"),
-                    image: symbolImage("laptopcomputer")
-                ) { [weak self] in
-                    self?.bringMainWindowFront()
-                    DispatchQueue.main.async {
-                        NotificationCenter.default.post(name: .hubRequestFailover, object: nil)
-                    }
-                })
-            }
             menu.addItem(.separator())
-        case let .localFailover(hostLabel):
-            let header = NSMenuItem(title: hub.t("macMenuFailoverActive", ["host": hostLabel]), action: nil, keyEquivalent: "")
-            header.isEnabled = false
-            menu.addItem(header)
-            menu.addItem(makeActionItem(
-                title: hub.t("macMenuFailbackAction", ["host": hostLabel]),
-                image: symbolImage("arrow.triangle.2.circlepath")
-            ) { [weak self] in
-                self?.bringMainWindowFront()
-                DispatchQueue.main.async {
-                    NotificationCenter.default.post(name: .hubRequestFailback, object: nil)
-                }
-            })
-            menu.addItem(.separator())
+        case .localFailover:
+            break
         }
 
         if !snap.attentions.isEmpty {

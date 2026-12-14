@@ -30,11 +30,6 @@ extension HubStore {
         if let m = updated.mesh {
             meshStatus = m
         }
-        #if os(macOS)
-        if managedMode && !managedIsRemote && DesktopHostManager.shared.ready {
-            await DesktopHostManager.shared.setLocalNode(priorityTier: normTier, priorityWeight: weight)
-        }
-        #endif
         return updated
     }
 

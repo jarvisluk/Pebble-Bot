@@ -31,6 +31,7 @@ import type {
   UpdateStatus,
 } from './types';
 import {
+  api,
   APIError,
   applyUpdate,
   cancelUpdate,
@@ -91,6 +92,7 @@ import {
 import { isSelfControlDesktopTarget } from './components/desktop/desktopV2Protocol';
 import { SettingsView } from './components/settings/SettingsView';
 import { UnboxPage } from './components/onboarding/UnboxPage';
+import { LanJoinApprovalModal } from './components/LanJoinApprovalModal';
 
 
 const VIEW_ORDER = ['chat', 'settings'] as const;
@@ -211,6 +213,7 @@ export default function App() {
   const [collabPeerId, setCollabPeerId] = useState<string | null>(null);
   const [routineRefreshSeq, setRoutineRefreshSeq] = useState(0);
   const [clusterRefreshSeq, setClusterRefreshSeq] = useState(0);
+  const [lanJoinRequests, setLanJoinRequests] = useState<import('./types').LANJoinRequestView[]>([]);
   const [projectRefreshSeq, setProjectRefreshSeq] = useState(0);
 
   const [createOpen, setCreateOpen] = useState(false);
@@ -394,6 +397,19 @@ export default function App() {
   useEffect(() => {
     document.documentElement.lang = lang;
   }, [lang]);
+
+  useEffect(() => {
+    if (!bootReady || loginOpen) return;
+    let cancelled = false;
+    api<{ requests?: import('./types').LANJoinRequestView[] }>('/api/mesh/join-requests')
+      .then((res) => {
+        if (!cancelled) setLanJoinRequests(res.requests || []);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [bootReady, loginOpen]);
 
   useEffect(() => {
     document.documentElement.style.removeProperty('--accent');
@@ -888,6 +904,7 @@ export default function App() {
     setSecrets,
     setRoutineRefreshSeq,
     setClusterRefreshSeq,
+    setLanJoinRequests,
     setProjectRefreshSeq,
     setUpdateStatus,
     setCacheProbeEvent,
@@ -1941,6 +1958,12 @@ export default function App() {
             .then((s) => maybeAutoOpenUnbox(s))
             .catch(() => {});
         }}
+      />
+      <LanJoinApprovalModal
+        request={lanJoinRequests[0] || null}
+        lang={lang}
+        onResolved={(id) => setLanJoinRequests((prev) => prev.filter((r) => r.id !== id))}
+        onToast={showToast}
       />
     </>
   );

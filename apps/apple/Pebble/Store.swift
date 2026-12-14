@@ -128,6 +128,7 @@ final class HubStore {
         }
     }
     var desktopTargets: [DesktopTarget] = []
+    var lanJoinRequests: [LANJoinRequestView] = []
     var clusterActiveHostId: String = ""
     var desktopClientSameHost: Bool? = nil
     var activeDesktopTarget = ActiveDesktopTarget(target: "local", name: nil, temporary: false, expiresAt: nil)
