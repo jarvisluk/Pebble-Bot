@@ -1,3 +1,5 @@
+@import url("pebble-demo-motion.css");
+
 /* 1:1 Pebble UI Replica inside #app-frame — faithful to DESIGN.md & web/src/styles/ */
 
 .app-frame {
@@ -652,7 +654,6 @@ html[data-theme="dark"] .app-frame {
 .pb-msg {
   display: flex;
   flex-direction: column;
-  animation: msgIn 220ms var(--ease-out) both;
 }
 
 .pb-msg.user {
@@ -1375,7 +1376,6 @@ html[data-theme="dark"] .pb-composer {
   z-index: 20;
   display: flex;
   background: var(--page);
-  animation: msgIn 200ms var(--ease-out);
 }
 
 .pb-stage-chat-side {
@@ -1476,7 +1476,6 @@ html[data-theme="dark"] .pb-composer {
   flex-direction: column;
   gap: 2px;
   z-index: 35;
-  animation: msgIn 140ms var(--ease-out);
 }
 
 .pb-bot-dd-item {
@@ -2301,7 +2300,6 @@ html[data-theme="dark"] .pb-composer {
   background: var(--page);
   display: flex;
   flex-direction: column;
-  animation: msgIn 180ms var(--ease-out);
 }
 
 .pb-standalone-bar {
