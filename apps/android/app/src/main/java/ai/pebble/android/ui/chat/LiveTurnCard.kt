@@ -1,6 +1,5 @@
 package ai.pebble.android.ui.chat
 
-import android.provider.Settings
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
@@ -49,7 +48,6 @@ import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
@@ -66,6 +64,7 @@ import ai.pebble.android.data.formatClockTime
 import ai.pebble.android.data.formatDurationMs
 import ai.pebble.android.data.formatToolSummary
 import ai.pebble.android.ui.theme.LocalPalette
+import ai.pebble.android.ui.theme.LocalReduceMotion
 import ai.pebble.android.ui.theme.MonoFont
 import ai.pebble.android.ui.theme.PebbleFont
 import ai.pebble.android.ui.theme.PebbleIcons
@@ -160,13 +159,30 @@ private fun buildBubbleDustParticles(seed: Long, count: Int = 200): List<DustPar
 }
 
 @Composable
-private fun rememberReducedMotion(): Boolean {
-    val context = LocalContext.current
-    return remember(context) {
-        val scale = runCatching {
-            Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f)
-        }.getOrDefault(1f)
-        scale <= 0f
+private fun ElapsedTimerLabel(
+    startedAt: Long,
+    color: Color,
+) {
+    if (startedAt <= 0L) return
+    var nowMs by remember(startedAt) { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(startedAt) {
+        while (true) {
+            delay(1000L)
+            nowMs = System.currentTimeMillis()
+        }
+    }
+    val elapsed = (nowMs - startedAt).coerceAtLeast(0L)
+    if (elapsed >= 1000L) {
+        val elapsedText = formatDurationMs(elapsed.toDouble())
+        if (elapsedText.isNotEmpty()) {
+            Text(
+                text = "\u00b7 $elapsedText",
+                color = color,
+                fontSize = PebbleFont.caption,
+                maxLines = 1,
+                softWrap = false,
+            )
+        }
     }
 }
 
@@ -322,7 +338,7 @@ private fun InterimBubbleBody(
                     if (plan != null && plan.total > 0) {
                         InterimPlanRow(store = store, plan = plan)
                     }
-                    MarkdownText(text = cleanText)
+                    MarkdownText(text = cleanText, useCache = false)
                     InterimShimmerFooter(text = shimmer, color = p.mute, reducedMotion = reducedMotion)
                 }
             }
@@ -414,7 +430,6 @@ private fun VaporizingInterimBubble(
         onFinish()
     }
 
-    val pr = progress.value
     Box {
         Box(
             modifier = if (!active) {
@@ -422,15 +437,16 @@ private fun VaporizingInterimBubble(
             } else if (inBreath) {
                 Modifier.graphicsLayer { alpha = 0f }
             } else if (reducedMotion) {
-                Modifier.graphicsLayer { alpha = (1f - pr).coerceIn(0f, 1f) }
+                Modifier.graphicsLayer { alpha = (1f - progress.value).coerceIn(0f, 1f) }
             } else {
                 Modifier
                     .graphicsLayer {
                         compositingStrategy = CompositingStrategy.Offscreen
-                        alpha = if (pr < 0.48f) 1f else 0f
+                        alpha = if (progress.value < 0.48f) 1f else 0f
                     }
                     .drawWithContent {
                         drawContent()
+                        val pr = progress.value
                         if (pr < 0.48f) {
                             val front = ((pr / 0.44f) * 1.18f).coerceIn(0f, 1.18f)
                             val clearStop = (front - 0.20f).coerceIn(0f, 1f)
@@ -456,6 +472,7 @@ private fun VaporizingInterimBubble(
         if (active && !inBreath && !reducedMotion) {
             val textColor = p.dustMoteText
             Canvas(modifier = Modifier.matchParentSize()) {
+                val pr = progress.value
                 val w = size.width
                 val h = size.height
                 if (w <= 4f || h <= 4f) return@Canvas
@@ -479,10 +496,6 @@ private fun VaporizingInterimBubble(
     }
 }
 
-/**
- * Unified Pebble live-turn pill + expandable drawer + stay-readable interim bubble
- * with 600ms whole-bubble dust vaporization on interim transitions.
- */
 @Composable
 internal fun LiveTurnCard(
     store: PebbleStore,
@@ -492,16 +505,9 @@ internal fun LiveTurnCard(
     modifier: Modifier = Modifier,
 ) {
     val p = LocalPalette.current
-    val reducedMotion = rememberReducedMotion()
+    val reducedMotion = LocalReduceMotion.current
     val resolvedKey = expandKey.ifEmpty { "live_default" }
     val expanded = store.expandedReplyKeys[resolvedKey] == true
-    var nowMs by remember(resolvedKey) { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(resolvedKey) {
-        while (true) {
-            delay(1000L)
-            nowMs = System.currentTimeMillis()
-        }
-    }
 
     var displayed by remember(resolvedKey) {
         mutableStateOf(
@@ -545,8 +551,6 @@ internal fun LiveTurnCard(
         lastTool.isNotEmpty() -> store.t("callingTool", mapOf("tool" to lastTool))
         else -> store.t("processing")
     }
-    val elapsed = if (liveTurn.startedAt > 0L) (nowMs - liveTurn.startedAt).coerceAtLeast(0L) else 0L
-    val elapsedText = if (elapsed >= 1000L) formatDurationMs(elapsed.toDouble()) else ""
     val shimmerLabel = if (lastTool.isNotEmpty()) {
         store.t("callingTool", mapOf("tool" to lastTool))
     } else {
@@ -619,15 +623,7 @@ internal fun LiveTurnCard(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false),
                 )
-                if (elapsedText.isNotEmpty()) {
-                    Text(
-                        text = "\u00b7 $elapsedText",
-                        color = p.mute,
-                        fontSize = PebbleFont.caption,
-                        maxLines = 1,
-                        softWrap = false,
-                    )
-                }
+                ElapsedTimerLabel(startedAt = liveTurn.startedAt, color = p.mute)
             }
 
             AnimatedVisibility(visible = expanded) {
@@ -699,7 +695,7 @@ internal fun LiveTurnCard(
                                 }
                             }
                         } else if (text.isNotEmpty()) {
-                            MarkdownText(text = text)
+                            MarkdownText(text = text, useCache = false)
                         } else if (toolChips.isEmpty()) {
                             Text(
                                 text = store.t("processing"),
@@ -762,7 +758,7 @@ internal fun DepartingInterimVapor(
     onDone: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val reducedMotion = rememberReducedMotion()
+    val reducedMotion = LocalReduceMotion.current
     var token by remember(snapshot.key) { mutableIntStateOf(0) }
     LaunchedEffect(snapshot.key) {
         token = 1

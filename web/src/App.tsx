@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { diagLogger } from './lib/diagnosticsLogger';
 import type {
   ActiveDesktopTarget,
@@ -94,6 +94,13 @@ import { UnboxPage } from './components/onboarding/UnboxPage';
 
 
 const VIEW_ORDER = ['chat', 'settings'] as const;
+const EMPTY_MESSAGES: ChatMessage[] = [];
+const EMPTY_TASKS: BotTask[] = [];
+const EMPTY_RIPPLES: Ripple[] = [];
+const EMPTY_APPROVALS: PendingApproval[] = [];
+const EMPTY_QUESTIONS: PendingQuestion[] = [];
+const EMPTY_SECRETS: PendingSecretRequest[] = [];
+const SNAPSHOT_WRITE_DEBOUNCE_MS = 2500;
 
 export default function App() {
   const [themePref, setThemePrefState] = useState<ThemePref>(() => getThemePref());
@@ -898,13 +905,31 @@ export default function App() {
     setBootError,
   });
 
+  const durableSnapshotSig = useMemo(() => {
+    if (bots.length === 0) return '';
+    const botParts = bots.map(
+      (b) =>
+        `${b.id}\u0001${b.name}\u0001${b.tag || ''}\u0001${b.description || ''}\u0001${b.avatar || ''}\u0001${b.color || ''}\u0001${b.harness || ''}\u0001${b.model || ''}\u0001${b.permissionMode || ''}\u0001${b.workspace || ''}\u0001${b.desktopTarget || ''}\u0001${b.isPrimary ? 1 : 0}\u0001${b.routineErrorCount || 0}`
+    );
+    const lastKeys = Object.keys(lastMap).sort();
+    const lastParts = lastKeys.map((k) => {
+      const m = lastMap[k];
+      return m ? `${k}\u0001${m.id}\u0001${m.createdAt}\u0001${m.text || ''}` : k;
+    });
+    return `${botParts.join('\u0002')}\u0003${lastParts.join('\u0002')}`;
+  }, [bots, lastMap]);
+
+  const lastWrittenSnapshotSigRef = useRef('');
+
   useEffect(() => {
     if (!bootReady || loginOpen || bots.length === 0) return;
+    if (durableSnapshotSig === lastWrittenSnapshotSigRef.current) return;
     const timer = window.setTimeout(() => {
+      lastWrittenSnapshotSigRef.current = durableSnapshotSig;
       writeCachedBotsSnapshot(botsRef.current, lastMapRef.current);
-    }, 500);
+    }, SNAPSHOT_WRITE_DEBOUNCE_MS);
     return () => window.clearTimeout(timer);
-  }, [bootReady, loginOpen, bots, lastMap]);
+  }, [bootReady, loginOpen, bots.length, durableSnapshotSig]);
 
   const openStandaloneDesktopView = useCallback(
     (next: NonNullable<StandaloneDesktopState>) => {
@@ -1320,6 +1345,228 @@ export default function App() {
     [setRipplesMap, showToast, t]
   );
 
+  const compatNotice = useMemo(
+    () =>
+      serverInfo && serverInfo.protocolVersion > CLIENT_PROTOCOL
+        ? (() => {
+            const required = (serverInfo.minClientProtocol ?? 1) > CLIENT_PROTOCOL;
+            if (!required && compatDismissedProto === serverInfo.protocolVersion) return null;
+            return {
+              required,
+              text: t(required ? 'clientUpgradeRequired' : 'clientUpdateHint'),
+            };
+          })()
+        : null,
+    [compatDismissedProto, serverInfo, t]
+  );
+
+  const safeUpdateUrl = safeHttpsUrl(updateStatus?.latest?.url);
+  const updateNotice = useMemo(
+    () =>
+      !compatNotice?.required &&
+      updateStatus?.hasUpdate &&
+      updateStatus.latest?.version &&
+      safeUpdateUrl &&
+      dismissedUpdateVer !== updateStatus.latest.version
+        ? {
+            version: updateStatus.latest.version,
+            url: safeUpdateUrl,
+            text: t('updateBannerText', {
+              version: updateStatus.latest.tag || `v${updateStatus.latest.version}`,
+            }),
+          }
+        : null,
+    [compatNotice?.required, dismissedUpdateVer, safeUpdateUrl, t, updateStatus]
+  );
+
+  const activeMessages = activeBotId ? msgsMap[activeBotId] || EMPTY_MESSAGES : EMPTY_MESSAGES;
+  const activeTasks = activeBotId ? tasksMap[activeBotId] || EMPTY_TASKS : EMPTY_TASKS;
+  const activeRipples = activeBotId ? ripplesMap[activeBotId] || EMPTY_RIPPLES : EMPTY_RIPPLES;
+  const activeApprovals = useMemo(() => {
+    if (!activeBotId || approvals.length === 0) return EMPTY_APPROVALS;
+    const filtered = approvals.filter((a) => a.botId === activeBotId);
+    return filtered.length > 0 ? filtered : EMPTY_APPROVALS;
+  }, [activeBotId, approvals]);
+  const activeQuestions = useMemo(() => {
+    if (!activeBotId || questions.length === 0) return EMPTY_QUESTIONS;
+    const filtered = questions.filter((q) => q.botId === activeBotId);
+    return filtered.length > 0 ? filtered : EMPTY_QUESTIONS;
+  }, [activeBotId, questions]);
+  const activeSecrets = useMemo(() => {
+    if (!activeBotId || secrets.length === 0) return EMPTY_SECRETS;
+    const filtered = secrets.filter((s) => s.botId === activeBotId);
+    return filtered.length > 0 ? filtered : EMPTY_SECRETS;
+  }, [activeBotId, secrets]);
+
+  const handleDismissCompatNotice = useCallback(() => {
+    setCompatDismissedProto(serverInfo?.protocolVersion ?? 0);
+  }, [serverInfo?.protocolVersion]);
+
+  const handleDismissUpdateNotice = useCallback(() => {
+    const ver = updateNotice?.version;
+    if (!ver) return;
+    setDismissedUpdateVer(ver);
+    try {
+      localStorage.setItem('pebble.dismissedUpdate', ver);
+    } catch {}
+  }, [updateNotice?.version]);
+
+  const handleSidebarSelectBot = useCallback((id: string) => void selectBot(id), [selectBot]);
+
+  const handleSidebarOpenCreate = useCallback(() => {
+    closeAllOverlays();
+    setCreateOpen(true);
+    void loadSettings().catch(() => {});
+  }, [closeAllOverlays, loadSettings]);
+
+  const handleSidebarCollapse = useCallback(() => {
+    if (matchMedia('(max-width: 820px)').matches) closeAllOverlays();
+    else toggleDesktopSidebar(true);
+  }, [closeAllOverlays, toggleDesktopSidebar]);
+
+  const handleSidebarOpenStandaloneDesktop = useCallback(
+    (target: string) => openStandaloneDesktopView({ mode: 'single', target }),
+    [openStandaloneDesktopView]
+  );
+
+  const handleSidebarOpenStandaloneDesktopGrid = useCallback(
+    () => openStandaloneDesktopView({ mode: 'grid' }),
+    [openStandaloneDesktopView]
+  );
+
+  const handleSidebarToggleSettings = useCallback(() => {
+    if (viewRef.current === 'settings') {
+      leaveSettings();
+    } else {
+      closeAllOverlays();
+      setStandaloneDesktop(null);
+      setDeskOpen(false);
+      setSettingsTab('general');
+      setView('settings');
+      void loadSettings();
+    }
+  }, [closeAllOverlays, leaveSettings, loadSettings]);
+
+  const handleSidebarOpenRoutines = useCallback(() => {
+    closeAllOverlays();
+    setDeskOpen(false);
+    setSettingsTab('routines');
+    setView('settings');
+    void loadSettings();
+  }, [closeAllOverlays, loadSettings]);
+
+  const handleSidebarSwitchSettingsTab = useCallback(
+    (nextTab: SettingsTab) => {
+      if (nextTab === settingsTab) {
+        if (matchMedia('(max-width: 820px)').matches) closeAllOverlays();
+        return;
+      }
+      confirmLeaveSettingsThen(() => {
+        setSettingsTab(nextTab);
+        if (matchMedia('(max-width: 820px)').matches) closeAllOverlays();
+      }, true);
+    },
+    [closeAllOverlays, confirmLeaveSettingsThen, settingsTab]
+  );
+
+  const handleChatOpenMenu = useCallback(() => {
+    if (matchMedia('(min-width: 821px)').matches) {
+      toggleDesktopSidebar(false);
+    } else {
+      setMobileSideOpen(true);
+    }
+  }, [toggleDesktopSidebar]);
+
+  const handleChatToggleDesktop = useCallback(() => {
+    const bid = activeBotIdRef.current;
+    if (!bid) return;
+    const curBot = botsRef.current.find((b) => b.id === bid);
+    const target = curBot?.desktopTarget || activeDeskTargetRef.current.target || 'local';
+    const tab = createDesktopTab(t, target);
+    if (deskOpenRef.current && botStages[bid]?.activeTabId === tab.id) {
+      setDeskOpen(false);
+    } else {
+      openStageWithTab(bid, tab, false);
+    }
+  }, [botStages, openStageWithTab, t]);
+
+  const handleChatOpenStage = useCallback(() => {
+    const bid = activeBotIdRef.current;
+    if (!bid) return;
+    openLatestStageForBot(bid);
+  }, [openLatestStageForBot]);
+
+  const handleChatOpenStageRef = useCallback(
+    (ref: StageRef) => {
+      const bid = activeBotIdRef.current;
+      if (!bid) return;
+      openStageByRef(bid, ref);
+    },
+    [openStageByRef]
+  );
+
+  const handleChatOpenDesktopTarget = useCallback(
+    (target: string, targetBotId?: string) => {
+      const resolved = target || 'local';
+      const cleanBot = (targetBotId || '').trim();
+      const curId = activeBotIdRef.current || '';
+      const resolvedBot =
+        cleanBot && botsRef.current.some((b) => b.id === cleanBot) ? cleanBot : curId;
+      void selectDesktopTarget(resolved);
+      if (resolvedBot && resolvedBot !== curId) {
+        void selectBot(resolvedBot);
+      }
+      openStageWithTab(resolvedBot || '__global__', createDesktopTab(t, resolved), false);
+    },
+    [openStageWithTab, selectBot, selectDesktopTarget, t]
+  );
+
+  const handleChatSwitchBackLocal = useCallback(
+    () => void selectDesktopTarget('local'),
+    [selectDesktopTarget]
+  );
+
+  const handleChatResolveTakeover = useCallback(
+    (to: TakeoverRequest) => void handleResolveTakeover(to),
+    [handleResolveTakeover]
+  );
+
+  const handleChatOpenDetail = useCallback(() => void openPanel(), [openPanel]);
+
+  const handleChatInspectTask = useCallback(
+    (taskId: string) => {
+      const bid = activeBotIdRef.current;
+      if (bid) openTaskInStage(bid, taskId);
+    },
+    [openTaskInStage]
+  );
+
+  const handleChatInspectRipple = useCallback(
+    (rippleId: string) => {
+      const bid = activeBotIdRef.current;
+      if (bid) openRippleInStage(bid, rippleId);
+    },
+    [openRippleInStage]
+  );
+
+  const handleChatCloseRipple = useCallback(
+    (rippleId: string) => {
+      const bid = activeBotIdRef.current;
+      if (bid) return handleCloseRipple(bid, rippleId);
+    },
+    [handleCloseRipple]
+  );
+
+  const handleChatOpenCollab = useCallback((peerId: string) => {
+    setPanelOpen(false);
+    setCollabPeerId(peerId);
+  }, []);
+
+  const handleChatOpenCreate = useCallback(() => {
+    closeAllOverlays();
+    setCreateOpen(true);
+  }, [closeAllOverlays]);
+
   if (unboxOpen) {
     return (
       <>
@@ -1346,32 +1593,6 @@ export default function App() {
       </>
     );
   }
-
-  const compatNotice =
-    serverInfo && serverInfo.protocolVersion > CLIENT_PROTOCOL
-      ? (() => {
-          const required = (serverInfo.minClientProtocol ?? 1) > CLIENT_PROTOCOL;
-          if (!required && compatDismissedProto === serverInfo.protocolVersion) return null;
-          return {
-            required,
-            text: t(required ? 'clientUpgradeRequired' : 'clientUpdateHint'),
-          };
-        })()
-      : null;
-
-  const safeUpdateUrl = safeHttpsUrl(updateStatus?.latest?.url);
-  const updateNotice =
-    !compatNotice?.required &&
-    updateStatus?.hasUpdate &&
-    updateStatus.latest?.version &&
-    safeUpdateUrl &&
-    dismissedUpdateVer !== updateStatus.latest.version
-      ? {
-          version: updateStatus.latest.version,
-          url: safeUpdateUrl,
-          text: t('updateBannerText', { version: updateStatus.latest.tag || `v${updateStatus.latest.version}` }),
-        }
-      : null;
 
   return (
     <>
@@ -1411,63 +1632,19 @@ export default function App() {
           filterInputRef={filterInputRef}
           onFilterChange={setFilter}
           onDismissCompatNotice={
-            compatNotice && !compatNotice.required
-              ? () => setCompatDismissedProto(serverInfo?.protocolVersion ?? 0)
-              : undefined
+            compatNotice && !compatNotice.required ? handleDismissCompatNotice : undefined
           }
-          onDismissUpdateNotice={
-            updateNotice
-              ? () => {
-                  setDismissedUpdateVer(updateNotice.version);
-                  try {
-                    localStorage.setItem('pebble.dismissedUpdate', updateNotice.version);
-                  } catch {}
-                }
-              : undefined
-          }
-          onSelectBot={(id) => void selectBot(id)}
-          onOpenCreate={() => {
-            closeAllOverlays();
-            setCreateOpen(true);
-            void loadSettings().catch(() => {});
-          }}
-          onCollapse={() => {
-            if (matchMedia('(max-width: 820px)').matches) closeAllOverlays();
-            else toggleDesktopSidebar(true);
-          }}
+          onDismissUpdateNotice={updateNotice ? handleDismissUpdateNotice : undefined}
+          onSelectBot={handleSidebarSelectBot}
+          onOpenCreate={handleSidebarOpenCreate}
+          onCollapse={handleSidebarCollapse}
           onOpenDesktop={openQuickDesktop}
-          onOpenStandaloneDesktop={(target) => openStandaloneDesktopView({ mode: 'single', target })}
-          onOpenStandaloneDesktopGrid={() => openStandaloneDesktopView({ mode: 'grid' })}
-          onToggleSettings={() => {
-            if (view === 'settings') {
-              leaveSettings();
-            } else {
-              closeAllOverlays();
-              setStandaloneDesktop(null);
-              setDeskOpen(false);
-              setSettingsTab('general');
-              setView('settings');
-              void loadSettings();
-            }
-          }}
-          onOpenRoutines={() => {
-            closeAllOverlays();
-            setDeskOpen(false);
-            setSettingsTab('routines');
-            setView('settings');
-            void loadSettings();
-          }}
+          onOpenStandaloneDesktop={handleSidebarOpenStandaloneDesktop}
+          onOpenStandaloneDesktopGrid={handleSidebarOpenStandaloneDesktopGrid}
+          onToggleSettings={handleSidebarToggleSettings}
+          onOpenRoutines={handleSidebarOpenRoutines}
           onBackToChat={leaveSettings}
-          onSwitchSettingsTab={(nextTab) => {
-            if (nextTab === settingsTab) {
-              if (matchMedia('(max-width: 820px)').matches) closeAllOverlays();
-              return;
-            }
-            confirmLeaveSettingsThen(() => {
-              setSettingsTab(nextTab);
-              if (matchMedia('(max-width: 820px)').matches) closeAllOverlays();
-            }, true);
-          }}
+          onSwitchSettingsTab={handleSidebarSwitchSettingsTab}
         />
 
         <div
@@ -1514,11 +1691,11 @@ export default function App() {
               viewAnim={viewTx.animating}
               bots={bots}
             activeBot={activeBot}
-            messages={activeBotId ? msgsMap[activeBotId] || [] : []}
+            messages={activeMessages}
             messageSyncSeq={activeBotId ? messageSyncSeqMap[activeBotId] || 0 : 0}
             messagesLoading={Boolean(activeBotId && loadingMessagesMap[activeBotId])}
-            tasks={activeBotId ? tasksMap[activeBotId] || [] : []}
-            ripples={activeBotId ? ripplesMap[activeBotId] || [] : []}
+            tasks={activeTasks}
+            ripples={activeRipples}
             taskToolMap={taskToolMap}
             nodes={effectiveNodes}
             seenIds={seenIdsRef.current}
@@ -1526,9 +1703,9 @@ export default function App() {
             liveTurnMap={liveTurnMap}
             takeovers={takeovers}
             activeDeskTarget={activeDeskTarget}
-            approvals={activeBotId ? approvals.filter((a) => a.botId === activeBotId) : []}
-            questions={activeBotId ? questions.filter((q) => q.botId === activeBotId) : []}
-            secrets={activeBotId ? secrets.filter((s) => s.botId === activeBotId) : []}
+            approvals={activeApprovals}
+            questions={activeQuestions}
+            secrets={activeSecrets}
             settings={settings}
             harnesses={settings?.harnesses}
             models={modelsMap}
@@ -1551,63 +1728,20 @@ export default function App() {
             onChangePermissionMode={handleChangePermissionMode}
             onLoadModels={loadModels}
             onUpdateBotRuntime={handleUpdateBotRuntime}
-            onOpenMenu={() => {
-              if (matchMedia('(min-width: 821px)').matches) {
-                toggleDesktopSidebar(false);
-              } else {
-                setMobileSideOpen(true);
-              }
-            }}
-            onToggleDesktop={() => {
-              if (!activeBotId) return;
-              const target = activeBot?.desktopTarget || activeDeskTarget.target || 'local';
-              const tab = createDesktopTab(t, target);
-              if (deskOpen && botStages[activeBotId]?.activeTabId === tab.id) {
-                setDeskOpen(false);
-              } else {
-                openStageWithTab(activeBotId, tab, false);
-              }
-            }}
-            onOpenStage={() => {
-              if (!activeBotId) return;
-              openLatestStageForBot(activeBotId);
-            }}
-            onOpenStageRef={(ref) => {
-              if (!activeBotId) return;
-              openStageByRef(activeBotId, ref);
-            }}
-            onOpenDesktopTarget={(target, targetBotId) => {
-              const resolved = target || 'local';
-              const cleanBot = (targetBotId || '').trim();
-              const resolvedBot =
-                cleanBot && bots.some((b) => b.id === cleanBot) ? cleanBot : activeBotId || '';
-              void selectDesktopTarget(resolved);
-              if (resolvedBot && resolvedBot !== activeBotId) {
-                void selectBot(resolvedBot);
-              }
-              openStageWithTab(resolvedBot || '__global__', createDesktopTab(t, resolved), false);
-            }}
-            onSwitchBackLocal={() => void selectDesktopTarget('local')}
-            onResolveTakeover={(to) => void handleResolveTakeover(to)}
+            onOpenMenu={handleChatOpenMenu}
+            onToggleDesktop={handleChatToggleDesktop}
+            onOpenStage={handleChatOpenStage}
+            onOpenStageRef={handleChatOpenStageRef}
+            onOpenDesktopTarget={handleChatOpenDesktopTarget}
+            onSwitchBackLocal={handleChatSwitchBackLocal}
+            onResolveTakeover={handleChatResolveTakeover}
             detailOpen={panelOpen}
-            onOpenDetail={() => void openPanel()}
-            onInspectTask={(taskId) => {
-              if (activeBotId) openTaskInStage(activeBotId, taskId);
-            }}
-            onInspectRipple={(rippleId) => {
-              if (activeBotId) openRippleInStage(activeBotId, rippleId);
-            }}
-            onCloseRipple={(rippleId) => {
-              if (activeBotId) return handleCloseRipple(activeBotId, rippleId);
-            }}
-            onOpenCollab={(peerId) => {
-              setPanelOpen(false);
-              setCollabPeerId(peerId);
-            }}
-            onOpenCreate={() => {
-              closeAllOverlays();
-              setCreateOpen(true);
-            }}
+            onOpenDetail={handleChatOpenDetail}
+            onInspectTask={handleChatInspectTask}
+            onInspectRipple={handleChatInspectRipple}
+            onCloseRipple={handleChatCloseRipple}
+            onOpenCollab={handleChatOpenCollab}
+            onOpenCreate={handleChatOpenCreate}
             onSendMessage={handleSendMessage}
             onInterrupt={handleInterrupt}
           />

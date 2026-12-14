@@ -158,12 +158,25 @@ struct MarkdownImageView: View {
     }
 }
 
+struct RunCodeBlockHandler: Equatable {
+    let id: String
+    let run: (String) -> Void
+
+    static func == (lhs: RunCodeBlockHandler, rhs: RunCodeBlockHandler) -> Bool {
+        lhs.id == rhs.id
+    }
+
+    func callAsFunction(_ code: String) {
+        run(code)
+    }
+}
+
 private struct RunCodeBlockActionKey: EnvironmentKey {
-    static let defaultValue: ((String) -> Void)? = nil
+    static let defaultValue: RunCodeBlockHandler? = nil
 }
 
 extension EnvironmentValues {
-    var runCodeBlock: ((String) -> Void)? {
+    var runCodeBlock: RunCodeBlockHandler? {
         get { self[RunCodeBlockActionKey.self] }
         set { self[RunCodeBlockActionKey.self] = newValue }
     }

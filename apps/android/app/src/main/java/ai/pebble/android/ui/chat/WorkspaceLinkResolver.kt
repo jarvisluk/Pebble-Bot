@@ -18,6 +18,8 @@ sealed class ResolvedWorkspaceLink {
 val LocalMarkdownFileLinkHandler = compositionLocalOf<((String) -> Unit)?> { null }
 
 object WorkspaceLinkResolver {
+    private val percentEncodedRegex = Regex("(?:%[0-9a-fA-F]{2})+")
+    private val multiSlashRegex = Regex("/{2,}")
     fun classifyHref(rawUrl: String, allowMailto: Boolean = true): MarkdownHrefKind {
         val trimmed = rawUrl.trim()
         if (trimmed.isEmpty()) return MarkdownHrefKind.UNSAFE
@@ -155,13 +157,13 @@ object WorkspaceLinkResolver {
     }
 
     private fun safePercentDecode(s: String): String {
-        return Regex("(?:%[0-9a-fA-F]{2})+").replace(s) { m ->
+        return percentEncodedRegex.replace(s) { m ->
             runCatching { URLDecoder.decode(m.value, "UTF-8") }.getOrDefault(m.value)
         }
     }
 
     private fun normalizeSlashes(p: String): String {
-        return p.replace('\\', '/').replace(Regex("/{2,}"), "/")
+        return p.replace('\\', '/').replace(multiSlashRegex, "/")
     }
 
     private fun extractFileUrlPath(rawHref: String): String {

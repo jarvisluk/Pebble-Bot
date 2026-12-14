@@ -106,6 +106,10 @@ func ShouldSyncPath(relPath string) bool {
 }
 
 func BuildManifest(projectRoot, hostID string, includeMedia bool) (*Manifest, error) {
+	return buildManifestWithCache(projectRoot, hostID, includeMedia, nil)
+}
+
+func buildManifestWithCache(projectRoot, hostID string, includeMedia bool, cached map[string]state.SyncFileRecord) (*Manifest, error) {
 	if strings.TrimSpace(projectRoot) == "" {
 		return nil, errors.New("projectRoot is required")
 	}
@@ -150,14 +154,23 @@ func BuildManifest(projectRoot, hostID string, includeMedia bool) (*Manifest, er
 			if err != nil || !fi.Mode().IsRegular() || fi.Size() > MaxSyncFileSize {
 				return nil
 			}
-			sum, err := fileSHA256(p)
-			if err != nil {
-				return nil
+			mtimeUnix := fi.ModTime().Unix()
+			var sum string
+			if cached != nil {
+				if rec, ok := cached[rel]; ok && !rec.Deleted && rec.SHA256 != "" && fi.Size() == rec.Size && mtimeUnix == rec.MTimeUnix {
+					sum = rec.SHA256
+				}
+			}
+			if sum == "" {
+				sum, err = fileSHA256(p)
+				if err != nil {
+					return nil
+				}
 			}
 			files = append(files, FileEntry{
 				Path:        rel,
 				Size:        fi.Size(),
-				ModTimeUnix: fi.ModTime().Unix(),
+				ModTimeUnix: mtimeUnix,
 				SHA256:      sum,
 			})
 			return nil
@@ -176,16 +189,9 @@ func BuildManifest(projectRoot, hostID string, includeMedia bool) (*Manifest, er
 }
 
 func BuildManifestWithStore(projectRoot, hostID string, store *state.Store, includeMedia bool) (*Manifest, error) {
-	m, err := BuildManifest(projectRoot, hostID, includeMedia)
-	if err != nil || store == nil {
-		return m, err
+	if store == nil {
+		return BuildManifest(projectRoot, hostID, includeMedia)
 	}
-	nowStr := time.Now().UTC().Format(time.RFC3339)
-	diskMap := make(map[string]FileEntry, len(m.Files))
-	for _, f := range m.Files {
-		diskMap[f.Path] = f
-	}
-
 	tracked, err := store.ListSyncFiles()
 	if err != nil {
 		return nil, err
@@ -195,7 +201,20 @@ func BuildManifestWithStore(projectRoot, hostID string, store *state.Store, incl
 		trackedMap[rec.Path] = rec
 	}
 
-	var out []FileEntry
+	m, err := buildManifestWithCache(projectRoot, hostID, includeMedia, trackedMap)
+	if err != nil {
+		return nil, err
+	}
+	nowStr := time.Now().UTC().Format(time.RFC3339)
+	diskMap := make(map[string]FileEntry, len(m.Files))
+	for _, f := range m.Files {
+		diskMap[f.Path] = f
+	}
+
+	var (
+		out      = make([]FileEntry, 0, len(m.Files))
+		toUpsert []state.SyncFileRecord
+	)
 	for _, f := range m.Files {
 		rec, exists := trackedMap[f.Path]
 		vc := ParseVectorClock(rec.VCJSON)
@@ -211,7 +230,11 @@ func BuildManifestWithStore(projectRoot, hostID string, store *state.Store, incl
 				UpdatedBy: hostID,
 				UpdatedAt: nowStr,
 			}
-			_ = store.UpsertSyncFile(rec)
+			toUpsert = append(toUpsert, rec)
+		} else if rec.Size != f.Size || rec.MTimeUnix != f.ModTimeUnix {
+			rec.Size = f.Size
+			rec.MTimeUnix = f.ModTimeUnix
+			toUpsert = append(toUpsert, rec)
 		}
 		f.Deleted = false
 		f.VC = vc
@@ -247,7 +270,7 @@ func BuildManifestWithStore(projectRoot, hostID string, store *state.Store, incl
 				UpdatedBy: hostID,
 				UpdatedAt: nowStr,
 			}
-			_ = store.UpsertSyncFile(rec)
+			toUpsert = append(toUpsert, rec)
 		}
 		out = append(out, FileEntry{
 			Path:        rec.Path,
@@ -259,6 +282,10 @@ func BuildManifestWithStore(projectRoot, hostID string, store *state.Store, incl
 			UpdatedBy:   rec.UpdatedBy,
 			UpdatedAt:   rec.UpdatedAt,
 		})
+	}
+
+	if len(toUpsert) > 0 {
+		_ = store.UpsertSyncFilesBatch(toUpsert)
 	}
 
 	sort.Slice(out, func(i, j int) bool { return out[i].Path < out[j].Path })

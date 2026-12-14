@@ -338,7 +338,7 @@ struct SubBotTimelineCard: View {
             }
             if !runningMembers.isEmpty {
                 return runningMembers.prefix(2).map { m in
-                    let tool = hub.taskTools[m.id] ?? ""
+                    let tool = hub.taskLiveChannel(m.id).activeTool
                     return tool.isEmpty ? subBotLabel(m) : "\(subBotLabel(m)) · \(tool)"
                 }.joined(separator: " · ")
             }
@@ -471,7 +471,7 @@ struct SubBotTimelineCard: View {
         let title = liveTask.map(subBotLabel)
             ?? (stageRef?.title?.isEmpty == false ? stageRef!.title! : nil)
             ?? (taskId.isEmpty ? hub.t("stageTaskTab") : taskId)
-        let liveTool = (running && !taskId.isEmpty) ? (hub.taskTools[taskId] ?? "") : ""
+        let liveTool = (running && !taskId.isEmpty) ? hub.taskLiveChannel(taskId).activeTool : ""
         let dur = formatDurationMs(liveTask?.durationMs)
 
         let metaLine: String = {
@@ -679,7 +679,7 @@ struct BotTasksSection: View {
     private func taskRow(_ task: BotTask) -> some View {
         let vis = taskStatusVisual(task.status, palette: p)
         let deviceLabel = taskDeviceLabel(task.deviceId, nodes: hub.nodes)
-        let activeTool = task.status == "running" ? (hub.taskTools[task.id] ?? "") : ""
+        let activeTool = task.status == "running" ? hub.taskLiveChannel(task.id).activeTool : ""
         let dur = formatDurationMs(task.durationMs)
         let stamp = formatShortTime(task.startedAt ?? task.createdAt)
         let meta = [

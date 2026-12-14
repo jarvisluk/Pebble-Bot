@@ -2,6 +2,7 @@ package project
 
 import (
 	"bufio"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"io/fs"
@@ -9,6 +10,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
+	"time"
 )
 
 func resolveGitDirsFast(dir string) (gitDir, commonDir string, ok bool) {
@@ -301,4 +304,87 @@ func readRemoteURLFast(dir, remoteName string) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+const (
+	fastDirtyCacheTTL     = 5 * time.Second
+	fastDirtyCacheMaxSize = 256
+)
+
+type fastDirtyCacheEntry struct {
+	dirty      bool
+	checkedAt  time.Time
+	headRaw    string
+	indexMTime int64
+	indexSize  int64
+}
+
+var (
+	fastDirtyCacheMu sync.Mutex
+	fastDirtyCache   = make(map[string]fastDirtyCacheEntry)
+)
+
+func readHeadBranchFast(gitDir string) (branch string, headRaw string) {
+	raw, err := os.ReadFile(filepath.Join(gitDir, "HEAD"))
+	if err != nil {
+		return "", ""
+	}
+	headRaw = strings.TrimSpace(string(raw))
+	if strings.HasPrefix(headRaw, "ref:") {
+		ref := strings.TrimSpace(strings.TrimPrefix(headRaw, "ref:"))
+		if strings.HasPrefix(ref, "refs/heads/") {
+			return strings.TrimPrefix(ref, "refs/heads/"), headRaw
+		}
+		return ref, headRaw
+	}
+	return "", headRaw
+}
+
+func FastProbeBranchAndDirty(ctx context.Context, dir string) (branch string, dirty bool, isGit bool) {
+	cleanDir := strings.TrimSpace(dir)
+	if cleanDir == "" {
+		return "", false, false
+	}
+	gitDir, _, ok := resolveGitDirsFast(cleanDir)
+	if !ok {
+		return "", false, false
+	}
+	branch, headRaw := readHeadBranchFast(gitDir)
+
+	var indexMTime, indexSize int64
+	if fi, err := os.Stat(filepath.Join(gitDir, "index")); err == nil {
+		indexMTime = fi.ModTime().UnixNano()
+		indexSize = fi.Size()
+	}
+
+	cacheKey := filepath.Clean(cleanDir)
+	now := time.Now()
+	fastDirtyCacheMu.Lock()
+	if ent, hit := fastDirtyCache[cacheKey]; hit &&
+		now.Sub(ent.checkedAt) < fastDirtyCacheTTL &&
+		ent.headRaw == headRaw &&
+		ent.indexMTime == indexMTime &&
+		ent.indexSize == indexSize {
+		dirty = ent.dirty
+		fastDirtyCacheMu.Unlock()
+		return branch, dirty, true
+	}
+	fastDirtyCacheMu.Unlock()
+
+	if st, err := runGitReadOnly(ctx, cleanDir, "status", "--porcelain", "--untracked-files=normal"); err == nil {
+		dirty = strings.TrimSpace(st) != ""
+		fastDirtyCacheMu.Lock()
+		if len(fastDirtyCache) >= fastDirtyCacheMaxSize {
+			clear(fastDirtyCache)
+		}
+		fastDirtyCache[cacheKey] = fastDirtyCacheEntry{
+			dirty:      dirty,
+			checkedAt:  time.Now(),
+			headRaw:    headRaw,
+			indexMTime: indexMTime,
+			indexSize:  indexSize,
+		}
+		fastDirtyCacheMu.Unlock()
+	}
+	return branch, dirty, true
 }

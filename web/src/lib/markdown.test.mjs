@@ -161,3 +161,20 @@ test('renderMarkdownHtml renders Run button only on runnable shell code blocks w
   const withoutRun = renderMarkdownHtml(md, 'Copy');
   assert.ok(!withoutRun.includes('data-run'));
 });
+
+test('renderMarkdownHtml handles CRLF, uncached mode, dense angle brackets, and fenced closings accurately', () => {
+  const crlf = 'Line 1\r\nLine 2\r\n\r\n```sh\r\necho "a < b"\r\n```\r\n';
+  const h1 = renderMarkdownHtml(crlf, 'Copy', { run: 'Run' });
+  const h2 = renderMarkdownHtml(crlf, 'Copy', { run: 'Run' }, { uncached: true });
+  assert.equal(h1, h2);
+  assert.ok(h1.includes('Line 1<br>Line 2'));
+  assert.ok(h1.includes('echo &quot;a &lt; b&quot;'));
+  assert.ok(h1.includes('data-run>Run</button>'));
+
+  const dense = `${'a < b & c > d '.repeat(100)}https://example.com/ok <b>bold</b> <a href="https://example.com">link</a>`;
+  const hd = renderMarkdownHtml(dense, 'Copy', {}, { uncached: true });
+  assert.ok(hd.includes('a &lt; b &amp; c &gt; d '));
+  assert.ok(hd.includes('<a href="https://example.com/ok"'));
+  assert.ok(hd.includes('<b>bold</b>'));
+  assert.ok(hd.includes('<a href="https://example.com" target="_blank" rel="noopener noreferrer">link</a>'));
+});

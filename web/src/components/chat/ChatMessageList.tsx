@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type {
   BotStatus,
   BotTask,
@@ -14,36 +14,27 @@ import type {
   SettingsData,
   StageRef,
 } from '../../types';
-import {
-  clampPercent,
-  formatDurationSec,
-  formatTokenCount,
-  rotationReasonKey,
-} from '../../lib/contextStats';
 import { translate } from '../../lib/i18n';
-import { renderMarkdownHtml } from '../../lib/markdown';
 import type { LiveTurnState } from '../../lib/liveTurn';
-import { botColor, countToolCalls, formatClockTime, formatDurationMs, formatStamp } from '../../lib/theme';
-import { formatToolSummary, normalizeToolLabel } from '../../lib/toolSummary';
+import { botColor } from '../../lib/theme';
 import { findLiveTurnInsertIndex } from '../../lib/chatTimeline';
 import { ApprovalCard } from '../ApprovalCard';
-import { ActionCard } from '../ActionCard';
 import { BotAvatar } from '../BotAvatar';
 import { QuestionCard } from '../QuestionCard';
 import { SecretRequestCard } from '../SecretRequestCard';
-import { StageJumpCard } from '../stage/StageJumpCard';
-import { isSubBotLive, taskStatusTone } from '../../lib/tasks';
-import { ChatErrorCard } from './ChatErrorCard';
+import { isSubBotLive } from '../../lib/tasks';
 import { DepartingInterimVapor, LiveTurnCard, type InterimSnapshot } from './LiveTurnCard';
+import { CollabRow, MessageRow } from './MessageRow';
 import { QueuedTray } from './QueuedTray';
 import { SubBotCard } from './SubBotCard';
 import { useSearchHighlight } from './useSearchHighlight';
-import {
-  isImageMedia,
-  MessageAttachments,
-  UserImageThumbs,
-  UserMessageText,
-} from './MessageAttachments';
+
+const EMPTY_TASKS: BotTask[] = [];
+const EMPTY_RIPPLES: Ripple[] = [];
+const EMPTY_TASK_TOOL_MAP: Record<string, string> = {};
+const EMPTY_QUEUED_ITEMS: QueuedItem[] = [];
+const INITIAL_VISIBLE_LIMIT = 60;
+const VISIBLE_STEP = 60;
 
 export type TimelineEntry =
   | { kind: 'msg'; msg: ChatMessage }
@@ -118,9 +109,9 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
   messages,
   messagesLoading = false,
   showSyncIndicator = false,
-  tasks = [],
-  ripples = [],
-  taskToolMap = {},
+  tasks = EMPTY_TASKS,
+  ripples = EMPTY_RIPPLES,
+  taskToolMap = EMPTY_TASK_TOOL_MAP,
   timelineItems,
   seenIds,
   approvals,
@@ -148,7 +139,7 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
   onLoadModels,
   jumpRequest,
   searchQuery = '',
-  queuedItems = [],
+  queuedItems = EMPTY_QUEUED_ITEMS,
   queuedCount = 0,
   queueHeld = false,
   onResumeQueue,
@@ -159,9 +150,28 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
   const t = (k: string, vars?: Record<string, string | number>) => translate(lang, k, vars);
   const [expandedTurns, setExpandedTurns] = useState<Record<string, boolean>>({});
   const [expandedReplies, setExpandedReplies] = useState<Record<string, boolean>>({});
+  const [visibleLimit, setVisibleLimit] = useState(INITIAL_VISIBLE_LIMIT);
   const threadRef = useRef<HTMLDivElement>(null);
   const lastFlashedElRef = useRef<HTMLElement | null>(null);
-  useSearchHighlight(threadRef, searchQuery, [messages, expandedReplies, searchQuery ? liveTurn?.text : '']);
+  const pendingTopRestoreRef = useRef<{ scrollHeight: number; scrollTop: number } | null>(null);
+  const expandingTopRef = useRef(false);
+
+  useEffect(() => {
+    setVisibleLimit(INITIAL_VISIBLE_LIMIT);
+    pendingTopRestoreRef.current = null;
+    expandingTopRef.current = false;
+  }, [activeBot?.id]);
+
+  const effectiveLimit = searchQuery ? timelineItems.length : visibleLimit;
+  const visibleStart = Math.max(0, timelineItems.length - effectiveLimit);
+  const hiddenEarlierCount = visibleStart;
+
+  useSearchHighlight(threadRef, searchQuery, [
+    messages,
+    expandedReplies,
+    visibleStart,
+    searchQuery ? liveTurn?.text : '',
+  ]);
 
   useEffect(() => {
     if (!jumpRequest) return;
@@ -169,6 +179,12 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
     const target = messages.find((m) => m.id === id);
     if (target?.role === 'agent_reply') {
       setExpandedReplies((prev) => (prev[id] ? prev : { ...prev, [id]: true }));
+    }
+    const targetEntryIdx = timelineItems.findIndex((entry) =>
+      entry.kind === 'msg' ? entry.msg.id === id : entry.items.some((item) => item.id === id)
+    );
+    if (targetEntryIdx >= 0 && targetEntryIdx < timelineItems.length - visibleLimit) {
+      setVisibleLimit(Math.min(timelineItems.length, timelineItems.length - targetEntryIdx + 10));
     }
     let raf2 = 0;
     let timer = 0;
@@ -201,6 +217,7 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [jumpRequest?.seq]);
+
   const [departingInterim, setDepartingInterim] = useState<
     (InterimSnapshot & { sessionId?: string; turn?: number; startedAt?: number }) | null
   >(null);
@@ -229,6 +246,51 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
 
   const liveKey = liveTurn ? liveTurn.turnId || `${activeBot?.id || ''}:live` : '';
   const liveExpanded = Boolean(liveKey && expandedTurns[liveKey]);
+
+  const handleToggleLiveTurn = useCallback(() => {
+    if (!liveKey) return;
+    setExpandedTurns((prev) => ({ ...prev, [liveKey]: !prev[liveKey] }));
+  }, [liveKey]);
+
+  const handleToggleReply = useCallback((id: string) => {
+    setExpandedReplies((prev) => ({ ...prev, [id]: !prev[id] }));
+  }, []);
+
+  const expandEarlier = useCallback(() => {
+    const sc = scrollRef.current;
+    if (sc && !pendingTopRestoreRef.current) {
+      pendingTopRestoreRef.current = { scrollHeight: sc.scrollHeight, scrollTop: sc.scrollTop };
+    }
+    expandingTopRef.current = true;
+    setVisibleLimit((prev) => prev + VISIBLE_STEP);
+  }, [scrollRef]);
+
+  useLayoutEffect(() => {
+    const pending = pendingTopRestoreRef.current;
+    const sc = scrollRef.current;
+    if (pending && sc) {
+      const delta = sc.scrollHeight - pending.scrollHeight;
+      if (delta > 0) {
+        sc.scrollTop = pending.scrollTop + delta;
+      }
+      pendingTopRestoreRef.current = null;
+    }
+    expandingTopRef.current = false;
+  }, [visibleStart, scrollRef]);
+
+  const handleListScroll = useCallback(() => {
+    onScroll?.();
+    const sc = scrollRef.current;
+    if (
+      sc &&
+      hiddenEarlierCount > 0 &&
+      !expandingTopRef.current &&
+      sc.scrollTop < 160 &&
+      sc.scrollHeight > sc.clientHeight + 80
+    ) {
+      expandEarlier();
+    }
+  }, [expandEarlier, hiddenEarlierCount, onScroll, scrollRef]);
 
   useEffect(() => {
     const botId = activeBot?.id || '';
@@ -287,7 +349,10 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
               prev.turn > 0 &&
               m.turn === prev.turn &&
               (!prev.sessionId || m.sessionId === prev.sessionId);
-            if (sameTurn || (i >= prev.prevCount && (!prev.sessionId || !m.sessionId || m.sessionId === prev.sessionId))) {
+            if (
+              sameTurn ||
+              (i >= prev.prevCount && (!prev.sessionId || !m.sessionId || m.sessionId === prev.sessionId))
+            ) {
               matchedFinal = m;
             }
             break;
@@ -338,44 +403,81 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
     }
   }, [activeBot?.id, messages, liveTurn]);
 
-  const isMessageVisible = (m: ChatMessage): boolean =>
-    m.role !== 'context_rotation' || showContextStats || m.rotation?.reason === 'auto_compact';
-  const taskById = new Map<string, BotTask>();
-  for (const tk of tasks) taskById.set(tk.id, tk);
-  const rippleById = new Map<string, Ripple>();
-  for (const rp of ripples) rippleById.set(rp.id, rp);
-  const stageTaskIds = new Set<string>();
-  const stageRippleIds = new Set<string>();
-  for (const m of messages) {
-    if (m.role !== 'stage' || !m.stage) continue;
-    if (m.stage.kind === 'task' && m.stage.taskId) stageTaskIds.add(m.stage.taskId);
-    if (m.stage.kind === 'ripple' && m.stage.rippleId) stageRippleIds.add(m.stage.rippleId);
-  }
-  const trailingLiveTasks = tasks.filter(
-    (tk) => !tk.rippleId && isSubBotLive(tk.status) && !stageTaskIds.has(tk.id)
+  const taskById = useMemo(() => {
+    const map = new Map<string, BotTask>();
+    for (const tk of tasks) map.set(tk.id, tk);
+    return map;
+  }, [tasks]);
+
+  const rippleById = useMemo(() => {
+    const map = new Map<string, Ripple>();
+    for (const rp of ripples) map.set(rp.id, rp);
+    return map;
+  }, [ripples]);
+
+  const stageTaskIds = useMemo(() => {
+    const set = new Set<string>();
+    for (const m of messages) {
+      if (m.role === 'stage' && m.stage?.kind === 'task' && m.stage.taskId) {
+        set.add(m.stage.taskId);
+      }
+    }
+    return set;
+  }, [messages]);
+
+  const trailingLiveTasks = useMemo(
+    () => tasks.filter((tk) => !tk.rippleId && isSubBotLive(tk.status) && !stageTaskIds.has(tk.id)),
+    [tasks, stageTaskIds]
   );
-  const hasVisibleMessages = messages.some(isMessageVisible) || trailingLiveTasks.length > 0;
+
+  const hasVisibleMessages = useMemo(
+    () =>
+      trailingLiveTasks.length > 0 ||
+      messages.some(
+        (m) => m.role !== 'context_rotation' || showContextStats || m.rotation?.reason === 'auto_compact'
+      ),
+    [messages, showContextStats, trailingLiveTasks.length]
+  );
+
   const effectiveQueuedCount = queuedCount || activeBot?.queued || 0;
   const hasInlineLive = Boolean(liveTurn && !activeBot?.compacting);
   const hasInlineDeparting = Boolean(!hasInlineLive && departingInterim && !activeBot?.compacting);
-  const hasInlineFallbackBusy = Boolean(!hasInlineLive && !hasInlineDeparting && !activeBot?.compacting && activeBot?.busy);
-  const liveInsertIdx = hasInlineLive
-    ? findLiveTurnInsertIndex(
+  const hasInlineFallbackBusy = Boolean(
+    !hasInlineLive && !hasInlineDeparting && !activeBot?.compacting && activeBot?.busy
+  );
+
+  const liveInsertIdx = useMemo(() => {
+    if (hasInlineLive && liveTurn) {
+      return findLiveTurnInsertIndex(
         timelineItems,
-        liveTurn!.sessionId,
-        liveTurn!.turn,
+        liveTurn.sessionId,
+        liveTurn.turn,
         0,
-        liveTurn!.startedAt ?? 0
-      )
-    : hasInlineDeparting
-      ? findLiveTurnInsertIndex(
-          timelineItems,
-          departingInterim!.sessionId,
-          departingInterim!.turn,
-          0,
-          departingInterim!.startedAt ?? 0
-        )
-      : timelineItems.length;
+        liveTurn.startedAt ?? 0
+      );
+    }
+    if (hasInlineDeparting && departingInterim) {
+      return findLiveTurnInsertIndex(
+        timelineItems,
+        departingInterim.sessionId,
+        departingInterim.turn,
+        0,
+        departingInterim.startedAt ?? 0
+      );
+    }
+    return timelineItems.length;
+  }, [hasInlineLive, hasInlineDeparting, liveTurn, departingInterim, timelineItems]);
+
+  const handleDepartingSwap = useCallback(() => {
+    setHeldFinalMsgId(null);
+    onLayoutSettled?.();
+  }, [onLayoutSettled]);
+
+  const handleDepartingDone = useCallback(() => {
+    setHeldFinalMsgId(null);
+    setDepartingInterim(null);
+    onLayoutSettled?.();
+  }, [onLayoutSettled]);
 
   const liveTurnEl = hasInlineLive ? (
     <LiveTurnCard
@@ -383,24 +485,15 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
       liveTurn={liveTurn!}
       lang={lang}
       expanded={liveExpanded}
-      onToggle={() =>
-        setExpandedTurns((prev) => ({ ...prev, [liveKey]: !prev[liveKey] }))
-      }
+      onToggle={handleToggleLiveTurn}
     />
   ) : hasInlineDeparting ? (
     <DepartingInterimVapor
       key={departingInterim!.key}
       snapshot={departingInterim!}
       lang={lang}
-      onSwap={() => {
-        setHeldFinalMsgId(null);
-        onLayoutSettled?.();
-      }}
-      onDone={() => {
-        setHeldFinalMsgId(null);
-        setDepartingInterim(null);
-        onLayoutSettled?.();
-      }}
+      onSwap={handleDepartingSwap}
+      onDone={handleDepartingDone}
     />
   ) : hasInlineFallbackBusy && activeBot ? (
     <div className="live">
@@ -409,16 +502,41 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
     </div>
   ) : null;
 
-  let lastTs = 0;
+  const activeBotColor = useMemo(
+    () => (activeBot ? botColor(activeBot.id, bots) : undefined),
+    [activeBot, bots]
+  );
 
-  const reasonLabel = (reason?: string): string => {
-    const key = rotationReasonKey(reason);
-    if (key) return t(key);
-    return reason || t('ctxRotCleanStart');
-  };
+  const visibleEntries = useMemo(
+    () => (visibleStart > 0 ? timelineItems.slice(visibleStart) : timelineItems),
+    [timelineItems, visibleStart]
+  );
+
+  let lastTs = 0;
+  if (visibleStart > 0) {
+    for (let k = visibleStart - 1; k >= 0; k -= 1) {
+      const prevEntry = timelineItems[k];
+      if (
+        prevEntry.kind === 'msg' &&
+        prevEntry.msg.role === 'context_rotation' &&
+        !showContextStats &&
+        prevEntry.msg.rotation?.reason !== 'auto_compact'
+      ) {
+        continue;
+      }
+      const prevSrc = prevEntry.kind === 'collab' ? prevEntry.createdAt : prevEntry.msg.createdAt;
+      lastTs = Date.parse(prevSrc) || 0;
+      break;
+    }
+  }
 
   return (
-    <div ref={scrollRef} id={inDesktopSidebar ? undefined : 'scroll'} className="scroll" onScroll={onScroll}>
+    <div
+      ref={scrollRef}
+      id={inDesktopSidebar ? undefined : 'scroll'}
+      className="scroll"
+      onScroll={handleListScroll}
+    >
       <div ref={threadRef} id={inDesktopSidebar ? undefined : 'thread'} className="thread">
         {!activeBot ? (
           <div className="hello">
@@ -455,8 +573,20 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
           )
         ) : (
           <>
-            {timelineItems.map((entry, idx) => {
-              const liveBefore = liveTurnEl && idx === liveInsertIdx ? liveTurnEl : null;
+            {hiddenEarlierCount > 0 && (
+              <div className="chat-earlier-row">
+                <button type="button" className="chat-earlier-btn" onClick={expandEarlier}>
+                  {t('queueShowMore', { n: hiddenEarlierCount })}
+                </button>
+              </div>
+            )}
+            {visibleEntries.map((entry, localIdx) => {
+              const globalIdx = visibleStart + localIdx;
+              const liveBefore =
+                liveTurnEl &&
+                (globalIdx === liveInsertIdx || (localIdx === 0 && liveInsertIdx < visibleStart))
+                  ? liveTurnEl
+                  : null;
               if (
                 entry.kind === 'msg' &&
                 entry.msg.role === 'context_rotation' &&
@@ -467,58 +597,40 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
               }
               const stampSource = entry.kind === 'collab' ? entry.createdAt : entry.msg.createdAt;
               const ts = Date.parse(stampSource) || 0;
-              let stampEl: React.ReactNode = null;
-              if (!lastTs || ts - lastTs > 300000) {
-                const lbl = formatStamp(stampSource, lang);
-                if (lbl) stampEl = <div className="stamp">{lbl}</div>;
-              }
+              const showStamp = !lastTs || ts - lastTs > 300000;
               lastTs = ts;
 
               if (entry.kind === 'collab') {
                 const peerBot = bots.find((b) => b.id === entry.peerId);
                 const peerName = peerBot?.name || entry.peerId || 'Bot';
-                const fresh = entry.items.some((item) => !seenIds.has(item.id)) ? ' fresh' : '';
+                const peerColor = entry.peerId ? botColor(entry.peerId, bots) : undefined;
+                const freshClass = entry.items.some((item) => !seenIds.has(item.id)) ? ' fresh' : '';
+                const midsAttr = entry.items.map((item) => item.id).join(' ');
                 return (
                   <React.Fragment key={entry.id}>
                     {liveBefore}
-                    {stampEl}
-                    <div
-                      className={`msg bot collab-row${fresh}`}
-                      data-mids={entry.items.map((item) => item.id).join(' ')}
-                    >
-                      <button
-                        type="button"
-                        className="collab-chip"
-                        style={
-                          entry.peerId
-                            ? ({ '--bot-accent': botColor(entry.peerId, bots) } as React.CSSProperties)
-                            : undefined
-                        }
-                        onClick={() => entry.peerId && onOpenCollab?.(entry.peerId)}
-                      >
-                        <BotAvatar id={entry.peerId} bots={bots} />
-                        <span className="collab-chip-txt">
-                          {t('collabWith', { peer: peerName })} · {t('collabCount', { count: entry.items.length })}
-                        </span>
-                        <svg
-                          className="collab-chip-chev"
-                          viewBox="0 0 24 24"
-                          fill="none"
-                          stroke="currentColor"
-                          strokeWidth="2.2"
-                          strokeLinecap="round"
-                          strokeLinejoin="round"
-                        >
-                          <path d="m9 18 6-6-6-6" />
-                        </svg>
-                      </button>
-                    </div>
+                    <CollabRow
+                      peerId={entry.peerId}
+                      peerName={peerName}
+                      peerColor={peerColor}
+                      peerAvatar={peerBot?.avatar}
+                      midsAttr={midsAttr}
+                      itemCount={entry.items.length}
+                      createdAt={entry.createdAt}
+                      showStamp={showStamp}
+                      freshClass={freshClass}
+                      lang={lang}
+                      onOpenCollab={onOpenCollab}
+                    />
                   </React.Fragment>
                 );
               }
 
               const m = entry.msg;
-              const fresh = seamlessFinalIdsRef.current.has(m.id)
+              if (m.role === 'assistant' && heldFinalMsgId && m.id === heldFinalMsgId && departingInterim) {
+                return liveBefore;
+              }
+              const freshClass = seamlessFinalIdsRef.current.has(m.id)
                 ? ''
                 : settledFinalIdsRef.current.has(m.id) && !seenIds.has(m.id)
                   ? ' settled-enter'
@@ -526,476 +638,53 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
                     ? ''
                     : ' fresh';
 
-              if (m.role === 'context_rotation') {
-                const rot = m.rotation;
-                const isAutoCompact = rot?.reason === 'auto_compact';
-                const fromStr = rot ? formatTokenCount(rot.prevContextTokens) : '';
-                const hasAfter = Boolean(rot && rot.actualFirstTurnContextTokens > 0);
-                const toStr = rot
-                  ? hasAfter
-                    ? formatTokenCount(rot.actualFirstTurnContextTokens)
-                    : `~${formatTokenCount(rot.estSeedTokens)}`
-                  : '';
-                let summaryText = m.text || t('ctxRotCleanStart');
-                let savedBadge = '';
-                if (rot) {
-                  if (isAutoCompact) {
-                    summaryText = hasAfter
-                      ? t('ctxCompactDividerSummary', { from: fromStr, to: toStr })
-                      : t('ctxCompactDividerPending', { from: fromStr });
-                    if (hasAfter && rot.savedTokens > 0) {
-                      savedBadge = `-${formatTokenCount(rot.savedTokens)}`;
-                    }
-                  } else {
-                    summaryText =
-                      hasAfter && rot.savedTokens > 0
-                        ? t('ctxRotDividerSummarySaved', {
-                            from: fromStr,
-                            to: toStr,
-                            saved: formatTokenCount(rot.savedTokens),
-                          })
-                        : t('ctxRotDividerSummary', { from: fromStr, to: toStr });
-                  }
-                }
-                const hitProbPct = rot ? clampPercent(rot.hitProb) : null;
-                const modelLabel = rot ? [rot.harness, rot.model].filter(Boolean).join(' · ') : '';
-                return (
-                  <React.Fragment key={m.id}>
-                    {liveBefore}
-                    {stampEl}
-                    <div className={`msg sys ctx-rot-row${fresh}`}>
-                      <details className="ctx-rot-divider">
-                        <summary className="ctx-rot-summary">
-                          <span className="ctx-rot-pill">
-                            <span>{summaryText}</span>
-                            {savedBadge && (
-                              <span className="ctx-rot-saved-inline">{savedBadge}</span>
-                            )}
-                            <svg
-                              className="ctx-rot-chev"
-                              viewBox="0 0 24 24"
-                              fill="none"
-                              stroke="currentColor"
-                              strokeWidth="2.2"
-                              strokeLinecap="round"
-                              strokeLinejoin="round"
-                            >
-                              <path d="m9 18 6-6-6-6" />
-                            </svg>
-                          </span>
-                        </summary>
-                        {rot && (
-                          <div className="ctx-rot-body">
-                            <dl className="ctx-rot-grid">
-                              <div>
-                                <dt>{t('ctxRotFieldReason')}</dt>
-                                <dd>{reasonLabel(rot.reason)}</dd>
-                              </div>
-                              {isAutoCompact ? (
-                                <>
-                                  <div>
-                                    <dt>{t('ctxRotFieldContext')}</dt>
-                                    <dd>{hasAfter ? `${fromStr} → ${toStr}` : fromStr}</dd>
-                                  </div>
-                                  {rot.savedTokens > 0 && (
-                                    <div>
-                                      <dt>{t('ctxRotFieldSaved')}</dt>
-                                      <dd>
-                                        <span className="mp ctx-rot-saved">
-                                          -{formatTokenCount(rot.savedTokens)}
-                                        </span>
-                                      </dd>
-                                    </div>
-                                  )}
-                                  {modelLabel && (
-                                    <div>
-                                      <dt>{t('ctxRotFieldModel')}</dt>
-                                      <dd>{modelLabel}</dd>
-                                    </div>
-                                  )}
-                                </>
-                              ) : (
-                                <>
-                                  <div>
-                                    <dt>{t('ctxRotFieldIdleTtl')}</dt>
-                                    <dd>
-                                      {formatDurationSec(rot.idleSec)} / {formatDurationSec(rot.effectiveTtlSec)}
-                                    </dd>
-                                  </div>
-                                  {hitProbPct !== null && (
-                                    <div>
-                                      <dt>{t('ctxRotFieldHitProb')}</dt>
-                                      <dd>{hitProbPct}%</dd>
-                                    </div>
-                                  )}
-                                  <div>
-                                    <dt>{t('ctxRotFieldSeed')}</dt>
-                                    <dd>
-                                      {t('ctxRotSeedMeta', {
-                                        msgs: rot.seedMessages,
-                                        chars: formatTokenCount(rot.seedChars),
-                                      })}
-                                    </dd>
-                                  </div>
-                                  <div>
-                                    <dt>{t('ctxRotFieldMemory')}</dt>
-                                    <dd>
-                                      {t('ctxRotMemChars', {
-                                        chars: formatTokenCount(rot.memorySnapshotChars),
-                                      })}
-                                    </dd>
-                                  </div>
-                                </>
-                              )}
-                            </dl>
-                          </div>
-                        )}
-                      </details>
-                    </div>
-                  </React.Fragment>
-                );
-              }
-
-              const toolCount = countToolCalls(m.tools);
-              const durText = formatDurationMs(m.durationMs);
-              const baseFoot = [
-                formatClockTime(m.createdAt),
-                toolCount > 0 ? t('msgToolCalls', { count: toolCount }) : '',
-                durText ? t('msgDuration', { dur: durText }) : '',
-              ]
-                .filter(Boolean)
-                .join(' · ');
-
-              const ctxParts: string[] = [];
-              if (showContextStats) {
-                if ((m.contextTokens || 0) > 0) {
-                  ctxParts.push(t('msgCtxTokens', { tokens: formatTokenCount(m.contextTokens) }));
-                }
-                const hitPct = clampPercent(m.cacheHitRate);
-                if (hitPct !== null) {
-                  ctxParts.push(hitPct > 0 ? t('msgCacheHitPct', { pct: hitPct }) : t('msgCacheCold'));
-                }
-              }
-              const ctxFoot = ctxParts.join(' · ');
-              const costFoot = m.costUsd ? `$${Number(m.costUsd).toFixed(4)}` : '';
-
-              const mediaEl = (
-                <MessageAttachments media={m.media} lang={lang} onPreviewImage={onPreviewImage} />
-              );
-
-              let body: React.ReactNode;
-              if (m.role === 'user') {
-                const via =
-                  m.from && !['web', 'user', 'cli'].includes(m.from) ? (
-                    <div className="label">{t('fromLabel', { from: m.from })}</div>
-                  ) : null;
-                const userImages = (m.media || []).filter(isImageMedia);
-                const userFiles = (m.media || []).filter((x) => !isImageMedia(x));
-                const hasText = Boolean(m.text && m.text.trim());
-                const showBubble = hasText || userFiles.length > 0;
-                body = (
-                  <div className={`msg me${fresh}`}>
-                    {via}
-                    <UserImageThumbs
-                      media={m.media}
-                      lang={lang}
-                      align="end"
-                      onPreviewImage={onPreviewImage}
-                    />
-                    {showBubble && (
-                      <div className="bubble">
-                        {hasText ? (
-                          userImages.length > 0 ? (
-                            <UserMessageText
-                              text={m.text}
-                              media={m.media}
-                              lang={lang}
-                              onPreviewImage={onPreviewImage}
-                            />
-                          ) : (
-                            <div
-                              dangerouslySetInnerHTML={{
-                                __html: renderMarkdownHtml(m.text, t('copy'), {
-                                  details: t('mdDetails'),
-                                  image: t('mdImage'),
-                                  run: canUseTerminal ? t('terminalRun') : undefined,
-                                }),
-                              }}
-                            />
-                          )
-                        ) : null}
-                        {userFiles.length > 0 && (
-                          <MessageAttachments
-                            media={userFiles}
-                            hideImages
-                            lang={lang}
-                            onPreviewImage={onPreviewImage}
-                          />
-                        )}
-                      </div>
-                    )}
-                    <div className={`msg-steer-status${m.botReadAt ? ' is-read' : ''}`}>
-                      {m.botReadAt && (
-                        <svg
-                          viewBox="0 0 24 24"
-                          fill="none"
-                          stroke="currentColor"
-                          strokeWidth="2"
-                          strokeLinecap="round"
-                          strokeLinejoin="round"
-                          aria-hidden="true"
-                        >
-                          <path d="M5 13l4.5 4.5L19 8" />
-                        </svg>
-                      )}
-                      <span>
-                        {m.botReadAt
-                          ? t('queueSteerRead')
-                          : m.steered
-                            ? t('queueSteerUnread')
-                            : t('msgBotUnread')}
-                      </span>
-                    </div>
-                  </div>
-                );
-              } else if (m.role === 'assistant') {
-                if (heldFinalMsgId && m.id === heldFinalMsgId && departingInterim) {
-                  return null;
-                }
-                const rt =
-                  m.from && m.from.startsWith('routine:') ? (
-                    <div className="label">{t('routineReceiptFrom', { name: m.from.slice(8) })}</div>
-                  ) : null;
-                const taskStage =
-                  m.stage &&
-                  m.stage.kind === 'task' &&
+              const isStageRow = m.role === 'stage' && Boolean(m.stage);
+              const isCardRow = m.role === 'card' && Boolean(m.card);
+              const isSubStageRow =
+                isStageRow &&
+                ((m.stage!.kind === 'task' && Boolean(m.stage!.taskId)) ||
+                  (m.stage!.kind === 'ripple' && Boolean(m.stage!.rippleId)));
+              const hasStageTask = Boolean(
+                m.role === 'assistant' &&
+                  m.stage?.kind === 'task' &&
                   m.stage.taskId &&
-                  !stageTaskIds.has(m.stage.taskId)
-                    ? m.stage
-                    : null;
-                const taskStageStatus = taskStage?.subtitle || 'completed';
-                const taskStageStatusKey = `taskStatus_${taskStageStatus}`;
-                const taskStageStatusLabel =
-                  translate(lang, taskStageStatusKey) === taskStageStatusKey
-                    ? taskStageStatus
-                    : t(taskStageStatusKey);
-                body = (
-                  <div className={`msg bot${fresh}`}>
-                    {rt}
-                    <div className="bubble">
-                      {m.text ? (
-                        <div
-                          dangerouslySetInnerHTML={{
-                            __html: renderMarkdownHtml(m.text, t('copy'), {
-                              details: t('mdDetails'),
-                              image: t('mdImage'),
-                              run: canUseTerminal ? t('terminalRun') : undefined,
-                            }),
-                          }}
-                        />
-                      ) : null}
-                      {mediaEl}
-                      {taskStage && (
-                        <button
-                          type="button"
-                          className="msg-task-footer"
-                          onClick={() => onOpenStageRef?.(taskStage)}
-                        >
-                          <span className="msg-task-footer-main">
-                            <BotAvatar
-                              id={`${activeBot.id}:${taskStage.taskId}`}
-                              bots={bots}
-                              subBot
-                              parentBotId={activeBot.id}
-                              className="msg-task-footer-av"
-                            />
-                            <span className="msg-task-footer-title">
-                              {taskStage.title || taskStage.taskId}
-                            </span>
-                            <span className={`task-pill ${taskStatusTone(taskStageStatus)}`}>
-                              {taskStageStatusLabel}
-                            </span>
-                          </span>
-                          <span className="msg-task-footer-open">
-                            {t('stageOpenAction')} ›
-                          </span>
-                        </button>
-                      )}
-                    </div>
-                    {(baseFoot || ctxFoot || costFoot) && (
-                      <div className="foot">
-                        {baseFoot}
-                        {ctxFoot && (
-                          <span className="foot-ctx">
-                            {baseFoot ? ' · ' : ''}
-                            {ctxFoot}
-                          </span>
-                        )}
-                        {costFoot && (
-                          <span>
-                            {baseFoot || ctxFoot ? ' · ' : ''}
-                            {costFoot}
-                          </span>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                );
-              } else if (m.role === 'agent_reply') {
-                const tools = m.tools?.filter(Boolean) || [];
-                const semanticSummary = formatToolSummary(tools, t);
-                const summaryDur = (m.durationMs || 0) >= 1000 ? durText : '';
-                const summaryMeta = [
-                  !semanticSummary && toolCount > 0 ? t('msgToolCalls', { count: toolCount }) : '',
-                  summaryDur,
-                ]
-                  .filter(Boolean)
-                  .join(' · ');
-                const isReplyOpen = Boolean(expandedReplies[m.id]);
-                body = (
-                  <div className={`msg bot agent-reply-row${fresh}`}>
-                    <details className="agent-reply-card" open={isReplyOpen}>
-                      <summary
-                        className="agent-reply-summary"
-                        onClick={(e) => {
-                          e.preventDefault();
-                          setExpandedReplies((prev) => ({ ...prev, [m.id]: !prev[m.id] }));
-                        }}
-                      >
-                        <svg
-                          className="agent-reply-chev"
-                          viewBox="0 0 24 24"
-                          fill="none"
-                          stroke="currentColor"
-                          strokeWidth="2.2"
-                          strokeLinecap="round"
-                          strokeLinejoin="round"
-                          aria-hidden="true"
-                        >
-                          <path d="m9 18 6-6-6-6" />
-                        </svg>
-                        <span className="agent-reply-label">
-                          {semanticSummary || t('agentReplyLabel')}
-                        </span>
-                        {summaryMeta && (
-                          <span className="agent-reply-meta">{`· ${summaryMeta}`}</span>
-                        )}
-                      </summary>
-                      <div className="agent-reply-body">
-                        {m.text ? (
-                          <div
-                            className="agent-reply-content"
-                            dangerouslySetInnerHTML={{
-                              __html: renderMarkdownHtml(m.text, t('copy'), {
-                                details: t('mdDetails'),
-                                image: t('mdImage'),
-                                run: canUseTerminal ? t('terminalRun') : undefined,
-                              }),
-                            }}
-                          />
-                        ) : null}
-                        {mediaEl}
-                        {tools.length > 0 && (
-                          <div className="agent-reply-tools">
-                            {tools.map((tool, idx) => (
-                              <span key={`${tool}-${idx}`} className="agent-reply-tool">
-                                {normalizeToolLabel(tool)}
-                              </span>
-                            ))}
-                          </div>
-                        )}
-                        {(baseFoot || ctxFoot || costFoot) && (
-                          <div className="agent-reply-foot">
-                            {baseFoot}
-                            {ctxFoot && (
-                              <span className="foot-ctx">
-                                {baseFoot ? ' · ' : ''}
-                                {ctxFoot}
-                              </span>
-                            )}
-                            {costFoot && (
-                              <span>
-                                {baseFoot || ctxFoot ? ' · ' : ''}
-                                {costFoot}
-                              </span>
-                            )}
-                          </div>
-                        )}
-                      </div>
-                    </details>
-                  </div>
-                );
-              } else if (m.role === 'stage' && m.stage) {
-                const isSubCard =
-                  (m.stage.kind === 'task' && Boolean(m.stage.taskId)) ||
-                  (m.stage.kind === 'ripple' && Boolean(m.stage.rippleId));
-                body = (
-                  <div className={`msg bot stage-jump-row${fresh}`}>
-                    {isSubCard ? (
-                      <SubBotCard
-                        botId={activeBot.id}
-                        bots={bots}
-                        stageRef={m.stage}
-                        task={m.stage.taskId ? taskById.get(m.stage.taskId) : undefined}
-                        ripple={m.stage.rippleId ? rippleById.get(m.stage.rippleId) : undefined}
-                        tasks={tasks}
-                        taskToolMap={taskToolMap}
-                        lang={lang}
-                        onOpenStageRef={onOpenStageRef}
-                        onInspectTask={onInspectTask}
-                        onInspectRipple={onInspectRipple}
-                        onCloseRipple={onCloseRipple}
-                      />
-                    ) : (
-                      <StageJumpCard
-                        stageRef={m.stage}
-                        lang={lang}
-                        onOpen={(ref) => onOpenStageRef?.(ref)}
-                      />
-                    )}
-                  </div>
-                );
-              } else if (m.role === 'card' && m.card) {
-                body = (
-                  <div className={`msg bot ac-card-row${fresh}`}>
-                    <ActionCard
-                      card={m.card}
-                      lang={lang}
-                      onRespond={onRespondCard}
-                      settings={settings}
-                      harnesses={harnesses}
-                      models={models}
-                      modelNames={modelNames}
-                      onLoadModels={onLoadModels}
-                    />
-                  </div>
-                );
-              } else if (m.from === 'error') {
-                body = (
-                  <div className={`msg sys err-row${fresh}`}>
-                    <ChatErrorCard text={m.text} lang={lang} />
-                  </div>
-                );
-              } else {
-                const cls = m.from === 'command' ? 'cmd' : '';
-                body = (
-                  <div className={`msg sys ${cls}${fresh}`}>
-                    {cls === 'cmd' ? (
-                      <div className="bubble">{m.text}</div>
-                    ) : (
-                      <div className="sys-t">{m.text}</div>
-                    )}
-                  </div>
-                );
-              }
+                  stageTaskIds.has(m.stage.taskId)
+              );
 
               return (
                 <React.Fragment key={m.id}>
                   {liveBefore}
-                  {stampEl}
-                  {React.isValidElement<{ 'data-mid'?: string }>(body)
-                    ? React.cloneElement(body, { 'data-mid': m.id })
-                    : body}
+                  <MessageRow
+                    msg={m}
+                    showStamp={showStamp}
+                    freshClass={freshClass}
+                    activeBotId={activeBot.id}
+                    activeBotColor={activeBotColor}
+                    showContextStats={showContextStats}
+                    canUseTerminal={canUseTerminal}
+                    lang={lang}
+                    isReplyOpen={m.role === 'agent_reply' ? Boolean(expandedReplies[m.id]) : false}
+                    hasStageTask={hasStageTask}
+                    onToggleReply={handleToggleReply}
+                    onPreviewImage={onPreviewImage}
+                    onOpenStageRef={onOpenStageRef}
+                    bots={isSubStageRow ? bots : undefined}
+                    stageTask={isSubStageRow && m.stage?.taskId ? taskById.get(m.stage.taskId) : undefined}
+                    stageRipple={
+                      isSubStageRow && m.stage?.rippleId ? rippleById.get(m.stage.rippleId) : undefined
+                    }
+                    tasks={isSubStageRow ? tasks : undefined}
+                    taskToolMap={isSubStageRow ? taskToolMap : undefined}
+                    onInspectTask={isSubStageRow ? onInspectTask : undefined}
+                    onInspectRipple={isSubStageRow ? onInspectRipple : undefined}
+                    onCloseRipple={isSubStageRow ? onCloseRipple : undefined}
+                    onRespondCard={isCardRow ? onRespondCard : undefined}
+                    settings={isCardRow ? settings : undefined}
+                    harnesses={isCardRow ? harnesses : undefined}
+                    models={isCardRow ? models : undefined}
+                    modelNames={isCardRow ? modelNames : undefined}
+                    onLoadModels={isCardRow ? onLoadModels : undefined}
+                  />
                 </React.Fragment>
               );
             })}

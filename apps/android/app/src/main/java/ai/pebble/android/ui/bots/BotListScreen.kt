@@ -112,6 +112,11 @@ import kotlinx.coroutines.launch
 import androidx.compose.ui.res.painterResource
 import ai.pebble.android.ui.theme.PebbleIcons
 
+private val BotListPlacementSpring = spring<IntOffset>(
+    dampingRatio = 0.85f,
+    stiffness = Spring.StiffnessMediumLow,
+)
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun BotListScreen(
@@ -392,9 +397,10 @@ fun BotListScreen(
         expanded: Boolean,
         onDismiss: () -> Unit,
     ) {
+        if (!expanded) return
         val takeoverTargets = store.takeovers.map { it.target?.trim().orEmpty().ifEmpty { "local" } }.toSet()
         DropdownMenu(
-            expanded = expanded,
+            expanded = true,
             onDismissRequest = onDismiss,
             containerColor = p.card,
         ) {
@@ -502,54 +508,56 @@ fun BotListScreen(
                     modifier = Modifier.size(scaledIconDp(20.dp)),
                 )
             }
-            DropdownMenu(
-                expanded = sortMenuOpen,
-                onDismissRequest = { sortMenuOpen = false },
-                containerColor = p.card,
-            ) {
-                DropdownMenuItem(
-                    text = { Text(store.t("sortByRecent"), color = p.text) },
-                    trailingIcon = {
-                        if (store.sortMode == BotSortMode.RECENT) {
-                            Icon(painterResource(PebbleIcons.Check), contentDescription = null, tint = p.accent, modifier = Modifier.size(scaledIconDp(16.dp)))
-                        }
-                    },
-                    onClick = {
-                        store.updateSortMode(BotSortMode.RECENT)
-                        sortMenuOpen = false
-                    },
-                )
-                DropdownMenuItem(
-                    text = { Text(store.t("sortManual"), color = p.text) },
-                    trailingIcon = {
-                        if (store.sortMode == BotSortMode.MANUAL) {
-                            Icon(painterResource(PebbleIcons.Check), contentDescription = null, tint = p.accent, modifier = Modifier.size(scaledIconDp(16.dp)))
-                        }
-                    },
-                    onClick = {
-                        store.updateSortMode(BotSortMode.MANUAL)
-                        sortMenuOpen = false
-                    },
-                )
-                HorizontalDivider(color = p.s2)
-                DropdownMenuItem(
-                    text = { Text(store.t("botGroupNew"), color = p.text) },
-                    leadingIcon = {
-                        Icon(painterResource(PebbleIcons.Folder), contentDescription = null, tint = p.text2, modifier = Modifier.size(scaledIconDp(18.dp)))
-                    },
-                    onClick = {
-                        sortMenuOpen = false
-                        createGroupForBotId = null
-                        createGroupOpen = true
-                    },
-                )
+            if (sortMenuOpen) {
+                DropdownMenu(
+                    expanded = true,
+                    onDismissRequest = { sortMenuOpen = false },
+                    containerColor = p.card,
+                ) {
+                    DropdownMenuItem(
+                        text = { Text(store.t("sortByRecent"), color = p.text) },
+                        trailingIcon = {
+                            if (store.sortMode == BotSortMode.RECENT) {
+                                Icon(painterResource(PebbleIcons.Check), contentDescription = null, tint = p.accent, modifier = Modifier.size(scaledIconDp(16.dp)))
+                            }
+                        },
+                        onClick = {
+                            store.updateSortMode(BotSortMode.RECENT)
+                            sortMenuOpen = false
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text(store.t("sortManual"), color = p.text) },
+                        trailingIcon = {
+                            if (store.sortMode == BotSortMode.MANUAL) {
+                                Icon(painterResource(PebbleIcons.Check), contentDescription = null, tint = p.accent, modifier = Modifier.size(scaledIconDp(16.dp)))
+                            }
+                        },
+                        onClick = {
+                            store.updateSortMode(BotSortMode.MANUAL)
+                            sortMenuOpen = false
+                        },
+                    )
+                    HorizontalDivider(color = p.s2)
+                    DropdownMenuItem(
+                        text = { Text(store.t("botGroupNew"), color = p.text) },
+                        leadingIcon = {
+                            Icon(painterResource(PebbleIcons.Folder), contentDescription = null, tint = p.text2, modifier = Modifier.size(scaledIconDp(18.dp)))
+                        },
+                        onClick = {
+                            sortMenuOpen = false
+                            createGroupForBotId = null
+                            createGroupOpen = true
+                        },
+                    )
+                }
             }
         }
     }
 
     fun LazyListScope.botListItems(includeSearchBar: Boolean) {
         if (includeSearchBar) {
-            item(key = "search_bar") {
+            item(key = "search_bar", contentType = "search_bar") {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -563,7 +571,7 @@ fun BotListScreen(
             }
         }
         if (store.connState == ConnState.CONNECTING || store.connState == ConnState.ERROR) {
-            item(key = "connection_notice") {
+            item(key = "connection_notice", contentType = "banner") {
                 val isErr = store.connState == ConnState.ERROR
                 Surface(
                     color = if (isErr) p.pink else p.s1,
@@ -651,7 +659,7 @@ fun BotListScreen(
             }
         }
         if (store.showCompatBanner) {
-            item(key = "compat_notice") {
+            item(key = "compat_notice", contentType = "banner") {
                 val req = store.isClientUpgradeRequired
                 Surface(
                     color = if (req) p.pink else p.s1,
@@ -689,7 +697,7 @@ fun BotListScreen(
         if (store.showUpdateBanner) {
             val latest = store.updateStatus?.latest
             val ver = latest?.tag?.takeIf { it.isNotBlank() } ?: "v${latest?.version.orEmpty()}"
-            item(key = "update_notice") {
+            item(key = "update_notice", contentType = "banner") {
                 Surface(
                     color = p.s1,
                     shape = PebbleDimens.rowShape,
@@ -732,7 +740,7 @@ fun BotListScreen(
 
         val totalRoutineErrs = store.totalRoutineErrors
         if (totalRoutineErrs > 0) {
-            item(key = "routine_errors_notice") {
+            item(key = "routine_errors_notice", contentType = "banner") {
                 Surface(
                     color = p.pink,
                     shape = PebbleDimens.rowShape,
@@ -771,7 +779,7 @@ fun BotListScreen(
             val botLabel = to.botName.orEmpty().trim()
             val titleText = if (botLabel.isEmpty()) store.t("takeoverTitle") else "${store.t("takeoverTitle")} · $botLabel"
             val reasonText = to.reason.orEmpty().trim()
-            item(key = "takeover_${to.id}") {
+            item(key = "takeover_${to.id}", contentType = "banner") {
                 Surface(
                     color = p.s1,
                     shape = PebbleDimens.rowShape,
@@ -826,10 +834,6 @@ fun BotListScreen(
         }
 
         val showConnBanner = store.connState == ConnState.CONNECTING || store.connState == ConnState.ERROR
-        val placementSpring = spring<IntOffset>(
-            dampingRatio = 0.85f,
-            stiffness = Spring.StiffnessMediumLow,
-        )
 
         fun LazyListScope.emitBotRow(
             itemKey: String,
@@ -837,7 +841,7 @@ fun BotListScreen(
             pinned: Boolean,
             draggable: Boolean,
         ) {
-            item(key = itemKey) {
+            item(key = itemKey, contentType = "bot_row") {
                 val bot = entry.bot
                 val isUnread = (store.unread[bot.id] ?: 0) > 0
                 val parentSelected = !compact && selectedBotId == bot.id
@@ -879,7 +883,7 @@ fun BotListScreen(
                         }
                     } else null,
                     modifier = Modifier
-                        .animateItem(placementSpec = placementSpring)
+                        .animateItem(placementSpec = BotListPlacementSpring)
                         .zIndex(if (isDragging) 2f else 0f)
                         .graphicsLayer {
                             if (isDragging) {
@@ -895,7 +899,7 @@ fun BotListScreen(
 
         if (resolved.isEmpty) {
             if (query.isNotEmpty() || !showConnBanner) {
-                item(key = "empty") {
+                item(key = "empty", contentType = "empty") {
                     val emptyText = when {
                         query.isNotEmpty() -> store.t("noMatchedBots")
                         store.connState == ConnState.CONNECTING -> store.t("connectingHost")
@@ -943,8 +947,8 @@ fun BotListScreen(
                 )
             }
             if (resolved.showPinnedDivider) {
-                item(key = "pinned_divider") {
-                    BotListPinnedDivider(modifier = Modifier.animateItem(placementSpec = placementSpring))
+                item(key = "pinned_divider", contentType = "pinned_divider") {
+                    BotListPinnedDivider(modifier = Modifier.animateItem(placementSpec = BotListPlacementSpring))
                 }
             }
             if (store.sortMode == BotSortMode.RECENT) {
@@ -971,7 +975,7 @@ fun BotListScreen(
                             val group = manualItem.group
                             val members = manualItem.members
                             val headerKey = "group_${group.id}"
-                            item(key = headerKey) {
+                            item(key = headerKey, contentType = "group_header") {
                                 val isDragging = draggingKey == headerKey
                                 BotGroupHeaderRow(
                                     store = store,
@@ -995,7 +999,7 @@ fun BotListScreen(
                                     onDragEnd = { handleDragEnd() },
                                     modifier = Modifier
                                         .padding(top = 4.dp)
-                                        .animateItem(placementSpec = placementSpring)
+                                        .animateItem(placementSpec = BotListPlacementSpring)
                                         .zIndex(if (isDragging) 2f else 0f)
                                         .graphicsLayer {
                                             if (isDragging) {
@@ -1009,11 +1013,11 @@ fun BotListScreen(
                             }
                             if (!group.collapsed) {
                                 if (members.isEmpty()) {
-                                    item(key = "group_empty_${group.id}") {
+                                    item(key = "group_empty_${group.id}", contentType = "group_empty") {
                                         BotGroupEmptyDropRow(
                                             hint = store.t("botGroupEmptyHint"),
                                             isDropTarget = dropTargetGroupId == group.id,
-                                            modifier = Modifier.animateItem(placementSpec = placementSpring),
+                                            modifier = Modifier.animateItem(placementSpec = BotListPlacementSpring),
                                         )
                                     }
                                 } else {
@@ -1188,7 +1192,7 @@ fun BotListScreen(
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     botListItems(includeSearchBar = false)
-                    item(key = "bottom_spacer") {
+                    item(key = "bottom_spacer", contentType = "spacer") {
                         Spacer(Modifier.height(8.dp))
                     }
                 }
@@ -1304,6 +1308,12 @@ private fun BotListRow(
         lastMsg != null -> p.text2
         else -> p.mute
     }
+    val lastMsgPreview = remember(lastMsg, store.langRevision) {
+        lastMsg?.let { formatLastMessagePreview(it) { key -> store.t(key) } }.orEmpty()
+    }
+    val shortTime = remember(lastMsg?.createdAt, store.langRevision) {
+        formatShortTime(lastMsg?.createdAt)
+    }
     val preview = when {
         hasTakeover -> store.t("takeoverWaitingBadge")
         hasSecret -> store.t("secretWaitingBadge")
@@ -1316,7 +1326,7 @@ private fun BotListRow(
             else -> store.t("processing")
         }
         bot.routineErrorCount > 0 -> store.t("rtBannerErrors", mapOf("n" to bot.routineErrorCount))
-        lastMsg != null -> formatLastMessagePreview(lastMsg) { store.t(it) }
+        lastMsg != null -> lastMsgPreview
         else -> bot.description.orEmpty()
     }
 
@@ -1374,7 +1384,7 @@ private fun BotListRow(
                         }
                     }
                     Text(
-                        text = formatShortTime(lastMsg?.createdAt),
+                        text = shortTime,
                         color = p.mute,
                         fontSize = PebbleFont.caption,
                         style = TextStyle(fontFeatureSettings = "tnum"),
@@ -1419,53 +1429,55 @@ private fun BotListRow(
             }
         }
 
-        DropdownMenu(
-            expanded = menuOpen,
-            onDismissRequest = { menuOpen = false },
-            containerColor = p.card,
-        ) {
-            DropdownMenuItem(
-                text = { Text(store.t(if (pinned) "unpinBot" else "pinBot"), color = p.text) },
-                leadingIcon = { Icon(painterResource(PebbleIcons.PushPin), contentDescription = null, tint = p.text2, modifier = Modifier.size(18.dp)) },
-                onClick = {
-                    menuOpen = false
-                    onTogglePin()
-                },
-            )
-            DropdownMenuItem(
-                text = { Text(store.t(if (isUnread) "markRead" else "markUnread"), color = p.text) },
-                leadingIcon = {
-                    Icon(painterResource(if (isUnread) PebbleIcons.MarkEmailRead else PebbleIcons.MarkEmailUnread),
-                        contentDescription = null,
-                        tint = p.text2,
-                        modifier = Modifier.size(18.dp),
-                    )
-                },
-                onClick = {
-                    menuOpen = false
-                    onToggleUnread()
-                },
-            )
-            DropdownMenuItem(
-                text = { Text(store.t("botGroupMoveTo"), color = p.text) },
-                leadingIcon = {
-                    Icon(painterResource(PebbleIcons.Folder), contentDescription = null, tint = p.text2, modifier = Modifier.size(18.dp))
-                },
-                onClick = {
-                    menuOpen = false
-                    onMoveToGroup()
-                },
-            )
-            if (onDelete != null) {
-                HorizontalDivider(color = p.s2)
+        if (menuOpen) {
+            DropdownMenu(
+                expanded = true,
+                onDismissRequest = { menuOpen = false },
+                containerColor = p.card,
+            ) {
                 DropdownMenuItem(
-                    text = { Text(store.t("delete"), color = p.danger) },
-                    leadingIcon = { Icon(painterResource(PebbleIcons.DeleteOutline), contentDescription = null, tint = p.danger, modifier = Modifier.size(18.dp)) },
+                    text = { Text(store.t(if (pinned) "unpinBot" else "pinBot"), color = p.text) },
+                    leadingIcon = { Icon(painterResource(PebbleIcons.PushPin), contentDescription = null, tint = p.text2, modifier = Modifier.size(18.dp)) },
                     onClick = {
                         menuOpen = false
-                        onDelete()
+                        onTogglePin()
                     },
                 )
+                DropdownMenuItem(
+                    text = { Text(store.t(if (isUnread) "markRead" else "markUnread"), color = p.text) },
+                    leadingIcon = {
+                        Icon(painterResource(if (isUnread) PebbleIcons.MarkEmailRead else PebbleIcons.MarkEmailUnread),
+                            contentDescription = null,
+                            tint = p.text2,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    },
+                    onClick = {
+                        menuOpen = false
+                        onToggleUnread()
+                    },
+                )
+                DropdownMenuItem(
+                    text = { Text(store.t("botGroupMoveTo"), color = p.text) },
+                    leadingIcon = {
+                        Icon(painterResource(PebbleIcons.Folder), contentDescription = null, tint = p.text2, modifier = Modifier.size(18.dp))
+                    },
+                    onClick = {
+                        menuOpen = false
+                        onMoveToGroup()
+                    },
+                )
+                if (onDelete != null) {
+                    HorizontalDivider(color = p.s2)
+                    DropdownMenuItem(
+                        text = { Text(store.t("delete"), color = p.danger) },
+                        leadingIcon = { Icon(painterResource(PebbleIcons.DeleteOutline), contentDescription = null, tint = p.danger, modifier = Modifier.size(18.dp)) },
+                        onClick = {
+                            menuOpen = false
+                            onDelete()
+                        },
+                    )
+                }
             }
         }
     }

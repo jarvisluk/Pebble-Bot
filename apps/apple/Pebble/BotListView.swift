@@ -237,12 +237,17 @@ struct BotListView: View {
             let t = (to.target ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             return t.isEmpty ? "local" : t
         })
+        var selfIds: Set<String> = []
+        selfIds.reserveCapacity(hub.desktopTargets.count)
+        for tr in hub.desktopTargets where hub.isSelfControlDesktopTarget(tr.id) {
+            selfIds.insert(tr.id)
+        }
         return hub.desktopTargets.sorted { a, b in
             let aTake = takeoverTargets.contains(a.id)
             let bTake = takeoverTargets.contains(b.id)
             if aTake != bTake { return aTake }
-            let aSelf = hub.isSelfControlDesktopTarget(a.id)
-            let bSelf = hub.isSelfControlDesktopTarget(b.id)
+            let aSelf = selfIds.contains(a.id)
+            let bSelf = selfIds.contains(b.id)
             if aSelf != bSelf { return !aSelf }
             return false
         }
@@ -254,9 +259,11 @@ struct BotListView: View {
             let t = (to.target ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             return t.isEmpty ? "local" : t
         })
-        ForEach(sortedDesktopTargets) { tr in
+        let targets = sortedDesktopTargets
+        let selfIds = Set(targets.compactMap { hub.isSelfControlDesktopTarget($0.id) ? $0.id : nil })
+        ForEach(targets) { tr in
             let base = hub.desktopTargetDisplayName(tr)
-            let label = hub.isSelfControlDesktopTarget(tr.id)
+            let label = selfIds.contains(tr.id)
                 ? "\(base) (\(hub.t("deskSelfControlTag")))"
                 : base
             Button {
@@ -1097,9 +1104,7 @@ struct BotRow: View {
                 return (hub.t("ctxCompactingStatus"), p.busyInk)
             }
             if bot.isBusy {
-                let activeTool = (hub.liveTurns[bot.id]?.lastTool ?? "").isEmpty
-                    ? (hub.tools[bot.id] ?? "")
-                    : (hub.liveTurns[bot.id]?.lastTool ?? "")
+                let activeTool = hub.botLiveChannel(bot.id).activeTool
                 if !activeTool.isEmpty {
                     return (hub.t("callingTool", ["tool": activeTool]), p.busyInk)
                 }

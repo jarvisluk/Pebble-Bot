@@ -5,7 +5,6 @@ import (
 	"bot-hub/internal/harness"
 	"bot-hub/internal/hub"
 	"context"
-	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
@@ -130,27 +129,24 @@ func (s *HTTPServer) handleBotMessages(w http.ResponseWriter, r *http.Request) {
 			limit = n
 		}
 	}
-	msgs, err := s.hub.Messages(botID, limit)
+	epoch, ver, err := s.hub.MessagesVersion(botID)
 	if err != nil {
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": err.Error()})
 		return
 	}
-	body, err := json.Marshal(map[string]any{"messages": msgs})
-	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
-		return
-	}
-	sum := sha256.Sum256(body)
-	etag := fmt.Sprintf(`"%x"`, sum[:16])
+	etag := fmt.Sprintf(`"m-%s-%s-%d-%d"`, botID, epoch, ver, limit)
 	w.Header().Set("ETag", etag)
 	w.Header().Set("Cache-Control", "no-cache")
 	if etagMatches(r.Header.Get("If-None-Match"), etag) {
 		w.WriteHeader(http.StatusNotModified)
 		return
 	}
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(body)
+	msgs, err := s.hub.Messages(botID, limit)
+	if err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"messages": msgs})
 }
 
 func (s *HTTPServer) handleBotCollabMessages(w http.ResponseWriter, r *http.Request) {

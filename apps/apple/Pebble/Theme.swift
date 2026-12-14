@@ -96,6 +96,13 @@ struct Palette {
         swipePinTint = dark ? Color(hex: "#3a3a3c") : Color(hex: "#171717")
     }
 
+    static let light = Palette(dark: false)
+    static let dark = Palette(dark: true)
+
+    static func resolved(dark: Bool) -> Palette {
+        dark ? .dark : .light
+    }
+
     func bot(_ id: String, _ index: Int, custom: String? = nil) -> (accent: Color, text: Color, soft: Color) {
         let hex = botColorHex(id, index, custom: custom)
         let softHex = dark ? mixHex(hex, "#141416", 0.34) : mixHex(hex, "#ffffff", 0.24)
@@ -112,7 +119,7 @@ struct Palette {
 }
 
 private struct PaletteKey: EnvironmentKey {
-    static let defaultValue = Palette(dark: false)
+    static let defaultValue = Palette.light
 }
 
 extension EnvironmentValues {

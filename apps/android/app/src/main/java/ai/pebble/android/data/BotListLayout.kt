@@ -1,5 +1,6 @@
 package ai.pebble.android.data
 
+import androidx.compose.runtime.Immutable
 import kotlinx.serialization.Serializable
 import java.util.UUID
 
@@ -27,6 +28,7 @@ data class BotManualEntry(
     }
 }
 
+@Immutable
 data class ResolvedBotItem(
     val rawIndex: Int,
     val bot: BotStatus,
@@ -34,13 +36,16 @@ data class ResolvedBotItem(
     val id: String get() = bot.id
 }
 
+@Immutable
 sealed interface ResolvedManualItem {
     val key: String
 
+    @Immutable
     data class BotEntry(val item: ResolvedBotItem) : ResolvedManualItem {
         override val key: String get() = "bot:${item.id}"
     }
 
+    @Immutable
     data class GroupEntry(
         val group: BotGroup,
         val members: List<ResolvedBotItem>,
@@ -49,6 +54,7 @@ sealed interface ResolvedManualItem {
     }
 }
 
+@Immutable
 data class ResolvedBotList(
     val pinned: List<ResolvedBotItem> = emptyList(),
     val recentUnpinned: List<ResolvedBotItem> = emptyList(),

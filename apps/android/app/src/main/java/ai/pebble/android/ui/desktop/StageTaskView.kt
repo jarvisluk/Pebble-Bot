@@ -62,6 +62,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -84,7 +85,9 @@ import ai.pebble.android.data.BotStatus
 import androidx.compose.runtime.snapshotFlow
 import ai.pebble.android.data.BotTask
 import ai.pebble.android.data.BotTaskEvent
+import ai.pebble.android.data.chatDraftSyncToken
 import ai.pebble.android.data.getChatDraft
+import ai.pebble.android.data.chatDraftSyncToken
 import ai.pebble.android.data.getChatDraftAttachments
 import ai.pebble.android.data.setChatDraft
 import ai.pebble.android.data.setChatDraftAttachments
@@ -155,6 +158,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import java.util.Locale
 
+@Immutable
 internal data class SubBotStepEntry(
     val seq: Long,
     val toolName: String?,
@@ -162,10 +166,12 @@ internal data class SubBotStepEntry(
     val createdAt: String?,
 )
 
+@Immutable
 internal sealed interface SubBotStreamItem {
     val id: String
     val createdAt: String?
 
+    @Immutable
     data class UserMsg(
         override val id: String,
         val text: String,
@@ -176,6 +182,7 @@ internal sealed interface SubBotStreamItem {
         val botReadAt: String = "",
     ) : SubBotStreamItem
 
+    @Immutable
     data class AssistantMsg(
         override val id: String,
         val text: String,
@@ -183,6 +190,7 @@ internal sealed interface SubBotStreamItem {
         override val createdAt: String?,
     ) : SubBotStreamItem
 
+    @Immutable
     data class StepsGroup(
         override val id: String,
         val tools: List<String>,
@@ -190,6 +198,7 @@ internal sealed interface SubBotStreamItem {
         override val createdAt: String?,
     ) : SubBotStreamItem
 
+    @Immutable
     data class ErrorItem(
         override val id: String,
         val text: String,
@@ -219,7 +228,6 @@ internal fun StageTaskView(
     var fallbackTask by remember(botId, taskId) { mutableStateOf<BotTask?>(null) }
     val draftKey = taskDraftKey(taskId)
     val textFieldState = remember(draftKey) { TextFieldState(initialText = store.getChatDraft(draftKey)) }
-    val input = textFieldState.text.toString()
     var sending by remember(botId, taskId) { mutableStateOf(false) }
     var cancelling by remember(botId, taskId) { mutableStateOf(false) }
     var resolvingTakeover by remember(botId, taskId) { mutableStateOf(false) }
@@ -242,7 +250,6 @@ internal fun StageTaskView(
     var commands by remember(botId) { mutableStateOf<List<SlashCommandItem>>(emptyList()) }
     var mentions by remember(botId, taskId) { mutableStateOf<List<MentionCandidate>>(emptyList()) }
     var dismissedForText by remember(botId, taskId) { mutableStateOf<String?>(null) }
-    val acDismissed = dismissedForText == input
     val pendingAttachments = remember(draftKey) {
         mutableStateListOf<PendingAttachment>().apply {
             addAll(store.getChatDraftAttachments(draftKey))
@@ -253,8 +260,9 @@ internal fun StageTaskView(
         snapshotFlow { textFieldState.text.toString() }
             .collect { store.setChatDraft(draftKey, it) }
     }
-    val storedDraft = store.chatDrafts[draftKey].orEmpty()
-    LaunchedEffect(draftKey, textFieldState, storedDraft) {
+    val draftSyncToken = store.chatDraftSyncToken(draftKey)
+    LaunchedEffect(draftKey, textFieldState, draftSyncToken) {
+        val storedDraft = store.getChatDraft(draftKey)
         if (textFieldState.text.toString() != storedDraft) {
             textFieldState.setTextAndPlaceCursorAtEnd(storedDraft)
         }
@@ -487,11 +495,14 @@ internal fun StageTaskView(
         )
     }
 
-    val slashQuery = remember(input, acDismissed) {
-        if (acDismissed || !input.startsWith("/")) null
-        else {
-            val rest = input.drop(1)
-            if (rest.any { it.isWhitespace() }) null else rest
+    val slashQuery by remember(textFieldState) {
+        derivedStateOf {
+            val txt = textFieldState.text.toString()
+            if (dismissedForText == txt || !txt.startsWith("/")) null
+            else {
+                val rest = txt.drop(1)
+                if (rest.any { it.isWhitespace() }) null else rest
+            }
         }
     }
     val filteredCommands = remember(slashQuery, commands) {
@@ -500,15 +511,18 @@ internal fun StageTaskView(
             it.name.lowercase().contains(q) || it.description.orEmpty().lowercase().contains(q)
         }
     }
-    val activeMentionRange = remember(input, acDismissed, slashQuery) {
-        if (acDismissed || slashQuery != null) null
-        else {
-            val atIdx = input.lastIndexOf('@')
-            if (atIdx < 0) null
-            else if (atIdx > 0 && !input[atIdx - 1].isWhitespace()) null
+    val activeMentionRange by remember(textFieldState) {
+        derivedStateOf {
+            val txt = textFieldState.text.toString()
+            if (dismissedForText == txt || slashQuery != null) null
             else {
-                val after = input.substring(atIdx + 1)
-                if (after.any { it.isWhitespace() }) null else (atIdx..input.length to after)
+                val atIdx = txt.lastIndexOf('@')
+                if (atIdx < 0) null
+                else if (atIdx > 0 && !txt[atIdx - 1].isWhitespace()) null
+                else {
+                    val after = txt.substring(atIdx + 1)
+                    if (after.any { it.isWhitespace() }) null else (atIdx..txt.length to after)
+                }
             }
         }
     }
@@ -736,7 +750,10 @@ internal fun StageTaskView(
     val bgColor = if (inWideStage) p.card else p.page
     val stampBg = if (inWideStage) p.s1 else p.card
     val diffCount = diff?.files?.size ?: 0
-    val showStop = running && input.trim().isEmpty() && pendingAttachments.isEmpty()
+    val isInputBlank by remember(textFieldState) {
+        derivedStateOf { textFieldState.text.isBlank() }
+    }
+    val showStop = running && isInputBlank && pendingAttachments.isEmpty()
 
     Column(
         modifier = modifier

@@ -27,8 +27,10 @@ import {
   type BotListLayoutState,
 } from '../lib/botListLayout';
 import { translate } from '../lib/i18n';
-import { formatShortTime, plainPreviewText } from '../lib/theme';
+import { botColor, formatShortTime, plainPreviewText } from '../lib/theme';
 import { BotAvatar } from './BotAvatar';
+
+const EMPTY_BOTS: BotStatus[] = [];
 
 type DragPayload =
   | { kind: 'pinned'; id: string }
@@ -63,7 +65,203 @@ interface SidebarBotListProps {
   banners?: React.ReactNode;
 }
 
-export const SidebarBotList: React.FC<SidebarBotListProps> = ({
+interface SidebarBotRowProps {
+  bot: BotStatus;
+  color: string;
+  selected: boolean;
+  pinned: boolean;
+  lastMsg?: ChatMessage;
+  unreadCount: number;
+  tool: string;
+  hasTakeover: boolean;
+  hasApproval: boolean;
+  hasSecret: boolean;
+  hasQuestion: boolean;
+  isDragging: boolean;
+  dragKind: 'pinned' | 'bot' | null;
+  lang: ResolvedLang;
+  onSelectBot: (id: string) => void;
+  onOpenBotMenu: (e: React.MouseEvent, bot: BotStatus, pinned: boolean) => void;
+  onDragStartRow: (e: React.DragEvent, kind: 'pinned' | 'bot', id: string) => void;
+  onDragOverRow: (e: React.DragEvent, kind: 'pinned' | 'bot', id: string) => void;
+  onDropRow: (e: React.DragEvent) => void;
+  onDragEndRow: () => void;
+}
+
+const SidebarBotRow = React.memo<SidebarBotRowProps>(
+  ({
+    bot: b,
+    color,
+    selected,
+    pinned,
+    lastMsg: m,
+    unreadCount,
+    tool,
+    hasTakeover,
+    hasApproval,
+    hasSecret,
+    hasQuestion,
+    isDragging,
+    dragKind,
+    lang,
+    onSelectBot,
+    onOpenBotMenu,
+    onDragStartRow,
+    onDragOverRow,
+    onDropRow,
+    onDragEndRow,
+  }) => {
+    const t = (k: string, vars?: Record<string, string | number>) => translate(lang, k, vars);
+    const plainText = useMemo(
+      () => (m?.text ? plainPreviewText(m.text, lang) : ''),
+      [m?.id, m?.text, lang]
+    );
+    const shortTime = useMemo(
+      () => formatShortTime(m?.createdAt, lang),
+      [m?.id, m?.createdAt, lang]
+    );
+
+    const unreadDot =
+      unreadCount > 0 ? <i className="unread-dot" role="img" aria-label={t('unreadMessages')} /> : null;
+
+    let previewNode: React.ReactNode;
+    if (hasTakeover) {
+      previewNode = (
+        <div className="pv run">
+          <span>{t('takeoverWaitingBadge')}</span>
+          {unreadDot}
+        </div>
+      );
+    } else if (hasSecret) {
+      previewNode = (
+        <div className="pv run">
+          <span>{t('secretWaitingBadge')}</span>
+          {unreadDot}
+        </div>
+      );
+    } else if (hasApproval) {
+      previewNode = (
+        <div className="pv run">
+          <span>{t('approvalWaitingBadge')}</span>
+          {unreadDot}
+        </div>
+      );
+    } else if (hasQuestion) {
+      previewNode = (
+        <div className="pv run">
+          <span>{t('questionWaitingBadge')}</span>
+          {unreadDot}
+        </div>
+      );
+    } else if (b.compacting || b.busy) {
+      previewNode = (
+        <div className="pv run">
+          <span>
+            {b.compacting ? t('compactingContext') : tool ? t('callingTool', { tool }) : t('processing')}
+          </span>
+          {unreadDot}
+        </div>
+      );
+    } else if ((b.routineErrorCount || 0) > 0) {
+      previewNode = (
+        <div className="pv err">
+          <span>{t('rtBannerErrors', { n: b.routineErrorCount || 0 })}</span>
+          {unreadDot}
+        </div>
+      );
+    } else if (!m) {
+      previewNode = (
+        <div className="pv empty">
+          <span>{b.description || t('noMessages')}</span>
+          {unreadDot}
+        </div>
+      );
+    } else {
+      const who =
+        m.role === 'user'
+          ? t('youPrefix')
+          : m.role === 'bot_out'
+            ? `→ ${(m.to || '').replace(/^bot:/, '')}: `
+            : '';
+      const att = m.media && m.media.length > 0 ? m.media[0] : null;
+      const attPreview = att
+        ? att.kind === 'file' || (att.kind !== 'image' && att.mimeType && !att.mimeType.startsWith('image/'))
+          ? `[${t('fileAltFallback')}] ${att.name || ''}`.trim()
+          : `[${t('imageAltFallback')}]`
+        : '';
+      const cardPreview = m.role === 'card' && m.card ? `${t('cardPreviewPrefix')}${m.card.title}`.trim() : '';
+      const stagePreview =
+        m.role === 'stage' && m.stage
+          ? m.stage.title ||
+            m.stage.path ||
+            (m.stage.kind === 'desktop'
+              ? t('stageDesktopTab')
+              : m.stage.kind === 'files'
+                ? t('stageFilesTab')
+                : m.stage.kind)
+          : '';
+      const basePreview = cardPreview || stagePreview || plainText || attPreview;
+      const previewTxt =
+        m.role === 'agent_reply'
+          ? basePreview
+            ? t('agentReplyPreview', { text: basePreview })
+            : t('agentReplyLabel')
+          : basePreview;
+      previewNode = (
+        <div className="pv">
+          <span>
+            {who}
+            {previewTxt}
+          </span>
+          {unreadDot}
+        </div>
+      );
+    }
+
+    const flipKey = pinned ? `pinned:${b.id}` : `bot:${b.id}`;
+
+    return (
+      <button
+        type="button"
+        className={`item${selected ? ' on' : ''}${isDragging ? ' is-dragging' : ''}`}
+        data-bot={b.id}
+        data-flip-key={flipKey}
+        title={b.description || b.name}
+        draggable={Boolean(dragKind)}
+        onClick={() => onSelectBot(b.id)}
+        onContextMenu={(e) => onOpenBotMenu(e, b, pinned)}
+        onDragStart={(e) => {
+          if (dragKind) onDragStartRow(e, dragKind, b.id);
+        }}
+        onDragOver={(e) => {
+          if (dragKind) onDragOverRow(e, dragKind, b.id);
+        }}
+        onDrop={onDropRow}
+        onDragEnd={onDragEndRow}
+      >
+        <BotAvatar
+          id={b.id}
+          bots={EMPTY_BOTS}
+          avatar={b.avatar}
+          color={color}
+          busy={Boolean(b.busy || b.compacting)}
+        />
+        <div className="txt">
+          <div className="nm">
+            <div className="nm-main">
+              <span className="nm-text">{b.name}</span>
+              {b.tag ? <span className="bot-tag">{b.tag}</span> : null}
+            </div>
+            <time>{shortTime}</time>
+          </div>
+          {previewNode}
+        </div>
+      </button>
+    );
+  }
+);
+
+const SidebarBotListInner: React.FC<SidebarBotListProps> = ({
   bots,
   activeBotId,
   lastMessages,
@@ -89,6 +287,8 @@ export const SidebarBotList: React.FC<SidebarBotListProps> = ({
   const [groupModal, setGroupModal] = useState<GroupModalState | null>(null);
   const [groupNameDraft, setGroupNameDraft] = useState('');
   const [dragging, setDragging] = useState<DragPayload | null>(null);
+  const draggingRef = useRef<DragPayload | null>(null);
+  draggingRef.current = dragging;
   const [dropGroupId, setDropGroupId] = useState<string | null>(null);
 
   const sortWrapRef = useRef<HTMLDivElement | null>(null);
@@ -222,18 +422,30 @@ export const SidebarBotList: React.FC<SidebarBotListProps> = ({
     setGroupNameDraft('');
   };
 
+  const takeoverBotIds = useMemo(() => new Set(takeovers.map((x) => x.botId)), [takeovers]);
+  const approvalBotIds = useMemo(() => new Set(approvals.map((x) => x.botId)), [approvals]);
+  const secretBotIds = useMemo(() => new Set(secrets.map((x) => x.botId)), [secrets]);
+  const questionBotIds = useMemo(() => new Set(questions.map((x) => x.botId)), [questions]);
+
   const groupHasAttention = (members: BotStatus[]) => {
-    const idSet = new Set(members.map((m) => m.id));
-    if (takeovers.some((x) => idSet.has(x.botId))) return true;
-    if (secrets.some((x) => idSet.has(x.botId))) return true;
-    if (approvals.some((x) => idSet.has(x.botId))) return true;
-    if (questions.some((x) => idSet.has(x.botId))) return true;
-    return members.some((m) => Boolean(m.busy || m.compacting));
+    for (const m of members) {
+      if (
+        takeoverBotIds.has(m.id) ||
+        secretBotIds.has(m.id) ||
+        approvalBotIds.has(m.id) ||
+        questionBotIds.has(m.id) ||
+        m.busy ||
+        m.compacting
+      ) {
+        return true;
+      }
+    }
+    return false;
   };
 
   const groupHasUnread = (members: BotStatus[]) => members.some((m) => (unread[m.id] || 0) > 0);
 
-  const openContextMenu = (e: React.MouseEvent, next: ContextMenuState) => {
+  const openContextMenu = useCallback((e: React.MouseEvent, next: ContextMenuState) => {
     e.preventDefault();
     e.stopPropagation();
     const menuW = 196;
@@ -241,175 +453,85 @@ export const SidebarBotList: React.FC<SidebarBotListProps> = ({
     const x = Math.min(e.clientX, Math.max(8, window.innerWidth - menuW - 8));
     const y = Math.min(e.clientY, Math.max(8, window.innerHeight - menuH - 8));
     setCtxMenu({ ...next, x, y });
-  };
+  }, []);
 
-  const renderBotRow = (b: BotStatus, pinned: boolean, draggablePayload: DragPayload | null) => {
-    const count = unread[b.id] || 0;
-    const unreadDot = count > 0 ? <i className="unread-dot" role="img" aria-label={t('unreadMessages')} /> : null;
-    const m = lastMessages[b.id];
-    const tool = toolUse[b.id] || b.liveTurn?.lastTool || '';
-    const hasTakeover = takeovers.some((item) => item.botId === b.id);
-    const hasApproval = approvals.some((item) => item.botId === b.id);
-    const hasSecret = secrets.some((item) => item.botId === b.id);
-    const hasQuestion = questions.some((item) => item.botId === b.id);
+  const handleOpenBotMenu = useCallback(
+    (e: React.MouseEvent, bot: BotStatus, pinned: boolean) => {
+      openContextMenu(e, { kind: 'bot', bot, pinned, x: 0, y: 0 });
+    },
+    [openContextMenu]
+  );
 
-    let previewNode: React.ReactNode;
-    if (hasTakeover) {
-      previewNode = (
-        <div className="pv run">
-          <span>{t('takeoverWaitingBadge')}</span>
-          {unreadDot}
-        </div>
-      );
-    } else if (hasSecret) {
-      previewNode = (
-        <div className="pv run">
-          <span>{t('secretWaitingBadge')}</span>
-          {unreadDot}
-        </div>
-      );
-    } else if (hasApproval) {
-      previewNode = (
-        <div className="pv run">
-          <span>{t('approvalWaitingBadge')}</span>
-          {unreadDot}
-        </div>
-      );
-    } else if (hasQuestion) {
-      previewNode = (
-        <div className="pv run">
-          <span>{t('questionWaitingBadge')}</span>
-          {unreadDot}
-        </div>
-      );
-    } else if (b.compacting || b.busy) {
-      previewNode = (
-        <div className="pv run">
-          <span>
-            {b.compacting ? t('compactingContext') : tool ? t('callingTool', { tool }) : t('processing')}
-          </span>
-          {unreadDot}
-        </div>
-      );
-    } else if ((b.routineErrorCount || 0) > 0) {
-      previewNode = (
-        <div className="pv err">
-          <span>{t('rtBannerErrors', { n: b.routineErrorCount || 0 })}</span>
-          {unreadDot}
-        </div>
-      );
-    } else if (!m) {
-      previewNode = (
-        <div className="pv empty">
-          <span>{b.description || t('noMessages')}</span>
-          {unreadDot}
-        </div>
-      );
-    } else {
-      const who =
-        m.role === 'user'
-          ? t('youPrefix')
-          : m.role === 'bot_out'
-            ? `→ ${(m.to || '').replace(/^bot:/, '')}: `
-            : '';
-      const att = m.media && m.media.length > 0 ? m.media[0] : null;
-      const attPreview = att
-        ? att.kind === 'file' || (att.kind !== 'image' && att.mimeType && !att.mimeType.startsWith('image/'))
-          ? `[${t('fileAltFallback')}] ${att.name || ''}`.trim()
-          : `[${t('imageAltFallback')}]`
-        : '';
-      const cardPreview = m.role === 'card' && m.card ? `${t('cardPreviewPrefix')}${m.card.title}`.trim() : '';
-      const stagePreview =
-        m.role === 'stage' && m.stage
-          ? m.stage.title ||
-            m.stage.path ||
-            (m.stage.kind === 'desktop'
-              ? t('stageDesktopTab')
-              : m.stage.kind === 'files'
-                ? t('stageFilesTab')
-                : m.stage.kind)
-          : '';
-      const basePreview = cardPreview || stagePreview || plainPreviewText(m.text, lang) || attPreview;
-      const previewTxt =
-        m.role === 'agent_reply'
-          ? basePreview
-            ? t('agentReplyPreview', { text: basePreview })
-            : t('agentReplyLabel')
-          : basePreview;
-      previewNode = (
-        <div className="pv">
-          <span>
-            {who}
-            {previewTxt}
-          </span>
-          {unreadDot}
-        </div>
-      );
-    }
+  const handleDragStartRow = useCallback((e: React.DragEvent, kind: 'pinned' | 'bot', id: string) => {
+    setDragging({ kind, id });
+    setDropGroupId(null);
+    e.dataTransfer.effectAllowed = 'move';
+    e.dataTransfer.setData('text/plain', `${kind}:${id}`);
+  }, []);
 
-    const parentSelected = b.id === activeBotId;
-    const isDragging = Boolean(dragging && draggablePayload && dragging.kind === draggablePayload.kind && dragging.id === draggablePayload.id);
+  const handleDragOverRow = useCallback(
+    (e: React.DragEvent, kind: 'pinned' | 'bot', id: string) => {
+      const curDrag = draggingRef.current;
+      if (!curDrag) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'move';
+      if (curDrag.kind === 'pinned' && kind === 'pinned' && curDrag.id !== id) {
+        setDropGroupId(null);
+        mutateLayout((prev) => reorderPinnedBots(prev, curDrag.id, id, allBotIds));
+      } else if (curDrag.kind === 'bot' && kind === 'bot' && curDrag.id !== id) {
+        setDropGroupId(null);
+        mutateLayout((prev) => reorderManualBot(prev, curDrag.id, id, allBotIds));
+      } else if (curDrag.kind === 'group' && kind === 'bot') {
+        setDropGroupId(null);
+        mutateLayout((prev) => {
+          const ownerGid = groupIdForBot(prev, id);
+          const target = ownerGid
+            ? ({ type: 'group', id: ownerGid } as const)
+            : ({ type: 'bot', id } as const);
+          return reorderManualGroup(prev, curDrag.id, target, allBotIds);
+        });
+      }
+    },
+    [allBotIds, mutateLayout]
+  );
+
+  const handleDropRow = useCallback((e: React.DragEvent) => {
+    e.preventDefault();
+    setDragging(null);
+    setDropGroupId(null);
+  }, []);
+
+  const handleDragEndRow = useCallback(() => {
+    setDragging(null);
+    setDropGroupId(null);
+  }, []);
+
+  const renderBotRow = (b: BotStatus, pinned: boolean, dragKind: 'pinned' | 'bot' | null) => {
     const flipKey = pinned ? `pinned:${b.id}` : `bot:${b.id}`;
-
     return (
-      <button
+      <SidebarBotRow
         key={flipKey}
-        type="button"
-        className={`item${parentSelected ? ' on' : ''}${isDragging ? ' is-dragging' : ''}`}
-        data-bot={b.id}
-        data-flip-key={flipKey}
-        title={b.description || b.name}
-        draggable={Boolean(draggablePayload)}
-        onClick={() => onSelectBot(b.id)}
-        onContextMenu={(e) => openContextMenu(e, { kind: 'bot', bot: b, pinned, x: 0, y: 0 })}
-        onDragStart={(e) => {
-          if (!draggablePayload) return;
-          setDragging(draggablePayload);
-          setDropGroupId(null);
-          e.dataTransfer.effectAllowed = 'move';
-          e.dataTransfer.setData('text/plain', `${draggablePayload.kind}:${draggablePayload.id}`);
-        }}
-        onDragOver={(e) => {
-          if (!dragging || !draggablePayload) return;
-          e.preventDefault();
-          e.dataTransfer.dropEffect = 'move';
-          if (dragging.kind === 'pinned' && draggablePayload.kind === 'pinned' && dragging.id !== draggablePayload.id) {
-            setDropGroupId(null);
-            mutateLayout((prev) => reorderPinnedBots(prev, dragging.id, draggablePayload.id, allBotIds));
-          } else if (dragging.kind === 'bot' && draggablePayload.kind === 'bot' && dragging.id !== draggablePayload.id) {
-            setDropGroupId(null);
-            mutateLayout((prev) => reorderManualBot(prev, dragging.id, draggablePayload.id, allBotIds));
-          } else if (dragging.kind === 'group' && draggablePayload.kind === 'bot') {
-            setDropGroupId(null);
-            mutateLayout((prev) => {
-              const ownerGid = groupIdForBot(prev, draggablePayload.id);
-              const target = ownerGid ? ({ type: 'group', id: ownerGid } as const) : ({ type: 'bot', id: draggablePayload.id } as const);
-              return reorderManualGroup(prev, dragging.id, target, allBotIds);
-            });
-          }
-        }}
-        onDrop={(e) => {
-          e.preventDefault();
-          setDragging(null);
-          setDropGroupId(null);
-        }}
-        onDragEnd={() => {
-          setDragging(null);
-          setDropGroupId(null);
-        }}
-      >
-        <BotAvatar id={b.id} bots={bots} busy={Boolean(b.busy || b.compacting)} />
-        <div className="txt">
-          <div className="nm">
-            <div className="nm-main">
-              <span className="nm-text">{b.name}</span>
-              {b.tag ? <span className="bot-tag">{b.tag}</span> : null}
-            </div>
-            <time>{formatShortTime(m?.createdAt, lang)}</time>
-          </div>
-          {previewNode}
-        </div>
-      </button>
+        bot={b}
+        color={botColor(b.id, bots)}
+        selected={b.id === activeBotId}
+        pinned={pinned}
+        lastMsg={lastMessages[b.id]}
+        unreadCount={unread[b.id] || 0}
+        tool={toolUse[b.id] || b.liveTurn?.lastTool || ''}
+        hasTakeover={takeoverBotIds.has(b.id)}
+        hasApproval={approvalBotIds.has(b.id)}
+        hasSecret={secretBotIds.has(b.id)}
+        hasQuestion={questionBotIds.has(b.id)}
+        isDragging={Boolean(dragging && dragKind && dragging.kind === dragKind && dragging.id === b.id)}
+        dragKind={dragKind}
+        lang={lang}
+        onSelectBot={onSelectBot}
+        onOpenBotMenu={handleOpenBotMenu}
+        onDragStartRow={handleDragStartRow}
+        onDragOverRow={handleDragOverRow}
+        onDropRow={handleDropRow}
+        onDragEndRow={handleDragEndRow}
+      />
     );
   };
 
@@ -518,14 +640,14 @@ export const SidebarBotList: React.FC<SidebarBotListProps> = ({
         ) : (
           <>
             {resolved.pinned.map((b) =>
-              renderBotRow(b, true, resolved.pinned.length > 1 ? { kind: 'pinned', id: b.id } : null)
+              renderBotRow(b, true, resolved.pinned.length > 1 ? 'pinned' : null)
             )}
             {resolved.showPinnedDivider && <div className="bot-pin-divider" role="separator" />}
             {layout.sortMode === 'recent'
               ? resolved.recentUnpinned.map((b) => renderBotRow(b, false, null))
               : resolved.manualItems.map((entry) => {
                   if (entry.kind === 'bot') {
-                    return renderBotRow(entry.bot, false, { kind: 'bot', id: entry.bot.id });
+                    return renderBotRow(entry.bot, false, 'bot');
                   }
                   const { group, members } = entry;
                   const hasAttention = groupHasAttention(members);
@@ -609,7 +731,7 @@ export const SidebarBotList: React.FC<SidebarBotListProps> = ({
                             {t('botGroupEmptyHint')}
                           </div>
                         ) : (
-                          members.map((member) => renderBotRow(member, false, { kind: 'bot', id: member.id }))
+                          members.map((member) => renderBotRow(member, false, 'bot'))
                         ))}
                     </React.Fragment>
                   );
@@ -746,3 +868,5 @@ export const SidebarBotList: React.FC<SidebarBotListProps> = ({
     </>
   );
 };
+
+export const SidebarBotList = React.memo(SidebarBotListInner);

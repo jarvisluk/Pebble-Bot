@@ -138,6 +138,52 @@ func (s *Store) UpsertSyncFile(r SyncFileRecord) error {
 	return err
 }
 
+func (s *Store) UpsertSyncFilesBatch(records []SyncFileRecord) error {
+	if s == nil || s.db == nil || len(records) == 0 {
+		return nil
+	}
+	if len(records) == 1 {
+		return s.UpsertSyncFile(records[0])
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	stmt, err := tx.Prepare(`
+		INSERT INTO sync_files(path, sha256, size, mtime_unix, deleted, vc_json, updated_by, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(path) DO UPDATE SET
+			sha256     = excluded.sha256,
+			size       = excluded.size,
+			mtime_unix = excluded.mtime_unix,
+			deleted    = excluded.deleted,
+			vc_json    = excluded.vc_json,
+			updated_by = excluded.updated_by,
+			updated_at = excluded.updated_at
+	`)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+
+	for _, r := range records {
+		del := 0
+		if r.Deleted {
+			del = 1
+		}
+		vc := strings.TrimSpace(r.VCJSON)
+		if vc == "" {
+			vc = "{}"
+		}
+		if _, err := stmt.Exec(r.Path, r.SHA256, r.Size, r.MTimeUnix, del, vc, r.UpdatedBy, r.UpdatedAt); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
 func (s *Store) PruneDeletedSyncFiles(olderThan time.Time) (int, error) {
 	if s == nil || s.db == nil {
 		return 0, nil

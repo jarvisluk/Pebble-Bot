@@ -66,6 +66,12 @@ fun PebbleStore.ensureChatDraftsLoaded() {
     if (loaded.isNotEmpty()) {
         chatDrafts.putAll(loaded)
     }
+    chatDraftScopeNonce += 1
+}
+
+fun PebbleStore.chatDraftSyncToken(key: String): Int {
+    if (key.isEmpty()) return chatDraftScopeNonce
+    return chatDraftScopeNonce * 1_000_003 + (chatDraftResetNonce[key] ?: 0)
 }
 
 fun PebbleStore.getChatDraft(key: String): String {
@@ -74,7 +80,7 @@ fun PebbleStore.getChatDraft(key: String): String {
     return chatDrafts[key].orEmpty()
 }
 
-fun PebbleStore.setChatDraft(key: String, text: String) {
+fun PebbleStore.setChatDraft(key: String, text: String, notifyExternal: Boolean = false) {
     if (key.isEmpty()) return
     ensureChatDraftsLoaded()
     val prev = chatDrafts[key].orEmpty()
@@ -83,6 +89,9 @@ fun PebbleStore.setChatDraft(key: String, text: String) {
         chatDrafts.remove(key)
     } else {
         chatDrafts[key] = text
+    }
+    if (notifyExternal) {
+        chatDraftResetNonce[key] = (chatDraftResetNonce[key] ?: 0) + 1
     }
     scheduleChatDraftPersist()
 }
@@ -108,6 +117,7 @@ fun PebbleStore.clearChatDraft(key: String) {
     ensureChatDraftsLoaded()
     val removedText = chatDrafts.remove(key) != null
     chatDraftAttachments.remove(key)
+    chatDraftResetNonce[key] = (chatDraftResetNonce[key] ?: 0) + 1
     if (removedText) {
         scheduleChatDraftPersist()
     }

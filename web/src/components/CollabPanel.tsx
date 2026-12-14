@@ -3,6 +3,7 @@ import type { BotStatus, ChatMessage, MessageMedia, ResolvedLang } from '../type
 import { fetchCollabMessages } from '../lib/api';
 import { translate } from '../lib/i18n';
 import { renderMarkdownHtml } from '../lib/markdown';
+import { shallowPropsEqual } from '../lib/reactMemo';
 import { botColor, contrastText, formatClockTime, formatDurationMs, formatStamp } from '../lib/theme';
 import { BotAvatar } from './BotAvatar';
 import { MessageAttachments } from './ChatView';
@@ -42,7 +43,7 @@ function isLongCollabBody(text: string): boolean {
   return false;
 }
 
-export const CollabPanel: React.FC<CollabPanelProps> = ({
+const CollabPanelInner: React.FC<CollabPanelProps> = ({
   open,
   bot,
   peerId,
@@ -318,3 +319,9 @@ export const CollabPanel: React.FC<CollabPanelProps> = ({
     </>
   );
 };
+
+export const CollabPanel = React.memo(CollabPanelInner, (prev, next) => {
+  if (!prev.open && !next.open) return true;
+  if (prev.open !== next.open) return false;
+  return shallowPropsEqual(prev, next);
+});

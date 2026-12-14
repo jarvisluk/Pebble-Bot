@@ -233,6 +233,56 @@ func harnessBinEnvKey(kind string) string {
 	}
 }
 
+type detectCacheEntry struct {
+	installed bool
+	binPath   string
+	envSig    string
+	fetched   time.Time
+}
+
+const detectCacheTTL = 30 * time.Second
+
+var (
+	detectCacheMu sync.Mutex
+	detectCache   = make(map[string]detectCacheEntry)
+)
+
+func InvalidateDetectCache() {
+	detectCacheMu.Lock()
+	clear(detectCache)
+	detectCacheMu.Unlock()
+}
+
+func detectCacheEnvSig(kind string) string {
+	envVal := ""
+	if envKey := harnessBinEnvKey(kind); envKey != "" {
+		envVal = strings.TrimSpace(os.Getenv(envKey))
+	}
+	return envVal + "\x00" + os.Getenv("PATH") + "\x00" + os.Getenv("HOME")
+}
+
+func DetectHarnessCached(kind string) (installed bool, binPath string) {
+	sig := detectCacheEnvSig(kind)
+	detectCacheMu.Lock()
+	if ent, ok := detectCache[kind]; ok && ent.envSig == sig && time.Since(ent.fetched) < detectCacheTTL {
+		detectCacheMu.Unlock()
+		return ent.installed, ent.binPath
+	}
+	detectCacheMu.Unlock()
+
+	installed, binPath = DetectHarness(kind)
+
+	detectCacheMu.Lock()
+	detectCache[kind] = detectCacheEntry{
+		installed: installed,
+		binPath:   binPath,
+		envSig:    sig,
+		fetched:   time.Now(),
+	}
+	detectCacheMu.Unlock()
+	return installed, binPath
+}
+
 func DetectHarness(kind string) (installed bool, binPath string) {
 	if envKey := harnessBinEnvKey(kind); envKey != "" && strings.TrimSpace(os.Getenv(envKey)) != "" {
 		if p, ok := resolveBinaryFor(envKey, "", ""); ok {
@@ -290,6 +340,7 @@ func InvalidateAuthCache() {
 	authCacheMu.Lock()
 	clear(authCache)
 	authCacheMu.Unlock()
+	InvalidateDetectCache()
 }
 
 func isTransientAuthCheckErr(ctx context.Context, err error) bool {

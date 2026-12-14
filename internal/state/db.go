@@ -92,8 +92,22 @@ CREATE TABLE IF NOT EXISTS messages (
   bot_read_at        TEXT NOT NULL DEFAULT '',
   created_at         TEXT NOT NULL
 );
-CREATE INDEX IF NOT EXISTS idx_messages_session_turn ON messages(session_id, turn, id);
-CREATE INDEX IF NOT EXISTS idx_messages_bot_id       ON messages(bot_id, id DESC);
+CREATE INDEX IF NOT EXISTS idx_messages_session_turn    ON messages(session_id, turn, id);
+CREATE INDEX IF NOT EXISTS idx_messages_bot_id          ON messages(bot_id, id DESC);
+CREATE INDEX IF NOT EXISTS idx_messages_bot_created     ON messages(bot_id, created_at DESC, id DESC) WHERE role != 'internal';
+CREATE INDEX IF NOT EXISTS idx_messages_session_created ON messages(session_id, created_at DESC, id DESC);
+
+CREATE TRIGGER IF NOT EXISTS messages_norm_ts_ai AFTER INSERT ON messages
+WHEN LENGTH(new.created_at) != 30 OR SUBSTR(new.created_at, 20, 1) != '.' OR SUBSTR(new.created_at, 30, 1) != 'Z'
+BEGIN
+  UPDATE messages
+  SET created_at = CASE
+    WHEN LENGTH(new.created_at) = 20 AND SUBSTR(new.created_at, 20, 1) = 'Z' THEN SUBSTR(new.created_at, 1, 19) || '.000000000Z'
+    WHEN LENGTH(new.created_at) > 20 AND SUBSTR(new.created_at, 20, 1) = '.' AND SUBSTR(new.created_at, -1, 1) = 'Z' THEN SUBSTR(RTRIM(new.created_at, 'Z') || '000000000', 1, 29) || 'Z'
+    ELSE COALESCE(SUBSTR(RTRIM(strftime('%Y-%m-%dT%H:%M:%fZ', new.created_at), 'Z') || '000000000', 1, 29) || 'Z', new.created_at)
+  END
+  WHERE id = new.id;
+END;
 
 CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
   text,
@@ -305,11 +319,12 @@ CREATE TABLE IF NOT EXISTS bot_tasks (
   finished_at        TEXT NOT NULL DEFAULT '',
   injected_at        TEXT NOT NULL DEFAULT ''
 );
-CREATE INDEX IF NOT EXISTS idx_bot_tasks_bot_created ON bot_tasks(bot_id, created_at DESC);
-CREATE INDEX IF NOT EXISTS idx_bot_tasks_status      ON bot_tasks(status);
-CREATE INDEX IF NOT EXISTS idx_bot_tasks_routine     ON bot_tasks(bot_id, routine_id, started_at DESC);
-CREATE INDEX IF NOT EXISTS idx_bot_tasks_slot_key    ON bot_tasks(slot_key);
-CREATE INDEX IF NOT EXISTS idx_bot_tasks_pending     ON bot_tasks(bot_id, delivery, status, injected_at);
+CREATE INDEX IF NOT EXISTS idx_bot_tasks_bot_created    ON bot_tasks(bot_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_bot_tasks_status         ON bot_tasks(status);
+CREATE INDEX IF NOT EXISTS idx_bot_tasks_status_created ON bot_tasks(status, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_bot_tasks_routine        ON bot_tasks(bot_id, routine_id, started_at DESC);
+CREATE INDEX IF NOT EXISTS idx_bot_tasks_slot_key       ON bot_tasks(slot_key);
+CREATE INDEX IF NOT EXISTS idx_bot_tasks_pending        ON bot_tasks(bot_id, delivery, status, injected_at);
 
 CREATE TABLE IF NOT EXISTS bot_task_events (
   seq          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -319,7 +334,9 @@ CREATE TABLE IF NOT EXISTS bot_task_events (
   payload_json TEXT NOT NULL DEFAULT '{}',
   created_at   TEXT NOT NULL
 );
-CREATE INDEX IF NOT EXISTS idx_bot_task_events_task_seq ON bot_task_events(task_id, seq);
+CREATE INDEX IF NOT EXISTS idx_bot_task_events_task_seq  ON bot_task_events(task_id, seq);
+CREATE INDEX IF NOT EXISTS idx_bot_task_events_nonchunk  ON bot_task_events(task_id, seq) WHERE event_type != 'chunk';
+CREATE INDEX IF NOT EXISTS idx_bot_task_events_placement ON bot_task_events(task_id, seq DESC) WHERE event_type = 'placement';
 
 CREATE TABLE IF NOT EXISTS ripples (
   id                   TEXT PRIMARY KEY,
@@ -605,7 +622,7 @@ func randomIDSuffix(numBytes int) string {
 
 func sqliteDSN(dbPath string) (string, error) {
 	if dbPath == ":memory:" {
-		return "file::memory:?_pragma=busy_timeout(5000)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(ON)", nil
+		return "file::memory:?_pragma=busy_timeout(5000)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(ON)&_pragma=cache_size(-16000)&_pragma=temp_store(MEMORY)", nil
 	}
 	absPath, err := filepath.Abs(dbPath)
 	if err != nil {
@@ -618,7 +635,7 @@ func sqliteDSN(dbPath string) (string, error) {
 	u := url.URL{
 		Scheme:   "file",
 		Path:     slash,
-		RawQuery: "_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(ON)",
+		RawQuery: "_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(ON)&_pragma=cache_size(-16000)&_pragma=temp_store(MEMORY)",
 	}
 	return u.String(), nil
 }
@@ -635,7 +652,7 @@ func sqliteReadOnlyDSN(dbPath string) (string, error) {
 	u := url.URL{
 		Scheme:   "file",
 		Path:     slash,
-		RawQuery: "mode=ro&_pragma=query_only(ON)&_pragma=busy_timeout(5000)&_pragma=cache_size(-4000)&_pragma=temp_store(MEMORY)&_pragma=mmap_size(33554432)",
+		RawQuery: "mode=ro&_pragma=query_only(ON)&_pragma=busy_timeout(5000)&_pragma=cache_size(-16000)&_pragma=temp_store(MEMORY)&_pragma=mmap_size(33554432)",
 	}
 	return u.String(), nil
 }
@@ -740,6 +757,10 @@ func openSQLite(dbPath string) (*sql.DB, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("migrate agent_deliveries columns: %w", err)
 	}
+	if err := normalizeLegacyMessageTimestamps(db); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("normalize messages timestamps: %w", err)
+	}
 	if err := normalizeLegacyRoutineRunTimestamps(db); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("normalize routine_runs timestamps: %w", err)
@@ -751,7 +772,98 @@ func openSQLite(dbPath string) (*sql.DB, error) {
 	return db, nil
 }
 
+const (
+	metaKeyMigrationMessagesNormTS = "migration_messages_norm_ts_v1"
+	metaKeyMigrationRoutinesNormTS = "migration_routine_runs_norm_ts_v1"
+	metaKeyMigrationBackfillReadAt = "migration_backfill_bot_read_at_v1"
+)
+
+func hasMetaMarker(db *sql.DB, key string) bool {
+	var val string
+	if err := db.QueryRow(`SELECT value FROM meta WHERE key = ? LIMIT 1`, key).Scan(&val); err != nil {
+		return false
+	}
+	return val == "1"
+}
+
+func setMetaMarker(db *sql.DB, key string) error {
+	_, err := db.Exec(`INSERT OR REPLACE INTO meta(key, value) VALUES (?, '1')`, key)
+	return err
+}
+
+func tableHasAnyRow(db *sql.DB, table string) bool {
+	var one int
+	return db.QueryRow(`SELECT 1 FROM `+table+` LIMIT 1`).Scan(&one) == nil
+}
+
+func normalizeLegacyMessageTimestamps(db *sql.DB) error {
+	if hasMetaMarker(db, metaKeyMigrationMessagesNormTS) {
+		return nil
+	}
+	if !tableHasAnyRow(db, "messages") {
+		return nil
+	}
+	rows, err := db.Query(`
+		SELECT id, created_at
+		FROM messages
+		WHERE LENGTH(created_at) != ? OR SUBSTR(created_at, 20, 1) != '.' OR SUBSTR(created_at, 30, 1) != 'Z'
+	`, len(FixedWidthUTCFormat))
+	if err != nil {
+		return err
+	}
+	type msgTSRow struct {
+		id        int64
+		createdAt string
+	}
+	var updates []msgTSRow
+	for rows.Next() {
+		var r msgTSRow
+		if err := rows.Scan(&r.id, &r.createdAt); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		norm := NormalizeTimestampUTC(r.createdAt)
+		if norm != r.createdAt {
+			updates = append(updates, msgTSRow{id: r.id, createdAt: norm})
+		}
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return err
+	}
+	_ = rows.Close()
+
+	if len(updates) == 0 {
+		return setMetaMarker(db, metaKeyMigrationMessagesNormTS)
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	stmt, err := tx.Prepare(`UPDATE messages SET created_at = ? WHERE id = ?`)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+	for _, u := range updates {
+		if _, err := stmt.Exec(u.createdAt, u.id); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec(`INSERT OR REPLACE INTO meta(key, value) VALUES (?, '1')`, metaKeyMigrationMessagesNormTS); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 func normalizeLegacyRoutineRunTimestamps(db *sql.DB) error {
+	if hasMetaMarker(db, metaKeyMigrationRoutinesNormTS) {
+		return nil
+	}
+	if !tableHasAnyRow(db, "routine_runs") {
+		return nil
+	}
 	rows, err := db.Query(`
 		SELECT id, started_at, finished_at
 		FROM routine_runs
@@ -782,7 +894,7 @@ func normalizeLegacyRoutineRunTimestamps(db *sql.DB) error {
 	}
 	_ = rows.Close()
 	if len(updates) == 0 {
-		return nil
+		return setMetaMarker(db, metaKeyMigrationRoutinesNormTS)
 	}
 	tx, err := db.Begin()
 	if err != nil {
@@ -799,10 +911,19 @@ func normalizeLegacyRoutineRunTimestamps(db *sql.DB) error {
 			return err
 		}
 	}
+	if _, err := tx.Exec(`INSERT OR REPLACE INTO meta(key, value) VALUES (?, '1')`, metaKeyMigrationRoutinesNormTS); err != nil {
+		return err
+	}
 	return tx.Commit()
 }
 
 func backfillHistoricalUserMessageBotReadAt(db *sql.DB) error {
+	if hasMetaMarker(db, metaKeyMigrationBackfillReadAt) {
+		return nil
+	}
+	if !tableHasAnyRow(db, "messages") && !tableHasAnyRow(db, "bot_task_events") {
+		return nil
+	}
 	type userMsgRow struct {
 		id        int64
 		sessionID string
@@ -977,7 +1098,7 @@ func backfillHistoricalUserMessageBotReadAt(db *sql.DB) error {
 	}
 
 	if len(msgUpdates) == 0 && len(taskUpdates) == 0 {
-		return nil
+		return setMetaMarker(db, metaKeyMigrationBackfillReadAt)
 	}
 	tx, err := db.Begin()
 	if err != nil {
@@ -993,6 +1114,9 @@ func backfillHistoricalUserMessageBotReadAt(db *sql.DB) error {
 		if _, err := tx.Exec(`UPDATE bot_task_events SET payload_json = ? WHERE seq = ?`, u.payloadJSON, u.seq); err != nil {
 			return err
 		}
+	}
+	if _, err := tx.Exec(`INSERT OR REPLACE INTO meta(key, value) VALUES (?, '1')`, metaKeyMigrationBackfillReadAt); err != nil {
+		return err
 	}
 	return tx.Commit()
 }

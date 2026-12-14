@@ -10,6 +10,7 @@ import type {
   SettingsData,
 } from '../types';
 import { translate } from '../lib/i18n';
+import { shallowPropsEqual } from '../lib/reactMemo';
 import { BotDetailPanel } from './BotDetailPanel';
 import { CollabPanel } from './CollabPanel';
 import { ConfirmModal, CreateBotModal, LoginModal } from './Modals';
@@ -56,7 +57,11 @@ interface AppOverlaysProps {
   onLoginSuccess: () => Promise<void>;
 }
 
-export const AppOverlays: React.FC<AppOverlaysProps> = ({
+const EMPTY_TASKS: BotTask[] = [];
+const EMPTY_MESSAGES: ChatMessage[] = [];
+const EMPTY_MODEL_NAMES: Record<string, Record<string, string>> = {};
+
+const AppOverlaysInner: React.FC<AppOverlaysProps> = ({
   shadeOpen,
   panelOpen,
   panelDetail,
@@ -65,7 +70,7 @@ export const AppOverlays: React.FC<AppOverlaysProps> = ({
   tasksMap,
   settings,
   modelsMap,
-  modelNames = {},
+  modelNames = EMPTY_MODEL_NAMES,
   routineRefreshSeq,
   lang,
   canBindDesktop,
@@ -107,7 +112,7 @@ export const AppOverlays: React.FC<AppOverlaysProps> = ({
       open={panelOpen}
       detail={panelDetail}
       bots={bots}
-      tasks={panelDetail ? tasksMap[panelDetail.id] || [] : []}
+      tasks={panelDetail ? tasksMap[panelDetail.id] || EMPTY_TASKS : EMPTY_TASKS}
       nodes={nodes}
       settings={settings}
       models={modelsMap}
@@ -146,7 +151,7 @@ export const AppOverlays: React.FC<AppOverlaysProps> = ({
       bot={activeBot}
       peerId={collabPeerId}
       bots={bots}
-      liveMessages={activeBot ? msgsMap[activeBot.id] || [] : []}
+      liveMessages={activeBot ? msgsMap[activeBot.id] || EMPTY_MESSAGES : EMPTY_MESSAGES}
       lang={lang}
       onClose={() => setCollabPeerId(null)}
     />
@@ -185,3 +190,5 @@ export const AppOverlays: React.FC<AppOverlaysProps> = ({
     </>
   );
 };
+
+export const AppOverlays = React.memo(AppOverlaysInner, shallowPropsEqual);

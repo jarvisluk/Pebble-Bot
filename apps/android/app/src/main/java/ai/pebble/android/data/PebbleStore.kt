@@ -20,6 +20,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.encodeToString
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 
 class PebbleStore(context: Context) {
     internal val appContext = context.applicationContext
@@ -92,16 +93,18 @@ class PebbleStore(context: Context) {
     var bots by mutableStateOf<List<BotStatus>>(emptyList())
     var trashedBots by mutableStateOf<List<TrashedBotSummary>>(emptyList())
         internal set
-    val msgs = mutableStateMapOf<String, List<ChatMessage>>()
-    val messageSyncSeq = mutableStateMapOf<String, Int>()
+    val msgs = KeyedStateMap<List<ChatMessage>>()
+    val messageSyncSeq = KeyedStateMap<Int>()
     var loadingMessageBots by mutableStateOf<Set<String>>(emptySet())
         internal set
-    val last = mutableStateMapOf<String, ChatMessage>()
-    val unread = mutableStateMapOf<String, Int>()
-    val tools = mutableStateMapOf<String, String>()
-    val liveTurns = mutableStateMapOf<String, LiveTurn>()
-    val expandedReplyKeys = mutableStateMapOf<String, Boolean>()
-    val chatDrafts = mutableStateMapOf<String, String>()
+    val last = KeyedStateMap<ChatMessage>()
+    val unread = KeyedStateMap<Int>()
+    val tools = KeyedStateMap<String>()
+    val liveTurns = KeyedStateMap<LiveTurn>()
+    val expandedReplyKeys = KeyedStateMap<Boolean>()
+    val chatDrafts = ConcurrentHashMap<String, String>()
+    internal val chatDraftResetNonce = KeyedStateMap<Int>()
+    internal var chatDraftScopeNonce by mutableIntStateOf(0)
     internal val chatDraftAttachments = mutableMapOf<String, MutableList<PendingAttachment>>()
     internal var chatDraftLoadedScope: String = ""
     internal var chatDraftPersistJob: Job? = null
@@ -169,15 +172,15 @@ class PebbleStore(context: Context) {
     var dismissedUpdateVersion by mutableStateOf(prefs.getString("pebble.dismissedUpdate", "").orEmpty())
         internal set
     val routines = mutableStateMapOf<String, List<RoutineItem>>()
-    val tasks = mutableStateMapOf<String, List<BotTask>>()
-    val taskEvents = mutableStateMapOf<String, List<BotTaskEvent>>()
+    val tasks = KeyedStateMap<List<BotTask>>()
+    val taskEvents = KeyedStateMap<List<BotTaskEvent>>()
     internal val taskFetchedSeq = mutableMapOf<String, Long>()
-    val taskTools = mutableStateMapOf<String, String>()
-    val taskToolSeq = mutableStateMapOf<String, Int>()
-    val taskStreamText = mutableStateMapOf<String, String>()
-    val ripples = mutableStateMapOf<String, List<Ripple>>()
-    val ripplePosts = mutableStateMapOf<String, List<RipplePost>>()
-    val rippleEventSeq = mutableStateMapOf<String, Int>()
+    val taskTools = KeyedStateMap<String>()
+    val taskToolSeq = KeyedStateMap<Int>()
+    val taskStreamText = KeyedStateMap<String>()
+    val ripples = KeyedStateMap<List<Ripple>>()
+    val ripplePosts = KeyedStateMap<List<RipplePost>>()
+    val rippleEventSeq = KeyedStateMap<Int>()
     var pendingStageOpen by mutableStateOf<StageOpenEvent?>(null)
         internal set
     var pendingChatInsert by mutableStateOf<PendingChatInsert?>(null)

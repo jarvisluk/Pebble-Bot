@@ -15,6 +15,7 @@ import type {
 import { api } from '../../lib/api';
 import { isHarnessAvailableInMesh } from '../../lib/harnesses';
 import { translate } from '../../lib/i18n';
+import { shallowPropsEqual } from '../../lib/reactMemo';
 import type { ViewDir, ViewState } from '../../lib/useViewTransition';
 import { ContextTab, type ContextSubTab } from './ContextTab';
 import { DesktopTab } from './DesktopTab';
@@ -75,7 +76,9 @@ interface SettingsViewProps {
   resetRef?: React.MutableRefObject<(() => void) | null>;
 }
 
-export const SettingsView: React.FC<SettingsViewProps> = ({
+const EMPTY_MODEL_NAMES: Record<string, Record<string, string>> = {};
+
+const SettingsViewInner: React.FC<SettingsViewProps> = ({
   hidden,
   viewState,
   viewDir,
@@ -90,7 +93,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   canCheckUpdate,
   canApplyUpdate,
   models,
-  modelNames = {},
+  modelNames = EMPTY_MODEL_NAMES,
   nodes,
   nodesFromEvents,
   clusterRefreshSeq = 0,
@@ -426,3 +429,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     </section>
   );
 };
+
+export const SettingsView = React.memo(SettingsViewInner, (prev, next) => {
+  if (prev.hidden && next.hidden) return true;
+  if (prev.hidden !== next.hidden) return false;
+  return shallowPropsEqual(prev, next);
+});

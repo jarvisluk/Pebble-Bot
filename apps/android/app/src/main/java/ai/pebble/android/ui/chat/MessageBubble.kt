@@ -140,17 +140,7 @@ internal fun ChatBubbleRow(
             fracCap
         }
         val cappedW = minOf(fracCap, absCap)
-        val idealW = if (lockWrappedWidth) {
-            runCatching { measurable.maxIntrinsicWidth(Constraints.Infinity) }.getOrDefault(0)
-        } else {
-            0
-        }
-        val childConstraints = if (lockWrappedWidth && idealW >= cappedW) {
-            constraints.copy(minWidth = cappedW, maxWidth = cappedW)
-        } else {
-            constraints.copy(minWidth = 0, maxWidth = cappedW)
-        }
-        val placeable = measurable.measure(childConstraints)
+        val placeable = measurable.measure(constraints.copy(minWidth = 0, maxWidth = cappedW))
         layout(maxRowW, placeable.height) {
             val x = if (alignEnd) (maxRowW - placeable.width).coerceAtLeast(0) else 0
             placeable.placeRelative(x, 0)
@@ -727,6 +717,7 @@ internal fun formatReplyContextMeta(
 }
 
 private val inlineImageTokenRegex = Regex("""\[(?:Image|\u56fe\u7247)\s*#(\d+)]""", RegexOption.IGNORE_CASE)
+private val multiSpaceTabRegex = Regex("[ \t]{2,}")
 
 internal fun insertImageTokensIntoDraft(draft: String, startIndex: Int, count: Int): String =
     insertImageTokensAtCursor(draft, draft.length, draft.length, startIndex, count).first
@@ -762,7 +753,7 @@ internal fun removeImageTokenFromDraft(draft: String, removedIndex: Int): String
             else -> mr.value
         }
     }
-    out = out.replace(Regex("[ \t]{2,}"), " ")
+    out = out.replace(multiSpaceTabRegex, " ")
     return if (out.isBlank()) "" else out
 }
 

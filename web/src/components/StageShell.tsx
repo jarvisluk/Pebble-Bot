@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   ActiveDesktopTarget,
   BotStatus,
@@ -27,6 +27,7 @@ import type { DesktopFullscreenMode } from '../lib/desktopFullscreen';
 import type { HashRouteScrollRequest } from '../lib/hashRoute';
 import type { LiveTurnState } from '../lib/liveTurn';
 import { translate } from '../lib/i18n';
+import { shallowPropsEqual } from '../lib/reactMemo';
 import {
   type BotStageState,
   createDesktopGridTab,
@@ -151,14 +152,24 @@ interface StageShellProps {
   showToast: (msg: string) => void;
 }
 
-export const StageShell: React.FC<StageShellProps> = ({
+const EMPTY_TERMINALS_MAP: Record<string, TerminalSession> = {};
+const EMPTY_TASK_LIVE_EVENTS_MAP: Record<string, BotTaskEvent[]> = {};
+const EMPTY_MESSAGES: ChatMessage[] = [];
+const EMPTY_TASKS: BotTask[] = [];
+const EMPTY_RIPPLES: Ripple[] = [];
+const EMPTY_APPROVALS: PendingApproval[] = [];
+const EMPTY_QUESTIONS: PendingQuestion[] = [];
+const EMPTY_SECRETS: PendingSecretRequest[] = [];
+const NOOP = () => {};
+
+const StageShellInner: React.FC<StageShellProps> = ({
   authenticated = true,
   deskOpen,
   deskChatOpen,
   botStageState,
   canUseFiles,
   canUseTerminal = false,
-  terminalsMap = {},
+  terminalsMap = EMPTY_TERMINALS_MAP,
   bots,
   activeBot,
   activeBotId,
@@ -170,7 +181,7 @@ export const StageShell: React.FC<StageShellProps> = ({
   taskToolMap,
   taskChunksMap,
   taskEventSeqMap,
-  taskLiveEventsMap = {},
+  taskLiveEventsMap = EMPTY_TASK_LIVE_EVENTS_MAP,
   rippleEventSeqMap,
   nodes,
   seenIds,
@@ -373,8 +384,59 @@ export const StageShell: React.FC<StageShellProps> = ({
       window.clearTimeout(timerId);
     };
   }, [deskOpen, activeBotId, scrollRequest]);
-  const activeBotTasks = activeBotId ? tasksMap[activeBotId] || [] : [];
-  const activeBotRipples = activeBotId ? ripplesMap[activeBotId] || [] : [];
+  const activeBotMessages = activeBotId ? msgsMap[activeBotId] || EMPTY_MESSAGES : EMPTY_MESSAGES;
+  const activeBotTasks = activeBotId ? tasksMap[activeBotId] || EMPTY_TASKS : EMPTY_TASKS;
+  const activeBotRipples = activeBotId ? ripplesMap[activeBotId] || EMPTY_RIPPLES : EMPTY_RIPPLES;
+  const activeBotApprovals = useMemo(() => {
+    if (!activeBotId || approvals.length === 0) return EMPTY_APPROVALS;
+    const filtered = approvals.filter((a) => a.botId === activeBotId);
+    return filtered.length > 0 ? filtered : EMPTY_APPROVALS;
+  }, [activeBotId, approvals]);
+  const activeBotQuestions = useMemo(() => {
+    if (!activeBotId || questions.length === 0) return EMPTY_QUESTIONS;
+    const filtered = questions.filter((q) => q.botId === activeBotId);
+    return filtered.length > 0 ? filtered : EMPTY_QUESTIONS;
+  }, [activeBotId, questions]);
+  const activeBotSecrets = useMemo(() => {
+    if (!activeBotId || secrets.length === 0) return EMPTY_SECRETS;
+    const filtered = secrets.filter((s) => s.botId === activeBotId);
+    return filtered.length > 0 ? filtered : EMPTY_SECRETS;
+  }, [activeBotId, secrets]);
+
+  const handleConsumePendingInsert = useCallback(
+    (seq: number) => setStageInsert((cur) => (cur?.seq === seq ? null : cur)),
+    [setStageInsert]
+  );
+  const handleSideOpenDesktopTarget = useCallback(
+    (target: string, targetBotId?: string) => {
+      const resolved = target || 'local';
+      const cleanBot = (targetBotId || '').trim();
+      const resolvedBot =
+        cleanBot && bots.some((b) => b.id === cleanBot) ? cleanBot : activeBotId || '';
+      if (resolvedBot && resolvedBot !== activeBotId) {
+        void selectBot(resolvedBot);
+      }
+      setDeskTarget(resolved);
+      onOpenStageTab(createDesktopTab(translate.bind(null, lang), resolved), false, resolvedBot || undefined);
+    },
+    [activeBotId, bots, lang, onOpenStageTab, selectBot, setDeskTarget]
+  );
+  const handleSideResolveTakeover = useCallback(
+    (to: TakeoverRequest) => void handleResolveTakeover(to),
+    [handleResolveTakeover]
+  );
+  const handleSideOpenCollab = useCallback(
+    (peerId: string) => setCollabPeerId(peerId),
+    [setCollabPeerId]
+  );
+  const handleSideOpenCreate = useCallback(() => {
+    setDeskOpen(false);
+    closeAllOverlays();
+    setCreateOpen(true);
+  }, [closeAllOverlays, setCreateOpen, setDeskOpen]);
+  const handleSideSelectBot = useCallback((id: string) => void selectBot(id), [selectBot]);
+  const handleCloseDesktopChat = useCallback(() => setDeskChatOpen(false), [setDeskChatOpen]);
+  const handleBackFromDesktop = useCallback(() => setDeskOpen(false), [setDeskOpen]);
   const activeTaskId =
     activeTab?.kind === 'task'
       ? activeTab.taskId ||
@@ -414,7 +476,7 @@ export const StageShell: React.FC<StageShellProps> = ({
         <div className="desk-chat-shade" onClick={() => setDeskChatOpen(false)} />
       )}
       <aside id="deskChatSide" className="desk-chat-side" hidden={!deskChatOpen}>
-        {deskChatOpen && (
+        {deskOpen && deskChatOpen && (
           <ChatView
             hidden={false}
             viewState="active"
@@ -422,10 +484,10 @@ export const StageShell: React.FC<StageShellProps> = ({
             viewAnim={false}
             bots={bots}
             activeBot={activeBot}
-            messages={activeBotId ? msgsMap[activeBotId] || [] : []}
+            messages={activeBotMessages}
             messageSyncSeq={activeBotId ? messageSyncSeqMap?.[activeBotId] || 0 : 0}
             messagesLoading={Boolean(activeBotId && loadingMessagesMap?.[activeBotId])}
-            tasks={activeBotId ? tasksMap[activeBotId] || [] : []}
+            tasks={activeBotTasks}
             ripples={activeBotRipples}
             taskToolMap={taskToolMap}
             nodes={nodes}
@@ -433,9 +495,9 @@ export const StageShell: React.FC<StageShellProps> = ({
             toolName={activeBotId ? toolMap[activeBotId] : undefined}
             liveTurnMap={liveTurnMap}
             takeovers={takeovers}
-            approvals={activeBotId ? approvals.filter((a) => a.botId === activeBotId) : []}
-            questions={activeBotId ? questions.filter((q) => q.botId === activeBotId) : []}
-            secrets={activeBotId ? secrets.filter((s) => s.botId === activeBotId) : []}
+            approvals={activeBotApprovals}
+            questions={activeBotQuestions}
+            secrets={activeBotSecrets}
             settings={settings}
             harnesses={harnesses}
             models={models}
@@ -450,9 +512,7 @@ export const StageShell: React.FC<StageShellProps> = ({
             inputRef={deskInputRef}
             scrollRequest={scrollRequest}
             pendingInsert={stageInsert}
-            onConsumePendingInsert={(seq) =>
-              setStageInsert((cur) => (cur?.seq === seq ? null : cur))
-            }
+            onConsumePendingInsert={handleConsumePendingInsert}
             onReplyApproval={handleReplyApproval}
             onRespondCard={handleRespondCard}
             onReplyQuestion={handleReplyQuestion}
@@ -460,36 +520,20 @@ export const StageShell: React.FC<StageShellProps> = ({
             onChangePermissionMode={handleChangePermissionMode}
             onLoadModels={onLoadModels}
             onUpdateBotRuntime={handleUpdateBotRuntime}
-            onOpenMenu={() => {}}
-            onToggleDesktop={() => {}}
-            onOpenDesktopTarget={(target, targetBotId) => {
-              const resolved = target || 'local';
-              const cleanBot = (targetBotId || '').trim();
-              const resolvedBot =
-                cleanBot && bots.some((b) => b.id === cleanBot) ? cleanBot : activeBotId || '';
-              if (resolvedBot && resolvedBot !== activeBotId) {
-                void selectBot(resolvedBot);
-              }
-              setDeskTarget(resolved);
-              onOpenStageTab(createDesktopTab(t, resolved), false, resolvedBot || undefined);
-            }}
+            onOpenMenu={NOOP}
+            onToggleDesktop={NOOP}
+            onOpenDesktopTarget={handleSideOpenDesktopTarget}
             onOpenStageRef={onOpenStageRef}
-            onResolveTakeover={(to) => void handleResolveTakeover(to)}
-            onOpenDetail={() => {}}
+            onResolveTakeover={handleSideResolveTakeover}
+            onOpenDetail={NOOP}
             onInspectTask={onInspectTask}
             onInspectRipple={onInspectRipple}
             onCloseRipple={onCloseRipple}
-            onOpenCollab={(peerId) => {
-              setCollabPeerId(peerId);
-            }}
-            onOpenCreate={() => {
-              setDeskOpen(false);
-              closeAllOverlays();
-              setCreateOpen(true);
-            }}
-            onSelectBot={(id) => void selectBot(id)}
-            onCloseDesktopChat={() => setDeskChatOpen(false)}
-            onBackFromDesktop={() => setDeskOpen(false)}
+            onOpenCollab={handleSideOpenCollab}
+            onOpenCreate={handleSideOpenCreate}
+            onSelectBot={handleSideSelectBot}
+            onCloseDesktopChat={handleCloseDesktopChat}
+            onBackFromDesktop={handleBackFromDesktop}
             onSendMessage={handleSendMessage}
             onInterrupt={handleInterrupt}
           />
@@ -734,3 +778,9 @@ export const StageShell: React.FC<StageShellProps> = ({
     </div>
   );
 };
+
+export const StageShell = React.memo(StageShellInner, (prev, next) => {
+  if (!prev.deskOpen && !next.deskOpen && prev.authenticated === next.authenticated) return true;
+  if (prev.deskOpen !== next.deskOpen) return false;
+  return shallowPropsEqual(prev, next);
+});

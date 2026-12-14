@@ -12,7 +12,7 @@ import (
 )
 
 var (
-	detectHarnessFunc     = harness.DetectHarness
+	detectHarnessFunc     = harness.DetectHarnessCached
 	detectHarnessAuthFunc = harness.DetectHarnessAuthCached
 )
 
@@ -105,24 +105,26 @@ func (h *Hub) HarnessKinds() []string {
 }
 
 func (h *Hub) Harnesses(ctx context.Context) []HarnessInfo {
+	runners := h.registry.All()
+	defaultModels := make([]string, len(runners))
 	h.lanesMu.RLock()
-	var out []HarnessInfo
-	for _, r := range h.registry.All() {
-		installed, binPath := harness.DetectHarness(r.Kind())
-		meta := harness.HarnessInstallMeta(r.Kind())
-		authStatus := "unknown"
-		if installed && !meta.RequiresLogin {
-			authStatus = "ready"
-		}
+	for i, r := range runners {
+		defaultModels[i] = h.cfg.DefaultModelFor(r.Kind())
+	}
+	h.lanesMu.RUnlock()
+
+	out := make([]HarnessInfo, len(runners))
+	var wg sync.WaitGroup
+	for i, r := range runners {
+		kind := r.Kind()
+		meta := harness.HarnessInstallMeta(kind)
 		caps := harness.CapabilitiesOf(r)
 		capsCopy := caps
-		out = append(out, HarnessInfo{
-			ID:                     r.Kind(),
+		out[i] = HarnessInfo{
+			ID:                     kind,
 			Label:                  r.Label(),
-			DefaultModel:           h.cfg.DefaultModelFor(r.Kind()),
-			Installed:              installed,
-			BinaryPath:             binPath,
-			AuthStatus:             authStatus,
+			DefaultModel:           defaultModels[i],
+			AuthStatus:             "unknown",
 			RequiresLogin:          meta.RequiresLogin,
 			CanAutoInstall:         meta.CanAutoInstall,
 			Category:               meta.Category,
@@ -132,19 +134,21 @@ func (h *Hub) Harnesses(ctx context.Context) []HarnessInfo {
 			SupportsCompact:        harness.SupportsCompact(r),
 			SupportsSteer:          harness.SupportsSteer(r),
 			Install:                meta,
-		})
-	}
-	h.lanesMu.RUnlock()
-	var wg sync.WaitGroup
-	for i := range out {
-		if !out[i].Installed {
-			continue
 		}
 		wg.Add(1)
-		go func(hi *HarnessInfo) {
+		go func(idx int, k string, requiresLogin bool) {
 			defer wg.Done()
-			hi.AuthStatus, hi.AuthDetail = harness.DetectHarnessAuthCached(ctx, hi.ID)
-		}(&out[i])
+			installed, binPath := detectHarnessFunc(k)
+			out[idx].Installed = installed
+			out[idx].BinaryPath = binPath
+			if !installed {
+				return
+			}
+			if !requiresLogin {
+				out[idx].AuthStatus = "ready"
+			}
+			out[idx].AuthStatus, out[idx].AuthDetail = detectHarnessAuthFunc(ctx, k)
+		}(i, kind, meta.RequiresLogin)
 	}
 	wg.Wait()
 	return out
@@ -174,7 +178,7 @@ func (h *Hub) WarmModelsCache(ctx context.Context) {
 	var wg sync.WaitGroup
 	for _, r := range h.registry.All() {
 		kind := r.Kind()
-		if installed, _ := harness.DetectHarness(kind); !installed {
+		if installed, _ := detectHarnessFunc(kind); !installed {
 			continue
 		}
 		wg.Add(1)

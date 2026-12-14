@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
@@ -300,18 +301,13 @@ func (s *HTTPServer) syncPeerViaMesh(ctx context.Context, hostID string, peerID 
 	res.Rounds = stats.Rounds
 
 	store := s.hub.Store()
-	msgCursor, hasMsgCursor := loadHLCMeta(store, metaKeyEventLogMsgHLC)
-	taskCursor, hasTaskCursor := loadHLCMeta(store, metaKeyEventLogTaskHLC)
-	mediaCursor, hasMediaCursor := loadHLCMeta(store, metaKeyEventLogMediaHLC)
+	origMsgCursor, origHasMsgCursor := loadHLCMeta(store, metaKeyEventLogMsgHLC)
+	origTaskCursor, origHasTaskCursor := loadHLCMeta(store, metaKeyEventLogTaskHLC)
+	origMediaCursor, origHasMediaCursor := loadHLCMeta(store, metaKeyEventLogMediaHLC)
 
-	if stats.Received > 0 {
-		msgCursor = eventlog.HLC{}
-		taskCursor = eventlog.HLC{}
-		mediaCursor = eventlog.HLC{}
-		hasMsgCursor = false
-		hasTaskCursor = false
-		hasMediaCursor = false
-	}
+	msgCursor := replayCursorForSync(origMsgCursor, origHasMsgCursor, stats)
+	taskCursor := replayCursorForSync(origTaskCursor, origHasTaskCursor, stats)
+	mediaCursor := replayCursorForSync(origMediaCursor, origHasMediaCursor, stats)
 
 	msgRes, err := bridge.ReplayMessages(ctx, "", msgCursor, 0)
 	if err != nil {
@@ -320,7 +316,7 @@ func (s *HTTPServer) syncPeerViaMesh(ctx context.Context, hostID string, peerID 
 		return res, err
 	}
 	res.ReplayedMessages = msgRes.Imported
-	if !msgRes.LastHLC.IsZero() && (!hasMsgCursor || msgRes.LastHLC.Compare(msgCursor) > 0) {
+	if !msgRes.LastHLC.IsZero() && (!origHasMsgCursor || msgRes.LastHLC.Compare(origMsgCursor) > 0) {
 		saveHLCMeta(store, metaKeyEventLogMsgHLC, msgRes.LastHLC)
 	}
 
@@ -331,7 +327,7 @@ func (s *HTTPServer) syncPeerViaMesh(ctx context.Context, hostID string, peerID 
 		return res, err
 	}
 	res.ReplayedTaskEvents = taskRes.Imported
-	if !taskRes.LastHLC.IsZero() && (!hasTaskCursor || taskRes.LastHLC.Compare(taskCursor) > 0) {
+	if !taskRes.LastHLC.IsZero() && (!origHasTaskCursor || taskRes.LastHLC.Compare(origTaskCursor) > 0) {
 		saveHLCMeta(store, metaKeyEventLogTaskHLC, taskRes.LastHLC)
 	}
 
@@ -347,16 +343,52 @@ func (s *HTTPServer) syncPeerViaMesh(ctx context.Context, hostID string, peerID 
 		}
 		res.MediaBlobsMaterialized = mediaRes.Materialized
 		res.MediaBlobsFetched = mediaRes.Fetched
-		if !mediaRes.LastHLC.IsZero() && (!hasMediaCursor || mediaRes.LastHLC.Compare(mediaCursor) > 0) {
+		if !mediaRes.LastHLC.IsZero() && (!origHasMediaCursor || mediaRes.LastHLC.Compare(origMediaCursor) > 0) {
 			saveHLCMeta(store, metaKeyEventLogMediaHLC, mediaRes.LastHLC)
 		}
 	}
 
+	if res.ReplayedTaskEvents > 0 {
+		s.hub.InvalidateTaskPlacementCache("")
+	}
 	if res.ReplayedMessages > 0 || res.ReplayedTaskEvents > 0 || res.MediaBlobsMaterialized > 0 {
 		s.hub.InvalidateBotStatusCache("")
 	}
 	s.recordMeshSyncSnapshot([]MeshSyncPeerResult{res}, "")
 	return res, nil
+}
+
+func predecessorHLC(h eventlog.HLC) eventlog.HLC {
+	if h.IsZero() {
+		return eventlog.HLC{}
+	}
+	if h.Logical > 0 {
+		return eventlog.HLC{PhysicalMs: h.PhysicalMs, Logical: h.Logical - 1}
+	}
+	if h.PhysicalMs > 0 {
+		return eventlog.HLC{PhysicalMs: h.PhysicalMs - 1, Logical: math.MaxUint32}
+	}
+	return eventlog.HLC{}
+}
+
+func replayCursorForSync(cur eventlog.HLC, hasCur bool, stats eventlog.ReconcileStats) eventlog.HLC {
+	if !hasCur {
+		return eventlog.HLC{}
+	}
+	if stats.Received == 0 {
+		return cur
+	}
+	if stats.MinReceivedHLC.IsZero() {
+		return eventlog.HLC{}
+	}
+	pred := predecessorHLC(stats.MinReceivedHLC)
+	if pred.IsZero() {
+		return eventlog.HLC{}
+	}
+	if pred.Compare(cur) < 0 {
+		return pred
+	}
+	return cur
 }
 
 func (s *HTTPServer) recordMeshSyncSnapshot(results []MeshSyncPeerResult, errMsg string) {

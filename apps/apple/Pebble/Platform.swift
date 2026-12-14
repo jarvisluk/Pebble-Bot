@@ -269,34 +269,62 @@ func openSystemSettingsURL(_ url: URL) {
     #endif
 }
 
-func decodePlatformImage(from data: Data, maxPixelSize: Int? = nil) async -> PlatformImage? {
+func decodePlatformImageSync(from data: Data, maxPixelSize: Int? = nil) -> PlatformImage? {
     guard !data.isEmpty else { return nil }
-    let cgImage: CGImage? = await Task.detached(priority: .userInitiated) {
-        guard let src = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
-        var opts: [CFString: Any] = [
-            kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceShouldCacheImmediately: true,
-        ]
-        if let maxPixelSize, maxPixelSize > 0 {
-            opts[kCGImageSourceThumbnailMaxPixelSize] = maxPixelSize
-        } else if let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any],
-                  let w = props[kCGImagePropertyPixelWidth] as? Int,
-                  let h = props[kCGImagePropertyPixelHeight] as? Int,
-                  max(w, h) > 0 {
-            opts[kCGImageSourceThumbnailMaxPixelSize] = max(w, h)
-        }
-        if let thumb = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary) {
-            return thumb
-        }
-        return CGImageSourceCreateImageAtIndex(src, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
-    }.value
+    guard let src = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+    var opts: [CFString: Any] = [
+        kCGImageSourceCreateThumbnailFromImageAlways: true,
+        kCGImageSourceCreateThumbnailWithTransform: true,
+        kCGImageSourceShouldCacheImmediately: true,
+    ]
+    if let maxPixelSize, maxPixelSize > 0 {
+        opts[kCGImageSourceThumbnailMaxPixelSize] = maxPixelSize
+    } else if let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any],
+              let w = props[kCGImagePropertyPixelWidth] as? Int,
+              let h = props[kCGImagePropertyPixelHeight] as? Int,
+              max(w, h) > 0 {
+        opts[kCGImageSourceThumbnailMaxPixelSize] = max(w, h)
+    }
+    let cgImage = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary)
+        ?? CGImageSourceCreateImageAtIndex(src, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
     guard let cgImage else { return nil }
     #if canImport(UIKit)
     return UIImage(cgImage: cgImage)
     #elseif canImport(AppKit)
     return NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
     #endif
+}
+
+func decodePlatformImage(from data: Data, maxPixelSize: Int? = nil) async -> PlatformImage? {
+    guard !data.isEmpty else { return nil }
+    return await Task.detached(priority: .userInitiated) {
+        decodePlatformImageSync(from: data, maxPixelSize: maxPixelSize)
+    }.value
+}
+
+enum AuthMediaImageCache {
+    private static let cache: NSCache<NSString, PlatformImage> = {
+        let c = NSCache<NSString, PlatformImage>()
+        c.totalCostLimit = 64 * 1024 * 1024
+        return c
+    }()
+
+    static func image(forKey key: String) -> PlatformImage? {
+        cache.object(forKey: key as NSString)
+    }
+
+    static func insert(_ image: PlatformImage, forKey key: String) {
+        let cost: Int
+        #if canImport(UIKit)
+        let scale = Int(max(1, image.scale))
+        cost = max(1, Int(image.size.width) * scale * Int(image.size.height) * scale * 4)
+        #elseif canImport(AppKit)
+        cost = max(1, Int(image.size.width) * Int(image.size.height) * 4)
+        #else
+        cost = 1
+        #endif
+        cache.setObject(image, forKey: key as NSString, cost: cost)
+    }
 }
 
 private struct HubCompactKey: EnvironmentKey {
@@ -2350,6 +2378,8 @@ final class HubComposerTextContainer: NSView, NSTextViewDelegate {
     private var lastHeight: CGFloat = 0
     private var lastMeasuredWidth: CGFloat = 0
     private var lastMeasuredLen: Int = -1
+    private var lastMeasuredText: String = ""
+    private var lastMeasuredFont: NSFont? = nil
     private var lastReportedMarkedText: Bool = false
 
     init() {
@@ -2397,11 +2427,15 @@ final class HubComposerTextContainer: NSView, NSTextViewDelegate {
     }
 
     func recomputeHeight(async: Bool = false) {
-        let strLen = (textView.string as NSString).length
+        let curText = textView.string
+        let strLen = (curText as NSString).length
         let curWidth = bounds.width
+        let curFont = textView.font
         if strLen == 0 {
             lastMeasuredWidth = curWidth
             lastMeasuredLen = 0
+            lastMeasuredText = ""
+            lastMeasuredFont = curFont
             scrollView.hasVerticalScroller = false
             let h = minHeight
             if abs(h - lastHeight) > 0.5 {
@@ -2416,11 +2450,13 @@ final class HubComposerTextContainer: NSView, NSTextViewDelegate {
             }
             return
         }
-        if strLen == lastMeasuredLen && abs(curWidth - lastMeasuredWidth) <= 0.5 && lastHeight > 0 {
+        if strLen == lastMeasuredLen && abs(curWidth - lastMeasuredWidth) <= 0.5 && lastHeight > 0 && curFont == lastMeasuredFont && curText == lastMeasuredText {
             return
         }
         lastMeasuredWidth = curWidth
         lastMeasuredLen = strLen
+        lastMeasuredText = curText
+        lastMeasuredFont = curFont
         var textHeight: CGFloat = ceil(textView.font?.boundingRectForFont.height ?? 17)
         if let lm = textView.layoutManager, let container = textView.textContainer {
             if curWidth > 0 {
@@ -2619,6 +2655,8 @@ final class HubUIComposerContainer: UIView, UITextViewDelegate {
     private var lastHeight: CGFloat = 0
     private var lastMeasuredWidth: CGFloat = 0
     private var lastMeasuredLen: Int = -1
+    private var lastMeasuredText: String = ""
+    private var lastMeasuredFont: UIFont? = nil
 
     init() {
         super.init(frame: .zero)
@@ -2647,7 +2685,21 @@ final class HubUIComposerContainer: UIView, UITextViewDelegate {
     }
 
     func recomputeHeight(async: Bool = false) {
+        let curText = textView.text ?? ""
+        let strLen = (curText as NSString).length
         let width = bounds.width > 1 ? bounds.width : UIScreen.main.bounds.width
+        let curFont = textView.font
+        if lastHeight > 0,
+           strLen == lastMeasuredLen,
+           abs(width - lastMeasuredWidth) <= 0.5,
+           curFont == lastMeasuredFont,
+           curText == lastMeasuredText {
+            return
+        }
+        lastMeasuredWidth = width
+        lastMeasuredLen = strLen
+        lastMeasuredText = curText
+        lastMeasuredFont = curFont
         let fit = textView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
         let singleLine = ceil((textView.font?.lineHeight ?? 20) + textView.textContainerInset.top + textView.textContainerInset.bottom)
         let needed = max(fit.height, singleLine)

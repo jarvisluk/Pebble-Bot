@@ -1,11 +1,13 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useMemo, useRef } from 'react';
 import type { BotStatus } from '../types';
 import { botColor } from '../lib/theme';
 import { pebbleFrame, pebbleParams, registerPebbleAvatar, resolvePebbleSeed } from '../lib/pebbleAvatar';
 
+const EMPTY_BOTS: BotStatus[] = [];
+
 interface BotAvatarProps {
   id: string;
-  bots: BotStatus[];
+  bots?: BotStatus[];
   avatar?: string;
   color?: string;
   className?: string;
@@ -14,9 +16,19 @@ interface BotAvatarProps {
   parentBotId?: string;
 }
 
-export const BotAvatar: React.FC<BotAvatarProps> = ({
+function resolveAvatarMeta(props: BotAvatarProps): { seed: string; color: string } {
+  const list = props.bots ?? EMPTY_BOTS;
+  const found = list.find((b) => b.id === props.id);
+  const rawAvatar = props.avatar !== undefined ? props.avatar : found?.avatar;
+  const seed = resolvePebbleSeed(props.id, rawAvatar);
+  const colorTarget = props.subBot && props.parentBotId ? props.parentBotId : props.id;
+  const color = botColor(colorTarget, list, props.color);
+  return { seed, color };
+}
+
+const BotAvatarInner: React.FC<BotAvatarProps> = ({
   id,
-  bots,
+  bots = EMPTY_BOTS,
   avatar,
   color: overrideColor,
   className = '',
@@ -24,11 +36,14 @@ export const BotAvatar: React.FC<BotAvatarProps> = ({
   subBot = false,
   parentBotId,
 }) => {
-  const found = bots.find((b) => b.id === id);
-  const rawAvatar = avatar !== undefined ? avatar : found?.avatar;
-  const seed = resolvePebbleSeed(id, rawAvatar);
-  const colorTarget = subBot && parentBotId ? parentBotId : id;
-  const color = botColor(colorTarget, bots, overrideColor);
+  const { seed, color } = resolveAvatarMeta({
+    id,
+    bots,
+    avatar,
+    color: overrideColor,
+    subBot,
+    parentBotId,
+  });
 
   const wrapRef = useRef<HTMLDivElement>(null);
   const fxRef = useRef<SVGGElement>(null);
@@ -39,7 +54,7 @@ export const BotAvatar: React.FC<BotAvatarProps> = ({
   const handleRef = useRef<ReturnType<typeof registerPebbleAvatar> | null>(null);
 
   const params = pebbleParams(seed);
-  const initialFrame = pebbleFrame(params, 0, busy, undefined, subBot);
+  const initialFrame = useMemo(() => pebbleFrame(params, 0, false, undefined, subBot), [params, subBot]);
 
   useEffect(() => {
     const el = wrapRef.current;
@@ -123,3 +138,18 @@ export const BotAvatar: React.FC<BotAvatarProps> = ({
     </div>
   );
 };
+
+export const BotAvatar = React.memo(BotAvatarInner, (prev, next) => {
+  if (
+    prev.id !== next.id ||
+    (prev.className ?? '') !== (next.className ?? '') ||
+    Boolean(prev.busy) !== Boolean(next.busy) ||
+    Boolean(prev.subBot) !== Boolean(next.subBot) ||
+    prev.parentBotId !== next.parentBotId
+  ) {
+    return false;
+  }
+  const prevMeta = resolveAvatarMeta(prev);
+  const nextMeta = resolveAvatarMeta(next);
+  return prevMeta.seed === nextMeta.seed && prevMeta.color === nextMeta.color;
+});

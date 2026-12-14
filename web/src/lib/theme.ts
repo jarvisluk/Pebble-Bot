@@ -81,17 +81,28 @@ export function botColor(id: string, bots: BotStatus[], overrideColor?: string):
   return BOT_COLORS[(i >= 0 ? i : h) % BOT_COLORS.length];
 }
 
+const TIME_FMT: Record<ResolvedLang, Intl.DateTimeFormat> = {
+  en: new Intl.DateTimeFormat('en-US', { hour: '2-digit', minute: '2-digit' }),
+  'zh-CN': new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit' }),
+};
+
+function isSameCalendarDay(a: Date, b: Date): boolean {
+  return (
+    a.getFullYear() === b.getFullYear() &&
+    a.getMonth() === b.getMonth() &&
+    a.getDate() === b.getDate()
+  );
+}
+
 export function formatStamp(iso: string | undefined, lang: ResolvedLang): string {
   if (!iso) return '';
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return '';
-  const loc = lang === 'en' ? 'en-US' : 'zh-CN';
-  const timeStr = d.toLocaleTimeString(loc, { hour: '2-digit', minute: '2-digit' });
+  const timeStr = (TIME_FMT[lang] ?? TIME_FMT['zh-CN']).format(d);
   const today = new Date();
-  const y = new Date(today);
-  y.setDate(today.getDate() - 1);
-  if (d.toDateString() === today.toDateString()) return `${translate(lang, 'today')} ${timeStr}`;
-  if (d.toDateString() === y.toDateString()) return `${translate(lang, 'yesterday')} ${timeStr}`;
+  if (isSameCalendarDay(d, today)) return `${translate(lang, 'today')} ${timeStr}`;
+  const y = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1);
+  if (isSameCalendarDay(d, y)) return `${translate(lang, 'yesterday')} ${timeStr}`;
   return translate(lang, 'dateFmt', { m: d.getMonth() + 1, d: d.getDate(), t: timeStr });
 }
 
@@ -100,13 +111,11 @@ export function formatShortTime(iso: string | undefined, lang: ResolvedLang): st
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return '';
   const today = new Date();
-  const y = new Date(today);
-  y.setDate(today.getDate() - 1);
-  const loc = lang === 'en' ? 'en-US' : 'zh-CN';
-  if (d.toDateString() === today.toDateString()) {
-    return d.toLocaleTimeString(loc, { hour: '2-digit', minute: '2-digit' });
+  if (isSameCalendarDay(d, today)) {
+    return (TIME_FMT[lang] ?? TIME_FMT['zh-CN']).format(d);
   }
-  if (d.toDateString() === y.toDateString()) return translate(lang, 'yesterday');
+  const y = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1);
+  if (isSameCalendarDay(d, y)) return translate(lang, 'yesterday');
   return `${d.getMonth() + 1}/${d.getDate()}`;
 }
 

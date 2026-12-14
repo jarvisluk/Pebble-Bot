@@ -899,25 +899,17 @@ func (h *Hub) ResumeBotQueue(botID string) error {
 	return nil
 }
 
-func (h *Hub) hydrateTaskQueueState(t *state.BotTask) {
-	if t == nil {
-		return
-	}
-	t.SupportsSteer = h.taskSupportsSteer(*t)
-	if h.store == nil || (t.Kind != state.TaskKindWorker && t.Kind != state.TaskKindDesktop) {
-		return
-	}
-	pending, err := h.store.ListPendingDeliveries(state.DeliveryTargetTask, t.ID, 50)
-	if err != nil || len(pending) == 0 {
+func applyTaskPendingDeliveries(t *state.BotTask, pending []state.AgentDelivery, held bool) {
+	if len(pending) == 0 {
 		t.Queued = 0
 		t.QueuedItems = nil
 		return
 	}
 	type rippleBoardGroup struct {
-		idx      int
-		minSeq   int64
-		maxSeq   int64
-		count    int
+		idx    int
+		minSeq int64
+		maxSeq int64
+		count  int
 	}
 	rippleGroups := make(map[string]*rippleBoardGroup)
 	items := make([]state.QueuedItem, 0, len(pending))
@@ -976,8 +968,96 @@ func (h *Hub) hydrateTaskQueueState(t *state.BotTask) {
 	} else {
 		t.QueuedItems = items
 	}
-	if h.isTaskQueueHeld(t.ID) {
+	if held {
 		t.QueueHeld = true
+	}
+}
+
+func skipTaskPendingDeliveriesLookup(t *state.BotTask) bool {
+	if t == nil {
+		return true
+	}
+	if t.Kind != state.TaskKindWorker && t.Kind != state.TaskKindDesktop {
+		return true
+	}
+	return state.IsTaskTerminalStatus(t.Status) && strings.TrimSpace(t.RippleID) == ""
+}
+
+func (h *Hub) hydrateTaskQueueState(t *state.BotTask) {
+	if t == nil {
+		return
+	}
+	t.SupportsSteer = h.taskSupportsSteer(*t)
+	if skipTaskPendingDeliveriesLookup(t) {
+		t.Queued = 0
+		t.QueuedItems = nil
+		t.QueueHeld = false
+		return
+	}
+	if h.store == nil {
+		return
+	}
+	pending, err := h.store.ListPendingDeliveries(state.DeliveryTargetTask, t.ID, 50)
+	if err != nil {
+		t.Queued = 0
+		t.QueuedItems = nil
+		return
+	}
+	applyTaskPendingDeliveries(t, pending, len(pending) > 0 && h.isTaskQueueHeld(t.ID))
+}
+
+func (h *Hub) hydrateTasksQueueState(tasks []state.BotTask) {
+	if len(tasks) == 0 {
+		return
+	}
+	var activeIDs []string
+	for i := range tasks {
+		t := &tasks[i]
+		t.SupportsSteer = h.taskSupportsSteer(*t)
+		if skipTaskPendingDeliveriesLookup(t) {
+			t.Queued = 0
+			t.QueuedItems = nil
+			t.QueueHeld = false
+			continue
+		}
+		if h.store == nil {
+			continue
+		}
+		activeIDs = append(activeIDs, t.ID)
+	}
+	if len(activeIDs) == 0 {
+		return
+	}
+	pendingByTask, err := h.store.ListPendingDeliveriesBatch(state.DeliveryTargetTask, activeIDs, 50)
+	if err != nil {
+		for i := range tasks {
+			if !skipTaskPendingDeliveriesLookup(&tasks[i]) {
+				tasks[i].Queued = 0
+				tasks[i].QueuedItems = nil
+			}
+		}
+		return
+	}
+	var heldMap map[string]bool
+	if len(pendingByTask) > 0 {
+		h.tasksMu.Lock()
+		if len(h.taskQueueHeld) > 0 {
+			heldMap = make(map[string]bool, len(pendingByTask))
+			for tid := range pendingByTask {
+				if h.taskQueueHeld[tid] {
+					heldMap[tid] = true
+				}
+			}
+		}
+		h.tasksMu.Unlock()
+	}
+	for i := range tasks {
+		t := &tasks[i]
+		if skipTaskPendingDeliveriesLookup(t) {
+			continue
+		}
+		pending := pendingByTask[t.ID]
+		applyTaskPendingDeliveries(t, pending, heldMap[t.ID])
 	}
 }
 

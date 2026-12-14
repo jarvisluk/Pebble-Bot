@@ -318,7 +318,7 @@ private struct InterimBubbleContentView: View {
                 if let plan, plan.total > 0 {
                     planHeader(plan)
                 }
-                MarkdownText(text: trimmed)
+                MarkdownText(text: trimmed, isStreaming: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 InterimShimmerFooter(text: shimmer)
             }
@@ -378,11 +378,52 @@ private struct InterimBubbleContentView: View {
     }
 }
 
-/// Unified live-turn pill + expandable drawer + stay-readable interim bubble with 600ms dust vaporize.
+private struct ElapsedTimerLabel: View {
+    @Environment(\.palette) private var p
+    @Environment(\.hubWindowVisible) private var windowVisible
+
+    var startedDate: Date?
+    var turnId: String
+    var startedAt: Int64?
+
+    @State private var tick = Date()
+
+    private var text: String {
+        guard let started = startedDate else { return "" }
+        let elapsed = max(0, tick.timeIntervalSince(started) * 1000)
+        return elapsed >= 1000 ? formatDurationMs(elapsed) : ""
+    }
+
+    var body: some View {
+        Group {
+            let t = text
+            if !t.isEmpty {
+                Text("·")
+                    .font(AppFont.font(.caption))
+                    .foregroundStyle(p.mute)
+                    .fixedSize()
+                Text(t)
+                    .font(AppFont.font(.caption))
+                    .monospacedDigit()
+                    .foregroundStyle(p.mute)
+                    .fixedSize()
+            }
+        }
+        .task(id: "\(turnId)|\(startedAt ?? 0)|\(windowVisible)") {
+            guard windowVisible, startedDate != nil else { return }
+            tick = Date()
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(1))
+                if Task.isCancelled { break }
+                tick = Date()
+            }
+        }
+    }
+}
+
 struct LiveTurnCardView: View {
     @Environment(HubStore.self) private var hub
     @Environment(\.palette) private var p
-    @Environment(\.hubWindowVisible) private var windowVisible
 
     var botId: String
     var avatarIndex: Int = -1
@@ -390,19 +431,14 @@ struct LiveTurnCardView: View {
     var avatarColor: String? = nil
     var inSidebar: Bool = false
 
-    @State private var tick = Date()
     @State private var displayed = DisplayedInterimState(seq: 0, kind: "", text: "", plan: nil)
     @State private var vaporizeToken = 0
     @State private var revealToken = 0
     @State private var isVaporizing = false
 
-    private var live: LiveTurn? { hub.liveTurns[botId] }
-
-    private var activeTool: String {
-        let fromLive = (live?.lastTool ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        if !fromLive.isEmpty { return fromLive }
-        return (hub.tools[botId] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-    }
+    private var channel: BotLiveChannel { hub.botLiveChannel(botId) }
+    private var live: LiveTurn? { channel.liveTurn }
+    private var activeTool: String { channel.activeTool }
 
     private func toolChips(for live: LiveTurn) -> [String] {
         aggregateToolChips(steps: live.sortedSteps, fallbackTools: live.tools)
@@ -416,12 +452,6 @@ struct LiveTurnCardView: View {
             return hub.t("callingTool", ["tool": activeTool])
         }
         return hub.t("processing")
-    }
-
-    private func elapsedText(for live: LiveTurn) -> String {
-        guard let started = live.startedDate else { return "" }
-        let elapsed = max(0, tick.timeIntervalSince(started) * 1000)
-        return elapsed >= 1000 ? formatDurationMs(elapsed) : ""
     }
 
     private var shimmerLabel: String {
@@ -472,7 +502,6 @@ struct LiveTurnCardView: View {
             let expanded = isExpanded(for: live)
             let chips = toolChips(for: live)
             let label = pillLabel(for: live)
-            let elapsed = elapsedText(for: live)
             let liveText = (live.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let drawerSegments = buildDrawerSegments(for: live)
             let showInterim = !displayed.text.isEmpty || (displayed.plan?.total ?? 0) > 0
@@ -501,24 +530,18 @@ struct LiveTurnCardView: View {
                                 .foregroundStyle(p.text2)
                                 .lineLimit(1)
                                 .truncationMode(.tail)
-                            if !elapsed.isEmpty {
-                                Text("·")
-                                    .font(AppFont.font(.caption))
-                                    .foregroundStyle(p.mute)
-                                    .fixedSize()
-                                Text(elapsed)
-                                    .font(AppFont.font(.caption))
-                                    .monospacedDigit()
-                                    .foregroundStyle(p.mute)
-                                    .fixedSize()
-                            }
+                            ElapsedTimerLabel(
+                                startedDate: live.startedDate,
+                                turnId: live.turnId,
+                                startedAt: live.startedAt
+                            )
                         }
                         .padding(.vertical, 4)
                         .hubCompactPillHitTarget()
                     }
                     .buttonStyle(PressStyle())
                     .sensoryFeedback(.selection, trigger: expanded)
-                    .accessibilityLabel("\(label)\(elapsed.isEmpty ? "" : ", \(elapsed)")")
+                    .accessibilityLabel(label)
                     .accessibilityValue(expanded ? hub.t("agentReplyCollapseHint") : hub.t("agentReplyExpandHint"))
                     .accessibilityHint(hub.t(expanded ? "agentReplyCollapseHint" : "agentReplyExpandHint"))
                     .accessibilityIdentifier("chat.liveTurn.card")
@@ -558,7 +581,7 @@ struct LiveTurnCardView: View {
                                     }
                                 }
                             } else if !liveText.isEmpty {
-                                MarkdownText(text: liveText)
+                                MarkdownText(text: liveText, isStreaming: true)
                             } else if chips.isEmpty {
                                 Text(hub.t("thinking"))
                                     .font(AppFont.font(.caption))
@@ -580,14 +603,14 @@ struct LiveTurnCardView: View {
                         VaporizingInterimBubble(
                             vaporizeToken: vaporizeToken,
                             onSwap: {
-                                if let latest = hub.liveTurns[botId] {
+                                if let latest = hub.botLiveChannel(botId).liveTurn {
                                     displayed = latestInterimState(from: latest)
                                     revealToken += 1
                                 }
                             },
                             onFinish: {
                                 isVaporizing = false
-                                if let latest = hub.liveTurns[botId] {
+                                if let latest = hub.botLiveChannel(botId).liveTurn {
                                     let target = latestInterimState(from: latest)
                                     if target != displayed {
                                         displayed = target
@@ -612,6 +635,14 @@ struct LiveTurnCardView: View {
             .onAppear {
                 displayed = latestInterimState(from: live)
             }
+            .onChange(of: botId) { _, _ in
+                isVaporizing = false
+                if let latest = hub.botLiveChannel(botId).liveTurn {
+                    displayed = latestInterimState(from: latest)
+                } else {
+                    displayed = DisplayedInterimState(seq: 0, kind: "", text: "", plan: nil)
+                }
+            }
             .onChange(of: live.turnId) { _, _ in
                 isVaporizing = false
                 displayed = latestInterimState(from: live)
@@ -624,15 +655,6 @@ struct LiveTurnCardView: View {
             }
             .onChange(of: live.plan) { _, _ in
                 syncDisplayedInterim(for: live)
-            }
-            .task(id: "\(live.turnId)|\(live.startedAt ?? 0)|\(windowVisible)") {
-                guard windowVisible, live.startedAt != nil else { return }
-                tick = Date()
-                while !Task.isCancelled {
-                    try? await Task.sleep(for: .seconds(1))
-                    if Task.isCancelled || hub.liveTurns[botId] == nil { break }
-                    tick = Date()
-                }
             }
         } else {
             ChatBubbleRowLayout(

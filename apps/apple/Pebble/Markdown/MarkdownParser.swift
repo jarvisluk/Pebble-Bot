@@ -25,13 +25,18 @@ private let rxListTask = MarkdownText.compileRegex("^\\[[xX ]\\]\\s+")
 private let rxFootnoteDef = MarkdownText.compileRegex("^\\[\\^([^\\]]+)\\]:\\s*")
 
 extension MarkdownText {
-    static func parse(_ src: String) -> [Block] {
-        let cacheKey = src as NSString
-        if let cached = parsedCache.object(forKey: cacheKey) {
+    static func hasCachedBlocks(_ src: String) -> Bool {
+        parsedCache.object(forKey: src as NSString) != nil
+    }
+
+    static func parse(_ src: String, useCache: Bool = true) -> [Block] {
+        let cacheKey: NSString? = useCache ? (src as NSString) : nil
+        if let cacheKey, let cached = parsedCache.object(forKey: cacheKey) {
             return cached.blocks
         }
         var out: [Block] = []
-        let lines = src.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
+        let normalized = src.contains("\r\n") ? src.replacingOccurrences(of: "\r\n", with: "\n") : src
+        let lines = normalized.components(separatedBy: "\n")
         var i = 0
         var para: [String] = []
         var list: [ListItem] = []
@@ -99,7 +104,7 @@ extension MarkdownText {
                 continue
             }
 
-            if let dm = firstRange(rxDetailsOpen, in: t) {
+            if t.first == "<", let dm = firstRange(rxDetailsOpen, in: t) {
                 var endLineIdx: Int? = nil
                 for k in i..<lines.count {
                     if hasMatch(rxDetailsClose, in: lines[k]) {
@@ -137,7 +142,7 @@ extension MarkdownText {
                         bodyText.removeSubrange(sm)
                         bodyText = bodyText.trimmingCharacters(in: .whitespacesAndNewlines)
                     }
-                    let innerBlocks = bodyText.isEmpty ? [] : parse(bodyText)
+                    let innerBlocks = bodyText.isEmpty ? [] : parse(bodyText, useCache: useCache)
                     out.append(.details(summary: summary, isOpen: isOpen, body: innerBlocks))
                     i = endIdx + 1
                     continue
@@ -151,7 +156,9 @@ extension MarkdownText {
                 continue
             }
 
-            if let m = firstRange(rxHeading, in: t) {
+            let firstChar = t.first
+
+            if firstChar == "#", let m = firstRange(rxHeading, in: t) {
                 flushPara()
                 flushList()
                 let level = t[m].filter { $0 == "#" }.count
@@ -160,7 +167,7 @@ extension MarkdownText {
                 continue
             }
 
-            if hasMatch(rxRule, in: t) {
+            if (firstChar == "-" || firstChar == "*" || firstChar == "_"), t.count >= 3, hasMatch(rxRule, in: t) {
                 flushPara()
                 flushList()
                 out.append(.rule)
@@ -188,7 +195,7 @@ extension MarkdownText {
                 }
             }
 
-            if t.hasPrefix(">") {
+            if firstChar == ">" {
                 flushPara()
                 flushList()
                 var baseLevel = 0
@@ -215,7 +222,7 @@ extension MarkdownText {
                 continue
             }
 
-            if let fnMatch = parseFootnoteDef(t) {
+            if firstChar == "[", let fnMatch = parseFootnoteDef(t) {
                 flushPara()
                 flushList()
                 out.append(.footnote(id: fnMatch.id, text: fnMatch.text))
@@ -223,7 +230,7 @@ extension MarkdownText {
                 continue
             }
 
-            if let img = parseStandaloneImage(t) {
+            if firstChar == "!", let img = parseStandaloneImage(t) {
                 flushPara()
                 flushList()
                 out.append(.image(alt: img.alt, url: img.url))
@@ -238,7 +245,9 @@ extension MarkdownText {
 
         flushPara()
         flushList()
-        parsedCache.setObject(ParsedBlocksBox(out), forKey: cacheKey)
+        if let cacheKey {
+            parsedCache.setObject(ParsedBlocksBox(out), forKey: cacheKey)
+        }
         return out
     }
 
@@ -313,14 +322,20 @@ extension MarkdownText {
             else { break }
             idx = line.index(after: idx)
         }
+        guard idx < line.endIndex else { return nil }
+        let first = line[idx]
+        let isUlCandidate = first == "-" || first == "*" || first == "+"
+        let isOlCandidate = first.asciiValue.map { $0 >= 48 && $0 <= 57 } ?? false
+        guard isUlCandidate || isOlCandidate else { return nil }
+
         let rest = String(line[idx...])
         let indent = min(4, indentSpaces / 2)
 
         var marker = "•"
         var body = ""
-        if let m = firstRange(rxListUl, in: rest) {
+        if isUlCandidate, let m = firstRange(rxListUl, in: rest) {
             body = String(rest[m.upperBound...])
-        } else if let m = firstRange(rxListOl, in: rest) {
+        } else if isOlCandidate, let m = firstRange(rxListOl, in: rest) {
             let digits = rest[m].prefix { $0.isNumber }
             marker = "\(digits)."
             body = String(rest[m.upperBound...])
@@ -330,7 +345,7 @@ extension MarkdownText {
 
         var task = false
         var checked = false
-        if let tm = firstRange(rxListTask, in: body) {
+        if body.first == "[", let tm = firstRange(rxListTask, in: body) {
             task = true
             let markChar = body[body.index(after: body.startIndex)]
             checked = markChar == "x" || markChar == "X"
@@ -340,7 +355,7 @@ extension MarkdownText {
     }
 
     private static func parseFootnoteDef(_ t: String) -> (id: String, text: String)? {
-        guard let m = firstRange(rxFootnoteDef, in: t) else { return nil }
+        guard t.hasPrefix("[^"), let m = firstRange(rxFootnoteDef, in: t) else { return nil }
         let prefix = String(t[m])
         guard let closeIdx = prefix.firstIndex(of: "]") else { return nil }
         let idStart = prefix.index(prefix.startIndex, offsetBy: 2)

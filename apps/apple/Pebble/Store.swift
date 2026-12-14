@@ -71,7 +71,11 @@ final class HubStore {
     var bots: [BotStatus] = [] {
         didSet {
             #if os(iOS)
-            syncNotificationBotCache()
+            if bots.count != oldValue.count || zip(bots, oldValue).contains(where: {
+                $0.id != $1.id || $0.name != $1.name || $0.avatar != $1.avatar || $0.color != $1.color
+            }) {
+                syncNotificationBotCache()
+            }
             #endif
         }
     }
@@ -86,15 +90,24 @@ final class HubStore {
         }
     }
     var isAppActive = true
-    var tools: [String: String] = [:]
+    @ObservationIgnored var tools: [String: String] = [:]
     var settings: SettingsData?
     var meshStatus: MeshStatus? = nil
     var localEmbedStatus: LocalEmbedStatus? = nil
     var cacheWindowProfiles: [CacheWindowProfile] = []
     var activeCacheProbes: [CacheProbeJob] = []
     var contextStats: ContextStatsSummary?
-    var models: [String: [String]] = [:]
-    var modelNames: [String: [String: String]] = [:]
+    var models: [String: [String]] = [:] {
+        didSet {
+            groupedModelsCache.removeAll(keepingCapacity: true)
+            compactModelDisplayCache.removeAll(keepingCapacity: true)
+        }
+    }
+    var modelNames: [String: [String: String]] = [:] {
+        didSet {
+            compactModelDisplayCache.removeAll(keepingCapacity: true)
+        }
+    }
     var modelsGeneration = 0
     var nodes: [NodeInfo] = []
     var terminalsById: [String: TerminalSession] = [:]
@@ -142,12 +155,12 @@ final class HubStore {
     var dismissedUpdateVersion = ""
     var routines: [String: [RoutineItem]] = [:]
     var tasks: [String: [BotTask]] = [:]
-    var taskEvents: [String: [BotTaskEvent]] = [:]
-    var taskTools: [String: String] = [:]
-    var taskStreamText: [String: String] = [:]
+    @ObservationIgnored var taskEvents: [String: [BotTaskEvent]] = [:]
+    @ObservationIgnored var taskTools: [String: String] = [:]
+    @ObservationIgnored var taskStreamText: [String: String] = [:]
     var taskUnsequencedToolTick: [String: Int] = [:]
     var taskFetchedMaxSeq: [String: Int64] = [:]
-    var liveTurns: [String: LiveTurn] = [:]
+    @ObservationIgnored var liveTurns: [String: LiveTurn] = [:]
     var expandedLiveTurnIds: Set<String> = []
     var expandedAgentReplyIds: Set<String> = []
     var ripples: [String: [Ripple]] = [:]
@@ -157,8 +170,13 @@ final class HubStore {
     var pendingStageOpen: StageOpenEvent?
     var pendingChatInsert: PendingChatInsert?
     var toastMessage: String = ""
-    var chatDrafts: [String: String] = [:]
-    var chatDraftAttachments: [String: [PendingAttachment]] = [:]
+    @ObservationIgnored var chatDrafts: [String: String] = [:]
+    @ObservationIgnored var chatDraftAttachments: [String: [PendingAttachment]] = [:]
+    @ObservationIgnored var botLiveChannels: [String: BotLiveChannel] = [:]
+    @ObservationIgnored var taskLiveChannels: [String: TaskLiveChannel] = [:]
+    @ObservationIgnored var draftChannels: [String: DraftChannel] = [:]
+    @ObservationIgnored var groupedModelsCache: [String: [GroupedModel]] = [:]
+    @ObservationIgnored var compactModelDisplayCache: [String: (label: String, thinkingLevel: String?)] = [:]
 
     @ObservationIgnored var chatDraftPersistTask: Task<Void, Never>? = nil
     @ObservationIgnored var chatDraftLoadedScope: String = ""

@@ -98,7 +98,10 @@ func (s *HTTPServer) handleSettings(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	completed := s.hub.OnboardingCompleted()
-	hasConversation := s.hub.HasAnyConversation()
+	hasConversation := completed
+	if !completed {
+		hasConversation = s.hub.HasAnyConversation()
+	}
 	sessionCtx := s.hub.SessionContextConfig()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"primaryBotId":           s.hub.PrimaryBotID(),

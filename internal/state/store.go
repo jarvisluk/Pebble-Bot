@@ -159,6 +159,11 @@ type Store struct {
 
 	hostIDMu sync.Mutex
 	hostID   string
+
+	msgVerEpoch  string
+	msgVerMu     sync.RWMutex
+	msgVers      map[string]*atomic.Uint64
+	msgGlobalVer atomic.Uint64
 }
 
 func NewStore(filePath string) (*Store, error) {
@@ -183,6 +188,8 @@ func NewStore(filePath string) (*Store, error) {
 		dbPath:             dbPath,
 		legacySessionsPath: legacySessions,
 		legacyMessagesDir:  legacyMsgs,
+		msgVerEpoch:        randomIDSuffix(6),
+		msgVers:            make(map[string]*atomic.Uint64),
 	}
 	if err := s.migrateLegacyIfNeeded(); err != nil {
 		_ = db.Close()

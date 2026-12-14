@@ -399,6 +399,10 @@ type Hub struct {
 	botStatsLoading map[string]chan struct{}
 	botStatsAllGen  uint64
 
+	msgVerEpoch string
+	msgVerMu    sync.RWMutex
+	msgVers     map[string]*atomic.Uint64
+
 	cacheProber        *cachewindow.Prober
 	probeRunner        *hubProbeRunner
 	probeJobsMu        sync.Mutex
@@ -493,6 +497,8 @@ func NewWithOptions(cfg *config.HubConfig, store *state.Store, messages *state.M
 		bgModelSem:               make(chan struct{}, 2),
 		dreamActive:              make(map[string]bool),
 		lanes:                    make(map[string]*botLane, len(cfg.Bots)),
+		msgVerEpoch:              generateHubEpoch(),
+		msgVers:                  make(map[string]*atomic.Uint64),
 		order:                    make([]string, 0, len(cfg.Bots)),
 		pendingReload:            make(map[string]bool),
 		activeEphemeral:          make(map[string]int),

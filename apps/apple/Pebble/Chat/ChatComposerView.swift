@@ -127,10 +127,9 @@ struct ChatComposerView: View {
     private var compactModelDisplay: (label: String, thinkingLevel: String?) {
         let fallback = hub.t("defaultModelLabel")
         guard currentBot != nil || runtimeOverride != nil else { return (fallback, nil) }
-        return splitCompactModelDisplay(
-            effectiveRawModel,
-            catalogModels: hub.models[effectiveHarnessId],
-            displayNames: hub.modelNames[effectiveHarnessId],
+        return hub.cachedCompactModelDisplay(
+            rawModel: effectiveRawModel,
+            harnessId: effectiveHarnessId,
             fallback: fallback
         )
     }
@@ -405,6 +404,11 @@ struct ChatComposerView: View {
         .task(id: resolvedDraftKey) {
             draftSyncTask?.cancel()
             draftSyncTask = nil
+            stopGuardTask?.cancel()
+            stopGuardTask = nil
+            stopGuardActive = false
+            pendingCursorOffset = nil
+            composerDropTargeted = false
             if !hydratedDraftKey.isEmpty, hydratedDraftKey != resolvedDraftKey {
                 hub.setChatDraft(input, for: hydratedDraftKey)
                 hub.setChatDraftAttachments(pendingAttachments, for: hydratedDraftKey)
@@ -435,9 +439,9 @@ struct ChatComposerView: View {
                 }
             }
         }
-        .onChange(of: hub.chatDrafts[resolvedDraftKey]) { _, next in
+        .onChange(of: hub.draftChannel(resolvedDraftKey).externalRevision) { _, _ in
             guard hydratedDraftKey == resolvedDraftKey, draftSyncTask == nil else { return }
-            let val = next ?? ""
+            let val = hub.chatDraft(for: resolvedDraftKey)
             if input != val {
                 input = val
             }
@@ -598,21 +602,21 @@ struct ChatComposerView: View {
                     ContextRingButton(fill: fill, session: currentBot?.session, botId: botId, inSidebar: inDesktopSidebar)
                 }
 
+                let modelDisplay = compactModelDisplay
                 Button {
                     showChatSettings = true
                 } label: {
-                    let display = compactModelDisplay
                     HStack(spacing: 6) {
                         if !effectiveHarness.isEmpty {
                             HarnessIconView(id: effectiveHarness, size: 16)
                         }
-                        Text(display.label)
+                        Text(modelDisplay.label)
                             .font(AppFont.font(.secondary, weight: .medium))
                             .foregroundStyle(p.text)
                             .lineLimit(1)
                             .truncationMode(.tail)
                             .layoutPriority(1)
-                        if let lvl = display.thinkingLevel {
+                        if let lvl = modelDisplay.thinkingLevel {
                             Text(hub.t("thinkingLevel_\(lvl)"))
                                 .font(AppFont.font(.caption, weight: .medium))
                                 .foregroundStyle(p.mute)
@@ -635,7 +639,7 @@ struct ChatComposerView: View {
                 .composerModelTriggerButton(onCard: inDesktopSidebar)
                 .help(hub.t("chatSettings"))
                 .accessibilityLabel(hub.t("chatSettings"))
-                .accessibilityValue(compactModelDisplay.label)
+                .accessibilityValue(modelDisplay.label)
                 .accessibilityIdentifier("chat.composer.modelTrigger")
                 .task(id: "\(effectiveHarness)|\(effectiveRawModel)") {
                     guard hub.isConnected,

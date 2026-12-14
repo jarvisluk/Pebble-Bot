@@ -28,6 +28,7 @@ private val footnoteRefRegex = Regex("^\\[\\^([^\\]]+)](?!:)")
 private val bareUrlRegex = Regex("^https?://[^\\s<]+")
 private val bareUrlPrecedingChars = "([:：，。、；！？（「『【《".toSet() // i18n:allow-cjk
 private val pureNumberRegex = Regex("^\\d+(?:[.,]\\d+)?$")
+private val inlineWhitespaceSplitRegex = Regex("\\s+")
 private val escapableChars = "\\`*_{}[]()#+-.!|>~$".toSet()
 private val trailingUrlPunct = ".,;:!?。，；：！？、）】」』》\"'".toSet() // i18n:allow-cjk
 
@@ -154,9 +155,10 @@ internal fun buildInlineMarkdown(
     p: PebblePalette,
     baseColor: Color,
     depth: Int = 0,
+    useCache: Boolean = true,
 ): AnnotatedString {
     if (src.isEmpty()) return AnnotatedString("")
-    val cacheKey = if (depth == 0) "${L.lang}|${if (p.dark) 1 else 0}|${baseColor.value}|$src" else null
+    val cacheKey = if (useCache && depth == 0) "${L.lang}|${if (p.dark) 1 else 0}|${baseColor.value}|$src" else null
     if (cacheKey != null) {
         synchronized(inlineMarkdownCache) {
             inlineMarkdownCache[cacheKey]?.let { return it }
@@ -312,7 +314,7 @@ internal fun buildInlineMarkdown(
                     val closeP = findMatchingParen(cleaned, closeB + 1)
                     if (closeP != null) {
                         val alt = cleaned.substring(i + 2, closeB).trim()
-                        val urlStr = cleaned.substring(closeB + 2, closeP).trim().split(Regex("\\s+")).firstOrNull().orEmpty()
+                        val urlStr = cleaned.substring(closeB + 2, closeP).trim().split(inlineWhitespaceSplitRegex).firstOrNull().orEmpty()
                         flushPlain()
                         val label = if (alt.isEmpty()) L.t("mdImageFallback") else L.t("mdImageFallbackAlt", mapOf("alt" to alt))
                         if (isSafeUrl(urlStr)) {

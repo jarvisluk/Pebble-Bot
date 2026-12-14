@@ -18,7 +18,7 @@ struct StageRippleView: View {
     }
 
     private var postDraftText: String {
-        hub.chatDraft(for: rippleDraftKey)
+        hub.draftChannel(rippleDraftKey).rippleText
     }
 
     @State private var posting = false
@@ -877,7 +877,7 @@ struct StageRippleView: View {
         if m.status == "failed", let e = m.error, !e.isEmpty {
             return firstReadableLine(e, maxLen: 110)
         }
-        let activeTool = (hub.taskTools[m.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let activeTool = hub.taskLiveChannel(m.id).activeTool.trimmingCharacters(in: .whitespacesAndNewlines)
         if isSubBotRunning(m.status) {
             if !activeTool.isEmpty {
                 return hub.t("callingTool", ["tool": activeTool])

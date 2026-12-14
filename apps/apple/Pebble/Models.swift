@@ -423,7 +423,103 @@ struct ContextStatsSummary: Codable, Equatable {
     }
 }
 
-private func decodeFlexibleEpochMs<K: CodingKey>(from c: KeyedDecodingContainer<K>, forKey key: K) -> Int64? {
+private let modelIsoLock = NSLock()
+private let modelIsoFracFormatter: ISO8601DateFormatter = {
+    let f = ISO8601DateFormatter()
+    f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+    return f
+}()
+private let modelIsoPlainFormatter: ISO8601DateFormatter = {
+    let f = ISO8601DateFormatter()
+    f.formatOptions = [.withInternetDateTime]
+    return f
+}()
+
+func parseFastRFC3339EpochMs(_ s: String) -> Int64? {
+    let bytes = Array(s.utf8)
+    let n = bytes.count
+    guard n >= 20, bytes[4] == 45, bytes[7] == 45, (bytes[10] == 84 || bytes[10] == 116 || bytes[10] == 32), bytes[13] == 58, bytes[16] == 58 else {
+        return nil
+    }
+    func digit(_ idx: Int) -> Int? {
+        let b = bytes[idx]
+        guard b >= 48 && b <= 57 else { return nil }
+        return Int(b - 48)
+    }
+    func parse2(_ i: Int) -> Int? {
+        guard let a = digit(i), let b = digit(i + 1) else { return nil }
+        return a * 10 + b
+    }
+    func parse4(_ i: Int) -> Int? {
+        guard let a = parse2(i), let b = parse2(i + 2) else { return nil }
+        return a * 100 + b
+    }
+    guard let year = parse4(0),
+          let month = parse2(5), month >= 1, month <= 12,
+          let day = parse2(8), day >= 1, day <= 31,
+          let hour = parse2(11), hour >= 0, hour <= 23,
+          let minute = parse2(14), minute >= 0, minute <= 59,
+          let second = parse2(17), second >= 0, second <= 60 else {
+        return nil
+    }
+    var idx = 19
+    var millis = 0
+    if idx < n && bytes[idx] == 46 {
+        idx += 1
+        var fracDigits = 0
+        var scale = 100
+        while idx < n, let d = digit(idx) {
+            if scale > 0 {
+                millis += d * scale
+                scale /= 10
+            }
+            fracDigits += 1
+            idx += 1
+        }
+        guard fracDigits > 0 else { return nil }
+    }
+    var tzOffsetSec = 0
+    guard idx < n else { return nil }
+    if bytes[idx] == 90 || bytes[idx] == 122 {
+        guard idx + 1 == n else { return nil }
+    } else if bytes[idx] == 43 || bytes[idx] == 45 {
+        let sign = bytes[idx] == 43 ? 1 : -1
+        idx += 1
+        guard idx + 5 == n, bytes[idx + 2] == 58,
+              let tzH = parse2(idx), tzH <= 23,
+              let tzM = parse2(idx + 3), tzM <= 59 else {
+            return nil
+        }
+        tzOffsetSec = sign * (tzH * 3600 + tzM * 60)
+    } else {
+        return nil
+    }
+    var t = tm()
+    t.tm_year = Int32(year - 1900)
+    t.tm_mon = Int32(month - 1)
+    t.tm_mday = Int32(day)
+    t.tm_hour = Int32(hour)
+    t.tm_min = Int32(minute)
+    t.tm_sec = Int32(second)
+    let sec = timegm(&t) - tzOffsetSec
+    return Int64(sec) * 1000 + Int64(millis)
+}
+
+func parseFlexibleEpochMsString(_ raw: String) -> Int64? {
+    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return nil }
+    if let num = Int64(trimmed) { return num }
+    if let fast = parseFastRFC3339EpochMs(trimmed) { return fast }
+    modelIsoLock.lock()
+    let d = modelIsoFracFormatter.date(from: trimmed) ?? modelIsoPlainFormatter.date(from: trimmed)
+    modelIsoLock.unlock()
+    if let d {
+        return Int64((d.timeIntervalSince1970 * 1000.0).rounded())
+    }
+    return nil
+}
+
+func decodeFlexibleEpochMs<K: CodingKey>(from c: KeyedDecodingContainer<K>, forKey key: K) -> Int64? {
     if let i = try? c.decodeIfPresent(Int64.self, forKey: key) {
         return i
     }
@@ -431,19 +527,7 @@ private func decodeFlexibleEpochMs<K: CodingKey>(from c: KeyedDecodingContainer<
         return Int64(d.rounded())
     }
     if let s = try? c.decodeIfPresent(String.self, forKey: key) {
-        let trimmed = s.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
-        if let num = Int64(trimmed) { return num }
-        let frac = ISO8601DateFormatter()
-        frac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let d = frac.date(from: trimmed) {
-            return Int64((d.timeIntervalSince1970 * 1000.0).rounded())
-        }
-        let plain = ISO8601DateFormatter()
-        plain.formatOptions = [.withInternetDateTime]
-        if let d = plain.date(from: trimmed) {
-            return Int64((d.timeIntervalSince1970 * 1000.0).rounded())
-        }
+        return parseFlexibleEpochMsString(s)
     }
     return nil
 }
@@ -2831,10 +2915,15 @@ struct DesktopPermissionRequestResp: Decodable {
     var items: [DesktopPermissionItem]?
 }
 
+private let sharedAnyDecoderLock = NSLock()
+private let sharedAnyDecoder = JSONDecoder()
+
 func decodeAny<T: Decodable>(_ obj: Any, as: T.Type = T.self) -> T? {
     guard JSONSerialization.isValidJSONObject(obj),
           let data = try? JSONSerialization.data(withJSONObject: obj) else { return nil }
-    return try? JSONDecoder().decode(T.self, from: data)
+    sharedAnyDecoderLock.lock()
+    defer { sharedAnyDecoderLock.unlock() }
+    return try? sharedAnyDecoder.decode(T.self, from: data)
 }
 
 struct WorkspaceFileEntry: Decodable, Identifiable, Hashable {

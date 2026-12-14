@@ -8,10 +8,10 @@ import type {
   MessageMedia,
   NodeInfo,
   PendingApproval,
-  PendingAttachment,
   PendingQuestion,
   PendingSecretRequest,
   PermissionMode,
+  QueuedItem,
   ResolvedLang,
   Ripple,
   SecretRespondPayload,
@@ -21,33 +21,24 @@ import type {
 } from '../types';
 import {
   deleteBotQueueItem,
-  deleteStagedAttachment,
   resumeBotQueue,
   steerBotQueueItem,
   updateBotQueueItem,
-  uploadBotAttachment,
 } from '../lib/api';
 import { orderMessagesForDisplay } from '../lib/chatTimeline';
 import { countNewSince, shouldFollowHistorySync } from '../lib/chatSearch';
-import { botDraftKey, chatDraftStore } from '../lib/chatDrafts';
-import { useChatDraft, useDraftAttachments } from '../hooks/useChatDraft';
+import { botDraftKey } from '../lib/chatDrafts';
 import { clampPermissionMode, resolveHarnessPermissionModes } from '../lib/composerModel';
 import { DEFAULT_CONTEXT_WINDOW_TOKENS } from '../lib/contextStats';
 import type { HashRouteScrollRequest } from '../lib/hashRoute';
 import { translate } from '../lib/i18n';
-import { insertImageTokens, removeImageTokenFromDraft } from '../lib/inlineImages';
 import type { LiveTurnState } from '../lib/liveTurn';
-import {
-  extractClipboardFiles,
-  extractDroppedFilesAsync,
-  hasTransferFiles,
-  isEditableTarget,
-  isImageFile,
-} from '../lib/composerFiles';
+import { extractDroppedFilesAsync, hasTransferFiles } from '../lib/composerFiles';
+import { shallowPropsEqual } from '../lib/reactMemo';
 import { botColor, contrastText } from '../lib/theme';
 import type { ViewDir, ViewState } from '../lib/useViewTransition';
 
-import { ChatComposer } from './chat/ChatComposer';
+import { ChatComposerController } from './chat/ChatComposerController';
 import type { BotRuntimePatch } from './chat/ChatSettingsPopover';
 import { ChatHeader } from './chat/ChatHeader';
 import { ChatMessageList, type TimelineEntry } from './chat/ChatMessageList';
@@ -55,9 +46,15 @@ import { ChatSearchBar } from './chat/ChatSearchBar';
 import { TaskStrip } from './chat/TaskStrip';
 import { subBotHeaderSummary } from '../lib/tasks';
 import { isImageMedia, formatFileSize, MessageAttachments } from './chat/MessageAttachments';
-import { useChatAutocomplete } from './chat/useChatAutocomplete';
 
 export { isImageMedia, formatFileSize, MessageAttachments };
+
+const EMPTY_TASKS: BotTask[] = [];
+const EMPTY_RIPPLES: Ripple[] = [];
+const EMPTY_TASK_TOOL_MAP: Record<string, string> = {};
+const EMPTY_NODES: NodeInfo[] = [];
+const EMPTY_LIVE_TURN_MAP: Record<string, LiveTurnState> = {};
+const EMPTY_QUEUED_ITEMS: QueuedItem[] = [];
 
 interface ChatViewProps {
   hidden: boolean;
@@ -135,7 +132,7 @@ interface ChatViewProps {
   onInterrupt: () => Promise<void>;
 }
 
-export const ChatView: React.FC<ChatViewProps> = ({
+const ChatViewInner: React.FC<ChatViewProps> = ({
   hidden,
   viewState,
   viewDir,
@@ -145,13 +142,13 @@ export const ChatView: React.FC<ChatViewProps> = ({
   messages,
   messageSyncSeq = 0,
   messagesLoading = false,
-  tasks = [],
-  ripples = [],
-  taskToolMap = {},
-  nodes = [],
+  tasks = EMPTY_TASKS,
+  ripples = EMPTY_RIPPLES,
+  taskToolMap = EMPTY_TASK_TOOL_MAP,
+  nodes = EMPTY_NODES,
   seenIds,
   toolName,
-  liveTurnMap = {},
+  liveTurnMap = EMPTY_LIVE_TURN_MAP,
   takeovers,
   activeDeskTarget,
   approvals,
@@ -200,35 +197,14 @@ export const ChatView: React.FC<ChatViewProps> = ({
   onSendMessage,
   onInterrupt,
 }) => {
+  void nodes;
   const t = (k: string, vars?: Record<string, string | number>) => translate(lang, k, vars);
-  const draftKey = botDraftKey(activeBot?.id);
-  const [draft, setDraft] = useChatDraft(draftKey);
-  const [cursorPos, setCursorPos] = useState(0);
-  const [attachments, setAttachments] = useDraftAttachments(draftKey);
+  const activeBotId = activeBot?.id;
+  const draftKey = botDraftKey(activeBotId);
   const [dragging, setDragging] = useState(false);
   const dragDepthRef = useRef(0);
-  const {
-    acRef,
-    acContext,
-    filteredCommands,
-    mentionItems,
-    acOpen,
-    acIndex,
-    setAcIndex,
-    setAcDismissed,
-    applySlashCommand,
-    applyMention,
-  } = useChatAutocomplete({
-    botId: activeBot?.id,
-    draft,
-    cursorPos,
-    inputRef,
-    setDraft,
-    setCursorPos,
-  });
+  const uploadFilesRef = useRef<((files: FileList | File[]) => void) | null>(null);
   const [previewImg, setPreviewImg] = useState<MessageMedia | null>(null);
-  const [sendingByBot, setSendingByBot] = useState<Record<string, number>>({});
-  const sending = Boolean(activeBot?.id && (sendingByBot[activeBot.id] ?? 0) > 0);
   const scrollRef = useRef<HTMLDivElement>(null);
   const stickToBottomRef = useRef(true);
   const userScrolledAwayRef = useRef(false);
@@ -241,13 +217,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const [showSyncIndicator, setShowSyncIndicator] = useState(false);
   const chatColRef = useRef<HTMLDivElement>(null);
   const composerWrapRef = useRef<HTMLDivElement>(null);
-  const fileInputRef = useRef<HTMLInputElement>(null);
-  const attachmentsRef = useRef<PendingAttachment[]>(attachments);
-  const uploadControllersRef = useRef<Map<string, AbortController>>(new Map());
-  const activeBotIdRef = useRef<string | undefined>(activeBot?.id);
+  const composerHRef = useRef(0);
+  const scrollRafRef = useRef(0);
   const prevScrolledBotIdRef = useRef<string | undefined>(undefined);
   const prevLastMsgIdRef = useRef<string | undefined>(undefined);
-  const mountedRef = useRef(true);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [jumpRequest, setJumpRequest] = useState<{ id: string; seq: number } | null>(null);
@@ -275,6 +248,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
       searchInputRef.current?.select();
     });
   }, []);
+
   const closeSearch = useCallback(() => {
     setSearchOpen(false);
     setSearchQuery('');
@@ -282,6 +256,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
       document.getElementById('chatSearchBtn')?.focus();
     });
   }, []);
+
   const jumpToMessage = useCallback(
     (id: string) => {
       cancelJumpToBottom();
@@ -293,21 +268,16 @@ export const ChatView: React.FC<ChatViewProps> = ({
     [cancelJumpToBottom]
   );
 
-  attachmentsRef.current = attachments;
-  activeBotIdRef.current = activeBot?.id;
-
-  const acListLen = acContext?.kind === 'slash' ? filteredCommands.length : mentionItems.length;
-
   useEffect(() => {
-    mountedRef.current = true;
     return () => {
-      mountedRef.current = false;
+      if (scrollRafRef.current) {
+        window.cancelAnimationFrame(scrollRafRef.current);
+        scrollRafRef.current = 0;
+      }
     };
   }, []);
 
   useEffect(() => {
-    setCursorPos(chatDraftStore.getText(botDraftKey(activeBot?.id)).length);
-    setAcDismissed(false);
     setPreviewImg(null);
     dragDepthRef.current = 0;
     setDragging(false);
@@ -321,7 +291,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     lastScrollHeightRef.current = 0;
     setShowSyncIndicator(false);
     cancelJumpToBottom();
-  }, [activeBot?.id, cancelJumpToBottom]);
+  }, [activeBotId, cancelJumpToBottom]);
 
   useEffect(() => {
     if (!messagesLoading) {
@@ -332,7 +302,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
       setShowSyncIndicator(true);
     }, 120);
     return () => window.clearTimeout(timer);
-  }, [activeBot?.id, messagesLoading]);
+  }, [activeBotId, messagesLoading]);
 
   useEffect(() => {
     const sc = scrollRef.current;
@@ -389,7 +359,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
       sc.removeEventListener('scrollend', onScrollEnd);
       cancelJumpToBottom();
     };
-  }, [activeBot?.id, cancelJumpToBottom]);
+  }, [activeBotId, cancelJumpToBottom]);
 
   useEffect(() => {
     if (hidden || !canSearch || deskOpen) return;
@@ -408,7 +378,52 @@ export const ChatView: React.FC<ChatViewProps> = ({
     [awayFromBottom, messages]
   );
 
-  const jumpToLatest = () => {
+  const flushScrollContainer = useCallback(() => {
+    const sc = scrollRef.current;
+    if (!sc) return;
+    const heightChanged = lastScrollHeightRef.current > 0 && sc.scrollHeight !== lastScrollHeightRef.current;
+    lastScrollHeightRef.current = sc.scrollHeight;
+    const dist = sc.scrollHeight - sc.scrollTop - sc.clientHeight;
+    if (jumpingToBottomRef.current) {
+      if (dist < 40) cancelJumpToBottom();
+      return;
+    }
+    if (heightChanged && stickToBottomRef.current && !userTouchingRef.current && Date.now() > suppressAutoBottomUntilRef.current) {
+      sc.scrollTop = sc.scrollHeight;
+      return;
+    }
+    if (Date.now() > suppressAutoBottomUntilRef.current) {
+      const nearBottom = dist < 96;
+      stickToBottomRef.current = nearBottom;
+      if (nearBottom) {
+        userScrolledAwayRef.current = false;
+      } else {
+        userScrolledAwayRef.current = true;
+      }
+    }
+    const composerH = composerHRef.current;
+    const visibleH = Math.max(160, sc.clientHeight - composerH);
+    const farThreshold = Math.min(360, Math.max(200, visibleH * 0.45));
+    if (dist > farThreshold) {
+      if (!awayBaselineRef.current) {
+        awayBaselineRef.current = new Set(messagesRef.current.map((m) => m.id));
+        setAwayFromBottom(true);
+      }
+    } else if (dist < 120 && awayBaselineRef.current) {
+      awayBaselineRef.current = null;
+      setAwayFromBottom(false);
+    }
+  }, [cancelJumpToBottom]);
+
+  const handleScrollContainer = useCallback(() => {
+    if (scrollRafRef.current) return;
+    scrollRafRef.current = window.requestAnimationFrame(() => {
+      scrollRafRef.current = 0;
+      flushScrollContainer();
+    });
+  }, [flushScrollContainer]);
+
+  const jumpToLatest = useCallback(() => {
     const sc = scrollRef.current;
     if (!sc) return;
     cancelJumpToBottom();
@@ -426,14 +441,14 @@ export const ChatView: React.FC<ChatViewProps> = ({
       jumpSettleTimerRef.current = window.setTimeout(() => {
         jumpingToBottomRef.current = false;
         jumpSettleTimerRef.current = 0;
-        handleScrollContainer();
+        flushScrollContainer();
       }, 650);
     } else if (typeof sc.scrollTo === 'function') {
       sc.scrollTo({ top: sc.scrollHeight, behavior: 'auto' });
     } else {
       sc.scrollTop = sc.scrollHeight;
     }
-  };
+  }, [cancelJumpToBottom, flushScrollContainer]);
 
   useEffect(() => {
     const clearDrag = () => {
@@ -486,33 +501,14 @@ export const ChatView: React.FC<ChatViewProps> = ({
     return entries;
   }, [messages]);
 
-  const botAccentStyle: React.CSSProperties | undefined = activeBot
-    ? ({
-        '--bot-accent': botColor(activeBot.id, bots),
-        '--bot-accent-text': contrastText(botColor(activeBot.id, bots)),
-      } as React.CSSProperties)
-    : undefined;
-
-  useEffect(() => {
-    const onDocClick = (e: MouseEvent) => {
-      const target = e.target as Node | null;
-      if (!target) return;
-      if (!acRef.current?.contains(target) && !inputRef.current?.contains(target)) {
-        setAcDismissed(true);
-      }
-    };
-    document.addEventListener('click', onDocClick);
-    return () => document.removeEventListener('click', onDocClick);
-  }, [acRef, inputRef, setAcDismissed]);
-
-  useLayoutEffect(() => {
-    const ta = inputRef.current;
-    if (!ta) return;
-    ta.style.height = 'auto';
-    if (draft) {
-      ta.style.height = `${Math.min(ta.scrollHeight, 200)}px`;
-    }
-  }, [draft, inputRef]);
+  const botAccentStyle = useMemo<React.CSSProperties | undefined>(() => {
+    if (!activeBot) return undefined;
+    const c = botColor(activeBot.id, bots);
+    return {
+      '--bot-accent': c,
+      '--bot-accent-text': contrastText(c),
+    } as React.CSSProperties;
+  }, [activeBot, bots]);
 
   useLayoutEffect(() => {
     const el = composerWrapRef.current;
@@ -521,6 +517,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     let prevH = 0;
     const sync = () => {
       const h = Math.ceil(el.getBoundingClientRect().height);
+      composerHRef.current = h;
       const sc = scrollRef.current;
       col.style.setProperty('--composer-h', `${h}px`);
       if (h !== prevH && stickToBottomRef.current && !userTouchingRef.current && sc && Date.now() > suppressAutoBottomUntilRef.current) {
@@ -534,43 +531,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     return () => ro.disconnect();
   }, []);
 
-  const liveTurn = activeBot?.id ? liveTurnMap[activeBot.id] : undefined;
-  const handleScrollContainer = useCallback(() => {
-    const sc = scrollRef.current;
-    if (!sc) return;
-    const heightChanged = lastScrollHeightRef.current > 0 && sc.scrollHeight !== lastScrollHeightRef.current;
-    lastScrollHeightRef.current = sc.scrollHeight;
-    const dist = sc.scrollHeight - sc.scrollTop - sc.clientHeight;
-    if (jumpingToBottomRef.current) {
-      if (dist < 40) cancelJumpToBottom();
-      return;
-    }
-    if (heightChanged && stickToBottomRef.current && !userTouchingRef.current && Date.now() > suppressAutoBottomUntilRef.current) {
-      sc.scrollTop = sc.scrollHeight;
-      return;
-    }
-    if (Date.now() > suppressAutoBottomUntilRef.current) {
-      const nearBottom = dist < 96;
-      stickToBottomRef.current = nearBottom;
-      if (nearBottom) {
-        userScrolledAwayRef.current = false;
-      } else {
-        userScrolledAwayRef.current = true;
-      }
-    }
-    const composerH = composerWrapRef.current?.offsetHeight ?? 0;
-    const visibleH = Math.max(160, sc.clientHeight - composerH);
-    const farThreshold = Math.min(360, Math.max(200, visibleH * 0.45));
-    if (dist > farThreshold) {
-      if (!awayBaselineRef.current) {
-        awayBaselineRef.current = new Set(messagesRef.current.map((m) => m.id));
-        setAwayFromBottom(true);
-      }
-    } else if (dist < 120 && awayBaselineRef.current) {
-      awayBaselineRef.current = null;
-      setAwayFromBottom(false);
-    }
-  }, [cancelJumpToBottom]);
+  const liveTurn = activeBotId ? liveTurnMap[activeBotId] : undefined;
 
   useEffect(() => {
     const sc = scrollRef.current;
@@ -580,18 +541,18 @@ export const ChatView: React.FC<ChatViewProps> = ({
         sc.scrollTop = sc.scrollHeight;
         lastScrollHeightRef.current = sc.scrollHeight;
       }
-      handleScrollContainer();
+      flushScrollContainer();
     });
     ro.observe(sc);
     if (sc.firstElementChild) {
       ro.observe(sc.firstElementChild);
     }
     return () => ro.disconnect();
-  }, [activeBot?.id, handleScrollContainer]);
+  }, [activeBotId, flushScrollContainer]);
 
   useEffect(() => {
     if (!scrollRequest || (hidden && !inDesktopSidebar)) return;
-    if (scrollRequest.botId !== activeBot?.id) return;
+    if (scrollRequest.botId !== activeBotId) return;
     if (appliedScrollSeqRef.current === scrollRequest.seq) return;
     appliedScrollSeqRef.current = scrollRequest.seq;
     suppressAutoBottomUntilRef.current =
@@ -610,16 +571,16 @@ export const ChatView: React.FC<ChatViewProps> = ({
       } else {
         sc.scrollTop = top;
       }
-      handleScrollContainer();
+      flushScrollContainer();
       settleTimer = window.setTimeout(() => {
-        handleScrollContainer();
+        flushScrollContainer();
       }, 360);
     });
     return () => {
       window.cancelAnimationFrame(rafId);
       if (settleTimer) window.clearTimeout(settleTimer);
     };
-  }, [scrollRequest, activeBot?.id, hidden, inDesktopSidebar, handleScrollContainer]);
+  }, [scrollRequest, activeBotId, hidden, inDesktopSidebar, flushScrollContainer]);
 
   const handleLayoutSettled = useCallback(() => {
     const sc = scrollRef.current;
@@ -636,8 +597,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
   useLayoutEffect(() => {
     const sc = scrollRef.current;
     if (!sc) return;
-    const switchedBot = prevScrolledBotIdRef.current !== activeBot?.id;
-    prevScrolledBotIdRef.current = activeBot?.id;
+    const switchedBot = prevScrolledBotIdRef.current !== activeBotId;
+    prevScrolledBotIdRef.current = activeBotId;
     const syncUpdated = !switchedBot && messageSyncSeq !== prevSyncSeqRef.current;
     prevSyncSeqRef.current = messageSyncSeq;
     if (switchedBot) {
@@ -653,7 +614,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
       userScrolledAwayRef.current = false;
     }
     const hasTopScrollReq = Boolean(
-      scrollRequest && scrollRequest.botId === activeBot?.id && scrollRequest.position === 'top'
+      scrollRequest && scrollRequest.botId === activeBotId && scrollRequest.position === 'top'
     );
     const shouldSnapSync =
       syncUpdated &&
@@ -687,7 +648,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
         });
       }
     } else {
-      handleScrollContainer();
+      flushScrollContainer();
     }
     messages.forEach((m) => seenIds.add(m.id));
     return () => {
@@ -700,7 +661,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     approvals.length,
     questions.length,
     secrets.length,
-    activeBot?.id,
+    activeBotId,
     activeBot?.busy,
     activeBot?.compacting,
     toolName,
@@ -712,7 +673,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     seenIds,
     scrollRequest,
     jumpRequest,
-    handleScrollContainer,
+    flushScrollContainer,
   ]);
 
   const effectiveHarnesses = harnesses ?? settings?.harnesses;
@@ -729,303 +690,55 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
   const [modeBusy, setModeBusy] = useState(false);
 
-  const switchMode = async (next: PermissionMode) => {
-    if (!activeBot || !onChangePermissionMode || next === currentMode || modeBusy) return;
-    setModeBusy(true);
-    try {
-      await onChangePermissionMode(activeBot.id, next);
-    } finally {
-      setModeBusy(false);
-    }
-  };
-
-
-  const handleUploadFiles = (fileList: FileList | File[]) => {
-    const botId = activeBot?.id;
-    if (!botId) return;
-    const files = Array.from(fileList);
-    if (files.length === 0) return;
-    const existingImages = attachments.filter((a) => a.kind === 'image').length;
-    const addedImages = files.filter((f) => isImageFile(f)).length;
-    if (addedImages > 0) {
-      const pos = inputRef.current?.selectionStart ?? cursorPos;
-      const { nextDraft, nextCursor } = insertImageTokens(draft, pos, existingImages + 1, addedImages);
-      setDraft(nextDraft);
-      setCursorPos(nextCursor);
-      window.requestAnimationFrame(() => {
-        const ta = inputRef.current;
-        if (ta) {
-          ta.focus();
-          ta.setSelectionRange(nextCursor, nextCursor);
-        }
-      });
-    }
-    const startSingleUpload = (localId: string, file: File, targetBotId: string) => {
-      const prevCtrl = uploadControllersRef.current.get(localId);
-      if (prevCtrl) prevCtrl.abort();
-      const ctrl = new AbortController();
-      uploadControllersRef.current.set(localId, ctrl);
-      void uploadBotAttachment(targetBotId, file, {
-        signal: ctrl.signal,
-        onProgress: (pct) => {
-          if (!mountedRef.current || activeBotIdRef.current !== targetBotId) return;
-          setAttachments((prev) =>
-            prev.map((a) => (a.id === localId ? { ...a, progress: pct } : a))
-          );
-        },
-      })
-        .then((res) => {
-          uploadControllersRef.current.delete(localId);
-          if (!mountedRef.current || activeBotIdRef.current !== targetBotId) return;
-          setAttachments((prev) =>
-            prev.map((a) =>
-              a.id === localId
-                ? {
-                    ...a,
-                    media: res.media,
-                    name: res.media.name || a.name,
-                    kind: res.media.kind === 'image' ? 'image' : 'file',
-                    uploading: false,
-                    progress: 100,
-                    error: undefined,
-                  }
-                : a
-            )
-          );
-        })
-        .catch((err) => {
-          uploadControllersRef.current.delete(localId);
-          if (ctrl.signal.aborted) return;
-          if (!mountedRef.current || activeBotIdRef.current !== targetBotId) return;
-          setAttachments((prev) =>
-            prev.map((a) =>
-              a.id === localId
-                ? {
-                    ...a,
-                    uploading: false,
-                    progress: undefined,
-                    error: err instanceof Error ? err.message : t('uploadFailed'),
-                  }
-                : a
-            )
-          );
-        });
-    };
-
-    for (const file of files) {
-      const localId = `tmp_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-      const isImg = isImageFile(file);
-      const previewUrl = isImg ? URL.createObjectURL(file) : undefined;
-      setAttachments((prev) => [
-        ...prev,
-        {
-          id: localId,
-          name: file.name || 'file',
-          kind: isImg ? 'image' : 'file',
-          previewUrl,
-          uploading: true,
-          progress: 0,
-          file,
-        },
-      ]);
-      startSingleUpload(localId, file, botId);
-    }
-  };
-
-  const retryAttachment = (id: string) => {
-    if (!activeBot) return;
-    const target = attachments.find((a) => a.id === id);
-    if (!target?.file) return;
-    const botId = activeBot.id;
-    const file = target.file;
-    setAttachments((prev) =>
-      prev.map((a) =>
-        a.id === id ? { ...a, uploading: true, progress: 0, error: undefined } : a
-      )
-    );
-    const prevCtrl = uploadControllersRef.current.get(id);
-    if (prevCtrl) prevCtrl.abort();
-    const ctrl = new AbortController();
-    uploadControllersRef.current.set(id, ctrl);
-    void uploadBotAttachment(botId, file, {
-      signal: ctrl.signal,
-      onProgress: (pct) => {
-        if (!mountedRef.current || activeBotIdRef.current !== botId) return;
-        setAttachments((prev) =>
-          prev.map((a) => (a.id === id ? { ...a, progress: pct } : a))
-        );
-      },
-    })
-      .then((res) => {
-        uploadControllersRef.current.delete(id);
-        if (!mountedRef.current || activeBotIdRef.current !== botId) return;
-        setAttachments((prev) =>
-          prev.map((a) =>
-            a.id === id
-              ? {
-                  ...a,
-                  media: res.media,
-                  name: res.media.name || a.name,
-                  kind: res.media.kind === 'image' ? 'image' : 'file',
-                  uploading: false,
-                  progress: 100,
-                  error: undefined,
-                }
-              : a
-          )
-        );
-      })
-      .catch((err) => {
-        uploadControllersRef.current.delete(id);
-        if (ctrl.signal.aborted) return;
-        if (!mountedRef.current || activeBotIdRef.current !== botId) return;
-        setAttachments((prev) =>
-          prev.map((a) =>
-            a.id === id
-              ? {
-                  ...a,
-                  uploading: false,
-                  progress: undefined,
-                  error: err instanceof Error ? err.message : t('uploadFailed'),
-                }
-              : a
-          )
-        );
-      });
-  };
-
-  const removeAttachment = (id: string) => {
-    const ctrl = uploadControllersRef.current.get(id);
-    if (ctrl) {
-      ctrl.abort();
-      uploadControllersRef.current.delete(id);
-    }
-    const target = attachments.find((a) => a.id === id);
-    if (target?.media?.id && activeBot) {
-      void deleteStagedAttachment(activeBot.id, target.media.id);
-    }
-    if (target?.kind === 'image') {
-      const imgList = attachments.filter((a) => a.kind === 'image');
-      const removedIdx = imgList.findIndex((a) => a.id === id) + 1;
-      if (removedIdx > 0) {
-        setDraft((prev) => removeImageTokenFromDraft(prev, removedIdx));
+  const switchMode = useCallback(
+    async (next: PermissionMode) => {
+      if (!activeBotId || !onChangePermissionMode || next === currentMode || modeBusy) return;
+      setModeBusy(true);
+      try {
+        await onChangePermissionMode(activeBotId, next);
+      } finally {
+        setModeBusy(false);
       }
-    }
-    setAttachments((prev) => {
-      const found = prev.find((a) => a.id === id);
-      if (found?.previewUrl) URL.revokeObjectURL(found.previewUrl);
-      return prev.filter((a) => a.id !== id);
-    });
-  };
+    },
+    [activeBotId, currentMode, modeBusy, onChangePermissionMode]
+  );
 
-  const readyAttachments = attachments.filter((a) => a.media?.id && !a.uploading && !a.error);
-  const readyMediaIds = readyAttachments.map((a) => a.media!.id);
-  const hasUploading = attachments.some((a) => a.uploading);
-  const hasContent = Boolean(draft.trim()) || readyMediaIds.length > 0;
-  const stopMode = Boolean(activeBot?.busy || activeBot?.compacting) && !hasContent;
-  const canSend = stopMode || (hasContent && !hasUploading && !sending && Boolean(activeBot));
-
-  const handleSend = async (mode?: 'steer' | 'queue') => {
-    if (stopMode) {
-      await onInterrupt();
-      return;
-    }
-    const rawDraft = draft;
-    const text = rawDraft.trim();
-    if ((!text && readyMediaIds.length === 0) || hasUploading || sending || !activeBot) return;
-    const sendBotId = activeBot.id;
-    const sentMediaIds = [...readyMediaIds];
-    const sentAttIds = new Set(readyAttachments.map((a) => a.id));
-    const optimisticCleared = activeBotIdRef.current === sendBotId;
+  const handleBeforeSend = useCallback(() => {
     stickToBottomRef.current = true;
     if (awayBaselineRef.current) {
       awayBaselineRef.current = null;
       setAwayFromBottom(false);
     }
-    if (optimisticCleared) {
-      setDraft('');
-      setCursorPos(0);
-      setAcDismissed(false);
-    }
-    setSendingByBot((prev) => ({ ...prev, [sendBotId]: (prev[sendBotId] ?? 0) + 1 }));
-    let ok = false;
-    try {
-      const res = await onSendMessage(text, sentMediaIds, mode);
-      ok = res !== false;
-    } catch {
-      ok = false;
-    } finally {
-      if (mountedRef.current) {
-        setSendingByBot((prev) => {
-          const nextCount = (prev[sendBotId] ?? 1) - 1;
-          if (nextCount <= 0) {
-            if (!(sendBotId in prev)) return prev;
-            const next = { ...prev };
-            delete next[sendBotId];
-            return next;
-          }
-          return { ...prev, [sendBotId]: nextCount };
-        });
-      }
-    }
-    if (!mountedRef.current || activeBotIdRef.current !== sendBotId) return;
-    if (!ok) {
-      if (optimisticCleared) {
-        setDraft((cur) => (cur === '' ? rawDraft : cur));
-      }
-      return;
-    }
-    setAttachments((prev) => {
-      const kept: PendingAttachment[] = [];
-      for (const a of prev) {
-        if (sentAttIds.has(a.id)) {
-          if (a.previewUrl) URL.revokeObjectURL(a.previewUrl);
-        } else {
-          kept.push(a);
-        }
-      }
-      return kept;
-    });
-  };
+  }, []);
 
-  useEffect(() => {
-    if (!pendingInsert || !pendingInsert.text) return;
-    if (pendingInsert.botId && pendingInsert.botId !== activeBot?.id) return;
-    setDraft((prev) => {
-      const needsSpace = prev.length > 0 && !/\s$/.test(prev);
-      return prev + (needsSpace ? ' ' : '') + pendingInsert.text;
-    });
-    onConsumePendingInsert?.(pendingInsert.seq);
-    window.requestAnimationFrame(() => inputRef.current?.focus());
-  }, [pendingInsert?.seq, activeBot?.id]);
+  const handleResumeQueue = useCallback(async () => {
+    if (!activeBotId) return;
+    await resumeBotQueue(activeBotId);
+  }, [activeBotId]);
 
+  const handleSteerQueueItem = useCallback(
+    async (itemId: number) => {
+      if (!activeBotId) return;
+      await steerBotQueueItem(activeBotId, itemId);
+    },
+    [activeBotId]
+  );
 
-  const handleUploadFilesRef = useRef(handleUploadFiles);
-  handleUploadFilesRef.current = handleUploadFiles;
+  const handleEditQueueItem = useCallback(
+    async (itemId: number, text: string) => {
+      if (!activeBotId) return;
+      await updateBotQueueItem(activeBotId, itemId, text);
+    },
+    [activeBotId]
+  );
 
-  useEffect(() => {
-    if (hidden || !activeBot?.id) return;
-    if (!inDesktopSidebar && deskOpen) return;
-    const onDocPaste = (e: ClipboardEvent) => {
-      if (e.defaultPrevented) return;
-      const active = document.activeElement;
-      if (active === inputRef.current) return;
-      if (isEditableTarget(active) || isEditableTarget(e.target)) return;
-      if (document.querySelector('.dlg-wrap.open, .img-lightbox, .panel.open')) return;
-      if (inDesktopSidebar) {
-        const inSideChat = active instanceof Element && Boolean(active.closest('#deskChatSide'));
-        const hasVisibleSubchat = Boolean(document.querySelector('.stage-body .subchat-shell'));
-        if (!inSideChat && hasVisibleSubchat) return;
-      }
-      const files = extractClipboardFiles(e);
-      if (files.length > 0) {
-        e.preventDefault();
-        handleUploadFilesRef.current(files);
-      }
-    };
-    document.addEventListener('paste', onDocPaste);
-    return () => document.removeEventListener('paste', onDocPaste);
-  }, [hidden, activeBot?.id, inDesktopSidebar, deskOpen, inputRef]);
+  const handleDeleteQueueItem = useCallback(
+    async (itemId: number) => {
+      if (!activeBotId) return;
+      await deleteBotQueueItem(activeBotId, itemId);
+    },
+    [activeBotId]
+  );
 
   const effectiveShowContextStats =
     activeBot?.sessionContext?.showContextStats ?? showContextStats;
@@ -1040,6 +753,14 @@ export const ChatView: React.FC<ChatViewProps> = ({
       : contextWindowTokens;
 
   const headerSubBotSummary = useMemo(() => subBotHeaderSummary(tasks), [tasks]);
+  const queuedItems = activeBot?.queuedItems ?? EMPTY_QUEUED_ITEMS;
+  const composerTopDock = useMemo(
+    () =>
+      !inDesktopSidebar && activeBot && onInspectTask ? (
+        <TaskStrip bots={bots} tasks={tasks} lang={lang} onInspectTask={onInspectTask} />
+      ) : null,
+    [inDesktopSidebar, activeBot, onInspectTask, bots, tasks, lang]
+  );
 
   return (
     <div
@@ -1119,7 +840,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             setDragging(false);
             void extractDroppedFilesAsync(e.nativeEvent).then((files) => {
               if (files.length > 0) {
-                handleUploadFiles(files);
+                uploadFilesRef.current?.(files);
               }
             });
           }}
@@ -1164,37 +885,13 @@ export const ChatView: React.FC<ChatViewProps> = ({
             onLoadModels={onLoadModels}
             jumpRequest={jumpRequest}
             searchQuery={searchOpen ? searchQuery : ''}
-            queuedItems={activeBot?.queuedItems ?? []}
+            queuedItems={queuedItems}
             queuedCount={activeBot?.queued ?? 0}
             queueHeld={Boolean(activeBot?.queueHeld)}
-            onResumeQueue={
-              activeBot
-                ? async () => {
-                    await resumeBotQueue(activeBot.id);
-                  }
-                : undefined
-            }
-            onSteerQueueItem={
-              activeBot
-                ? async (itemId) => {
-                    await steerBotQueueItem(activeBot.id, itemId);
-                  }
-                : undefined
-            }
-            onEditQueueItem={
-              activeBot
-                ? async (itemId, text) => {
-                    await updateBotQueueItem(activeBot.id, itemId, text);
-                  }
-                : undefined
-            }
-            onDeleteQueueItem={
-              activeBot
-                ? async (itemId) => {
-                    await deleteBotQueueItem(activeBot.id, itemId);
-                  }
-                : undefined
-            }
+            onResumeQueue={activeBotId ? handleResumeQueue : undefined}
+            onSteerQueueItem={activeBotId ? handleSteerQueueItem : undefined}
+            onEditQueueItem={activeBotId ? handleEditQueueItem : undefined}
+            onDeleteQueueItem={activeBotId ? handleDeleteQueueItem : undefined}
           />
 
           {activeBot && (
@@ -1216,55 +913,28 @@ export const ChatView: React.FC<ChatViewProps> = ({
             </button>
           )}
 
-          <ChatComposer
-            topDock={
-              !inDesktopSidebar && activeBot && onInspectTask ? (
-                <TaskStrip
-                  bots={bots}
-                  tasks={tasks}
-                  lang={lang}
-                  onInspectTask={onInspectTask}
-                />
-              ) : null
-            }
+          <ChatComposerController
+            draftKey={draftKey}
+            scopeId={activeBotId}
+            uploadBotId={activeBotId}
+            acBotId={activeBotId}
+            pasteEnabled={!hidden && Boolean(activeBotId) && (inDesktopSidebar || !deskOpen)}
+            pasteMode="chat"
+            optimisticClear
+            topDock={composerTopDock}
             running={Boolean(activeBot?.busy || activeBot?.compacting)}
             supportsSteer={Boolean(activeBot?.supportsSteer)}
             queueHeld={Boolean(activeBot?.queueHeld)}
             queuedCount={activeBot?.queued ?? 0}
-            queuedItems={activeBot?.queuedItems ?? []}
+            queuedItems={queuedItems}
             defaultRunningSendMode={settings?.defaultRunningSendMode}
-            onResumeQueue={
-              activeBot
-                ? async () => {
-                    await resumeBotQueue(activeBot.id);
-                  }
-                : undefined
-            }
-            onSteerQueueItem={
-              activeBot
-                ? async (itemId) => {
-                    await steerBotQueueItem(activeBot.id, itemId);
-                  }
-                : undefined
-            }
-            onEditQueueItem={
-              activeBot
-                ? async (itemId, text) => {
-                    await updateBotQueueItem(activeBot.id, itemId, text);
-                  }
-                : undefined
-            }
-            onDeleteQueueItem={
-              activeBot
-                ? async (itemId) => {
-                    await deleteBotQueueItem(activeBot.id, itemId);
-                  }
-                : undefined
-            }
+            onResumeQueue={activeBotId ? handleResumeQueue : undefined}
+            onSteerQueueItem={activeBotId ? handleSteerQueueItem : undefined}
+            onEditQueueItem={activeBotId ? handleEditQueueItem : undefined}
+            onDeleteQueueItem={activeBotId ? handleDeleteQueueItem : undefined}
             composerWrapRef={composerWrapRef}
-            fileInputRef={fileInputRef}
             inputRef={inputRef}
-            acRef={acRef}
+            uploadFilesRef={uploadFilesRef}
             inDesktopSidebar={inDesktopSidebar}
             activeBot={activeBot}
             settings={settings}
@@ -1272,38 +942,23 @@ export const ChatView: React.FC<ChatViewProps> = ({
             models={models}
             modelNames={modelNames}
             lang={lang}
-            draft={draft}
             dragging={dragging}
             showContextStats={effectiveShowContextStats}
             fallbackCacheTtlSec={effectiveFallbackCacheTtlSec}
             contextWindowTokens={effectiveContextWindowTokens}
-            attachments={attachments}
-            canSend={canSend}
-            stopMode={stopMode}
             availableModes={availableModes}
             currentMode={currentMode}
             modeBusy={modeBusy}
-            acContext={acContext}
-            acOpen={acOpen}
-            acIndex={acIndex}
-            acListLen={acListLen}
             canChangeMode={Boolean(onChangePermissionMode)}
-            filteredCommands={filteredCommands}
-            mentionItems={mentionItems}
-            onSetDraft={setDraft}
-            onSetCursorPos={setCursorPos}
+            pendingInsert={pendingInsert}
+            onConsumePendingInsert={onConsumePendingInsert}
             onSetDragging={setDragging}
-            onSetAcDismissed={setAcDismissed}
-            onSetAcIndex={setAcIndex}
-            onUploadFiles={handleUploadFiles}
-            onRemoveAttachment={removeAttachment}
-            onRetryAttachment={retryAttachment}
-            onSend={handleSend}
+            onBeforeSend={handleBeforeSend}
+            onSendMessage={onSendMessage}
+            onInterrupt={onInterrupt}
             onSwitchMode={switchMode}
             onLoadModels={onLoadModels}
             onUpdateBotRuntime={onUpdateBotRuntime}
-            onApplySlashCommand={applySlashCommand}
-            onApplyMention={applyMention}
           />
           {dragging && (
             <div className="chat-drop-overlay" aria-hidden="true">
@@ -1330,3 +985,15 @@ export const ChatView: React.FC<ChatViewProps> = ({
     </div>
   );
 };
+
+function isChatFrozen(props: ChatViewProps): boolean {
+  return props.hidden || (!props.inDesktopSidebar && props.deskOpen);
+}
+
+export const ChatView = React.memo(ChatViewInner, (prev, next) => {
+  const prevFrozen = isChatFrozen(prev);
+  const nextFrozen = isChatFrozen(next);
+  if (prevFrozen && nextFrozen) return true;
+  if (prevFrozen !== nextFrozen) return false;
+  return shallowPropsEqual(prev, next);
+});

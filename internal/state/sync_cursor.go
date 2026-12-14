@@ -255,6 +255,7 @@ func (s *Store) ImportMessages(rows []SyncMessageRow) (int, error) {
 	defer stmt.Close()
 
 	inserted := 0
+	touchedBots := make(map[string]struct{})
 	for _, r := range rows {
 		uid := strings.TrimSpace(r.MsgUID)
 		if uid == "" || strings.TrimSpace(r.BotID) == "" {
@@ -279,10 +280,14 @@ func (s *Store) ImportMessages(rows []SyncMessageRow) (int, error) {
 		}
 		if n, err := res.RowsAffected(); err == nil && n > 0 {
 			inserted += int(n)
+			touchedBots[r.BotID] = struct{}{}
 		}
 	}
 	if err := tx.Commit(); err != nil {
 		return 0, err
+	}
+	for bid := range touchedBots {
+		s.bumpBotMessageVersion(bid)
 	}
 	return inserted, nil
 }
@@ -482,14 +487,8 @@ func (s *Store) RecentMessagesForHandoff(botID string, limit int) ([]SyncMessage
 		SELECT id, msg_uid, session_id, bot_id, turn, role, sender, recipient,
 		       text, media_json, tools_json, duration_ms, cost_usd,
 		       input_tokens, output_tokens, client_msg_id, origin_host, created_at
-		FROM (
-			SELECT id, msg_uid, session_id, bot_id, turn, role, sender, recipient,
-			       text, media_json, tools_json, duration_ms, cost_usd,
-			       input_tokens, output_tokens, client_msg_id, origin_host,
-			       `+messageNormCreatedAtSQL+` AS created_at
-			FROM messages
-			WHERE bot_id = ? AND role IN ('user', 'assistant', 'agent_reply') AND text != ''
-		) norm
+		FROM messages
+		WHERE bot_id = ? AND role != 'internal' AND role IN ('user', 'assistant', 'agent_reply') AND text != ''
 		ORDER BY created_at DESC, id DESC
 		LIMIT ?
 	`, botID, limit)

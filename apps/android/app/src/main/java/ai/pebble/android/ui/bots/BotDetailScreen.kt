@@ -105,6 +105,7 @@ import ai.pebble.android.ui.theme.BotAvatar
 import ai.pebble.android.ui.theme.CardDivider
 import ai.pebble.android.ui.theme.ConfirmAlertDialog
 import ai.pebble.android.ui.theme.ConfirmItem
+import ai.pebble.android.ui.theme.LocalIsLifecycleStarted
 import ai.pebble.android.ui.theme.LocalPalette
 import ai.pebble.android.ui.theme.MonoFont
 import ai.pebble.android.ui.theme.PebbleDimens
@@ -208,17 +209,7 @@ fun BotDetailScreen(
         ?: previewTarget
     val previewGridWsUrl = store.makeDesktopGridWsUrl()
     val useGridPreview = !previewGridWsUrl.isNullOrBlank()
-    val lifecycleOwner = LocalLifecycleOwner.current
-    var isStarted by remember(lifecycleOwner) {
-        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
-    }
-    DisposableEffect(lifecycleOwner) {
-        val obs = LifecycleEventObserver { _, _ ->
-            isStarted = lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
-        }
-        lifecycleOwner.lifecycle.addObserver(obs)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
-    }
+    val isStarted = LocalIsLifecycleStarted.current
 
     LaunchedEffect(botId, previewTarget, previewBadgeLabel, store.isConnected, isStarted) {
         if (!store.isConnected || !isStarted) return@LaunchedEffect

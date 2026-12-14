@@ -222,7 +222,7 @@ private struct MacWindowRootView: View {
 
     var body: some View {
         let effectiveDark = PlatformAppearance.shared.resolvedDark(themePref: hub.themePref)
-        let effectivePalette = Palette(dark: effectiveDark)
+        let effectivePalette = Palette.resolved(dark: effectiveDark)
         Group {
             if showSetup {
                 MacSetupView()
@@ -979,7 +979,7 @@ struct RootView: View {
 
     var body: some View {
         let dark = PlatformAppearance.shared.resolvedDark(themePref: hub.themePref)
-        let palette = Palette(dark: dark)
+        let palette = Palette.resolved(dark: dark)
         let resolvedScheme: ColorScheme = dark ? .dark : .light
         #if os(macOS)
         let compact = false
@@ -1058,7 +1058,6 @@ struct RootView: View {
                                 SettingsView(tab: router.settingsTab ?? .general)
                             } else if let id = selectedBotId {
                                 ChatView(botId: id)
-                                    .id(id)
                             } else {
                                 let detailHint: String = {
                                     if !hub.bots.isEmpty || hub.isConnected {

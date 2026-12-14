@@ -37,7 +37,6 @@ struct ChatBubbleRowLayout: Layout {
     var maxBubbleWidth: CGFloat? = nil
 
     struct CacheData {
-        var idealWidth: CGFloat? = nil
         var lastCappedWidth: CGFloat = -1
         var lastResolvedSize: CGSize = .zero
         var lastSingleCappedWidth: CGFloat = -1
@@ -49,7 +48,8 @@ struct ChatBubbleRowLayout: Layout {
     }
 
     func updateCache(_ cache: inout CacheData, subviews: Subviews) {
-        cache = CacheData()
+        cache.lastCappedWidth = -1
+        cache.lastSingleCappedWidth = -1
     }
 
     private func cappedWidth(for containerWidth: CGFloat) -> CGFloat {
@@ -69,21 +69,10 @@ struct ChatBubbleRowLayout: Layout {
         if heightProposal == nil, abs(cache.lastCappedWidth - cappedW) < 0.5, cache.lastResolvedSize.width > 0 {
             return (cache.lastResolvedSize.width, cache.lastResolvedSize.height)
         }
-        let idealW: CGFloat
-        if let cachedIdeal = cache.idealWidth {
-            idealW = cachedIdeal
-        } else {
-            let measured = content.sizeThatFits(.unspecified).width
-            cache.idealWidth = measured
-            idealW = measured
-        }
         let fitted = content.sizeThatFits(ProposedViewSize(width: cappedW, height: heightProposal))
-        let targetW: CGFloat
-        if idealW >= cappedW || fitted.width >= cappedW {
-            targetW = cappedW
-        } else {
-            targetW = min(cappedW, max(ceil(fitted.width), 1))
-        }
+        let targetW: CGFloat = fitted.width >= cappedW - 1
+            ? cappedW
+            : min(cappedW, max(ceil(fitted.width), 1))
         if heightProposal == nil {
             cache.lastCappedWidth = cappedW
             cache.lastResolvedSize = CGSize(width: targetW, height: fitted.height)
@@ -102,6 +91,9 @@ struct ChatBubbleRowLayout: Layout {
         if subviews.count >= 2 {
             let resolved = resolvedBubbleSize(content: subviews[1], cappedW: cappedW, heightProposal: proposal.height, cache: &cache)
             return CGSize(width: containerW, height: resolved.height)
+        }
+        if proposal.height == nil, abs(cache.lastSingleCappedWidth - cappedW) < 0.5, cache.lastSingleSize.width > 0 {
+            return CGSize(width: containerW, height: cache.lastSingleSize.height)
         }
         let childSize = first.sizeThatFits(ProposedViewSize(width: cappedW, height: proposal.height))
         if proposal.height == nil {
@@ -938,10 +930,15 @@ struct AuthMediaImage: View {
     var placeholderHeight: CGFloat = 120
     @State private var image: PlatformImage?
 
+    private var cacheKey: String {
+        "\(hub.baseURL)|\(path)"
+    }
+
     var body: some View {
+        let resolvedImage = image ?? AuthMediaImageCache.image(forKey: cacheKey)
         Group {
-            if let image {
-                Image(platform: image)
+            if let resolvedImage {
+                Image(platform: resolvedImage)
                     .resizable()
                     .scaledToFill()
             } else {
@@ -951,11 +948,18 @@ struct AuthMediaImage: View {
                     .overlay { ProgressView() }
             }
         }
-        .task(id: path) {
+        .task(id: cacheKey) {
+            if let cached = AuthMediaImageCache.image(forKey: cacheKey) {
+                image = cached
+                return
+            }
             image = nil
             guard let data = try? await hub.fetchMediaData(path), !Task.isCancelled else { return }
             let decoded = await decodePlatformImage(from: data, maxPixelSize: 1024)
             guard !Task.isCancelled else { return }
+            if let decoded {
+                AuthMediaImageCache.insert(decoded, forKey: cacheKey)
+            }
             image = decoded
         }
     }
@@ -1003,7 +1007,7 @@ struct MediaPreviewSheet: View {
         }
         .hubSheetFrame(width: 720, height: 560)
         .preferredColorScheme(.dark)
-        .environment(\.palette, Palette(dark: true))
+        .environment(\.palette, Palette.dark)
         .task(id: "\(media.url)|\(retrySeq)") {
             image = nil
             loadError = false

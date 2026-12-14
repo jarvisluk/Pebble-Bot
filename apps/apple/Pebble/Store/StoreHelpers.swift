@@ -256,11 +256,19 @@ func splitCompactModelDisplay(
     _ rawModel: String,
     catalogModels: [String]?,
     displayNames: [String: String]? = nil,
-    fallback: String
+    fallback: String,
+    precomputedGroups: [GroupedModel]? = nil
 ) -> (label: String, thinkingLevel: String?) {
     let trimmed = rawModel.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty else { return (fallback, nil) }
-    if let catalogModels, !catalogModels.isEmpty {
+    if let groups = precomputedGroups, !groups.isEmpty {
+        if let match = findGroupedModel(groups, rawModel: trimmed),
+           match.group.hasVariants,
+           !match.variant.level.isEmpty {
+            let label = resolveGroupDisplayName(match.group, displayNames: displayNames)
+            return (label.isEmpty ? fallback : label, match.variant.level)
+        }
+    } else if let catalogModels, !catalogModels.isEmpty {
         let groups = groupModelVariants(catalogModels)
         if let match = findGroupedModel(groups, rawModel: trimmed),
            match.group.hasVariants,
@@ -579,13 +587,23 @@ private let previewCodeRegex = try? NSRegularExpression(pattern: "```[\\s\\S]*?`
 private let previewLinkRegex = try? NSRegularExpression(pattern: "\\[([^\\]]+)\\]\\((?:<[^>\\n]+>|[^)\\s]+(?:\\s+\"[^\"]*\")?)\\)")
 private let previewMdRegex = try? NSRegularExpression(pattern: "[#>*`_\\[\\]]")
 private let previewWsRegex = try? NSRegularExpression(pattern: "\\s+")
+private let plainPreviewCache: NSCache<NSString, NSString> = {
+    let c = NSCache<NSString, NSString>()
+    c.countLimit = 256
+    return c
+}()
 
 func plainPreview(_ s: String) -> String {
+    if s.isEmpty { return "" }
+    let cacheKey: NSString? = s.count <= 4096 ? ("\(L.lang)|\(s)" as NSString) : nil
+    if let cacheKey, let cached = plainPreviewCache.object(forKey: cacheKey) {
+        return cached as String
+    }
     var out = s
-    if let re = previewCodeRegex {
+    if out.contains("```"), let re = previewCodeRegex {
         out = re.stringByReplacingMatches(in: out, range: NSRange(out.startIndex..., in: out), withTemplate: NSRegularExpression.escapedTemplate(for: L.t("codeTag")))
     }
-    if let re = previewLinkRegex {
+    if out.contains("]("), let re = previewLinkRegex {
         out = re.stringByReplacingMatches(in: out, range: NSRange(out.startIndex..., in: out), withTemplate: "$1")
     }
     if let re = previewMdRegex {
@@ -594,7 +612,11 @@ func plainPreview(_ s: String) -> String {
     if let re = previewWsRegex {
         out = re.stringByReplacingMatches(in: out, range: NSRange(out.startIndex..., in: out), withTemplate: " ")
     }
-    return out.trimmingCharacters(in: .whitespaces)
+    let trimmed = out.trimmingCharacters(in: .whitespaces)
+    if let cacheKey {
+        plainPreviewCache.setObject(trimmed as NSString, forKey: cacheKey)
+    }
+    return trimmed
 }
 
 func formatClockTime(_ iso: String?) -> String {

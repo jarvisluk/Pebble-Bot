@@ -157,7 +157,7 @@ struct DesktopInfoPanel: View {
         .shadow(color: Color.black.opacity(0.32), radius: 10, x: 0, y: 3)
         .frame(maxWidth: 260, alignment: .leading)
         .environment(\.colorScheme, .dark)
-        .environment(\.palette, Palette(dark: true))
+        .environment(\.palette, Palette.dark)
     }
 
     private func infoRow(label: String, value: String) -> some View {
