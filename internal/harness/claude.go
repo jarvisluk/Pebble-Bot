@@ -830,7 +830,7 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 					runtimeModel = m
 					partial.Model = m
 				}
-				if u := evt.Message.Usage; u != nil {
+				if u := evt.Message.Usage; u != nil && (u.InputTokens > 0 || u.CacheRead > 0 || u.CacheWrite > 0) {
 					key := strings.TrimSpace(evt.Message.ID)
 					if key == "" {
 						key = fmt.Sprintf("__anon_%d", len(stepOrder))

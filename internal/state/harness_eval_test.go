@@ -357,3 +357,80 @@ func TestHarnessCacheEvalUsesFirstStepContextAndExcludesLegacyToolBloat(t *testi
 		t.Fatalf("expected synced message to preserve FirstStepContextTokens=19500 and ContextTokens=108000, got %+v", reloaded[0])
 	}
 }
+
+func TestHarnessCacheEvalSkipsInflatedAggregatedWarmHitFallback(t *testing.T) {
+	t.Parallel()
+	store, err := NewStore(filepath.Join(t.TempDir(), "pebble.db"))
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	defer store.Close()
+
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	sess, err := store.EnsureActiveSession("agy-warm", "agy", "gemini-3-pro")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r50 := 0.50
+	if _, err := store.AppendMessage(ChatMessage{
+		BotID:            "agy-warm",
+		SessionID:        sess.ID,
+		Turn:             2,
+		Role:             "assistant",
+		From:             "bot:agy-warm",
+		Text:             "exact warm turn",
+		ContextTokens:    20000,
+		CacheReadTokens:  10000,
+		CacheHitRate:     &r50,
+		CreatedAt:        now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.AppendMessage(ChatMessage{
+		BotID:            "agy-warm",
+		SessionID:        sess.ID,
+		Turn:             3,
+		Role:             "assistant",
+		From:             "bot:agy-warm",
+		Text:             "aggregated multi-step miss with huge cumulative cache read",
+		Tools:            []string{"read_file", "grep"},
+		ContextTokens:    60000,
+		CacheReadTokens:  240000,
+		CacheHitRate:     nil,
+		CreatedAt:        now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.AppendMessage(ChatMessage{
+		BotID:            "agy-warm",
+		SessionID:        sess.ID,
+		Turn:             4,
+		Role:             "assistant",
+		From:             "bot:agy-warm",
+		Text:             "legacy single-step without cache_hit_rate column",
+		ContextTokens:    20000,
+		CacheReadTokens:  16000,
+		CacheHitRate:     nil,
+		CreatedAt:        now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	summary, err := store.GetContextStats("agy-warm", 30, 20)
+	if err != nil {
+		t.Fatalf("GetContextStats: %v", err)
+	}
+	if len(summary.HarnessEvaluations) != 1 {
+		t.Fatalf("expected 1 harness evaluation, got %+v", summary.HarnessEvaluations)
+	}
+	ev := summary.HarnessEvaluations[0]
+	if ev.WarmTurnCount != 2 {
+		t.Fatalf("expected WarmTurnCount=2 (excluding tool-aggregated nil hit rate turn), got %+v", ev)
+	}
+	if ev.AvgCacheHitRate != 0.65 {
+		t.Fatalf("expected AvgCacheHitRate=0.65 (mean of 0.50 and 0.80), got %v", ev.AvgCacheHitRate)
+	}
+	if ev.TotalCacheReadTokens != 266000 {
+		t.Fatalf("expected TotalCacheReadTokens=266000 (still accumulating all turns), got %d", ev.TotalCacheReadTokens)
+	}
+}

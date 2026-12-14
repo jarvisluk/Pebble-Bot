@@ -261,6 +261,7 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 	var needTextBreak bool
 	var usage Usage
 	sawTurnActivity := false
+	sawToolUse := false
 	finalText := func() string {
 		if cur := strings.TrimSpace(strings.Join(texts, "\n")); cur != "" {
 			return cur
@@ -414,6 +415,7 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 			}
 		case "session.tool.input.started":
 			sawTurnActivity = true
+			sawToolUse = true
 			h.clearPendingInterrupt(sid)
 			markStepBoundary()
 			if opts.OnToolUse != nil {
@@ -440,7 +442,7 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 					partial.Model = m
 				}
 			}
-			if d.Tokens != nil {
+			if d.Tokens != nil && (d.Tokens.Input > 0 || d.Tokens.Cache.Read > 0 || d.Tokens.Cache.Write > 0) {
 				usage.RecordStep(d.Tokens.Input, d.Tokens.Output, d.Tokens.Cache.Read, d.Tokens.Cache.Write)
 			}
 		case "permission.asked":
@@ -713,14 +715,14 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 				}
 				texts = []string{fetched.text}
 				stepSealed = false
-				applyFetchedOpenCodeMeta(partial, &usage, fetched)
+				applyFetchedOpenCodeMeta(partial, &usage, fetched, sawToolUse)
 				h.clearPendingInterrupt(sid)
 				return finishSuccess(), nil, true
 			}
 			if fetchedOK && fetched.text != "" {
 				texts = []string{fetched.text}
 				stepSealed = false
-				applyFetchedOpenCodeMeta(partial, &usage, fetched)
+				applyFetchedOpenCodeMeta(partial, &usage, fetched, sawToolUse)
 				h.clearPendingInterrupt(sid)
 				return finishSuccess(), nil, true
 			}
@@ -898,7 +900,7 @@ type ocFetchedMessage struct {
 	verifiedForTurn bool
 }
 
-func applyFetchedOpenCodeMeta(partial *TurnResult, usage *Usage, m ocFetchedMessage) {
+func applyFetchedOpenCodeMeta(partial *TurnResult, usage *Usage, m ocFetchedMessage, sawToolUse bool) {
 	if partial != nil {
 		if m.providerID != "" {
 			partial.Provider = m.providerID
@@ -911,8 +913,16 @@ func applyFetchedOpenCodeMeta(partial *TurnResult, usage *Usage, m ocFetchedMess
 		if m.cost > 0 && usage.CostUSD == 0 {
 			usage.CostUSD = m.cost
 		}
-		if m.hasTokens {
-			usage.RecordStep(m.inputTokens, m.outputTokens, m.cacheRead, m.cacheWrite)
+		if m.hasTokens && (m.inputTokens > 0 || m.cacheRead > 0 || m.cacheWrite > 0) {
+			if sawToolUse {
+				usage.InputTokens = m.inputTokens
+				usage.OutputTokens = m.outputTokens
+				usage.CacheReadTokens = m.cacheRead
+				usage.CacheWriteTokens = m.cacheWrite
+				usage.AggregatedOnly = true
+			} else {
+				usage.RecordStep(m.inputTokens, m.outputTokens, m.cacheRead, m.cacheWrite)
+			}
 		}
 	}
 }

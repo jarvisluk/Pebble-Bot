@@ -973,7 +973,7 @@ func (h *PiHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, 
 					partial.Model = mod
 				}
 				if u := m.Usage; u != nil {
-					if m.Stop != "error" && m.Stop != "aborted" && (u.Input > 0 || u.Output > 0 || u.CacheRead > 0 || u.CacheWrite > 0) {
+					if m.Stop != "error" && m.Stop != "aborted" && (u.Input > 0 || u.CacheRead > 0 || u.CacheWrite > 0) {
 						usage.RecordStep(u.Input, u.Output, u.CacheRead, u.CacheWrite)
 					}
 					if u.Cost.Total > 0 {

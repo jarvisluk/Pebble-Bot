@@ -811,7 +811,7 @@ func resolveProbeModelArg(harnessKind, provider, rawModel string) string {
 
 func harnessSupportsCacheTelemetry(harnessKind string) bool {
 	switch strings.ToLower(strings.TrimSpace(harnessKind)) {
-	case "claude", "pi", "opencode", "codex", "agy":
+	case "claude", "pi", "opencode", "codex", "agy", "dsh":
 		return true
 	default:
 		return false

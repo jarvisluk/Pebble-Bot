@@ -1214,3 +1214,161 @@ done
 		t.Fatalf("plain ACP FirstStepContextTokens() = %d, want 18500", got)
 	}
 }
+
+func TestAllHarnessesZeroInputStepAndTotalOnlyMultiStepGuards(t *testing.T) {
+	t.Parallel()
+
+	t.Run("claude_skips_zero_usage_placeholder_step", func(t *testing.T) {
+		t.Parallel()
+		acquireShellSlot(t)
+		tmp := t.TempDir()
+		ws := filepath.Join(tmp, "ws")
+		_ = os.MkdirAll(ws, 0o755)
+		fakeClaude := filepath.Join(tmp, "claude")
+		script := `#!/bin/sh
+while IFS= read -r line; do
+  case "$line" in
+    *'"type":"user"'*)
+      printf '{"type":"assistant","session_id":"cl-z1","message":{"id":"m0","model":"claude-sonnet-4-5","content":[{"type":"text","text":"thinking"}],"usage":{"input_tokens":0,"output_tokens":5,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}}}\n'
+      printf '{"type":"assistant","session_id":"cl-z1","message":{"id":"m1","model":"claude-sonnet-4-5","content":[{"type":"text","text":"ok"}],"usage":{"input_tokens":300,"output_tokens":40,"cache_read_input_tokens":0,"cache_creation_input_tokens":19700}}}\n'
+      printf '{"type":"result","session_id":"cl-z1","is_error":false,"result":"ok","usage":{"input_tokens":300,"output_tokens":45,"cache_read_input_tokens":0,"cache_creation_input_tokens":19700}}\n'
+      ;;
+  esac
+done
+`
+		if err := os.WriteFile(fakeClaude, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		h := &ClaudeHarness{binary: fakeClaude, cmdCache: make(map[string][]SlashCommand)}
+		defer h.Close()
+		res, err := h.RunTurn(context.Background(), RunOptions{
+			Bot:    config.BotConfig{ID: "cl-z", Workspace: ws, Model: "sonnet"},
+			Prompt: "hi",
+			NoPool: true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := res.Usage.FirstStepContextTokens(); got != 20000 {
+			t.Fatalf("claude FirstStepContextTokens() = %d, want 20000", got)
+		}
+	})
+
+	t.Run("codex_total_only_multi_step_marks_aggregated_only", func(t *testing.T) {
+		t.Parallel()
+		acquireShellSlot(t)
+		dir := t.TempDir()
+		ws := filepath.Join(dir, "ws")
+		_ = os.MkdirAll(ws, 0o755)
+		appScript := filepath.Join(dir, "mock-codex-total-only")
+		appBody := `#!/bin/sh
+if [ "$1" = "app-server" ] && [ "$2" = "--help" ]; then
+  echo "Usage: codex app-server --stdio"
+  exit 0
+fi
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"id":%s,"result":{"userAgent":"codex-test"}}\n' "$id"
+      ;;
+    *'"method":"thread/start"'*)
+      printf '{"id":%s,"result":{"thread":{"id":"th-tot-1"}}}\n' "$id"
+      ;;
+    *'"method":"turn/start"'*)
+      printf '{"id":%s,"result":{"turn":{"id":"turn-1","status":"inProgress"}}}\n' "$id"
+      printf '{"method":"item/started","params":{"item":{"type":"commandExecution"}}}\n'
+      printf '{"method":"thread/tokenUsage/updated","params":{"tokenUsage":{"total":{"inputTokens":55000,"cachedInputTokens":30000,"outputTokens":120}}}}\n'
+      printf '{"method":"item/completed","params":{"item":{"type":"agentMessage","text":"Done"}}}\n'
+      printf '{"method":"turn/completed","params":{"threadId":"th-tot-1","turn":{"id":"turn-1","status":"completed"}}}\n'
+      ;;
+  esac
+done
+`
+		if err := os.WriteFile(appScript, []byte(appBody), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		ch := &CodexHarness{binary: appScript, appServerSupported: map[string]bool{appScript: true}}
+		defer ch.Close()
+		res, err := ch.RunTurn(context.Background(), RunOptions{
+			Bot:    config.BotConfig{ID: "cx-tot", Workspace: ws, Model: "gpt-5.4"},
+			Prompt: "check",
+			NoPool: true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !res.Usage.AggregatedOnly {
+			t.Fatalf("expected codex total-only multi-step turn to set AggregatedOnly=true, got %+v", res.Usage)
+		}
+		if got := res.Usage.FirstStepContextTokens(); got != 0 {
+			t.Fatalf("expected codex total-only multi-step FirstStepContextTokens=0, got %d", got)
+		}
+	})
+
+	t.Run("opencode_fetched_meta_with_tools_marks_aggregated_only", func(t *testing.T) {
+		t.Parallel()
+		var u Usage
+		applyFetchedOpenCodeMeta(&TurnResult{}, &u, ocFetchedMessage{
+			hasTokens:    true,
+			inputTokens:  400,
+			outputTokens: 80,
+			cacheRead:    25000,
+		}, true)
+		if !u.AggregatedOnly || u.FirstStep != nil {
+			t.Fatalf("expected opencode fetched meta with tools to set AggregatedOnly=true and nil FirstStep, got %+v", u)
+		}
+		var uSingle Usage
+		applyFetchedOpenCodeMeta(&TurnResult{}, &uSingle, ocFetchedMessage{
+			hasTokens:    true,
+			inputTokens:  400,
+			outputTokens: 80,
+			cacheRead:    25000,
+		}, false)
+		if uSingle.AggregatedOnly || uSingle.FirstStepContextTokens() != 25400 {
+			t.Fatalf("expected opencode single-step fetched meta to record FirstStep=25400, got %+v", uSingle)
+		}
+	})
+
+	t.Run("pi_skips_output_only_zero_input_step", func(t *testing.T) {
+		t.Parallel()
+		acquireShellSlot(t)
+		dir := t.TempDir()
+		script := filepath.Join(dir, "fake-pi-zero.sh")
+		sh := `#!/bin/sh
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')
+  case "$line" in
+    *'"type":"get_commands"'*)
+      printf '{"type":"response","id":"%s","command":"get_commands","success":true,"data":{"commands":[]}}\n' "$id"
+      ;;
+    *'"type":"get_state"'*)
+      printf '{"type":"response","id":"%s","command":"get_state","success":true,"data":{}}\n' "$id"
+      ;;
+    *'"type":"prompt"'*)
+      printf '{"type":"response","id":"%s","command":"prompt","success":true}\n' "$id"
+      printf '{"type":"message_end","message":{"role":"assistant","provider":"anthropic","model":"claude-sonnet-4-5","content":[{"type":"text","text":"placeholder"}],"usage":{"input":0,"output":12,"cacheRead":0,"cacheWrite":0}}}\n'
+      printf '{"type":"message_end","message":{"role":"assistant","provider":"anthropic","model":"claude-sonnet-4-5","content":[{"type":"text","text":"real"}],"usage":{"input":500,"output":60,"cacheRead":0,"cacheWrite":17500}}}\n'
+      printf '{"type":"agent_settled"}\n'
+      ;;
+  esac
+done
+`
+		if err := os.WriteFile(script, []byte(sh), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		h := &PiHarness{binary: script, commands: make(map[string][]SlashCommand)}
+		defer h.Close()
+		res, err := h.RunTurn(context.Background(), RunOptions{
+			Bot:    config.BotConfig{ID: "pi-z", Workspace: dir, Model: "anthropic/claude-sonnet-4-5"},
+			Prompt: "hi",
+			NoPool: true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := res.Usage.FirstStepContextTokens(); got != 18000 {
+			t.Fatalf("pi FirstStepContextTokens() = %d, want 18000", got)
+		}
+	})
+}
