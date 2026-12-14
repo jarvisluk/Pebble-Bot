@@ -1028,7 +1028,7 @@ html[data-theme="dark"] .pb-composer {
 
 .pb-model-btn {
   height: 28px;
-  padding: 0 8px 0 10px;
+  padding: 0 8px 0 9px;
   border-radius: 999px;
   display: inline-flex;
   align-items: center;
@@ -1041,6 +1041,29 @@ html[data-theme="dark"] .pb-composer {
 .pb-model-btn.open {
   background: var(--s1);
   color: var(--text);
+}
+
+.pb-model-logo {
+  width: 14px;
+  height: 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.pb-model-logo svg {
+  width: 14px;
+  height: 14px;
+  display: block;
+}
+
+.pb-harness-left,
+.pb-detail-model {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
 }
 
 .pb-model-name {
@@ -1100,7 +1123,7 @@ html[data-theme="dark"] .pb-composer {
   position: absolute;
   right: 8px;
   bottom: calc(100% + 8px);
-  width: 268px;
+  width: 292px;
   padding: 12px;
   border-radius: 16px;
   background: var(--float);

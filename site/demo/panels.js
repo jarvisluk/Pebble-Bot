@@ -1,4 +1,4 @@
-import { HARNESS_CATALOG, ICONS, PEBBLE_PALETTE, WORKSPACE_FILES, escapeHtml } from './data.js';
+import { HARNESS_CATALOG, ICONS, PEBBLE_PALETTE, WORKSPACE_FILES, escapeHtml, getHarnessLogo } from './data.js';
 import { renderDesktopCanvas } from './desktop.js';
 
 export function renderSettingsMain(ctx) {
@@ -43,7 +43,7 @@ export function renderSettingsMain(ctx) {
         ${HARNESS_CATALOG.map(
           (h) => `
           <div class="pb-set-row">
-            <div><div class="pb-set-k">${h.label}</div><div class="pb-set-d"><code>${h.id}</code> · ${h.model}</div></div>
+            <div class="pb-row-left">${getHarnessLogo(h.id)}<div><div class="pb-set-k">${h.label}</div><div class="pb-set-d">${h.model}</div></div></div>
             <span class="pb-sem-ok">${isZh ? '本机订阅可用' : 'Local auth ready'}</span>
           </div>`
         ).join('')}
@@ -300,7 +300,7 @@ export function renderDetailPanel(ctx) {
         <span class="pb-tag">${escapeHtml(pick(bot.tag))}</span>
       </div>
       <div class="pb-set-card">
-        <div class="pb-set-row"><span class="pb-set-d">${isZh ? '引擎' : 'Harness'}</span><code>${bot.harness} · ${bot.model}</code></div>
+        <div class="pb-set-row"><span class="pb-set-d">${isZh ? '引擎' : 'Harness'}</span><span class="pb-detail-model">${getHarnessLogo(bot.harness)}<code>${bot.model}</code></span></div>
         <div class="pb-set-row"><span class="pb-set-d">${isZh ? '工作区' : 'Workspace'}</span><code>workspaces/${bot.id}/</code></div>
         <div class="pb-set-row"><span class="pb-set-d">${isZh ? '权限模式' : 'Permission'}</span><span>${bot.permMode}</span></div>
         <div class="pb-set-row"><span class="pb-set-d">${isZh ? '跨端同步' : 'Sync'}</span><span class="pb-sem-ok">${isZh ? '4 台设备已同步' : 'Synced (4 peers)'}</span></div>
@@ -348,7 +348,7 @@ export function renderCreateModal(ctx) {
           <div class="pb-harness-pills">
             ${HARNESS_CATALOG.map(
               (h) =>
-                `<button type="button" class="pb-hpill${state.createHarness === h.id ? ' on' : ''}" data-pick-create-harness="${h.id}">${h.label}</button>`
+                `<button type="button" class="pb-hpill${state.createHarness === h.id ? ' on' : ''}" data-pick-create-harness="${h.id}">${getHarnessLogo(h.id)}<span>${h.label}</span></button>`
             ).join('')}
           </div>
         </div>

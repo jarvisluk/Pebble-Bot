@@ -6,6 +6,7 @@ import {
   SLASH_COMMANDS,
   createInitialState,
   escapeHtml,
+  getHarnessLogo,
 } from './demo/data.js';
 import { renderStandaloneDesktop } from './demo/desktop.js';
 import {
@@ -660,7 +661,7 @@ export function initPebbleDemo(container, hooks) {
                   ${HARNESS_CATALOG.map(
                     (h) => `
                     <button type="button" class="pb-harness-opt${bot.harness === h.id ? ' on' : ''}" data-set-harness="${h.id}">
-                      <span><strong>${h.label}</strong> <code>${h.model}</code></span>
+                      <span class="pb-harness-left">${getHarnessLogo(h.id)}<strong>${h.label}</strong> <code>${h.model}</code></span>
                       <span class="pb-sem-ok">${bot.harness === h.id ? '✓' : ''}</span>
                     </button>`
                   ).join('')}
@@ -691,6 +692,7 @@ export function initPebbleDemo(container, hooks) {
                     </svg>
                   </button>
                   <button type="button" class="pb-model-btn${state.modelPopoverOpen ? ' open' : ''}" data-action="toggle-model-pop">
+                    ${getHarnessLogo(bot.harness)}
                     <span class="pb-model-name">${bot.model}</span>
                     ${bot.thinking !== 'off' ? `<span class="pb-model-lvl">${bot.thinking === 'high' ? (isZh ? '高' : 'High') : (isZh ? '中' : 'Med')}</span>` : ''}
                     ${bot.permMode === 'plan' ? `<span class="pb-plan-tag">${isZh ? '规划' : 'Plan'}</span>` : ''}

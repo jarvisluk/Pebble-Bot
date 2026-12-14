@@ -8,12 +8,30 @@ export const PEBBLE_PALETTE = [
   '#c4605e',
 ];
 
+export const HARNESS_LOGOS = {
+  gemini:
+    '<svg viewBox="0 0 24 24" fill="none"><path d="M12 2c.35 5.15 4.85 9.65 10 10-5.15.35-9.65 4.85-10 10-.35-5.15-4.85-9.65-10-10 5.15-.35 9.65-4.85 10-10Z" fill="#4E86F5"/></svg>',
+  codex:
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.2a4.6 4.6 0 0 1 4.1 2.5 4.6 4.6 0 0 1 3.7 6.3 4.6 4.6 0 0 1-2.5 5.7 4.6 4.6 0 0 1-5.3 3.1 4.6 4.6 0 0 1-4.1-2.5 4.6 4.6 0 0 1-3.7-6.3 4.6 4.6 0 0 1 2.5-5.7A4.6 4.6 0 0 1 12 3.2Z"/><circle cx="12" cy="12" r="2.7"/></svg>',
+  opencode:
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="4"/><path d="m8 10 2.5 2L8 14m4.5 0H16"/></svg>',
+  agy:
+    '<svg viewBox="0 0 24 24" fill="none"><path d="M12 3 4.2 19.5h3.4l1.7-3.8h5.4l1.7 3.8h3.4L12 3Zm-1.4 9.7L12 9.4l1.4 3.3h-2.8Z" fill="#7E67F8"/><circle cx="18.5" cy="5.5" r="2" fill="#4E86F5"/></svg>',
+  dsh:
+    '<svg viewBox="0 0 24 24" fill="none"><path d="M4.5 13.8c0-4.2 3.5-7.3 8.1-7.3 3.7 0 6.7 2.1 7.4 5.2.3 1.3-.3 2.3-1.4 2.5-1.1.2-1.8-.4-2.4-.9-.9.9-2.2 1.5-3.9 1.5-1.6 0-2.8-.4-3.7-1.1-.5 1.1-.1 2.2.8 3-2.9-.1-4.9-1.1-4.9-2.9Z" fill="#4D6BFE"/><circle cx="14.6" cy="10.8" r="1.1" fill="#ffffff"/></svg>',
+};
+
+export function getHarnessLogo(id) {
+  const svg = HARNESS_LOGOS[id] || HARNESS_LOGOS.gemini;
+  return `<span class="pb-model-logo pb-logo-${id || 'gemini'}" aria-hidden="true">${svg}</span>`;
+}
+
 export const HARNESS_CATALOG = [
-  { id: 'gemini', label: 'Gemini CLI', model: 'gemini-2.5-pro', thinking: 'high' },
-  { id: 'codex', label: 'Codex', model: 'gpt-5-codex', thinking: 'medium' },
-  { id: 'opencode', label: 'OpenCode', model: 'auto', thinking: 'off' },
-  { id: 'agy', label: 'Antigravity', model: 'gemini-2.5-flash', thinking: 'medium' },
-  { id: 'dsh', label: 'DeepSeek', model: 'deepseek-r1', thinking: 'high' },
+  { id: 'gemini', label: 'Gemini CLI', model: 'Gemini 4 Neon', thinking: 'high' },
+  { id: 'codex', label: 'Codex', model: 'GPT-6.3 Astra', thinking: 'medium' },
+  { id: 'opencode', label: 'OpenCode', model: 'Auto', thinking: 'off' },
+  { id: 'agy', label: 'Antigravity', model: 'Gemini 4 Carbon', thinking: 'high' },
+  { id: 'dsh', label: 'DeepSeek', model: 'DeepSeek V4.1', thinking: 'high' },
 ];
 
 export const SLASH_COMMANDS = [
@@ -134,7 +152,7 @@ export function createInitialState() {
       { name: 'pebble-docs', branch: 'main', synced: true },
     ],
     peers: [
-      { id: 'mac-studio', name: 'Mac Studio', role: { en: 'Primary · gemini + codex', zh: '主力设备 · gemini + codex' }, status: { en: 'Local', zh: '本机' }, ping: '0.4ms', local: true },
+      { id: 'mac-studio', name: 'Mac Studio', role: { en: 'Primary · Gemini + Codex', zh: '主力设备 · Gemini + Codex' }, status: { en: 'Local', zh: '本机' }, ping: '0.4ms', local: true },
       { id: 'mac-mini', name: 'Mac mini', role: { en: 'Standard · ScreenCaptureKit', zh: '常规设备 · ScreenCaptureKit' }, status: { en: 'LAN', zh: '局域网' }, ping: '2.1ms', local: false },
       { id: 'predator', name: 'predator', role: { en: 'On-Demand · Linux NVENC · StreamSSH', zh: '按需执行 · Linux NVENC · StreamSSH' }, status: { en: 'QUIC', zh: 'QUIC 穿透' }, ping: '6.4ms', local: false },
       { id: 'iphone', name: 'iPhone Air', role: { en: 'Client Only · Live Activity', zh: '仅客户端 · Live Activity' }, status: { en: 'mTLS', zh: 'mTLS' }, ping: '9.8ms', local: false },
@@ -147,7 +165,7 @@ export function createInitialState() {
         name: { en: 'Pebble', zh: 'Pebble' },
         tag: { en: 'Coordinator', zh: '总协调' },
         harness: 'gemini',
-        model: 'gemini-2.5-pro',
+        model: 'Gemini 4 Neon',
         thinking: 'high',
         permMode: 'auto',
         time: '09:42',
@@ -196,7 +214,7 @@ export function createInitialState() {
         name: { en: 'Coder', zh: '代码助手' },
         tag: { en: 'Codex', zh: 'Codex' },
         harness: 'codex',
-        model: 'gpt-5-codex',
+        model: 'GPT-6.3 Astra',
         thinking: 'medium',
         permMode: 'auto',
         time: '09:18',
@@ -240,7 +258,7 @@ export function createInitialState() {
         name: { en: 'Ops', zh: '运维值守' },
         tag: { en: 'Desktop', zh: '桌面' },
         harness: 'opencode',
-        model: 'auto',
+        model: 'Auto',
         thinking: 'off',
         permMode: 'ask',
         time: '08:55',
@@ -277,7 +295,7 @@ export function createInitialState() {
         name: { en: 'Research', zh: '调研笔记' },
         tag: { en: 'Memory', zh: '记忆' },
         harness: 'agy',
-        model: 'gemini-2.5-pro',
+        model: 'Gemini 4 Carbon',
         thinking: 'high',
         permMode: 'plan',
         time: '08:00',
