@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.2.51] - 2026-12-14
+
+### Features
+- **project**: add agent-managed session and persistent project focus (`80d38a82`)
+- **harness**: support mid-turn steering on agy acp (`c7b2fa01`)
+- **ui**: add primary bot selector and 7-day bot trash across Web, Apple, and Android (`17b48cde`)
+- **hub**: add unique primary bot permissions and 7-day bot trash (`b4bcee78`)
+
+### Bug Fixes
+- **ripple**: ignore code-span mentions, suppress NO_REPLY auto-post, and steer running members (`28a746e9`)
+- **apple**: prevent blank chat and Stage sidebar scroll via windowed VStack (`98a844d7`)
+- **ci**: honor workflow_call tag input when caller event is push (`ddc370c0`)
+- **apple**: fix jump-to-latest distance math, send state, and iOS 26 blank scroll (`1823194f`)
+
+### Documentation
+- **rules**: emphasize repository ownership at the top of AGENTS.md (`b7c9fc69`)
+
 ## [v0.2.47] - 2026-12-14
 
 ### Features
