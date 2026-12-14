@@ -591,7 +591,6 @@ private fun AgentReplyBubble(
     val msgTools = msg.tools.orEmpty().map { normalizeToolLabel(it) }.filter { it.isNotEmpty() }
     val semanticSummary = formatToolSummary(msgTools, store::t)
     val pillMeta = formatAgentReplyPillMeta(store::t, msg, omitToolCount = semanticSummary.isNotEmpty())
-    val surface = if (inSidebar) p.s2 else p.s1
 
     ChatBubbleRow(
         alignEnd = false,
@@ -605,46 +604,40 @@ private fun AgentReplyBubble(
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             val haptic = LocalHapticFeedback.current
-            Surface(
-                color = surface,
-                shape = CircleShape,
+            Row(
                 modifier = Modifier
                     .heightIn(min = 36.dp)
-                    .clip(CircleShape)
                     .clickable {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         store.expandedReplyKeys[msg.id] = !expanded
-                    },
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Icon(
-                        painter = painterResource(if (expanded) PebbleIcons.ExpandMore else PebbleIcons.ChevronRight),
-                        contentDescription = store.t(if (expanded) "agentReplyCollapse" else "agentReplyExpand"),
-                        tint = p.mute,
-                        modifier = Modifier.size(scaledIconDp(14.dp)),
-                    )
-                    Text(
-                        text = semanticSummary.ifEmpty { store.t("agentReplyLabel") },
-                        color = p.text2,
-                        fontSize = PebbleFont.caption,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-                    if (pillMeta.isNotEmpty()) {
-                        Text(
-                            text = "\u00b7 $pillMeta",
-                            color = p.mute,
-                            fontSize = PebbleFont.caption,
-                            maxLines = 1,
-                            softWrap = false,
-                        )
                     }
+                    .padding(vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Icon(
+                    painter = painterResource(if (expanded) PebbleIcons.ExpandMore else PebbleIcons.ChevronRight),
+                    contentDescription = store.t(if (expanded) "agentReplyCollapse" else "agentReplyExpand"),
+                    tint = p.mute,
+                    modifier = Modifier.size(scaledIconDp(14.dp)),
+                )
+                Text(
+                    text = semanticSummary.ifEmpty { store.t("agentReplyLabel") },
+                    color = p.text2,
+                    fontSize = PebbleFont.caption,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                if (pillMeta.isNotEmpty()) {
+                    Text(
+                        text = "\u00b7 $pillMeta",
+                        color = p.mute,
+                        fontSize = PebbleFont.caption,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
                 }
             }
 

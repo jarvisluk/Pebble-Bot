@@ -139,18 +139,18 @@
   gap: 6px;
   width: fit-content;
   max-width: 100%;
-  padding: 4px 12px 4px 10px;
-  border-radius: 999px;
-  background: var(--s1);
+  padding: 4px 0;
+  background: transparent;
   color: var(--text-2);
   font-size: var(--fs-xs);
   line-height: 1.4;
   font-variant-numeric: tabular-nums;
   user-select: none;
-  transition: background var(--dur-fast), color var(--dur-fast);
+  transition: color var(--dur-fast);
 }
 .agent-reply-summary::-webkit-details-marker { display: none; }
-.agent-reply-summary:hover { background: var(--s2); color: var(--text); }
+.agent-reply-summary:hover { color: var(--text); }
+.agent-reply-summary:hover .agent-reply-chev { color: var(--text-2); }
 .agent-reply-chev { width: 12px; height: 12px; flex: none; color: var(--mute); transition: transform var(--dur-fast); }
 .agent-reply-card[open] > .agent-reply-summary .agent-reply-chev { transform: rotate(90deg); }
 .agent-reply-label {

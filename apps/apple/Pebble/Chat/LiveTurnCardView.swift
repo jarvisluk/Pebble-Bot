@@ -469,8 +469,6 @@ struct LiveTurnCardView: View {
     }
 
     var body: some View {
-        let surface = inSidebar ? p.s2 : p.s1
-
         if let live {
             let expanded = isExpanded(for: live)
             let chips = toolChips(for: live)
@@ -516,10 +514,7 @@ struct LiveTurnCardView: View {
                                     .fixedSize()
                             }
                         }
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .frame(minHeight: 34)
-                        .background(surface, in: Capsule())
+                        .padding(.vertical, 4)
                         .hubCompactPillHitTarget()
                     }
                     .buttonStyle(PressStyle())
@@ -655,10 +650,7 @@ struct LiveTurnCardView: View {
                         .lineLimit(1)
                         .truncationMode(.tail)
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .frame(minHeight: 34)
-                .background(surface, in: Capsule())
+                .padding(.vertical, 4)
                 .accessibilityIdentifier("chat.liveTurn.card")
             }
         }

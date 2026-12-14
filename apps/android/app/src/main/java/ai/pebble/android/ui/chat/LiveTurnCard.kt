@@ -25,7 +25,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
@@ -40,7 +39,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -580,7 +578,6 @@ internal fun LiveTurnCard(
     }
 
     val showInterim = displayed.text.isNotEmpty() || (displayed.plan?.total ?: 0) > 0
-    val surface = if (inSidebar) p.s2 else p.s1
 
     ChatBubbleRow(
         alignEnd = false,
@@ -595,48 +592,42 @@ internal fun LiveTurnCard(
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             val haptic = LocalHapticFeedback.current
-            Surface(
-                color = surface,
-                shape = CircleShape,
+            Row(
                 modifier = Modifier
                     .heightIn(min = 36.dp)
-                    .clip(CircleShape)
                     .clickable {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         store.expandedReplyKeys[resolvedKey] = !expanded
                     }
+                    .padding(vertical = 4.dp)
                     .testTag("chat.liveTurn.toggle"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Icon(
-                        painter = painterResource(if (expanded) PebbleIcons.ExpandMore else PebbleIcons.ChevronRight),
-                        contentDescription = store.t(if (expanded) "agentReplyCollapse" else "agentReplyExpand"),
-                        tint = p.mute,
-                        modifier = Modifier.size(scaledIconDp(14.dp)),
-                    )
-                    LivePulseDot(color = p.busy, reducedMotion = reducedMotion)
+                Icon(
+                    painter = painterResource(if (expanded) PebbleIcons.ExpandMore else PebbleIcons.ChevronRight),
+                    contentDescription = store.t(if (expanded) "agentReplyCollapse" else "agentReplyExpand"),
+                    tint = p.mute,
+                    modifier = Modifier.size(scaledIconDp(14.dp)),
+                )
+                LivePulseDot(color = p.busy, reducedMotion = reducedMotion)
+                Text(
+                    text = pillLabel,
+                    color = p.text2,
+                    fontSize = PebbleFont.caption,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                if (elapsedText.isNotEmpty()) {
                     Text(
-                        text = pillLabel,
-                        color = p.text2,
+                        text = "\u00b7 $elapsedText",
+                        color = p.mute,
                         fontSize = PebbleFont.caption,
-                        fontWeight = FontWeight.Medium,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
+                        softWrap = false,
                     )
-                    if (elapsedText.isNotEmpty()) {
-                        Text(
-                            text = "\u00b7 $elapsedText",
-                            color = p.mute,
-                            fontSize = PebbleFont.caption,
-                            maxLines = 1,
-                            softWrap = false,
-                        )
-                    }
                 }
             }
 
