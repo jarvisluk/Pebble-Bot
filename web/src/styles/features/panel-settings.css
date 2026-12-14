@@ -400,7 +400,12 @@
 .unbox-perm-cap.on .unbox-perm-cap-purpose { color: var(--sage-ink); }
 .unbox-perm-details { display: flex; flex-direction: column; border-top: 1px solid var(--s2); padding-top: 4px; }
 .unbox-perm-detail-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 0; }
+.unbox-perm-detail-row.ok { padding: 8px 0; }
 .unbox-perm-detail-row + .unbox-perm-detail-row { border-top: 1px solid var(--s2); }
+.unbox-perm-reset-hint { font-size: var(--fs-xs); color: var(--mute); line-height: 1.4; }
+.unbox-perm-guided-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px; border-radius: var(--r-row); background: var(--s1); }
+.unbox-perm-guided-txt { font-size: var(--fs-sm); color: var(--text); line-height: 1.45; }
+.unbox-perm-warn { display: flex; flex-direction: column; gap: 4px; }
 
 .desk-worker-foot { display: flex; align-items: center; justify-content: flex-end; gap: 16px; padding-top: 4px; }
 .desk-worker-foot .set-card-desc { flex: 1; min-width: 0; }

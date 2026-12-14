@@ -8,11 +8,13 @@ struct UnboxPermissionsView: View {
     @Environment(\.hubWindowVisible) private var windowVisible
 
     var onBack: (() -> Void)? = nil
+    var onSkip: (() -> Void)? = nil
+    var backTitleKey: String = "backBtn"
+    var continueTitleKey: String? = nil
+    var footerInWizard: Bool = false
     var onDone: () -> Void
 
     private let perms = PermissionsManager.shared
-    @ScaledMetric(relativeTo: .caption) private var dotSize: CGFloat = 7
-    @State private var remoteDetailsOpen = false
     @State private var advancedOpen = false
     @State private var selectionFeedback = 0
     @State private var successFeedback = 0
@@ -22,30 +24,30 @@ struct UnboxPermissionsView: View {
         return v == key ? fallback : v
     }
 
-    private func statusBadge(_ status: UnboxPermStatus) -> (text: String, bg: Color, fg: Color) {
+    private func statusVisual(_ status: UnboxPermStatus) -> (text: String, color: Color) {
         switch status {
         case .granted:
-            return (hub.t("ubPermEnabled"), p.sage, p.sageInk)
+            return (hub.t("ubPermEnabled"), p.sageInk)
         case .requested:
-            return (hub.t("ubPermRequested"), p.sage, p.sageInk)
+            return (hub.t("ubPermRequested"), p.sageInk)
         case .unsupported:
-            return (hub.t("deskPermUnsupported"), p.s1, p.mute)
+            return (hub.t("deskPermUnsupported"), p.mute)
         case .denied, .notDetermined:
-            return (hub.t("ubPermNotEnabled"), p.s1, p.text2)
+            return (hub.t("ubPermNotEnabled"), p.text2)
         }
     }
 
     var body: some View {
-        let maxW: CGFloat = compact ? 420 : 620
+        let maxW: CGFloat = footerInWizard ? 560 : (compact ? 420 : 620)
         VStack(spacing: 0) {
             let mainScroll = ScrollView {
-                VStack(spacing: 20) {
-                    VStack(spacing: 10) {
+                VStack(spacing: 18) {
+                    VStack(spacing: 8) {
                         BotAvatar(
                             id: "assistant",
                             size: compact ? 72 : 64,
                             color: pebbleColor,
-                            busy: perms.requesting,
+                            busy: perms.requesting || perms.guidedAutoChain,
                             interactive: true
                         )
                         Text(hub.t("ubPermTitle"))
@@ -57,7 +59,11 @@ struct UnboxPermissionsView: View {
                             .foregroundStyle(p.text2)
                             .multilineTextAlignment(.center)
                     }
-                    .padding(.top, onBack == nil ? 24 : 8)
+                    .padding(.top, (onBack == nil || footerInWizard) ? 20 : 8)
+
+                    if perms.isTranslocatedOrDMG {
+                        translocatedBanner
+                    }
 
                     if perms.items.isEmpty && perms.loading {
                         ProgressView()
@@ -70,23 +76,13 @@ struct UnboxPermissionsView: View {
                                         .font(AppFont.font(.secondary, weight: .semibold))
                                         .foregroundStyle(p.text2)
                                     Spacer()
-                                    Button {
-                                        selectionFeedback += 1
-                                        Task { await perms.refresh() }
-                                    } label: {
-                                        Image(systemName: "arrow.clockwise")
-                                            .font(AppFont.font(.secondary, weight: .medium))
-                                            .foregroundStyle(p.text2)
-                                            .hubTouchTarget()
+                                    if perms.remoteDesktopItems.isEmpty {
+                                        refreshIconButton
                                     }
-                                    .buttonStyle(.plain)
-                                    .disabled(perms.loading || perms.requesting)
-                                    .accessibilityLabel(hub.t("refresh"))
-                                .help(hub.t("refresh"))
                                 }
                                 .padding(.horizontal, 4)
 
-                                itemCard(perms.essentialItems, multiButton: false)
+                                itemCard(perms.essentialItems)
                             }
                         }
 
@@ -97,7 +93,7 @@ struct UnboxPermissionsView: View {
                                     .foregroundStyle(p.text2)
                                     .padding(.horizontal, 4)
 
-                                itemCard(perms.qrItems, multiButton: false)
+                                itemCard(perms.qrItems)
 
                                 Text(hub.t("ubPermQRHint"))
                                     .font(AppFont.font(.caption))
@@ -124,16 +120,16 @@ struct UnboxPermissionsView: View {
                     }
                 }
                 .frame(maxWidth: maxW)
-                .padding(.horizontal, 20)
+                .padding(.horizontal, footerInWizard ? 24 : 20)
                 .padding(.vertical, 12)
                 .frame(maxWidth: .infinity)
             }
 
-            if let onBack {
+            if let onBack, !footerInWizard {
                 mainScroll.hubSafeAreaBar(edge: .top, fadeColor: p.page) {
                     HStack {
                         Button(action: onBack) {
-                            Label(hub.t("backBtn"), systemImage: "chevron.left")
+                            Label(hub.t(backTitleKey), systemImage: "chevron.left")
                                 .font(AppFont.font(.body, weight: .medium))
                                 .foregroundStyle(p.text2)
                                 .frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget, alignment: .leading)
@@ -155,7 +151,7 @@ struct UnboxPermissionsView: View {
                 .frame(height: 0.5)
 
             footerBar(maxW: maxW)
-                .padding(.horizontal, 20)
+                .padding(.horizontal, footerInWizard ? 24 : 20)
                 .padding(.vertical, 14)
                 .frame(maxWidth: .infinity)
                 .background(p.page)
@@ -164,21 +160,78 @@ struct UnboxPermissionsView: View {
         .sensoryFeedback(.selection, trigger: selectionFeedback)
         .sensoryFeedback(.success, trigger: successFeedback)
         .task {
+            perms.fallbackHub = hub
             await perms.refresh()
+            perms.startLiveMonitor()
+        }
+        .onDisappear {
+            perms.stopGuidedRemoteAuth()
+            perms.stopLiveMonitor()
+        }
+        .onChange(of: perms.grantSuccessSeq) { _, _ in
+            successFeedback += 1
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
-                Task { await perms.refresh() }
+                Task { await perms.refresh(silent: true) }
             }
         }
         .onChange(of: windowVisible) { _, vis in
             if vis {
-                Task { await perms.refresh() }
+                Task { await perms.refresh(silent: true) }
             }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: platformAppDidBecomeActiveNotification)) { _ in
+            Task { await perms.refresh(silent: true) }
         }
     }
 
-    private func itemCard(_ list: [UnboxPermissionItem], multiButton: Bool) -> some View {
+    private var refreshIconButton: some View {
+        Button {
+            selectionFeedback += 1
+            Task { await perms.refresh() }
+        } label: {
+            Image(systemName: "arrow.clockwise")
+                .font(AppFont.font(.secondary, weight: .medium))
+                .foregroundStyle(p.text2)
+                .hubTouchTarget()
+        }
+        .buttonStyle(.plain)
+        .disabled(perms.loading || perms.requesting)
+        .accessibilityLabel(hub.t("refresh"))
+        .help(hub.t("refresh"))
+    }
+
+    private var translocatedBanner: some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(AppFont.font(.body, weight: .semibold))
+                .foregroundStyle(p.busyInk)
+                .padding(.top, 2)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 6) {
+                Text(hub.t("ubPermTranslocatedTitle"))
+                    .font(AppFont.font(.body, weight: .semibold))
+                    .foregroundStyle(p.text)
+                Text(hub.t("ubPermTranslocatedDesc"))
+                    .font(AppFont.font(.secondary))
+                    .foregroundStyle(p.text2)
+                    .fixedSize(horizontal: false, vertical: true)
+                Button(hub.t("ubPermRevealApp")) {
+                    selectionFeedback += 1
+                    platformRevealRunningAppInFinder()
+                }
+                .buttonStyle(.bordered)
+                .controlSize(platformControlSize)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(p.formCard, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+    }
+
+    private func itemCard(_ list: [UnboxPermissionItem]) -> some View {
         VStack(spacing: 0) {
             ForEach(Array(list.enumerated()), id: \.element.id) { idx, item in
                 if idx > 0 {
@@ -187,7 +240,7 @@ struct UnboxPermissionsView: View {
                         .frame(height: 0.5)
                         .padding(.horizontal, 16)
                 }
-                permissionRow(item, multiButton: multiButton)
+                permissionRow(item, horizontalPad: 16)
             }
         }
         .background(p.formCard, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
@@ -195,23 +248,23 @@ struct UnboxPermissionsView: View {
 
     private var remoteDesktopScenarioCard: some View {
         let ready = perms.allRemoteDesktopGranted
-        let cols = [GridItem(.adaptive(minimum: 165), spacing: 8)]
+        let activeGuidedItem = perms.remoteDesktopItems.first(where: { $0.id == perms.guidedActiveItemId })
         return VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
                 Text(hub.t("ubPermRemoteTitle"))
                     .font(AppFont.font(.cardTitle, weight: .semibold))
                     .foregroundStyle(p.text)
                 Spacer(minLength: 8)
-                Tag(
+                StatusIndicator(
                     text: ready
                         ? hub.t("ubPermRemoteAllReady")
                         : hub.t("ubPermRemoteProgress", [
                             "granted": perms.remoteDesktopGrantedCount,
                             "total": perms.remoteDesktopItems.count,
                         ]),
-                    bg: ready ? p.sage : p.s1,
-                    fg: ready ? p.sageInk : p.text2
+                    color: ready ? p.sageInk : p.text2
                 )
+                refreshIconButton
             }
 
             Text(hub.t("ubPermRemoteDesc"))
@@ -219,67 +272,67 @@ struct UnboxPermissionsView: View {
                 .foregroundStyle(p.text2)
                 .fixedSize(horizontal: false, vertical: true)
 
-            LazyVGrid(columns: cols, alignment: .leading, spacing: 8) {
-                ForEach(perms.remoteDesktopItems) { item in
-                    let granted = item.status == .granted || item.status == .requested
-                    let purpose = item.shortPurposeKey.map { locText($0, fallback: "") } ?? ""
-                    HStack(spacing: 6) {
-                        Circle()
-                            .fill(granted ? p.sageInk : p.mute)
-                            .frame(width: min(dotSize, 12), height: min(dotSize, 12))
-                            .accessibilityHidden(true)
-                        Text(locText(item.titleKey, fallback: item.fallbackTitle))
-                            .font(AppFont.font(.caption, weight: .semibold))
-                            .foregroundStyle(granted ? p.sageInk : p.text)
-                            .lineLimit(1)
-                        if !purpose.isEmpty {
-                            Text("· \(purpose)")
-                                .font(AppFont.font(.caption))
-                                .foregroundStyle(granted ? p.sageInk : p.text2)
-                                .lineLimit(1)
-                        }
+            if perms.guidedAutoChain, let activeGuidedItem {
+                let activeName = locText(activeGuidedItem.titleKey, fallback: activeGuidedItem.fallbackTitle)
+                HStack(spacing: 10) {
+                    ProgressView()
+                        .controlSize(platformInlineProgressControlSize)
+                    Text(hub.t("ubPermGuidedActive", ["name": activeName]))
+                        .font(AppFont.font(.secondary))
+                        .foregroundStyle(p.text)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 6)
+                    Button(hub.t("ubPermGuidedStop")) {
+                        selectionFeedback += 1
+                        perms.stopGuidedRemoteAuth()
                     }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(granted ? p.sage : p.s1, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .buttonStyle(.bordered)
+                    .controlSize(platformControlSize)
                 }
-            }
-
-            FlowLayout(spacing: 8) {
-                if perms.hasPromptableRemoteDesktop {
+                .padding(12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(p.s1, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            } else if !ready && perms.hasPromptableRemoteDesktop {
+                FlowLayout(spacing: 8) {
                     Button(hub.t("ubPermRemoteEnableBtn")) {
                         selectionFeedback += 1
-                        remoteDetailsOpen = true
-                        Task { await perms.requestRemoteDesktopBundle() }
+                        Task { await perms.startGuidedRemoteAuth() }
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(p.accent)
                     .hubProminentForeground(disabled: perms.requesting)
                     .controlSize(platformControlSize)
                     .disabled(perms.requesting)
-                }
-                Button(remoteDetailsOpen ? hub.t("ubPermHideDetails") : hub.t("ubPermShowDetails")) {
-                    selectionFeedback += 1
-                    withAnimation(.easeOut(duration: 0.18)) {
-                        remoteDetailsOpen.toggle()
+
+                    if perms.hasAnyNeedsRestart {
+                        Button(hub.t("deskPermApplyNow")) {
+                            selectionFeedback += 1
+                            Task { await perms.reloadServiceNow() }
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(platformControlSize)
+                        .disabled(perms.busyItemId == "reload")
                     }
+                }
+            } else if perms.hasAnyNeedsRestart {
+                Button(hub.t("deskPermApplyNow")) {
+                    selectionFeedback += 1
+                    Task { await perms.reloadServiceNow() }
                 }
                 .buttonStyle(.bordered)
                 .controlSize(platformControlSize)
+                .disabled(perms.busyItemId == "reload")
             }
 
-            if remoteDetailsOpen {
-                VStack(spacing: 0) {
-                    ForEach(perms.remoteDesktopItems) { item in
-                        Rectangle()
-                            .fill(p.s2)
-                            .frame(height: 0.5)
-                        permissionRow(item, multiButton: true, horizontalPad: 0)
-                    }
+            VStack(spacing: 0) {
+                ForEach(perms.remoteDesktopItems) { item in
+                    Rectangle()
+                        .fill(p.s2)
+                        .frame(height: 0.5)
+                    permissionRow(item, horizontalPad: 0)
                 }
-                .padding(.top, 2)
             }
+            .padding(.top, 2)
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -321,7 +374,7 @@ struct UnboxPermissionsView: View {
                     Rectangle()
                         .fill(p.s2)
                         .frame(height: 0.5)
-                    permissionRow(item, multiButton: false, horizontalPad: 0)
+                    permissionRow(item, horizontalPad: 0)
                 }
             }
         }
@@ -331,28 +384,52 @@ struct UnboxPermissionsView: View {
     }
 
     @ViewBuilder
-    private func permissionRow(_ item: UnboxPermissionItem, multiButton: Bool, horizontalPad: CGFloat = 16) -> some View {
-        let badge = statusBadge(item.status)
+    private func permissionRow(_ item: UnboxPermissionItem, horizontalPad: CGFloat = 16) -> some View {
+        let st = statusVisual(item.status)
         let rowBusy = perms.requesting || perms.busyItemId == item.id
         let resolved = item.status == .granted || item.status == .requested
-        let showPromptSingle = item.canPrompt && item.status == .notDetermined
-        VStack(alignment: .leading, spacing: 8) {
+        let purpose = item.shortPurposeKey.map { locText($0, fallback: "") } ?? ""
+        let attempted = perms.hasAttempted(item)
+        let canReset = perms.canResetTCC(for: item)
+        let isGuidedTarget = perms.guidedAutoChain && perms.guidedActiveItemId == item.id
+
+        VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
-                Text(locText(item.titleKey, fallback: item.fallbackTitle))
-                    .font(AppFont.font(.body, weight: .semibold))
-                    .foregroundStyle(p.text)
+                HStack(spacing: 6) {
+                    Text(locText(item.titleKey, fallback: item.fallbackTitle))
+                        .font(AppFont.font(.body, weight: .semibold))
+                        .foregroundStyle(p.text)
+                    if !purpose.isEmpty {
+                        Text("· \(purpose)")
+                            .font(AppFont.font(.secondary))
+                            .foregroundStyle(p.text2)
+                            .lineLimit(1)
+                    }
+                }
                 Spacer(minLength: 8)
-                Tag(text: badge.text, bg: badge.bg, fg: badge.fg)
+                StatusIndicator(
+                    text: isGuidedTarget && !resolved ? hub.t("ubPermAutoDetecting") : st.text,
+                    color: isGuidedTarget && !resolved ? p.busyInk : st.color
+                )
             }
-            Text(locText(item.descKey, fallback: item.fallbackDesc))
-                .font(AppFont.font(.secondary))
-                .foregroundStyle(p.text2)
-                .fixedSize(horizontal: false, vertical: true)
-            if !resolved && (item.canPrompt || item.canOpenSettings) {
-                FlowLayout(spacing: 8) {
-                    if multiButton {
-                        if item.canPrompt {
-                            Button(hub.t("deskPermRequest")) {
+
+            if !resolved {
+                Text(locText(item.descKey, fallback: item.fallbackDesc))
+                    .font(AppFont.font(.secondary))
+                    .foregroundStyle(p.text2)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                if canReset {
+                    Text(hub.t("deskPermResetHint"))
+                        .font(AppFont.font(.caption))
+                        .foregroundStyle(p.mute)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                if item.canPrompt || item.canOpenSettings {
+                    FlowLayout(spacing: 8) {
+                        if item.canPrompt && !attempted && item.status != .denied {
+                            Button(hub.t("ubPermEnableBtn")) {
                                 selectionFeedback += 1
                                 Task { await perms.requestItem(item, openSettings: false) }
                             }
@@ -361,47 +438,61 @@ struct UnboxPermissionsView: View {
                             .hubProminentForeground(disabled: rowBusy)
                             .controlSize(platformControlSize)
                             .disabled(rowBusy)
-                        }
-                        if item.canOpenSettings {
+
+                            if item.canOpenSettings && item.group == .remoteDesktop {
+                                Button(hub.t("deskPermOpenSettings")) {
+                                    selectionFeedback += 1
+                                    Task { await perms.requestItem(item, openSettings: true) }
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(platformControlSize)
+                                .disabled(rowBusy)
+                            }
+                        } else if item.canOpenSettings {
                             Button(hub.t("deskPermOpenSettings")) {
                                 selectionFeedback += 1
                                 Task { await perms.requestItem(item, openSettings: true) }
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(p.accent)
+                            .hubProminentForeground(disabled: rowBusy)
+                            .controlSize(platformControlSize)
+                            .disabled(rowBusy)
+
+                            if item.canPrompt && item.group == .remoteDesktop {
+                                Button(hub.t("deskPermRequest")) {
+                                    selectionFeedback += 1
+                                    Task { await perms.requestItem(item, openSettings: false) }
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(platformControlSize)
+                                .disabled(rowBusy)
+                            }
+                        }
+
+                        if canReset {
+                            Button(hub.t("deskPermResetRetry")) {
+                                selectionFeedback += 1
+                                Task { await perms.requestItem(item, openSettings: false, reset: true) }
                             }
                             .buttonStyle(.bordered)
                             .controlSize(platformControlSize)
                             .disabled(rowBusy)
                         }
-                    } else if showPromptSingle {
-                        Button(hub.t("ubPermEnableBtn")) {
-                            selectionFeedback += 1
-                            Task { await perms.requestItem(item, openSettings: false) }
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .tint(p.accent)
-                        .hubProminentForeground(disabled: rowBusy)
-                        .controlSize(platformControlSize)
-                        .disabled(rowBusy)
-                    } else if item.canOpenSettings {
-                        Button(hub.t("deskPermOpenSettings")) {
-                            selectionFeedback += 1
-                            Task { await perms.requestItem(item, openSettings: true) }
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(platformControlSize)
-                        .disabled(rowBusy)
                     }
+                    .padding(.top, 2)
                 }
-                .padding(.top, 2)
             }
         }
         .padding(.horizontal, horizontalPad)
-        .padding(.vertical, 14)
+        .padding(.vertical, resolved ? 11 : 14)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     @ViewBuilder
     private func footerBar(maxW: CGFloat) -> some View {
-        if perms.autoAdvanceOnGrantAll {
+        let continueTitle = continueTitleKey.map { hub.t($0) } ?? hub.t("ubContinue")
+        if perms.autoAdvanceOnGrantAll && !footerInWizard {
             VStack(spacing: 10) {
                 Button {
                     successFeedback += 1
@@ -414,7 +505,7 @@ struct UnboxPermissionsView: View {
                     }
                 } label: {
                     HubLoadingLabel(loading: perms.requesting) {
-                        Text(perms.hasPromptableUngranted ? hub.t("ubPermGrantAllContinue") : hub.t("ubContinue"))
+                        Text(perms.hasPromptableUngranted ? hub.t("ubPermGrantAllContinue") : continueTitle)
                             .font(AppFont.font(.body, weight: .semibold))
                             .frame(maxWidth: .infinity)
                     }
@@ -439,6 +530,45 @@ struct UnboxPermissionsView: View {
                 .disabled(perms.requesting)
             }
             .frame(maxWidth: 420)
+        } else if footerInWizard {
+            HStack(spacing: 12) {
+                if let onBack {
+                    Button(hub.t("ubPrev"), action: onBack)
+                        .buttonStyle(.bordered)
+                        .controlSize(platformControlSize)
+                        .disabled(perms.requesting)
+                } else if let onSkip {
+                    Button(hub.t("ubSkip"), action: onSkip)
+                        .buttonStyle(.bordered)
+                        .controlSize(platformControlSize)
+                        .disabled(perms.requesting)
+                }
+                Text(hub.t("ubPermLaterInSettings"))
+                    .font(AppFont.font(.caption))
+                    .foregroundStyle(p.mute)
+                    .lineLimit(1)
+                Spacer()
+                if onBack != nil, let onSkip {
+                    Button(hub.t("ubSkip"), action: onSkip)
+                        .buttonStyle(.bordered)
+                        .controlSize(platformControlSize)
+                        .disabled(perms.requesting)
+                }
+                Button {
+                    successFeedback += 1
+                    perms.markUnboxDone()
+                    onDone()
+                } label: {
+                    Text(continueTitle)
+                        .font(AppFont.font(.body, weight: .semibold))
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(p.accent)
+                .hubProminentForeground(disabled: perms.requesting)
+                .controlSize(platformControlSize)
+                .disabled(perms.requesting)
+            }
+            .frame(maxWidth: maxW)
         } else {
             HStack(spacing: 12) {
                 Text(hub.t("ubPermLaterInSettings"))
@@ -450,7 +580,7 @@ struct UnboxPermissionsView: View {
                     perms.markUnboxDone()
                     onDone()
                 } label: {
-                    Text(hub.t("ubContinue"))
+                    Text(continueTitle)
                         .font(AppFont.font(.body, weight: .semibold))
                 }
                 .buttonStyle(.borderedProminent)

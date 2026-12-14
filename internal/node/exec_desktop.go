@@ -54,11 +54,16 @@ func (a *Agent) execDesktop(ctx context.Context, action string, raw json.RawMess
 		var args struct {
 			Permission   string `json:"permission"`
 			OpenSettings bool   `json:"openSettings"`
+			Reset        bool   `json:"reset"`
 		}
 		if err := json.Unmarshal(raw, &args); err != nil || strings.TrimSpace(args.Permission) == "" {
 			return Result{OK: false, Error: "permission is required"}
 		}
-		res, err := eng.RequestPermission(ctx, args.Permission, args.OpenSettings)
+		res, err := eng.RequestPermissionWithOptions(ctx, desktop.PermissionRequestOptions{
+			ID:           args.Permission,
+			OpenSettings: args.OpenSettings,
+			Reset:        args.Reset,
+		})
 		return jsonOut(res, err)
 	case "desktop_windows":
 		wins, err := eng.Windows(ctx)

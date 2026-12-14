@@ -144,15 +144,17 @@ internal suspend fun PebbleStore.requestDesktopPermissionImpl(
     target: String,
     permission: String,
     openSettings: Boolean = false,
+    reset: Boolean = false,
 ): DesktopPermissionRequestResp =
     api.call(
         "/api/desktop/permissions/request",
         method = "POST",
-        body = mapOf(
-            "target" to target,
-            "permission" to permission,
-            "openSettings" to openSettings,
-        ),
+        body = buildMap {
+            put("target", target)
+            put("permission", permission)
+            put("openSettings", openSettings)
+            if (reset) put("reset", true)
+        },
     )
 
 internal suspend fun PebbleStore.fetchDesktopFrameImpl(target: String): DesktopFrame =

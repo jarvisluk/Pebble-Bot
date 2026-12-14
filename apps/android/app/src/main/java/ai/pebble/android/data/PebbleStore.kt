@@ -1091,7 +1091,8 @@ class PebbleStore(context: Context) {
         target: String,
         permission: String,
         openSettings: Boolean = false,
-    ) : DesktopPermissionRequestResp = requestDesktopPermissionImpl(target, permission, openSettings)
+        reset: Boolean = false,
+    ) : DesktopPermissionRequestResp = requestDesktopPermissionImpl(target, permission, openSettings, reset)
     suspend fun fetchDesktopFrame(target: String) : DesktopFrame = fetchDesktopFrameImpl(target)
     fun isCellularNetwork(): Boolean = isCellularNetworkImpl()
     fun makeDesktopWsUrl(target: String, preset: String? = null, codec: String = "hevc") : String? = makeDesktopWsUrlImpl(target, preset, codec)

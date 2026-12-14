@@ -69,6 +69,9 @@ func runMain(args []string, cwd string, stdin io.Reader, stdout, stderr io.Write
 		runHostDaemon(args[1:])
 		return 0
 	}
+	if sub == "__perm-probe" {
+		return desktop.RunPermissionProbe(stdout)
+	}
 	if sub == "runner-daemon" {
 		return runRunnerDaemon(args[1:], cwd, stderr)
 	}

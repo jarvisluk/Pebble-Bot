@@ -2913,18 +2913,24 @@ struct DesktopPermissionItem: Decodable, Identifiable, Hashable {
     var status: String
     var canPrompt: Bool?
     var canOpenSettings: Bool?
+    var needsRestart: Bool?
 }
 
 struct DesktopPermissionsResp: Decodable {
     var target: String?
     var platform: String?
     var items: [DesktopPermissionItem]?
+    var needsRestart: Bool?
+    var translocated: Bool?
+    var bundlePath: String?
 }
 
 struct DesktopPermissionRequestResp: Decodable {
     var ok: Bool?
     var prompted: Bool?
     var openedSettings: Bool?
+    var reset: Bool?
+    var needsRestart: Bool?
     var item: DesktopPermissionItem?
     var items: [DesktopPermissionItem]?
 }

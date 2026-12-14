@@ -52,6 +52,9 @@ import ai.pebble.android.ui.theme.SectionFooter
 import ai.pebble.android.ui.theme.SectionHeader
 import ai.pebble.android.ui.theme.StatusIndicator
 import ai.pebble.android.ui.theme.StatusTextBanner
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 @Composable
@@ -71,6 +74,8 @@ fun DesktopSettingsTab(
     var deskPerms by remember { mutableStateOf<List<DesktopPermissionItem>>(emptyList()) }
     var deskPermsLoading by remember { mutableStateOf(false) }
     var permBusyId by remember { mutableStateOf("") }
+    var attemptedPermIds by remember { mutableStateOf(setOf<String>()) }
+    var permPollJob by remember { mutableStateOf<Job?>(null) }
     var selectedIsSelf by remember { mutableStateOf(true) }
     var allowPeerView by remember { mutableStateOf(true) }
     var allowPeerControl by remember { mutableStateOf(true) }
@@ -166,6 +171,42 @@ fun DesktopSettingsTab(
         }
     }
 
+    fun startPermFollowUpPoll(target: String) {
+        permPollJob?.cancel()
+        permPollJob = scope.launch {
+            repeat(30) {
+                delay(1200)
+                if (!isActive) return@launch
+                val items = runCatching { store.fetchDesktopPermissions(target).items.orEmpty() }.getOrNull() ?: return@repeat
+                deskPerms = items
+                val pending = items.any { it.id != "full_disk_access" && it.status != "unsupported" && it.status != "granted" }
+                if (!pending) return@launch
+            }
+        }
+    }
+
+    fun triggerPermRequest(id: String, openSettings: Boolean, reset: Boolean = false) {
+        val activeTarget = permTarget
+        permBusyId = id
+        attemptedPermIds = attemptedPermIds + id
+        onError("")
+        onSaved("")
+        scope.launch {
+            try {
+                val res = store.requestDesktopPermission(activeTarget, id, openSettings = openSettings, reset = reset)
+                res.items?.let { deskPerms = it }
+                if (reset) onSaved(store.t("deskPermResetDone"))
+                else if (res.openedSettings == true) onSaved(store.t("deskPermOpened"))
+                else if (res.prompted == true) onSaved(store.t("deskPermPrompted"))
+                startPermFollowUpPoll(activeTarget)
+            } catch (e: Throwable) {
+                onError(errText(e, store.t("opFailed")))
+            } finally {
+                permBusyId = ""
+            }
+        }
+    }
+
     fun updateSharing(nextView: Boolean? = null, nextControl: Boolean? = null) {
         if (sharingBusy || !store.isConnected) return
         sharingBusy = true
@@ -254,6 +295,8 @@ fun DesktopSettingsTab(
             },
         )
         onDispose {
+            permPollJob?.cancel()
+            permPollJob = null
             router.clearSettingsHandlers(SettingsTab.DESKTOP)
         }
     }
@@ -379,6 +422,7 @@ fun DesktopSettingsTab(
                     }
                     val permName = store.t("deskPermName_${item.id}").let { if (it == "deskPermName_${item.id}") item.name else it }
                     val permDesc = store.t("deskPermDesc_${item.id}").let { if (it == "deskPermDesc_${item.id}") item.description else it }
+                    val canReset = item.status != "granted" && item.status != "unsupported" && item.id != "full_disk_access" && attemptedPermIds.contains(item.id)
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             Text(permName, color = p.text, fontSize = PebbleFont.body, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
@@ -387,27 +431,14 @@ fun DesktopSettingsTab(
                         if (item.status != "granted" && permDesc.isNotBlank()) {
                             Text(permDesc, color = p.text2, fontSize = PebbleFont.secondary)
                         }
+                        if (canReset) {
+                            Text(store.t("deskPermResetHint"), color = p.mute, fontSize = PebbleFont.caption)
+                        }
                         if ((item.canPrompt == true && item.status != "granted") || item.canOpenSettings == true) {
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 if (item.canPrompt == true && item.status != "granted") {
                                     Button(
-                                        onClick = {
-                                            permBusyId = item.id
-                                            onError("")
-                                            onSaved("")
-                                            scope.launch {
-                                                try {
-                                                    val res = store.requestDesktopPermission(permTarget, item.id, openSettings = false)
-                                                    res.items?.let { deskPerms = it }
-                                                    if (res.openedSettings == true) onSaved(store.t("deskPermOpened"))
-                                                    else if (res.prompted == true) onSaved(store.t("deskPermPrompted"))
-                                                } catch (e: Throwable) {
-                                                    onError(errText(e, store.t("opFailed")))
-                                                } finally {
-                                                    permBusyId = ""
-                                                }
-                                            }
-                                        },
+                                        onClick = { triggerPermRequest(item.id, openSettings = false) },
                                         enabled = permBusyId != item.id,
                                         colors = ButtonDefaults.buttonColors(containerColor = p.accent, contentColor = p.onAccent),
                                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
@@ -417,26 +448,20 @@ fun DesktopSettingsTab(
                                 }
                                 if (item.canOpenSettings == true) {
                                     OutlinedButton(
-                                        onClick = {
-                                            permBusyId = item.id
-                                            onError("")
-                                            onSaved("")
-                                            scope.launch {
-                                                try {
-                                                    val res = store.requestDesktopPermission(permTarget, item.id, openSettings = true)
-                                                    res.items?.let { deskPerms = it }
-                                                    if (res.openedSettings == true) onSaved(store.t("deskPermOpened"))
-                                                } catch (e: Throwable) {
-                                                    onError(errText(e, store.t("opFailed")))
-                                                } finally {
-                                                    permBusyId = ""
-                                                }
-                                            }
-                                        },
+                                        onClick = { triggerPermRequest(item.id, openSettings = true) },
                                         enabled = permBusyId != item.id,
                                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
                                     ) {
                                         Text(store.t("deskPermOpenSettings"), fontSize = PebbleFont.secondary, color = p.text)
+                                    }
+                                }
+                                if (canReset) {
+                                    OutlinedButton(
+                                        onClick = { triggerPermRequest(item.id, openSettings = false, reset = true) },
+                                        enabled = permBusyId != item.id,
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                    ) {
+                                        Text(store.t("deskPermResetRetry"), fontSize = PebbleFont.secondary, color = p.text)
                                     }
                                 }
                             }

@@ -192,9 +192,16 @@ extension HubStore {
         try await callAPI("/api/desktop/permissions?target=\(enc(target))")
     }
 
-    func requestDesktopPermission(target: String, permission: String, openSettings: Bool = false) async throws -> DesktopPermissionRequestResp {
-        try await callAPI("/api/desktop/permissions/request", method: "POST",
-                           body: ["target": target, "permission": permission, "openSettings": openSettings])
+    func requestDesktopPermission(target: String, permission: String, openSettings: Bool = false, reset: Bool = false) async throws -> DesktopPermissionRequestResp {
+        var body: [String: Any] = [
+            "target": target,
+            "permission": permission,
+            "openSettings": openSettings,
+        ]
+        if reset {
+            body["reset"] = true
+        }
+        return try await callAPI("/api/desktop/permissions/request", method: "POST", body: body)
     }
 
     func fetchDesktopFrame(_ target: String, viewOnly: Bool = false) async throws -> DesktopFrame {
