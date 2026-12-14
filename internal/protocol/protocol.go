@@ -19,7 +19,7 @@ const (
 	MinNodeProtocol = 2
 )
 
-var AppVersion = "0.2.103"
+var AppVersion = "0.2.104"
 
 var (
 	MinPeerVersion   = "0.2.0"
