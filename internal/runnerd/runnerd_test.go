@@ -100,6 +100,8 @@ func TestDetachReattachReplayAndUpgradeDrain(t *testing.T) {
 	c1 := NewClient(ClientOptions{StateDir: stateDir, MetaOverride: &meta})
 
 	detach1 := make(chan struct{})
+	part1Received := make(chan struct{})
+	var part1Once sync.Once
 	var (
 		seenMu   sync.Mutex
 		seenText strings.Builder
@@ -127,14 +129,22 @@ func TestDetachReattachReplayAndUpgradeDrain(t *testing.T) {
 			OnText: func(chunk string) {
 				seenMu.Lock()
 				seenText.WriteString(chunk)
+				got := seenText.String()
 				seenMu.Unlock()
+				if strings.Contains(got, "part1-") {
+					part1Once.Do(func() { close(part1Received) })
+				}
 			},
 		})
 		startErrCh <- err
 	}()
 
 	<-step1Sent
-	time.Sleep(30 * time.Millisecond)
+	select {
+	case <-part1Received:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for client 1 to receive part1-")
+	}
 	close(detach1)
 
 	select {
@@ -275,6 +285,7 @@ func TestPendingQuestionSurvivesDetachAndSteerCancelWork(t *testing.T) {
 	}
 
 	steerCh := make(chan harness.SteerRequest, 1)
+	questionAnswered := make(chan struct{})
 	var gotQTitle string
 	resCh := make(chan *harness.TurnResult, 1)
 	attachErrCh := make(chan error, 1)
@@ -283,6 +294,7 @@ func TestPendingQuestionSurvivesDetachAndSteerCancelWork(t *testing.T) {
 			SteerCh: steerCh,
 			OnQuestion: func(_ context.Context, req harness.QuestionRequest) (harness.QuestionResponse, error) {
 				gotQTitle = req.Title
+				close(questionAnswered)
 				return harness.QuestionResponse{Answers: map[string]any{"ok": "yes"}}, nil
 			},
 		})
@@ -290,7 +302,11 @@ func TestPendingQuestionSurvivesDetachAndSteerCancelWork(t *testing.T) {
 		attachErrCh <- err
 	}()
 
-	time.Sleep(80 * time.Millisecond)
+	select {
+	case <-questionAnswered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for reattached client to answer question")
+	}
 	sRes := make(chan error, 1)
 	steerCh <- harness.SteerRequest{Prompt: "use fast path", ResultCh: sRes}
 	if err := <-sRes; err != nil {

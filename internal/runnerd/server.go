@@ -70,6 +70,7 @@ type managedRun struct {
 	status       string
 	finished     bool
 	finishedAt   string
+	doneCh       chan struct{}
 	baseSeq      int64
 	lastSeq      int64
 	events       []Frame
@@ -649,6 +650,7 @@ func (s *Server) getOrStartRun(req StartRunRequest) (*managedRun, error) {
 		harnessKind: harnessKind,
 		startedAt:   time.Now().UTC().Format(time.RFC3339Nano),
 		status:      RunStatusRunning,
+		doneCh:      make(chan struct{}),
 		notify:      make(chan struct{}, 1),
 	}
 	if req.Options.AllowSteer {
@@ -822,6 +824,9 @@ func (s *Server) executeManagedRun(run *managedRun, runner harness.Harness, opts
 	run.mu.Lock()
 	run.finished = true
 	run.finishedAt = time.Now().UTC().Format(time.RFC3339Nano)
+	if run.doneCh != nil {
+		close(run.doneCh)
+	}
 	if err != nil {
 		run.status = RunStatusError
 		canceled := errors.Is(turnCtx.Err(), context.Canceled) || errors.Is(err, context.Canceled)
@@ -868,6 +873,12 @@ func (s *Server) streamRun(br *bufio.Reader, fw *frameWriter, run *managedRun, a
 		}
 		run.mu.Unlock()
 	}()
+
+	var (
+		steerMu     sync.Mutex
+		steerClosed bool
+		steerWG     sync.WaitGroup
+	)
 
 	readDone := make(chan struct{})
 	go func() {
@@ -916,7 +927,18 @@ func (s *Server) streamRun(br *bufio.Reader, fw *frameWriter, run *managedRun, a
 				reqID := f.ReqID
 				prompt := f.Prompt
 				attachments := f.Attachments
+				steerMu.Lock()
+				if steerClosed {
+					steerMu.Unlock()
+					if reqID != "" {
+						_ = fw.Write(Frame{Kind: FrameSteerResp, RunID: run.runID, ReqID: reqID, Error: harness.ErrSteerTurnInactive.Error()})
+					}
+					continue
+				}
+				steerWG.Add(1)
+				steerMu.Unlock()
 				go func() {
+					defer steerWG.Done()
 					err := s.steerRun(run.runID, prompt, attachments)
 					if reqID != "" {
 						resp := Frame{Kind: FrameSteerResp, RunID: run.runID, ReqID: reqID}
@@ -976,6 +998,12 @@ func (s *Server) streamRun(br *bufio.Reader, fw *frameWriter, run *managedRun, a
 		if pFrame != nil {
 			out = append(out, *pFrame)
 		}
+		if finished && (len(batch) > 0 && batch[len(batch)-1].Seq >= lastSeq || cursor >= lastSeq) {
+			steerMu.Lock()
+			steerClosed = true
+			steerMu.Unlock()
+			steerWG.Wait()
+		}
 		if len(out) > 0 {
 			if err := fw.WriteBatch(out); err != nil {
 				return
@@ -1010,6 +1038,7 @@ func (s *Server) steerRun(runID, prompt string, attachments []harness.Attachment
 	run.mu.Lock()
 	finished := run.finished
 	ch := run.steerCh
+	doneCh := run.doneCh
 	run.mu.Unlock()
 	if finished {
 		return harness.ErrSteerTurnInactive
@@ -1025,12 +1054,26 @@ func (s *Server) steerRun(runID, prompt string, attachments []harness.Attachment
 	}
 	select {
 	case ch <- req:
+	case <-doneCh:
+		return harness.ErrSteerTurnInactive
 	case <-time.After(2 * time.Second):
 		return harness.ErrSteerTurnInactive
 	}
 	select {
 	case err := <-resCh:
 		return err
+	default:
+	}
+	select {
+	case err := <-resCh:
+		return err
+	case <-doneCh:
+		select {
+		case err := <-resCh:
+			return err
+		default:
+			return harness.ErrSteerTurnInactive
+		}
 	case <-time.After(runnerSteerDeliverTimeout):
 		return errors.New("timed out waiting for steer delivery")
 	}
