@@ -1264,4 +1264,8 @@ func TestMultiStepTurnPreservesFirstStepContextAndRotationBackfill(t *testing.T)
 	if ev.Harness != "agy" || ev.FirstTurnCount != 2 || ev.AvgFirstTurnTokens != 19500 || ev.P90FirstTurnTokens != 20500 || ev.StartupHealth != "good" {
 		t.Fatalf("expected agy cold start avg=19500 p90=20500 good (not 108000/96000), got %+v", ev)
 	}
+
+	if !harnessSupportsCacheTelemetry("dsh") {
+		t.Fatal("expected harnessSupportsCacheTelemetry(dsh)=true to match cachewindow priors")
+	}
 }

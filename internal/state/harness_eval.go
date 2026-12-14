@@ -240,15 +240,8 @@ func (s *Store) getHarnessCacheEvaluations(botID, cutoff string) ([]HarnessCache
 			}
 			continue
 		}
-		if hitRate >= 0 || cacheRead > 0 || cacheWrite > 0 {
+		if hitRate >= 0 {
 			rate := hitRate
-			if rate < 0 {
-				if ctxTokens > 0 {
-					rate = float64(cacheRead) / float64(ctxTokens)
-				} else {
-					rate = 0
-				}
-			}
 			if rate > 1 {
 				rate = 1
 			}
@@ -259,6 +252,20 @@ func (s *Store) getHarnessCacheEvaluations(botID, cutoff string) ([]HarnessCache
 			acc.warmHitRateSum += rate
 			acc.cacheReadSum += cacheRead
 			acc.cacheWriteSum += cacheWrite
+		} else if cacheRead > 0 || cacheWrite > 0 {
+			acc.cacheReadSum += cacheRead
+			acc.cacheWriteSum += cacheWrite
+			if hasTools == 0 && ctxTokens > 0 {
+				rate := float64(cacheRead) / float64(ctxTokens)
+				if rate > 1 {
+					rate = 1
+				}
+				if rate < 0 {
+					rate = 0
+				}
+				acc.warmCount++
+				acc.warmHitRateSum += rate
+			}
 		}
 	}
 	if err := rows.Err(); err != nil {

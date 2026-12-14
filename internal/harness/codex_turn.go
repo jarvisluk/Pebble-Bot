@@ -370,14 +370,14 @@ func (h *CodexHarness) runAppServerTurn(ctx context.Context, bin string, opts Ru
 				}
 				if tu.TokenUsage.Last != nil {
 					last := tu.TokenUsage.Last
-					if last.InputTokens > 0 || last.OutputTokens > 0 || last.CachedInputTokens > 0 {
+					if last.InputTokens > 0 || last.CachedInputTokens > 0 {
 						step := StepUsage{
 							InputTokens:     last.InputTokens,
 							OutputTokens:    last.OutputTokens,
 							CacheReadTokens: last.CachedInputTokens,
 						}
 						usage.Steps++
-						if usage.FirstStep == nil && last.InputTokens > 0 {
+						if usage.FirstStep == nil {
 							firstCopy := step
 							usage.FirstStep = &firstCopy
 						}
@@ -594,6 +594,9 @@ func (h *CodexHarness) runAppServerTurn(ctx context.Context, bin string, opts Ru
 		partial.Text = finalText
 		dropProc()
 		return partial, false, fmt.Errorf("codex failed for bot %q: %s", bot.ID, turnFailed)
+	}
+	if usage.FirstStep == nil && len(tools) > 0 {
+		usage.AggregatedOnly = true
 	}
 	res = finish(partial, finalText, usage, started)
 	res.Tools = tools
