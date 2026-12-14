@@ -266,3 +266,160 @@ func TestTaskEventsExcludeChunksFiltersInSQLBeforeLimit(t *testing.T) {
 		t.Fatalf("event[1] = %+v, want message seq %d", body.Events[1], msgEv.Seq)
 	}
 }
+
+func TestRoutineRunTaskLookupFallback(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	store, err := state.NewStore(filepath.Join(tmp, "sessions.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg := harness.NewRegistry()
+	reg.Register(&taskHTTPHarness{})
+	cfg := &config.HubConfig{
+		ProjectRoot: tmp,
+		SharedDir:   filepath.Join(tmp, "_shared"),
+		StateFile:   filepath.Join(tmp, "sessions.json"),
+		Bots: []config.BotConfig{
+			{
+				ID:        "ops",
+				Name:      "Ops",
+				Workspace: filepath.Join(tmp, "ops"),
+				Harness:   "opencode",
+				Schedules: []config.ScheduleConfig{
+					{ID: "mail-watch", Name: "Mail Watch", Prompt: "Check unread mail"},
+				},
+			},
+			{
+				ID:              "secret-bot",
+				Name:            "Secret",
+				Workspace:       filepath.Join(tmp, "secret"),
+				Harness:         "opencode",
+				PrivateSessions: true,
+			},
+		},
+	}
+	h := hub.New(cfg, store, nil, reg)
+	defer h.Close()
+
+	// Insert a routine_runs record with a tsk_ ID and NO corresponding bot_tasks row
+	// (mirrors cross-node synced routine_runs).
+	runID := "tsk_1797275423724_1_42dc8734"
+	if _, err := store.RecordRoutineRun(state.RoutineRun{
+		ID:           runID,
+		BotID:        "ops",
+		RoutineID:    "mail-watch",
+		RoutineName:  "Mail Watch",
+		Trigger:      "schedule",
+		Status:       "error",
+		Delivery:     config.RoutineDeliveryNotify,
+		Harness:      "gemini",
+		Model:        "gemini-2.5-pro",
+		Output:       "partial output",
+		Error:        "FAILED_PRECONDITION (code 400)",
+		DurationMs:   4321,
+		CostUSD:      0.012,
+		InputTokens:  1200,
+		OutputTokens: 300,
+		StartedAt:    "2026-12-14T03:10:00Z",
+		FinishedAt:   "2026-12-14T03:10:04Z",
+	}); err != nil {
+		t.Fatalf("RecordRoutineRun: %v", err)
+	}
+
+	if _, err := store.RecordRoutineRun(state.RoutineRun{
+		ID:          "tsk_private_routine_1",
+		BotID:       "secret-bot",
+		RoutineID:   "priv",
+		RoutineName: "Private Routine",
+		Status:      "ok",
+		Output:      "classified",
+	}); err != nil {
+		t.Fatalf("RecordRoutineRun private: %v", err)
+	}
+
+	srv := NewHTTPServer(h, config.HTTPConfig{Host: "127.0.0.1"})
+	defer srv.Shutdown(t.Context())
+	mux := srv.srv.Handler
+
+	// 1. GET /api/tasks/{id} projects routine_runs into a BotTask.
+	req := httptest.NewRequest(http.MethodGet, "/api/tasks/"+runID, nil)
+	req.Host = "127.0.0.1:3789"
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/tasks/%s = %d %s, want 200", runID, rec.Code, rec.Body.String())
+	}
+	var got state.BotTask
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.ID != runID || got.BotID != "ops" || got.Kind != state.TaskKindRoutine {
+		t.Fatalf("unexpected task identity: %+v", got)
+	}
+	if got.Status != state.TaskStatusFailed || got.Delivery != state.TaskDeliveryWake {
+		t.Fatalf("unexpected status/delivery: status=%q delivery=%q", got.Status, got.Delivery)
+	}
+	if got.Title != "Mail Watch" || got.Prompt != "Check unread mail" {
+		t.Fatalf("unexpected title/prompt: title=%q prompt=%q", got.Title, got.Prompt)
+	}
+	if got.Output != "partial output" || got.Error != "FAILED_PRECONDITION (code 400)" {
+		t.Fatalf("unexpected output/error: output=%q error=%q", got.Output, got.Error)
+	}
+
+	// 2. GET /api/tasks/{id}/events synthesizes assistant message + error events and honors afterSeq/limit.
+	evReq := httptest.NewRequest(http.MethodGet, "/api/tasks/"+runID+"/events", nil)
+	evReq.Host = "127.0.0.1:3789"
+	evRec := httptest.NewRecorder()
+	mux.ServeHTTP(evRec, evReq)
+	if evRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/tasks/%s/events = %d %s, want 200", runID, evRec.Code, evRec.Body.String())
+	}
+	var evBody struct {
+		Events []state.BotTaskEvent `json:"events"`
+	}
+	if err := json.Unmarshal(evRec.Body.Bytes(), &evBody); err != nil {
+		t.Fatal(err)
+	}
+	if len(evBody.Events) != 2 {
+		t.Fatalf("expected 2 synthesized events, got %d: %+v", len(evBody.Events), evBody.Events)
+	}
+	if evBody.Events[0].EventType != state.TaskEventMessage || evBody.Events[1].EventType != state.TaskEventError {
+		t.Fatalf("unexpected event types: %+v", evBody.Events)
+	}
+
+	evAfterReq := httptest.NewRequest(http.MethodGet, "/api/tasks/"+runID+"/events?afterSeq=1&limit=1", nil)
+	evAfterReq.Host = "127.0.0.1:3789"
+	evAfterRec := httptest.NewRecorder()
+	mux.ServeHTTP(evAfterRec, evAfterReq)
+	if evAfterRec.Code != http.StatusOK {
+		t.Fatalf("GET events afterSeq=1 = %d %s", evAfterRec.Code, evAfterRec.Body.String())
+	}
+	evBody.Events = nil
+	if err := json.Unmarshal(evAfterRec.Body.Bytes(), &evBody); err != nil {
+		t.Fatal(err)
+	}
+	if len(evBody.Events) != 1 || evBody.Events[0].Seq != 2 || evBody.Events[0].EventType != state.TaskEventError {
+		t.Fatalf("afterSeq=1 events = %+v, want seq 2 error", evBody.Events)
+	}
+
+	// 3. Unknown IDs still return 404.
+	missReq := httptest.NewRequest(http.MethodGet, "/api/tasks/tsk_does_not_exist", nil)
+	missReq.Host = "127.0.0.1:3789"
+	missRec := httptest.NewRecorder()
+	mux.ServeHTTP(missRec, missReq)
+	if missRec.Code != http.StatusNotFound {
+		t.Fatalf("GET missing task = %d %s, want 404", missRec.Code, missRec.Body.String())
+	}
+
+	// 4. Scoped token for ops cannot access private bot's routine-run fallback.
+	opsTok := h.IssueScopedToken(hub.ScopedTokenClaims{BotID: "ops"})
+	privReq := httptest.NewRequest(http.MethodGet, "/api/tasks/tsk_private_routine_1", nil)
+	privReq.Host = "127.0.0.1:3789"
+	privReq.Header.Set("Authorization", "Bearer "+opsTok)
+	privRec := httptest.NewRecorder()
+	mux.ServeHTTP(privRec, privReq)
+	if privRec.Code != http.StatusForbidden {
+		t.Fatalf("GET private routine task with ops scoped token = %d %s, want 403", privRec.Code, privRec.Body.String())
+	}
+}

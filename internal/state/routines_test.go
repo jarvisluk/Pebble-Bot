@@ -309,3 +309,43 @@ func BenchmarkMarkMessagesBotReadBatch50(b *testing.B) {
 		}
 	}
 }
+
+func TestGetRoutineRun(t *testing.T) {
+	t.Parallel()
+	st, err := NewStore(filepath.Join(t.TempDir(), "sessions.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	if _, ok, err := st.GetRoutineRun("tsk_missing"); err != nil || ok {
+		t.Fatalf("expected missing routine run, got ok=%v err=%v", ok, err)
+	}
+
+	want := RoutineRun{
+		ID:          "tsk_1797275423724_1_42dc8734",
+		BotID:       "ops",
+		RoutineID:   "mail-watch",
+		RoutineName: "Mail Watch",
+		Trigger:     "schedule",
+		Status:      "error",
+		Delivery:    "notify",
+		Harness:     "gemini",
+		Model:       "gemini-2.5-pro",
+		Error:       "FAILED_PRECONDITION",
+		DurationMs:  1234,
+		StartedAt:   "2026-12-14T03:10:00Z",
+		FinishedAt:  "2026-12-14T03:10:01Z",
+	}
+	if _, err := st.RecordRoutineRun(want); err != nil {
+		t.Fatalf("RecordRoutineRun: %v", err)
+	}
+
+	got, ok, err := st.GetRoutineRun(want.ID)
+	if err != nil || !ok {
+		t.Fatalf("GetRoutineRun(%q): ok=%v err=%v", want.ID, ok, err)
+	}
+	if got.ID != want.ID || got.BotID != want.BotID || got.RoutineID != want.RoutineID || got.Error != want.Error {
+		t.Fatalf("GetRoutineRun mismatch: got=%+v want=%+v", got, want)
+	}
+}
