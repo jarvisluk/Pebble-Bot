@@ -99,6 +99,20 @@ export const CreateBotModal: React.FC<CreateBotModalProps> = ({
       .catch(() => setProjects([]));
   }, [open]);
 
+  const installedIdsKey = installed.map((h) => h.id).join(',');
+  useEffect(() => {
+    if (!open || installed.length === 0) return;
+    if (harness && installed.some((h) => h.id === harness)) return;
+    const preferred = settings?.defaultHarness || '';
+    const defaultH = preferred && installed.some((h) => h.id === preferred) ? preferred : installed[0]?.id || '';
+    if (!defaultH) return;
+    setHarness(defaultH);
+    const defaultModes = resolveHarnessPermissionModes(defaultH, installed);
+    setPermMode(clampPermissionMode(settings?.defaultPermissionMode || 'auto', defaultModes));
+    setErr((prev) => (prev === t('engineNoInstalled') ? '' : prev));
+    void onLoadModels(defaultH);
+  }, [open, installedIdsKey, settings?.defaultHarness, settings?.defaultPermissionMode, harness]);
+
   const selectedHarness = installed.find((h) => h.id === harness);
   const defModel =
     settings?.defaultModels?.[harness]?.trim() ||

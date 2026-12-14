@@ -1059,7 +1059,6 @@ struct RootView: View {
                             } else if let id = selectedBotId {
                                 ChatView(botId: id)
                                     .id(id)
-                                    .transition(.opacity)
                             } else {
                                 let detailHint: String = {
                                     if !hub.bots.isEmpty || hub.isConnected {
@@ -1085,7 +1084,6 @@ struct RootView: View {
                         }
                         .frame(minWidth: 0, minHeight: 0)
                     }
-                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: router.selected)
                 }
                 .hubSplitInspector(isPresented: inspectorPresented) {
                     Group {

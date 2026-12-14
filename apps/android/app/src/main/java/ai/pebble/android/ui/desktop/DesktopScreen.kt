@@ -920,12 +920,8 @@ fun DesktopScreen(
             ) {
                 AnimatedVisibility(
                     visible = !deskFullscreen && isWide && showChatSidebarWide && resolvedBotId != null,
-                    enter = expandHorizontally(tween(240, easing = FastOutSlowInEasing), expandFrom = Alignment.Start) +
-                        slideInHorizontally(tween(240, easing = FastOutSlowInEasing)) { -it / 3 } +
-                        fadeIn(tween(200)),
-                    exit = shrinkHorizontally(tween(220, easing = FastOutSlowInEasing), shrinkTowards = Alignment.Start) +
-                        slideOutHorizontally(tween(220, easing = FastOutSlowInEasing)) { -it / 3 } +
-                        fadeOut(tween(160)),
+                    enter = fadeIn(tween(150)),
+                    exit = fadeOut(tween(120)),
                 ) {
                     if (resolvedBotId != null) {
                         Row(

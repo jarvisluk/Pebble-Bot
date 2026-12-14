@@ -228,7 +228,6 @@ private struct SettleRevealModifier: ViewModifier {
         content
             .opacity(reduceMotion || revealed ? 1 : 0)
             .offset(y: reduceMotion || revealed ? 0 : 6)
-            .blur(radius: reduceMotion || revealed ? 0 : 2.2)
             .task(id: trigger) {
                 if reduceMotion {
                     revealed = true
