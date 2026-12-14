@@ -528,6 +528,8 @@ extension HubStore {
             if let st = decodeAny(p, as: BotStatus.self), !bots.contains(where: { $0.id == st.id }) { bots.append(st) }
         case "bot_deleted":
             if let bid = (p["id"] as? String) ?? (p["botId"] as? String) { removeBotState(bid) }
+        case "bot_trash_updated":
+            Task { [weak self] in _ = try? await self?.loadTrashedBots() }
         case "nodes_changed":
             if let arr = p["nodes"], let list = decodeAny(arr, as: [NodeInfo].self) { nodes = list }
         case "projects_changed", "project_updated", "project_synced":

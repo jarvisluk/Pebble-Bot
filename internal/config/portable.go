@@ -52,9 +52,10 @@ type PortableDeletedProject struct {
 }
 
 type PortableExportOptions struct {
-	BotMeta     map[string]PortableBotMeta
-	ProjectMeta map[string]PortableProjectMeta
-	Now         time.Time
+	BotMeta             map[string]PortableBotMeta
+	ProjectMeta         map[string]PortableProjectMeta
+	PrimaryBotUpdatedAt string
+	Now                 time.Time
 }
 
 type ProjectCollision struct {
@@ -65,12 +66,13 @@ type ProjectCollision struct {
 }
 
 type PortableApplyOptions struct {
-	LocalBotMeta     map[string]PortableBotMeta
-	LocalProjectMeta map[string]PortableProjectMeta
-	SkipBots         map[string]bool
-	ForceRemoteBots  map[string]bool
-	MergeBots        map[string]bool
-	SkipProjects     map[string]bool
+	LocalBotMeta             map[string]PortableBotMeta
+	LocalProjectMeta         map[string]PortableProjectMeta
+	LocalPrimaryBotUpdatedAt string
+	SkipBots                 map[string]bool
+	ForceRemoteBots          map[string]bool
+	MergeBots                map[string]bool
+	SkipProjects             map[string]bool
 }
 
 type PortableApplyResult struct {
@@ -98,14 +100,16 @@ type PortableMeshSchedule struct {
 }
 
 type PortableBundle struct {
-	Version         int                      `json:"version"`
-	UpdatedAt       string                   `json:"updatedAt"`
-	SourceHost      string                   `json:"sourceHost,omitempty"`
-	Memory          *PortableMemoryConfig    `json:"memory,omitempty"`
-	MeshSchedule    *PortableMeshSchedule    `json:"meshSchedule,omitempty"`
-	Projects        []project.ProjectConfig  `json:"projects,omitempty"`
-	DeletedProjects []PortableDeletedProject `json:"deletedProjects,omitempty"`
-	Bots            []PortableBotConfig      `json:"bots"`
+	Version             int                      `json:"version"`
+	UpdatedAt           string                   `json:"updatedAt"`
+	SourceHost          string                   `json:"sourceHost,omitempty"`
+	PrimaryBotID        string                   `json:"primaryBotId,omitempty"`
+	PrimaryBotUpdatedAt string                   `json:"primaryBotUpdatedAt,omitempty"`
+	Memory              *PortableMemoryConfig    `json:"memory,omitempty"`
+	MeshSchedule        *PortableMeshSchedule    `json:"meshSchedule,omitempty"`
+	Projects            []project.ProjectConfig  `json:"projects,omitempty"`
+	DeletedProjects     []PortableDeletedProject `json:"deletedProjects,omitempty"`
+	Bots                []PortableBotConfig      `json:"bots"`
 }
 
 func SanitizePortableSchedules(in []ScheduleConfig) []ScheduleConfig {
@@ -238,13 +242,15 @@ func ExportPortableWithOptions(cfg *HubConfig, sourceHost string, opts PortableE
 	}
 
 	out := PortableBundle{
-		Version:      1,
-		UpdatedAt:    nowStr,
-		SourceHost:   host,
-		Memory:       exportPortableMemory(cfg.Memory),
-		MeshSchedule: exportPortableMeshSchedule(cfg.Mesh),
-		Projects:     exportPortableProjects(cfg.Projects),
-		Bots:         make([]PortableBotConfig, 0, len(cfg.Bots)),
+		Version:             1,
+		UpdatedAt:           nowStr,
+		SourceHost:          host,
+		PrimaryBotID:        strings.TrimSpace(cfg.PrimaryBotID),
+		PrimaryBotUpdatedAt: strings.TrimSpace(opts.PrimaryBotUpdatedAt),
+		Memory:              exportPortableMemory(cfg.Memory),
+		MeshSchedule:        exportPortableMeshSchedule(cfg.Mesh),
+		Projects:            exportPortableProjects(cfg.Projects),
+		Bots:                make([]PortableBotConfig, 0, len(cfg.Bots)),
 	}
 	activeBots := make(map[string]bool, len(cfg.Bots))
 	for _, b := range cfg.Bots {
@@ -409,6 +415,37 @@ func stringSlicesEqual(a, b []string) bool {
 		}
 	}
 	return true
+}
+
+func applyPortablePrimaryBot(localID, localUpdatedAt, remoteID, remoteUpdatedAt string, activeBots []BotConfig) (string, bool) {
+	rem := strings.TrimSpace(remoteID)
+	if rem == "" {
+		return strings.TrimSpace(localID), false
+	}
+	exists := false
+	for _, b := range activeBots {
+		if strings.TrimSpace(b.ID) == rem {
+			exists = true
+			break
+		}
+	}
+	if !exists {
+		return strings.TrimSpace(localID), false
+	}
+	loc := strings.TrimSpace(localID)
+	locAt := strings.TrimSpace(localUpdatedAt)
+	remAt := strings.TrimSpace(remoteUpdatedAt)
+	if locAt != "" {
+		if !isRemoteStrictlyNewer(locAt, remAt) {
+			return loc, false
+		}
+	} else if loc != "" && remAt == "" {
+		return loc, false
+	}
+	if loc == rem {
+		return loc, false
+	}
+	return rem, true
 }
 
 func exportPortableMeshSchedule(m *MeshConfig) *PortableMeshSchedule {
@@ -799,11 +836,20 @@ func ApplyPortableWithOptions(cfg *HubConfig, bundle PortableBundle, opts Portab
 		}
 	}
 
+	nextPrimary, primaryChanged := applyPortablePrimaryBot(cfg.PrimaryBotID, opts.LocalPrimaryBotUpdatedAt, bundle.PrimaryBotID, bundle.PrimaryBotUpdatedAt, cfg.Bots)
+	if primaryChanged {
+		cfg.PrimaryBotID = nextPrimary
+		res.Changed = true
+	}
+
 	if !res.Changed || strings.TrimSpace(cfg.ConfigPath) == "" {
 		return res, nil
 	}
 
 	err := UpdateRaw(cfg, func(raw *HubConfig) error {
+		if primaryChanged {
+			raw.PrimaryBotID = nextPrimary
+		}
 		if bundle.Memory != nil {
 			if nextMem, _ := applyPortableMemory(raw.Memory, bundle.Memory); nextMem != nil {
 				raw.Memory = nextMem

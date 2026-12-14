@@ -783,7 +783,7 @@ fun BotListScreen(
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             store.toggleUnread(bot.id)
                         },
-                        onDelete = if (store.bots.size > 1) {
+                        onDelete = if (store.bots.size > 1 && !bot.isPrimary) {
                             {
                                 confirm = ConfirmItem(
                                     title = store.t("deleteBotTitle", mapOf("name" to bot.displayName)),

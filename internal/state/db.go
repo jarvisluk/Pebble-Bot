@@ -522,6 +522,16 @@ CREATE INDEX IF NOT EXISTS idx_attachments_session ON attachments(bot_id, sessio
 CREATE INDEX IF NOT EXISTS idx_attachments_sha256 ON attachments(sha256);
 CREATE INDEX IF NOT EXISTS idx_attachments_blob ON attachments(blob_hash);
 CREATE INDEX IF NOT EXISTS idx_attachments_expires ON attachments(status, expires_at);
+
+CREATE TABLE IF NOT EXISTS trashed_bots (
+  id           TEXT PRIMARY KEY,
+  bot_json     TEXT NOT NULL,
+  instructions TEXT NOT NULL DEFAULT '',
+  deleted_at   TEXT NOT NULL,
+  expires_at   TEXT NOT NULL,
+  deleted_by   TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_trashed_bots_expires ON trashed_bots(expires_at ASC);
 `
 
 func (s *Store) DB() *sql.DB {

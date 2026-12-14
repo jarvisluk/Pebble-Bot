@@ -44,6 +44,7 @@ type settingsDesktopPatch struct {
 }
 
 type settingsBody struct {
+	PrimaryBotID           *string                      `json:"primaryBotId,omitempty"`
 	DefaultHarness         *string                      `json:"defaultHarness,omitempty"`
 	DefaultPermissionMode  *string                      `json:"defaultPermissionMode,omitempty"`
 	DefaultRunningSendMode *string                      `json:"defaultRunningSendMode,omitempty"`
@@ -97,6 +98,7 @@ func (s *HTTPServer) handleSettings(w http.ResponseWriter, r *http.Request) {
 	hasConversation := s.hub.HasAnyConversation()
 	sessionCtx := s.hub.SessionContextConfig()
 	writeJSON(w, http.StatusOK, map[string]any{
+		"primaryBotId":           s.hub.PrimaryBotID(),
 		"desktopHarness":        deskHarness,
 		"desktopModel":          deskModel,
 		"defaultHarness":         s.hub.DefaultHarness(),
@@ -139,6 +141,21 @@ func (s *HTTPServer) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 	if body.DefaultModels != nil && body.DefaultModelsPatch != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "cannot specify both defaultModels and defaultModelsPatch"})
 		return
+	}
+
+	curPrimaryBotID := s.hub.PrimaryBotID()
+	nextPrimaryBotID := curPrimaryBotID
+	if body.PrimaryBotID != nil {
+		trimmed := strings.TrimSpace(*body.PrimaryBotID)
+		if trimmed == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "primaryBotId cannot be empty"})
+			return
+		}
+		if _, ok := s.hub.GetBot(trimmed); !ok {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "primaryBotId bot not found"})
+			return
+		}
+		nextPrimaryBotID = trimmed
 	}
 
 	curDefaultHarness := s.hub.DefaultHarness()
@@ -347,6 +364,7 @@ func (s *HTTPServer) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"dryRun":         true,
 			"valid":          true,
+			"primaryBotId":   nextPrimaryBotID,
 			"defaultHarness": nextDefaultHarness,
 			"defaultModel":   nextDefaultModel,
 			"defaultModels":  nextPerHarness,
@@ -357,6 +375,12 @@ func (s *HTTPServer) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if body.PrimaryBotID != nil {
+		if err := s.hub.SetPrimaryBotID(nextPrimaryBotID); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+	}
 	if body.DesktopHarness != nil || body.DesktopModel != nil {
 		if err := s.hub.SetDesktopWorker(nextDeskHarness, nextDeskModel); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})

@@ -33,6 +33,7 @@ type authPrincipal struct {
 	DeviceID        string
 	Role            string
 	CanApprove      bool
+	CanManageBots   bool
 	AllowedProjects []string
 }
 
@@ -93,6 +94,7 @@ func (s *HTTPServer) authenticateRequest(r *http.Request, tunneled bool) (authPr
 					DeviceID:        claims.DeviceID,
 					Role:            claims.Role,
 					CanApprove:      claims.CanApprove,
+					CanManageBots:   claims.CanManageBots,
 					AllowedProjects: config.CloneAllowedProjects(claims.AllowedProjects),
 				}
 				if !scopedTokenAllowsRequest(p, r.Method, r.URL.Path) {
@@ -370,7 +372,10 @@ func isMCPRoute(method, reqPath string) bool {
 	if p == "/api/bots" {
 		return method == http.MethodGet
 	}
-	if _, rest, ok := splitBotRoute(p); ok {
+	if botID, rest, ok := splitBotRoute(p); ok {
+		if strings.EqualFold(botID, "trash") {
+			return false
+		}
 		switch len(rest) {
 		case 0:
 			return method == http.MethodGet
@@ -577,6 +582,31 @@ func isCoordinatorOnlyScopedRoute(method, cp string) bool {
 	return false
 }
 
+func isPrimaryBotManageRoute(method, cp string) bool {
+	if cp == "/api/bots" && method == http.MethodPost {
+		return true
+	}
+	if cp == "/api/bots/trash" && method == http.MethodGet {
+		return true
+	}
+	if strings.HasPrefix(cp, "/api/bots/trash/") {
+		parts := strings.Split(strings.TrimPrefix(cp, "/api/bots/trash/"), "/")
+		if len(parts) == 2 && isSingleSegment(parts[0]) && parts[1] == "restore" && method == http.MethodPost {
+			return true
+		}
+		return false
+	}
+	if botID, rest, ok := splitBotRoute(cp); ok && !strings.EqualFold(botID, "trash") {
+		if len(rest) == 0 && (method == http.MethodPatch || method == http.MethodDelete) {
+			return true
+		}
+		if len(rest) == 1 && rest[0] == "validate" && method == http.MethodPost {
+			return true
+		}
+	}
+	return false
+}
+
 func isBotRoutineMutationRoute(method, cp string) (string, bool) {
 	botID, rest, ok := splitBotRoute(cp)
 	if !ok || len(rest) < 1 || rest[0] != "routines" {
@@ -628,6 +658,9 @@ func scopedTokenAllowsRequest(p authPrincipal, method, reqPath string) bool {
 	}
 
 	if p.TaskID == "" {
+		if p.CanManageBots && isPrimaryBotManageRoute(method, cp) {
+			return true
+		}
 		if isCoordinatorProjectRegisterRoute(method, cp) {
 			return true
 		}

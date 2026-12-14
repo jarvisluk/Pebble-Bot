@@ -196,8 +196,10 @@ type PortableProjectMeta struct {
 }
 
 type PortableMetaState struct {
-	Bots     map[string]PortableBotMeta     `json:"bots,omitempty"`
-	Projects map[string]PortableProjectMeta `json:"projects,omitempty"`
+	Bots                map[string]PortableBotMeta     `json:"bots,omitempty"`
+	Projects            map[string]PortableProjectMeta `json:"projects,omitempty"`
+	PrimaryBotID        string                         `json:"primaryBotId,omitempty"`
+	PrimaryBotUpdatedAt string                         `json:"primaryBotUpdatedAt,omitempty"`
 }
 
 func (st *PortableMetaState) ensureMaps() {

@@ -628,7 +628,7 @@ fun BotInfoSheet(
                             }
                             .padding(horizontal = 16.dp, vertical = 14.dp),
                     )
-                    if (store.bots.size > 1) {
+                    if (store.bots.size > 1 && bot?.isPrimary != true) {
                         CardDivider()
                         Text(
                             text = store.t("deleteBotBtn"),
@@ -654,6 +654,16 @@ fun BotInfoSheet(
                                     }
                                 }
                                 .padding(horizontal = 16.dp, vertical = 14.dp),
+                        )
+                    } else if (bot?.isPrimary == true) {
+                        CardDivider()
+                        Text(
+                            text = store.t("primaryBotCannotDelete"),
+                            color = p.mute,
+                            fontSize = PebbleFont.caption,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
                         )
                     }
                 }

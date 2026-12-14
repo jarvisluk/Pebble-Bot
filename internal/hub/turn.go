@@ -66,6 +66,7 @@ type botLane struct {
 	stopRequested     atomic.Bool
 	steer             activeSteerHandle
 	busy              atomic.Bool
+	directUserTurn    atomic.Bool
 	compacting        atomic.Bool
 	autoCompactQueued atomic.Bool
 	queued            atomic.Int64
@@ -1442,7 +1443,9 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 	h.hopsMu.Lock()
 	h.hops[bot.ID] = opts.Hop
 	h.hopsMu.Unlock()
+	lane.directUserTurn.Store(isPrimaryBotManageSource(opts))
 	defer func() {
+		lane.directUserTurn.Store(false)
 		h.hopsMu.Lock()
 		delete(h.hops, bot.ID)
 		h.hopsMu.Unlock()

@@ -244,6 +244,7 @@ export interface BotStatus {
   color?: string;
   harness?: string;
   model?: string;
+  isPrimary?: boolean;
   modelInherited?: boolean;
   workspace?: string;
   busy?: boolean;
@@ -265,6 +266,23 @@ export interface BotStatus {
   latestStage?: StageRef;
   liveTurn?: BotLiveTurn;
   routineErrorCount?: number;
+}
+
+export interface TrashedBotSummary {
+  id: string;
+  name: string;
+  tag?: string;
+  description?: string;
+  avatar?: string;
+  color?: string;
+  harness?: string;
+  model?: string;
+  workspace?: string;
+  privateSessions?: boolean;
+  deletedAt: string;
+  expiresAt: string;
+  deletedBy?: string;
+  remainingSec: number;
 }
 
 export interface CreateBotRequest {
@@ -493,6 +511,7 @@ export interface DesktopSharingSettings {
 }
 
 export interface SettingsData {
+  primaryBotId?: string;
   onboarding?: {
     completed?: boolean;
     needsSetup?: boolean;

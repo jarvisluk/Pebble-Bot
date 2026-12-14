@@ -14,7 +14,7 @@ import (
 
 func runBotCmd(ctx context.Context, args []string, cwd string, stdout, stderr io.Writer) error {
 	if len(args) == 0 {
-		return errors.New("usage: pebble bot <list|get|create|update|delete|message|send> [flags]")
+		return errors.New("usage: pebble bot <list|get|create|update|delete|trash|restore|message|send> [flags]")
 	}
 	action := args[0]
 	rest := args[1:]
@@ -53,6 +53,7 @@ func runBotCmd(ctx context.Context, args []string, cwd string, stdout, stderr io
 		fs := newSubFlagSet("bot create", stderr, &co)
 		id := fs.String("id", "", "unique bot ID")
 		name := fs.String("name", "", "display name")
+		tag := fs.String("tag", "", "short display tag (e.g. Chief, Infra)")
 		desc := fs.String("description", "", "bot description")
 		avatar := fs.String("avatar", "", "avatar shape (blob|pebble-1..pebble-7)")
 		color := fs.String("color", "", "avatar hex color (#rrggbb)")
@@ -86,6 +87,9 @@ func runBotCmd(ctx context.Context, args []string, cwd string, stdout, stderr io
 		payload := map[string]any{
 			"id":   strings.TrimSpace(*id),
 			"name": strings.TrimSpace(*name),
+		}
+		if visited["tag"] {
+			payload["tag"] = *tag
 		}
 		if visited["description"] {
 			payload["description"] = *desc
@@ -133,6 +137,7 @@ func runBotCmd(ctx context.Context, args []string, cwd string, stdout, stderr io
 		fs := newSubFlagSet("bot update", stderr, &co)
 		id := fs.String("id", "", "bot ID (defaults to current bot)")
 		name := fs.String("name", "", "new display name")
+		tag := fs.String("tag", "", "new short display tag (empty string clears)")
 		desc := fs.String("description", "", "new description")
 		avatar := fs.String("avatar", "", "avatar shape (blob|pebble-1..pebble-7)")
 		color := fs.String("color", "", "avatar hex color (#rrggbb; empty string restores default)")
@@ -172,6 +177,9 @@ func runBotCmd(ctx context.Context, args []string, cwd string, stdout, stderr io
 		payload := map[string]any{}
 		if visited["name"] {
 			payload["name"] = *name
+		}
+		if visited["tag"] {
+			payload["tag"] = *tag
 		}
 		if visited["description"] {
 			payload["description"] = *desc
@@ -214,7 +222,7 @@ func runBotCmd(ctx context.Context, args []string, cwd string, stdout, stderr io
 			payload["workspaceSandbox"] = *workspaceSandbox
 		}
 		if len(payload) == 0 {
-			return errors.New("specify at least one field to update (--name, --description, --avatar, --color, --instructions, --instructions-file, --model, --inherit-model, --harness, --private-sessions, --desktop-target, --project-target, --clear-project-target, --browser-mode, --permission-mode, --workspace-sandbox)")
+			return errors.New("specify at least one field to update (--name, --tag, --description, --avatar, --color, --instructions, --instructions-file, --model, --inherit-model, --harness, --private-sessions, --desktop-target, --project-target, --clear-project-target, --browser-mode, --permission-mode, --workspace-sandbox)")
 		}
 		body, err := c.UpdateBot(ctx, *id, payload, !*force, *dryRun)
 		if err != nil {
@@ -244,6 +252,68 @@ func runBotCmd(ctx context.Context, args []string, cwd string, stdout, stderr io
 			return fmt.Errorf("refusing to delete current bot %q without --confirm-self", target)
 		}
 		body, err := c.DeleteBot(ctx, target)
+		if err != nil {
+			return err
+		}
+		return writeJSONOut(stdout, body)
+
+	case "trash":
+		sub := "list"
+		subArgs := rest
+		if len(rest) > 0 && !strings.HasPrefix(rest[0], "-") {
+			sub = rest[0]
+			subArgs = rest[1:]
+		}
+		switch sub {
+		case "list":
+			fs := newSubFlagSet("bot trash list", stderr, &co)
+			if err := fs.Parse(subArgs); err != nil {
+				return err
+			}
+			c := resolveClient(co, cwd)
+			body, err := c.ListTrashedBots(ctx)
+			if err != nil {
+				return err
+			}
+			return writeJSONOut(stdout, body)
+		case "purge":
+			fs := newSubFlagSet("bot trash purge", stderr, &co)
+			id := fs.String("id", "", "trashed bot ID to permanently delete")
+			if err := fs.Parse(subArgs); err != nil {
+				return err
+			}
+			if *id == "" && fs.NArg() > 0 {
+				*id = fs.Arg(0)
+			}
+			target := strings.TrimSpace(*id)
+			if target == "" {
+				return errors.New("--id is required")
+			}
+			c := resolveClient(co, cwd)
+			body, err := c.PurgeTrashedBot(ctx, target)
+			if err != nil {
+				return err
+			}
+			return writeJSONOut(stdout, body)
+		default:
+			return fmt.Errorf("unknown bot trash subcommand %q (expected list or purge)", sub)
+		}
+
+	case "restore":
+		fs := newSubFlagSet("bot restore", stderr, &co)
+		id := fs.String("id", "", "trashed bot ID to restore")
+		if err := fs.Parse(rest); err != nil {
+			return err
+		}
+		if *id == "" && fs.NArg() > 0 {
+			*id = fs.Arg(0)
+		}
+		target := strings.TrimSpace(*id)
+		if target == "" {
+			return errors.New("--id is required")
+		}
+		c := resolveClient(co, cwd)
+		body, err := c.RestoreTrashedBot(ctx, target)
 		if err != nil {
 			return err
 		}

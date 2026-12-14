@@ -1,6 +1,7 @@
 package channel
 
 import (
+	"bot-hub/internal/config"
 	"bot-hub/internal/harness"
 	"bot-hub/internal/hub"
 	"context"
@@ -40,6 +41,35 @@ func (s *HTTPServer) handleCreateBot(w http.ResponseWriter, r *http.Request) {
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
 		return
+	}
+	if p := authPrincipalFromRequest(r); p.Kind == principalScoped {
+		if !p.CanManageBots || p.TaskID != "" {
+			writeJSON(w, http.StatusForbidden, map[string]any{"error": "creating bots is restricted to the primary bot during direct user turns"})
+			return
+		}
+		if req.CoordinatorCanApprove != nil && *req.CoordinatorCanApprove && !p.CanApprove {
+			writeJSON(w, http.StatusForbidden, map[string]any{"error": "cannot grant coordinatorCanApprove without coordinator approval permission"})
+			return
+		}
+		if len(p.AllowedProjects) > 0 {
+			if len(req.AllowedProjects) == 0 {
+				req.AllowedProjects = config.CloneAllowedProjects(p.AllowedProjects)
+			} else {
+				for _, pid := range req.AllowedProjects {
+					if !p.canAccessProject(pid) {
+						writeJSON(w, http.StatusForbidden, map[string]any{"error": "allowedProjects exceeds caller project scope"})
+						return
+					}
+				}
+			}
+			if pt := strings.TrimSpace(req.ProjectTarget); pt != "" {
+				pid, _ := config.ParseProjectTarget(pt)
+				if pid != "" && !p.canAccessProject(pid) {
+					writeJSON(w, http.StatusForbidden, map[string]any{"error": "projectTarget exceeds caller project scope"})
+					return
+				}
+			}
+		}
 	}
 	if queryBool(r, "validate") {
 		vctx, vcancel := context.WithTimeout(r.Context(), 30*time.Second)
@@ -443,6 +473,43 @@ func (s *HTTPServer) handleUpdateBot(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	botID := r.PathValue("id")
+	if p := authPrincipalFromRequest(r); p.Kind == principalScoped {
+		if !p.CanManageBots || p.TaskID != "" {
+			writeJSON(w, http.StatusForbidden, map[string]any{"error": "updating bots is restricted to the primary bot during direct user turns"})
+			return
+		}
+		if targetBot, ok := s.hub.GetBot(botID); ok && targetBot.PrivateSessions && botID != p.BotID {
+			writeJSON(w, http.StatusForbidden, map[string]any{"error": "cannot modify a private bot"})
+			return
+		}
+		if upd.CoordinatorCanApprove != nil && *upd.CoordinatorCanApprove && !p.CanApprove {
+			writeJSON(w, http.StatusForbidden, map[string]any{"error": "cannot grant coordinatorCanApprove without coordinator approval permission"})
+			return
+		}
+		if len(p.AllowedProjects) > 0 {
+			if upd.AllowedProjects != nil {
+				if len(upd.AllowedProjects) == 0 {
+					writeJSON(w, http.StatusForbidden, map[string]any{"error": "cannot clear allowedProjects outside caller project scope"})
+					return
+				}
+				for _, pid := range upd.AllowedProjects {
+					if !p.canAccessProject(pid) {
+						writeJSON(w, http.StatusForbidden, map[string]any{"error": "allowedProjects exceeds caller project scope"})
+						return
+					}
+				}
+			}
+			if upd.ProjectTarget != nil {
+				if pt := strings.TrimSpace(*upd.ProjectTarget); pt != "" {
+					pid, _ := config.ParseProjectTarget(pt)
+					if pid != "" && !p.canAccessProject(pid) {
+						writeJSON(w, http.StatusForbidden, map[string]any{"error": "projectTarget exceeds caller project scope"})
+						return
+					}
+				}
+			}
+		}
+	}
 	validate := queryBool(r, "validate")
 	dryRun := queryBool(r, "dryRun")
 	if validate || dryRun {
@@ -475,15 +542,105 @@ func (s *HTTPServer) handleUpdateBot(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *HTTPServer) handleDeleteBot(w http.ResponseWriter, r *http.Request) {
-	if err := s.hub.DeleteBot(r.PathValue("id")); err != nil {
+	botID := r.PathValue("id")
+	actor := "admin"
+	if p := authPrincipalFromRequest(r); p.Kind == principalScoped {
+		if !p.CanManageBots || p.TaskID != "" {
+			writeJSON(w, http.StatusForbidden, map[string]any{"error": "deleting bots is restricted to the primary bot during direct user turns"})
+			return
+		}
+		if targetBot, ok := s.hub.GetBot(botID); ok && targetBot.PrivateSessions && botID != p.BotID {
+			writeJSON(w, http.StatusForbidden, map[string]any{"error": "cannot delete a private bot"})
+			return
+		}
+		if p.BotID != "" {
+			actor = "bot:" + p.BotID
+		}
+	}
+	if err := s.hub.DeleteBotWithActor(botID, actor); err != nil {
 		status := http.StatusBadRequest
+		code := ""
 		if errors.Is(err, hub.ErrBotNotFound) {
+			status = http.StatusNotFound
+		} else if errors.Is(err, hub.ErrCannotDeletePrimaryBot) {
+			code = "cannot_delete_primary_bot"
+		}
+		resp := map[string]any{"error": err.Error()}
+		if code != "" {
+			resp["code"] = code
+		}
+		writeJSON(w, status, resp)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "trashed": true, "retentionDays": 7})
+}
+
+func (s *HTTPServer) handleListTrashedBots(w http.ResponseWriter, r *http.Request) {
+	p := authPrincipalFromRequest(r)
+	if p.Kind == principalScoped && (!p.CanManageBots || p.TaskID != "") {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "listing bot trash is restricted to the primary bot during direct user turns"})
+		return
+	}
+	items, err := s.hub.ListTrashedBots()
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	if p.Kind == principalScoped {
+		filtered := make([]hub.TrashedBotSummary, 0, len(items))
+		for _, item := range items {
+			if item.PrivateSessions && item.ID != p.BotID {
+				continue
+			}
+			filtered = append(filtered, item)
+		}
+		items = filtered
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"bots":          items,
+		"retentionDays": 7,
+	})
+}
+
+func (s *HTTPServer) handleRestoreTrashedBot(w http.ResponseWriter, r *http.Request) {
+	botID := strings.TrimSpace(r.PathValue("id"))
+	if p := authPrincipalFromRequest(r); p.Kind == principalScoped {
+		if !p.CanManageBots || p.TaskID != "" {
+			writeJSON(w, http.StatusForbidden, map[string]any{"error": "restoring trashed bots is restricted to the primary bot during direct user turns"})
+			return
+		}
+		if sum, _, ok, err := s.hub.GetTrashedBot(botID); err == nil && ok && sum.PrivateSessions && botID != p.BotID {
+			writeJSON(w, http.StatusForbidden, map[string]any{"error": "cannot restore a private bot"})
+			return
+		}
+	}
+	st, err := s.hub.RestoreTrashedBot(botID)
+	if err != nil {
+		status := http.StatusBadRequest
+		if errors.Is(err, hub.ErrTrashedBotNotFound) {
 			status = http.StatusNotFound
 		}
 		writeJSON(w, status, map[string]any{"error": err.Error()})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	writeJSON(w, http.StatusOK, st)
+}
+
+func (s *HTTPServer) handlePurgeTrashedBot(w http.ResponseWriter, r *http.Request) {
+	if p := authPrincipalFromRequest(r); p.Kind == principalScoped {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "permanently deleting trashed bots requires admin permission"})
+		return
+	}
+	botID := strings.TrimSpace(r.PathValue("id"))
+	if err := s.hub.PurgeTrashedBot(botID); err != nil {
+		status := http.StatusBadRequest
+		if errors.Is(err, hub.ErrTrashedBotNotFound) {
+			status = http.StatusNotFound
+		}
+		writeJSON(w, status, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "purged": true})
 }
 
 func (s *HTTPServer) handleInterrupt(w http.ResponseWriter, r *http.Request) {

@@ -23,6 +23,7 @@ type BotStatus struct {
 	Workspace             string                       `json:"workspace"`
 	Harness               string                       `json:"harness"`
 	Model                 string                       `json:"model,omitempty"`
+	IsPrimary             bool                         `json:"isPrimary,omitempty"`
 	LiveTurn              *LiveTurnStatus              `json:"liveTurn,omitempty"`
 	ModelInherited        bool                         `json:"modelInherited"`
 	PrivateSessions       bool                         `json:"privateSessions,omitempty"`
@@ -149,6 +150,7 @@ type botStatusStats struct {
 
 type botLaneSnapshot struct {
 	bot             config.BotConfig
+	isPrimary       bool
 	effectiveSC     *config.SessionContextConfig
 	enabledRoutines []botRoutineRef
 	busy            bool
@@ -362,6 +364,7 @@ func (h *Hub) snapshotLaneLocked(lane *botLane) botLaneSnapshot {
 	}
 	return botLaneSnapshot{
 		bot:             botCopy,
+		isPrimary:       h.isPrimaryBotLocked(lane.bot.ID),
 		effectiveSC:     lane.bot.EffectiveSessionContext(h.cfg),
 		enabledRoutines: enabledRoutines,
 		busy:            lane.busy.Load(),
@@ -412,6 +415,7 @@ func (h *Hub) buildBotStatus(snap botLaneSnapshot) BotStatus {
 		Workspace:             snap.bot.Workspace,
 		Harness:               snap.bot.Harness,
 		Model:                 snap.bot.Model,
+		IsPrimary:             snap.isPrimary,
 		ModelInherited:        snap.bot.ModelInherited,
 		PrivateSessions:       snap.bot.PrivateSessions,
 		DesktopTarget:         snap.bot.DesktopTarget,
@@ -603,6 +607,16 @@ func (h *Hub) CreateBot(req CreateBotRequest) (*BotStatus, error) {
 	h.startLaneLocked(bot)
 	snap := h.snapshotLaneLocked(h.lanes[bot.ID])
 	h.lanesMu.Unlock()
+
+	if h.store != nil {
+		if removed, _ := h.store.DeleteTrashedBot(bot.ID); removed {
+			h.broadcast(Event{
+				Type:    "bot_trash_updated",
+				BotID:   bot.ID,
+				Payload: map[string]any{"id": bot.ID, "action": "replaced"},
+			})
+		}
+	}
 
 	h.InvalidateBotStatusCache(bot.ID)
 	st := h.buildBotStatus(snap)
@@ -1040,91 +1054,7 @@ func (h *Hub) UpdateBot(botID string, upd BotUpdate) (*BotStatus, error) {
 }
 
 func (h *Hub) DeleteBot(botID string) error {
-	h.lanesMu.Lock()
-	lane, ok := h.lanes[botID]
-	if !ok {
-		h.lanesMu.Unlock()
-		return fmt.Errorf("bot %q not found: %w", botID, ErrBotNotFound)
-	}
-	if len(h.order) <= 1 {
-		h.lanesMu.Unlock()
-		return errors.New("at least one bot is required")
-	}
-	if h.cfg.ConfigPath != "" {
-		err := config.UpdateRaw(h.cfg, func(raw *config.HubConfig) error {
-			filtered := make([]config.BotConfig, 0, len(raw.Bots))
-			for _, rb := range raw.Bots {
-				if rb.ID != botID {
-					filtered = append(filtered, rb)
-				}
-			}
-			if len(filtered) == len(raw.Bots) {
-				return fmt.Errorf("bot %q is not in %s", botID, h.cfg.ConfigPath)
-			}
-			raw.Bots = filtered
-			return nil
-		})
-		if err != nil {
-			h.lanesMu.Unlock()
-			return fmt.Errorf("save config: %w", err)
-		}
-	}
-
-	deletedWorkspace := strings.TrimSpace(lane.bot.Workspace)
-	delete(h.lanes, botID)
-	nextOrder := make([]string, 0, len(h.order)-1)
-	for _, id := range h.order {
-		if id != botID {
-			nextOrder = append(nextOrder, id)
-		}
-	}
-	h.order = nextOrder
-	nextBots := make([]config.BotConfig, 0, len(h.cfg.Bots))
-	for _, b := range h.cfg.Bots {
-		if b.ID != botID {
-			nextBots = append(nextBots, b)
-		}
-	}
-	h.cfg.Bots = nextBots
-	lane.beginStop(errTurnUserStopped)
-	h.lanesMu.Unlock()
-
-	h.cancelIsolatedByBot(botID)
-	h.cancelTasksByBot(botID)
-	h.cleanupBotRipplesAndWorktrees(botID, deletedWorkspace)
-	if h.desktop != nil {
-		h.desktop.CancelTakeoversByBot(botID)
-	}
-	h.CancelApprovalsByBot(botID)
-	h.CancelQuestionsByBot(botID)
-	h.CancelSecretsByBot(botID)
-	h.clearSessionAllow(botID)
-	h.RevokeBotToken(botID)
-	if h.localDeskPool != nil {
-		h.localDeskPool.RemoveSlot(botID)
-	}
-	go closeBotBrowserSession(botID)
-	lane.waitStopped()
-
-	if h.store != nil {
-		_, _, _ = h.store.Reset(botID)
-		_ = h.store.DeleteBotLatestStage(botID)
-	}
-	h.InvalidateBotStatusCache(botID)
-	h.stageMu.Lock()
-	delete(h.latestStages, botID)
-	if h.stageGen == nil {
-		h.stageGen = make(map[string]uint64)
-	}
-	h.stageGen[botID]++
-	h.stageMu.Unlock()
-	h.broadcast(Event{
-		Type:    "bot_deleted",
-		BotID:   botID,
-		Payload: map[string]any{"id": botID},
-	})
-	h.notifySchedulesChanged()
-	return nil
+	return h.DeleteBotWithActor(botID, "admin")
 }
 
 func (h *Hub) statusOne(botID string) (BotStatus, error) {

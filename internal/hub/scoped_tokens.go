@@ -19,6 +19,7 @@ type ScopedTokenClaims struct {
 	DeviceID        string
 	Role            string
 	CanApprove      bool
+	CanManageBots   bool
 	DynamicApprove  bool
 	AllowedProjects []string
 	ExpiresAt       time.Time
@@ -70,7 +71,11 @@ func (h *Hub) IssueScopedToken(claims ScopedTokenClaims) string {
 	claims.Role = strings.TrimSpace(claims.Role)
 	if strings.EqualFold(claims.Role, "computer_use") {
 		claims.CanApprove = false
+		claims.CanManageBots = false
 		claims.DynamicApprove = false
+	}
+	if claims.TaskID != "" {
+		claims.CanManageBots = false
 	}
 	if len(claims.AllowedProjects) > 0 {
 		if norm, err := config.NormalizeAllowedProjects(claims.AllowedProjects); err == nil {
@@ -209,8 +214,12 @@ func (h *Hub) LookupScopedToken(token string) (ScopedTokenClaims, bool) {
 	}
 	if strings.EqualFold(claims.Role, "computer_use") {
 		claims.CanApprove = false
+		claims.CanManageBots = false
+	} else if claims.TaskID != "" {
+		claims.CanManageBots = false
 	} else if claims.DynamicApprove && claims.BotID != "" {
 		claims.CanApprove = h.canCoordinatorApprove(claims.BotID)
+		claims.CanManageBots = h.canBotManageBotsNow(claims.BotID)
 		claims.AllowedProjects = h.botAllowedProjects(claims.BotID)
 	}
 	return claims, true

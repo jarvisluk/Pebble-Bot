@@ -1065,6 +1065,7 @@ func CloneMeshConfig(m *MeshConfig) *MeshConfig {
 type HubConfig struct {
 	ProjectRoot            string                  `json:"-"`
 	ConfigPath             string                  `json:"-"`
+	PrimaryBotID           string                  `json:"primaryBotId,omitempty"`
 	DefaultHarness         string                  `json:"defaultHarness,omitempty"`
 	DefaultPermissionMode  string                  `json:"defaultPermissionMode,omitempty"`
 	DefaultRunningSendMode string                  `json:"defaultRunningSendMode,omitempty"`
@@ -1133,6 +1134,25 @@ func (c *HubConfig) EffectiveDefaultPermissionMode() string {
 		}
 	}
 	return PermissionModeAuto
+}
+
+func (c *HubConfig) EffectivePrimaryBotID() string {
+	if c == nil || len(c.Bots) == 0 {
+		return ""
+	}
+	if want := strings.TrimSpace(c.PrimaryBotID); want != "" {
+		for _, b := range c.Bots {
+			if strings.TrimSpace(b.ID) == want {
+				return want
+			}
+		}
+	}
+	for _, b := range c.Bots {
+		if strings.TrimSpace(b.ID) == "assistant" {
+			return "assistant"
+		}
+	}
+	return strings.TrimSpace(c.Bots[0].ID)
 }
 
 func (c *HubConfig) EffectiveDefaultHarness() string {
