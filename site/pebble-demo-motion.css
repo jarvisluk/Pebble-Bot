@@ -1,0 +1,322 @@
+/* Interactive Pebble UI Demo — Tactile Micro-Animations & Living Ambient Details */
+
+/* 1. Stage 2 Entrance Stagger (runs once when #demo-stage enters view) */
+.app-frame.pb-entering .pb-bot-row {
+  animation: pbRowIn 380ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.app-frame.pb-entering .pb-bot-row:nth-child(1) { animation-delay: 40ms; }
+.app-frame.pb-entering .pb-bot-row:nth-child(2) { animation-delay: 95ms; }
+.app-frame.pb-entering .pb-bot-row:nth-child(3) { animation-delay: 150ms; }
+.app-frame.pb-entering .pb-bot-row:nth-child(4) { animation-delay: 205ms; }
+
+.app-frame.pb-entering .pb-to-banner {
+  animation: pbSlideDown 400ms cubic-bezier(0.22, 1, 0.36, 1) 110ms both;
+}
+
+.app-frame.pb-entering .pb-stream .pb-msg {
+  animation: pbMsgPop 420ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.app-frame.pb-entering .pb-stream .pb-msg:nth-child(1) { animation-delay: 120ms; }
+.app-frame.pb-entering .pb-stream .pb-msg:nth-child(2) { animation-delay: 190ms; }
+.app-frame.pb-entering .pb-stream .pb-msg:nth-child(3) { animation-delay: 260ms; }
+.app-frame.pb-entering .pb-stream .pb-msg:nth-child(4) { animation-delay: 330ms; }
+.app-frame.pb-entering .pb-stream .pb-msg:nth-child(5) { animation-delay: 400ms; }
+
+.app-frame.pb-entering .pb-composer {
+  animation: pbComposerUp 440ms cubic-bezier(0.22, 1, 0.36, 1) 240ms both;
+}
+
+@keyframes pbRowIn {
+  from { opacity: 0; transform: translateX(-10px); }
+  to { opacity: 1; transform: translateX(0); }
+}
+
+@keyframes pbSlideDown {
+  from { opacity: 0; transform: translateY(-8px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes pbComposerUp {
+  from { opacity: 0; transform: translateY(12px) scale(0.985); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+/* 2. Targeted State Transitions (never replay on keystrokes) */
+.pb-anim-fade {
+  animation: pbFadeIn 190ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.pb-anim-stream {
+  animation: pbStreamSwitch 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.pb-anim-view {
+  animation: pbViewSwitch 250ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.pb-anim-tab {
+  animation: pbTabCross 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.pb-anim-stage {
+  animation: pbStageOpen 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.pb-anim-drawer {
+  animation: pbDrawerIn 250ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.pb-anim-modal {
+  animation: pbModalIn 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.pb-anim-shade {
+  animation: pbFadeIn 180ms ease-out both;
+}
+
+.pb-anim-pop {
+  transform-origin: bottom right;
+  animation: pbPopIn 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.pb-ft-menu.pb-anim-pop {
+  transform-origin: bottom left;
+}
+
+.pb-bot-dd-menu.pb-anim-pop {
+  transform-origin: top left;
+}
+
+.pb-anim-msg-in {
+  animation: pbMsgPop 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.pb-anim-expand {
+  transform-origin: top center;
+  animation: pbExpandIn 200ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.pb-anim-flash {
+  animation: pbCardFlash 460ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.pb-anim-toast {
+  animation: pbToastUp 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes pbFadeIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes pbStreamSwitch {
+  from { opacity: 0; transform: translateY(7px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes pbViewSwitch {
+  from { opacity: 0; transform: translateY(8px) scale(0.992); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@keyframes pbTabCross {
+  from { opacity: 0; transform: translateY(5px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes pbStageOpen {
+  from { opacity: 0; transform: scale(0.975); }
+  to { opacity: 1; transform: scale(1); }
+}
+
+@keyframes pbDrawerIn {
+  from { opacity: 0; transform: translateX(28px); }
+  to { opacity: 1; transform: translateX(0); }
+}
+
+@keyframes pbModalIn {
+  from { opacity: 0; transform: translate(-50%, -46%) scale(0.95); }
+  to { opacity: 1; transform: translate(-50%, -50%) scale(1); }
+}
+
+@keyframes pbPopIn {
+  from { opacity: 0; transform: translateY(5px) scale(0.96); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@keyframes pbMsgPop {
+  from { opacity: 0; transform: translateY(9px) scale(0.98); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@keyframes pbExpandIn {
+  from { opacity: 0; transform: translateY(-4px) scaleY(0.96); }
+  to { opacity: 1; transform: translateY(0) scaleY(1); }
+}
+
+@keyframes pbCardFlash {
+  0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--bot-accent) 45%, transparent); }
+  40% { box-shadow: 0 0 0 3px color-mix(in srgb, var(--bot-accent) 28%, transparent); }
+  100% { box-shadow: 0 0 0 0 transparent; }
+}
+
+@keyframes pbToastUp {
+  from { opacity: 0; transform: translate(-50%, 10px) scale(0.95); }
+  to { opacity: 1; transform: translate(-50%, 0) scale(1); }
+}
+
+/* 3. Live Streaming Typing Wave */
+.pb-streaming-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 12px;
+  border-radius: 14px;
+  background: var(--card);
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+.pb-typing-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.pb-typing-dots i {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--bot-accent);
+  display: block;
+  animation: pbTypingBounce 1.1s ease-in-out infinite;
+}
+
+.pb-typing-dots i:nth-child(2) { animation-delay: 140ms; }
+.pb-typing-dots i:nth-child(3) { animation-delay: 280ms; }
+
+@keyframes pbTypingBounce {
+  0%, 60%, 100% { transform: translateY(0); opacity: 0.45; }
+  30% { transform: translateY(-3.5px); opacity: 1; }
+}
+
+/* 4. Living Ambient Details & Tactile Feedback */
+.pb-to-ico {
+  animation: pbHandWave 2.8s ease-in-out infinite;
+  transform-origin: 50% 80%;
+}
+
+@keyframes pbHandWave {
+  0%, 72%, 100% { transform: rotate(0deg); }
+  78% { transform: rotate(-12deg); }
+  86% { transform: rotate(10deg); }
+  93% { transform: rotate(-6deg); }
+}
+
+.pb-amber-dot {
+  animation: pbAmberBreath 2.1s ease-in-out infinite;
+}
+
+@keyframes pbAmberBreath {
+  0%, 100% { transform: scale(1); opacity: 1; }
+  50% { transform: scale(1.22); opacity: 0.78; }
+}
+
+.pb-queued {
+  transition: transform 160ms var(--ease-out), background 160ms var(--ease-out), border-color 160ms var(--ease-out);
+}
+
+.pb-queued:hover {
+  transform: translateY(-1px);
+  background: color-mix(in srgb, var(--bot-accent-soft) 75%, transparent);
+}
+
+.pb-bot-row {
+  transition: background 140ms var(--ease-out), transform 120ms var(--ease-out);
+}
+
+.pb-bot-row:active,
+.pb-pill-btn:active,
+.pb-mini-btn:active,
+.pb-stage-pill:active,
+.pb-new-card:active {
+  transform: scale(0.975);
+}
+
+.pb-inline-card,
+.pb-new-card {
+  transition: background 150ms var(--ease-out), transform 160ms var(--ease-out), box-shadow 200ms var(--ease-out);
+}
+
+.pb-new-card:hover {
+  transform: translateY(-2px);
+}
+
+/* Remote Desktop Living Canvas */
+.pb-rd-live-dot {
+  animation: pbRdPulse 2s ease-out infinite;
+}
+
+@keyframes pbRdPulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.55; }
+}
+
+.pb-rd-caret {
+  display: inline-block;
+  width: 6px;
+  height: 11px;
+  margin-left: 4px;
+  vertical-align: -1.5px;
+  background: #9dd4be;
+  border-radius: 1px;
+  animation: pbCaretBlink 1.1s steps(1, end) infinite;
+}
+
+@keyframes pbCaretBlink {
+  0%, 55% { opacity: 0.9; }
+  56%, 100% { opacity: 0; }
+}
+
+.pb-rd-canvas:not(.is-paused) .pb-rd-cursor {
+  animation: pbRdCursorGlide 7.2s cubic-bezier(0.42, 0, 0.25, 1) infinite;
+}
+
+.pb-rd-canvas.is-paused .pb-rd-cursor,
+.pb-rd-canvas.is-paused .pb-rd-caret,
+.pb-rd-canvas.is-paused .pb-rd-live-dot {
+  animation-play-state: paused;
+}
+
+@keyframes pbRdCursorGlide {
+  0%, 100% { transform: translate(0, 0); }
+  24% { transform: translate(-54px, -28px); }
+  48% { transform: translate(-18px, -46px); }
+  74% { transform: translate(16px, -16px); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .app-frame.pb-entering *,
+  .pb-anim-fade,
+  .pb-anim-stream,
+  .pb-anim-view,
+  .pb-anim-tab,
+  .pb-anim-stage,
+  .pb-anim-drawer,
+  .pb-anim-modal,
+  .pb-anim-shade,
+  .pb-anim-pop,
+  .pb-anim-msg-in,
+  .pb-anim-expand,
+  .pb-anim-flash,
+  .pb-anim-toast,
+  .pb-typing-dots i,
+  .pb-to-ico,
+  .pb-amber-dot,
+  .pb-rd-live-dot,
+  .pb-rd-caret,
+  .pb-rd-cursor {
+    animation: none !important;
+    transition: none !important;
+  }
+}
