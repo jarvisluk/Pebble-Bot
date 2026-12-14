@@ -54,7 +54,7 @@ export function renderDesktopCanvas(ctx, targetId, compact = false) {
           <span>Pebble Agent Host — Mac Studio</span>
         </div>
         <div class="pb-rd-term">
-          <div><span class="ok">●</span> claude-opus-4 (local auth)</div>
+          <div><span class="ok">●</span> gemini-2.5-pro (local auth)</div>
           <div><span class="ok">●</span> gpt-5-codex (local auth)</div>
           <div class="dim">4 peers connected · Ed25519 PQ mTLS</div>
         </div>

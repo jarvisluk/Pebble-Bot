@@ -9,10 +9,10 @@ export const PEBBLE_PALETTE = [
 ];
 
 export const HARNESS_CATALOG = [
-  { id: 'claude', label: 'Claude Code', model: 'claude-opus-4', thinking: 'high' },
+  { id: 'gemini', label: 'Gemini CLI', model: 'gemini-2.5-pro', thinking: 'high' },
   { id: 'codex', label: 'Codex', model: 'gpt-5-codex', thinking: 'medium' },
   { id: 'opencode', label: 'OpenCode', model: 'auto', thinking: 'off' },
-  { id: 'agy', label: 'Antigravity', model: 'gemini-2.5-pro', thinking: 'high' },
+  { id: 'agy', label: 'Antigravity', model: 'gemini-2.5-flash', thinking: 'medium' },
   { id: 'dsh', label: 'DeepSeek', model: 'deepseek-r1', thinking: 'high' },
 ];
 
@@ -102,7 +102,7 @@ export function createInitialState() {
     detailOpen: false,
     createOpen: false,
     createColor: '#7aaa98',
-    createHarness: 'claude',
+    createHarness: 'gemini',
     chatSearchOpen: false,
     chatSearchQuery: '',
     ctxPopoverOpen: false,
@@ -134,7 +134,7 @@ export function createInitialState() {
       { name: 'pebble-docs', branch: 'main', synced: true },
     ],
     peers: [
-      { id: 'mac-studio', name: 'Mac Studio', role: { en: 'Primary · claude + codex', zh: '主力设备 · claude + codex' }, status: { en: 'Local', zh: '本机' }, ping: '0.4ms', local: true },
+      { id: 'mac-studio', name: 'Mac Studio', role: { en: 'Primary · gemini + codex', zh: '主力设备 · gemini + codex' }, status: { en: 'Local', zh: '本机' }, ping: '0.4ms', local: true },
       { id: 'mac-mini', name: 'Mac mini', role: { en: 'Standard · ScreenCaptureKit', zh: '常规设备 · ScreenCaptureKit' }, status: { en: 'LAN', zh: '局域网' }, ping: '2.1ms', local: false },
       { id: 'predator', name: 'predator', role: { en: 'On-Demand · Linux NVENC · StreamSSH', zh: '按需执行 · Linux NVENC · StreamSSH' }, status: { en: 'QUIC', zh: 'QUIC 穿透' }, ping: '6.4ms', local: false },
       { id: 'iphone', name: 'iPhone Air', role: { en: 'Client Only · Live Activity', zh: '仅客户端 · Live Activity' }, status: { en: 'mTLS', zh: 'mTLS' }, ping: '9.8ms', local: false },
@@ -146,8 +146,8 @@ export function createInitialState() {
         color: '#7aaa98',
         name: { en: 'Pebble', zh: 'Pebble' },
         tag: { en: 'Coordinator', zh: '总协调' },
-        harness: 'claude',
-        model: 'claude-opus-4',
+        harness: 'gemini',
+        model: 'gemini-2.5-pro',
         thinking: 'high',
         permMode: 'auto',
         time: '09:42',

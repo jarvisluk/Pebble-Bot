@@ -6,6 +6,9 @@ export function initHeroPebbleParade() {
     delete root.dataset.intro;
   };
 
+  // Always bind click-to-pop confetti on hero & lower-section BOTs (even when intro parade is skipped via URL hash)
+  bindBotClickConfetti();
+
   if (!constellation) {
     clearIntro();
     return;
@@ -109,23 +112,37 @@ export function initHeroPebbleParade() {
     animations.push(anim.finished.catch(() => {}));
   });
 
-  // Playful bonus: clicking any hero BOT pops a mini ceramic-glaze ribbon burst around it
-  items.forEach((el) => {
-    el.addEventListener('click', () => {
-      const host = document.getElementById('hero-confetti');
-      if (!host) return;
-      const hr = host.getBoundingClientRect();
-      const er = el.getBoundingClientRect();
-      spawnMiniConfettiPop(host, er.left - hr.left + er.width / 2, er.top - hr.top + er.height / 2);
-    });
-  });
-
   Promise.all(animations).then(() => {
     clearTimeout(revealTimer);
     clearTimeout(burstTimer);
     items.forEach((el) => { el.style.zIndex = ''; });
     constellation.classList.remove('is-parading');
     clearIntro();
+  });
+}
+
+let botPopBound = false;
+function bindBotClickConfetti() {
+  if (botPopBound) return;
+  botPopBound = true;
+
+  const getPopLayer = () => {
+    let layer = document.getElementById('bot-pop-layer');
+    if (!layer) {
+      layer = document.createElement('div');
+      layer.id = 'bot-pop-layer';
+      layer.setAttribute('aria-hidden', 'true');
+      layer.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:60;overflow:hidden;';
+      document.body.append(layer);
+    }
+    return layer;
+  };
+
+  document.addEventListener('click', (e) => {
+    const botEl = e.target.closest('.flock-item, .peek-bot');
+    if (!botEl) return;
+    const rect = botEl.getBoundingClientRect();
+    spawnMiniConfettiPop(getPopLayer(), rect.left + rect.width / 2, rect.top + rect.height / 2);
   });
 }
 

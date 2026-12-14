@@ -119,7 +119,7 @@ export const I18N = {
       'Bot 配置在多台设备间保持一致，可分布式驻留在最合适的机器上持续运行；对话操作、长期记忆与已注册项目自动跨端同步。',
     'card.harnesses.title': '02 · 编排 10 款现有 Harness 订阅',
     'card.harnesses.desc':
-      '统一编排 OpenCode、Claude Code、Codex 等 10 款开源与闭源 Harness，原生复用你已有的会员与 Token，告别重复付费。',
+      '统一编排 Gemini CLI、OpenCode、Codex 等 10 款开源与闭源 Harness，原生复用你已有的会员与 Token，告别重复付费。',
     'card.stage.title': '03 · 低干扰原生远程桌面',
     'card.stage.desc':
       '通过穿透与 QUIC Datagram 4K60 隧道赋予 Bot 原生桌面操作能力。优先隔离浏览器与虚拟显示、遵守键鼠让位租约，遇 2FA 自动暂停交由人工接管。',
