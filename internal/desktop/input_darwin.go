@@ -39,12 +39,13 @@ const (
 )
 
 type macNativeInputOps struct {
-	axTrusted       func() bool
-	focusedEditable func() (bool, bool)
-	postMouse       func(action int, x, y float64, button, clickCount int, flags uint64) error
-	postScroll      func(dx, dy int32, flags uint64) error
-	postKey         func(keyCode uint16, keyDown bool, flags uint64) error
-	postUnicode     func(units []uint16) error
+	axTrusted        func() bool
+	focusedEditable  func() (bool, bool)
+	postMouse        func(action int, x, y float64, button, clickCount int, flags uint64) error
+	postScroll       func(dx, dy int32, flags uint64) error
+	postKey          func(keyCode uint16, keyDown bool, flags uint64) error
+	postFlagsChanged func(keyCode uint16, flags uint64) error
+	postUnicode      func(units []uint16) error
 }
 
 var defaultMacNativeOps = macNativeInputOps{
@@ -77,6 +78,12 @@ var defaultMacNativeOps = macNativeInputOps{
 		}
 		if C.bh_input_key(C.uint16_t(keyCode), C.int(kd), C.uint64_t(flags)) != 0 {
 			return fmt.Errorf("CGEvent keyboard injection failed (keyCode=0x%x)", keyCode)
+		}
+		return nil
+	},
+	postFlagsChanged: func(keyCode uint16, flags uint64) error {
+		if C.bh_input_flags_changed(C.uint16_t(keyCode), C.uint64_t(flags)) != 0 {
+			return fmt.Errorf("CGEvent flags-changed injection failed (keyCode=0x%x)", keyCode)
 		}
 		return nil
 	},
@@ -383,12 +390,7 @@ func injectMacOSNativeInput(ctx context.Context, ev UnifiedInput) error {
 		if ev.Text == "" {
 			return nil
 		}
-		for _, chunk := range splitUTF16Chunks(ev.Text, macUnicodeChunkMax) {
-			if err := ops.postUnicode(chunk); err != nil {
-				return err
-			}
-		}
-		return nil
+		return injectMacOSNativeText(ops, ev.Text)
 
 	case "key", "keydown", "keyup":
 		return injectMacOSNativeKey(ops, kind, ev)
@@ -397,6 +399,62 @@ func injectMacOSNativeInput(ctx context.Context, ev UnifiedInput) error {
 		return fmt.Errorf("unsupported input kind %q", ev.Kind)
 	}
 	return nil
+}
+
+func injectMacOSNativeText(ops macNativeInputOps, text string) error {
+	postSpecial := func(keyCode uint16) error {
+		if err := ops.postKey(keyCode, true, 0); err != nil {
+			return err
+		}
+		return ops.postKey(keyCode, false, 0)
+	}
+	var seg strings.Builder
+	flushSeg := func() error {
+		if seg.Len() == 0 {
+			return nil
+		}
+		s := seg.String()
+		seg.Reset()
+		for _, chunk := range splitUTF16Chunks(s, macUnicodeChunkMax) {
+			if err := ops.postUnicode(chunk); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	runes := []rune(text)
+	for i := 0; i < len(runes); i++ {
+		r := runes[i]
+		switch r {
+		case '\r':
+			if err := flushSeg(); err != nil {
+				return err
+			}
+			if i+1 < len(runes) && runes[i+1] == '\n' {
+				i++
+			}
+			if err := postSpecial(0x24); err != nil {
+				return err
+			}
+		case '\n':
+			if err := flushSeg(); err != nil {
+				return err
+			}
+			if err := postSpecial(0x24); err != nil {
+				return err
+			}
+		case '\t':
+			if err := flushSeg(); err != nil {
+				return err
+			}
+			if err := postSpecial(0x30); err != nil {
+				return err
+			}
+		default:
+			seg.WriteRune(r)
+		}
+	}
+	return flushSeg()
 }
 
 func injectMacOSNativeKey(ops macNativeInputOps, kind string, ev UnifiedInput) error {
@@ -408,25 +466,35 @@ func injectMacOSNativeKey(ops macNativeInputOps, kind string, ev UnifiedInput) e
 		if !ok {
 			return fmt.Errorf("unsupported modifier key %q", ev.Key)
 		}
+		postMod := func(keyDown bool, flags uint64) error {
+			if ops.postFlagsChanged != nil {
+				return ops.postFlagsChanged(uint16(kc), flags)
+			}
+			return ops.postKey(uint16(kc), keyDown, flags)
+		}
 		globalMacInputState.mu.Lock()
 		switch kind {
 		case "keydown":
 			setModField(&globalMacInputState.heldMods, modName, true)
 			flags := macModifierFlags(mergeModifiers(globalMacInputState.heldMods, keyModifiers{Shift: ev.Shift, Ctrl: ev.Ctrl, Alt: ev.Alt, Meta: ev.Meta}))
 			globalMacInputState.mu.Unlock()
-			return ops.postKey(uint16(kc), true, flags)
+			return postMod(true, flags)
 		case "keyup":
 			setModField(&globalMacInputState.heldMods, modName, false)
 			flags := macModifierFlags(globalMacInputState.heldMods)
 			globalMacInputState.mu.Unlock()
-			return ops.postKey(uint16(kc), false, flags)
+			return postMod(false, flags)
 		default:
-			flags := macModifierFlags(globalMacInputState.heldMods)
+			held := globalMacInputState.heldMods
+			downMods := held
+			setModField(&downMods, modName, true)
+			downFlags := macModifierFlags(downMods)
+			upFlags := macModifierFlags(held)
 			globalMacInputState.mu.Unlock()
-			if err := ops.postKey(uint16(kc), true, flags); err != nil {
+			if err := postMod(true, downFlags); err != nil {
 				return err
 			}
-			return ops.postKey(uint16(kc), false, flags)
+			return postMod(false, upFlags)
 		}
 	}
 

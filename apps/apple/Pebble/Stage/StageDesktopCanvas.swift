@@ -435,6 +435,9 @@ struct StageDesktopCanvas: View {
     @State private var lastKeyboardClosedAt: Date = .distantPast
     @State private var localHintText: String = ""
     @State private var localHintTask: Task<Void, Never>? = nil
+    @State private var clipboardPullTask: Task<Void, Never>? = nil
+    @State private var lastSyncedClipboardText: String = ""
+    @State private var lastLocalPasteboardChangeCount: Int = -1
 
     private var controlClientSelfControlForTarget: Bool {
         controlClient.isRunningForTarget == target && controlClient.selfControl
@@ -682,6 +685,18 @@ struct StageDesktopCanvas: View {
             showViewOnlyAlert = false
             viewport.reset()
             stickyMods.reset()
+            clipboardPullTask?.cancel()
+            clipboardPullTask = nil
+            lastSyncedClipboardText = ""
+            lastLocalPasteboardChangeCount = -1
+        }
+        .onChange(of: controlClient.lastClipboardSeq) { _, _ in
+            guard isActive else { return }
+            let remoteText = controlClient.lastClipboardText
+            guard !remoteText.isEmpty, remoteText != lastSyncedClipboardText else { return }
+            lastSyncedClipboardText = remoteText
+            copyToClipboard(remoteText)
+            lastLocalPasteboardChangeCount = readClipboardChangeCount()
         }
         .onChange(of: controlClient.lastAckEditableSeq) { _, _ in
             guard platformIsTouch,
@@ -707,106 +722,119 @@ struct StageDesktopCanvas: View {
             draft = oldValue
             sendKeyWithSticky(key: hit.key, code: hit.code)
         }
-        .onChange(of: coordinator.fsm.lastErrorCode) { _, nextCode in
-            if nextCode == "self_control_blocked" {
-                serverFlaggedSelfControl = true
+
+        let canvasWithCoordinator = canvas
+            .onChange(of: coordinator.fsm.lastErrorCode) { _, nextCode in
+                if nextCode == "self_control_blocked" {
+                    serverFlaggedSelfControl = true
+                }
+                syncBoundState()
             }
-            syncBoundState()
-        }
-        .onChange(of: coordinator.fsm.state) { _, next in
-            syncBoundState()
-            if next == .blockedPermission && streaming {
-                streaming = false
+            .onChange(of: coordinator.fsm.state) { _, next in
+                syncBoundState()
+                if next == .blockedPermission && streaming {
+                    streaming = false
+                }
             }
-        }
-        .onChange(of: coordinator.fsm.currentTier) { _, _ in
-            syncBoundState()
-        }
-        .onChange(of: coordinator.fallbackImage) { _, img in
-            fallbackImage = img
-        }
-        .onChange(of: coordinator.frameFps) { _, nextFps in
-            frameFps = nextFps
-        }
-        .onChange(of: coordinator.fsm.lastErrorMessage) { _, _ in
-            syncBoundState()
-        }
-        .onChange(of: controlClient.selfControl) { _, sc in
-            if sc && controlClient.isRunningForTarget == target {
-                serverFlaggedSelfControl = true
+            .onChange(of: coordinator.fsm.currentTier) { _, _ in
+                syncBoundState()
             }
-        }
-        .onChange(of: controlClient.screenRecordingDenied) { _, denied in
-            if denied {
-                coordinator.notifyPermissionDenied(message: hub.t("deskScreenRecordingDenied"))
+            .onChange(of: coordinator.fallbackImage) { _, img in
+                fallbackImage = img
             }
-        }
-        .onChange(of: controlClient.targetStateSeq) { _, _ in
-            if !controlClient.targetState.isEmpty {
-                coordinator.notifyControlTargetState(
-                    state: controlClient.targetState,
-                    code: controlClient.targetStateCode,
-                    error: controlClient.targetStateError
-                )
+            .onChange(of: coordinator.frameFps) { _, nextFps in
+                frameFps = nextFps
             }
-        }
-        .onChange(of: controlClient.accessibilityDenied) { _, denied in
-            if denied {
-                accessibilityBannerDismissed = false
+            .onChange(of: coordinator.fsm.lastErrorMessage) { _, _ in
+                syncBoundState()
             }
-        }
-        .onChange(of: streaming) { _, shouldStream in
-            guard isActive, windowVisible else { return }
-            if !shouldStream {
-                if coordinator.fsm.state != .blockedPermission && coordinator.fsm.state != .paused {
+
+        let canvasWithControl = canvasWithCoordinator
+            .onChange(of: controlClient.selfControl) { _, sc in
+                if sc && controlClient.isRunningForTarget == target {
+                    serverFlaggedSelfControl = true
+                }
+            }
+            .onChange(of: controlClient.screenRecordingDenied) { _, denied in
+                if denied {
+                    coordinator.notifyPermissionDenied(message: hub.t("deskScreenRecordingDenied"))
+                }
+            }
+            .onChange(of: controlClient.targetStateSeq) { _, _ in
+                if !controlClient.targetState.isEmpty {
+                    coordinator.notifyControlTargetState(
+                        state: controlClient.targetState,
+                        code: controlClient.targetStateCode,
+                        error: controlClient.targetStateError
+                    )
+                }
+            }
+            .onChange(of: controlClient.accessibilityDenied) { _, denied in
+                if denied {
+                    accessibilityBannerDismissed = false
+                }
+            }
+            .onChange(of: streaming) { _, shouldStream in
+                guard isActive, windowVisible else { return }
+                if !shouldStream {
+                    if coordinator.fsm.state != .blockedPermission && coordinator.fsm.state != .paused {
+                        coordinator.pause()
+                    }
+                } else {
+                    if coordinator.fsm.state == .paused {
+                        coordinator.resume()
+                    } else if coordinator.fsm.state == .blockedPermission || coordinator.fsm.state == .error || coordinator.fsm.state == .disconnected {
+                        coordinator.manualRetry()
+                    }
+                }
+            }
+
+        let v2Supported = hub.supports("desktop.v2")
+        let v2HevcSupported = hub.supports("desktop.v2_hevc")
+        let hostId = hub.serverInfo?.hostId ?? ""
+        let ctrlTaskKey = "ctrl-\(target)-\(isActive)-\(windowVisible)-\(v2Supported)-\(hub.baseURL)-\(hub.authToken)"
+        let videoTaskKey = "video-\(target)-\(isActive)-\(windowVisible)-\(v2Supported)-\(v2HevcSupported)-\(hostId)-\(hub.baseURL)"
+        let stateTaskKey = "state-\(target)-\(streaming)-\(isActive)-\(windowVisible)-\(v2Supported)"
+
+        let canvasWithTasks = canvasWithControl
+            .task(id: ctrlTaskKey) {
+                guard isActive, windowVisible, hub.supports("desktop.v2"),
+                      let req = hub.makeDesktopV2ControlWSRequest(target: target) else {
+                    controlClient.disconnect()
+                    return
+                }
+                controlClient.connect(request: req, target: target)
+            }
+            .task(id: videoTaskKey) {
+                guard isActive, windowVisible else {
+                    coordinator.disconnect(clearImage: false)
+                    return
+                }
+                if streaming {
+                    coordinator.open(hub: hub, target: target, viewOnly: effectiveSelfControl)
+                } else {
+                    coordinator.bind(hub: hub, target: target, viewOnly: effectiveSelfControl)
                     coordinator.pause()
                 }
-            } else {
-                if coordinator.fsm.state == .paused {
-                    coordinator.resume()
-                } else if coordinator.fsm.state == .blockedPermission || coordinator.fsm.state == .error || coordinator.fsm.state == .disconnected {
-                    coordinator.manualRetry()
-                }
+                syncBoundState()
             }
-        }
-        .task(id: "ctrl-\(target)-\(isActive)-\(windowVisible)-\(hub.supports("desktop.v2"))-\(hub.baseURL)-\(hub.authToken)") {
-            guard isActive, windowVisible, hub.supports("desktop.v2"),
-                  let req = hub.makeDesktopV2ControlWSRequest(target: target) else {
-                controlClient.disconnect()
-                return
+            .task(id: stateTaskKey) {
+                guard isActive, windowVisible, !hub.supports("desktop.v2") else { return }
+                try? await Task.sleep(nanoseconds: 80_000_000)
+                guard !Task.isCancelled, isActive, windowVisible else { return }
+                await pollV1State()
             }
-            controlClient.connect(request: req, target: target)
-        }
-        .task(id: "video-\(target)-\(isActive)-\(windowVisible)-\(hub.supports("desktop.v2"))-\(hub.supports("desktop.v2_hevc"))-\(hub.serverInfo?.hostId ?? "")-\(hub.baseURL)") {
-            guard isActive, windowVisible else {
+            .onDisappear {
+                showViewOnlyAlert = false
+                rippleClearTask?.cancel()
+                localHintTask?.cancel()
+                viewport.reset()
+                stickyMods.reset()
                 coordinator.disconnect(clearImage: false)
-                return
+                controlClient.disconnect()
             }
-            if streaming {
-                coordinator.open(hub: hub, target: target, viewOnly: effectiveSelfControl)
-            } else {
-                coordinator.bind(hub: hub, target: target, viewOnly: effectiveSelfControl)
-                coordinator.pause()
-            }
-            syncBoundState()
-        }
-        .task(id: "state-\(target)-\(streaming)-\(isActive)-\(windowVisible)-\(hub.supports("desktop.v2"))") {
-            guard isActive, windowVisible, !hub.supports("desktop.v2") else { return }
-            try? await Task.sleep(nanoseconds: 80_000_000)
-            guard !Task.isCancelled, isActive, windowVisible else { return }
-            await pollV1State()
-        }
-        .onDisappear {
-            showViewOnlyAlert = false
-            rippleClearTask?.cancel()
-            localHintTask?.cancel()
-            viewport.reset()
-            stickyMods.reset()
-            coordinator.disconnect(clearImage: false)
-            controlClient.disconnect()
-        }
 
-        canvas
+        canvasWithTasks
             .alert(hub.t("deskSelfControlTitle"), isPresented: $showViewOnlyAlert) {
                 if let other = firstOtherTarget {
                     let otherName = (other.name?.isEmpty == false ? other.name! : other.id)
@@ -926,6 +954,7 @@ struct StageDesktopCanvas: View {
                     mapNormalizedPoint: { nx, ny in mapNormalized(nx: nx, ny: ny) },
                     onInput: { send($0) },
                     onBlur: { controlClient.sendBlur() },
+                    onFocus: { syncLocalClipboardToRemoteIfChanged(force: false) },
                     onReadOnlyTap: {
                         if effectiveSelfControl {
                             showViewOnlyAlert = true
@@ -1618,12 +1647,71 @@ struct StageDesktopCanvas: View {
         send(ev)
     }
 
+    private var isRemoteMac: Bool {
+        controlClient.platform.lowercased().contains("darwin")
+    }
+
+    private func syncLocalClipboardToRemoteIfChanged(force: Bool) {
+        guard isActive, !inputReadOnly, controlClient.connected else { return }
+        if platformIsTouch && !force { return }
+        let cc = readClipboardChangeCount()
+        if !force && cc == lastLocalPasteboardChangeCount {
+            return
+        }
+        lastLocalPasteboardChangeCount = cc
+        let clip = readClipboardString()
+        guard !clip.isEmpty else { return }
+        if !force && clip == lastSyncedClipboardText {
+            return
+        }
+        lastSyncedClipboardText = clip
+        _ = controlClient.sendClipboardSet(clip)
+    }
+
+    private func scheduleRemoteClipboardPull() {
+        guard isActive, controlClient.connected else { return }
+        clipboardPullTask?.cancel()
+        clipboardPullTask = Task {
+            try? await Task.sleep(nanoseconds: 180_000_000)
+            guard !Task.isCancelled, isActive, controlClient.connected else { return }
+            _ = controlClient.sendClipboardGet()
+        }
+    }
+
+    private func shortcutAction(for body: [String: Any]) -> String? {
+        guard let kind = (body["kind"] as? String)?.lowercased(),
+              kind == "key" || kind == "keydown" else {
+            return nil
+        }
+        let meta = (body["meta"] as? Bool) ?? false
+        let ctrl = (body["ctrl"] as? Bool) ?? false
+        let alt = (body["alt"] as? Bool) ?? false
+        let shift = (body["shift"] as? Bool) ?? false
+        guard !alt else { return nil }
+        let isPrimaryMod = isRemoteMac ? (meta && !ctrl) : (ctrl && !meta)
+        guard isPrimaryMod else { return nil }
+        let key = ((body["key"] as? String) ?? "").lowercased()
+        let code = (body["code"] as? String) ?? ""
+        if (key == "v" || code == "KeyV") && !shift {
+            return "paste"
+        }
+        if (key == "c" || code == "KeyC") && !shift {
+            return "copy"
+        }
+        if (key == "x" || code == "KeyX") && !shift {
+            return "cut"
+        }
+        return nil
+    }
+
     private func pasteLocalClipboard() {
         let clip = readClipboardString()
         guard !clip.isEmpty else {
             showLocalHint(hub.t("clipboardEmpty"))
             return
         }
+        lastSyncedClipboardText = clip
+        lastLocalPasteboardChangeCount = readClipboardChangeCount()
         _ = controlClient.sendClipboardSet(clip)
         send(["kind": "text", "text": clip])
     }
@@ -1684,7 +1772,14 @@ struct StageDesktopCanvas: View {
 
     func send(_ body: [String: Any]) {
         guard isActive, !inputReadOnly else { return }
+        let clipAction = shortcutAction(for: body)
+        if clipAction == "paste" {
+            syncLocalClipboardToRemoteIfChanged(force: true)
+        }
         if controlClient.sendInput(body) {
+            if clipAction == "copy" || clipAction == "cut" {
+                scheduleRemoteClipboardPull()
+            }
             return
         }
         if streamCtrl.connected && !streamCtrl.isV2Mode {

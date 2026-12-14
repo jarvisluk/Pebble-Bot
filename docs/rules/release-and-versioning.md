@@ -60,7 +60,7 @@ make version-sync
 
 # 根据 Conventional Commits 预览下一次应升的版本号与自动发版进度（不修改文件）
 make version-plan
-python3 scripts/version.py plan --auto-release-threshold 10 --json
+python3 scripts/version.py plan --auto-release-threshold 30 --json
 
 # 本地开发单调递增版本号（默认 patch，同步全端 version 文件；可选 BUMP=minor 或 BUMP_ARGS="--raise-compat"）
 make bump
@@ -93,10 +93,10 @@ make bump BUMP=minor BUMP_ARGS="--raise-compat"
 | `docs:` / `chore:` / `refactor:` / `style:` / `test:` / `ci:` / `build:` | **不触发** | **不触发** | **否** | 静默跳过，不计入自动发版次数 |
 | 提交含 `[skip release]` / `[no-release]` | **跳过该提交** | **跳过该提交** | **否** | 显式排除触发发版与计数 |
 
-- **达阈值自动发版（默认 `10` 次）**：
-  - 当 `releasableCount >= AUTO_RELEASE_THRESHOLD`（默认 `10`，可在 GitHub 仓库 `Settings → Secrets and variables → Actions → Variables` 新建 `AUTO_RELEASE_THRESHOLD` 覆盖；设为 `0` 可关闭自动发版、仅保留人工合并 Release PR）时，工作流自动在 `main` 上同步版本号与 `CHANGELOG.md`、提交 `chore(release): vX.Y.Z`、先推送 `main` 再推送附注 tag `vX.Y.Z`（若检测到并发推送则让位给队列中最新 run，绝不推孤儿 tag；若受分支保护拒绝直推则自动回退到 Release PR），自动关闭旧的 `release-pr/main` PR，并直接通过 `workflow_call` 调用 [`.github/workflows/release.yml`](../../.github/workflows/release.yml) 完成全端签名打包、GitHub Release 发布与 `update-manifest` 更新。
+- **达阈值自动发版（默认 `30` 次）**：
+  - 当 `releasableCount >= AUTO_RELEASE_THRESHOLD`（默认 `30`，可在 GitHub 仓库 `Settings → Secrets and variables → Actions → Variables` 新建 `AUTO_RELEASE_THRESHOLD` 覆盖；设为 `0` 可关闭自动发版、仅保留人工合并 Release PR）时，工作流自动在 `main` 上同步版本号与 `CHANGELOG.md`、提交 `chore(release): vX.Y.Z`、先推送 `main` 再推送附注 tag `vX.Y.Z`（若检测到并发推送则让位给队列中最新 run，绝不推孤儿 tag；若受分支保护拒绝直推则自动回退到 Release PR），自动关闭旧的 `release-pr/main` PR，并直接通过 `workflow_call` 调用 [`.github/workflows/release.yml`](../../.github/workflows/release.yml) 完成全端签名打包、GitHub Release 发布与 `update-manifest` 更新。
 - **未达阈值维护滚动 Release PR（支持提前手动合并）**：
-  - 当 `releasableCount < AUTO_RELEASE_THRESHOLD` 时，工作流维护唯一滚动 PR（分支 `release-pr/main`，标题 `chore(release): vX.Y.Z`），在 PR 描述中展示当前累计进度（如 `6 / 10 releasable commits`）；如需提前发版，直接合并该 PR（或在 GitHub Actions 手动运行 `Auto Release` 并勾选 `auto_release: true`）即可立即打 tag 并触发全端发布。
+  - 当 `releasableCount < AUTO_RELEASE_THRESHOLD` 时，工作流维护唯一滚动 PR（分支 `release-pr/main`，标题 `chore(release): vX.Y.Z`），在 PR 描述中展示当前累计进度（如 `6 / 30 releasable commits`）；如需提前发版，直接合并该 PR（或在 GitHub Actions 手动运行 `Auto Release` 并勾选 `auto_release: true`）即可立即打 tag 并触发全端发布。
 - **前置仓库开关（一次性配置）**：需在 GitHub 仓库 `Settings → Actions → General → Workflow permissions` 勾选 **Allow GitHub Actions to create and approve pull requests**，否则工作流无法在未达阈值时创建 Release PR。
 - **日常开发构建识别**：Go 后端通过 `-ldflags` 注入 `BuildCommit`（暴露于 `ServerInfo.commit`），Apple / Android 客户端在「设置 → 关于」中展示应用版本号、构建号与短 Commit SHA（例如 `0.2.0 (2 · 0c8a702c)`），Web 端同步展示客户端版本与含短 Commit SHA 的服务端版本，无需为了区分本地真机包而频繁切正式版。
 
@@ -166,7 +166,7 @@ git push origin main v0.2.0
 
 | 名称 | 类型 | 用途 |
 |---|---|---|
-| `AUTO_RELEASE_THRESHOLD` | Repository Variable（可选，默认 `10`） | 距上次 `v*` tag 累计多少次可发布提交后自动发布 GitHub Release；设为 `0` 可关闭自动发版、仅保留 Release PR |
+| `AUTO_RELEASE_THRESHOLD` | Repository Variable（可选，默认 `30`） | 距上次 `v*` tag 累计多少次可发布提交后自动发布 GitHub Release；设为 `0` 可关闭自动发版、仅保留 Release PR |
 | `APPLE_DEVELOPER_ID_CERT_P12` | Secret | Base64 编码的 `Developer ID Application` `.p12` 证书 |
 | `APPLE_DEVELOPER_ID_CERT_PASSWORD` | Secret | `.p12` 证书导出密码 |
 | `APPLE_NOTARY_KEY_BASE64` / `APPLE_NOTARY_KEY_ID` / `APPLE_NOTARY_ISSUER_ID` | Secret | App Store Connect API Key（推荐用于 macOS 公证） |

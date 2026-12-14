@@ -26,7 +26,7 @@ struct DesktopView: View {
     @State private var streaming = true
     @State private var streamMode: StageDesktopCanvas.StreamMode = .wsHEVC
     @State private var sessionState: DesktopSessionState = .disconnected
-    @State private var captureShortcuts = false
+    @State private var captureShortcuts = true
     @State private var fallbackImage: PlatformImage?
     @State private var frameFps = 0
     @State private var error = ""

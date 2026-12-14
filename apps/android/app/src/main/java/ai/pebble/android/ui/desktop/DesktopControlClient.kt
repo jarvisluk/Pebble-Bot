@@ -272,6 +272,9 @@ fun buildControlBlurJson(): String = """{"type":"blur"}"""
 fun buildControlPingJson(tsMs: Long): String =
     mapToJsonObject(mapOf("type" to "ping", "ts" to tsMs)).toString()
 
+fun buildControlClipboardGetJson(id: Long): String =
+    mapToJsonObject(mapOf("type" to "clipboard_get", "id" to id)).toString()
+
 fun buildControlClipboardSetJson(id: Long, text: String): String =
     mapToJsonObject(mapOf("type" to "clipboard_set", "id" to id, "text" to text)).toString()
 
@@ -293,6 +296,10 @@ class DesktopControlClient {
     var screenOwnerClientName by mutableStateOf("")
         private set
     var accessibilityDenied by mutableStateOf(false)
+        private set
+    var lastClipboardText by mutableStateOf("")
+        private set
+    var lastClipboardSeq by mutableStateOf(0L)
         private set
     var screenRecordingDenied by mutableStateOf(false)
         private set
@@ -427,6 +434,12 @@ class DesktopControlClient {
             ws
         } ?: return
         socket.send(buildControlBlurJson())
+    }
+
+    fun sendClipboardGet(): Boolean {
+        val socket = synchronized(stateLock) { ws } ?: return false
+        val id = nextInputId.incrementAndGet()
+        return socket.send(buildControlClipboardGetJson(id))
     }
 
     fun sendClipboardSet(text: String): Boolean {
@@ -744,6 +757,9 @@ class DesktopControlClient {
                     inputWarningCode = code
                     inputWarningMessage = msg.error
                     controlHolderName = msg.ownerClientName.ifBlank { screenOwnerClientName }
+                } else if (msg.ok && msg.text.isNotEmpty()) {
+                    lastClipboardText = msg.text
+                    lastClipboardSeq += 1L
                 }
             }
             is DesktopControlMessage.Pong,

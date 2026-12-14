@@ -42,6 +42,8 @@ final class DesktopControlClient {
     var lastInputErrorSeq: Int = 0
     var lastAckEditable: Bool = false
     var lastAckEditableSeq: Int = 0
+    var lastClipboardText: String = ""
+    var lastClipboardSeq: Int = 0
 
     @ObservationIgnored private var task: URLSessionWebSocketTask?
     @ObservationIgnored private var taskDelegate: HubWebSocketTaskDelegate?
@@ -157,6 +159,15 @@ final class DesktopControlClient {
         moveFlushTask = nil
         guard connected, task != nil else { return }
         sendControlJSON(["type": "blur"])
+    }
+
+    @discardableResult
+    func sendClipboardGet() -> Bool {
+        guard connected, task != nil else { return false }
+        let id = nextInputId
+        nextInputId += 1
+        sendControlJSON(["type": "clipboard_get", "id": id])
+        return true
     }
 
     @discardableResult
@@ -434,6 +445,9 @@ final class DesktopControlClient {
                 let msg = (obj["error"] as? String) ?? ""
                 let owner = (obj["ownerClientName"] as? String) ?? ""
                 recordInputError(code: code, message: msg, ownerName: owner)
+            } else if let text = obj["text"] as? String {
+                lastClipboardText = text
+                lastClipboardSeq += 1
             }
 
         case "target_state":

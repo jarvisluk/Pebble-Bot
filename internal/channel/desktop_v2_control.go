@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"os/exec"
 	"runtime"
 	"strconv"
@@ -17,6 +18,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/coder/websocket"
 
@@ -545,11 +547,10 @@ func (s *HTTPServer) localClipboardSet(ctx context.Context, eng *desktop.Engine,
 }
 
 func readLocalClipboardText(ctx context.Context, extraEnv []string) (string, error) {
+	env := desktop.ResolveClipboardEnv(extraEnv)
 	runCmd := func(name string, args ...string) (string, error) {
 		cmd := exec.CommandContext(ctx, name, args...)
-		if len(extraEnv) > 0 {
-			cmd.Env = extraEnv
-		}
+		cmd.Env = env
 		var out bytes.Buffer
 		cmd.Stdout = &limitedWriter{w: &out, rem: v2MaxClipboardBytes}
 		if err := cmd.Run(); err != nil {
@@ -561,16 +562,32 @@ func readLocalClipboardText(ctx context.Context, extraEnv []string) (string, err
 	case "darwin":
 		return runCmd("/usr/bin/pbpaste")
 	case "linux":
-		if _, err := exec.LookPath("wl-paste"); err == nil {
-			if txt, rerr := runCmd("wl-paste", "--no-newline"); rerr == nil {
-				return txt, nil
+		hasWayland := false
+		for _, kv := range env {
+			if strings.HasPrefix(kv, "WAYLAND_DISPLAY=") && len(kv) > len("WAYLAND_DISPLAY=") {
+				hasWayland = true
+				break
+			}
+		}
+		if hasWayland {
+			if _, err := exec.LookPath("wl-paste"); err == nil {
+				if txt, rerr := runCmd("wl-paste", "--no-newline"); rerr == nil {
+					return txt, nil
+				}
 			}
 		}
 		if _, err := exec.LookPath("xclip"); err == nil {
-			return runCmd("xclip", "-o", "-selection", "clipboard")
+			if txt, rerr := runCmd("xclip", "-o", "-selection", "clipboard"); rerr == nil {
+				return txt, nil
+			}
 		}
 		if _, err := exec.LookPath("xsel"); err == nil {
 			return runCmd("xsel", "--clipboard", "--output")
+		}
+		return "", errors.New("clipboard tool not available on this host")
+	case "windows":
+		if _, err := exec.LookPath("powershell"); err == nil {
+			return runCmd("powershell", "-NoProfile", "-Command", "[Console]::OutputEncoding = [Text.Encoding]::UTF8; Get-Clipboard -Raw")
 		}
 		return "", errors.New("clipboard tool not available on this host")
 	default:
@@ -579,33 +596,66 @@ func readLocalClipboardText(ctx context.Context, extraEnv []string) (string, err
 }
 
 func writeLocalClipboardText(ctx context.Context, extraEnv []string, text string) error {
-	runCmd := func(name string, args ...string) error {
+	env := desktop.ResolveClipboardEnv(extraEnv)
+	runCmd := func(detachOutput bool, name string, args ...string) error {
 		cmd := exec.CommandContext(ctx, name, args...)
-		if len(extraEnv) > 0 {
-			cmd.Env = extraEnv
-		}
+		cmd.Env = env
 		cmd.Stdin = strings.NewReader(text)
+		if detachOutput {
+			if devNull, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0); err == nil {
+				defer devNull.Close()
+				cmd.Stdout = devNull
+				cmd.Stderr = devNull
+			}
+		}
 		return cmd.Run()
 	}
 	switch runtime.GOOS {
 	case "darwin":
-		return runCmd("/usr/bin/pbcopy")
+		return runCmd(false, "/usr/bin/pbcopy")
 	case "linux":
-		if _, err := exec.LookPath("wl-copy"); err == nil {
-			if werr := runCmd("wl-copy"); werr == nil {
+		hasWayland := false
+		for _, kv := range env {
+			if strings.HasPrefix(kv, "WAYLAND_DISPLAY=") && len(kv) > len("WAYLAND_DISPLAY=") {
+				hasWayland = true
+				break
+			}
+		}
+		if hasWayland {
+			if _, err := exec.LookPath("wl-copy"); err == nil {
+				if werr := runCmd(true, "wl-copy"); werr == nil {
+					return nil
+				}
+			}
+		}
+		if _, err := exec.LookPath("xsel"); err == nil {
+			if werr := runCmd(true, "xsel", "--clipboard", "--input"); werr == nil {
 				return nil
 			}
 		}
 		if _, err := exec.LookPath("xclip"); err == nil {
-			return runCmd("xclip", "-i", "-selection", "clipboard")
+			return runCmd(true, "xclip", "-i", "-selection", "clipboard")
 		}
-		if _, err := exec.LookPath("xsel"); err == nil {
-			return runCmd("xsel", "--clipboard", "--input")
+		return errors.New("clipboard tool not available on this host")
+	case "windows":
+		if _, err := exec.LookPath("powershell"); err == nil {
+			return runCmd(false, "powershell", "-NoProfile", "-Command", "[Console]::InputEncoding = [Text.Encoding]::UTF8; $input | Set-Clipboard")
 		}
 		return errors.New("clipboard tool not available on this host")
 	default:
 		return errors.New("clipboard write is not supported on this platform")
 	}
+}
+
+func truncateUTF8Bytes(s string, maxBytes int) string {
+	if maxBytes <= 0 || len(s) <= maxBytes {
+		return s
+	}
+	n := maxBytes
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
 }
 
 type limitedWriter struct {
@@ -1129,7 +1179,7 @@ func (s *HTTPServer) serveLocalDesktopV2ControlWS(
 				continue
 			}
 			if len(txt) > v2MaxClipboardBytes {
-				txt = txt[:v2MaxClipboardBytes]
+				txt = truncateUTF8Bytes(txt, v2MaxClipboardBytes)
 			}
 			_ = writeJSONMsg(V2ClipboardDataMsg{
 				Type: "clipboard_data",
