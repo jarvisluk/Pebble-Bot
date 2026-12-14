@@ -227,6 +227,24 @@ class LiveTurnsAndComposerTest {
     }
 
     @Test
+    fun botTaskCanAcceptMessagesMatchesKindAndLifecycle() {
+        assertTrue(BotTask(id = "t1", botId = "b1", kind = "worker", status = "running").canAcceptMessages)
+        assertTrue(BotTask(id = "t2", botId = "b1", kind = "worker", status = "completed").canAcceptMessages)
+        assertTrue(BotTask(id = "t3", botId = "b1", kind = "worker", status = "failed").canAcceptMessages)
+        assertFalse(BotTask(id = "t4", botId = "b1", kind = "worker", status = "cancelled").canAcceptMessages)
+
+        assertTrue(BotTask(id = "d1", botId = "b1", kind = "desktop", status = "running").canAcceptMessages)
+        assertTrue(BotTask(id = "d2", botId = "b1", kind = "desktop", status = "queued").canAcceptMessages)
+        assertTrue(BotTask(id = "d3", botId = "b1", kind = "desktop", status = "waiting_takeover").canAcceptMessages)
+        assertFalse(BotTask(id = "d4", botId = "b1", kind = "desktop", status = "completed").canAcceptMessages)
+        assertFalse(BotTask(id = "d5", botId = "b1", kind = "desktop", status = "failed").canAcceptMessages)
+        assertFalse(BotTask(id = "d6", botId = "b1", kind = "desktop", status = "cancelled").canAcceptMessages)
+
+        assertFalse(BotTask(id = "r1", botId = "b1", kind = "routine", status = "running").canAcceptMessages)
+        assertFalse(BotTask(id = "r2", botId = "b1", kind = "routine", status = "completed").canAcceptMessages)
+    }
+
+    @Test
     fun insertImageTokensAtCursorAndFileDetectionWork() {
         val (t1, c1) = insertImageTokensAtCursor("", 0, 0, startIndex = 1, count = 1)
         assertEquals("[Image #1] ", t1)

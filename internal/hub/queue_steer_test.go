@@ -548,3 +548,152 @@ func TestQueueKindsEditGuardAndSteerBotReadStatus(t *testing.T) {
 		return ok && m.Steered && m.BotReadAt != ""
 	})
 }
+
+func TestDesktopTaskRunningSteerQueueAndRejectFinished(t *testing.T) {
+	t.Parallel()
+	release := make(chan struct{})
+	started := make(chan string, 8)
+	th := &steerTestHarness{
+		kind:          "desksteer",
+		supportsSteer: true,
+		startedCh:     started,
+		releaseCh:     release,
+	}
+	h, _ := newQueueSteerTestHub(t, th, config.RunningSendModeSteer)
+
+	tk, err := h.SpawnTask(context.Background(), TaskSpawnRequest{
+		BotID:          "alpha",
+		Kind:           state.TaskKindDesktop,
+		Title:          "Gemini: Connect MCP",
+		Prompt:         "Connect Gemini Workspace MCP in desktop app",
+		Harness:        th.Kind(),
+		PermissionMode: config.PermissionModeAuto,
+		MCPRole:        "computer_use",
+		Delivery:       state.TaskDeliverySilent,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for desktop task turn start")
+	}
+
+	runningSnap, err := h.GetTask(tk.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !runningSnap.SupportsSteer {
+		t.Fatalf("expected running desktop task SupportsSteer=true, got %+v", runningSnap)
+	}
+
+	_, steerRec, err := h.SendToTaskWithReceipt(context.Background(), tk.ID, "look at the top right button", TaskSendOptions{Mode: DeliveryModeSteer})
+	if err != nil {
+		t.Fatalf("desktop task steer failed: %v", err)
+	}
+	if steerRec.AppliedMode != AppliedDeliverySteered {
+		t.Fatalf("desktop task steer appliedMode=%q, want %q", steerRec.AppliedMode, AppliedDeliverySteered)
+	}
+
+	_, qRec, err := h.SendToTaskWithReceipt(context.Background(), tk.ID, "verify connection status", TaskSendOptions{Mode: DeliveryModeQueue})
+	if err != nil {
+		t.Fatalf("desktop task queue failed: %v", err)
+	}
+	if qRec.AppliedMode != AppliedDeliveryQueued || qRec.QueueItemID == 0 {
+		t.Fatalf("desktop task queue receipt=%+v", qRec)
+	}
+
+	queuedSnap, err := h.GetTask(tk.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if queuedSnap.Queued != 1 || len(queuedSnap.QueuedItems) != 1 || queuedSnap.QueuedItems[0].Text != "verify connection status" {
+		t.Fatalf("expected hydrated desktop queue state, got %+v", queuedSnap)
+	}
+
+	close(release)
+	waitCondition(t, 4*time.Second, "desktop task completed after queued follow-up", func() bool {
+		tNow, _ := h.GetTask(tk.ID)
+		return tNow.Status == state.TaskStatusCompleted
+	})
+
+	th.mu.Lock()
+	steeredCopy := append([]string(nil), th.steered...)
+	promptsCopy := append([]string(nil), th.prompts...)
+	th.mu.Unlock()
+
+	if len(steeredCopy) != 1 || steeredCopy[0] != "look at the top right button" {
+		t.Fatalf("desktop steered=%v, want [look at the top right button]", steeredCopy)
+	}
+	if len(promptsCopy) < 2 {
+		t.Fatalf("expected 2 desktop turns, got %d: %v", len(promptsCopy), promptsCopy)
+	}
+	if !strings.Contains(promptsCopy[1], "Connect Gemini Workspace MCP in desktop app") ||
+		!strings.Contains(promptsCopy[1], "verify connection status") {
+		t.Fatalf("expected desktop follow-up prompt to include original goal and user instruction, got %q", promptsCopy[1])
+	}
+
+	finishedSnap, err := h.GetTask(tk.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if finishedSnap.SupportsSteer {
+		t.Fatalf("expected finished desktop task SupportsSteer=false")
+	}
+	if _, err := h.SendToTask(context.Background(), tk.ID, "after finish"); err == nil {
+		t.Fatal("expected SendToTask on finished desktop task to be rejected")
+	}
+}
+
+func TestDesktopTaskFailedClearsQueuedDeliveries(t *testing.T) {
+	t.Parallel()
+	turnStarted := make(chan struct{})
+	releaseTurn := make(chan struct{})
+	th := &taskTestHarness{
+		kind: "deskfail",
+		fn: func(_ context.Context, _ harness.RunOptions) (*harness.TurnResult, error) {
+			close(turnStarted)
+			<-releaseTurn
+			return nil, errors.New("synthetic desktop failure")
+		},
+	}
+	h, store := newTaskTestHub(t, th, nil)
+
+	tk, err := h.SpawnTask(context.Background(), TaskSpawnRequest{
+		BotID:          "ops",
+		Kind:           state.TaskKindDesktop,
+		Title:          "Failing Desktop",
+		Prompt:         "click button",
+		Harness:        th.Kind(),
+		PermissionMode: config.PermissionModeAuto,
+		MCPRole:        "computer_use",
+		Delivery:       state.TaskDeliverySilent,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-turnStarted:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for desktop turn start")
+	}
+
+	if _, err := h.SendToTaskWithOptions(context.Background(), tk.ID, "queued hint", TaskSendOptions{Mode: DeliveryModeQueue}); err != nil {
+		t.Fatalf("SendToTask queue on running desktop: %v", err)
+	}
+	close(releaseTurn)
+
+	waitCondition(t, 4*time.Second, "desktop task failed", func() bool {
+		tNow, _ := h.GetTask(tk.ID)
+		return tNow.Status == state.TaskStatusFailed
+	})
+
+	pending, err := store.ListPendingDeliveries(state.DeliveryTargetTask, tk.ID, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pending) != 0 {
+		t.Fatalf("expected failed desktop task pending deliveries cleared, got %d", len(pending))
+	}
+}

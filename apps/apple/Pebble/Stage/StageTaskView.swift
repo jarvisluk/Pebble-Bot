@@ -4,6 +4,7 @@ struct StageTaskView: View {
     @Environment(HubStore.self) private var hub
     @Environment(Router.self) private var router
     @Environment(\.palette) private var p
+    @Environment(\.hubCompact) private var compact
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
@@ -450,9 +451,6 @@ struct StageTaskView: View {
                 let hasHiddenEarlier = startIdx > 0
                 ScrollView(.vertical) {
                     VStack(alignment: .leading, spacing: 16) {
-                        if !err.isEmpty {
-                            StatusText(text: err)
-                        }
                         worktreeFeedbackBanner(inForm: false)
                         if hasHiddenEarlier {
                             HStack {
@@ -912,63 +910,77 @@ struct StageTaskView: View {
                     isExpandingHistory = false
                 }
                 .hubFloatingComposerBar(fadeColor: inWideStage ? p.card : p.page) {
-                    if t?.status != "cancelled" {
-                        ChatComposerView(
-                            botId: botId,
-                            name: displayName,
-                            isBusy: running,
-                            inDesktopSidebar: inWideStage,
-                            pal: subPal,
-                            commands: commands,
-                            pendingDrop: pendingDrop,
-                            sendErr: $err,
-                            runtimeOverride: runtimeOverride,
-                            draftKeyOverride: HubStore.taskDraftKey(taskId),
-                            placeholderOverride: hub.t("subBotComposerPh", ["name": displayName]),
-                            openSettingsTrigger: openSettingsTrigger,
-                            supportsSteerOverride: t?.supportsSteer == true,
-                            queuedCountOverride: t?.queued ?? 0,
-                            queueHeldOverride: t?.queueHeld == true,
-                            queuedItemsOverride: t?.queuedItems ?? [],
-                            onCustomSend: { text, mediaIds, mode in
-                                let updated = try await hub.sendToTask(taskId, message: text, mediaIds: mediaIds, mode: mode)
-                                fallbackTask = updated
-                                await refreshEventsIncremental()
-                            },
-                            onCustomStop: {
-                                let updated = try await hub.cancelTask(taskId)
-                                fallbackTask = updated
-                                await refreshEventsIncremental()
-                            },
-                            onCustomResumeQueue: {
-                                let updated = try await hub.resumeTaskQueue(taskId)
-                                fallbackTask = updated
-                                await refreshEventsIncremental()
-                            },
-                            onCustomSteerQueueItem: { itemId in
-                                let updated = try await hub.steerTaskQueueItem(taskId, itemId: itemId)
-                                fallbackTask = updated
-                                await refreshEventsIncremental()
-                            },
-                            onCustomEditQueueItem: { itemId, text in
-                                let updated = try await hub.updateTaskQueueItem(taskId, itemId: itemId, text: text)
-                                fallbackTask = updated
-                            },
-                            onCustomDeleteQueueItem: { itemId in
-                                let updated = try await hub.deleteTaskQueueItem(taskId, itemId: itemId)
-                                fallbackTask = updated
-                            },
-                            onCustomUpdateRuntime: { patch in
-                                let updated = try await hub.updateTask(taskId, patch)
-                                fallbackTask = updated
-                            },
-                            onWillSend: {
-                                scrollCtl.cancelJumpToLatest()
-                                scrollCtl.isPinnedToBottom = true
-                                scrollCtl.isUserScrolling = false
-                                awayFromBottom = false
+                    let canCompose = t?.canAcceptMessages == true
+                    let showErrBanner = !err.isEmpty
+                    if showErrBanner || canCompose {
+                        VStack(spacing: 6) {
+                            if showErrBanner {
+                                StatusText(text: err)
+                                    .frame(maxWidth: ChatThreadMetrics.maxContentWidth, alignment: .leading)
+                                    .padding(.horizontal, ChatThreadMetrics.horizontalPadding(compact: compact, inSidebar: inWideStage))
+                                    .padding(.top, 6)
+                                    .padding(.bottom, canCompose ? 0 : 8)
                             }
-                        )
+                            if canCompose {
+                                ChatComposerView(
+                                    botId: botId,
+                                    name: displayName,
+                                    isBusy: running,
+                                    inDesktopSidebar: inWideStage,
+                                    pal: subPal,
+                                    commands: commands,
+                                    pendingDrop: pendingDrop,
+                                    sendErr: $err,
+                                    runtimeOverride: runtimeOverride,
+                                    draftKeyOverride: HubStore.taskDraftKey(taskId),
+                                    placeholderOverride: hub.t("subBotComposerPh", ["name": displayName]),
+                                    openSettingsTrigger: openSettingsTrigger,
+                                    supportsSteerOverride: t?.supportsSteer == true,
+                                    queuedCountOverride: t?.queued ?? 0,
+                                    queueHeldOverride: t?.queueHeld == true,
+                                    queuedItemsOverride: t?.queuedItems ?? [],
+                                    onCustomSend: { text, mediaIds, mode in
+                                        let updated = try await hub.sendToTask(taskId, message: text, mediaIds: mediaIds, mode: mode)
+                                        fallbackTask = updated
+                                        await refreshEventsIncremental()
+                                    },
+                                    onCustomStop: {
+                                        let updated = try await hub.cancelTask(taskId)
+                                        fallbackTask = updated
+                                        await refreshEventsIncremental()
+                                    },
+                                    onCustomResumeQueue: {
+                                        let updated = try await hub.resumeTaskQueue(taskId)
+                                        fallbackTask = updated
+                                        await refreshEventsIncremental()
+                                    },
+                                    onCustomSteerQueueItem: { itemId in
+                                        let updated = try await hub.steerTaskQueueItem(taskId, itemId: itemId)
+                                        fallbackTask = updated
+                                        await refreshEventsIncremental()
+                                    },
+                                    onCustomEditQueueItem: { itemId, text in
+                                        let updated = try await hub.updateTaskQueueItem(taskId, itemId: itemId, text: text)
+                                        fallbackTask = updated
+                                    },
+                                    onCustomDeleteQueueItem: { itemId in
+                                        let updated = try await hub.deleteTaskQueueItem(taskId, itemId: itemId)
+                                        fallbackTask = updated
+                                    },
+                                    onCustomUpdateRuntime: { patch in
+                                        let updated = try await hub.updateTask(taskId, patch)
+                                        fallbackTask = updated
+                                    },
+                                    onWillSend: {
+                                        scrollCtl.cancelJumpToLatest()
+                                        scrollCtl.isPinnedToBottom = true
+                                        scrollCtl.isUserScrolling = false
+                                        awayFromBottom = false
+                                    }
+                                )
+                            }
+                        }
+                        .frame(maxWidth: .infinity)
                     }
                 }
             }
@@ -976,11 +988,12 @@ struct StageTaskView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(inWideStage ? p.card : p.page)
         .hubDropAttachments(isTargeted: $stageDropTargeted) { urls in
+            guard task?.canAcceptMessages == true else { return }
             let seq = (pendingDrop?.seq ?? 0) + 1
             pendingDrop = (seq, urls)
         }
         .overlay {
-            if stageDropTargeted {
+            if stageDropTargeted && (task?.canAcceptMessages == true) {
                 Text(hub.t("dropFilesHint"))
                     .font(AppFont.font(.body, weight: .medium))
                     .foregroundStyle(subPal.accent)

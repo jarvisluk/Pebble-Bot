@@ -1501,6 +1501,13 @@
   overflow-y: auto;
   scroll-padding-bottom: calc(var(--composer-h, 88px) + 16px);
 }
+.subchat-err-bar {
+  width: 100%;
+  max-width: 780px;
+  margin: 0 auto;
+  padding: 8px 24px 12px;
+  flex: none;
+}
 .subchat-inner {
   width: 100%;
   max-width: 780px;

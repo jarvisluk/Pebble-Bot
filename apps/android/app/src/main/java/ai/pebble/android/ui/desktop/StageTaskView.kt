@@ -855,7 +855,7 @@ internal fun StageTaskView(
 
         HorizontalDivider(thickness = 0.5.dp, color = p.s2)
 
-        val showComposer = task != null && task.status != "cancelled"
+        val showComposer = task != null && task.canAcceptMessages
         val floatComposer = showComposer && !inWideStage
         var dragTargeted by remember(botId, taskId) { mutableStateOf(false) }
         val dropActivity = remember(context) { context.findActivity() }
@@ -885,7 +885,7 @@ internal fun StageTaskView(
                 .imePadding()
                 .dragAndDropTarget(
                     shouldStartDragAndDrop = { event ->
-                        event.mimeTypes().isNotEmpty() || event.toAndroidDragEvent().clipDescription != null
+                        showComposer && (event.mimeTypes().isNotEmpty() || event.toAndroidDragEvent().clipDescription != null)
                     },
                     target = dndTarget,
                 ),
@@ -914,7 +914,6 @@ internal fun StageTaskView(
                             ),
                         verticalArrangement = Arrangement.spacedBy(16.dp),
                     ) {
-                    if (err.isNotEmpty()) StatusTextBanner(err)
                     if (landConflicts.isNotEmpty()) {
                         WorktreeLandConflictBanner(
                             store = store,
@@ -1407,6 +1406,11 @@ internal fun StageTaskView(
                         pal = subPal,
                         compact = false,
                         inDesktopSidebar = true,
+                        topDock = if (err.isNotEmpty()) {
+                            { StatusTextBanner(err) }
+                        } else {
+                            null
+                        },
                         textFieldState = textFieldState,
                         sending = sending,
                         showStop = showStop,
@@ -1485,6 +1489,19 @@ internal fun StageTaskView(
                     )
                 }
             }
+            if (!showComposer && err.isNotEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(bgColor)
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Box(modifier = Modifier.widthIn(max = 760.dp).fillMaxWidth()) {
+                        StatusTextBanner(err)
+                    }
+                }
+            }
             }
 
             if (floatComposer && task != null) {
@@ -1496,6 +1513,11 @@ internal fun StageTaskView(
                     pal = subPal,
                     compact = true,
                     inDesktopSidebar = false,
+                    topDock = if (err.isNotEmpty()) {
+                        { StatusTextBanner(err) }
+                    } else {
+                        null
+                    },
                     textFieldState = textFieldState,
                     sending = sending,
                     showStop = showStop,

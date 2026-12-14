@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   blockedTasksForDock,
+  canSendToTask,
   formatCloneAttributionLabel,
   formatTaskPlacement,
   isRippleIdle,
@@ -101,6 +102,24 @@ test('task status predicates and tones classify all lifecycle states', () => {
   assert.equal(taskStatusTone('cancelled'), 'bad');
   assert.equal(taskStatusTone('queued'), 'busy');
   assert.equal(taskStatusTone(undefined), 'busy');
+});
+
+test('canSendToTask allows worker follow-ups, active desktop steer/queue, and blocks finished desktop or routine tasks', () => {
+  assert.equal(canSendToTask(null), false);
+  assert.equal(canSendToTask({ kind: 'worker', status: 'running' }), true);
+  assert.equal(canSendToTask({ kind: 'worker', status: 'completed' }), true);
+  assert.equal(canSendToTask({ kind: 'worker', status: 'failed' }), true);
+  assert.equal(canSendToTask({ kind: 'worker', status: 'cancelled' }), false);
+
+  assert.equal(canSendToTask({ kind: 'desktop', status: 'running' }), true);
+  assert.equal(canSendToTask({ kind: 'desktop', status: 'queued' }), true);
+  assert.equal(canSendToTask({ kind: 'desktop', status: 'waiting_takeover' }), true);
+  assert.equal(canSendToTask({ kind: 'desktop', status: 'completed' }), false);
+  assert.equal(canSendToTask({ kind: 'desktop', status: 'failed' }), false);
+  assert.equal(canSendToTask({ kind: 'desktop', status: 'cancelled' }), false);
+
+  assert.equal(canSendToTask({ kind: 'routine', status: 'running' }), false);
+  assert.equal(canSendToTask({ kind: 'routine', status: 'completed' }), false);
 });
 
 test('taskElapsedMs handles recorded durations, terminal timestamps, running clocks, and invalid dates', () => {

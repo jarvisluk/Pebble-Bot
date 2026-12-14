@@ -70,6 +70,7 @@ import {
   formatStamp,
 } from '../../lib/theme';
 import {
+  canSendToTask,
   formatTaskPlacement,
   isSubBotRunning,
   isTaskActive,
@@ -318,6 +319,7 @@ export const StageTaskPane: React.FC<StageTaskPaneProps> = ({
 
   const active = Boolean(task && isTaskActive(task.status));
   const running = Boolean(task && isSubBotRunning(task.status));
+  const canCompose = canSendToTask(task);
   const hasActiveWorktree = Boolean(
     task && task.isolation === 'worktree' && Boolean(task.worktreePath)
   );
@@ -1547,13 +1549,13 @@ export const StageTaskPane: React.FC<StageTaskPaneProps> = ({
           ref={chatColRef}
           className={`chat-col${dragging ? ' dragging' : ''}`}
           onDragEnter={(e) => {
-            if (!task || task.status === 'cancelled' || !hasTransferFiles(e.dataTransfer)) return;
+            if (!canCompose || !hasTransferFiles(e.dataTransfer)) return;
             e.preventDefault();
             dragDepthRef.current += 1;
             setDragging(true);
           }}
           onDragOver={(e) => {
-            if (!task || task.status === 'cancelled' || !hasTransferFiles(e.dataTransfer)) return;
+            if (!canCompose || !hasTransferFiles(e.dataTransfer)) return;
             e.preventDefault();
             try {
               e.dataTransfer.dropEffect = 'copy';
@@ -1565,7 +1567,7 @@ export const StageTaskPane: React.FC<StageTaskPaneProps> = ({
             if (dragDepthRef.current === 0) setDragging(false);
           }}
           onDrop={(e) => {
-            if (!task || task.status === 'cancelled' || !hasTransferFiles(e.dataTransfer)) return;
+            if (!canCompose || !hasTransferFiles(e.dataTransfer)) return;
             e.preventDefault();
             dragDepthRef.current = 0;
             setDragging(false);
@@ -1582,7 +1584,6 @@ export const StageTaskPane: React.FC<StageTaskPaneProps> = ({
                 <div className="ws-empty">{err || t('loadingEllipsis')}</div>
               ) : (
                 <>
-                  {err && <div className="msg-err">{err}</div>}
                   {diffErr && <div className="msg-err">{diffErr}</div>}
                   {renderLandConflictBanner()}
 
@@ -1967,8 +1968,9 @@ export const StageTaskPane: React.FC<StageTaskPaneProps> = ({
             </svg>
           </button>
 
-          {task && task.status !== 'cancelled' && virtualBot && (
+          {task && canCompose && virtualBot && (
             <ChatComposer
+              topDock={err ? <div className="msg-err" role="alert">{err}</div> : null}
               composerWrapRef={composerWrapRef}
               fileInputRef={fileInputRef}
               inputRef={inputRef}
@@ -2038,6 +2040,13 @@ export const StageTaskPane: React.FC<StageTaskPaneProps> = ({
               onApplySlashCommand={applySlashCommand}
               onApplyMention={applyMention}
             />
+          )}
+          {!canCompose && task && err && (
+            <div className="subchat-err-bar">
+              <div className="msg-err" role="alert">
+                {err}
+              </div>
+            </div>
           )}
           {dragging && (
             <div className="chat-drop-overlay" aria-hidden="true">

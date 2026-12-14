@@ -1530,6 +1530,13 @@ data class BotTask(
     val isActive: Boolean
         get() = !isTerminal
 
+    val canAcceptMessages: Boolean
+        get() = when (kind.trim()) {
+            "desktop" -> isActive
+            "", "worker" -> status != "cancelled"
+            else -> false
+        }
+
     val effectiveWorktreeBranch: String?
         get() = worktreeBranch?.takeIf { it.isNotBlank() } ?: branch?.takeIf { it.isNotBlank() }
 }
