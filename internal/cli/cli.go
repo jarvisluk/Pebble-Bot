@@ -75,6 +75,16 @@ func runMain(args []string, cwd string, stdin io.Reader, stdout, stderr io.Write
 	if sub == "worktree" {
 		return runWorktreeMain(context.Background(), args[1:], cwd, stdout, stderr)
 	}
+	if sub == "init" {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		return runInitMain(ctx, args[1:], cwd, stdout, stderr)
+	}
+	if sub == "join" {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		return runJoinMain(ctx, args[1:], cwd, stdout, stderr)
+	}
 	if sub == "mesh" {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
