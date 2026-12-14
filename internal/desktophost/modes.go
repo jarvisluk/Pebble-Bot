@@ -128,6 +128,9 @@ func (h *Host) startLocked(p Prefs) (string, bool) {
 		if tok != "" {
 			h.prefs.RemoteToken = tok
 		}
+		h.prefs.FailoverActive = false
+	} else {
+		h.prefs.FailoverActive = p.FailoverActive && strings.TrimSpace(h.prefs.Link) != ""
 	}
 	h.activeURL = strings.TrimRight(modeURL, "/")
 	h.activeToken = tok
@@ -652,6 +655,7 @@ func (h *Host) FailoverToLocal() {
 	_ = store.Close()
 
 	p.Mode = "local"
+	p.FailoverActive = true
 	modeURL, ok := h.startLocked(p)
 	h.opMu.Unlock()
 	if ok && h.hooks.OnModeURL != nil {
@@ -709,6 +713,7 @@ func (h *Host) FailbackToRemote() {
 	_ = store.Close()
 
 	p.Mode = "remote"
+	p.FailoverActive = false
 	modeURL, ok := h.startLocked(p)
 	h.opMu.Unlock()
 	if ok && h.hooks.OnModeURL != nil {

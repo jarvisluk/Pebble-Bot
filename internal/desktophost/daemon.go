@@ -182,6 +182,7 @@ func (s *controlServer) handler() http.Handler {
 		p.Mode = strings.TrimSpace(req.Mode)
 		p.Link = strings.TrimSpace(req.Link)
 		p.RemoteToken = strings.TrimSpace(req.RemoteToken)
+		p.FailoverActive = false
 		if p.Mode == "remote" && remoteLinkChanged(prevLink, p.Link) {
 			p.AllowNode = false
 		}
@@ -282,6 +283,18 @@ func (s *controlServer) handler() http.Handler {
 			return
 		}
 		go s.host.FailbackToRemote()
+		WriteJSON(w, map[string]any{"ok": true})
+	})
+
+	mux.HandleFunc("/control/stay-local", func(w http.ResponseWriter, r *http.Request) {
+		if !s.authorize(w, r) {
+			return
+		}
+		if r.Method != http.MethodPost {
+			http.Error(w, `{"error":"method not allowed"}`, http.StatusMethodNotAllowed)
+			return
+		}
+		s.host.StayLocal()
 		WriteJSON(w, map[string]any{"ok": true})
 	})
 

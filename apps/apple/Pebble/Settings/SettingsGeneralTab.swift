@@ -198,6 +198,7 @@ struct SettingsGeneralTab: View {
                     ("en", "English"),
                 ]
             )
+            PlatformMacMenuBarRow()
         }
     }
 

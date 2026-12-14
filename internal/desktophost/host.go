@@ -32,6 +32,7 @@ type Prefs struct {
 	NodeWorkspaces          []node.NodeWorkspace `json:"nodeWorkspaces,omitempty"`
 	TailscaleBound          bool                 `json:"tailscaleBound,omitempty"`
 	TailscaleControlURL     string               `json:"tailscaleControlUrl,omitempty"`
+	FailoverActive          bool                 `json:"failoverActive,omitempty"`
 }
 
 type Snapshot struct {
@@ -55,6 +56,7 @@ type Snapshot struct {
 	NodePerms               []string `json:"nodePerms"`
 	CanFailover             bool     `json:"canFailover"`
 	CanFailback             bool     `json:"canFailback"`
+	FailoverActive          bool     `json:"failoverActive"`
 	TailscaleBound          bool     `json:"tailscaleBound"`
 	TailscaleControlURL     string   `json:"tailscaleControlUrl"`
 	DaemonProtocol          int      `json:"daemonProtocol,omitempty"`
@@ -158,6 +160,7 @@ func (h *Host) Snapshot() Snapshot {
 	}
 
 	linkTrimmed := strings.TrimSpace(p.Link)
+	failoverActive := p.Mode == "local" && p.FailoverActive && linkTrimmed != ""
 	return Snapshot{
 		Mode:                    p.Mode,
 		Link:                    p.Link,
@@ -178,7 +181,8 @@ func (h *Host) Snapshot() Snapshot {
 		HostID:                  readLocalHostID(h.dir),
 		NodePerms:               perms,
 		CanFailover:             p.Mode == "remote" && linkTrimmed != "",
-		CanFailback:             p.Mode == "local" && linkTrimmed != "",
+		CanFailback:             failoverActive,
+		FailoverActive:          failoverActive,
 		TailscaleBound:          p.TailscaleBound,
 		TailscaleControlURL:     p.TailscaleControlURL,
 		DaemonProtocol:          protocol.CurrentProtocol,
@@ -486,6 +490,7 @@ func (h *Host) Reset() {
 	h.haltLocked()
 	h.mu.Lock()
 	h.prefs.Mode = ""
+	h.prefs.FailoverActive = false
 	h.activeURL = ""
 	h.activeToken = ""
 	h.status = ""
@@ -497,6 +502,21 @@ func (h *Host) Reset() {
 	h.notify()
 	if h.hooks.OnReset != nil {
 		h.hooks.OnReset()
+	}
+}
+
+func (h *Host) StayLocal() {
+	h.opMu.Lock()
+	h.mu.Lock()
+	changed := h.prefs.FailoverActive
+	h.prefs.FailoverActive = false
+	h.mu.Unlock()
+	if changed {
+		h.Save()
+	}
+	h.opMu.Unlock()
+	if changed {
+		h.notify()
 	}
 }
 
