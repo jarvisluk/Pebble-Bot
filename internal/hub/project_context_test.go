@@ -7,6 +7,7 @@ import (
 	"bot-hub/internal/project"
 	"bot-hub/internal/state"
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -516,5 +517,124 @@ func TestLocalExternalWorkdirTaskInjectsBotAndProjectContext(t *testing.T) {
 	}
 	if len(afterEntries) != len(beforeEntries) {
 		t.Fatalf("external project directory was modified: before=%d after=%d", len(beforeEntries), len(afterEntries))
+	}
+}
+
+func TestSessionAndPersistentProjectFocusLifecycle(t *testing.T) {
+	tmp := t.TempDir()
+	capH := &capturePromptHarness{kind: "fake"}
+	h, store := newTaskTestHub(t, capH, func(cfg *config.HubConfig) {
+		cfg.Node = &config.NodeConfig{ID: "hub-main", Name: "Hub Main"}
+	})
+
+	repoA := filepath.Join(tmp, "proj-a")
+	repoB := filepath.Join(tmp, "proj-b")
+	initHubTestRepo(t, repoA, "AGENTS.md", "# Project A Rules\nAlpha rule 1\n")
+	initHubTestRepo(t, repoB, "AGENTS.md", "# Project B Rules\nBeta rule 1\n")
+
+	for _, item := range []struct {
+		id, name, dir string
+	}{
+		{"proj-a", "Proj A", repoA},
+		{"proj-b", "Proj B", repoB},
+	} {
+		if _, err := h.AddProject(context.Background(), ProjectCreateRequest{
+			ID:           item.id,
+			Name:         item.name,
+			InitialMount: &ProjectInitialMount{NodeID: "local", Path: item.dir},
+		}); err != nil {
+			t.Fatalf("AddProject %s: %v", item.id, err)
+		}
+	}
+
+	focus, err := h.SetBotProjectFocus(context.Background(), "ops", SetBotProjectFocusRequest{
+		Target: "proj-a",
+		Scope:  ProjectFocusScopeSession,
+	})
+	if err != nil {
+		t.Fatalf("SetBotProjectFocus session: %v", err)
+	}
+	if focus.EffectiveTarget != "proj-a" || focus.ActiveScope != ProjectFocusScopeSession || focus.PersistentTarget != "" {
+		t.Fatalf("unexpected session focus: %+v", focus)
+	}
+	if !strings.Contains(focus.ContextMarkdown, "Alpha rule 1") {
+		t.Fatalf("expected ContextMarkdown with Alpha rule 1, got %q", focus.ContextMarkdown)
+	}
+	if got := h.EffectiveBotProjectTarget("ops"); got != "proj-a" {
+		t.Fatalf("EffectiveBotProjectTarget = %q, want proj-a", got)
+	}
+
+	if _, err := h.Send(context.Background(), "ops", "turn 1 on proj-a", SendOptions{}); err != nil {
+		t.Fatalf("turn 1: %v", err)
+	}
+
+	rpl, err := h.CreateRipple(context.Background(), RippleCreateRequest{
+		BotID: "ops",
+		Title: "Session Inherited Ripple",
+		Goal:  "Verify session focus inheritance",
+	})
+	if err != nil {
+		t.Fatalf("CreateRipple: %v", err)
+	}
+	if rpl.ProjectID != "proj-a" {
+		t.Fatalf("expected ripple to inherit session project proj-a, got %q", rpl.ProjectID)
+	}
+
+	sessBefore, _ := store.Get("ops")
+	if _, _, err := store.ArchiveSessionByID(sessBefore.ID, "manual_rotate", "", ""); err != nil {
+		t.Fatalf("ArchiveSessionByID: %v", err)
+	}
+	if _, err := store.EnsureActiveSession("ops", "fake", ""); err != nil {
+		t.Fatalf("EnsureActiveSession: %v", err)
+	}
+
+	afterRotate, err := h.GetBotProjectFocus("ops")
+	if err != nil {
+		t.Fatalf("GetBotProjectFocus after rotate: %v", err)
+	}
+	if afterRotate.EffectiveTarget != "" || afterRotate.SessionTarget != "" {
+		t.Fatalf("expected session focus to expire after session rotation, got %+v", afterRotate)
+	}
+
+	pers, err := h.SetBotProjectFocus(context.Background(), "ops", SetBotProjectFocusRequest{
+		Target: "proj-a",
+		Scope:  ProjectFocusScopePersistent,
+	})
+	if err != nil {
+		t.Fatalf("SetBotProjectFocus persistent: %v", err)
+	}
+	if pers.EffectiveTarget != "proj-a" || pers.ActiveScope != ProjectFocusScopePersistent || pers.PersistentTarget != "proj-a" {
+		t.Fatalf("unexpected persistent focus: %+v", pers)
+	}
+
+	over, err := h.SetBotProjectFocus(context.Background(), "ops", SetBotProjectFocusRequest{
+		Target: "proj-b",
+		Scope:  ProjectFocusScopeSession,
+	})
+	if err != nil {
+		t.Fatalf("SetBotProjectFocus session override: %v", err)
+	}
+	if over.EffectiveTarget != "proj-b" || over.ActiveScope != ProjectFocusScopeSession || over.PersistentTarget != "proj-a" {
+		t.Fatalf("expected session override of persistent target, got %+v", over)
+	}
+
+	restored, err := h.SetBotProjectFocus(context.Background(), "ops", SetBotProjectFocusRequest{
+		Scope: ProjectFocusScopeSession,
+	})
+	if err != nil {
+		t.Fatalf("clear session override: %v", err)
+	}
+	if restored.EffectiveTarget != "proj-a" || restored.ActiveScope != ProjectFocusScopePersistent {
+		t.Fatalf("expected clearing session focus to restore persistent proj-a, got %+v", restored)
+	}
+
+	if _, err := h.UpdateBot("ops", BotUpdate{AllowedProjects: []string{"proj-a"}}); err != nil {
+		t.Fatalf("UpdateBot AllowedProjects: %v", err)
+	}
+	if _, err := h.SetBotProjectFocus(context.Background(), "ops", SetBotProjectFocusRequest{
+		Target: "proj-b",
+		Scope:  ProjectFocusScopeSession,
+	}); !errors.Is(err, ErrProjectForbidden) {
+		t.Fatalf("expected ErrProjectForbidden for disallowed project, got %v", err)
 	}
 }

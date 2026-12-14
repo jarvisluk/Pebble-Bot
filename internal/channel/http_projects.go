@@ -448,6 +448,56 @@ func (s *HTTPServer) handleProjectContext(w http.ResponseWriter, r *http.Request
 	writeJSON(w, http.StatusOK, pctx)
 }
 
+func (s *HTTPServer) handleGetBotProjectFocus(w http.ResponseWriter, r *http.Request) {
+	if s.hub == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
+		return
+	}
+	botID := strings.TrimSpace(r.PathValue("id"))
+	if botID == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "bot id is required"})
+		return
+	}
+	focus, err := s.hub.GetBotProjectFocus(botID)
+	if err != nil {
+		writeHubErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, focus)
+}
+
+func (s *HTTPServer) handleSetBotProjectFocus(w http.ResponseWriter, r *http.Request) {
+	if s.hub == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
+		return
+	}
+	botID := strings.TrimSpace(r.PathValue("id"))
+	if botID == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "bot id is required"})
+		return
+	}
+	var req hub.SetBotProjectFocusRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	rawTarget := strings.TrimSpace(req.Target)
+	if rawTarget != "" && !strings.EqualFold(rawTarget, "off") && !strings.EqualFold(rawTarget, "clear") && !strings.EqualFold(rawTarget, "none") {
+		if norm, nErr := config.NormalizeProjectTarget(rawTarget); nErr == nil {
+			projID, _ := config.ParseProjectTarget(norm)
+			if projID != "" && !s.requireProjectAccess(w, r, projID) {
+				return
+			}
+		}
+	}
+	focus, err := s.hub.SetBotProjectFocus(scopedCallerContext(r), botID, req)
+	if err != nil {
+		writeHubErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, focus)
+}
+
 func (s *HTTPServer) gitSmartHTTPHandler() *project.SmartHTTPHandler {
 	s.gitHandlerOnce.Do(func() {
 		var mirrors *project.MirrorManager

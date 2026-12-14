@@ -664,6 +664,12 @@ func scopedTokenAllowsRequest(p authPrincipal, method, reqPath string) bool {
 		if isCoordinatorProjectRegisterRoute(method, cp) {
 			return true
 		}
+		if strings.HasPrefix(cp, "/api/bots/") && (method == http.MethodGet || method == http.MethodPost) {
+			parts := strings.Split(strings.TrimPrefix(cp, "/api/bots/"), "/")
+			if len(parts) == 2 && isSingleSegment(parts[0]) && parts[1] == "project-focus" && parts[0] == p.BotID {
+				return true
+			}
+		}
 		if cp == "/api/worktrees" && method == http.MethodGet {
 			return true
 		}

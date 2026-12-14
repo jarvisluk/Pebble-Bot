@@ -114,13 +114,15 @@ type botLane struct {
 	cancel           context.CancelCauseFunc
 	activePauseGroup *harness.TurnTimeoutPauseGroup
 
-	projCtxMu       sync.Mutex
-	projCtxKey      string
-	projCtxDigest   string
-	lastProjSessID  string
-	lastProjHarness string
-	lastProjTarget  string
-	lastProjDigest  string
+	projCtxMu         sync.Mutex
+	projCtxKey        string
+	projCtxDigest     string
+	lastProjSessID    string
+	lastProjHarness   string
+	lastProjTarget    string
+	lastProjDigest    string
+	sessionProjTarget string
+	sessionProjSessID string
 }
 
 func (l *botLane) clearInjectedProjectContext() {
@@ -1426,8 +1428,8 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 	if scopedTok != "" {
 		extraEnv["PEBBLE_API_TOKEN"] = scopedTok
 	}
-	if strings.TrimSpace(bot.ProjectTarget) != "" {
-		extraEnv["PEBBLE_PROJECT_TARGET"] = strings.TrimSpace(bot.ProjectTarget)
+	if effTarget := h.EffectiveBotProjectTarget(bot.ID); effTarget != "" {
+		extraEnv["PEBBLE_PROJECT_TARGET"] = effTarget
 	}
 	if h.memoryDisableClaudeAutoMemory() {
 		if _, overridden := bot.Env["CLAUDE_CODE_DISABLE_AUTO_MEMORY"]; !overridden {
@@ -1801,7 +1803,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			projCtxCleared bool
 		)
 		if !isSlashCmd && !isAutoCompact {
-			curTarget := strings.TrimSpace(bot.ProjectTarget)
+			curTarget, _, _, _ := effectiveBotProjectTargetForSession(bot, lane, sess.ID)
 			lane.projCtxMu.Lock()
 			prevSessID := lane.lastProjSessID
 			prevHarness := lane.lastProjHarness
@@ -2376,10 +2378,12 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 
 		if projCtxTracked {
 			lane.projCtxMu.Lock()
-			lane.lastProjSessID = sess.ID
-			lane.lastProjHarness = bot.Harness
-			lane.lastProjTarget = projCtxTarget
-			lane.lastProjDigest = projCtxDigest
+			if lane.lastProjTarget == "" || lane.lastProjTarget == projCtxTarget {
+				lane.lastProjSessID = sess.ID
+				lane.lastProjHarness = bot.Harness
+				lane.lastProjTarget = projCtxTarget
+				lane.lastProjDigest = projCtxDigest
+			}
 			lane.projCtxMu.Unlock()
 		} else if projCtxCleared {
 			lane.clearInjectedProjectContext()
