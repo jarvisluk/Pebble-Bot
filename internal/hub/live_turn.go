@@ -242,6 +242,28 @@ func (h *Hub) startLiveTurn(lane *botLane, sessionID string, turnNum int, starte
 	lane.liveMu.Unlock()
 }
 
+func (h *Hub) ensureLiveTurn(lane *botLane, sessionID string, turnNum int, startedAt time.Time) bool {
+	if lane == nil {
+		return false
+	}
+	lane.liveMu.Lock()
+	if lane.live != nil {
+		lane.liveMu.Unlock()
+		return false
+	}
+	turnID := fmt.Sprintf("%s:%d:%d", sessionID, turnNum, startedAt.UnixMilli())
+	lane.live = &LiveTurnStatus{
+		TurnID:    turnID,
+		SessionID: sessionID,
+		Turn:      turnNum,
+		StartedAt: startedAt.UnixMilli(),
+	}
+	lane.liveChunk = nil
+	lane.stopLiveTimerLocked()
+	lane.liveMu.Unlock()
+	return true
+}
+
 // endLiveTurn flushes any pending coalesced chunk, clears the live turn atomically,
 // and returns a final snapshot of the turn's segmented progress.
 func (h *Hub) endLiveTurn(lane *botLane) *LiveTurnStatus {

@@ -528,7 +528,8 @@ struct StageTaskView: View {
                                                 Text(who)
                                                     .font(AppFont.font(.caption, weight: .semibold))
                                                     .foregroundStyle(p.text2)
-                                                if steered {
+                                                if !delegated {
+                                                    let readLabelKey = isBotRead ? "queueSteerRead" : (steered ? "queueSteerUnread" : "msgBotUnread")
                                                     HStack(spacing: 3) {
                                                         if isBotRead {
                                                             Image(systemName: "checkmark")
@@ -536,7 +537,7 @@ struct StageTaskView: View {
                                                                 .foregroundStyle(p.mute)
                                                                 .accessibilityHidden(true)
                                                         }
-                                                        Text(hub.t(isBotRead ? "queueSteerRead" : "queueSteerUnread"))
+                                                        Text(hub.t(readLabelKey))
                                                             .font(AppFont.font(.caption))
                                                             .foregroundStyle(p.mute)
                                                     }

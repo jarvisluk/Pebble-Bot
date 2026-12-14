@@ -876,6 +876,7 @@ internal val enStrings: Map<String, String> = mapOf(
     "moveDown" to "Move down",
     "moveUp" to "Move up",
     "msgBotPh" to "Message {name}…",
+    "msgBotUnread" to "Unread by bot",
     "msgCacheCold" to "cold",
     "msgCacheHit" to "{pct} cached",
     "msgCtxTokens" to "{tokens} ctx",

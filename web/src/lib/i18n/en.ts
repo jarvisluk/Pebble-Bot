@@ -935,6 +935,7 @@ export const en: Record<string, string> = {
   model: 'Model',
   modelDefaultOptional: 'Model <em>blank for default</em>',
   msgBotPh: 'Message {name}',
+  msgBotUnread: 'Unread by bot',
   msgCacheCold: 'cold',
   msgCacheHitPct: '{pct}% cached',
   msgCtxTokens: '{tokens} ctx',

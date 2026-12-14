@@ -1005,8 +1005,13 @@ internal fun StageTaskView(
                                                         fontSize = PebbleFont.caption,
                                                         fontWeight = FontWeight.SemiBold,
                                                     )
-                                                    if (item.steered) {
+                                                    if (!item.delegated) {
                                                         val isRead = item.botReadAt.isNotBlank()
+                                                        val readLabelKey = when {
+                                                            isRead -> "queueSteerRead"
+                                                            item.steered -> "queueSteerUnread"
+                                                            else -> "msgBotUnread"
+                                                        }
                                                         Row(
                                                             verticalAlignment = Alignment.CenterVertically,
                                                             horizontalArrangement = Arrangement.spacedBy(3.dp),
@@ -1020,7 +1025,7 @@ internal fun StageTaskView(
                                                                 )
                                                             }
                                                             Text(
-                                                                text = store.t(if (isRead) "queueSteerRead" else "queueSteerUnread"),
+                                                                text = store.t(readLabelKey),
                                                                 color = p.mute,
                                                                 fontSize = PebbleFont.caption,
                                                             )

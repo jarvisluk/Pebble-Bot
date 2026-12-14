@@ -949,6 +949,7 @@
     "queueSteerNow": "Send now",
     "queueSteerRead": "Read by bot",
     "queueSteerUnread": "Steered · Unread",
+    "msgBotUnread": "Unread by bot",
     "refresh": "Refresh",
     "refreshFiles": "Refresh",
     "remoteDesktop": "Remote Desktop",

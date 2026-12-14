@@ -548,3 +548,124 @@ func TestQueueKindsEditGuardAndSteerBotReadStatus(t *testing.T) {
 		return ok && m.Steered && m.BotReadAt != ""
 	})
 }
+
+func TestSteerIntoInternalTurnPromotesReplyToAssistant(t *testing.T) {
+	t.Parallel()
+	started := make(chan string, 4)
+	release := make(chan struct{})
+	runner := &steerTestHarness{
+		kind:          "fake-steer-internal",
+		supportsSteer: true,
+		startedCh:     started,
+		releaseCh:     release,
+	}
+
+	h, store := newQueueSteerTestHub(t, runner, DeliveryModeSteer)
+
+	if _, err := h.SendAsyncWithReceipt("alpha", "[Task failed: desktop task]", SendOptions{
+		Source: "task:tsk_desktop_1",
+	}); err != nil {
+		t.Fatalf("internal wakeup send: %v", err)
+	}
+
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for internal wakeup turn to start")
+	}
+
+	if _, err := h.SendOutboundMessage("alpha", "Earlier background progress update", nil); err != nil {
+		t.Fatalf("SendOutboundMessage before steer: %v", err)
+	}
+
+	steerRec, err := h.SendAsyncWithReceipt("alpha", "Why did it stop again?", SendOptions{
+		Source:       "mobile",
+		DeliveryMode: DeliveryModeSteer,
+	})
+	if err != nil {
+		t.Fatalf("user steer send: %v", err)
+	}
+	if steerRec.AppliedMode != AppliedDeliverySteered || steerRec.MessageID == "" {
+		t.Fatalf("expected steered receipt, got %+v", steerRec)
+	}
+
+	statuses, err := h.Status("alpha")
+	if err != nil || len(statuses) != 1 || statuses[0].LiveTurn == nil {
+		t.Fatalf("expected live turn to be promoted after user steer, got %+v err=%v", statuses, err)
+	}
+
+	close(release)
+
+	waitCondition(t, 4*time.Second, "steered reply persisted as visible assistant message", func() bool {
+		msgs, _ := store.ListMessages("alpha", 50)
+		for _, m := range msgs {
+			if m.Role == "assistant" && m.Text == "ok:[Task failed: desktop task]" {
+				return true
+			}
+		}
+		return false
+	})
+
+	steeredMsg, ok, err := store.GetMessageByUID(steerRec.MessageID)
+	if err != nil || !ok || steeredMsg.BotReadAt == "" {
+		t.Fatalf("expected steered user message to be marked read, got ok=%v err=%v msg=%+v", ok, err, steeredMsg)
+	}
+}
+
+func TestNormalAndQueuedUserMessagesMarkedBotRead(t *testing.T) {
+	t.Parallel()
+	started := make(chan string, 4)
+	release := make(chan struct{})
+	runner := &steerTestHarness{
+		kind:          "fake-normal-read",
+		supportsSteer: false,
+		startedCh:     started,
+		releaseCh:     release,
+	}
+
+	h, store := newQueueSteerTestHub(t, runner, DeliveryModeQueue)
+
+	rec1, err := h.SendAsyncWithReceipt("alpha", "hello normal", SendOptions{
+		Source:       "web",
+		DeliveryMode: DeliveryModeQueue,
+	})
+	if err != nil || rec1.MessageID == "" {
+		t.Fatalf("first send failed: rec=%+v err=%v", rec1, err)
+	}
+
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for turn 1 start")
+	}
+
+	m1Before, ok, err := store.GetMessageByUID(rec1.MessageID)
+	if err != nil || !ok || m1Before.Steered || m1Before.BotReadAt != "" {
+		t.Fatalf("expected normal user message unread before bot output, got ok=%v err=%v msg=%+v", ok, err, m1Before)
+	}
+
+	rec2, err := h.SendAsyncWithReceipt("alpha", "hello queued", SendOptions{
+		Source:       "web",
+		DeliveryMode: DeliveryModeQueue,
+	})
+	if err != nil || rec2.AppliedMode != AppliedDeliveryQueued {
+		t.Fatalf("second queued send failed: rec=%+v err=%v", rec2, err)
+	}
+
+	close(release)
+
+	waitCondition(t, 4*time.Second, "first normal user message marked bot_read_at", func() bool {
+		m, ok, _ := store.GetMessageByUID(rec1.MessageID)
+		return ok && !m.Steered && m.BotReadAt != ""
+	})
+
+	waitCondition(t, 4*time.Second, "queued user message marked bot_read_at after execution", func() bool {
+		msgs, _ := store.ListMessages("alpha", 50)
+		for _, m := range msgs {
+			if m.Role == "user" && m.Text == "hello queued" && !m.Steered && m.BotReadAt != "" {
+				return true
+			}
+		}
+		return false
+	})
+}

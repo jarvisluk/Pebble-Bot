@@ -225,22 +225,21 @@ struct MessageBubble: View {
                         }
                     }
                 }
-                if msg.steered == true {
-                    let isRead = !(msg.botReadAt ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                    HStack(spacing: 3) {
-                        if isRead {
-                            Image(systemName: "checkmark")
-                                .font(AppFont.font(.caption, weight: .medium))
-                                .foregroundStyle(p.mute)
-                                .accessibilityHidden(true)
-                        }
-                        Text(hub.t(isRead ? "queueSteerRead" : "queueSteerUnread"))
-                            .font(AppFont.font(.caption))
+                let isRead = !(msg.botReadAt ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                let readLabelKey = isRead ? "queueSteerRead" : (msg.steered == true ? "queueSteerUnread" : "msgBotUnread")
+                HStack(spacing: 3) {
+                    if isRead {
+                        Image(systemName: "checkmark")
+                            .font(AppFont.font(.caption, weight: .medium))
                             .foregroundStyle(p.mute)
+                            .accessibilityHidden(true)
                     }
-                    .padding(.trailing, 4)
-                    .frame(maxWidth: .infinity, alignment: .trailing)
+                    Text(hub.t(readLabelKey))
+                        .font(AppFont.font(.caption))
+                        .foregroundStyle(p.mute)
                 }
+                .padding(.trailing, 4)
+                .frame(maxWidth: .infinity, alignment: .trailing)
             }
         case "assistant":
             let clock = formatClockTime(msg.createdAt)

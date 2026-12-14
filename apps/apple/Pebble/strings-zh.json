@@ -930,6 +930,7 @@
   "moveDown": "下移",
   "moveUp": "上移",
   "msgBotPh": "发消息给 {name}…",
+  "msgBotUnread": "Bot 未读",
   "msgDuration": "耗时 {dur}",
   "msgToolCalls": "调用 {count} 次",
   "nameRequired": "名称不能为空",

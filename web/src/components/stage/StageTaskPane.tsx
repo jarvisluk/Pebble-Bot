@@ -1656,7 +1656,7 @@ export const StageTaskPane: React.FC<StageTaskPaneProps> = ({
                                         <span className="subchat-prompt-who">
                                           {item.delegated ? t('subBotRoleDelegated') : t('subBotYou')}
                                         </span>
-                                        {item.steered && (
+                                        {!item.delegated && (
                                           <span
                                             className={`msg-steer-status is-inline${item.botReadAt ? ' is-read' : ''}`}
                                           >
@@ -1674,7 +1674,11 @@ export const StageTaskPane: React.FC<StageTaskPaneProps> = ({
                                               </svg>
                                             )}
                                             <span>
-                                              {item.botReadAt ? t('queueSteerRead') : t('queueSteerUnread')}
+                                              {item.botReadAt
+                                                ? t('queueSteerRead')
+                                                : item.steered
+                                                  ? t('queueSteerUnread')
+                                                  : t('msgBotUnread')}
                                             </span>
                                           </span>
                                         )}

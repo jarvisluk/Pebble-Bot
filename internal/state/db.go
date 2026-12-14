@@ -744,6 +744,10 @@ func openSQLite(dbPath string) (*sql.DB, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("normalize routine_runs timestamps: %w", err)
 	}
+	if err := backfillHistoricalUserMessageBotReadAt(db); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("backfill historical user bot_read_at: %w", err)
+	}
 	return db, nil
 }
 
@@ -792,6 +796,201 @@ func normalizeLegacyRoutineRunTimestamps(db *sql.DB) error {
 	defer stmt.Close()
 	for _, u := range updates {
 		if _, err := stmt.Exec(u.startedAt, u.finishedAt, u.id); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func backfillHistoricalUserMessageBotReadAt(db *sql.DB) error {
+	type userMsgRow struct {
+		id        int64
+		sessionID string
+		botID     string
+		createdAt string
+	}
+	rows, err := db.Query(`
+		SELECT id, session_id, bot_id, created_at
+		FROM messages
+		WHERE role = 'user' AND bot_read_at = '' AND steered = 0
+	`)
+	if err != nil {
+		return err
+	}
+	var unreadUsers []userMsgRow
+	sessionSet := make(map[string]bool)
+	for rows.Next() {
+		var r userMsgRow
+		if err := rows.Scan(&r.id, &r.sessionID, &r.botID, &r.createdAt); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		r.createdAt = NormalizeTimestampUTC(r.createdAt)
+		unreadUsers = append(unreadUsers, r)
+		sessionSet[r.sessionID] = true
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return err
+	}
+	_ = rows.Close()
+
+	type replyRow struct {
+		id        int64
+		createdAt string
+	}
+	type msgUpdate struct {
+		id     int64
+		readAt string
+	}
+	var msgUpdates []msgUpdate
+	if len(unreadUsers) > 0 {
+		repliesByKey := make(map[string][]replyRow, len(sessionSet))
+		rRows, err := db.Query(`
+			SELECT id, session_id, bot_id, created_at
+			FROM messages
+			WHERE role IN ('assistant', 'agent_reply', 'bot_out')
+		`)
+		if err != nil {
+			return err
+		}
+		for rRows.Next() {
+			var (
+				id        int64
+				sid, bid  string
+				createdAt string
+			)
+			if err := rRows.Scan(&id, &sid, &bid, &createdAt); err != nil {
+				_ = rRows.Close()
+				return err
+			}
+			if !sessionSet[sid] {
+				continue
+			}
+			key := sid + "\x00" + bid
+			repliesByKey[key] = append(repliesByKey[key], replyRow{
+				id:        id,
+				createdAt: NormalizeTimestampUTC(createdAt),
+			})
+		}
+		if err := rRows.Err(); err != nil {
+			_ = rRows.Close()
+			return err
+		}
+		_ = rRows.Close()
+
+		for _, u := range unreadUsers {
+			reps := repliesByKey[u.sessionID+"\x00"+u.botID]
+			earliest := ""
+			for _, rep := range reps {
+				if rep.createdAt > u.createdAt || (rep.createdAt == u.createdAt && rep.id > u.id) {
+					if earliest == "" || rep.createdAt < earliest {
+						earliest = rep.createdAt
+					}
+				}
+			}
+			if earliest != "" {
+				msgUpdates = append(msgUpdates, msgUpdate{id: u.id, readAt: earliest})
+			}
+		}
+	}
+
+	type taskEvUpdate struct {
+		seq         int64
+		payloadJSON string
+	}
+	var taskUpdates []taskEvUpdate
+	type taskMsgEvent struct {
+		seq        int64
+		taskID     string
+		createdAt  string
+		role       string
+		hasBotRead bool
+		payloadMap map[string]any
+	}
+	tRows, err := db.Query(`
+		SELECT seq, task_id, payload_json, created_at
+		FROM bot_task_events
+		WHERE event_type = 'message'
+		ORDER BY task_id, seq ASC
+	`)
+	if err != nil {
+		return err
+	}
+	taskEventsByID := make(map[string][]taskMsgEvent)
+	for tRows.Next() {
+		var (
+			seq         int64
+			taskID      string
+			payloadJSON string
+			createdAt   string
+		)
+		if err := tRows.Scan(&seq, &taskID, &payloadJSON, &createdAt); err != nil {
+			_ = tRows.Close()
+			return err
+		}
+		var payloadMap map[string]any
+		if json.Unmarshal([]byte(payloadJSON), &payloadMap) != nil || payloadMap == nil {
+			continue
+		}
+		role, _ := payloadMap["role"].(string)
+		if role != "user" && role != "assistant" {
+			continue
+		}
+		existingRead, _ := payloadMap["botReadAt"].(string)
+		taskEventsByID[taskID] = append(taskEventsByID[taskID], taskMsgEvent{
+			seq:        seq,
+			taskID:     taskID,
+			createdAt:  NormalizeTimestampUTC(createdAt),
+			role:       role,
+			hasBotRead: strings.TrimSpace(existingRead) != "",
+			payloadMap: payloadMap,
+		})
+	}
+	if err := tRows.Err(); err != nil {
+		_ = tRows.Close()
+		return err
+	}
+	_ = tRows.Close()
+	for _, evs := range taskEventsByID {
+		for i := range evs {
+			if evs[i].role != "user" || evs[i].hasBotRead {
+				continue
+			}
+			replyAt := ""
+			for j := i + 1; j < len(evs); j++ {
+				if evs[j].role == "assistant" {
+					replyAt = evs[j].createdAt
+					break
+				}
+			}
+			if replyAt == "" {
+				continue
+			}
+			evs[i].payloadMap["botReadAt"] = replyAt
+			raw, mErr := json.Marshal(evs[i].payloadMap)
+			if mErr != nil {
+				continue
+			}
+			taskUpdates = append(taskUpdates, taskEvUpdate{seq: evs[i].seq, payloadJSON: string(raw)})
+		}
+	}
+
+	if len(msgUpdates) == 0 && len(taskUpdates) == 0 {
+		return nil
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	for _, u := range msgUpdates {
+		if _, err := tx.Exec(`UPDATE messages SET bot_read_at = ? WHERE id = ? AND bot_read_at = ''`, u.readAt, u.id); err != nil {
+			return err
+		}
+	}
+	for _, u := range taskUpdates {
+		if _, err := tx.Exec(`UPDATE bot_task_events SET payload_json = ? WHERE seq = ?`, u.payloadJSON, u.seq); err != nil {
 			return err
 		}
 	}

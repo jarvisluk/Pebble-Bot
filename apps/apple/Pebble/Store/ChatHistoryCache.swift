@@ -56,6 +56,9 @@ func mergeMessageUpdate(existing: ChatMessage, incoming: ChatMessage) -> ChatMes
     if (incoming.text ?? "").isEmpty, let oldText = existing.text, !oldText.isEmpty {
         merged.text = oldText
     }
+    if (incoming.botReadAt ?? "").isEmpty, let oldRead = existing.botReadAt, !oldRead.isEmpty {
+        merged.botReadAt = oldRead
+    }
     return merged
 }
 

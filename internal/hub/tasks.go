@@ -3706,7 +3706,7 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 		}
 		delete(remoteEnv, "PEBBLE_COORDINATOR_CAN_APPROVE")
 		remoteAtts := h.EnsureAttachmentBlobs(ctx, attachments)
-		return h.executeRemoteBotTaskTurn(ctx, task, bot, permMode, hubURL, remoteEnv, remotePrompt, remoteAtts, req, isFollowUp, dispatchSeq)
+		return h.executeRemoteBotTaskTurn(ctx, task, bot, permMode, hubURL, remoteEnv, remotePrompt, remoteAtts, req, isFollowUp, dispatchSeq, excludeEventSeqs)
 	}
 
 	origWorkspace := bot.Workspace
@@ -4000,6 +4000,9 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 		if activeRun != nil {
 			steerAllowed := task.Kind == state.TaskKindWorker && !isComputerUse && !isSlashPrompt(prompt) && harness.SupportsSteer(runner)
 			activeRun.clearPendingSteerEvents()
+			for seq := range excludeEventSeqs {
+				activeRun.addPendingSteerEvent(seq)
+			}
 			taskSteerCh = activeRun.steer.begin(steerAllowed, sessionID, 0)
 			defer activeRun.steer.end()
 		}

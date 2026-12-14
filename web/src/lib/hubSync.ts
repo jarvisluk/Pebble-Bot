@@ -29,10 +29,14 @@ export function isSyntheticLocalMessage(m: ChatMessage | undefined | null): bool
 }
 
 export function mergeMessageUpdate(existing: ChatMessage, incoming: ChatMessage): ChatMessage {
+  const merged: ChatMessage = { ...existing, ...incoming };
   if (!incoming.text && existing.text) {
-    return { ...existing, ...incoming, text: existing.text };
+    merged.text = existing.text;
   }
-  return { ...existing, ...incoming };
+  if (!incoming.botReadAt && existing.botReadAt) {
+    merged.botReadAt = existing.botReadAt;
+  }
+  return merged;
 }
 
 export function mergeFetchedMessages(

@@ -93,7 +93,9 @@ type botLane struct {
 
 	sessionGen atomic.Uint64
 
-	turnSentCount   atomic.Int64
+	turnSentCount          atomic.Int64
+	turnSteeredByUser      atomic.Bool
+	turnSentAfterUserSteer atomic.Int64
 	turnMu          sync.Mutex
 	activeSessionID string
 	activeTurn      int
@@ -1962,6 +1964,8 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 		}
 
 		lane.turnSentCount.Store(0)
+		lane.turnSteeredByUser.Store(false)
+		lane.turnSentAfterUserSteer.Store(0)
 		lane.turnMu.Lock()
 		lane.activeSessionID = sess.ID
 		lane.activeTurn = turnNum
@@ -1977,6 +1981,9 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 
 		steerAllowed := !isAutoCompact && !isSlashPrompt(prompt) && harness.SupportsSteer(runner)
 		lane.clearPendingSteerReads()
+		if !isAutoCompact && userMsgID != "" && opts.FromBotID == "" && !isInternalSystemWakeupSource(opts) {
+			lane.addPendingSteerRead(userMsgID)
+		}
 		steerCh := lane.steer.begin(steerAllowed, sess.ID, turnNum)
 		turnAttachments, readOnlyPaths := h.MaterializeAttachmentsForBot(bot.ID, attachments)
 
@@ -2649,12 +2656,19 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			}
 		} else {
 			sentCount := lane.turnSentCount.Load()
+			steeredByUser := lane.turnSteeredByUser.Load()
+			userVisibleTurn := isUserDirectSource(opts) || steeredByUser
+			sentForReply := sentCount
+			if steeredByUser {
+				sentForReply = lane.turnSentAfterUserSteer.Load()
+			}
 			lane.turnMu.Lock()
 			lastMsgID := lane.turnLastMsgID
 			sentTexts := append([]string(nil), lane.turnSentTexts...)
 			lane.turnMu.Unlock()
 
-			if sentCount > 0 {
+			trimmedText := strings.TrimSpace(res.Text)
+			if sentCount > 0 && (sentForReply > 0 || !userVisibleTurn || trimmedText == "" || isNoReplyMarker(trimmedText)) {
 				h.updateMessageTurnMeta(lastMsgID, state.MessageTurnMeta{
 					Tools:            tools,
 					DurationMs:       res.DurationMs,
@@ -2670,10 +2684,10 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 				})
 			}
 
-			if trimmedText := strings.TrimSpace(res.Text); trimmedText != "" {
+			if trimmedText != "" {
 				quietMarker := isNoReplyMarker(trimmedText)
-				if isUserDirectSource(opts) {
-					if sentCount > 0 {
+				if userVisibleTurn {
+					if sentForReply > 0 {
 						if quietMarker {
 							h.appendInternalMessage(state.ChatMessage{
 								BotID:            bot.ID,
@@ -2827,7 +2841,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 						CacheHitRate:           cacheHitRate,
 					})
 				}
-			} else if sentCount == 0 && isUserDirectSource(opts) && !isSlashCmd {
+			} else if sentForReply == 0 && userVisibleTurn && !isSlashCmd {
 				h.appendMessage(state.ChatMessage{
 					BotID:            bot.ID,
 					SessionID:        sess.ID,
