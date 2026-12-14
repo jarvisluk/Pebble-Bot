@@ -2009,6 +2009,14 @@ var platformSupportsCaptureShortcuts: Bool {
     #endif
 }
 
+var platformAppDidBecomeActiveNotification: Notification.Name {
+    #if os(macOS)
+    return NSApplication.didBecomeActiveNotification
+    #else
+    return UIApplication.didBecomeActiveNotification
+    #endif
+}
+
 var platformDesktopClientName: String {
     #if os(macOS)
     return "macos"

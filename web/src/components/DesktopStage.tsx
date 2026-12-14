@@ -131,6 +131,13 @@ export const DesktopStage: React.FC<DesktopStageProps> = ({
   const [supportsDisplayFs, setSupportsDisplayFs] = useState(false);
   const [viewOnlyDialogOpen, setViewOnlyDialogOpen] = useState(false);
   const [serverFlaggedSelfControl, setServerFlaggedSelfControl] = useState(false);
+  const [smartShortcutMap, setSmartShortcutMap] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('pebble.desktop.smartShortcutMap') !== '0';
+    } catch {
+      return true;
+    }
+  });
 
   const stageRef = useRef<HTMLDivElement>(null);
   const viewportContainerRef = useRef<HTMLDivElement>(null);
@@ -418,6 +425,7 @@ export const DesktopStage: React.FC<DesktopStageProps> = ({
     control,
     isV2ControlActive: control.connected && !inputReadOnly,
     readOnly: inputReadOnly,
+    smartShortcutMap,
     onReadOnlyTap: () => {
       if (isSelfControlTarget) setViewOnlyDialogOpen(true);
     },
@@ -1192,6 +1200,68 @@ export const DesktopStage: React.FC<DesktopStageProps> = ({
               <button type="button" className="d-key-chip" onClick={() => void pasteClipboardText()}>
                 {t('pasteClipboard')}
               </button>
+              <button
+                type="button"
+                className="d-key-chip"
+                title={t('deskSwitchWindow')}
+                onClick={() =>
+                  sendInput(
+                    isRemoteMac
+                      ? { kind: 'key', key: 'Tab', code: 'Tab', meta: true }
+                      : { kind: 'key', key: 'Tab', code: 'Tab', alt: true }
+                  )
+                }
+              >
+                {t('deskSwitchWindow')}
+              </button>
+              <button
+                type="button"
+                className="d-key-chip"
+                onClick={() => sendInput({ kind: 'key', key: 'c', code: 'KeyC', ctrl: true })}
+              >
+                Ctrl+C
+              </button>
+              <button
+                type="button"
+                className={`d-key-chip${smartShortcutMap ? ' on' : ''}`}
+                aria-pressed={smartShortcutMap}
+                title={t('deskSmartShortcutMap')}
+                onClick={() => {
+                  setSmartShortcutMap((prev) => {
+                    const next = !prev;
+                    try {
+                      window.localStorage.setItem('pebble.desktop.smartShortcutMap', next ? '1' : '0');
+                    } catch {}
+                    return next;
+                  });
+                }}
+              >
+                Cmd↔Ctrl
+              </button>
+              {control.connected && (
+                <>
+                  <button
+                    type="button"
+                    className="d-key-chip"
+                    title={t('deskClipboardPull')}
+                    onClick={() => control.sendClipboardGet()}
+                  >
+                    {t('deskClipboardPull')}
+                  </button>
+                  <button
+                    type="button"
+                    className="d-key-chip"
+                    title={t('deskClipboardPush')}
+                    onClick={() => {
+                      void navigator.clipboard?.readText?.().then((txt) => {
+                        if (txt) control.sendClipboardSet(txt);
+                      }).catch(() => {});
+                    }}
+                  >
+                    {t('deskClipboardPush')}
+                  </button>
+                </>
+              )}
             </div>
             <div className="d-type-row">
               <input

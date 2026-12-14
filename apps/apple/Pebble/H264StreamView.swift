@@ -186,6 +186,7 @@ final class SampleBufferCanvasNSView: NSView {
     var onReadOnlyTap: (() -> Void)?
     var readOnlyLabel: String?
     var captureShortcuts: Bool = true
+    var suppressStandaloneCommand: Bool = false
     var isInputActive: Bool = true {
         didSet {
             guard oldValue != isInputActive else { return }
@@ -216,6 +217,8 @@ final class SampleBufferCanvasNSView: NSView {
     private var heldKeyCodes: [UInt16: (key: String, code: String)] = [:]
     private var heldModifiers: NSEvent.ModifierFlags = []
     private var lastMappedPoint: DesktopMappedPoint?
+    private var markedTextStorage = NSMutableAttributedString()
+    private var markedSelectedRange = NSRange(location: NSNotFound, length: 0)
     var cornerRadius: CGFloat = 0 {
         didSet {
             guard oldValue != cornerRadius else { return }
@@ -320,6 +323,10 @@ final class SampleBufferCanvasNSView: NSView {
     }
 
     private func releaseHeldInputs() {
+        if hasMarkedText() {
+            unmarkText()
+            inputContext?.discardMarkedText()
+        }
         let hadButtons = !heldButtons.isEmpty
         let hadKeys = !heldKeyCodes.isEmpty
         let hadMods = !heldModifiers.isEmpty
@@ -343,6 +350,7 @@ final class SampleBufferCanvasNSView: NSView {
             let mods = heldModifiers
             heldModifiers = []
             for (flag, key, code) in Self.modifierDescriptors where mods.contains(flag) {
+                if suppressStandaloneCommand && flag == .command { continue }
                 onInput?(["kind": "keyup", "key": key, "code": code])
             }
         }
@@ -506,8 +514,12 @@ final class SampleBufferCanvasNSView: NSView {
         let changed = current.symmetricDifference(heldModifiers)
         guard !changed.isEmpty else { return }
         heldModifiers = current
-        let mods = modifierDictionary(current)
+        var mods = modifierDictionary(current)
+        if suppressStandaloneCommand {
+            mods.removeValue(forKey: "meta")
+        }
         for (flag, key, defaultCode) in Self.modifierDescriptors where changed.contains(flag) {
+            if suppressStandaloneCommand && flag == .command { continue }
             let pressed = current.contains(flag)
             let code = Self.modifierDomCode(keyCode: event.keyCode, fallback: defaultCode)
             var payload: [String: Any] = [
@@ -525,7 +537,21 @@ final class SampleBufferCanvasNSView: NSView {
         if event.modifierFlags.contains(.command) && !captureShortcuts {
             return
         }
+        if hasMarkedText() {
+            interpretKeyEvents([event])
+            return
+        }
+        let flags = event.modifierFlags
+        if !flags.contains(.command) && !flags.contains(.control) && !flags.contains(.option),
+           Self.specialKeyMapping(keyCode: event.keyCode) == nil {
+            interpretKeyEvents([event])
+            return
+        }
         _ = forwardKeyDown(event)
+    }
+
+    override func doCommand(by selector: Selector) {
+        // Intentionally suppress system beep for unhandled IME selectors.
     }
 
     override func keyUp(with event: NSEvent) {
@@ -547,14 +573,15 @@ final class SampleBufferCanvasNSView: NSView {
         let hasCtrl = flags.contains(.control)
         let hasAlt = flags.contains(.option)
         let hasShift = flags.contains(.shift)
+        let atomic = hasCommand || hasAlt
 
         if let special = Self.specialKeyMapping(keyCode: event.keyCode) {
             var payload: [String: Any] = [
-                "kind": hasCommand ? "key" : "keydown",
+                "kind": atomic ? "key" : "keydown",
                 "key": special.key,
                 "code": special.code,
             ]
-            if !hasCommand {
+            if !atomic {
                 heldKeyCodes[event.keyCode] = special
             }
             for (k, v) in modifierDictionary(flags) { payload[k] = v }
@@ -569,11 +596,11 @@ final class SampleBufferCanvasNSView: NSView {
             guard !mappedKey.isEmpty else { return false }
             let code = physical?.code ?? Self.domCode(forKeyCode: event.keyCode, char: mappedKey)
             var payload: [String: Any] = [
-                "kind": hasCommand ? "key" : "keydown",
+                "kind": atomic ? "key" : "keydown",
                 "key": mappedKey,
                 "code": code,
             ]
-            if !hasCommand {
+            if !atomic {
                 heldKeyCodes[event.keyCode] = (mappedKey, code)
             }
             if hasShift { payload["shift"] = true }
@@ -730,12 +757,77 @@ final class SampleBufferCanvasNSView: NSView {
     }
 }
 
+extension SampleBufferCanvasNSView: NSTextInputClient {
+    func insertText(_ string: Any, replacementRange: NSRange) {
+        let text: String
+        if let attr = string as? NSAttributedString {
+            text = attr.string
+        } else if let str = string as? String {
+            text = str
+        } else {
+            text = ""
+        }
+        unmarkText()
+        guard !text.isEmpty else { return }
+        onInput?(["kind": "text", "text": text])
+    }
+
+    func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
+        if let attr = string as? NSAttributedString {
+            markedTextStorage = NSMutableAttributedString(attributedString: attr)
+        } else if let str = string as? String {
+            markedTextStorage = NSMutableAttributedString(string: str)
+        } else {
+            markedTextStorage = NSMutableAttributedString()
+        }
+        markedSelectedRange = markedTextStorage.length > 0 ? selectedRange : NSRange(location: NSNotFound, length: 0)
+    }
+
+    func unmarkText() {
+        markedTextStorage = NSMutableAttributedString()
+        markedSelectedRange = NSRange(location: NSNotFound, length: 0)
+    }
+
+    func selectedRange() -> NSRange {
+        markedSelectedRange
+    }
+
+    func markedRange() -> NSRange {
+        markedTextStorage.length > 0
+            ? NSRange(location: 0, length: markedTextStorage.length)
+            : NSRange(location: NSNotFound, length: 0)
+    }
+
+    func hasMarkedText() -> Bool {
+        markedTextStorage.length > 0
+    }
+
+    func attributedSubstring(forProposedRange range: NSRange, actualRange: NSRangePointer?) -> NSAttributedString? {
+        nil
+    }
+
+    func validAttributesForMarkedText() -> [NSAttributedString.Key] {
+        []
+    }
+
+    func firstRect(forCharacterRange range: NSRange, actualRange: NSRangePointer?) -> NSRect {
+        let anchor = NSRect(x: bounds.midX, y: max(24, bounds.minY + 48), width: 1, height: 20)
+        guard let win = window else { return anchor }
+        return win.convertToScreen(convert(anchor, to: nil))
+    }
+
+    func characterIndex(for point: NSPoint) -> Int {
+        NSNotFound
+    }
+}
+
 struct H264DisplayView: NSViewRepresentable {
     let controller: H264StreamController
     var owner: DesktopStreamOwner = .stage
     var cornerRadius: CGFloat = 0
     var isActive: Bool = true
     var captureShortcuts: Bool = true
+    var suppressStandaloneCommand: Bool = false
     var mapPoint: ((CGPoint, CGSize, Bool) -> DesktopMappedPoint?)? = nil
     var onInput: (([String: Any]) -> Void)? = nil
     var onBlur: (() -> Void)? = nil
@@ -761,6 +853,7 @@ struct H264DisplayView: NSViewRepresentable {
         v.onReadOnlyTap = onReadOnlyTap
         v.readOnlyLabel = readOnlyLabel
         v.captureShortcuts = captureShortcuts
+        v.suppressStandaloneCommand = suppressStandaloneCommand
         v.isHidden = !isActive
         v.isInputActive = isActive && (onInput != nil)
         context.coordinator.controller = controller
@@ -779,6 +872,7 @@ struct H264DisplayView: NSViewRepresentable {
         nsView.onReadOnlyTap = onReadOnlyTap
         nsView.readOnlyLabel = readOnlyLabel
         nsView.captureShortcuts = captureShortcuts
+        nsView.suppressStandaloneCommand = suppressStandaloneCommand
         nsView.isHidden = !isActive
         nsView.isInputActive = isActive && (onInput != nil)
         let needsAttach = context.coordinator.controller !== controller
@@ -2714,6 +2808,7 @@ struct HubDesktopStageSurface: View {
     var isActive: Bool = true
     var readOnly: Bool = false
     var captureShortcuts: Bool = false
+    var suppressStandaloneCommand: Bool = false
     let isFramePolling: Bool
     let fallbackImage: PlatformImage?
     let boxSize: CGSize
@@ -2745,6 +2840,7 @@ struct HubDesktopStageSurface: View {
                     controller: controller,
                     isActive: isActive,
                     captureShortcuts: captureShortcuts && !readOnly,
+                    suppressStandaloneCommand: suppressStandaloneCommand && !readOnly,
                     mapPoint: readOnly ? nil : { pt, size, clamp in
                         let contentPt = viewport.viewportToContent(pt, boxSize: size)
                         return mapPoint(contentPt, size, clamp)

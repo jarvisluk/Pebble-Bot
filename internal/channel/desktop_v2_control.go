@@ -38,6 +38,11 @@ const (
 	errCodeControlHeld       = "control_held"
 )
 
+var (
+	v2ClipboardWatchIntervalNative = 250 * time.Millisecond
+	v2ClipboardWatchIntervalPoll   = 650 * time.Millisecond
+)
+
 type desktopV2LocalHooks struct {
 	streamHub       *desktop.StreamHub
 	sendInput       func(ctx context.Context, slot string, ev desktop.UnifiedInput) error
@@ -547,6 +552,9 @@ func (s *HTTPServer) localClipboardSet(ctx context.Context, eng *desktop.Engine,
 }
 
 func readLocalClipboardText(ctx context.Context, extraEnv []string) (string, error) {
+	if txt, supported, err := desktop.NativeClipboardGetText(v2MaxClipboardBytes); supported && err == nil {
+		return txt, nil
+	}
 	env := desktop.ResolveClipboardEnv(extraEnv)
 	runCmd := func(name string, args ...string) (string, error) {
 		cmd := exec.CommandContext(ctx, name, args...)
@@ -596,6 +604,9 @@ func readLocalClipboardText(ctx context.Context, extraEnv []string) (string, err
 }
 
 func writeLocalClipboardText(ctx context.Context, extraEnv []string, text string) error {
+	if supported, err := desktop.NativeClipboardSetText(text); supported && err == nil {
+		return nil
+	}
 	env := desktop.ResolveClipboardEnv(extraEnv)
 	runCmd := func(detachOutput bool, name string, args ...string) error {
 		cmd := exec.CommandContext(ctx, name, args...)
@@ -1028,6 +1039,88 @@ func (s *HTTPServer) serveLocalDesktopV2ControlWS(
 		}
 	}()
 
+	var clipSyncMu sync.Mutex
+	lastSyncedClipText := ""
+	lastClipChangeCount := int64(-1)
+	hasHookClipGet := s.v2LocalHooks != nil && s.v2LocalHooks.clipboardGet != nil
+	useNativeClipWatch := s.v2LocalHooks == nil && desktop.NativeClipboardSupported()
+	canWatchClip := (!peerMode || s.peerDesktopViewAllowed()) && (s.v2LocalHooks == nil || hasHookClipGet)
+	if canWatchClip {
+		if useNativeClipWatch {
+			if cc, ok := desktop.NativeClipboardChangeCount(); ok {
+				lastClipChangeCount = cc
+			} else {
+				useNativeClipWatch = false
+			}
+		}
+		if seedTxt, serr := s.localClipboardGet(ctx, eng, slot); serr == nil {
+			if len(seedTxt) > v2MaxClipboardBytes {
+				seedTxt = truncateUTF8Bytes(seedTxt, v2MaxClipboardBytes)
+			}
+			lastSyncedClipText = seedTxt
+		}
+		go func() {
+			interval := v2ClipboardWatchIntervalPoll
+			if useNativeClipWatch {
+				interval = v2ClipboardWatchIntervalNative
+			}
+			if interval <= 0 {
+				interval = 250 * time.Millisecond
+			}
+			ticker := time.NewTicker(interval)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
+				}
+				if peerMode && !s.peerDesktopViewAllowed() {
+					continue
+				}
+				if useNativeClipWatch {
+					cc, ok := desktop.NativeClipboardChangeCount()
+					if !ok {
+						continue
+					}
+					clipSyncMu.Lock()
+					unchanged := cc == lastClipChangeCount
+					if !unchanged {
+						lastClipChangeCount = cc
+					}
+					clipSyncMu.Unlock()
+					if unchanged {
+						continue
+					}
+				}
+				ctxt, ccancel := context.WithTimeout(ctx, 1200*time.Millisecond)
+				txt, cerr := s.localClipboardGet(ctxt, eng, slot)
+				ccancel()
+				if cerr != nil || txt == "" {
+					continue
+				}
+				if len(txt) > v2MaxClipboardBytes {
+					txt = truncateUTF8Bytes(txt, v2MaxClipboardBytes)
+				}
+				clipSyncMu.Lock()
+				same := txt == lastSyncedClipText
+				if !same {
+					lastSyncedClipText = txt
+				}
+				clipSyncMu.Unlock()
+				if same {
+					continue
+				}
+				_ = writeJSONMsg(V2ClipboardDataMsg{
+					Type: "clipboard_data",
+					ID:   0,
+					OK:   true,
+					Text: txt,
+				})
+			}
+		}()
+	}
+
 	var editableProbeSeq atomic.Uint64
 	dispatcher := newInputDispatcherWithEventResult(
 		ctx,
@@ -1181,6 +1274,14 @@ func (s *HTTPServer) serveLocalDesktopV2ControlWS(
 			if len(txt) > v2MaxClipboardBytes {
 				txt = truncateUTF8Bytes(txt, v2MaxClipboardBytes)
 			}
+			clipSyncMu.Lock()
+			lastSyncedClipText = txt
+			if useNativeClipWatch {
+				if cc, ok := desktop.NativeClipboardChangeCount(); ok {
+					lastClipChangeCount = cc
+				}
+			}
+			clipSyncMu.Unlock()
 			_ = writeJSONMsg(V2ClipboardDataMsg{
 				Type: "clipboard_data",
 				ID:   msg.ID,
@@ -1234,6 +1335,9 @@ func (s *HTTPServer) serveLocalDesktopV2ControlWS(
 				})
 				continue
 			}
+			clipSyncMu.Lock()
+			lastSyncedClipText = msg.Text
+			clipSyncMu.Unlock()
 			if cerr := s.localClipboardSet(ctx, eng, slot, msg.Text); cerr != nil {
 				_ = writeJSONMsg(V2ClipboardDataMsg{
 					Type:  "clipboard_data",
@@ -1242,6 +1346,13 @@ func (s *HTTPServer) serveLocalDesktopV2ControlWS(
 					Error: cerr.Error(),
 				})
 				continue
+			}
+			if useNativeClipWatch {
+				if cc, ok := desktop.NativeClipboardChangeCount(); ok {
+					clipSyncMu.Lock()
+					lastClipChangeCount = cc
+					clipSyncMu.Unlock()
+				}
 			}
 			_ = writeJSONMsg(V2ClipboardDataMsg{
 				Type: "clipboard_data",
