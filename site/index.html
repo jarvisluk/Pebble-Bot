@@ -53,16 +53,22 @@
     <section id="hero-stage-1" class="hero hero-screen wrap">
       <div class="hero-stage">
         <div class="hero-accents" aria-hidden="true">
-          <span class="ha-bar ha-1"></span>
-          <span class="ha-dot ha-2"></span>
-          <span class="ha-pill ha-3"></span>
-          <span class="ha-sq ha-4"></span>
-          <span class="ha-bar ha-5"></span>
-          <span class="ha-dot ha-6"></span>
-          <span class="ha-pill ha-7"></span>
-          <span class="ha-sq ha-8"></span>
-          <span class="ha-dot ha-9"></span>
-          <span class="ha-bar ha-10"></span>
+          <div class="ha-cluster ha-tl">
+            <i class="ha-seg" style="--w:40px;--h:6px;--bg:#d9774b"></i>
+            <i class="ha-seg" style="--w:22px;--h:6px;--bg:#7aaa98"></i>
+          </div>
+          <div class="ha-cluster ha-bl">
+            <i class="ha-seg" style="--w:34px;--h:9px;--bg:#7fa14a"></i>
+            <i class="ha-seg" style="--w:20px;--h:5px;--bg:#5b8bb5"></i>
+          </div>
+          <div class="ha-cluster ha-tr">
+            <i class="ha-seg" style="--w:42px;--h:6px;--bg:#7aaa98"></i>
+            <i class="ha-seg" style="--w:20px;--h:6px;--bg:#c49a3c"></i>
+          </div>
+          <div class="ha-cluster ha-br">
+            <i class="ha-seg" style="--w:36px;--h:9px;--bg:#9a7bc0"></i>
+            <i class="ha-seg" style="--w:22px;--h:5px;--bg:#d9774b"></i>
+          </div>
         </div>
 
         <div class="pebble-constellation" aria-hidden="true">
@@ -300,12 +306,19 @@
     </section>
 
     <section id="mesh" class="section wrap">
-      <div class="section-head">
-        <div class="section-kicker" data-i18n="mesh.kicker">Private Network &amp; Routing</div>
-        <h2 data-i18n="mesh.title">Self-contained private mesh, zero-proxy execution.</h2>
-        <p data-i18n="mesh.sub">
-          No heavy external VPN required—and your harness subscriptions never leave the machine where you logged in. Pebble connects peers over its own QUIC tunnel and splits work cleanly between Agent Host and Target Device.
-        </p>
+      <div class="section-head-row">
+        <div class="section-head">
+          <div class="section-kicker" data-i18n="mesh.kicker">Private Network &amp; Routing</div>
+          <h2 data-i18n="mesh.title">Self-contained private mesh, zero-proxy execution.</h2>
+          <p data-i18n="mesh.sub">
+            No heavy external VPN required—and your harness subscriptions never leave the machine where you logged in. Pebble connects peers over its own QUIC tunnel and splits work cleanly between Agent Host and Target Device.
+          </p>
+        </div>
+        <div class="section-glaze-bars" aria-hidden="true">
+          <span style="--w:44px;--bg:#5b8bb5"></span>
+          <span style="--w:24px;--bg:#7aaa98"></span>
+          <span style="--w:14px;--bg:#c49a3c"></span>
+        </div>
       </div>
 
       <div class="bento">
@@ -349,12 +362,19 @@
     </section>
 
     <section id="clients" class="section wrap">
-      <div class="section-head">
-        <div class="section-kicker" data-i18n="clients.kicker">Native Clients</div>
-        <h2 data-i18n="clients.title">Quiet, fast, and native on every screen.</h2>
-        <p data-i18n="clients.sub">
-          Pure white and pure black neutral chrome, system typography, per-bot ceramic glaze pebble avatars, and full English / Simplified Chinese localization.
-        </p>
+      <div class="section-head-row">
+        <div class="section-head">
+          <div class="section-kicker" data-i18n="clients.kicker">Native Clients</div>
+          <h2 data-i18n="clients.title">Quiet, fast, and native on every screen.</h2>
+          <p data-i18n="clients.sub">
+            Pure white and pure black neutral chrome, system typography, per-bot ceramic glaze pebble avatars, and full English / Simplified Chinese localization.
+          </p>
+        </div>
+        <div class="section-glaze-bars" aria-hidden="true">
+          <span style="--w:40px;--bg:#9a7bc0"></span>
+          <span style="--w:26px;--bg:#5b8bb5"></span>
+          <span style="--w:14px;--bg:#7fa14a"></span>
+        </div>
       </div>
 
       <div class="platform-grid">
@@ -424,9 +444,16 @@
     </section>
 
     <section id="security" class="section wrap">
-      <div class="section-head">
-        <div class="section-kicker" data-i18n="sec.kicker">Security</div>
-        <h2 data-i18n="sec.title">Local data. Explicit boundaries.</h2>
+      <div class="section-head-row">
+        <div class="section-head">
+          <div class="section-kicker" data-i18n="sec.kicker">Security</div>
+          <h2 data-i18n="sec.title">Local data. Explicit boundaries.</h2>
+        </div>
+        <div class="section-glaze-bars" aria-hidden="true">
+          <span style="--w:42px;--bg:#d9774b"></span>
+          <span style="--w:24px;--bg:#7aaa98"></span>
+          <span style="--w:14px;--bg:#9a7bc0"></span>
+        </div>
       </div>
 
       <div class="sec-grid">
