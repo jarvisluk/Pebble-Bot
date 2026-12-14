@@ -69,10 +69,11 @@ type TaskSpawnRequest struct {
 	OnFinished      func(state.BotTask)   `json:"-"`
 	OnToolUse       func(toolName string) `json:"-"`
 	OnText          func(chunk string)    `json:"-"`
-	AttachRunID     string                `json:"-"`
-	InFlightRunID   string                `json:"-"`
-	RecoveryCount   int                   `json:"-"`
-	OverridePrompt  string                `json:"-"`
+	AttachRunID             string                `json:"-"`
+	InFlightRunID           string                `json:"-"`
+	RecoveryCount           int                   `json:"-"`
+	OverridePrompt          string                `json:"-"`
+	RestoredScopedTokenHash string                `json:"-"`
 }
 
 type TaskSendOptions struct {
@@ -3631,6 +3632,10 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 	}
 	if req.TimeoutSec > 0 {
 		bot.TimeoutSec = req.TimeoutSec
+	} else if task.Kind == state.TaskKindDesktop || task.Kind == state.TaskKindWorker {
+		if bot.TimeoutSec <= 0 || bot.TimeoutSec == config.LegacyDefaultBotTimeoutSec || bot.TimeoutSec == config.DefaultBotTimeoutSec {
+			bot.TimeoutSec = 0
+		}
 	} else {
 		bot.TimeoutSec = effectiveBotTurnTimeoutSec(bot.TimeoutSec)
 	}
@@ -4024,7 +4029,7 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 		}
 
 		attachMode := strings.TrimSpace(req.AttachRunID) != ""
-		trackInFlight := !ephemeral && !isComputerUse && h.store != nil
+		trackInFlight := h.store != nil && (task.Kind == state.TaskKindWorker || (task.Kind == state.TaskKindDesktop && !req.ManagedDelivery))
 		runID := ""
 		var progressTracker *inFlightProgressTracker
 		if attachMode {
@@ -4035,8 +4040,12 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 			runID = makeTaskTurnRunID(task.ID, dispatchSeq)
 		}
 		if trackInFlight {
+			inFlightTokHash := HashScopedTokenHex(scopedTok)
+			if attachMode && strings.TrimSpace(req.RestoredScopedTokenHash) != "" {
+				inFlightTokHash = strings.TrimSpace(req.RestoredScopedTokenHash)
+			}
 			_ = h.store.UpsertInFlightRun(serializeTaskInFlightRun(
-				runID, *task, bot, sessionID, dispatchSeq, prompt, attachments, req, hop, isFollowUp, h.RunnerClient() != nil, req.RecoveryCount,
+				runID, *task, bot, sessionID, dispatchSeq, prompt, attachments, req, hop, isFollowUp, h.RunnerClient() != nil, req.RecoveryCount, inFlightTokHash, scopedDeviceID,
 			))
 			progressTracker = newInFlightProgressTracker(h.store, runID)
 		}

@@ -6,6 +6,7 @@ import (
 	"bot-hub/internal/runnerd"
 	"bot-hub/internal/state"
 	"context"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -116,7 +117,9 @@ func TestHubRestartSeamlessReattachBotTurn(t *testing.T) {
 			StateDir:     runnerDir,
 			MetaOverride: &meta,
 		})
-		return NewWithOptions(cfg, st, nil, reg, HubOptions{RunnerClient: rc}), st
+		h := NewWithOptions(cfg, st, nil, reg, HubOptions{RunnerClient: rc})
+		h.Desktop().SetPhysicalIdleFunc(func() (time.Duration, bool) { return time.Minute, true })
+		return h, st
 	}
 
 	h1, st1 := newHubInstance()
@@ -260,7 +263,9 @@ func TestHubRestartSeamlessReattachWorkerTask(t *testing.T) {
 			StateDir:     runnerDir,
 			MetaOverride: &meta,
 		})
-		return NewWithOptions(cfg, st, nil, reg, HubOptions{RunnerClient: rc}), st
+		h := NewWithOptions(cfg, st, nil, reg, HubOptions{RunnerClient: rc})
+		h.Desktop().SetPhysicalIdleFunc(func() (time.Duration, bool) { return time.Minute, true })
+		return h, st
 	}
 
 	h1, st1 := newHubInstance()
@@ -372,7 +377,9 @@ func TestCrashAutoRecoveryBotTurnAndTask(t *testing.T) {
 				{ID: "forge", Name: "Forge", Workspace: filepath.Join(tmp, "workspaces", "forge"), Harness: ch.Kind()},
 			},
 		}
-		return New(cfg, st, nil, reg), st
+		h := New(cfg, st, nil, reg)
+		h.Desktop().SetPhysicalIdleFunc(func() (time.Duration, bool) { return time.Minute, true })
+		return h, st
 	}
 
 	h1, st1 := newHubInstance()
@@ -504,4 +511,250 @@ func TestCrashAutoRecoveryStopsAfterMaxAttempts(t *testing.T) {
 	if !foundErr {
 		t.Fatalf("expected shutdown error message once max recoveries exhausted, got %+v", msgs)
 	}
+}
+
+func TestHubRestartSeamlessReattachDesktopTask(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	stateFile := filepath.Join(tmp, "state", "sessions.json")
+	runnerDir := filepath.Join(tmp, "runner")
+
+	started := make(chan struct{})
+	allowFinish := make(chan struct{})
+	var (
+		seenMu         sync.Mutex
+		seenToken      string
+		seenTimeoutSec int
+		seenWorkdir    string
+		canceled       atomic.Int32
+	)
+
+	rh := &recoveryTestHarness{
+		kind: "deskreattach",
+		fn: func(ctx context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+			seenMu.Lock()
+			seenToken = opts.MCPEnv["PEBBLE_API_TOKEN"]
+			seenTimeoutSec = opts.Bot.TimeoutSec
+			seenWorkdir = opts.Bot.Workspace
+			seenMu.Unlock()
+			if opts.OnToolUse != nil {
+				opts.OnToolUse("node_exec")
+			}
+			close(started)
+			select {
+			case <-allowFinish:
+			case <-ctx.Done():
+				canceled.Add(1)
+				return nil, ctx.Err()
+			}
+			return &harness.TurnResult{
+				BotID:     opts.Bot.ID,
+				SessionID: "rt-desk-reattach-1",
+				Text:      "desktop task completed across restart",
+			}, nil
+		},
+	}
+
+	runnerReg := harness.NewRegistry()
+	runnerReg.Register(rh)
+	srv, err := runnerd.NewServer(runnerd.ServerOptions{
+		StateDir: runnerDir,
+		Version:  "0.2.83",
+		Commit:   "def222",
+		Registry: runnerReg,
+	})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	srvCtx, srvCancel := context.WithCancel(context.Background())
+	srvDone := make(chan error, 1)
+	go func() { srvDone <- srv.Serve(srvCtx) }()
+	defer func() {
+		srvCancel()
+		srv.Close()
+		<-srvDone
+	}()
+
+	meta := srv.Meta()
+	newHubInstance := func() (*Hub, *state.Store) {
+		st, err := state.NewStore(stateFile)
+		if err != nil {
+			t.Fatalf("NewStore: %v", err)
+		}
+		reg := harness.NewRegistry()
+		reg.Register(rh)
+		cfg := &config.HubConfig{
+			ProjectRoot:    tmp,
+			SharedDir:      filepath.Join(tmp, "workspaces", "_shared"),
+			StateFile:      stateFile,
+			DesktopHarness: rh.Kind(),
+			DesktopModel:   "m1",
+			Bots: []config.BotConfig{
+				{ID: "forge", Name: "Forge", Workspace: filepath.Join(tmp, "workspaces", "forge"), Harness: rh.Kind(), TimeoutSec: config.LegacyDefaultBotTimeoutSec},
+			},
+		}
+		rc := runnerd.NewClient(runnerd.ClientOptions{
+			StateDir:     runnerDir,
+			MetaOverride: &meta,
+		})
+		h := NewWithOptions(cfg, st, nil, reg, HubOptions{RunnerClient: rc})
+		h.Desktop().SetPhysicalIdleFunc(func() (time.Duration, bool) { return time.Minute, true })
+		return h, st
+	}
+
+	h1, st1 := newHubInstance()
+	res, err := h1.RunDesktopTaskResult(context.Background(), DesktopTaskRequest{
+		BotID:    "forge",
+		Target:   "local",
+		Mode:     DesktopTaskModeDesktop,
+		Goal:     "Verify desktop task survives hub restart",
+		Async:    true,
+		Delivery: state.TaskDeliveryReceipt,
+	})
+	if err != nil {
+		t.Fatalf("RunDesktopTaskResult: %v", err)
+	}
+	taskID := res.TaskID
+
+	select {
+	case <-started:
+	case <-time.After(4 * time.Second):
+		t.Fatal("timed out waiting for desktop task to start")
+	}
+
+	seenMu.Lock()
+	tok := seenToken
+	gotTimeout := seenTimeoutSec
+	workdir := seenWorkdir
+	seenMu.Unlock()
+	if gotTimeout != 0 {
+		t.Fatalf("expected desktop task to run with TimeoutSec=0 (no default 300s cap), got %d", gotTimeout)
+	}
+	if tok == "" {
+		t.Fatal("expected PEBBLE_API_TOKEN to be issued for desktop task")
+	}
+
+	h1.Close()
+	_ = st1.Close()
+
+	if canceled.Load() != 0 {
+		t.Fatalf("runnerd desktop run was canceled during hub shutdown")
+	}
+	if _, statErr := os.Stat(workdir); statErr != nil {
+		t.Fatalf("expected desktop cuWorkdir %q to survive hub shutdown, got err=%v", workdir, statErr)
+	}
+
+	h2, st2 := newHubInstance()
+	defer func() {
+		h2.Close()
+		_ = st2.Close()
+	}()
+
+	waitUntil(t, 4*time.Second, "scoped token hash restored on restarted hub", func() bool {
+		claims, ok := h2.LookupScopedToken(tok)
+		return ok && claims.BotID == "forge" && claims.TaskID == taskID && claims.Role == "computer_use"
+	})
+
+	if holder := h2.ActiveDesktopTaskBot("local"); holder != "forge" {
+		t.Fatalf("expected recovered desktop lease held by forge, got %q", holder)
+	}
+
+	close(allowFinish)
+
+	waitUntil(t, 4*time.Second, "reattached desktop task completed", func() bool {
+		tk, ok, _ := st2.GetBotTask(taskID)
+		return ok && tk.Status == state.TaskStatusCompleted && tk.Output == "desktop task completed across restart"
+	})
+
+	waitUntil(t, 4*time.Second, "desktop lease and workdir cleaned up after completion", func() bool {
+		if h2.ActiveDesktopTaskBot("local") != "" {
+			return false
+		}
+		_, statErr := os.Stat(workdir)
+		return os.IsNotExist(statErr)
+	})
+}
+
+func TestHubRestartAutoRecoverDesktopTaskWithoutRunnerd(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	stateFile := filepath.Join(tmp, "state", "sessions.json")
+
+	started1 := make(chan struct{})
+	var calls atomic.Int32
+	rh := &recoveryTestHarness{
+		kind: "deskrecover",
+		fn: func(ctx context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+			n := calls.Add(1)
+			if n == 1 {
+				if opts.OnToolUse != nil {
+					opts.OnToolUse("node_exec")
+				}
+				close(started1)
+				<-ctx.Done()
+				return nil, ctx.Err()
+			}
+			return &harness.TurnResult{
+				BotID:     opts.Bot.ID,
+				SessionID: "rt-desk-recover-2",
+				Text:      "desktop auto-recovered:" + opts.Prompt,
+			}, nil
+		},
+	}
+
+	newHubInstance := func() (*Hub, *state.Store) {
+		st, err := state.NewStore(stateFile)
+		if err != nil {
+			t.Fatalf("NewStore: %v", err)
+		}
+		reg := harness.NewRegistry()
+		reg.Register(rh)
+		cfg := &config.HubConfig{
+			ProjectRoot:    tmp,
+			SharedDir:      filepath.Join(tmp, "workspaces", "_shared"),
+			StateFile:      stateFile,
+			DesktopHarness: rh.Kind(),
+			DesktopModel:   "m1",
+			Bots: []config.BotConfig{
+				{ID: "forge", Name: "Forge", Workspace: filepath.Join(tmp, "workspaces", "forge"), Harness: rh.Kind()},
+			},
+		}
+		h := New(cfg, st, nil, reg)
+		h.Desktop().SetPhysicalIdleFunc(func() (time.Duration, bool) { return time.Minute, true })
+		return h, st
+	}
+
+	h1, st1 := newHubInstance()
+	res, err := h1.RunDesktopTaskResult(context.Background(), DesktopTaskRequest{
+		BotID:    "forge",
+		Target:   "local",
+		Mode:     DesktopTaskModeDesktop,
+		Goal:     "Continue Gemini check after restart",
+		Async:    true,
+		Delivery: state.TaskDeliveryReceipt,
+	})
+	if err != nil {
+		t.Fatalf("RunDesktopTaskResult: %v", err)
+	}
+	taskID := res.TaskID
+
+	select {
+	case <-started1:
+	case <-time.After(4 * time.Second):
+		t.Fatal("timed out waiting for first desktop attempt")
+	}
+
+	h1.Close()
+	_ = st1.Close()
+
+	h2, st2 := newHubInstance()
+	defer func() {
+		h2.Close()
+		_ = st2.Close()
+	}()
+
+	waitUntil(t, 4*time.Second, "desktop task auto-recovered after hub restart", func() bool {
+		tk, ok, _ := st2.GetBotTask(taskID)
+		return ok && tk.Status == state.TaskStatusCompleted && strings.Contains(tk.Output, "desktop auto-recovered:")
+	})
 }

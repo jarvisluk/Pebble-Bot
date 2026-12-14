@@ -34,10 +34,11 @@ var (
 )
 
 type turnRecoveryMeta struct {
-	overridePrompt string
-	attachRunID    string
-	inFlightRunID  string
-	recoveryCount  int
+	overridePrompt          string
+	attachRunID             string
+	inFlightRunID           string
+	recoveryCount           int
+	restoredScopedTokenHash string
 }
 
 type turnJob struct {
@@ -55,6 +56,8 @@ type turnJob struct {
 	attachRunID             string
 	inFlightRunID           string
 	recoveryCount           int
+	restoredScopedTokenHash string
+	onTurnDone              func()
 	respCh                  chan turnResponse
 }
 
@@ -419,11 +422,15 @@ func (h *Hub) runLane(lane *botLane) {
 		h.notifyDrainState()
 
 		res, err := h.executeTurn(ctx, lane, bot, job.prompt, job.attachments, job.opts, job.userMsgID, job.queuedSessionID, job.queuedTurn, job.queuedHarness, job.autoCompactBeforeTokens, turnRecoveryMeta{
-			overridePrompt: job.overridePrompt,
-			attachRunID:    job.attachRunID,
-			inFlightRunID:  job.inFlightRunID,
-			recoveryCount:  job.recoveryCount,
+			overridePrompt:          job.overridePrompt,
+			attachRunID:             job.attachRunID,
+			inFlightRunID:           job.inFlightRunID,
+			recoveryCount:           job.recoveryCount,
+			restoredScopedTokenHash: job.restoredScopedTokenHash,
 		})
+		if job.onTurnDone != nil {
+			job.onTurnDone()
+		}
 		lane.cancelMu.Lock()
 		lane.cancel = nil
 		lane.cancelMu.Unlock()
@@ -1999,9 +2006,13 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			runID = makeBotTurnRunID(bot.ID, userMsgID)
 		}
 		if trackInFlight {
+			inFlightTokHash := HashScopedTokenHex(scopedTok)
+			if attachMode && strings.TrimSpace(rec.restoredScopedTokenHash) != "" {
+				inFlightTokHash = strings.TrimSpace(rec.restoredScopedTokenHash)
+			}
 			_ = h.store.UpsertInFlightRun(serializeBotInFlightRun(
 				runID, bot, sess.ID, effectiveRuntimeSessionID, turnNum, userMsgID,
-				prompt, attachments, opts, h.RunnerClient() != nil, rec.recoveryCount,
+				prompt, attachments, opts, h.RunnerClient() != nil, rec.recoveryCount, inFlightTokHash,
 			))
 			progressTracker = newInFlightProgressTracker(h.store, runID)
 		}

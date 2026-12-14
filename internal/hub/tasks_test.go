@@ -59,6 +59,7 @@ func newTaskTestHub(t *testing.T, th harness.Harness, mutCfg func(*config.HubCon
 	}
 	h := New(cfg, store, msgStore, reg)
 	h.setTurnRetryBackoff(func(int) time.Duration { return time.Millisecond })
+	h.Desktop().SetPhysicalIdleFunc(func() (time.Duration, bool) { return time.Minute, true })
 	t.Cleanup(func() { h.Close() })
 	return h, store
 }
