@@ -13,19 +13,16 @@ import {
   addRippleMembers,
   fetchRipple,
   fetchRipplePosts,
-  isWorktreeUnlandedError,
   landRippleMember,
   postRippleBoard,
-  retireRippleMember,
   updateRipple,
 } from '../../lib/api';
 import { translate } from '../../lib/i18n';
 import { rippleDraftKey } from '../../lib/chatDrafts';
 import { useChatDraft } from '../../hooks/useChatDraft';
-import { renderMarkdownHtml } from '../../lib/markdown';
 import {
-  formatTaskPlacement,
   isRippleActive,
+  isSubBotBlocked,
   isSubBotRunning,
   isTaskTerminal,
   subBotAvatarSeed,
@@ -46,25 +43,10 @@ interface StageRipplePaneProps {
   onOpenMemberTask: (task: BotTask) => void;
 }
 
-type RippleViewTab = 'board' | 'members' | 'graph';
-
-interface GraphEdge {
-  from: string;
-  to: string;
-  count: number;
-  latest: boolean;
-}
-
 interface LandConflictInfo {
   alias: string;
   message: string;
   conflicts: string[];
-  branch?: string;
-}
-
-interface RetireForcePrompt {
-  alias: string;
-  files: string[];
   branch?: string;
 }
 
@@ -83,11 +65,59 @@ function formatLandSuccessToast(
   return t('taskLandOk');
 }
 
+function isReviewerRole(role?: string): boolean {
+  const r = (role || '').trim().toLowerCase();
+  return r === 'reviewer' || r === 'verifier';
+}
+
+function canLandMember(m: BotTask): boolean {
+  return (
+    m.isolation === 'worktree' &&
+    Boolean(m.worktreePath) &&
+    (m.status === 'completed' || m.status === 'waiting' || m.status === 'paused_quota')
+  );
+}
+
+function firstReadableLine(text?: string, maxLen = 120): string {
+  const raw = (text || '')
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/[#>*_`]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!raw) return '';
+  return raw.length > maxLen ? `${raw.slice(0, maxLen - 1)}…` : raw;
+}
+
+function memberDisplayName(m: BotTask): string {
+  const alias = (m.alias || '').trim();
+  const title = (m.title || '').trim();
+  if (title && title !== `@${alias}` && title !== alias) return title;
+  if (alias) return alias;
+  return m.id;
+}
+
+function memberSummaryLine(
+  m: BotTask,
+  t: (k: string, vars?: Record<string, string | number>) => string
+): string {
+  if (m.status === 'failed' && m.error) {
+    return firstReadableLine(m.error, 110);
+  }
+  if (isSubBotRunning(m.status)) {
+    const live = firstReadableLine(m.liveText, 110);
+    if (live) return live;
+  }
+  const out = firstReadableLine(m.output, 110);
+  if (out) return out;
+  const prompt = firstReadableLine(m.prompt, 110);
+  if (prompt && !prompt.startsWith('[Ripple Member Session]')) return prompt;
+  return t('rippleNoSummary');
+}
+
 export const StageRipplePane: React.FC<StageRipplePaneProps> = ({
   rippleId,
   ripple: initialRipple,
   bots = [],
-  nodes = [],
   rippleRefreshSeq,
   lang,
   onToast,
@@ -98,8 +128,6 @@ export const StageRipplePane: React.FC<StageRipplePaneProps> = ({
 
   const [ripple, setRipple] = useState<Ripple | null>(initialRipple);
   const [posts, setPosts] = useState<RipplePost[]>([]);
-  const [tab, setTab] = useState<RippleViewTab>('board');
-  const [memberFilter, setMemberFilter] = useState('');
   const [draft, setDraft] = useChatDraft(rippleDraftKey(rippleId));
   const [posting, setPosting] = useState(false);
   const [busyAction, setBusyAction] = useState(false);
@@ -107,9 +135,10 @@ export const StageRipplePane: React.FC<StageRipplePaneProps> = ({
   const [landConflict, setLandConflict] = useState<LandConflictInfo | null>(null);
   const [landPrompt, setLandPrompt] = useState<{ alias: string; branch?: string } | null>(null);
   const [landRemoveWorktree, setLandRemoveWorktree] = useState(true);
-  const [retireForcePrompt, setRetireForcePrompt] = useState<RetireForcePrompt | null>(null);
   const [closeConfirmOpen, setCloseConfirmOpen] = useState(false);
   const [closeCleanupWorktrees, setCloseCleanupWorktrees] = useState(true);
+  const [timelineOpen, setTimelineOpen] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
 
   const [addOpen, setAddOpen] = useState(false);
   const [newAlias, setNewAlias] = useState('');
@@ -117,12 +146,9 @@ export const StageRipplePane: React.FC<StageRipplePaneProps> = ({
   const [newIsolation, setNewIsolation] = useState<'worktree' | 'current'>('worktree');
   const [newBrief, setNewBrief] = useState('');
 
-  const [replayLive, setReplayLive] = useState(true);
-  const [replayStep, setReplayStep] = useState(0);
-
   const lastSeqRef = useRef(0);
-  const feedEndRef = useRef<HTMLDivElement | null>(null);
-  const rippleInputRef = useRef<HTMLTextAreaElement | null>(null);
+  const rippleInputRef = useRef<HTMLInputElement | null>(null);
+  const moreMenuRef = useRef<HTMLDivElement | null>(null);
   const onRippleUpdatedRef = useRef(onRippleUpdated);
   onRippleUpdatedRef.current = onRippleUpdated;
 
@@ -170,25 +196,39 @@ export const StageRipplePane: React.FC<StageRipplePaneProps> = ({
     setLandConflict(null);
     setLandPrompt(null);
     setLandRemoveWorktree(true);
-    setRetireForcePrompt(null);
     setCloseConfirmOpen(false);
     setCloseCleanupWorktrees(true);
+    setTimelineOpen(false);
+    setMoreOpen(false);
+    setAddOpen(false);
     void loadAll(true);
   }, [rippleId, loadAll]);
 
   useEffect(() => {
-    if (!landPrompt && !retireForcePrompt && !closeConfirmOpen) return;
+    if (!moreOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (moreMenuRef.current && !moreMenuRef.current.contains(e.target as Node)) {
+        setMoreOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    return () => document.removeEventListener('mousedown', onPointerDown);
+  }, [moreOpen]);
+
+  useEffect(() => {
+    if (!landPrompt && !closeConfirmOpen && !addOpen && !moreOpen) return;
     const onEsc = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && !busyAction) {
         e.stopPropagation();
         setLandPrompt(null);
-        setRetireForcePrompt(null);
         setCloseConfirmOpen(false);
+        setAddOpen(false);
+        setMoreOpen(false);
       }
     };
     document.addEventListener('keydown', onEsc, true);
     return () => document.removeEventListener('keydown', onEsc, true);
-  }, [landPrompt, retireForcePrompt, closeConfirmOpen, busyAction]);
+  }, [landPrompt, closeConfirmOpen, addOpen, moreOpen, busyAction]);
 
   useEffect(() => {
     if (rippleRefreshSeq > 0) {
@@ -196,89 +236,41 @@ export const StageRipplePane: React.FC<StageRipplePaneProps> = ({
     }
   }, [rippleRefreshSeq, loadAll]);
 
-  useEffect(() => {
-    if (replayLive) {
-      setReplayStep(posts.length);
-    }
-  }, [posts.length, replayLive]);
-
   const members = useMemo(() => ripple?.members || [], [ripple?.members]);
 
-  const memberGroups = useMemo(() => {
-    const active: BotTask[] = [];
-    const waiting: BotTask[] = [];
-    const retired: BotTask[] = [];
+  const { workers, reviews, blockedMembers, landableMembers } = useMemo(() => {
+    const w: BotTask[] = [];
+    const rv: BotTask[] = [];
+    const blk: BotTask[] = [];
+    const lnd: BotTask[] = [];
     for (const m of members) {
-      if (m.status === 'waiting' || m.status === 'paused_quota') {
-        waiting.push(m);
-      } else if (isTaskTerminal(m.status)) {
-        retired.push(m);
+      if (isReviewerRole(m.role)) {
+        rv.push(m);
       } else {
-        active.push(m);
+        w.push(m);
+      }
+      if (isSubBotBlocked(m.status)) {
+        blk.push(m);
+      }
+      if (canLandMember(m)) {
+        lnd.push(m);
       }
     }
-    return { active, waiting, retired };
+    return { workers: w, reviews: rv, blockedMembers: blk, landableMembers: lnd };
   }, [members]);
 
-  const memberAliases = useMemo(() => {
-    const set = new Set<string>(['coordinator']);
-    for (const m of members) {
-      if (m.alias) set.add(m.alias);
-    }
-    return Array.from(set);
-  }, [members]);
-
-  const filteredPosts = useMemo(() => {
-    if (!memberFilter) return posts;
-    const needle = memberFilter.toLowerCase();
-    return posts.filter(
-      (p) =>
-        (p.authorAlias || '').toLowerCase() === needle ||
-        (p.mentions || []).some((m) => m.toLowerCase() === needle || m.toLowerCase() === 'all')
-    );
-  }, [posts, memberFilter]);
-
-  const graphData = useMemo(() => {
-    const sliceCount = replayLive ? posts.length : Math.min(Math.max(replayStep, 0), posts.length);
-    const visible = posts.slice(0, sliceCount);
-    const nodeSet = new Set<string>(['coordinator']);
-    for (const m of members) {
-      if (m.alias) nodeSet.add(m.alias);
-    }
-    const edgeMap = new Map<string, GraphEdge>();
-    let lastEdgeKey = '';
-    for (const p of visible) {
-      const from = (p.authorAlias || p.authorKind || 'system').toLowerCase();
-      if (from === 'system') continue;
-      nodeSet.add(from);
-      for (const rawTo of p.mentions || []) {
-        const to = rawTo.toLowerCase();
-        if (!to || to === 'all' || to === from) continue;
-        nodeSet.add(to);
-        const key = `${from}->${to}`;
-        const prev = edgeMap.get(key);
-        edgeMap.set(key, { from, to, count: (prev?.count || 0) + 1, latest: false });
-        lastEdgeKey = key;
-      }
-    }
-    if (lastEdgeKey && edgeMap.has(lastEdgeKey)) {
-      edgeMap.get(lastEdgeKey)!.latest = true;
-    }
-    const nodes = Array.from(nodeSet);
-    const cx = 300;
-    const cy = 160;
-    const rx = nodes.length <= 2 ? 150 : 210;
-    const ry = nodes.length <= 2 ? 0 : 108;
-    const pos: Record<string, { x: number; y: number }> = {};
-    nodes.forEach((n, i) => {
-      const angle = (Math.PI * 2 * i) / Math.max(nodes.length, 1) - Math.PI / 2;
-      pos[n] = {
-        x: Math.round(cx + rx * Math.cos(angle)),
-        y: Math.round(cy + ry * Math.sin(angle)),
-      };
-    });
-    return { nodes, pos, edges: Array.from(edgeMap.values()), sliceCount };
-  }, [posts, members, replayLive, replayStep]);
+  const completedWorkersCount = useMemo(
+    () => workers.filter((m) => m.status === 'completed').length,
+    [workers]
+  );
+  const runningReviewsCount = useMemo(
+    () => reviews.filter((m) => isSubBotRunning(m.status)).length,
+    [reviews]
+  );
+  const runningAnyCount = useMemo(
+    () => members.filter((m) => isSubBotRunning(m.status)).length,
+    [members]
+  );
 
   const handlePost = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
@@ -293,8 +285,8 @@ export const StageRipplePane: React.FC<StageRipplePaneProps> = ({
         authorAlias: 'user',
       });
       setDraft('');
+      setTimelineOpen(true);
       await loadAll(false);
-      feedEndRef.current?.scrollIntoView({ behavior: 'smooth' });
     } catch (ex) {
       if (ex instanceof Error && ex.message !== 'unauthorized') setErr(ex.message);
     } finally {
@@ -306,6 +298,7 @@ export const StageRipplePane: React.FC<StageRipplePaneProps> = ({
     if (!ripple || busyAction) return;
     setBusyAction(true);
     setErr('');
+    setMoreOpen(false);
     try {
       const updated = await updateRipple(ripple.id, { status: nextStatus });
       setRipple(updated);
@@ -398,26 +391,37 @@ export const StageRipplePane: React.FC<StageRipplePaneProps> = ({
     }
   };
 
-  const handleRetire = async (alias: string, force = false, fallbackBranch?: string) => {
-    if (!ripple || busyAction) return;
+  const executeLandAll = async () => {
+    if (!ripple || busyAction || landableMembers.length === 0) return;
     setBusyAction(true);
     setErr('');
+    setLandConflict(null);
+    let mergedCount = 0;
     try {
-      await retireRippleMember(ripple.id, alias, force);
-      if (force) setRetireForcePrompt(null);
-      await loadAll(false);
-    } catch (ex) {
-      if (ex instanceof APIError && ex.message === 'unauthorized') return;
-      if (!force && isWorktreeUnlandedError(ex)) {
-        setRetireForcePrompt({
-          alias,
-          files: ex instanceof APIError && ex.files ? ex.files : [],
-          branch: (ex instanceof APIError && ex.branch) || fallbackBranch,
-        });
-        return;
+      for (const m of landableMembers) {
+        const alias = m.alias || m.id;
+        try {
+          await landRippleMember(ripple.id, alias, true);
+          mergedCount += 1;
+        } catch (ex) {
+          if (ex instanceof APIError && ex.message === 'unauthorized') return;
+          if (ex instanceof APIError && ex.conflicts && ex.conflicts.length > 0) {
+            setLandConflict({
+              alias,
+              message: ex.message,
+              conflicts: ex.conflicts,
+              branch: ex.branch || m.worktreeBranch || m.branch,
+            });
+            break;
+          }
+          if (ex instanceof Error && ex.message !== 'unauthorized') setErr(ex.message);
+          break;
+        }
       }
-      if (force) setRetireForcePrompt(null);
-      if (ex instanceof Error && ex.message !== 'unauthorized') setErr(ex.message);
+      if (mergedCount > 0) {
+        onToast(t('rippleMergeDoneAll', { n: mergedCount }));
+      }
+      await loadAll(false);
     } finally {
       setBusyAction(false);
     }
@@ -426,97 +430,122 @@ export const StageRipplePane: React.FC<StageRipplePaneProps> = ({
   const authorDisplay = (p: RipplePost): string => {
     if (p.authorKind === 'user') return t('rippleRoleUser');
     if (p.authorKind === 'system') return t('rippleRoleSystem');
-    if (p.authorAlias === 'coordinator') return `@coordinator · ${t('rippleRoleCoordinator')}`;
-    return `@${p.authorAlias || p.authorKind}`;
+    if (p.authorAlias === 'coordinator' || p.authorKind === 'coordinator') {
+      return t('rippleRoleCoordinator');
+    }
+    return p.authorAlias || p.authorKind;
   };
 
-  const statusKey = ripple ? `rippleStatus_${ripple.status}` : '';
-  const statusLabel = ripple
-    ? translate(lang, statusKey) === statusKey
-      ? ripple.status
-      : t(statusKey)
-    : '';
   const live = ripple ? isRippleActive(ripple.status) : false;
   const projectDir = ripple?.workdir || ripple?.repoRoot || '';
 
+  const headerStatus = useMemo(() => {
+    if (!ripple) return { text: '', tone: 'mute' as const, pulse: false };
+    if (!live) {
+      const sKey = `rippleStatus_${ripple.status}`;
+      const lbl = translate(lang, sKey) === sKey ? ripple.status : t(sKey);
+      return {
+        text: lbl,
+        tone: ripple.status === 'completed' ? ('ok' as const) : ('mute' as const),
+        pulse: false,
+      };
+    }
+    if (blockedMembers.length > 0) {
+      return {
+        text: t('rippleBlockedCount', { n: blockedMembers.length }),
+        tone: 'busy' as const,
+        pulse: true,
+      };
+    }
+    const parts: string[] = [];
+    if (workers.length > 0) {
+      parts.push(t('rippleProgressSummary', { done: completedWorkersCount, total: workers.length }));
+    }
+    if (runningReviewsCount > 0) {
+      parts.push(t('rippleReviewingCount', { n: runningReviewsCount }));
+    }
+    if (parts.length > 0) {
+      return {
+        text: parts.join(' · '),
+        tone: runningAnyCount > 0 ? ('ok' as const) : ('mute' as const),
+        pulse: runningAnyCount > 0,
+      };
+    }
+    const sKey = `rippleStatus_${ripple.status}`;
+    const lbl = translate(lang, sKey) === sKey ? ripple.status : t(sKey);
+    return {
+      text: lbl,
+      tone: ripple.status === 'paused' ? ('busy' as const) : ('ok' as const),
+      pulse: ripple.status === 'active' && runningAnyCount > 0,
+    };
+  }, [
+    ripple,
+    live,
+    lang,
+    blockedMembers.length,
+    workers.length,
+    completedWorkersCount,
+    runningReviewsCount,
+    runningAnyCount,
+  ]);
+
   const renderMemberRow = (m: BotTask) => {
+    const running = isSubBotRunning(m.status);
+    const blocked = isSubBotBlocked(m.status);
     const tone = taskStatusTone(m.status);
     const sKey = `taskStatus_${m.status}`;
     const sLbl = translate(lang, sKey) === sKey ? m.status : t(sKey);
-    const canLand =
-      m.isolation === 'worktree' &&
-      Boolean(m.worktreePath) &&
-      (m.status === 'waiting' || m.status === 'completed' || m.status === 'paused_quota');
-    const canRetire = !isTaskTerminal(m.status);
-    const memberBranch = m.worktreeBranch || m.branch || '';
-    const placement = formatTaskPlacement(m, nodes, t);
+    const statusClass = running
+      ? 'is-ok'
+      : blocked
+        ? 'is-busy'
+        : tone === 'bad'
+          ? 'is-bad'
+          : 'is-mute';
+    const showLand = canLandMember(m);
+    const isRev = isReviewerRole(m.role);
 
     return (
-      <div key={m.id} className="ripple-member-row">
-        <button type="button" className="ripple-member-main" onClick={() => onOpenMemberTask(m)}>
+      <div key={m.id} className="ripple-ov-row">
+        <button
+          type="button"
+          className="ripple-ov-row-btn"
+          onClick={() => onOpenMemberTask(m)}
+        >
           <BotAvatar
             id={subBotAvatarSeed(m)}
             bots={bots}
-            busy={isSubBotRunning(m.status)}
+            busy={running}
             subBot
             parentBotId={m.botId || ripple?.botId}
             className="ripple-member-av"
           />
-          <div className="ripple-member-info">
-            <div className="ripple-member-top">
-              <span className="ripple-member-alias">@{m.alias || m.title || m.id}</span>
-              {m.role && <span className="ripple-tag">{m.role}</span>}
-              {m.isolation === 'worktree' && <span className="ripple-tag">worktree</span>}
-              {memberBranch && (
-                <span className="ripple-tag ripple-branch-tag" title={memberBranch}>
-                  {memberBranch}
+          <div className="ripple-ov-row-body">
+            <div className="ripple-ov-row-top">
+              <span className="ripple-ov-row-name">{memberDisplayName(m)}</span>
+              {isRev && (
+                <span className="ripple-ov-role-hint">
+                  {m.role === 'verifier' ? t('rippleRoleVerifier') : t('rippleRoleReviewer')}
                 </span>
               )}
-              {placement && (
-                <span
-                  className={`task-pill${placement.isSplit || placement.mode === 'remote_same_peer' ? ' device' : ''}`}
-                  title={placement.reason}
-                >
-                  {placement.modeLabel}
-                </span>
-              )}
-              <span className={`task-pill ${tone}`}>
-                {!isTaskTerminal(m.status) && m.status !== 'waiting' && <span className="task-dot pulse" />}
-                <span>{sLbl}</span>
-              </span>
             </div>
-            <div className="ripple-member-meta">
-              {placement?.isSplit && <span>{placement.summary}</span>}
-              {!placement?.isSplit && placement?.mode === 'remote_same_peer' && placement.targetDeviceLabel && (
-                <span>{placement.targetDeviceLabel}</span>
-              )}
-              <span>{[m.harness, m.model].filter(Boolean).join(' / ') || m.id}</span>
-              {typeof m.costUsd === 'number' && m.costUsd > 0 && <span>${m.costUsd.toFixed(4)}</span>}
-            </div>
+            <div className="ripple-ov-row-sub">{memberSummaryLine(m, t)}</div>
           </div>
+          <span className={`ripple-ov-status ${statusClass}`}>
+            {(running || blocked) && <span className={`ripple-ov-dot ${statusClass} pulse`} />}
+            <span>{sLbl}</span>
+          </span>
         </button>
-        <div className="ripple-member-acts">
-          {canLand && (
-            <button
-              type="button"
-              className="mp ok"
-              disabled={busyAction}
-              onClick={() => openLandPrompt(m)}
-            >
-              {t('rippleLandAction')}
-            </button>
-          )}
-          {canRetire && (
-            <button
-              type="button"
-              className="mp bad"
-              disabled={busyAction}
-              onClick={() => void handleRetire(m.alias || m.id, false, memberBranch || undefined)}
-            >
-              {t('rippleRetireAction')}
-            </button>
-          )}
-        </div>
+        {showLand && (
+          <button
+            type="button"
+            className="ripple-ov-row-land"
+            disabled={busyAction}
+            onClick={() => openLandPrompt(m)}
+          >
+            {t('rippleLandAction')}
+          </button>
+        )}
       </div>
     );
   };
@@ -524,32 +553,14 @@ export const StageRipplePane: React.FC<StageRipplePaneProps> = ({
   return (
     <div className="ripple-pane">
       <div className="ripple-inner">
-        <div className="ripple-hd-card">
-          <div className="ripple-hd-top">
-            <div className="ripple-hd-title-wrap">
-              <h2 className="ripple-hd-title">{ripple?.title || rippleId}</h2>
-              {ripple && (
-                <span className={`task-pill ${live ? 'ok' : 'busy'}`}>
-                  {ripple.status === 'active' && <span className="task-dot pulse" />}
-                  <span>{statusLabel}</span>
-                </span>
-              )}
-            </div>
-            {ripple && live && (
-              <div className="ripple-hd-acts">
+        <header className="ripple-ov-head">
+          <div className="ripple-ov-head-top">
+            <h2 className="ripple-hd-title">{ripple?.title || rippleId}</h2>
+            <div className="ripple-ov-head-acts">
+              {live && (
                 <button
                   type="button"
-                  className="btn ripple-mini-btn"
-                  disabled={busyAction}
-                  onClick={() =>
-                    void handleStatusChange(ripple.status === 'paused' ? 'active' : 'paused')
-                  }
-                >
-                  {ripple.status === 'paused' ? t('rippleResumeAction') : t('ripplePauseAction')}
-                </button>
-                <button
-                  type="button"
-                  className="btn ghost-bad ripple-mini-btn"
+                  className="ripple-ov-end-btn"
                   disabled={busyAction}
                   onClick={() => {
                     setCloseCleanupWorktrees(true);
@@ -558,89 +569,122 @@ export const StageRipplePane: React.FC<StageRipplePaneProps> = ({
                 >
                   {t('rippleCloseAction')}
                 </button>
+              )}
+              <div className="ripple-more-wrap" ref={moreMenuRef}>
+                <button
+                  type="button"
+                  className="ripple-more-btn"
+                  aria-label={t('rippleMoreActions')}
+                  aria-expanded={moreOpen}
+                  onClick={() => setMoreOpen((v) => !v)}
+                >
+                  <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                    <circle cx="5" cy="12" r="1.8" />
+                    <circle cx="12" cy="12" r="1.8" />
+                    <circle cx="19" cy="12" r="1.8" />
+                  </svg>
+                </button>
+                {moreOpen && ripple && (
+                  <div className="ripple-more-pop" role="menu">
+                    <div className="ripple-more-sec-hd">{t('rippleDetailsTitle')}</div>
+                    {projectDir && (
+                      <div className="ripple-more-meta">
+                        <span className="ripple-more-k">{t('rippleProjectDir')}</span>
+                        <span className="ripple-more-v" title={projectDir}>
+                          {projectDir}
+                        </span>
+                      </div>
+                    )}
+                    {ripple.targetBranch && (
+                      <div className="ripple-more-meta">
+                        <span className="ripple-more-k">{t('rippleTargetBranch')}</span>
+                        <span className="ripple-more-v" title={ripple.targetBranch}>
+                          {ripple.targetBranch}
+                        </span>
+                      </div>
+                    )}
+                    <div className="ripple-more-meta">
+                      <span className="ripple-more-k">{t('rippleTurnsLabel')}</span>
+                      <span className="ripple-more-v">
+                        {ripple.totalTurns}/{ripple.maxTurns}
+                      </span>
+                    </div>
+                    {ripple.totalCostUsd > 0 && (
+                      <div className="ripple-more-meta">
+                        <span className="ripple-more-k">{t('rippleCostLabel')}</span>
+                        <span className="ripple-more-v">${ripple.totalCostUsd.toFixed(4)}</span>
+                      </div>
+                    )}
+                    {live && (
+                      <>
+                        <div className="ripple-more-div" />
+                        <button
+                          type="button"
+                          role="menuitem"
+                          className="ripple-more-item"
+                          disabled={busyAction}
+                          onClick={() =>
+                            void handleStatusChange(
+                              ripple.status === 'paused' ? 'active' : 'paused'
+                            )
+                          }
+                        >
+                          {ripple.status === 'paused'
+                            ? t('rippleResumeAction')
+                            : t('ripplePauseAction')}
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          className="ripple-more-item"
+                          disabled={busyAction}
+                          onClick={() => {
+                            setMoreOpen(false);
+                            setAddOpen(true);
+                          }}
+                        >
+                          {t('rippleAddMember')}
+                        </button>
+                      </>
+                    )}
+                  </div>
+                )}
               </div>
+            </div>
+          </div>
+
+          {ripple?.goal && <p className="ripple-hd-goal">{ripple.goal}</p>}
+
+          <div className="ripple-ov-summary-bar">
+            <div className="ripple-ov-summary-left">
+              {headerStatus.text && (
+                <span className={`ripple-ov-status is-${headerStatus.tone}`}>
+                  <span
+                    className={`ripple-ov-dot is-${headerStatus.tone}${
+                      headerStatus.pulse ? ' pulse' : ''
+                    }`}
+                  />
+                  <span>{headerStatus.text}</span>
+                </span>
+              )}
+              {members.length > 0 && (
+                <span className="ripple-ov-meta-txt">
+                  {t('rippleSubTasksCount', { n: members.length })}
+                </span>
+              )}
+            </div>
+            {landableMembers.length > 1 && (
+              <button
+                type="button"
+                className="btn go ripple-mini-btn"
+                disabled={busyAction}
+                onClick={() => void executeLandAll()}
+              >
+                {t('rippleLandAllAction', { n: landableMembers.length })}
+              </button>
             )}
           </div>
-          {ripple?.goal && <p className="ripple-hd-goal">{ripple.goal}</p>}
-          {ripple && (projectDir || ripple.targetBranch) && (
-            <div className="ripple-hd-meta">
-              {projectDir && (
-                <span className="ripple-hd-meta-item" title={projectDir}>
-                  <span className="ripple-hd-meta-lbl">{t('rippleProjectDir')}</span>
-                  <span className="ripple-hd-meta-val">{projectDir}</span>
-                </span>
-              )}
-              {ripple.targetBranch && (
-                <span className="ripple-hd-meta-item" title={ripple.targetBranch}>
-                  <span className="ripple-hd-meta-lbl">{t('rippleTargetBranch')}</span>
-                  <span className="ripple-tag ripple-branch-tag">{ripple.targetBranch}</span>
-                </span>
-              )}
-            </div>
-          )}
-          {ripple && (
-            <div className="ripple-hd-stats">
-              <span>
-                {t('rippleStripSummary', {
-                  active: ripple.activeCount || 0,
-                  waiting: ripple.waitingCount || 0,
-                  posts: ripple.postCount || posts.length,
-                })}
-              </span>
-              <span>
-                {ripple.totalTurns}/{ripple.maxTurns} turns
-              </span>
-              {ripple.totalCostUsd > 0 && <span>${ripple.totalCostUsd.toFixed(4)}</span>}
-            </div>
-          )}
-        </div>
-
-        <div className="ripple-seg-bar" role="tablist">
-          <div className="ripple-seg-group">
-            {(['board', 'members', 'graph'] as RippleViewTab[]).map((k) => (
-              <button
-                key={k}
-                type="button"
-                role="tab"
-                aria-selected={tab === k}
-                className={`ripple-seg-btn${tab === k ? ' active' : ''}`}
-                onClick={() => setTab(k)}
-              >
-                {k === 'board'
-                  ? t('rippleTabBoard')
-                  : k === 'members'
-                    ? `${t('rippleTabMembers')} (${members.length})`
-                    : t('rippleTabGraph')}
-              </button>
-            ))}
-          </div>
-
-          {tab === 'board' && (
-            <select
-              className="ripple-filter-select"
-              aria-label={t('rippleFilterAll')}
-              value={memberFilter}
-              onChange={(e) => setMemberFilter(e.target.value)}
-            >
-              <option value="">{t('rippleFilterAll')}</option>
-              {memberAliases.map((al) => (
-                <option key={al} value={al}>
-                  @{al}
-                </option>
-              ))}
-            </select>
-          )}
-
-          {tab === 'members' && live && (
-            <button
-              type="button"
-              className="btn go ripple-mini-btn"
-              onClick={() => setAddOpen((v) => !v)}
-            >
-              + {t('rippleAddMember')}
-            </button>
-          )}
-        </div>
+        </header>
 
         {err && <div className="ripple-err">{err}</div>}
 
@@ -686,110 +730,149 @@ export const StageRipplePane: React.FC<StageRipplePaneProps> = ({
           </div>
         )}
 
-        {tab === 'board' && (
-          <div className="ripple-board-wrap">
-            <div className="ripple-feed">
-              {filteredPosts.length === 0 ? (
-                <div className="ripple-empty">{t('rippleBoardEmpty')}</div>
-              ) : (
-                filteredPosts.map((p) => (
-                  <article
-                    key={p.seq}
-                    className={`ripple-post${p.authorKind === 'user' ? ' is-user' : ''}${
-                      p.authorKind === 'system' ? ' is-system' : ''
-                    }`}
+        {blockedMembers.length > 0 && (
+          <section className="ripple-ov-sec">
+            <div className="ripple-sec-title">{t('rippleAttentionTitle')}</div>
+            <div className="ripple-attention-list">
+              {blockedMembers.map((m) => {
+                const sKey = `taskStatus_${m.status}`;
+                const sLbl = translate(lang, sKey) === sKey ? m.status : t(sKey);
+                return (
+                  <button
+                    key={m.id}
+                    type="button"
+                    className="ripple-attention-row"
+                    onClick={() => onOpenMemberTask(m)}
                   >
-                    <header className="ripple-post-hd">
-                      {(p.authorKind === 'coordinator' || p.authorKind === 'member') && (
-                        <BotAvatar
-                          id={
-                            p.authorKind === 'coordinator' && ripple?.botId
-                              ? ripple.botId
-                              : `${ripple?.botId || ''}:${p.authorAlias || p.authorId || p.seq}`
-                          }
-                          bots={bots}
-                          subBot={p.authorKind === 'member'}
-                          parentBotId={ripple?.botId}
-                          busy={
-                            p.authorKind === 'member' &&
-                            members.some(
-                              (m) =>
-                                (m.id === p.authorId || (p.authorAlias && m.alias === p.authorAlias)) &&
-                                isSubBotRunning(m.status)
-                            )
-                          }
-                          className="ripple-post-av"
-                        />
-                      )}
-                      <span className="ripple-post-author">{authorDisplay(p)}</span>
-                      {(p.mentions || []).length > 0 && (
-                        <span className="ripple-post-mentions">
-                          {(p.mentions || []).map((m) => (
-                            <span key={m} className="ripple-mention-pill">
-                              @{m}
-                            </span>
-                          ))}
-                        </span>
-                      )}
-                      <span className="ripple-post-meta">
-                        #{p.seq} · {formatClockTime(p.createdAt)}
-                      </span>
-                    </header>
-                    <div
-                      className="ripple-post-body md"
-                      dangerouslySetInnerHTML={{
-                        __html: renderMarkdownHtml(p.body || '', t('copy'), {
-                          details: t('mdDetails'),
-                          image: t('mdImage'),
-                        }),
-                      }}
-                    />
-                  </article>
-                ))
-              )}
-              <div ref={feedEndRef} />
+                    <span className="ripple-ov-dot is-busy pulse" />
+                    <div className="ripple-attention-body">
+                      <div className="ripple-attention-title">
+                        {memberDisplayName(m)} · {sLbl}
+                      </div>
+                      <div className="ripple-attention-desc">{memberSummaryLine(m, t)}</div>
+                    </div>
+                    <span className="ripple-attention-cta">{t('rippleAttentionAction')}</span>
+                  </button>
+                );
+              })}
             </div>
-
-            {live && (
-              <form
-                className="ripple-composer"
-                onSubmit={(e) => void handlePost(e)}
-                onClick={(e) => {
-                  const target = e.target as HTMLElement;
-                  if (target.closest('button, a, input, textarea, select, label')) return;
-                  rippleInputRef.current?.focus();
-                }}
-              >
-                <textarea
-                  ref={rippleInputRef}
-                  className="ripple-composer-input"
-                  aria-label={t('ripplePostPlaceholder')}
-                  rows={2}
-                  value={draft}
-                  placeholder={t('ripplePostPlaceholder')}
-                  onChange={(e) => setDraft(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
-                      void handlePost();
-                    }
-                  }}
-                />
-                <button
-                  type="submit"
-                  className="btn go ripple-send-btn"
-                  disabled={posting || !draft.trim()}
-                >
-                  {t('ripplePostSend')}
-                </button>
-              </form>
-            )}
-          </div>
+          </section>
         )}
 
-        {tab === 'members' && (
-          <div className="ripple-members-wrap">
-            {addOpen && (
-              <form className="ripple-add-form" onSubmit={(e) => void handleAddMember(e)}>
+        {members.length === 0 ? (
+          <div className="ripple-empty">{t('rippleMembersEmpty')}</div>
+        ) : (
+          <>
+            {workers.length > 0 && (
+              <section className="ripple-ov-sec">
+                <div className="ripple-sec-row">
+                  <span className="ripple-sec-title">{t('rippleSectionWorkers')}</span>
+                  <span className="ripple-sec-count">{workers.length}</span>
+                </div>
+                <div className="ripple-member-card">{workers.map(renderMemberRow)}</div>
+              </section>
+            )}
+
+            {reviews.length > 0 && (
+              <section className="ripple-ov-sec">
+                <div className="ripple-sec-row">
+                  <span className="ripple-sec-title">{t('rippleSectionReviews')}</span>
+                  <span className="ripple-sec-count">{reviews.length}</span>
+                </div>
+                <div className="ripple-member-card">{reviews.map(renderMemberRow)}</div>
+              </section>
+            )}
+          </>
+        )}
+
+        <section className="ripple-ov-sec">
+          <button
+            type="button"
+            className="ripple-tl-toggle"
+            aria-expanded={timelineOpen}
+            onClick={() => setTimelineOpen((v) => !v)}
+          >
+            <span>{t('rippleTimelineTitle', { n: posts.length })}</span>
+            <span>
+              {timelineOpen ? t('rippleTimelineCollapse') : t('rippleTimelineExpand')}
+            </span>
+          </button>
+          {timelineOpen && (
+            <div className="ripple-tl-list">
+              {posts.length === 0 ? (
+                <div className="ripple-tl-empty">{t('rippleBoardEmpty')}</div>
+              ) : (
+                posts.map((p) => (
+                  <div key={p.seq} className="ripple-tl-item">
+                    <span className="ripple-tl-time">{formatClockTime(p.createdAt)}</span>
+                    <span className="ripple-tl-who">{authorDisplay(p)}</span>
+                    <span className="ripple-tl-msg">{firstReadableLine(p.body, 220)}</span>
+                  </div>
+                ))
+              )}
+            </div>
+          )}
+        </section>
+
+        {live && (
+          <form
+            className="ripple-steer-bar"
+            onSubmit={(e) => void handlePost(e)}
+            onClick={(e) => {
+              const target = e.target as HTMLElement;
+              if (target.closest('button, input')) return;
+              rippleInputRef.current?.focus();
+            }}
+          >
+            <input
+              ref={rippleInputRef}
+              type="text"
+              className="ripple-steer-input"
+              aria-label={t('rippleSteerPlaceholder')}
+              value={draft}
+              placeholder={t('rippleSteerPlaceholder')}
+              onChange={(e) => setDraft(e.target.value)}
+            />
+            <button
+              type="submit"
+              className="ripple-steer-send"
+              aria-label={t('ripplePostSend')}
+              disabled={posting || !draft.trim()}
+            >
+              <svg
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2.3"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M12 19V5M5 12l7-7 7 7" />
+              </svg>
+            </button>
+          </form>
+        )}
+      </div>
+
+      {addOpen && ripple && (
+        <div
+          className="dlg-wrap open"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="rippleAddDialogTitle"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget && !busyAction) setAddOpen(false);
+          }}
+        >
+          <div className="dlg sm">
+            <div className="dlg-h">
+              <div>
+                <h3 id="rippleAddDialogTitle">{t('rippleAddMember')}</h3>
+              </div>
+            </div>
+            <form onSubmit={(e) => void handleAddMember(e)}>
+              <div className="dlg-b ripple-add-dlg-body">
                 <div className="ripple-add-row">
                   <input
                     type="text"
@@ -807,8 +890,8 @@ export const StageRipplePane: React.FC<StageRipplePaneProps> = ({
                     }
                   >
                     <option value="worker">{t('rippleRoleWorker')}</option>
-                    <option value="verifier">{t('rippleRoleVerifier')}</option>
                     <option value="reviewer">{t('rippleRoleReviewer')}</option>
+                    <option value="verifier">{t('rippleRoleVerifier')}</option>
                   </select>
                   <select
                     aria-label={t('rippleIsolationWorktree')}
@@ -827,171 +910,28 @@ export const StageRipplePane: React.FC<StageRipplePaneProps> = ({
                   onChange={(e) => setNewBrief(e.target.value)}
                   required
                 />
-                <div className="ripple-add-acts">
-                  <button
-                    type="button"
-                    className="btn ripple-mini-btn"
-                    onClick={() => setAddOpen(false)}
-                  >
-                    {t('cancel')}
-                  </button>
-                  <button
-                    type="submit"
-                    className="btn go ripple-mini-btn"
-                    disabled={busyAction || !newAlias.trim() || !newBrief.trim()}
-                  >
-                    {t('rippleAddMember')}
-                  </button>
-                </div>
-              </form>
-            )}
-
-            {members.length === 0 ? (
-              <div className="ripple-empty">{t('rippleMembersEmpty')}</div>
-            ) : (
-              <>
-                {memberGroups.active.length > 0 && (
-                  <section className="ripple-member-sec">
-                    <div className="ripple-sec-title">
-                      {t('rippleMembersActive')} ({memberGroups.active.length})
-                    </div>
-                    <div className="ripple-member-card">
-                      {memberGroups.active.map(renderMemberRow)}
-                    </div>
-                  </section>
-                )}
-                {memberGroups.waiting.length > 0 && (
-                  <section className="ripple-member-sec">
-                    <div className="ripple-sec-title">
-                      {t('rippleMembersWaiting')} ({memberGroups.waiting.length})
-                    </div>
-                    <div className="ripple-member-card">
-                      {memberGroups.waiting.map(renderMemberRow)}
-                    </div>
-                  </section>
-                )}
-                {memberGroups.retired.length > 0 && (
-                  <section className="ripple-member-sec">
-                    <div className="ripple-sec-title">
-                      {t('rippleMembersRetired')} ({memberGroups.retired.length})
-                    </div>
-                    <div className="ripple-member-card">
-                      {memberGroups.retired.map(renderMemberRow)}
-                    </div>
-                  </section>
-                )}
-              </>
-            )}
+              </div>
+              <div className="dlg-f">
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={busyAction}
+                  onClick={() => setAddOpen(false)}
+                >
+                  {t('cancel')}
+                </button>
+                <button
+                  type="submit"
+                  className="btn go"
+                  disabled={busyAction || !newAlias.trim() || !newBrief.trim()}
+                >
+                  {t('rippleAddMember')}
+                </button>
+              </div>
+            </form>
           </div>
-        )}
-
-        {tab === 'graph' && (
-          <div className="ripple-graph-wrap">
-            {posts.length === 0 ? (
-              <div className="ripple-empty">{t('rippleGraphEmpty')}</div>
-            ) : (
-              <>
-                <div className="ripple-graph-controls">
-                  <button
-                    type="button"
-                    className={`ripple-seg-btn${replayLive ? ' active' : ''}`}
-                    onClick={() => {
-                      setReplayLive(true);
-                      setReplayStep(posts.length);
-                    }}
-                  >
-                    {t('rippleGraphLive')}
-                  </button>
-                  <input
-                    type="range"
-                    className="ripple-graph-slider"
-                    aria-label={t('rippleTabGraph')}
-                    min={1}
-                    max={Math.max(posts.length, 1)}
-                    value={Math.max(1, graphData.sliceCount)}
-                    onChange={(e) => {
-                      setReplayLive(false);
-                      setReplayStep(Number(e.target.value));
-                    }}
-                  />
-                  <span className="ripple-graph-step">
-                    {t('rippleGraphStep', { step: graphData.sliceCount, total: posts.length })}
-                  </span>
-                </div>
-
-                <div className="ripple-graph-card">
-                  <svg className="ripple-graph-svg" viewBox="0 0 600 320" role="img" aria-label={t('rippleTabGraph')}>
-                    <defs>
-                      <marker id="ripple-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-                        <path d="M 0 1 L 10 5 L 0 9 z" className="ripple-graph-arrow-head" />
-                      </marker>
-                      <marker id="ripple-arrow-active" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-                        <path d="M 0 1 L 10 5 L 0 9 z" className="ripple-graph-arrow-head active" />
-                      </marker>
-                    </defs>
-
-                    {graphData.edges.map((ed) => {
-                      const a = graphData.pos[ed.from];
-                      const b = graphData.pos[ed.to];
-                      if (!a || !b) return null;
-                      const dx = b.x - a.x;
-                      const dy = b.y - a.y;
-                      const dist = Math.hypot(dx, dy) || 1;
-                      const pad = 40;
-                      const sx = a.x + (dx / dist) * pad;
-                      const sy = a.y + (dy / dist) * pad;
-                      const ex = b.x - (dx / dist) * pad;
-                      const ey = b.y - (dy / dist) * pad;
-                      const nx = -dy / dist;
-                      const ny = dx / dist;
-                      const curve = 24;
-                      const cx = (sx + ex) / 2 + nx * curve;
-                      const cy = (sy + ey) / 2 + ny * curve;
-                      const lx = (sx + 2 * cx + ex) / 4;
-                      const ly = (sy + 2 * cy + ey) / 4;
-                      return (
-                        <g key={`${ed.from}->${ed.to}`}>
-                          <path
-                            d={`M ${sx} ${sy} Q ${cx} ${cy} ${ex} ${ey}`}
-                            className={`ripple-graph-edge${ed.latest ? ' active' : ''}`}
-                            strokeWidth={Math.min(1.5 + ed.count * 0.5, 4)}
-                            markerEnd={ed.latest ? 'url(#ripple-arrow-active)' : 'url(#ripple-arrow)'}
-                          />
-                          <circle cx={lx} cy={ly} r="10" className="ripple-graph-badge-bg" />
-                          <text x={lx} y={ly + 4} textAnchor="middle" className="ripple-graph-badge-txt">
-                            {ed.count}
-                          </text>
-                        </g>
-                      );
-                    })}
-
-                    {graphData.nodes.map((node) => {
-                      const p = graphData.pos[node];
-                      if (!p) return null;
-                      const isCoord = node === 'coordinator';
-                      return (
-                        <g key={node} transform={`translate(${p.x}, ${p.y})`}>
-                          <rect
-                            x="-56"
-                            y="-16"
-                            width="112"
-                            height="32"
-                            rx="16"
-                            className={`ripple-graph-node${isCoord ? ' is-coord' : ''}`}
-                          />
-                          <text x="0" y="4" textAnchor="middle" className="ripple-graph-node-txt">
-                            @{node.length > 12 ? `${node.slice(0, 11)}…` : node}
-                          </text>
-                        </g>
-                      );
-                    })}
-                  </svg>
-                </div>
-              </>
-            )}
-          </div>
-        )}
-      </div>
+        </div>
+      )}
 
       {landPrompt && ripple && (
         <div
@@ -1041,68 +981,6 @@ export const StageRipplePane: React.FC<StageRipplePaneProps> = ({
                 }
               >
                 {t('rippleLandAction')}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {retireForcePrompt && ripple && (
-        <div
-          className="dlg-wrap open"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="rippleRetireForceTitle"
-          onMouseDown={(e) => {
-            if (e.target === e.currentTarget && !busyAction) setRetireForcePrompt(null);
-          }}
-        >
-          <div className="dlg sm">
-            <div className="dlg-h">
-              <div>
-                <h3 id="rippleRetireForceTitle">
-                  {t('rippleRetireForceTitle', {
-                    alias: retireForcePrompt.alias.startsWith('@')
-                      ? retireForcePrompt.alias
-                      : `@${retireForcePrompt.alias}`,
-                  })}
-                </h3>
-              </div>
-            </div>
-            <div className="dlg-b">
-              <p>{t('rippleRetireForceDesc')}</p>
-              {retireForcePrompt.branch && (
-                <div className="worktree-dlg-meta">
-                  <span>{t('taskWorktreeBranch')}</span>
-                  <span className="ripple-tag ripple-branch-tag">{retireForcePrompt.branch}</span>
-                </div>
-              )}
-              {retireForcePrompt.files.length > 0 && (
-                <ul className="worktree-dlg-files">
-                  {retireForcePrompt.files.map((filePath) => (
-                    <li key={filePath}>{filePath}</li>
-                  ))}
-                </ul>
-              )}
-            </div>
-            <div className="dlg-f">
-              <button
-                type="button"
-                className="btn"
-                disabled={busyAction}
-                onClick={() => setRetireForcePrompt(null)}
-              >
-                {t('cancel')}
-              </button>
-              <button
-                type="button"
-                className="btn bad"
-                disabled={busyAction}
-                onClick={() =>
-                  void handleRetire(retireForcePrompt.alias, true, retireForcePrompt.branch)
-                }
-              >
-                {t('rippleRetireAction')}
               </button>
             </div>
           </div>
