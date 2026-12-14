@@ -5,7 +5,6 @@ package desktop
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -362,19 +361,7 @@ func (b *linuxVirtualBackend) Env() []string {
 }
 
 func (b *linuxVirtualBackend) HasWindows(ctx context.Context) (bool, error) {
-	bin, err := exec.LookPath("agent-desktop")
-	if err != nil {
-		return false, err
-	}
-	cctx, cancel := context.WithTimeout(ctx, 4*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(cctx, bin, "list-windows")
-	cmd.Env = mergeEnv(os.Environ(), b.Env())
-	out, err := cmd.Output()
-	if err != nil {
-		return false, err
-	}
-	wins, err := parseAgentDesktopWindows(out)
+	wins, err := listLinuxFallbackWindows(ctx, b.Env())
 	if err != nil {
 		return false, err
 	}
@@ -447,29 +434,7 @@ func (b *linuxVirtualBackend) Install(ctx context.Context) (*SetupResult, error)
 	}, nil
 }
 
-func parseAgentDesktopWindows(raw []byte) ([]WindowInfo, error) {
-	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 {
-		return nil, nil
-	}
-	var direct []WindowInfo
-	if err := json.Unmarshal(trimmed, &direct); err == nil {
-		return direct, nil
-	}
-	var env struct {
-		Data struct {
-			Windows []WindowInfo `json:"windows"`
-		} `json:"data"`
-		Windows []WindowInfo `json:"windows"`
-	}
-	if err := json.Unmarshal(trimmed, &env); err == nil {
-		if len(env.Data.Windows) > 0 {
-			return env.Data.Windows, nil
-		}
-		return env.Windows, nil
-	}
-	return nil, errors.New("failed to parse agent-desktop window list")
-}
+
 
 var (
 	linuxWakeMu   sync.Mutex

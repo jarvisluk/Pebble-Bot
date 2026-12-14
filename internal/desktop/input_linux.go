@@ -300,10 +300,7 @@ func setLinuxClipboard(ctx context.Context, extraEnv []string, text string) erro
 	if err := runStdin(true, "xclip", "-selection", "clipboard", "-in"); err == nil {
 		return nil
 	}
-	if _, err := runAgentDesktop(ctx, extraEnv, "clipboard-set", "--", text); err == nil {
-		return nil
-	}
-	return errors.New("no clipboard tool available (install xclip or xsel)")
+	return errors.New("no clipboard tool available (install xclip, xsel, or wl-copy)")
 }
 
 func injectLinuxXdotoolInput(ctx context.Context, extraEnv []string, ev UnifiedInput) error {
@@ -458,6 +455,34 @@ func injectLinuxXdotoolInput(ctx context.Context, extraEnv []string, ev UnifiedI
 	default:
 		return fmt.Errorf("unsupported input event kind %q", ev.Kind)
 	}
+}
+
+func buildLinuxKeyCombo(ev UnifiedInput) string {
+	_, mainKey, mods := parseKeyCombo(ev.Key)
+	if mainKey == "" {
+		mainKey = strings.TrimSpace(ev.Code)
+	}
+	ctrl := mods.Ctrl || ev.Ctrl
+	alt := mods.Alt || ev.Alt
+	shift := mods.Shift || ev.Shift
+	meta := mods.Meta || ev.Meta
+	var parts []string
+	if ctrl {
+		parts = append(parts, "ctrl")
+	}
+	if alt {
+		parts = append(parts, "alt")
+	}
+	if shift {
+		parts = append(parts, "shift")
+	}
+	if meta {
+		parts = append(parts, "super")
+	}
+	if mainKey != "" {
+		parts = append(parts, mainKey)
+	}
+	return strings.Join(parts, "+")
 }
 
 func buildXdotoolKeyCombo(ev UnifiedInput) string {

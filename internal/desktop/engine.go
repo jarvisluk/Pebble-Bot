@@ -530,7 +530,7 @@ func (e *Engine) Status(ctx context.Context) (*HostStatus, error) {
 
 	b := fallbackBounds(ctx)
 	hasFFmpeg := cachedHasFFmpeg()
-	linuxSupported := runtime.GOOS == "linux" && (hostAvail || (vst.UsingNative && (hasAgentDesktop() || hasFFmpeg)) || (vst.Virtual && vst.VirtualReady && (hasAgentDesktop() || hasFFmpeg)))
+	linuxSupported := runtime.GOOS == "linux" && (hostAvail || (vst.UsingNative && hasFFmpeg) || (vst.Virtual && vst.VirtualReady && hasFFmpeg))
 	st := &HostStatus{
 		Platform:       runtime.GOOS,
 		Supported:      runtime.GOOS == "darwin" || runtime.GOOS == "windows" || linuxSupported,
@@ -551,9 +551,6 @@ func (e *Engine) Status(ctx context.Context) (*HostStatus, error) {
 		st.Backend = "native (ScreenCaptureKit)"
 	} else if hasFFmpeg {
 		st.Backend = "native (ffmpeg)"
-	}
-	if runtime.GOOS == "linux" && hasAgentDesktop() && !hostAvail {
-		st.Backend = "agent-desktop"
 	}
 	if e.host.Available() {
 		type hostStatusPayload struct {
