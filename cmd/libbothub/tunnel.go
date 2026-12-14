@@ -79,6 +79,15 @@ func hasCallerAuth(r *http.Request, expectedToken string) bool {
 		strings.TrimSpace(r.URL.Query().Get("ticket")) != "" {
 		return true
 	}
+	if r.URL.Path == "/api/mesh/join" && r.Method == http.MethodPost {
+		return true
+	}
+	if r.URL.Path == "/api/mesh/join-requests" && r.Method == http.MethodPost {
+		return true
+	}
+	if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/mesh/join-requests/") {
+		return true
+	}
 	return false
 }
 

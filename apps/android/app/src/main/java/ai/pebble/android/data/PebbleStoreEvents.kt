@@ -505,6 +505,18 @@ private fun PebbleStore.handleEvent(type: String, p: JsonObject, url: String, to
                 }
             }
         }
+        "mesh_join_request" -> {
+            val req = runCatching { HubJson.decodeFromJsonElement<LANJoinRequestView>(p) }.getOrNull() ?: return
+            if (req.id.isNotEmpty()) {
+                lanJoinRequests = lanJoinRequests.filterNot { it.id == req.id } + req
+            }
+        }
+        "mesh_join_request_resolved" -> {
+            val id = p["id"]?.asDisplayString().orEmpty()
+            if (id.isNotEmpty()) {
+                lanJoinRequests = lanJoinRequests.filterNot { it.id == id }
+            }
+        }
         "resync_required" -> {
             requestResyncSnapshot(url, tok, seq)
         }

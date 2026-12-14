@@ -7,8 +7,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 )
+
+const localSetupCompletedMetaKey = "local_setup_completed"
 
 type NodeSettingsSnapshot struct {
 	ID             string `json:"id,omitempty"`
@@ -23,8 +26,6 @@ func (h *Hub) NodeSettings() NodeSettingsSnapshot {
 	if h.cfg != nil {
 		nc = h.cfg.Node
 	}
-	h.lanesMu.RUnlock()
-
 	snap := NodeSettingsSnapshot{
 		PriorityTier:   nc.EffectivePriorityTier(),
 		PriorityWeight: nc.EffectivePriorityWeight(),
@@ -33,6 +34,8 @@ func (h *Hub) NodeSettings() NodeSettingsSnapshot {
 		snap.ID = strings.TrimSpace(nc.ID)
 		snap.Name = strings.TrimSpace(nc.Name)
 	}
+	h.lanesMu.RUnlock()
+
 	if snap.Name == "" {
 		if snap.ID != "" {
 			snap.Name = snap.ID
@@ -102,6 +105,31 @@ func (h *Hub) SetNodePriority(tier *string, weight *int) error {
 	}
 	h.cfg.Node.PriorityTier = nextTier
 	h.cfg.Node.PriorityWeight = nextWeight
+	return nil
+}
+
+func (h *Hub) SetNodeName(name string) error {
+	clean := strings.TrimSpace(name)
+	if len(clean) > 64 {
+		return errors.New("device name must be at most 64 characters")
+	}
+	h.lanesMu.Lock()
+	defer h.lanesMu.Unlock()
+	if h.cfg.ConfigPath != "" {
+		if err := config.UpdateRaw(h.cfg, func(raw *config.HubConfig) error {
+			if raw.Node == nil {
+				raw.Node = &config.NodeConfig{}
+			}
+			raw.Node.Name = clean
+			return nil
+		}); err != nil {
+			return fmt.Errorf("save config: %w", err)
+		}
+	}
+	if h.cfg.Node == nil {
+		h.cfg.Node = &config.NodeConfig{}
+	}
+	h.cfg.Node.Name = clean
 	return nil
 }
 
@@ -299,7 +327,60 @@ func (h *Hub) SetOnboardingCompleted(done bool) error {
 		}
 	}
 	h.cfg.OnboardingCompleted = done
+	if done && h.store != nil {
+		_ = h.store.SetMeta(localSetupCompletedMetaKey, "1")
+	}
 	return nil
+}
+
+func (h *Hub) LocalSetupCompleted() bool {
+	if h == nil {
+		return true
+	}
+	if h.store != nil {
+		switch strings.TrimSpace(h.store.GetMeta(localSetupCompletedMetaKey)) {
+		case "1", "true":
+			return true
+		case "0", "false":
+			return false
+		}
+	}
+	return h.OnboardingCompleted() || h.HasAnyConversation()
+}
+
+func (h *Hub) SetLocalSetupCompleted(done bool) error {
+	if h == nil {
+		return errors.New("hub unavailable")
+	}
+	val := "0"
+	if done {
+		val = "1"
+	}
+	if h.store != nil {
+		if err := h.store.SetMeta(localSetupCompletedMetaKey, val); err != nil {
+			return err
+		}
+	}
+	if done && !h.OnboardingCompleted() {
+		return h.SetOnboardingCompleted(true)
+	}
+	return nil
+}
+
+func (h *Hub) RecommendedPriorityTier(hasOtherPrimary bool, onBattery bool) string {
+	if runtime.GOOS == "linux" && strings.TrimSpace(os.Getenv("DISPLAY")) == "" && strings.TrimSpace(os.Getenv("WAYLAND_DISPLAY")) == "" {
+		if hasOtherPrimary {
+			return protocol.PeerPriorityOnDemand
+		}
+		return protocol.PeerPriorityPrimary
+	}
+	if hasOtherPrimary {
+		return protocol.PeerPriorityStandard
+	}
+	if onBattery {
+		return protocol.PeerPriorityStandard
+	}
+	return protocol.PeerPriorityPrimary
 }
 
 func (h *Hub) HasAnyConversation() bool {

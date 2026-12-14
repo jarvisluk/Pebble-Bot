@@ -1193,10 +1193,24 @@ struct SetupTaskStatus: Codable {
     var authDetail: String?
 }
 
+struct MeshReadyHarnessSummary: Codable, Equatable, Identifiable {
+    var id: String
+    var label: String
+    var peers: [HarnessPeerRef]?
+}
+
 struct OnboardingInfo: Codable {
     var completed: Bool?
     var needsSetup: Bool?
+    var meshInitialized: Bool?
+    var localSetupCompleted: Bool?
+    var needsLocalSetup: Bool?
     var installedHarnesses: [String]?
+    var meshReadyHarnesses: [MeshReadyHarnessSummary]?
+    var recommendedTier: String?
+    var deviceName: String?
+    var priorityTier: String?
+    var meshId: String?
 }
 
 enum NodePriorityTiers {

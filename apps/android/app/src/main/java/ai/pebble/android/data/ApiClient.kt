@@ -112,10 +112,23 @@ data class NormalizedAddress(
     val token: String,
     val isTailcat: Boolean,
     val isTailscale: Boolean,
+    val isMesh: Boolean = false,
+    val isInvite: Boolean = false,
 )
 
 fun normalizeAddress(raw: String): NormalizedAddress {
     val trimmed = raw.trim().replace(Regex("[\\r\\n]+"), "")
+    val lowerRaw = trimmed.lowercase()
+    if (lowerRaw.startsWith("pebble://join") || lowerRaw.startsWith("bothub://join")) {
+        return NormalizedAddress(
+            cleanAddress = trimmed,
+            token = "",
+            isTailcat = false,
+            isTailscale = false,
+            isMesh = false,
+            isInvite = true,
+        )
+    }
     var base = trimmed
     var token = ""
     val hashIdx = trimmed.indexOf('#')
@@ -137,6 +150,9 @@ fun normalizeAddress(raw: String): NormalizedAddress {
     }
     val s = base.trim()
     val lower = s.lowercase()
+    if (lower.startsWith("mesh://")) {
+        return NormalizedAddress(cleanAddress = s, token = token, isTailcat = false, isTailscale = false, isMesh = true)
+    }
     if (lower.startsWith("tailcat://")) {
         return NormalizedAddress(cleanAddress = s, token = token, isTailcat = true, isTailscale = false)
     }

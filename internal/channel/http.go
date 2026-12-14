@@ -119,6 +119,7 @@ type HTTPServer struct {
 	peerMeshMu        sync.Mutex
 	peerMeshEndpoints map[string]peerMeshEndpoint
 	lastMeshSync      *MeshSyncSnapshot
+	meshOnboard       meshOnboardingState
 
 	startedAt         time.Time
 	healthNowFn       func() time.Time
@@ -478,6 +479,17 @@ func NewHTTPServer(h *hub.Hub, cfg config.HTTPConfig) *HTTPServer {
 	mux.HandleFunc("POST /api/mesh/sync", s.handleMeshSync)
 	mux.HandleFunc("POST /api/mesh/devices/order", s.handleMeshDevicesOrder)
 	mux.HandleFunc("POST /api/mesh/devices/{id}/schedule", s.handleMeshDeviceSchedule)
+	mux.HandleFunc("POST /api/mesh/invites", s.handleMeshInvitesCreate)
+	mux.HandleFunc("GET /api/mesh/invites", s.handleMeshInvitesList)
+	mux.HandleFunc("DELETE /api/mesh/invites/{id}", s.handleMeshInvitesDelete)
+	mux.HandleFunc("GET /api/mesh/invites/{id}/qr.png", s.handleMeshInviteQR)
+	mux.HandleFunc("GET /api/mesh/lan-peers", s.handleMeshLANPeers)
+	mux.HandleFunc("POST /api/mesh/join-requests", s.handleMeshJoinRequestCreate)
+	mux.HandleFunc("GET /api/mesh/join-requests", s.handleMeshJoinRequestsList)
+	mux.HandleFunc("GET /api/mesh/join-requests/{id}", s.handleMeshJoinRequestPoll)
+	mux.HandleFunc("POST /api/mesh/join-requests/{id}/approve", s.handleMeshJoinRequestApprove)
+	mux.HandleFunc("POST /api/mesh/join-requests/{id}/reject", s.handleMeshJoinRequestReject)
+	mux.HandleFunc("POST /api/mesh/join", s.handleMeshJoin)
 
 	mux.HandleFunc("GET /api/nodes", s.handleNodes)
 	mux.HandleFunc("PATCH /api/nodes/{id}", s.handlePatchNode)
@@ -548,6 +560,7 @@ func NewHTTPServer(h *hub.Hub, cfg config.HTTPConfig) *HTTPServer {
 		h.OnMeshReady(s.attachDesktopMeshBridge)
 		h.OnMeshReady(s.attachMeshHTTPServer)
 		h.OnMeshReady(s.attachTailcatMeshUnderlay)
+		h.OnMeshReady(s.attachLANDiscoveryAdvertiser)
 	}
 	return s
 }
@@ -686,6 +699,7 @@ func (s *HTTPServer) closeAllSSE(permanent bool) {
 }
 
 func (s *HTTPServer) Shutdown(ctx context.Context) error {
+	s.stopLANDiscoveryAdvertiser()
 	s.closeDesktopMeshBridge()
 	s.closeAllSSE(true)
 	s.cancelBaseContext()
@@ -802,6 +816,7 @@ func (s *HTTPServer) guard(next http.Handler) http.Handler {
 			strings.HasPrefix(r.URL.Path, "/assets/") ||
 			((r.Method == http.MethodGet || r.Method == http.MethodHead) && isPublicRootAsset(r.URL.Path)) ||
 			r.URL.Path == "/api/login" ||
+			isPublicMeshOnboardingRoute(r.Method, r.URL.Path) ||
 			(r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/media/") && s.validMediaTicket(strings.TrimPrefix(r.URL.Path, "/api/media/"), r.URL.Query().Get("ticket"))) ||
 			(r.Method == http.MethodGet && s.validWorkspaceFileRawRequest(r))
 

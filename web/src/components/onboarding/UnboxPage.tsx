@@ -12,13 +12,18 @@ import { translate } from '../../lib/i18n';
 import { PEBBLE_COLOR } from '../../lib/pebble';
 import { BotAvatar } from '../BotAvatar';
 import { DragBar } from '../DragBar';
+import { StepDevice } from './StepDevice';
 import { StepHarness } from './StepHarness';
 import { StepPair } from './StepPair';
 import { StepPermissions } from './StepPermissions';
 
-type UnboxStepId = 'harness' | 'permissions' | 'pair';
+type UnboxStepId = 'harness' | 'device' | 'permissions' | 'pair';
 
-function mapInitialStep(initialStep: 1 | 2 | 3): UnboxStepId {
+function mapInitialStep(initialStep: 1 | 2 | 3, isJoinedPeerOnly: boolean): UnboxStepId {
+  if (isJoinedPeerOnly) {
+    if (initialStep === 2) return 'permissions';
+    return 'device';
+  }
   if (initialStep === 2) return 'permissions';
   if (initialStep === 3) return 'pair';
   return 'harness';
@@ -61,10 +66,16 @@ export const UnboxPage: React.FC<UnboxPageProps> = ({
 }) => {
   const t = useCallback((k: string, vars?: Record<string, string | number>) => translate(lang, k, vars), [lang]);
 
+  const isJoinedPeerLocalSetup = Boolean(
+    settings?.onboarding?.meshInitialized && settings?.onboarding?.needsLocalSetup
+  );
+
   const [step, setStep] = useState<UnboxStepId>('harness');
   const [stepDir, setStepDir] = useState<'enter' | 'next' | 'prev'>('enter');
   const [selectedHarness, setSelectedHarness] = useState('opencode');
   const [defaultModel, setDefaultModel] = useState('');
+  const [deviceName, setDeviceName] = useState('');
+  const [priorityTier, setPriorityTier] = useState('standard');
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
   const [loadingModels, setLoadingModels] = useState<Record<string, boolean>>({});
@@ -135,13 +146,20 @@ export const UnboxPage: React.FC<UnboxPageProps> = ({
 
   useEffect(() => {
     if (!open) return;
-    setStep(mapInitialStep(initialStep));
+    setStep(mapInitialStep(initialStep, isJoinedPeerLocalSetup));
     setStepDir('enter');
     setErr('');
     setSelectedHarness(pickDefaultHarness(settings));
     setDefaultModel(settings?.defaultModel || '');
+    setDeviceName(settings?.onboarding?.deviceName || settings?.node?.name || '');
+    setPriorityTier(
+      settings?.onboarding?.priorityTier ||
+        settings?.onboarding?.recommendedTier ||
+        settings?.node?.priorityTier ||
+        'standard'
+    );
     void loadDesktopPermissions();
-  }, [open, initialStep, loadDesktopPermissions]);
+  }, [open, initialStep, isJoinedPeerLocalSetup, loadDesktopPermissions]);
 
   const fetchModels = useCallback(
     async (harnessId: string, force = false) => {
@@ -174,12 +192,16 @@ export const UnboxPage: React.FC<UnboxPageProps> = ({
     [deskPerms]
   );
 
-  const steps: UnboxStepId[] = useMemo(
-    () => (hasActionablePerms ? ['harness', 'permissions', 'pair'] : ['harness', 'pair']),
-    [hasActionablePerms]
-  );
+  const steps: UnboxStepId[] = useMemo(() => {
+    if (isJoinedPeerLocalSetup) {
+      return hasActionablePerms ? ['device', 'permissions'] : ['device'];
+    }
+    return hasActionablePerms
+      ? ['harness', 'device', 'permissions', 'pair']
+      : ['harness', 'device', 'pair'];
+  }, [hasActionablePerms, isJoinedPeerLocalSetup]);
 
-  const safeStep: UnboxStepId = steps.includes(step) ? step : 'pair';
+  const safeStep: UnboxStepId = steps.includes(step) ? step : steps[steps.length - 1];
   const stepIdx = Math.max(0, steps.indexOf(safeStep));
 
   const recheck = useCallback(async () => {
@@ -220,6 +242,7 @@ export const UnboxPage: React.FC<UnboxPageProps> = ({
   );
 
   const persistHarness = async () => {
+    if (isJoinedPeerLocalSetup) return;
     const primary = bots[0];
     const target = (settings?.harnesses || []).find((h) => h.id === selectedHarness);
     if (!primary || !selectedHarness || !target?.installed || primary.harness === selectedHarness) return;
@@ -231,15 +254,27 @@ export const UnboxPage: React.FC<UnboxPageProps> = ({
     await onLoadSettings();
   };
 
-  const persistModelAndComplete = async (markCompleted: boolean) => {
+  const persistSettings = async (markCompleted: boolean) => {
     const dm = defaultModel.trim();
     const prevDm = settings?.defaultModel || '';
     const prevDh = settings?.defaultHarness || '';
     const target = (settings?.harnesses || []).find((h) => h.id === selectedHarness);
     const body: Record<string, unknown> = {};
-    if (target?.installed && selectedHarness !== prevDh) body.defaultHarness = selectedHarness;
-    if (dm !== prevDm) body.defaultModel = dm;
-    if (markCompleted) body.onboardingCompleted = true;
+    if (!isJoinedPeerLocalSetup) {
+      if (target?.installed && selectedHarness !== prevDh) body.defaultHarness = selectedHarness;
+      if (dm !== prevDm) body.defaultModel = dm;
+    }
+    const cleanName = deviceName.trim();
+    if (cleanName || priorityTier) {
+      body.node = {
+        ...(cleanName ? { name: cleanName } : {}),
+        ...(priorityTier ? { priorityTier } : {}),
+      };
+    }
+    if (markCompleted) {
+      body.onboardingCompleted = true;
+      body.localSetupCompleted = true;
+    }
     if (Object.keys(body).length) {
       const updated = await api<SettingsData>('/api/settings', { method: 'PUT', body });
       onSettingsUpdated(updated);
@@ -249,11 +284,7 @@ export const UnboxPage: React.FC<UnboxPageProps> = ({
   const handleSkip = async () => {
     try {
       await persistHarness();
-      if (settings && !settings.onboarding?.completed) {
-        await persistModelAndComplete(true);
-      } else {
-        await persistModelAndComplete(false);
-      }
+      await persistSettings(true);
     } catch (e) {
       if (e instanceof Error && e.message === 'unauthorized') return;
     }
@@ -266,7 +297,9 @@ export const UnboxPage: React.FC<UnboxPageProps> = ({
     try {
       if (safeStep === 'harness') {
         await persistHarness();
-        await persistModelAndComplete(false);
+        await persistSettings(false);
+      } else if (safeStep === 'device') {
+        await persistSettings(false);
       }
       if (stepIdx < steps.length - 1) {
         setStepDir('next');
@@ -274,7 +307,7 @@ export const UnboxPage: React.FC<UnboxPageProps> = ({
         return;
       }
       await persistHarness();
-      await persistModelAndComplete(true);
+      await persistSettings(true);
       onClose();
       await onReloadBots();
       onToast(t('ubFinishToast'));
@@ -288,12 +321,14 @@ export const UnboxPage: React.FC<UnboxPageProps> = ({
   if (!open) return null;
 
   const harnesses = settings?.harnesses || [];
+  const meshReadyHarnesses = settings?.onboarding?.meshReadyHarnesses || [];
   const anyInstalled = harnesses.some((h) => h.installed);
 
   const headerMeta: Record<UnboxStepId, { title: string; sub: string }> = {
     harness: { title: t('ubStep1Title'), sub: t('ubStep1Sub') },
+    device: { title: t('ubDeviceTitle'), sub: t('ubDeviceSub') },
     permissions: { title: t('ubPermTitle'), sub: t('ubPermSub') },
-    pair: { title: t('ubStep3Title'), sub: t('ubStep3Sub') },
+    pair: { title: t('meshInviteTitle'), sub: t('meshInviteSub') },
   };
   const currentMeta = headerMeta[safeStep];
 
@@ -301,6 +336,8 @@ export const UnboxPage: React.FC<UnboxPageProps> = ({
     switch (id) {
       case 'harness':
         return t('ubStepHarnessShort');
+      case 'device':
+        return t('ubStepDeviceShort');
       case 'permissions':
         return t('ubStepPermsShort');
       case 'pair':
@@ -333,6 +370,7 @@ export const UnboxPage: React.FC<UnboxPageProps> = ({
                 <StepHarness
                   t={t}
                   harnesses={harnesses}
+                  meshReadyHarnesses={meshReadyHarnesses}
                   selectedHarness={selectedHarness}
                   onSelectHarness={setSelectedHarness}
                   defaultModel={defaultModel}
@@ -348,6 +386,18 @@ export const UnboxPage: React.FC<UnboxPageProps> = ({
                   onResetModels={onResetModels}
                   onToast={onToast}
                   onError={setErr}
+                />
+              )}
+              {safeStep === 'device' && (
+                <StepDevice
+                  t={t}
+                  deviceName={deviceName}
+                  onChangeDeviceName={setDeviceName}
+                  priorityTier={priorityTier}
+                  recommendedTier={settings?.onboarding?.recommendedTier}
+                  onChangePriorityTier={setPriorityTier}
+                  meshReadyHarnesses={meshReadyHarnesses}
+                  busy={busy}
                 />
               )}
               {safeStep === 'permissions' && (
@@ -381,7 +431,7 @@ export const UnboxPage: React.FC<UnboxPageProps> = ({
       <footer className="unbox-full-foot-wrap">
         <div className="unbox-full-foot">
           <div className="unbox-full-foot-l">
-            {(stepIdx > 0 || Boolean(settings?.canResetDesktopMode)) && (
+            {stepIdx > 0 && (
               <button
                 type="button"
                 id="ubPrev"
@@ -389,16 +439,8 @@ export const UnboxPage: React.FC<UnboxPageProps> = ({
                 disabled={busy}
                 onClick={() => {
                   setErr('');
-                  if (stepIdx > 0) {
-                    setStepDir('prev');
-                    setStep(steps[stepIdx - 1]);
-                  } else if (settings?.canResetDesktopMode) {
-                    setBusy(true);
-                    void api('/api/desktop/reset', { method: 'POST' }).catch((e) => {
-                      setBusy(false);
-                      if (e instanceof Error && e.message !== 'unauthorized') setErr(e.message);
-                    });
-                  }
+                  setStepDir('prev');
+                  setStep(steps[stepIdx - 1]);
                 }}
               >
                 {t('ubPrev')}
