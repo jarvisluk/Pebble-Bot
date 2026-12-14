@@ -21,6 +21,7 @@ import type {
 } from '../types';
 import {
   deleteBotQueueItem,
+  deleteStagedAttachment,
   resumeBotQueue,
   steerBotQueueItem,
   updateBotQueueItem,
@@ -38,7 +39,7 @@ import { insertImageTokens, removeImageTokenFromDraft } from '../lib/inlineImage
 import type { LiveTurnState } from '../lib/liveTurn';
 import {
   extractClipboardFiles,
-  extractDroppedFiles,
+  extractDroppedFilesAsync,
   hasTransferFiles,
   isEditableTarget,
   isImageFile,
@@ -232,6 +233,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const composerWrapRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const attachmentsRef = useRef<PendingAttachment[]>(attachments);
+  const uploadControllersRef = useRef<Map<string, AbortController>>(new Map());
   const activeBotIdRef = useRef<string | undefined>(activeBot?.id);
   const prevScrolledBotIdRef = useRef<string | undefined>(undefined);
   const prevLastMsgIdRef = useRef<string | undefined>(undefined);
@@ -638,6 +640,58 @@ export const ChatView: React.FC<ChatViewProps> = ({
         }
       });
     }
+    const startSingleUpload = (localId: string, file: File, targetBotId: string) => {
+      const prevCtrl = uploadControllersRef.current.get(localId);
+      if (prevCtrl) prevCtrl.abort();
+      const ctrl = new AbortController();
+      uploadControllersRef.current.set(localId, ctrl);
+      void uploadBotAttachment(targetBotId, file, {
+        signal: ctrl.signal,
+        onProgress: (pct) => {
+          if (!mountedRef.current || activeBotIdRef.current !== targetBotId) return;
+          setAttachments((prev) =>
+            prev.map((a) => (a.id === localId ? { ...a, progress: pct } : a))
+          );
+        },
+      })
+        .then((res) => {
+          uploadControllersRef.current.delete(localId);
+          if (!mountedRef.current || activeBotIdRef.current !== targetBotId) return;
+          setAttachments((prev) =>
+            prev.map((a) =>
+              a.id === localId
+                ? {
+                    ...a,
+                    media: res.media,
+                    name: res.media.name || a.name,
+                    kind: res.media.kind === 'image' ? 'image' : 'file',
+                    uploading: false,
+                    progress: 100,
+                    error: undefined,
+                  }
+                : a
+            )
+          );
+        })
+        .catch((err) => {
+          uploadControllersRef.current.delete(localId);
+          if (ctrl.signal.aborted) return;
+          if (!mountedRef.current || activeBotIdRef.current !== targetBotId) return;
+          setAttachments((prev) =>
+            prev.map((a) =>
+              a.id === localId
+                ? {
+                    ...a,
+                    uploading: false,
+                    progress: undefined,
+                    error: err instanceof Error ? err.message : t('uploadFailed'),
+                  }
+                : a
+            )
+          );
+        });
+    };
+
     for (const file of files) {
       const localId = `tmp_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
       const isImg = isImageFile(file);
@@ -650,44 +704,86 @@ export const ChatView: React.FC<ChatViewProps> = ({
           kind: isImg ? 'image' : 'file',
           previewUrl,
           uploading: true,
+          progress: 0,
+          file,
         },
       ]);
-      void uploadBotAttachment(botId, file)
-        .then((res) => {
-          if (!mountedRef.current || activeBotIdRef.current !== botId) return;
-          setAttachments((prev) =>
-            prev.map((a) =>
-              a.id === localId
-                ? {
-                    ...a,
-                    media: res.media,
-                    name: res.media.name || a.name,
-                    kind: res.media.kind === 'image' ? 'image' : 'file',
-                    uploading: false,
-                  }
-                : a
-            )
-          );
-        })
-        .catch((err) => {
-          if (!mountedRef.current || activeBotIdRef.current !== botId) return;
-          setAttachments((prev) =>
-            prev.map((a) =>
-              a.id === localId
-                ? {
-                    ...a,
-                    uploading: false,
-                    error: err instanceof Error ? err.message : t('uploadFailed'),
-                  }
-                : a
-            )
-          );
-        });
+      startSingleUpload(localId, file, botId);
     }
   };
 
-  const removeAttachment = (id: string) => {
+  const retryAttachment = (id: string) => {
+    if (!activeBot) return;
     const target = attachments.find((a) => a.id === id);
+    if (!target?.file) return;
+    const botId = activeBot.id;
+    const file = target.file;
+    setAttachments((prev) =>
+      prev.map((a) =>
+        a.id === id ? { ...a, uploading: true, progress: 0, error: undefined } : a
+      )
+    );
+    const prevCtrl = uploadControllersRef.current.get(id);
+    if (prevCtrl) prevCtrl.abort();
+    const ctrl = new AbortController();
+    uploadControllersRef.current.set(id, ctrl);
+    void uploadBotAttachment(botId, file, {
+      signal: ctrl.signal,
+      onProgress: (pct) => {
+        if (!mountedRef.current || activeBotIdRef.current !== botId) return;
+        setAttachments((prev) =>
+          prev.map((a) => (a.id === id ? { ...a, progress: pct } : a))
+        );
+      },
+    })
+      .then((res) => {
+        uploadControllersRef.current.delete(id);
+        if (!mountedRef.current || activeBotIdRef.current !== botId) return;
+        setAttachments((prev) =>
+          prev.map((a) =>
+            a.id === id
+              ? {
+                  ...a,
+                  media: res.media,
+                  name: res.media.name || a.name,
+                  kind: res.media.kind === 'image' ? 'image' : 'file',
+                  uploading: false,
+                  progress: 100,
+                  error: undefined,
+                }
+              : a
+          )
+        );
+      })
+      .catch((err) => {
+        uploadControllersRef.current.delete(id);
+        if (ctrl.signal.aborted) return;
+        if (!mountedRef.current || activeBotIdRef.current !== botId) return;
+        setAttachments((prev) =>
+          prev.map((a) =>
+            a.id === id
+              ? {
+                  ...a,
+                  uploading: false,
+                  progress: undefined,
+                  error: err instanceof Error ? err.message : t('uploadFailed'),
+                }
+              : a
+          )
+        );
+      });
+  };
+
+  const removeAttachment = (id: string) => {
+    const ctrl = uploadControllersRef.current.get(id);
+    if (ctrl) {
+      ctrl.abort();
+      uploadControllersRef.current.delete(id);
+    }
+    const target = attachments.find((a) => a.id === id);
+    if (target?.media?.id && activeBot) {
+      void deleteStagedAttachment(activeBot.id, target.media.id);
+    }
     if (target?.kind === 'image') {
       const imgList = attachments.filter((a) => a.kind === 'image');
       const removedIdx = imgList.findIndex((a) => a.id === id) + 1;
@@ -892,10 +988,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
             e.preventDefault();
             dragDepthRef.current = 0;
             setDragging(false);
-            const files = extractDroppedFiles(e.nativeEvent);
-            if (files.length > 0) {
-              handleUploadFiles(files);
-            }
+            void extractDroppedFilesAsync(e.nativeEvent).then((files) => {
+              if (files.length > 0) {
+                handleUploadFiles(files);
+              }
+            });
           }}
         >
           <ChatMessageList
@@ -1038,6 +1135,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             onSetAcIndex={setAcIndex}
             onUploadFiles={handleUploadFiles}
             onRemoveAttachment={removeAttachment}
+            onRetryAttachment={retryAttachment}
             onSend={handleSend}
             onSwitchMode={switchMode}
             onLoadModels={onLoadModels}

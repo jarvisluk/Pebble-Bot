@@ -34,6 +34,7 @@ import {
   steerTaskQueueItem,
   updateTask,
   updateTaskQueueItem,
+  deleteStagedAttachment,
   uploadBotAttachment,
 } from '../../lib/api';
 import { findSubBotLiveInsertIndex } from '../../lib/chatTimeline';
@@ -55,7 +56,7 @@ import { translate } from '../../lib/i18n';
 import { insertImageTokens, removeImageTokenFromDraft } from '../../lib/inlineImages';
 import {
   extractClipboardFiles,
-  extractDroppedFiles,
+  extractDroppedFilesAsync,
   hasTransferFiles,
   isEditableTarget,
   isImageFile,
@@ -241,6 +242,7 @@ export const StageTaskPane: React.FC<StageTaskPaneProps> = ({
   const [draft, setDraft] = useChatDraft(draftKey);
   const [cursorPos, setCursorPos] = useState(0);
   const [attachments, setAttachments] = useDraftAttachments(draftKey);
+  const uploadControllersRef = useRef<Map<string, AbortController>>(new Map());
   const [dragging, setDragging] = useState(false);
   const dragDepthRef = useRef(0);
   const mountedRef = useRef(true);
@@ -976,6 +978,58 @@ export const StageTaskPane: React.FC<StageTaskPaneProps> = ({
         }
       });
     }
+    const runUpload = (localId: string, file: File) => {
+      const prevCtrl = uploadControllersRef.current.get(localId);
+      if (prevCtrl) prevCtrl.abort();
+      const ctrl = new AbortController();
+      uploadControllersRef.current.set(localId, ctrl);
+      void uploadBotAttachment(botId, file, {
+        signal: ctrl.signal,
+        onProgress: (pct) => {
+          if (!mountedRef.current || activeTaskIdRef.current !== uploadTaskId) return;
+          setAttachments((prev) =>
+            prev.map((a) => (a.id === localId ? { ...a, progress: pct } : a))
+          );
+        },
+      })
+        .then((res) => {
+          uploadControllersRef.current.delete(localId);
+          if (!mountedRef.current || activeTaskIdRef.current !== uploadTaskId) return;
+          setAttachments((prev) =>
+            prev.map((a) =>
+              a.id === localId
+                ? {
+                    ...a,
+                    media: res.media,
+                    name: res.media.name || a.name,
+                    kind: res.media.kind === 'image' ? 'image' : 'file',
+                    uploading: false,
+                    progress: 100,
+                    error: undefined,
+                  }
+                : a
+            )
+          );
+        })
+        .catch((uploadErr) => {
+          uploadControllersRef.current.delete(localId);
+          if (ctrl.signal.aborted) return;
+          if (!mountedRef.current || activeTaskIdRef.current !== uploadTaskId) return;
+          setAttachments((prev) =>
+            prev.map((a) =>
+              a.id === localId
+                ? {
+                    ...a,
+                    uploading: false,
+                    progress: undefined,
+                    error: uploadErr instanceof Error ? uploadErr.message : t('uploadFailed'),
+                  }
+                : a
+            )
+          );
+        });
+    };
+
     for (const file of files) {
       const localId = `tmp_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
       const isImg = isImageFile(file);
@@ -988,39 +1042,11 @@ export const StageTaskPane: React.FC<StageTaskPaneProps> = ({
           kind: isImg ? 'image' : 'file',
           previewUrl,
           uploading: true,
+          progress: 0,
+          file,
         },
       ]);
-      void uploadBotAttachment(botId, file)
-        .then((res) => {
-          if (!mountedRef.current || activeTaskIdRef.current !== uploadTaskId) return;
-          setAttachments((prev) =>
-            prev.map((a) =>
-              a.id === localId
-                ? {
-                    ...a,
-                    media: res.media,
-                    name: res.media.name || a.name,
-                    kind: res.media.kind === 'image' ? 'image' : 'file',
-                    uploading: false,
-                  }
-                : a
-            )
-          );
-        })
-        .catch((uploadErr) => {
-          if (!mountedRef.current || activeTaskIdRef.current !== uploadTaskId) return;
-          setAttachments((prev) =>
-            prev.map((a) =>
-              a.id === localId
-                ? {
-                    ...a,
-                    uploading: false,
-                    error: uploadErr instanceof Error ? uploadErr.message : t('uploadFailed'),
-                  }
-                : a
-            )
-          );
-        });
+      runUpload(localId, file);
     }
   };
 
@@ -1046,8 +1072,79 @@ export const StageTaskPane: React.FC<StageTaskPaneProps> = ({
     return () => document.removeEventListener('paste', onDocPaste);
   }, [task?.id, task?.status]);
 
-  const removeAttachment = (id: string) => {
+  const retryAttachment = (id: string) => {
+    if (!task) return;
     const target = attachments.find((a) => a.id === id);
+    if (!target?.file) return;
+    const uploadTaskId = task.id;
+    const botId = task.botId;
+    const file = target.file;
+    setAttachments((prev) =>
+      prev.map((a) =>
+        a.id === id ? { ...a, uploading: true, progress: 0, error: undefined } : a
+      )
+    );
+    const prevCtrl = uploadControllersRef.current.get(id);
+    if (prevCtrl) prevCtrl.abort();
+    const ctrl = new AbortController();
+    uploadControllersRef.current.set(id, ctrl);
+    void uploadBotAttachment(botId, file, {
+      signal: ctrl.signal,
+      onProgress: (pct) => {
+        if (!mountedRef.current || activeTaskIdRef.current !== uploadTaskId) return;
+        setAttachments((prev) =>
+          prev.map((a) => (a.id === id ? { ...a, progress: pct } : a))
+        );
+      },
+    })
+      .then((res) => {
+        uploadControllersRef.current.delete(id);
+        if (!mountedRef.current || activeTaskIdRef.current !== uploadTaskId) return;
+        setAttachments((prev) =>
+          prev.map((a) =>
+            a.id === id
+              ? {
+                  ...a,
+                  media: res.media,
+                  name: res.media.name || a.name,
+                  kind: res.media.kind === 'image' ? 'image' : 'file',
+                  uploading: false,
+                  progress: 100,
+                  error: undefined,
+                }
+              : a
+          )
+        );
+      })
+      .catch((uploadErr) => {
+        uploadControllersRef.current.delete(id);
+        if (ctrl.signal.aborted) return;
+        if (!mountedRef.current || activeTaskIdRef.current !== uploadTaskId) return;
+        setAttachments((prev) =>
+          prev.map((a) =>
+            a.id === id
+              ? {
+                  ...a,
+                  uploading: false,
+                  progress: undefined,
+                  error: uploadErr instanceof Error ? uploadErr.message : t('uploadFailed'),
+                }
+              : a
+          )
+        );
+      });
+  };
+
+  const removeAttachment = (id: string) => {
+    const ctrl = uploadControllersRef.current.get(id);
+    if (ctrl) {
+      ctrl.abort();
+      uploadControllersRef.current.delete(id);
+    }
+    const target = attachments.find((a) => a.id === id);
+    if (target?.media?.id && task) {
+      void deleteStagedAttachment(task.botId, target.media.id);
+    }
     if (target?.kind === 'image') {
       const imgList = attachments.filter((a) => a.kind === 'image');
       const removedIdx = imgList.findIndex((a) => a.id === id) + 1;
@@ -1466,10 +1563,11 @@ export const StageTaskPane: React.FC<StageTaskPaneProps> = ({
             e.preventDefault();
             dragDepthRef.current = 0;
             setDragging(false);
-            const files = extractDroppedFiles(e.nativeEvent);
-            if (files.length > 0) {
-              handleUploadFiles(files);
-            }
+            void extractDroppedFilesAsync(e.nativeEvent).then((files) => {
+              if (files.length > 0) {
+                handleUploadFiles(files);
+              }
+            });
           }}
         >
           <div ref={scrollRef} className="subchat-body" onScroll={handleScroll}>
@@ -1874,6 +1972,7 @@ export const StageTaskPane: React.FC<StageTaskPaneProps> = ({
               onSetAcIndex={setAcIndex}
               onUploadFiles={handleUploadFiles}
               onRemoveAttachment={removeAttachment}
+              onRetryAttachment={retryAttachment}
               onSend={handleComposerSend}
               onSwitchMode={handleSwitchMode}
               onLoadModels={onLoadModels}

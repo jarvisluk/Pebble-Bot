@@ -106,7 +106,21 @@ func sanitizeASCIIName(name string) string {
 
 func (s *HTTPServer) handleMedia(w http.ResponseWriter, r *http.Request) {
 	mediaID := r.PathValue("id")
-	filePath, mimeType, err := s.hub.ResolveMediaFile(mediaID)
+	var (
+		filePath string
+		mimeType string
+		err      error
+		isThumb  bool
+	)
+	if rawThumb := strings.TrimSpace(r.URL.Query().Get("thumb")); rawThumb != "" && r.URL.Query().Get("download") != "1" {
+		if thumbSize, perr := strconv.Atoi(rawThumb); perr == nil && thumbSize > 0 {
+			filePath, mimeType, err = s.hub.ResolveMediaThumbnail(mediaID, thumbSize)
+			isThumb = true
+		}
+	}
+	if !isThumb {
+		filePath, mimeType, err = s.hub.ResolveMediaFile(mediaID)
+	}
 	if err != nil {
 		status := http.StatusNotFound
 		if strings.Contains(err.Error(), "invalid") {
@@ -116,7 +130,11 @@ func (s *HTTPServer) handleMedia(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", mimeType)
-	w.Header().Set("Cache-Control", "private, max-age=86400")
+	if isThumb {
+		w.Header().Set("Cache-Control", "private, max-age=604800")
+	} else {
+		w.Header().Set("Cache-Control", "private, max-age=86400")
+	}
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	if r.URL.Query().Get("download") == "1" || !isSafeInlineImageMIME(mimeType) {
 		dlName := strings.TrimSpace(r.URL.Query().Get("name"))
@@ -346,40 +364,33 @@ func (s *HTTPServer) handleBotStageOpen(w http.ResponseWriter, r *http.Request) 
 func (s *HTTPServer) handleUploadAttachment(w http.ResponseWriter, r *http.Request) {
 	botID := r.PathValue("id")
 	r.Body = http.MaxBytesReader(w, r.Body, 52<<20)
-	defer func() {
-		if r.MultipartForm != nil {
-			_ = r.MultipartForm.RemoveAll()
-		}
-	}()
-	if err := r.ParseMultipartForm(32 << 20); err != nil {
+	mr, err := r.MultipartReader()
+	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid multipart upload"})
 		return
 	}
-	file, header, err := r.FormFile("file")
-	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "file field is required"})
-		return
-	}
-	defer file.Close()
-
-	raw, err := io.ReadAll(io.LimitReader(file, (50<<20)+1))
-	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "failed to read uploaded file"})
-		return
-	}
-	if len(raw) > 50<<20 {
-		writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{"error": "file exceeds 50 MiB limit"})
-		return
-	}
-
-	att, err := s.hub.SaveInboundAttachment(botID, header.Filename, raw)
-	if err != nil {
-		status := http.StatusBadRequest
-		if errors.Is(err, hub.ErrBotNotFound) {
-			status = http.StatusNotFound
+	for {
+		part, perr := mr.NextPart()
+		if errors.Is(perr, io.EOF) {
+			break
 		}
-		writeJSON(w, status, map[string]any{"error": err.Error()})
+		if perr != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid multipart upload"})
+			return
+		}
+		if part.FormName() != "file" {
+			_ = part.Close()
+			continue
+		}
+		filename := part.FileName()
+		att, serr := s.hub.SaveInboundAttachmentStream(r.Context(), botID, filename, part)
+		_ = part.Close()
+		if serr != nil {
+			writeAttachmentErr(w, serr)
+			return
+		}
+		writeJSON(w, http.StatusOK, att)
 		return
 	}
-	writeJSON(w, http.StatusOK, att)
+	writeJSON(w, http.StatusBadRequest, map[string]any{"error": "file field is required"})
 }

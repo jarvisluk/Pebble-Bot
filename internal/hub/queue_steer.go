@@ -418,6 +418,9 @@ func (h *Hub) persistUserMessageForTurn(botID string, bot config.BotConfig, prom
 			Media:     media,
 		})
 	}
+	if len(opts.MediaIDs) > 0 {
+		h.commitInboundAttachments(opts.MediaIDs, sessID, userMsg.ID)
+	}
 	return userMsg, sessID, internalWakeup
 }
 
@@ -452,18 +455,7 @@ func (h *Hub) enqueueOrSteerBot(ctx context.Context, botID, prompt string, opts 
 	default:
 	}
 
-	var media []state.MessageMedia
-	var atts []harness.Attachment
-	if len(opts.MediaIDs) > 0 {
-		h.inboundAttsMu.Lock()
-		for _, id := range opts.MediaIDs {
-			if entry, exists := h.inboundAtts[id]; exists {
-				media = append(media, entry.media)
-				atts = append(atts, entry.att)
-			}
-		}
-		h.inboundAttsMu.Unlock()
-	}
+	media, atts := h.resolveInboundAttachments(opts.MediaIDs)
 
 	reqMode := normalizeDeliveryMode(opts.DeliveryMode)
 	if reqMode == DeliveryModeAuto {
@@ -619,6 +611,9 @@ func (h *Hub) enqueueOrSteerBot(ctx context.Context, botID, prompt string, opts 
 		itemID = d.ID
 		nowStr = d.CreatedAt
 		persisted = true
+		if len(opts.MediaIDs) > 0 {
+			h.commitInboundAttachments(opts.MediaIDs, "", "")
+		}
 	} else {
 		lane.nextMemSeq++
 		itemID = -lane.nextMemSeq

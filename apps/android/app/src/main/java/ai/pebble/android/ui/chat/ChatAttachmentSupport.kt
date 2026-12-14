@@ -37,10 +37,13 @@ import ai.pebble.android.data.PendingAttachment
 import ai.pebble.android.data.errText
 import ai.pebble.android.ui.theme.LocalPalette
 import ai.pebble.android.ui.theme.PebbleFont
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.concurrent.ConcurrentHashMap
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.Locale
@@ -189,6 +192,96 @@ internal fun insertImageTokensIntoState(state: TextFieldState, startIndex: Int, 
     }
 }
 
+private val activeAttachmentUploadJobs = ConcurrentHashMap<String, Job>()
+
+internal fun launchPendingAttachmentUpload(
+    scope: CoroutineScope,
+    store: PebbleStore,
+    botId: String,
+    localId: String,
+    bytes: ByteArray,
+    name: String,
+    mime: String,
+    pendingAttachments: MutableList<PendingAttachment>,
+) {
+    activeAttachmentUploadJobs.remove(localId)?.cancel()
+    val job = scope.launch {
+        try {
+            val res = store.uploadAttachment(botId, bytes, name, mime) { pct ->
+                scope.launch {
+                    val idx = pendingAttachments.indexOfFirst { it.id == localId }
+                    if (idx >= 0) {
+                        pendingAttachments[idx] = pendingAttachments[idx].copy(progress = pct)
+                    }
+                }
+            }
+            val idx = pendingAttachments.indexOfFirst { it.id == localId }
+            if (idx >= 0) {
+                pendingAttachments[idx] = pendingAttachments[idx].copy(
+                    media = res.media,
+                    uploading = false,
+                    progress = 100,
+                    error = null,
+                )
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Throwable) {
+            val idx = pendingAttachments.indexOfFirst { it.id == localId }
+            if (idx >= 0) {
+                pendingAttachments[idx] = pendingAttachments[idx].copy(
+                    uploading = false,
+                    progress = null,
+                    error = errText(e, store.t("uploadFailed")),
+                )
+            }
+        } finally {
+            activeAttachmentUploadJobs.remove(localId)
+        }
+    }
+    activeAttachmentUploadJobs[localId] = job
+}
+
+internal fun retryPendingAttachmentUpload(
+    scope: CoroutineScope,
+    store: PebbleStore,
+    botId: String,
+    localId: String,
+    pendingAttachments: MutableList<PendingAttachment>,
+) {
+    val idx = pendingAttachments.indexOfFirst { it.id == localId }
+    if (idx < 0) return
+    val target = pendingAttachments[idx]
+    val bytes = target.uploadBytes ?: return
+    pendingAttachments[idx] = target.copy(uploading = true, progress = 0, error = null)
+    launchPendingAttachmentUpload(
+        scope = scope,
+        store = store,
+        botId = botId,
+        localId = localId,
+        bytes = bytes,
+        name = target.name,
+        mime = target.mimeType,
+        pendingAttachments = pendingAttachments,
+    )
+}
+
+internal fun cancelAndCleanupPendingAttachment(
+    scope: CoroutineScope,
+    store: PebbleStore,
+    botId: String,
+    att: PendingAttachment?,
+) {
+    if (att == null) return
+    activeAttachmentUploadJobs.remove(att.id)?.cancel()
+    val mediaId = att.media?.id
+    if (!mediaId.isNullOrEmpty() && botId.isNotEmpty()) {
+        scope.launch {
+            store.deleteStagedAttachment(botId, mediaId)
+        }
+    }
+}
+
 internal fun enqueueAttachmentUris(
     scope: CoroutineScope,
     context: Context,
@@ -223,8 +316,11 @@ internal fun enqueueAttachmentUris(
                     id = localId,
                     name = info.name,
                     isImage = info.isImage,
+                    mimeType = info.mime,
                     previewBytes = if (info.isImage) info.bytes else null,
+                    uploadBytes = info.bytes,
                     uploading = true,
+                    progress = 0,
                 ),
             )
             if (info.isImage) imgCount += 1
@@ -234,23 +330,16 @@ internal fun enqueueAttachmentUris(
             insertImageTokensIntoState(textFieldState, startImgIdx, imgCount)
         }
         for ((localId, info) in entries) {
-            launch {
-                try {
-                    val res = store.uploadAttachment(botId, info.bytes, info.name, info.mime)
-                    val idx = pendingAttachments.indexOfFirst { it.id == localId }
-                    if (idx >= 0) {
-                        pendingAttachments[idx] = pendingAttachments[idx].copy(media = res.media, uploading = false)
-                    }
-                } catch (e: Throwable) {
-                    val idx = pendingAttachments.indexOfFirst { it.id == localId }
-                    if (idx >= 0) {
-                        pendingAttachments[idx] = pendingAttachments[idx].copy(
-                            uploading = false,
-                            error = errText(e, store.t("uploadFailed")),
-                        )
-                    }
-                }
-            }
+            launchPendingAttachmentUpload(
+                scope = scope,
+                store = store,
+                botId = botId,
+                localId = localId,
+                bytes = info.bytes,
+                name = info.name,
+                mime = info.mime,
+                pendingAttachments = pendingAttachments,
+            )
         }
     }
 }

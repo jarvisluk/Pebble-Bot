@@ -96,6 +96,14 @@ pebble/
     <td>按切片和单条长度保护读取历史或当前会话（支持 <code>previous</code>、分页与单条全文提取）。</td>
   </tr>
   <tr>
+    <td><code>list_attachments</code></td>
+    <td>列出 Bot 或指定会话的历史上传附件清单（含 ID、文件名、MIME、尺寸与摘要元数据）。</td>
+  </tr>
+  <tr>
+    <td><code>materialize_attachment</code></td>
+    <td>将历史附件按需物化到只读本地路径，便于在交接、压缩或切换 Harness 后继续读取。</td>
+  </tr>
+  <tr>
     <td><code>open_stage</code></td>
     <td>在用户 Stage 侧栏提交标签页（<code>file</code>、<code>files</code>、<code>desktop</code>、<code>task</code>、<code>browser</code>、<code>artifact</code>、<code>mcp-app</code>）并在聊天中发送跳转卡片。</td>
   </tr>

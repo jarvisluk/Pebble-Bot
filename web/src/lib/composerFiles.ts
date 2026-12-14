@@ -155,3 +155,84 @@ export function extractDroppedFiles(e: DragEvent): File[] {
   if (dt.files && dt.files.length > 0) return dedupeAndNameFiles(filesFromDataTransferFiles(dt.files));
   return dedupeAndNameFiles(extractDataTransferFiles(dt));
 }
+
+interface WebkitEntryLike {
+  isFile: boolean;
+  isDirectory: boolean;
+  name: string;
+  file?: (cb: (f: File) => void, err?: (e: unknown) => void) => void;
+  createReader?: () => {
+    readEntries: (cb: (entries: WebkitEntryLike[]) => void, err?: (e: unknown) => void) => void;
+  };
+}
+
+const MAX_DROPPED_FOLDER_FILES = 50;
+
+async function collectEntryFiles(
+  entry: WebkitEntryLike,
+  prefix: string,
+  out: File[]
+): Promise<void> {
+  if (out.length >= MAX_DROPPED_FOLDER_FILES) return;
+  if (entry.isFile && typeof entry.file === 'function') {
+    const file = await new Promise<File | null>((resolve) => {
+      entry.file!(
+        (f) => resolve(f),
+        () => resolve(null)
+      );
+    });
+    if (!file) return;
+    const relName = prefix ? `${prefix}__${file.name}` : file.name;
+    out.push(
+      relName === file.name
+        ? file
+        : new File([file], relName, { type: file.type, lastModified: file.lastModified })
+    );
+    return;
+  }
+  if (entry.isDirectory && typeof entry.createReader === 'function') {
+    const reader = entry.createReader();
+    const nextPrefix = prefix ? `${prefix}__${entry.name}` : entry.name;
+    while (out.length < MAX_DROPPED_FOLDER_FILES) {
+      const batch = await new Promise<WebkitEntryLike[]>((resolve) => {
+        reader.readEntries(
+          (entries) => resolve(entries || []),
+          () => resolve([])
+        );
+      });
+      if (batch.length === 0) break;
+      for (const child of batch) {
+        if (out.length >= MAX_DROPPED_FOLDER_FILES) break;
+        await collectEntryFiles(child, nextPrefix, out);
+      }
+    }
+  }
+}
+
+export async function extractDroppedFilesAsync(e: DragEvent): Promise<File[]> {
+  const dt = e.dataTransfer;
+  if (!dt) return [];
+  if (dt.items && dt.items.length > 0) {
+    const entries: WebkitEntryLike[] = [];
+    let hasDirectory = false;
+    for (let i = 0; i < dt.items.length; i++) {
+      const item = dt.items[i] as DataTransferItem & { webkitGetAsEntry?: () => WebkitEntryLike | null };
+      if (item.kind !== 'file') continue;
+      const entry = typeof item.webkitGetAsEntry === 'function' ? item.webkitGetAsEntry() : null;
+      if (entry) {
+        if (entry.isDirectory) hasDirectory = true;
+        entries.push(entry);
+      }
+    }
+    if (hasDirectory && entries.length > 0) {
+      const collected: File[] = [];
+      for (const entry of entries) {
+        await collectEntryFiles(entry, '', collected);
+      }
+      if (collected.length > 0) {
+        return dedupeAndNameFiles(collected);
+      }
+    }
+  }
+  return extractDroppedFiles(e);
+}

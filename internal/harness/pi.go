@@ -139,6 +139,15 @@ func (h *PiHarness) SupportsCompact() bool { return true }
 
 func (h *PiHarness) SupportsSteer() bool { return true }
 
+func (h *PiHarness) MediaCapabilities() MediaCapabilities {
+	return MediaCapabilities{
+		ImageDelivery:       ImageDeliveryInlineBase64,
+		MaxInlineImageBytes: 4 << 20,
+		MaxImageDimension:   2048,
+		MaxImagesPerTurn:    20,
+	}
+}
+
 func (h *PiHarness) ListCommands(_ context.Context, bot config.BotConfig) ([]SlashCommand, error) {
 	builtins := []SlashCommand{
 		{Name: "compact", Description: "Compact current session context", Source: "harness"},
@@ -751,10 +760,11 @@ func (h *PiHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, 
 		return finish(partial, text, usage, started), nil
 	}
 
-	promptText := AppendAttachmentContext(opts.Prompt, opts.Attachments)
+	caps := h.MediaCapabilities()
+	promptText := AppendAttachmentContextWithCaps(opts.Prompt, opts.Attachments, caps)
 	promptReq := map[string]any{"type": "prompt", "message": promptText}
 	var piImages []map[string]any
-	for _, img := range readImageAttachments(opts.Attachments) {
+	for _, img := range readImageAttachmentsWithCaps(opts.Attachments, caps) {
 		piImages = append(piImages, map[string]any{
 			"type":     "image",
 			"data":     img.DataB64,

@@ -171,11 +171,20 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 	defer func() { srv.unsubscribe(partial.SessionID, sub) }()
 	sseResync := srv.resyncChan()
 
+	caps := h.MediaCapabilities()
 	var ocFiles []map[string]any
+	imgCount := 0
 	for _, att := range opts.Attachments {
 		if att.Path != "" {
+			filePath := att.Path
+			if att.Kind == "image" {
+				imgCount++
+				if imgCount <= caps.effectiveMaxImages() {
+					filePath = prepareLocalImagePath(att, caps)
+				}
+			}
 			ocFiles = append(ocFiles, map[string]any{
-				"uri":  "file://" + att.Path,
+				"uri":  "file://" + filePath,
 				"name": att.Name,
 			})
 		}
@@ -200,7 +209,7 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 			code, raw, err := api.doRaw(ctx, http.MethodPost, "/api/session/"+targetSID+"/command", cmdBody)
 			if err != nil {
 				if code == http.StatusBadRequest || code == http.StatusNotFound {
-					promptBody := map[string]any{"text": AppendAttachmentContext(opts.Prompt, opts.Attachments)}
+					promptBody := map[string]any{"text": AppendAttachmentContextWithCaps(opts.Prompt, opts.Attachments, caps)}
 					if len(ocFiles) > 0 {
 						promptBody["files"] = ocFiles
 					}
@@ -214,7 +223,7 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 			}
 			return false, code, extractOpenCodeExecutionID(raw), nil
 		}
-		promptBody := map[string]any{"text": AppendAttachmentContext(opts.Prompt, opts.Attachments)}
+		promptBody := map[string]any{"text": AppendAttachmentContextWithCaps(opts.Prompt, opts.Attachments, caps)}
 		if len(ocFiles) > 0 {
 			promptBody["files"] = ocFiles
 		}

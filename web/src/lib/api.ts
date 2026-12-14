@@ -304,10 +304,282 @@ export async function fetchBotMentions(
   return data.items || [];
 }
 
+const CHUNKED_UPLOAD_THRESHOLD_BYTES = 8 * 1024 * 1024;
+const DEFAULT_UPLOAD_CHUNK_BYTES = 4 * 1024 * 1024;
+
+export interface UploadAttachmentOptions {
+  signal?: AbortSignal;
+  onProgress?: (pct: number) => void;
+  chunkThresholdBytes?: number;
+  skipDedup?: boolean;
+}
+
+export function mediaThumbUrl(rawUrl: string, size = 480): string {
+  if (!rawUrl || !rawUrl.startsWith('/api/media/')) return rawUrl;
+  const sep = rawUrl.includes('?') ? '&' : '?';
+  return `${rawUrl}${sep}thumb=${size}`;
+}
+
+async function computeFileSHA256Hex(file: File): Promise<string | null> {
+  try {
+    const subtle = typeof globalThis !== 'undefined' ? globalThis.crypto?.subtle : undefined;
+    if (!subtle || typeof file.arrayBuffer !== 'function') return null;
+    const buf = await file.arrayBuffer();
+    const digest = await subtle.digest('SHA-256', buf);
+    const arr = new Uint8Array(digest);
+    let out = '';
+    for (let i = 0; i < arr.length; i++) {
+      out += arr[i].toString(16).padStart(2, '0');
+    }
+    return out;
+  } catch {
+    return null;
+  }
+}
+
+export async function deleteStagedAttachment(botId: string, attachmentId: string): Promise<void> {
+  if (!botId || !attachmentId) return;
+  try {
+    await fetch(
+      `/api/bots/${encodeURIComponent(botId)}/attachments/${encodeURIComponent(attachmentId)}`,
+      {
+        method: 'DELETE',
+        headers: {
+          'X-Pebble-Protocol': String(CLIENT_PROTOCOL),
+          'X-Pebble-Client': 'web',
+        },
+      }
+    );
+  } catch {}
+}
+
+async function uploadBotAttachmentChunked(
+  botId: string,
+  file: File,
+  sha256Hex: string | null,
+  opts: UploadAttachmentOptions
+): Promise<{ media: MessageMedia; workspacePath?: string; deduplicated?: boolean }> {
+  const base = `/api/bots/${encodeURIComponent(botId)}/attachments/uploads`;
+  const initRes = await fetch(base, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Pebble-Protocol': String(CLIENT_PROTOCOL),
+      'X-Pebble-Client': 'web',
+    },
+    body: JSON.stringify({
+      filename: file.name || 'file',
+      size: file.size,
+      sha256: sha256Hex || undefined,
+    }),
+    signal: opts.signal,
+  });
+  if (initRes.status === 401) {
+    unauthorizedHandler?.();
+    throw new APIError('unauthorized', 401);
+  }
+  const initData = (await initRes.json().catch(() => ({}))) as {
+    uploadId?: string;
+    chunkSize?: number;
+  };
+  if (!initRes.ok || !initData.uploadId) {
+    throw buildAPIError(initRes.status, initData);
+  }
+  const uploadId = initData.uploadId;
+  const chunkSize = Math.max(256 * 1024, initData.chunkSize || DEFAULT_UPLOAD_CHUNK_BYTES);
+  let offset = 0;
+
+  const abortRemote = () => {
+    void fetch(`${base}/${encodeURIComponent(uploadId)}`, {
+      method: 'DELETE',
+      headers: {
+        'X-Pebble-Protocol': String(CLIENT_PROTOCOL),
+        'X-Pebble-Client': 'web',
+      },
+    }).catch(() => {});
+  };
+
+  try {
+    while (offset < file.size) {
+      if (opts.signal?.aborted) {
+        abortRemote();
+        throw new DOMException('Upload aborted', 'AbortError');
+      }
+      const end = Math.min(file.size, offset + chunkSize);
+      const slice = file.slice(offset, end);
+      const putRes = await fetch(
+        `${base}/${encodeURIComponent(uploadId)}?offset=${offset}`,
+        {
+          method: 'PUT',
+          headers: {
+            'Content-Type': 'application/octet-stream',
+            'X-Pebble-Protocol': String(CLIENT_PROTOCOL),
+            'X-Pebble-Client': 'web',
+          },
+          body: slice,
+          signal: opts.signal,
+        }
+      );
+      if (putRes.status === 401) {
+        unauthorizedHandler?.();
+        throw new APIError('unauthorized', 401);
+      }
+      if (!putRes.ok) {
+        const errData = await putRes.json().catch(() => undefined);
+        throw buildAPIError(putRes.status, errData);
+      }
+      offset = end;
+      opts.onProgress?.(Math.min(99, Math.round((offset / file.size) * 100)));
+    }
+
+    const compRes = await fetch(`${base}/${encodeURIComponent(uploadId)}/complete`, {
+      method: 'POST',
+      headers: {
+        'X-Pebble-Protocol': String(CLIENT_PROTOCOL),
+        'X-Pebble-Client': 'web',
+      },
+      signal: opts.signal,
+    });
+    if (compRes.status === 401) {
+      unauthorizedHandler?.();
+      throw new APIError('unauthorized', 401);
+    }
+    const compData = await compRes.json().catch(() => undefined);
+    if (!compRes.ok) {
+      throw buildAPIError(compRes.status, compData);
+    }
+    opts.onProgress?.(100);
+    return (compData ?? {}) as { media: MessageMedia; workspacePath?: string; deduplicated?: boolean };
+  } catch (err) {
+    if (opts.signal?.aborted) {
+      abortRemote();
+    }
+    throw err;
+  }
+}
+
+function uploadBotAttachmentXHR(
+  botId: string,
+  file: File,
+  opts: UploadAttachmentOptions
+): Promise<{ media: MessageMedia; workspacePath?: string; deduplicated?: boolean }> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    const form = new FormData();
+    form.append('file', file);
+
+    const onAbort = () => {
+      try {
+        xhr.abort();
+      } catch {}
+    };
+    if (opts.signal) {
+      if (opts.signal.aborted) {
+        reject(new DOMException('Upload aborted', 'AbortError'));
+        return;
+      }
+      opts.signal.addEventListener('abort', onAbort, { once: true });
+    }
+
+    xhr.open('POST', `/api/bots/${encodeURIComponent(botId)}/attachments`, true);
+    xhr.setRequestHeader('X-Pebble-Protocol', String(CLIENT_PROTOCOL));
+    xhr.setRequestHeader('X-Pebble-Client', 'web');
+
+    xhr.upload.onprogress = (ev) => {
+      if (ev.lengthComputable && ev.total > 0) {
+        opts.onProgress?.(Math.min(99, Math.round((ev.loaded / ev.total) * 100)));
+      }
+    };
+
+    xhr.onload = () => {
+      opts.signal?.removeEventListener('abort', onAbort);
+      if (xhr.status === 401) {
+        unauthorizedHandler?.();
+        reject(new APIError('unauthorized', 401));
+        return;
+      }
+      let data: unknown = undefined;
+      try {
+        data = JSON.parse(xhr.responseText);
+      } catch {
+        data = undefined;
+      }
+      if (xhr.status < 200 || xhr.status >= 300) {
+        reject(buildAPIError(xhr.status, data));
+        return;
+      }
+      opts.onProgress?.(100);
+      resolve((data ?? {}) as { media: MessageMedia; workspacePath?: string; deduplicated?: boolean });
+    };
+
+    xhr.onerror = () => {
+      opts.signal?.removeEventListener('abort', onAbort);
+      reject(new APIError('network error', 0));
+    };
+
+    xhr.onabort = () => {
+      opts.signal?.removeEventListener('abort', onAbort);
+      reject(new DOMException('Upload aborted', 'AbortError'));
+    };
+
+    xhr.send(form);
+  });
+}
+
 export async function uploadBotAttachment(
   botId: string,
-  file: File
-): Promise<{ media: MessageMedia; workspacePath?: string }> {
+  file: File,
+  opts?: UploadAttachmentOptions
+): Promise<{ media: MessageMedia; workspacePath?: string; deduplicated?: boolean }> {
+  const hasOpts = Boolean(opts);
+  const useBrowserExtras = hasOpts && typeof XMLHttpRequest !== 'undefined';
+
+  let sha256Hex: string | null = null;
+  if (useBrowserExtras && !opts?.skipDedup && file.size > 0) {
+    sha256Hex = await computeFileSHA256Hex(file);
+    if (opts?.signal?.aborted) {
+      throw new DOMException('Upload aborted', 'AbortError');
+    }
+    if (sha256Hex) {
+      try {
+        const chkRes = await fetch(`/api/bots/${encodeURIComponent(botId)}/attachments/check`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Pebble-Protocol': String(CLIENT_PROTOCOL),
+            'X-Pebble-Client': 'web',
+          },
+          body: JSON.stringify({
+            sha256: sha256Hex,
+            filename: file.name || 'file',
+            size: file.size,
+          }),
+          signal: opts?.signal,
+        });
+        if (chkRes.ok) {
+          const chkData = (await chkRes.json().catch(() => null)) as {
+            hit?: boolean;
+            attachment?: { media: MessageMedia; workspacePath?: string; deduplicated?: boolean };
+          } | null;
+          if (chkData?.hit && chkData.attachment?.media?.id) {
+            opts?.onProgress?.(100);
+            return chkData.attachment;
+          }
+        }
+      } catch (err) {
+        if (opts?.signal?.aborted) throw err;
+      }
+    }
+  }
+
+  const chunkThreshold = opts?.chunkThresholdBytes ?? CHUNKED_UPLOAD_THRESHOLD_BYTES;
+  if (useBrowserExtras && file.size > chunkThreshold) {
+    return uploadBotAttachmentChunked(botId, file, sha256Hex, opts!);
+  }
+  if (useBrowserExtras) {
+    return uploadBotAttachmentXHR(botId, file, opts!);
+  }
+
   const form = new FormData();
   form.append('file', file);
   const res = await fetch(`/api/bots/${encodeURIComponent(botId)}/attachments`, {
@@ -317,6 +589,7 @@ export async function uploadBotAttachment(
       'X-Pebble-Client': 'web',
     },
     body: form,
+    signal: opts?.signal,
   });
   if (res.status === 401) {
     unauthorizedHandler?.();
@@ -331,7 +604,8 @@ export async function uploadBotAttachment(
   if (!res.ok) {
     throw buildAPIError(res.status, data);
   }
-  return (data ?? {}) as { media: MessageMedia; workspacePath?: string };
+  opts?.onProgress?.(100);
+  return (data ?? {}) as { media: MessageMedia; workspacePath?: string; deduplicated?: boolean };
 }
 
 export async function fetchWorkspaceFiles(

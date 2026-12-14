@@ -18,8 +18,10 @@ import (
 )
 
 type InboundAttachment struct {
-	Media         state.MessageMedia `json:"media"`
-	WorkspacePath string             `json:"workspacePath"`
+	Media         state.MessageMedia        `json:"media"`
+	WorkspacePath string                    `json:"workspacePath,omitempty"`
+	Meta          *state.AttachmentMetadata `json:"meta,omitempty"`
+	Deduplicated  bool                      `json:"deduplicated,omitempty"`
 }
 
 type inboundAttEntry struct {
@@ -275,6 +277,20 @@ func (h *Hub) ResolveMediaFile(mediaID string) (string, string, error) {
 	p := filepath.Join(h.mediaDir, id)
 	info, err := os.Stat(p)
 	if err != nil || info.IsDir() {
+		if h.store != nil {
+			if rec, ok, gerr := h.store.GetAttachment(id); gerr == nil && ok {
+				if altID := rec.StorageMediaID(); altID != "" && altID != id && validMediaIDRe.MatchString(altID) {
+					altPath := filepath.Join(h.mediaDir, altID)
+					if altInfo, aerr := os.Stat(altPath); aerr == nil && !altInfo.IsDir() {
+						p = altPath
+						info = altInfo
+						err = nil
+					}
+				}
+			}
+		}
+	}
+	if err != nil || info.IsDir() {
 		return "", "", os.ErrNotExist
 	}
 	ext := strings.ToLower(filepath.Ext(id))
@@ -317,65 +333,4 @@ func sanitizeUploadFilename(name string) string {
 		return "file"
 	}
 	return out
-}
-
-func (h *Hub) SaveInboundAttachment(botID, filename string, raw []byte) (InboundAttachment, error) {
-	bot, ok := h.GetBot(botID)
-	if !ok {
-		return InboundAttachment{}, ErrBotNotFound
-	}
-	if len(raw) == 0 {
-		return InboundAttachment{}, fmt.Errorf("attachment is empty")
-	}
-	detected := http.DetectContentType(raw)
-	_, isImage := imageExtForMIME(detected)
-
-	safeName := sanitizeUploadFilename(filename)
-	b64 := base64.StdEncoding.EncodeToString(raw)
-	media, err := h.SaveOutboundAttachment(bot.Workspace, OutboundAttachment{
-		DataBase64: b64,
-		Filename:   safeName,
-		Name:       safeName,
-	}, isImage)
-	if err != nil {
-		return InboundAttachment{}, err
-	}
-
-	wsRel := ""
-	diskPath := filepath.Join(h.mediaDir, media.ID)
-	if bot.Workspace != "" {
-		uploadDir := filepath.Join(bot.Workspace, ".uploads")
-		if err := os.MkdirAll(uploadDir, 0o755); err != nil {
-			return InboundAttachment{}, fmt.Errorf("create uploads dir: %w", err)
-		}
-		uploadName := media.ID + "-" + safeName
-		wsAbs := filepath.Join(uploadDir, uploadName)
-		if err := os.WriteFile(wsAbs, raw, 0o644); err != nil {
-			return InboundAttachment{}, fmt.Errorf("write workspace upload: %w", err)
-		}
-		diskPath = wsAbs
-		wsRel = filepath.ToSlash(filepath.Join(".uploads", uploadName))
-	}
-
-	h.inboundAttsMu.Lock()
-	if h.inboundAtts == nil {
-		h.inboundAtts = make(map[string]inboundAttEntry)
-	}
-	h.inboundAtts[media.ID] = inboundAttEntry{
-		media: media,
-		att: harness.Attachment{
-			ID:            media.ID,
-			Kind:          media.Kind,
-			Name:          media.Name,
-			MimeType:      media.MimeType,
-			Path:          diskPath,
-			WorkspacePath: wsRel,
-		},
-	}
-	h.inboundAttsMu.Unlock()
-
-	return InboundAttachment{
-		Media:         media,
-		WorkspacePath: wsRel,
-	}, nil
 }

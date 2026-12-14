@@ -290,8 +290,29 @@ extension HubStore {
         return resp.hits ?? []
     }
 
-    func uploadAttachment(_ botId: String, data: Data, filename: String, mimeType: String) async throws -> InboundAttachmentResponse {
-        try await performAPI { try await $0.uploadAttachment("/api/bots/\(enc(botId))/attachments", data: data, filename: filename, mimeType: mimeType) }
+    func uploadAttachment(
+        _ botId: String,
+        data: Data,
+        filename: String,
+        mimeType: String,
+        onProgress: (@Sendable (Double) -> Void)? = nil
+    ) async throws -> InboundAttachmentResponse {
+        try await performAPI {
+            try await $0.uploadAttachmentSmart(
+                botId: botId,
+                data: data,
+                filename: filename,
+                mimeType: mimeType,
+                onProgress: onProgress
+            )
+        }
+    }
+
+    func deleteStagedAttachment(_ botId: String, attachmentId: String) async {
+        _ = try? await performAPI {
+            await $0.deleteStagedAttachment(botId: botId, attachmentId: attachmentId)
+            return true
+        }
     }
 
     @discardableResult

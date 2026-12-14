@@ -423,6 +423,7 @@ func (h *Hub) StartMesh() error {
 	sshSrv.AttachToNode(mn)
 
 	turnSrv := execplane.NewMeshTurnServer(h.ExecPlane().Local(), h.authorizeMeshAgentTurn)
+	turnSrv.SetAttachmentMaterializer(h.MaterializeRemoteMeshAttachments)
 	turnSrv.AttachToNode(mn)
 
 	embedSrv := execplane.NewMeshEmbedServer(h.serveLocalMeshEmbed, h.authorizeMeshEmbedding)

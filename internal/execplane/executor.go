@@ -30,6 +30,7 @@ type TurnRequest struct {
 	NoPool              bool
 	SkipWorkspaceWrites bool
 	WorkspaceSandbox    bool
+	ReadOnlyPaths       []string
 	PermissionMode      string
 	ConfigWorkspace     string
 	Workdir             string
@@ -157,6 +158,7 @@ func (e *LocalExecutor) RunTurn(ctx context.Context, req TurnRequest) (*harness.
 		NoPool:              req.NoPool,
 		SkipWorkspaceWrites: req.SkipWorkspaceWrites,
 		WorkspaceSandbox:    req.WorkspaceSandbox || req.Bot.WorkspaceSandbox,
+		ReadOnlyPaths:       append([]string(nil), req.ReadOnlyPaths...),
 		PermissionMode:      req.PermissionMode,
 		ConfigWorkspace:     req.ConfigWorkspace,
 		SystemPromptAppend:  req.SystemPromptAppend,

@@ -19,6 +19,10 @@ type MessageMedia struct {
 	Name     string `json:"name,omitempty"`
 	Alt      string `json:"alt,omitempty"`
 	Size     int64  `json:"size,omitempty"`
+	BlobHash string `json:"blobHash,omitempty"`
+	SHA256   string `json:"sha256,omitempty"`
+	Width    int    `json:"width,omitempty"`
+	Height   int    `json:"height,omitempty"`
 }
 
 type StageRef struct {

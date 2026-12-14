@@ -355,8 +355,14 @@ internal suspend fun PebbleStore.uploadAttachmentImpl(
     bytes: ByteArray,
     filename: String,
     mimeType: String,
+    onProgress: ((Int) -> Unit)? = null,
 ): InboundAttachmentResponse =
-    api.uploadAttachment("/api/bots/${encodeURIComponent(botId)}/attachments", bytes, filename, mimeType)
+    api.uploadAttachmentSmart(botId, bytes, filename, mimeType, onProgress)
+
+internal suspend fun PebbleStore.deleteStagedAttachmentImpl(
+    botId: String,
+    attachmentId: String,
+) = api.deleteStagedAttachment(botId, attachmentId)
 
 internal suspend fun PebbleStore.sendMessageImpl(
     botId: String,

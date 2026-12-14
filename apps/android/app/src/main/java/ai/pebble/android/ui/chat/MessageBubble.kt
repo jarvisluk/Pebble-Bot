@@ -772,7 +772,7 @@ internal fun UserImageThumbStrip(
             ) {
                 AuthMediaImage(
                     store = store,
-                    path = img.url,
+                    path = img.thumbUrl(320),
                     modifier = Modifier.fillMaxSize(),
                 )
                 Box(
@@ -889,7 +889,7 @@ internal fun MediaGrid(
                         val imgDesc = img.name?.takeIf { it.isNotBlank() } ?: store.t("imageAltFallback")
                         AuthMediaImage(
                             store = store,
-                            path = img.url,
+                            path = img.thumbUrl(480),
                             modifier = Modifier
                                 .then(
                                     if (images.size == 1) Modifier.widthIn(max = 280.dp)

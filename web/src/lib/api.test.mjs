@@ -38,6 +38,8 @@ import {
   updateRipple,
   syncProject,
   updateProject,
+  deleteStagedAttachment,
+  mediaThumbUrl,
   uploadBotAttachment,
   withProtocolQuery,
   workspaceFileRawURL,
@@ -232,6 +234,20 @@ test('uploadBotAttachment sends multipart FormData with protocol headers and han
     (err) => err instanceof APIError && err.status === 401
   );
   assert.equal(unauthorized, 1);
+});
+
+test('mediaThumbUrl appends thumb query only for /api/media/ paths and deleteStagedAttachment calls DELETE', async (t) => {
+  assert.equal(mediaThumbUrl('/api/media/med_1.png', 320), '/api/media/med_1.png?thumb=320');
+  assert.equal(mediaThumbUrl('/api/media/med_1.png?ticket=abc', 480), '/api/media/med_1.png?ticket=abc&thumb=480');
+  assert.equal(mediaThumbUrl('blob:https://local/1', 320), 'blob:https://local/1');
+
+  let called = null;
+  mockFetch(t, async (path, init) => {
+    called = { path, method: init.method };
+    return jsonResponse({ ok: true });
+  });
+  await deleteStagedAttachment('bot/1', 'med_1.png');
+  assert.deepEqual(called, { path: '/api/bots/bot%2F1/attachments/med_1.png', method: 'DELETE' });
 });
 
 test('checkAuthStatus reports ok, triggers unauthorizedHandler on 401, and returns error on network failures', async (t) => {

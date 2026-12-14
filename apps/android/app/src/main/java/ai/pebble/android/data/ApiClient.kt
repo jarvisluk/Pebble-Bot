@@ -7,6 +7,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -551,6 +552,127 @@ class ApiClient(
                 messages = decoded.messages.orEmpty(),
                 etag = responseEtag,
             )
+        }
+    }
+
+    suspend fun deleteStagedAttachment(botId: String, attachmentId: String) {
+        if (botId.isEmpty() || attachmentId.isEmpty()) return
+        runCatching {
+            call<OkResp>(
+                "/api/bots/${encodeURIComponent(botId)}/attachments/${encodeURIComponent(attachmentId)}",
+                method = "DELETE",
+            )
+        }
+    }
+
+    suspend fun uploadAttachmentSmart(
+        botId: String,
+        bytes: ByteArray,
+        filename: String,
+        mimeType: String,
+        onProgress: ((Int) -> Unit)? = null,
+    ): InboundAttachmentResponse = withContext(Dispatchers.IO) {
+        val sha256Hex = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(bytes)
+            .joinToString("") { "%02x".format(it) }
+
+        if (bytes.isNotEmpty()) {
+            val hit = runCatching {
+                call<AttachmentHashCheckResponse>(
+                    "/api/bots/${encodeURIComponent(botId)}/attachments/check",
+                    method = "POST",
+                    body = mapOf(
+                        "sha256" to sha256Hex,
+                        "filename" to filename,
+                        "size" to bytes.size,
+                    ),
+                )
+            }.getOrNull()
+            if (hit?.hit == true && hit.attachment != null) {
+                onProgress?.invoke(100)
+                return@withContext hit.attachment
+            }
+        }
+
+        val chunkThreshold = 8 * 1024 * 1024
+        if (bytes.size > chunkThreshold) {
+            return@withContext uploadAttachmentChunked(
+                botId = botId,
+                bytes = bytes,
+                filename = filename,
+                sha256Hex = sha256Hex,
+                onProgress = onProgress,
+            )
+        }
+        val res = uploadAttachment("/api/bots/${encodeURIComponent(botId)}/attachments", bytes, filename, mimeType)
+        onProgress?.invoke(100)
+        res
+    }
+
+    private suspend fun uploadAttachmentChunked(
+        botId: String,
+        bytes: ByteArray,
+        filename: String,
+        sha256Hex: String,
+        onProgress: ((Int) -> Unit)?,
+    ): InboundAttachmentResponse {
+        val base = "/api/bots/${encodeURIComponent(botId)}/attachments/uploads"
+        val initSess = call<ChunkedUploadSessionResponse>(
+            base,
+            method = "POST",
+            body = mapOf(
+                "filename" to filename,
+                "size" to bytes.size,
+                "sha256" to sha256Hex,
+            ),
+        )
+        val uploadId = initSess.uploadId
+        val chunkSize = (initSess.chunkSize ?: (4 * 1024 * 1024)).coerceAtLeast(256 * 1024)
+        var offset = 0
+        val uploadClient = SharedHttp.apiClient.newBuilder()
+            .writeTimeout(60, TimeUnit.SECONDS)
+            .readTimeout(60, TimeUnit.SECONDS)
+            .build()
+        try {
+            while (offset < bytes.size) {
+                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                val end = minOf(bytes.size, offset + chunkSize)
+                val slice = bytes.copyOfRange(offset, end)
+                val target = resolveRequestTarget("$base/${encodeURIComponent(uploadId)}?offset=$offset", requireSameOrigin = true)
+                val reqBuilder = attachClientHeaders(
+                    Request.Builder()
+                        .url(target.url)
+                        .put(slice.toRequestBody("application/octet-stream".toMediaType())),
+                )
+                if (token.isNotEmpty() && target.attachAuth) {
+                    reqBuilder.header("Authorization", "Bearer $token")
+                }
+                uploadClient.newCall(reqBuilder.build()).execute().use { resp ->
+                    val code = resp.code
+                    val respBytes = resp.body?.bytes() ?: ByteArray(0)
+                    if (code == 401) {
+                        throw HubException(L.t("invalidTokenErr"), unauthorized = true, status = 401)
+                    }
+                    if (code !in 200..299) {
+                        val details = parseHubErrorDetails(respBytes)
+                        throw HubException(message = details.message ?: "HTTP $code", status = code, code = details.code)
+                    }
+                }
+                offset = end
+                onProgress?.invoke(((offset.toLong() * 100L) / bytes.size.toLong()).toInt().coerceAtMost(99))
+            }
+            val done = call<InboundAttachmentResponse>(
+                "$base/${encodeURIComponent(uploadId)}/complete",
+                method = "POST",
+                body = emptyMap<String, Any>(),
+            )
+            onProgress?.invoke(100)
+            return done
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            runCatching {
+                call<OkResp>("$base/${encodeURIComponent(uploadId)}", method = "DELETE")
+            }
+            throw e
         }
     }
 

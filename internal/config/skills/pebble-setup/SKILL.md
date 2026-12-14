@@ -18,7 +18,7 @@ Inside bot turns, Pebble injects a hub-issued bot-scoped token (`pbl_s_...`):
 
 ## 2. Core MCP Tools & CLI Discovery Map
 
-- **Core MCP (`pebble`, exact schemas via `tools/list`)**: `send_message`, `message_bot`, `recall_memory`, `read_memory`, `save_memory`, `search_history`, `recall_session`, `open_stage`, `send_card`, `desktop_task`, `request_takeover` (plus `ripple_post`/`ripple_read` inside Ripples; full 32/33-tool legacy list via `PEBBLE_MCP_TOOLSET=full`).
+- **Core MCP (`pebble`, exact schemas via `tools/list`)**: `send_message`, `message_bot`, `recall_memory`, `read_memory`, `save_memory`, `search_history`, `recall_session`, `list_attachments`, `materialize_attachment`, `open_stage`, `send_card`, `desktop_task`, `request_takeover` (plus `ripple_post`/`ripple_read` inside Ripples; full legacy list via `PEBBLE_MCP_TOOLSET=full`).
 - **CLI Groups (`pebble <group> --help`)**: `pebble bot`, `pebble stage`, `pebble terminal`, `pebble card`, `pebble settings`, `pebble session`, `pebble cache`, `pebble routine`, `pebble task`, `pebble ripple`, `pebble worktree`, `pebble memory`, `pebble node`, `pebble project`, `pebble desktop`, `pebble health`, `pebble update`, plus operator mesh/shell tools `pebble mesh` and `pebble ssh`.
 
 ## 3. Configuration & Model-Switch Guardrails

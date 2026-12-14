@@ -70,6 +70,15 @@ func (h *CodexHarness) SupportsCompact() bool { return true }
 
 func (h *CodexHarness) SupportsSteer() bool { return true }
 
+func (h *CodexHarness) MediaCapabilities() MediaCapabilities {
+	return MediaCapabilities{
+		ImageDelivery:       ImageDeliveryLocalPath,
+		MaxInlineImageBytes: 8 << 20,
+		MaxImageDimension:   2048,
+		MaxImagesPerTurn:    20,
+	}
+}
+
 func (h *CodexHarness) Models(context.Context) ([]string, error) {
 	return []string{"gpt-5.4", "gpt-5.3-codex", "gpt-5.2-codex", "o3"}, nil
 }

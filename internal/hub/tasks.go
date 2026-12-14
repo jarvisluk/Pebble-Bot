@@ -959,17 +959,9 @@ func (h *Hub) SendToTaskWithReceipt(ctx context.Context, taskID, message string,
 		return nil, SendReceipt{}, state.ErrTaskNotFound
 	}
 
-	var media []state.MessageMedia
-	var atts []harness.Attachment
-	if len(opts.MediaIDs) > 0 {
-		h.inboundAttsMu.Lock()
-		for _, id := range opts.MediaIDs {
-			if entry, ok := h.inboundAtts[id]; ok {
-				media = append(media, entry.media)
-				atts = append(atts, entry.att)
-			}
-		}
-		h.inboundAttsMu.Unlock()
+	media, atts := h.resolveInboundAttachments(opts.MediaIDs)
+	if len(opts.MediaIDs) > 0 && len(atts) > 0 {
+		h.commitInboundAttachments(opts.MediaIDs, "", "")
 	}
 
 	if message == "" && len(atts) == 0 {
@@ -3518,7 +3510,8 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 			remoteEnv["PEBBLE_MCP_ROLE"] = role
 		}
 		delete(remoteEnv, "PEBBLE_COORDINATOR_CAN_APPROVE")
-		return h.executeRemoteBotTaskTurn(ctx, task, bot, permMode, hubURL, remoteEnv, remotePrompt, req, isFollowUp, dispatchSeq)
+		remoteAtts := h.EnsureAttachmentBlobs(ctx, attachments)
+		return h.executeRemoteBotTaskTurn(ctx, task, bot, permMode, hubURL, remoteEnv, remotePrompt, remoteAtts, req, isFollowUp, dispatchSeq)
 	}
 
 	origWorkspace := bot.Workspace
@@ -3529,14 +3522,12 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 		task.Isolation == state.TaskIsolationTempDir ||
 		!inBotWorkspace
 
-	turnAttachments := attachments
-	if !inBotWorkspace && len(attachments) > 0 {
-		turnAttachments = make([]harness.Attachment, len(attachments))
-		for i, a := range attachments {
-			if a.Path != "" {
-				a.WorkspacePath = ""
+	turnAttachments, readOnlyPaths := h.MaterializeAttachmentsForTask(task.ID, attachments)
+	if !inBotWorkspace && len(turnAttachments) > 0 {
+		for i := range turnAttachments {
+			if turnAttachments[i].Path != "" {
+				turnAttachments[i].WorkspacePath = ""
 			}
-			turnAttachments[i] = a
 		}
 	}
 
@@ -3819,6 +3810,7 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 			NoPool:              true,
 			SkipWorkspaceWrites: skipWorkspaceWrites,
 			WorkspaceSandbox:    bot.WorkspaceSandbox,
+			ReadOnlyPaths:       readOnlyPaths,
 			PermissionMode:      permMode,
 			ConfigWorkspace:     origWorkspace,
 			SystemPromptAppend:  sysPromptAppend,

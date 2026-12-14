@@ -177,6 +177,12 @@ type Attachment struct {
 	MimeType      string `json:"mimeType,omitempty"`
 	Path          string `json:"path"`
 	WorkspacePath string `json:"workspacePath,omitempty"`
+	Size          int64  `json:"size,omitempty"`
+	BlobHash      string `json:"blobHash,omitempty"`
+	OriginPeerID  string `json:"originPeerId,omitempty"`
+	Width         int    `json:"width,omitempty"`
+	Height        int    `json:"height,omitempty"`
+	Summary       string `json:"summary,omitempty"`
 }
 
 var (
@@ -210,6 +216,7 @@ type RunOptions struct {
 	// (e.g. Codex workspace-write Seatbelt/Landlock, Claude Code native sandbox)
 	// instead of unrestricted filesystem access in auto mode.
 	WorkspaceSandbox         bool
+	ReadOnlyPaths            []string
 	PermissionMode           string
 	PlatformInstructionsPath string
 	// ConfigWorkspace optionally holds the bot's home workspace when Bot.Workspace
@@ -632,27 +639,7 @@ func IsCompactCommand(prompt string) bool {
 }
 
 func AppendAttachmentContext(prompt string, atts []Attachment) string {
-	trimmed := strings.TrimSpace(prompt)
-	if len(atts) == 0 {
-		return prompt
-	}
-	if trimmed == "" {
-		trimmed = "Please check the attached file(s)."
-	}
-	var paths []string
-	for _, a := range atts {
-		p := a.WorkspacePath
-		if p == "" {
-			p = a.Path
-		}
-		if p != "" {
-			paths = append(paths, p)
-		}
-	}
-	if len(paths) == 0 {
-		return trimmed
-	}
-	return fmt.Sprintf("%s\n\n[Attached files in workspace: %s]", trimmed, strings.Join(paths, ", "))
+	return AppendAttachmentContextWithCaps(prompt, atts, MediaCapabilities{})
 }
 
 func parseFrontmatter(content string) (name, desc string) {

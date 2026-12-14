@@ -1229,6 +1229,7 @@ internal val enStrings: Map<String, String> = mapOf(
     "retry" to "Retry",
     "retryConnect" to "Reconnect",
     "retryPrimary" to "Retry default device",
+    "retryUpload" to "Retry upload",
     "rightPanelTitle" to "Workspace",
     "rippleAddMemberBtn" to "Add Member",
     "rippleAddMemberTitle" to "Add Ripple Member",

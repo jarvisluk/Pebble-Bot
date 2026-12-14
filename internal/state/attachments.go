@@ -1,0 +1,384 @@
+package state
+
+import (
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+)
+
+const (
+	AttachmentStatusStaged    = "staged"
+	AttachmentStatusCommitted = "committed"
+	AttachmentStatusDeleted   = "deleted"
+)
+
+type AttachmentMetadata struct {
+	Width          int      `json:"width,omitempty"`
+	Height         int      `json:"height,omitempty"`
+	LineCount      int      `json:"lineCount,omitempty"`
+	PageCount      int      `json:"pageCount,omitempty"`
+	CSVColumns     []string `json:"csvColumns,omitempty"`
+	CSVRows        int      `json:"csvRows,omitempty"`
+	ArchiveEntries []string `json:"archiveEntries,omitempty"`
+	ArchiveCount   int      `json:"archiveCount,omitempty"`
+	Summary        string   `json:"summary,omitempty"`
+	MediaFileID    string   `json:"mediaFileId,omitempty"`
+}
+
+type AttachmentRecord struct {
+	ID         string             `json:"id"`
+	BotID      string             `json:"botId"`
+	SessionID  string             `json:"sessionId,omitempty"`
+	MessageUID string             `json:"messageUid,omitempty"`
+	BlobHash   string             `json:"blobHash,omitempty"`
+	SHA256     string             `json:"sha256,omitempty"`
+	Filename   string             `json:"filename"`
+	Kind       string             `json:"kind"`
+	MimeType   string             `json:"mimeType"`
+	Size       int64              `json:"size"`
+	Status     string             `json:"status"`
+	OriginHost string             `json:"originHost,omitempty"`
+	OriginPeer string             `json:"originPeer,omitempty"`
+	Meta       AttachmentMetadata `json:"meta,omitempty"`
+	CreatedAt  string             `json:"createdAt"`
+	UpdatedAt  string             `json:"updatedAt"`
+	ExpiresAt  string             `json:"expiresAt,omitempty"`
+}
+
+func (r AttachmentRecord) StorageMediaID() string {
+	if id := strings.TrimSpace(r.Meta.MediaFileID); id != "" {
+		return id
+	}
+	return strings.TrimSpace(r.ID)
+}
+
+func (r AttachmentRecord) ToMessageMedia() MessageMedia {
+	storageID := r.StorageMediaID()
+	return MessageMedia{
+		ID:       r.ID,
+		Kind:     r.Kind,
+		URL:      "/api/media/" + storageID,
+		MimeType: r.MimeType,
+		Name:     r.Filename,
+		Size:     r.Size,
+		BlobHash: r.BlobHash,
+		SHA256:   r.SHA256,
+		Width:    r.Meta.Width,
+		Height:   r.Meta.Height,
+	}
+}
+
+func (s *Store) UpsertAttachment(rec AttachmentRecord) error {
+	if s == nil || s.db == nil {
+		return nil
+	}
+	id := strings.TrimSpace(rec.ID)
+	if id == "" {
+		return errors.New("attachment id is required")
+	}
+	now := formatFixedUTC(time.Now().UTC())
+	if strings.TrimSpace(rec.CreatedAt) == "" {
+		rec.CreatedAt = now
+	} else {
+		rec.CreatedAt = NormalizeTimestampUTC(rec.CreatedAt)
+	}
+	if strings.TrimSpace(rec.UpdatedAt) == "" {
+		rec.UpdatedAt = now
+	} else {
+		rec.UpdatedAt = NormalizeTimestampUTC(rec.UpdatedAt)
+	}
+	if strings.TrimSpace(rec.ExpiresAt) != "" {
+		rec.ExpiresAt = NormalizeTimestampUTC(rec.ExpiresAt)
+	}
+	if strings.TrimSpace(rec.Status) == "" {
+		rec.Status = AttachmentStatusStaged
+	}
+	if strings.TrimSpace(rec.Kind) == "" {
+		rec.Kind = "file"
+	}
+	if strings.TrimSpace(rec.MimeType) == "" {
+		rec.MimeType = "application/octet-stream"
+	}
+	metaJSON := "{}"
+	if b, err := json.Marshal(rec.Meta); err == nil && len(b) > 0 {
+		metaJSON = string(b)
+	}
+	_, err := s.db.Exec(`
+		INSERT INTO attachments (
+			id, bot_id, session_id, message_uid, blob_hash, sha256,
+			filename, kind, mime_type, size, status, origin_host, origin_peer,
+			metadata_json, created_at, updated_at, expires_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET
+			session_id = CASE WHEN excluded.session_id != '' THEN excluded.session_id ELSE attachments.session_id END,
+			message_uid = CASE WHEN excluded.message_uid != '' THEN excluded.message_uid ELSE attachments.message_uid END,
+			blob_hash = CASE WHEN excluded.blob_hash != '' THEN excluded.blob_hash ELSE attachments.blob_hash END,
+			sha256 = CASE WHEN excluded.sha256 != '' THEN excluded.sha256 ELSE attachments.sha256 END,
+			filename = excluded.filename,
+			kind = excluded.kind,
+			mime_type = excluded.mime_type,
+			size = excluded.size,
+			status = excluded.status,
+			origin_host = CASE WHEN excluded.origin_host != '' THEN excluded.origin_host ELSE attachments.origin_host END,
+			origin_peer = CASE WHEN excluded.origin_peer != '' THEN excluded.origin_peer ELSE attachments.origin_peer END,
+			metadata_json = excluded.metadata_json,
+			updated_at = excluded.updated_at,
+			expires_at = excluded.expires_at
+	`, id, strings.TrimSpace(rec.BotID), strings.TrimSpace(rec.SessionID), strings.TrimSpace(rec.MessageUID),
+		strings.TrimSpace(rec.BlobHash), strings.ToLower(strings.TrimSpace(rec.SHA256)),
+		strings.TrimSpace(rec.Filename), strings.TrimSpace(rec.Kind), strings.TrimSpace(rec.MimeType),
+		rec.Size, strings.TrimSpace(rec.Status), strings.TrimSpace(rec.OriginHost), strings.TrimSpace(rec.OriginPeer),
+		metaJSON, rec.CreatedAt, rec.UpdatedAt, rec.ExpiresAt)
+	return err
+}
+
+func scanAttachmentRow(scan func(dest ...any) error) (AttachmentRecord, error) {
+	var rec AttachmentRecord
+	var metaJSON string
+	if err := scan(
+		&rec.ID, &rec.BotID, &rec.SessionID, &rec.MessageUID, &rec.BlobHash, &rec.SHA256,
+		&rec.Filename, &rec.Kind, &rec.MimeType, &rec.Size, &rec.Status, &rec.OriginHost, &rec.OriginPeer,
+		&metaJSON, &rec.CreatedAt, &rec.UpdatedAt, &rec.ExpiresAt,
+	); err != nil {
+		return AttachmentRecord{}, err
+	}
+	if strings.TrimSpace(metaJSON) != "" {
+		_ = json.Unmarshal([]byte(metaJSON), &rec.Meta)
+	}
+	return rec, nil
+}
+
+const attachmentSelectCols = `
+	id, bot_id, session_id, message_uid, blob_hash, sha256,
+	filename, kind, mime_type, size, status, origin_host, origin_peer,
+	metadata_json, created_at, updated_at, expires_at
+`
+
+func (s *Store) GetAttachment(id string) (AttachmentRecord, bool, error) {
+	if s == nil || s.db == nil {
+		return AttachmentRecord{}, false, nil
+	}
+	cleanID := strings.TrimSpace(id)
+	if cleanID == "" {
+		return AttachmentRecord{}, false, nil
+	}
+	row := s.db.QueryRow(`SELECT `+attachmentSelectCols+` FROM attachments WHERE id = ?`, cleanID)
+	rec, err := scanAttachmentRow(row.Scan)
+	if errors.Is(err, sql.ErrNoRows) {
+		return AttachmentRecord{}, false, nil
+	}
+	if err != nil {
+		return AttachmentRecord{}, false, err
+	}
+	return rec, true, nil
+}
+
+func (s *Store) GetAttachmentBySHA256(sha256Hex string) (AttachmentRecord, bool, error) {
+	if s == nil || s.db == nil {
+		return AttachmentRecord{}, false, nil
+	}
+	h := strings.ToLower(strings.TrimSpace(sha256Hex))
+	if h == "" {
+		return AttachmentRecord{}, false, nil
+	}
+	row := s.db.QueryRow(`
+		SELECT `+attachmentSelectCols+`
+		FROM attachments
+		WHERE sha256 = ? AND status != ?
+		ORDER BY created_at DESC
+		LIMIT 1
+	`, h, AttachmentStatusDeleted)
+	rec, err := scanAttachmentRow(row.Scan)
+	if errors.Is(err, sql.ErrNoRows) {
+		return AttachmentRecord{}, false, nil
+	}
+	if err != nil {
+		return AttachmentRecord{}, false, err
+	}
+	return rec, true, nil
+}
+
+func (s *Store) ListBotAttachments(botID, sessionID string, limit int) ([]AttachmentRecord, error) {
+	if s == nil || s.db == nil {
+		return nil, nil
+	}
+	botID = strings.TrimSpace(botID)
+	sessionID = strings.TrimSpace(sessionID)
+	if limit <= 0 {
+		limit = 50
+	}
+	if limit > 500 {
+		limit = 500
+	}
+	var (
+		rows *sql.Rows
+		err  error
+	)
+	if sessionID != "" {
+		rows, err = s.db.Query(`
+			SELECT `+attachmentSelectCols+`
+			FROM attachments
+			WHERE bot_id = ? AND session_id = ? AND status = ?
+			ORDER BY created_at DESC
+			LIMIT ?
+		`, botID, sessionID, AttachmentStatusCommitted, limit)
+	} else {
+		rows, err = s.db.Query(`
+			SELECT `+attachmentSelectCols+`
+			FROM attachments
+			WHERE bot_id = ? AND status = ?
+			ORDER BY created_at DESC
+			LIMIT ?
+		`, botID, AttachmentStatusCommitted, limit)
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []AttachmentRecord
+	for rows.Next() {
+		rec, serr := scanAttachmentRow(rows.Scan)
+		if serr != nil {
+			return nil, serr
+		}
+		out = append(out, rec)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) CommitAttachments(ids []string, sessionID, messageUID string) error {
+	if s == nil || s.db == nil || len(ids) == 0 {
+		return nil
+	}
+	now := formatFixedUTC(time.Now().UTC())
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	stmt, err := tx.Prepare(`
+		UPDATE attachments
+		SET status = ?,
+			session_id = CASE WHEN ? != '' THEN ? ELSE session_id END,
+			message_uid = CASE WHEN ? != '' THEN ? ELSE message_uid END,
+			expires_at = '',
+			updated_at = ?
+		WHERE id = ? AND status != ?
+	`)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+	sid := strings.TrimSpace(sessionID)
+	muid := strings.TrimSpace(messageUID)
+	for _, rawID := range ids {
+		id := strings.TrimSpace(rawID)
+		if id == "" {
+			continue
+		}
+		if _, err := stmt.Exec(AttachmentStatusCommitted, sid, sid, muid, muid, now, id, AttachmentStatusDeleted); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func (s *Store) UpdateAttachmentBlobHash(id, blobHash, originPeer string) error {
+	if s == nil || s.db == nil {
+		return nil
+	}
+	id = strings.TrimSpace(id)
+	blobHash = strings.TrimSpace(blobHash)
+	if id == "" || blobHash == "" {
+		return nil
+	}
+	now := formatFixedUTC(time.Now().UTC())
+	_, err := s.db.Exec(`
+		UPDATE attachments
+		SET blob_hash = ?,
+			origin_peer = CASE WHEN ? != '' THEN ? ELSE origin_peer END,
+			updated_at = ?
+		WHERE id = ?
+	`, blobHash, strings.TrimSpace(originPeer), strings.TrimSpace(originPeer), now, id)
+	return err
+}
+
+func (s *Store) DeleteAttachment(id string) error {
+	if s == nil || s.db == nil {
+		return nil
+	}
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return nil
+	}
+	_, err := s.db.Exec(`DELETE FROM attachments WHERE id = ?`, id)
+	return err
+}
+
+func (s *Store) ListExpiredStagedAttachments(now time.Time, limit int) ([]AttachmentRecord, error) {
+	if s == nil || s.db == nil {
+		return nil, nil
+	}
+	if limit <= 0 {
+		limit = 200
+	}
+	cutoff := formatFixedUTC(now.UTC())
+	rows, err := s.db.Query(`
+		SELECT `+attachmentSelectCols+`
+		FROM attachments
+		WHERE status = ? AND expires_at != '' AND expires_at <= ?
+		ORDER BY expires_at ASC
+		LIMIT ?
+	`, AttachmentStatusStaged, cutoff, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []AttachmentRecord
+	for rows.Next() {
+		rec, serr := scanAttachmentRow(rows.Scan)
+		if serr != nil {
+			return nil, serr
+		}
+		out = append(out, rec)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) CountStorageMediaRefs(storageID string) (int, error) {
+	if s == nil || s.db == nil {
+		return 0, nil
+	}
+	storageID = strings.TrimSpace(storageID)
+	if storageID == "" {
+		return 0, nil
+	}
+	pattern := fmt.Sprintf(`%%"mediaFileId":"%s"%%`, storageID)
+	var count int
+	err := s.db.QueryRow(`
+		SELECT COUNT(*)
+		FROM attachments
+		WHERE status != ? AND (id = ? OR metadata_json LIKE ?)
+	`, AttachmentStatusDeleted, storageID, pattern).Scan(&count)
+	return count, err
+}
+
+func (s *Store) CountBlobHashRefs(blobHash string) (int, error) {
+	if s == nil || s.db == nil {
+		return 0, nil
+	}
+	h := strings.TrimSpace(blobHash)
+	if h == "" {
+		return 0, nil
+	}
+	var count int
+	err := s.db.QueryRow(`
+		SELECT COUNT(*)
+		FROM attachments
+		WHERE status != ? AND blob_hash = ?
+	`, AttachmentStatusDeleted, h).Scan(&count)
+	return count, err
+}

@@ -346,14 +346,17 @@ func TestSlashPassthroughCommandsMentionsAndAttachments(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasPrefix(att.WorkspacePath, ".uploads/") {
-		t.Fatalf("unexpected workspacePath: %q", att.WorkspacePath)
+	if _, serr := os.Stat(filepath.Join(ws, ".uploads")); !os.IsNotExist(serr) {
+		t.Fatalf("expected attachment upload not to pollute workspace .uploads dir")
 	}
 	if _, err := h.HandleInput(context.Background(), "alpha", "", SendOptions{Source: "web", MediaIDs: []string{att.Media.ID}}); err != nil {
 		t.Fatal(err)
 	}
-	if len(gotAtts) != 1 || gotAtts[0].ID != att.Media.ID {
-		t.Fatalf("expected attachment forwarded to harness, got %+v", gotAtts)
+	if len(gotAtts) != 1 || gotAtts[0].ID != att.Media.ID || gotAtts[0].Path == "" {
+		t.Fatalf("expected materialized attachment forwarded to harness, got %+v", gotAtts)
+	}
+	if strings.HasPrefix(gotAtts[0].Path, ws) {
+		t.Fatalf("expected materialized attachment outside workspace, got %q", gotAtts[0].Path)
 	}
 	msgs, _ := h.Messages("alpha", 10)
 	var sawUserMedia bool

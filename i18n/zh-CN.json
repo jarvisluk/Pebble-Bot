@@ -1321,6 +1321,7 @@
     "updateViewRelease": "查看发布页",
     "updateWaitingIdle": "等待闲置 {seconds} 秒后自动重启更新…",
     "updateWaitingIdleBusy": "已挂起更新（{count} 个任务运行中，闲置 {seconds} 秒后重启）…",
+    "retryUpload": "重试上传",
     "uploadFailed": "上传失败",
     "uploading": "上传中…",
     "useCustomModel": "使用「{model}」",

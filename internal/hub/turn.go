@@ -1885,13 +1885,14 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 
 		steerAllowed := !isAutoCompact && !isSlashPrompt(prompt) && harness.SupportsSteer(runner)
 		steerCh := lane.steer.begin(steerAllowed, sess.ID, turnNum)
-
+		turnAttachments, readOnlyPaths := h.MaterializeAttachmentsForBot(bot.ID, attachments)
 		res, err := runner.RunTurn(turnCtx, harness.RunOptions{
 			Bot:                      bot,
 			Prompt:                   effectivePrompt,
-			Attachments:              attachments,
+			Attachments:              turnAttachments,
 			SessionID:                effectiveRuntimeSessionID,
 			WorkspaceSandbox:         bot.WorkspaceSandbox,
+			ReadOnlyPaths:            readOnlyPaths,
 			PermissionMode:           bot.EffectivePermissionMode(),
 			PlatformInstructionsPath: platPath,
 			MCPCommand:               mcpCmd,

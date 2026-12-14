@@ -649,7 +649,7 @@ struct UserImageThumbStrip: View {
                                 onPreviewMedia?(img)
                             } label: {
                                 ZStack(alignment: .bottomLeading) {
-                                    AuthMediaImage(path: img.url, placeholderHeight: 72)
+                                    AuthMediaImage(path: img.thumbURL(320), placeholderHeight: 72)
                                         .frame(width: 72, height: 72)
                                         .clipped()
                                         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
@@ -782,7 +782,7 @@ struct MessageMediaGrid: View {
                     Button {
                         onPreviewMedia?(img)
                     } label: {
-                        AuthMediaImage(path: img.url)
+                        AuthMediaImage(path: img.thumbURL(480))
                             .frame(maxWidth: imageItems.count == 1 ? 280 : .infinity, maxHeight: 240)
                             .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                     }

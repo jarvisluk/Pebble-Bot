@@ -146,6 +146,17 @@ func (h *ClaudeHarness) SupportsCompact() bool { return true }
 
 func (h *ClaudeHarness) SupportsSteer() bool { return true }
 
+func (h *ClaudeHarness) MediaCapabilities() MediaCapabilities {
+	return MediaCapabilities{
+		ImageDelivery:          ImageDeliveryInlineBase64,
+		MaxInlineImageBytes:    4 << 20,
+		MaxImageDimension:      1568,
+		MaxImagesPerTurn:       20,
+		NativeDocumentMIMEs:    []string{"application/pdf"},
+		MaxNativeDocumentBytes: 10 << 20,
+	}
+}
+
 const claudeWorkspaceSandboxSettingsJSON = `{"sandbox":{"enabled":true,"autoAllowBashIfSandboxed":true}}`
 
 // applyClaudeWorkspaceSandboxArgs injects Claude Code's native OS sandbox
@@ -410,6 +421,20 @@ func (h *ClaudeHarness) startProc(bin string, opts RunOptions, ephemeral bool) (
 	}
 	args = append(args, "--settings", `{"disableAllHooks":true}`)
 	args = applyClaudeWorkspaceSandboxArgs(args, opts.WorkspaceSandbox)
+	if len(opts.ReadOnlyPaths) > 0 {
+		seenDirs := make(map[string]struct{}, len(opts.ReadOnlyPaths))
+		for _, dir := range opts.ReadOnlyPaths {
+			dir = strings.TrimSpace(dir)
+			if dir == "" {
+				continue
+			}
+			if _, ok := seenDirs[dir]; ok {
+				continue
+			}
+			seenDirs[dir] = struct{}{}
+			args = append(args, "--add-dir", dir)
+		}
+	}
 	if textOnly {
 		args = append(args, "--mcp-config", `{"mcpServers":{}}`, "--strict-mcp-config", "--tools", "", "--disable-slash-commands")
 	} else if len(opts.MCPCommand) > 0 {
@@ -491,7 +516,8 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 		}
 	}
 
-	err = p.send(buildClaudeUserMessage(opts.Prompt, opts.Attachments))
+	caps := h.MediaCapabilities()
+	err = p.send(buildClaudeUserMessage(opts.Prompt, opts.Attachments, caps))
 	if err != nil {
 		dropProc()
 		return nil, fmt.Errorf("claude process: %w", err)
@@ -551,7 +577,7 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 				steerCh = nil
 				continue
 			}
-			sendErr := p.send(buildClaudeUserMessage(req.Prompt, req.Attachments))
+			sendErr := p.send(buildClaudeUserMessage(req.Prompt, req.Attachments, caps))
 			if req.ResultCh != nil {
 				select {
 				case req.ResultCh <- sendErr:
@@ -922,17 +948,27 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 	}
 }
 
-func buildClaudeUserMessage(prompt string, attachments []Attachment) map[string]any {
-	promptText := AppendAttachmentContext(prompt, attachments)
+func buildClaudeUserMessage(prompt string, attachments []Attachment, caps MediaCapabilities) map[string]any {
+	promptText := AppendAttachmentContextWithCaps(prompt, attachments, caps)
 	var userContent any = promptText
 	var blocks []map[string]any
-	for _, img := range readImageAttachments(attachments) {
+	for _, img := range readImageAttachmentsWithCaps(attachments, caps) {
 		blocks = append(blocks, map[string]any{
 			"type": "image",
 			"source": map[string]any{
 				"type":       "base64",
 				"media_type": img.MimeType,
 				"data":       img.DataB64,
+			},
+		})
+	}
+	for _, doc := range readNativeDocumentAttachments(attachments, caps) {
+		blocks = append(blocks, map[string]any{
+			"type": "document",
+			"source": map[string]any{
+				"type":       "base64",
+				"media_type": doc.MimeType,
+				"data":       doc.DataB64,
 			},
 		})
 	}
