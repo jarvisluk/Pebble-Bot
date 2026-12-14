@@ -150,7 +150,12 @@ extension HubStore {
             sseGen += 1
             syncedMessageBots = []
             activeCacheScope = nextScope
-            unread = [:]; tools = [:]; routines = [:]
+            if !sameScope {
+                unread = [:]
+            } else {
+                unread = unread.filter { validIds.contains($0.key) }
+            }
+            tools = [:]; routines = [:]
             tasks = [:]; taskEvents = [:]; taskTools = [:]; taskStreamText = [:]; taskUnsequencedToolTick = [:]; taskFetchedMaxSeq = [:]
             clearPendingStreamChunks()
             liveTurns = [:]; expandedLiveTurnIds = []; expandedAgentReplyIds = []
@@ -165,6 +170,8 @@ extension HubStore {
             usingStandby = isStandby
             connState = .connected
             connError = ""
+            mergePendingRemoteUnread(validBotIds: validIds)
+            syncAppBadge()
 
             if let bid = activeChat, validIds.contains(bid) {
                 Task { [weak self] in
@@ -540,7 +547,12 @@ extension HubStore {
             sseGen += 1
             syncedMessageBots = []
             activeCacheScope = nextScope
-            unread = [:]; tools = [:]; routines = [:]
+            if !sameScope {
+                unread = [:]
+            } else {
+                unread = unread.filter { validIds.contains($0.key) }
+            }
+            tools = [:]; routines = [:]
             tasks = [:]; taskEvents = [:]; taskTools = [:]; taskStreamText = [:]; taskUnsequencedToolTick = [:]; taskFetchedMaxSeq = [:]
             clearPendingStreamChunks()
             liveTurns = [:]; expandedLiveTurnIds = []; expandedAgentReplyIds = []
@@ -561,6 +573,8 @@ extension HubStore {
             managedStatusText = ""
             connState = .connected
             connError = ""
+            mergePendingRemoteUnread(validBotIds: validIds)
+            syncAppBadge()
 
             if let bid = activeChat, validIds.contains(bid) {
                 Task { [weak self] in
@@ -624,6 +638,7 @@ extension HubStore {
         questions = []
         secrets = []
         approvals = []
+        syncAppBadge(force: true)
         cacheWindowProfiles = []
         activeCacheProbes = []
         contextStats = nil

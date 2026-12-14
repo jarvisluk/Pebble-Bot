@@ -106,6 +106,38 @@ enum NotificationAvatarTests {
             let loaded = PebbleNotificationBotCache.profile(for: "coder", defaults: defaults)
             expectEqual(loaded, saved[0], "bot cache round-trips profile")
             expect(PebbleNotificationBotCache.profile(for: "missing", defaults: defaults) == nil, "missing bot returns nil")
+
+            expectEqual(
+                computeAppBadgeCount(
+                    unread: ["alpha": 2, "beta": 3, "neg": -1],
+                    takeoverCount: 1,
+                    approvalCount: 2,
+                    questionCount: 1,
+                    secretCount: 1
+                ),
+                10,
+                "total badge count sums all unread messages and pending actions"
+            )
+
+            PebbleNotificationBadgeStore.syncAuthoritative(totalCount: 0, defaults: defaults)
+            expectEqual(PebbleNotificationBadgeStore.currentCount(defaults: defaults), 0, "initial authoritative badge is 0")
+
+            let b1 = PebbleNotificationBadgeStore.recordRemoteNotification(botId: "alpha", kind: "bot_message", defaults: defaults)
+            let b2 = PebbleNotificationBadgeStore.recordRemoteNotification(botId: "alpha", kind: "bot_message", defaults: defaults)
+            let b3 = PebbleNotificationBadgeStore.recordRemoteNotification(botId: "beta", kind: "approval", defaults: defaults)
+            let b4 = PebbleNotificationBadgeStore.recordRemoteNotification(botId: nil, kind: "takeover", defaults: defaults)
+            expectEqual(b1, 1, "first remote push increments badge to 1")
+            expectEqual(b2, 2, "second remote push increments badge to 2")
+            expectEqual(b3, 3, "approval push increments badge to 3")
+            expectEqual(b4, 4, "takeover push without botId increments badge to 4")
+            expectEqual(PebbleNotificationBadgeStore.currentCount(defaults: defaults), 4, "stored badge count matches 4")
+
+            let consumed = PebbleNotificationBadgeStore.consumePendingBotUnread(defaults: defaults)
+            expectEqual(consumed, ["alpha": 2], "only message-like pushes accumulate pending bot unread")
+            expectEqual(PebbleNotificationBadgeStore.consumePendingBotUnread(defaults: defaults), [:], "pending bot unread is cleared after consume")
+
+            PebbleNotificationBadgeStore.syncAuthoritative(totalCount: 0, defaults: defaults)
+            expectEqual(PebbleNotificationBadgeStore.currentCount(defaults: defaults), 0, "authoritative sync resets badge to 0")
         } else {
             expect(false, "isolated UserDefaults suite creation")
         }

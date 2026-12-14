@@ -1205,6 +1205,7 @@ struct RootView: View {
             @unknown default: .inactive
             }
             let shouldResume = resumeTracker.record(phase: mapped)
+            hub.setAppActive(new == .active)
             if new == .active {
                 if shouldResume && !resumingFromBackground {
                     resumingFromBackground = true
@@ -1223,6 +1224,7 @@ struct RootView: View {
             }
         }
         .onAppear {
+            hub.setAppActive(phase == .active)
             #if os(iOS)
             PendingInterruptDarwinObserver.shared.start()
             PushManager.shared.onDeepLink = { url in
@@ -1241,6 +1243,13 @@ struct RootView: View {
         }
         .onOpenURL { url in
             _ = handleAppDeepLink(url, hub: hub, router: router, compact: compact)
+        }
+        #else
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            hub.setAppActive(true)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
+            hub.setAppActive(false)
         }
         #endif
         .onReceive(NotificationCenter.default.publisher(for: .hubOpenSettings)) { _ in

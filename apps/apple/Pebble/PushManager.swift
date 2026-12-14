@@ -168,6 +168,33 @@ final class PushManager {
         await fetchServerStatus()
     }
 
+    func setAppBadgeCount(_ count: Int) {
+        let clamped = max(0, count)
+        PebbleNotificationBadgeStore.syncAuthoritative(totalCount: clamped)
+        Task {
+            try? await UNUserNotificationCenter.current().setBadgeCount(clamped)
+        }
+    }
+
+    func clearDeliveredNotifications(for botId: String) {
+        let clean = botId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return }
+        Task {
+            let center = UNUserNotificationCenter.current()
+            let delivered = await center.deliveredNotifications()
+            let ids = delivered.compactMap { notif -> String? in
+                let info = notif.request.content.userInfo
+                let kind = (info["kind"] as? String) ?? ""
+                guard kind != "takeover" else { return nil }
+                guard (info["botId"] as? String) == clean else { return nil }
+                return notif.request.identifier
+            }
+            if !ids.isEmpty {
+                center.removeDeliveredNotifications(withIdentifiers: ids)
+            }
+        }
+    }
+
     func postLocalNotification(
         id: String,
         botId: String?,
@@ -179,10 +206,11 @@ final class PushManager {
         botAvatar: String? = nil,
         botColor: String? = nil,
         botIndex: Int = -1,
-        kind: String? = nil
+        kind: String? = nil,
+        badgeCount: Int? = nil
     ) {
         guard isAuthorized, !(serverStatus.configured && !pushToken.isEmpty) else { return }
-        if kind != "takeover", let botId, !botId.isEmpty, activeChatBotId?() == botId {
+        if kind != "takeover", UIApplication.shared.applicationState == .active, let botId, !botId.isEmpty, activeChatBotId?() == botId {
             return
         }
         let content = UNMutableNotificationContent()
@@ -192,6 +220,9 @@ final class PushManager {
         }
         content.body = body
         content.sound = .default
+        if let badgeCount, badgeCount > 0 {
+            content.badge = NSNumber(value: badgeCount)
+        }
         var userInfo: [String: Any] = ["deepLink": deepLink]
         if let botId, !botId.isEmpty { userInfo["botId"] = botId }
         if let kind, !kind.isEmpty { userInfo["kind"] = kind }
@@ -249,7 +280,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
             } else {
                 suppress = false
             }
-            completionHandler(suppress ? [] : [.banner, .sound, .list])
+            completionHandler(suppress ? [] : [.banner, .sound, .list, .badge])
         }
         if Thread.isMainThread {
             MainActor.assumeIsolated { finish() }
@@ -329,6 +360,34 @@ final class PushManager {
         Task { await refreshAuthorizationStatus() }
     }
 
+    func setAppBadgeCount(_ count: Int) {
+        let clamped = max(0, count)
+        PebbleNotificationBadgeStore.syncAuthoritative(totalCount: clamped)
+        NSApp.dockTile.badgeLabel = clamped > 0 ? "\(clamped)" : nil
+        Task {
+            try? await UNUserNotificationCenter.current().setBadgeCount(clamped)
+        }
+    }
+
+    func clearDeliveredNotifications(for botId: String) {
+        let clean = botId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return }
+        Task {
+            let center = UNUserNotificationCenter.current()
+            let delivered = await center.deliveredNotifications()
+            let ids = delivered.compactMap { notif -> String? in
+                let info = notif.request.content.userInfo
+                let kind = (info["kind"] as? String) ?? ""
+                guard kind != "takeover" else { return nil }
+                guard (info["botId"] as? String) == clean else { return nil }
+                return notif.request.identifier
+            }
+            if !ids.isEmpty {
+                center.removeDeliveredNotifications(withIdentifiers: ids)
+            }
+        }
+    }
+
     func postLocalNotification(
         id: String,
         botId: String?,
@@ -340,7 +399,8 @@ final class PushManager {
         botAvatar: String? = nil,
         botColor: String? = nil,
         botIndex: Int = -1,
-        kind: String? = nil
+        kind: String? = nil,
+        badgeCount: Int? = nil
     ) {
         guard authStatus == .authorized || authStatus == .provisional else { return }
         if kind != "takeover", NSApp.isActive, let botId, !botId.isEmpty, activeChatBotId?() == botId {
@@ -353,6 +413,9 @@ final class PushManager {
         }
         content.body = body
         content.sound = .default
+        if let badgeCount, badgeCount > 0 {
+            content.badge = NSNumber(value: badgeCount)
+        }
         var userInfo: [String: Any] = ["deepLink": deepLink]
         if let botId, !botId.isEmpty { userInfo["botId"] = botId }
         if let kind, !kind.isEmpty { userInfo["kind"] = kind }
@@ -427,7 +490,7 @@ final class MacAppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationC
             } else {
                 suppress = false
             }
-            completionHandler(suppress ? [] : [.banner, .sound, .list])
+            completionHandler(suppress ? [] : [.banner, .sound, .list, .badge])
         }
         if Thread.isMainThread {
             MainActor.assumeIsolated { finish() }

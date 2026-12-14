@@ -56,6 +56,88 @@ enum PebbleNotificationBotCache {
     }
 }
 
+func computeAppBadgeCount(
+    unread: [String: Int],
+    takeoverCount: Int,
+    approvalCount: Int,
+    questionCount: Int,
+    secretCount: Int
+) -> Int {
+    let unreadTotal = unread.values.reduce(0) { $0 + max(0, $1) }
+    return unreadTotal
+        + max(0, takeoverCount)
+        + max(0, approvalCount)
+        + max(0, questionCount)
+        + max(0, secretCount)
+}
+
+enum PebbleNotificationBadgeStore {
+    private static let badgeCountKey = "pebble.notification.badgeCount.v1"
+    private static let pendingBotUnreadKey = "pebble.notification.pendingBotUnread.v1"
+
+    private static func resolvedDefaults(_ defaults: UserDefaults?) -> UserDefaults? {
+        defaults ?? UserDefaults(suiteName: PebbleNotificationAppGroup.identifier)
+    }
+
+    static func currentCount(defaults: UserDefaults? = nil) -> Int {
+        guard let store = resolvedDefaults(defaults) else { return 0 }
+        return max(0, store.integer(forKey: badgeCountKey))
+    }
+
+    static func syncAuthoritative(totalCount: Int, defaults: UserDefaults? = nil) {
+        guard let store = resolvedDefaults(defaults) else { return }
+        store.set(max(0, totalCount), forKey: badgeCountKey)
+    }
+
+    @discardableResult
+    static func recordRemoteNotification(
+        botId: String?,
+        kind: String?,
+        defaults: UserDefaults? = nil
+    ) -> Int {
+        guard let store = resolvedDefaults(defaults) else { return 1 }
+        let next = max(0, store.integer(forKey: badgeCountKey)) + 1
+        store.set(next, forKey: badgeCountKey)
+
+        let cleanBotId = (botId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedKind = (kind ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let tracksAsBotMessage = normalizedKind.isEmpty
+            || normalizedKind == "bot_message"
+            || normalizedKind == "routine_error"
+        if tracksAsBotMessage, !cleanBotId.isEmpty {
+            var pending = loadPendingBotUnread(from: store)
+            pending[cleanBotId, default: 0] += 1
+            savePendingBotUnread(pending, to: store)
+        }
+        return next
+    }
+
+    static func consumePendingBotUnread(defaults: UserDefaults? = nil) -> [String: Int] {
+        guard let store = resolvedDefaults(defaults) else { return [:] }
+        let pending = loadPendingBotUnread(from: store)
+        if !pending.isEmpty {
+            store.removeObject(forKey: pendingBotUnreadKey)
+        }
+        return pending
+    }
+
+    private static func loadPendingBotUnread(from store: UserDefaults) -> [String: Int] {
+        guard let data = store.data(forKey: pendingBotUnreadKey),
+              let decoded = try? JSONDecoder().decode([String: Int].self, from: data) else {
+            return [:]
+        }
+        return decoded
+    }
+
+    private static func savePendingBotUnread(_ map: [String: Int], to store: UserDefaults) {
+        if map.isEmpty {
+            store.removeObject(forKey: pendingBotUnreadKey)
+        } else if let data = try? JSONEncoder().encode(map) {
+            store.set(data, forKey: pendingBotUnreadKey)
+        }
+    }
+}
+
 enum PebbleBotAvatarRenderer {
     static let paletteColors = ["#d9774b", "#e0a23a", "#7fa14a", "#7aaa98", "#5b8bb5", "#9a7bc0", "#c4605e"]
     static let validAvatars = ["blob", "pebble-1", "pebble-2", "pebble-3", "pebble-4", "pebble-5", "pebble-6", "pebble-7"]

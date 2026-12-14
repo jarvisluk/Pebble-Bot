@@ -23,16 +23,23 @@ final class NotificationService: UNNotificationServiceExtension {
             contentHandler(request.content)
             return
         }
-        lock.lock()
-        self.contentHandler = contentHandler
-        self.fallbackContent = mutable
-        lock.unlock()
-
         let userInfo = mutable.userInfo
         let botId = userInfo["botId"] as? String
         let botName = userInfo["botName"] as? String
         let botAvatar = userInfo["botAvatar"] as? String
         let botColor = userInfo["botColor"] as? String
+        let kind = userInfo["kind"] as? String
+
+        let nextBadge = PebbleNotificationBadgeStore.recordRemoteNotification(
+            botId: botId,
+            kind: kind
+        )
+        mutable.badge = NSNumber(value: nextBadge)
+
+        lock.lock()
+        self.contentHandler = contentHandler
+        self.fallbackContent = mutable
+        lock.unlock()
 
         Task {
             let enhanced = await PebbleBotNotificationEnhancer.enhance(
