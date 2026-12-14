@@ -53,10 +53,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import ai.pebble.android.data.ConnState
 import ai.pebble.android.data.HubException
+import ai.pebble.android.data.MeshInviteRecord
 import ai.pebble.android.data.MeshPeerItem
 import ai.pebble.android.data.PebbleStore
 import ai.pebble.android.data.buildPairingLink
+import ai.pebble.android.data.createMeshInvite
 import ai.pebble.android.data.errText
+import ai.pebble.android.data.fetchMeshInviteQR
 import ai.pebble.android.data.maskedPairingLink
 import ai.pebble.android.data.stripLinkFragment
 import ai.pebble.android.ui.theme.CardDivider
@@ -100,6 +103,9 @@ fun NetworkSettingsTab(
     var tcTokenShow by remember { mutableStateOf(false) }
     var meshPeers by remember { mutableStateOf<List<MeshPeerItem>>(emptyList()) }
     var harnessScope by remember { mutableStateOf("all") }
+    var meshInvite by remember { mutableStateOf<MeshInviteRecord?>(null) }
+    var meshInviteQR by remember { mutableStateOf<ByteArray?>(null) }
+    var meshInviteBusy by remember { mutableStateOf(false) }
 
     var tsQRBytes by remember { mutableStateOf<ByteArray?>(null) }
     var tsQRVersion by remember { mutableIntStateOf(0) }
@@ -355,6 +361,91 @@ fun NetworkSettingsTab(
                 }
             }
         }
+    }
+
+    if (store.isConnected) {
+        SectionHeader(store.t("meshInviteTitle"))
+        SectionCard {
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                val inv = meshInvite
+                if (inv != null) {
+                    QrImageCard(meshInviteQR)
+                    SelectionContainer {
+                        Text(
+                            text = inv.uri,
+                            color = p.text2,
+                            fontSize = PebbleFont.caption,
+                            fontFamily = MonoFont,
+                            maxLines = 2,
+                            overflow = TextOverflow.MiddleEllipsis,
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                scope.launch {
+                                    meshInviteBusy = true
+                                    onError("")
+                                    runCatching {
+                                        val created = store.createMeshInvite()
+                                        meshInvite = created
+                                        meshInviteQR = store.fetchMeshInviteQR(created)
+                                    }.onFailure {
+                                        onError(errText(it, store.t("opFailed")))
+                                    }
+                                    meshInviteBusy = false
+                                }
+                            },
+                            enabled = !meshInviteBusy,
+                        ) {
+                            Text(store.t("meshInviteRefresh"), color = p.text, fontSize = PebbleFont.secondary)
+                        }
+                        Button(
+                            onClick = {
+                                copyToClipboard(context, inv.uri)
+                                onSaved(store.t("meshInviteCopied"))
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = p.accent, contentColor = p.onAccent),
+                        ) {
+                            Text(store.t("meshInviteCopy"), fontSize = PebbleFont.secondary)
+                        }
+                    }
+                } else {
+                    Button(
+                        onClick = {
+                            scope.launch {
+                                meshInviteBusy = true
+                                onError("")
+                                runCatching {
+                                    val created = store.createMeshInvite()
+                                    meshInvite = created
+                                    meshInviteQR = store.fetchMeshInviteQR(created)
+                                }.onFailure {
+                                    onError(errText(it, store.t("opFailed")))
+                                }
+                                meshInviteBusy = false
+                            }
+                        },
+                        enabled = !meshInviteBusy,
+                        colors = ButtonDefaults.buttonColors(containerColor = p.accent, contentColor = p.onAccent),
+                    ) {
+                        if (meshInviteBusy) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = p.onAccent)
+                            Spacer(Modifier.size(8.dp))
+                        }
+                        Text(store.t("meshInviteGenerate"), fontSize = PebbleFont.secondary)
+                    }
+                }
+            }
+        }
+        SectionFooter(if (meshInvite == null) store.t("meshInviteSub") else store.t("meshInviteExpires"))
     }
 
     val tcState = store.tailcat?.state ?: "disabled"
