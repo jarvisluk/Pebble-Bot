@@ -302,6 +302,9 @@ func (h *Hub) applyCardSettings(
 			case "bot.name":
 				s := val.(string)
 				p.Name = &s
+			case "bot.tag":
+				s := val.(string)
+				p.Tag = &s
 			case "bot.description":
 				s := val.(string)
 				p.Description = &s

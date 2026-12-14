@@ -616,6 +616,37 @@ extension View {
     }
 }
 
+struct BotTagBadge: View {
+    @Environment(\.palette) private var p
+    var tag: String
+    var onSelected: Bool = false
+
+    private var clean: String {
+        tag.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    var body: some View {
+        if !clean.isEmpty {
+            Text(clean)
+                .font(AppFont.font(.caption, weight: .medium))
+                .foregroundStyle(p.text2)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(onSelected ? p.card : p.s1, in: Capsule())
+                .frame(maxWidth: 112, alignment: .leading)
+                .fixedSize(horizontal: true, vertical: false)
+        }
+    }
+}
+
+func clampBotTagInput(_ raw: String) -> String {
+    let single = raw.replacingOccurrences(of: "[\\r\\n\\t]+", with: " ", options: .regularExpression)
+    if single.count <= 16 { return single }
+    return String(single.prefix(16))
+}
+
 struct HubSearchBar: View {
     @Environment(\.palette) private var p
     @Binding var text: String

@@ -576,6 +576,7 @@ func formatStamp(_ iso: String?) -> String {
 }
 
 private let previewCodeRegex = try? NSRegularExpression(pattern: "```[\\s\\S]*?```")
+private let previewLinkRegex = try? NSRegularExpression(pattern: "\\[([^\\]]+)\\]\\((?:<[^>\\n]+>|[^)\\s]+(?:\\s+\"[^\"]*\")?)\\)")
 private let previewMdRegex = try? NSRegularExpression(pattern: "[#>*`_\\[\\]]")
 private let previewWsRegex = try? NSRegularExpression(pattern: "\\s+")
 
@@ -583,6 +584,9 @@ func plainPreview(_ s: String) -> String {
     var out = s
     if let re = previewCodeRegex {
         out = re.stringByReplacingMatches(in: out, range: NSRange(out.startIndex..., in: out), withTemplate: NSRegularExpression.escapedTemplate(for: L.t("codeTag")))
+    }
+    if let re = previewLinkRegex {
+        out = re.stringByReplacingMatches(in: out, range: NSRange(out.startIndex..., in: out), withTemplate: "$1")
     }
     if let re = previewMdRegex {
         out = re.stringByReplacingMatches(in: out, range: NSRange(out.startIndex..., in: out), withTemplate: "")

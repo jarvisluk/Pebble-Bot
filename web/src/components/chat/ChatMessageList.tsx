@@ -403,7 +403,10 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
         ) : !hasVisibleMessages && !activeBot.busy && !activeBot.compacting && !liveTurn ? (
           <div className="hello">
             <BotAvatar id={activeBot.id} bots={bots} />
-            <h2>{activeBot.name}</h2>
+            <div className="hello-title">
+              <h2>{activeBot.name}</h2>
+              {activeBot.tag ? <span className="bot-tag">{activeBot.tag}</span> : null}
+            </div>
             <p>{activeBot.description || activeBot.workspace}</p>
           </div>
         ) : (

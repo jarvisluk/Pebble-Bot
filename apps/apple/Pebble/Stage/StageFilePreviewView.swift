@@ -10,6 +10,7 @@ struct StageFilePreviewView: View {
     var filePath: String
     var inWideStage: Bool = false
     var onQuotePath: (String) -> Void
+    var onOpenDir: ((String) -> Void)? = nil
 
     @State private var preview: WorkspaceFileContent?
     @State private var loading = false
@@ -181,6 +182,7 @@ struct StageFilePreviewView: View {
                             }
                         } else if doc.kind == "markdown" {
                             MarkdownText(text: doc.content ?? "")
+                                .hubMarkdownFileLinks(botId: botId, currentFilePath: doc.path.isEmpty ? filePath : doc.path)
                         } else if doc.kind == "text" {
                             Text(doc.content ?? "")
                                 .font(AppFont.font(.secondary, design: .monospaced))
@@ -260,8 +262,13 @@ struct StageFilePreviewView: View {
             return
         } catch {
             guard cur == seq, !Task.isCancelled else { return }
+            let msg = error.localizedDescription
+            if let onOpenDir, msg.localizedCaseInsensitiveContains("path is a directory") {
+                onOpenDir(filePath)
+                return
+            }
             preview = nil
-            err = error.localizedDescription
+            err = msg
         }
         if cur == seq, !Task.isCancelled {
             loading = false

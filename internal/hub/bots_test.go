@@ -131,29 +131,36 @@ func TestBotAvatarAndColorCreateUpdatePersist(t *testing.T) {
 	st, err := h.CreateBot(CreateBotRequest{
 		ID:     "beta",
 		Name:   "Beta",
+		Tag:    "  Architect  ",
 		Avatar: "Cat",
 		Color:  "#3B82F6",
 	})
 	if err != nil {
 		t.Fatalf("CreateBot failed: %v", err)
 	}
-	if st.Avatar != "pebble-2" || st.Color != "#3b82f6" {
-		t.Fatalf("unexpected created avatar/color: %+v", st)
+	if st.Tag != "Architect" || st.Avatar != "pebble-2" || st.Color != "#3b82f6" {
+		t.Fatalf("unexpected created tag/avatar/color: %+v", st)
 	}
 
+	if _, err := h.CreateBot(CreateBotRequest{ID: "bad-tag", Name: "BadTag", Tag: "12345678901234567"}); err == nil {
+		t.Fatal("expected overly long tag on CreateBot to fail")
+	}
 	if _, err := h.CreateBot(CreateBotRequest{ID: "bad", Name: "Bad", Avatar: "alien"}); err == nil {
 		t.Fatal("expected invalid avatar on CreateBot to fail")
+	}
+	if _, err := h.UpdateBot("beta", BotUpdate{Tag: ptr("line1\nline2")}); err == nil {
+		t.Fatal("expected multiline tag on UpdateBot to fail")
 	}
 	if _, err := h.UpdateBot("beta", BotUpdate{Color: ptr("not-hex")}); err == nil {
 		t.Fatal("expected invalid color on UpdateBot to fail")
 	}
 
-	upd, err := h.UpdateBot("beta", BotUpdate{Avatar: ptr("pebble-7"), Color: ptr("#10B981")})
+	upd, err := h.UpdateBot("beta", BotUpdate{Tag: ptr("DevOps"), Avatar: ptr("pebble-7"), Color: ptr("#10B981")})
 	if err != nil {
 		t.Fatalf("UpdateBot failed: %v", err)
 	}
-	if upd.Avatar != "pebble-7" || upd.Color != "#10b981" {
-		t.Fatalf("unexpected updated avatar/color: %+v", upd)
+	if upd.Tag != "DevOps" || upd.Avatar != "pebble-7" || upd.Color != "#10b981" {
+		t.Fatalf("unexpected updated tag/avatar/color: %+v", upd)
 	}
 
 	reloaded, _, err := config.Load(tmp, cfgPath)
@@ -167,16 +174,16 @@ func TestBotAvatarAndColorCreateUpdatePersist(t *testing.T) {
 			break
 		}
 	}
-	if found == nil || found.Avatar != "pebble-7" || found.Color != "#10b981" {
-		t.Fatalf("expected persisted avatar/color in bots.json, got %+v", found)
+	if found == nil || found.Tag != "DevOps" || found.Avatar != "pebble-7" || found.Color != "#10b981" {
+		t.Fatalf("expected persisted tag/avatar/color in bots.json, got %+v", found)
 	}
 
-	cleared, err := h.UpdateBot("beta", BotUpdate{Avatar: ptr(""), Color: ptr("")})
+	cleared, err := h.UpdateBot("beta", BotUpdate{Tag: ptr(""), Avatar: ptr(""), Color: ptr("")})
 	if err != nil {
 		t.Fatalf("UpdateBot clear failed: %v", err)
 	}
-	if cleared.Avatar != "" || cleared.Color != "" {
-		t.Fatalf("expected empty avatar/color after reset, got %+v", cleared)
+	if cleared.Tag != "" || cleared.Avatar != "" || cleared.Color != "" {
+		t.Fatalf("expected empty tag/avatar/color after reset, got %+v", cleared)
 	}
 }
 

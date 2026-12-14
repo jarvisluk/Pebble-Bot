@@ -147,6 +147,7 @@ func (s ScheduleConfig) EffectiveOfflinePolicy() string {
 type BotConfig struct {
 	ID                    string                `json:"id"`
 	Name                  string                `json:"name"`
+	Tag                   string                `json:"tag,omitempty"`
 	Description           string                `json:"description,omitempty"`
 	Avatar                string                `json:"avatar,omitempty"`
 	Color                 string                `json:"color,omitempty"`

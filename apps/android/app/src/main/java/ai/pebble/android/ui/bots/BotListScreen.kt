@@ -101,6 +101,7 @@ import ai.pebble.android.ui.chat.taskStatusText
 import ai.pebble.android.ui.chat.visibleSubBotsForSidebar
 import ai.pebble.android.ui.nav.resolveQuickDesktopDestination
 import ai.pebble.android.ui.theme.BotAvatar
+import ai.pebble.android.ui.theme.BotTagBadge
 import ai.pebble.android.ui.theme.MonoFont
 import ai.pebble.android.ui.theme.PebbleFont
 import ai.pebble.android.ui.theme.ConfirmAlertDialog
@@ -156,7 +157,7 @@ fun BotListScreen(
                 store.manualOrder.forEachIndexed { idx, id -> put(id, idx) }
             }
             val indexed = store.bots.mapIndexed { idx, bot -> idx to bot }.filter { (_, b) ->
-                q.isEmpty() || b.displayName.lowercase().contains(q) || b.id.lowercase().contains(q) ||
+                q.isEmpty() || b.displayName.lowercase().contains(q) || b.trimmedTag.lowercase().contains(q) || b.id.lowercase().contains(q) ||
                     b.description.orEmpty().lowercase().contains(q)
             }
             indexed.sortedWith { a, b ->
@@ -1415,6 +1416,9 @@ private fun BotListRow(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f, fill = false),
                         )
+                        if (bot.trimmedTag.isNotEmpty()) {
+                            BotTagBadge(tag = bot.trimmedTag, onSelected = selected)
+                        }
                     }
                     Text(
                         text = formatShortTime(lastMsg?.createdAt),

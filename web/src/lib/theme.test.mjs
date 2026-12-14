@@ -174,6 +174,10 @@ test('plainPreviewText strips markdown syntax and replaces fenced code blocks', 
     plainPreviewText('## Summary\n> Check **this** `inline`\n```ts\nconst x = 1;\n```\n[link]', 'en'),
     `Summary Check this inline ${strippedCodeTag} link`
   );
+  assert.equal(
+    plainPreviewText('See [2026-12-11.md](file:///home/acer/srv/pebble/workspaces/_shared/2026-12-11.md) now', 'en'),
+    'See 2026-12-11.md now',
+  );
   assert.equal(plainPreviewText(undefined, 'en'), '');
 });
 

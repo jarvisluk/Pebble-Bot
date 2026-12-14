@@ -65,6 +65,18 @@ test('renderMarkdownHtml covers full Markdown/GFM and edge cases', () => {
   assert.ok(html.includes('<a href="mailto:test@example.com"'));
   assert.ok(html.includes('<a href="https://example.com/foo"'));
 
+  const fileLinkHtml = renderMarkdownHtml(
+    '[2026-12-11.md](file:///home/acer/srv/pebble/workspaces/_shared/kb-repo/01_Journal-碎碎念/2026-12/2026-12-11.md)、[Pebble](file:///home/acer/srv/pebble/workspaces/_shared/2026-12-12%20Pebble.md) 与 地址：https://pebble.dev/docs 和 <a href="file:///home/acer/a.md">a.md</a>',
+    '复制',
+    { details: '详情', image: '图片' }
+  );
+  assert.ok(fileLinkHtml.includes('class="md-file-link"'));
+  assert.ok(fileLinkHtml.includes('data-md-href="file:///home/acer/srv/pebble/workspaces/_shared/kb-repo/01_Journal-碎碎念/2026-12/2026-12-11.md"'));
+  assert.ok(fileLinkHtml.includes('>2026-12-11.md</a>'));
+  assert.ok(fileLinkHtml.includes('>Pebble</a>'));
+  assert.ok(fileLinkHtml.includes('<a href="https://pebble.dev/docs"'));
+  assert.ok(fileLinkHtml.includes('data-md-href="file:///home/acer/a.md"') && fileLinkHtml.includes('>a.md</a>'));
+
   assert.ok(html.includes('<div class="md-table-wrap"><table>'));
   assert.ok(html.includes('<th style="text-align:center">列B</th>'));
   assert.ok(html.includes('<td style="text-align:right">第一行<br>第二行</td>'));

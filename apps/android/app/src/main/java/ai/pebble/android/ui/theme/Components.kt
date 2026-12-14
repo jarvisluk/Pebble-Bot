@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
@@ -52,6 +53,7 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import ai.pebble.android.i18n.L
@@ -309,6 +311,38 @@ fun pebbleTopAppBarColors(
         scrolledContainerColor = scrolled,
         titleContentColor = p.text,
     )
+}
+
+@Composable
+fun BotTagBadge(
+    tag: String,
+    modifier: Modifier = Modifier,
+    onSelected: Boolean = false,
+) {
+    val clean = tag.trim()
+    if (clean.isEmpty()) return
+    val p = LocalPalette.current
+    Box(
+        modifier = modifier
+            .clip(CircleShape)
+            .background(if (onSelected) p.card else p.s1)
+            .padding(horizontal = 6.dp, vertical = 2.dp)
+            .widthIn(max = 112.dp),
+    ) {
+        Text(
+            text = clean,
+            color = p.text2,
+            fontSize = PebbleFont.caption,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+fun clampBotTagInput(raw: String): String {
+    val single = raw.replace(Regex("[\\r\\n\\t]+"), " ")
+    return if (single.length <= 16) single else single.take(16)
 }
 
 @Composable

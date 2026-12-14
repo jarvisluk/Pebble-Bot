@@ -113,6 +113,7 @@ export function formatShortTime(iso: string | undefined, lang: ResolvedLang): st
 export function plainPreviewText(s: string | undefined, lang: ResolvedLang): string {
   return String(s || '')
     .replace(/```[\s\S]*?```/g, translate(lang, 'codeTag'))
+    .replace(/\[([^\]]+)\]\((?:<[^>\n]+>|[^)\s]+(?:\s+"[^"]*")?)\)/g, '$1')
     .replace(/[#>*`_\[\]]/g, '')
     .replace(/\s+/g, ' ')
     .trim();

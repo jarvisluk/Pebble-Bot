@@ -180,7 +180,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   }, [clientSameHost, desktopTargets, selfHostId, takeoverTargetSet]);
   const q = filter.toLowerCase();
   const filteredBots = bots.filter(
-    (b) => !q || `${b.name} ${b.id} ${b.description || ''}`.toLowerCase().includes(q)
+    (b) => !q || `${b.name} ${b.tag || ''} ${b.id} ${b.description || ''}`.toLowerCase().includes(q)
   );
 
   return (
@@ -494,7 +494,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       <BotAvatar id={b.id} bots={bots} busy={Boolean(b.busy || b.compacting)} />
                       <div className="txt">
                         <div className="nm">
-                          <span>{b.name}</span>
+                          <div className="nm-main">
+                            <span className="nm-text">{b.name}</span>
+                            {b.tag ? <span className="bot-tag">{b.tag}</span> : null}
+                          </div>
                           <time>{formatShortTime(m?.createdAt, lang)}</time>
                         </div>
                         {previewNode}

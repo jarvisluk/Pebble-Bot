@@ -94,6 +94,7 @@ import ai.pebble.android.ui.theme.BotAppearancePicker
 import ai.pebble.android.ui.theme.PebbleFont
 import ai.pebble.android.ui.theme.BotAvatar
 import ai.pebble.android.ui.theme.CardDivider
+import ai.pebble.android.ui.theme.clampBotTagInput
 import ai.pebble.android.ui.theme.ConfirmAlertDialog
 import ai.pebble.android.ui.theme.ConfirmItem
 import ai.pebble.android.ui.theme.LoadingContent
@@ -132,6 +133,7 @@ fun BotInfoSheet(
     var loading by remember(botId) { mutableStateOf(false) }
     var appearOpen by remember(botId) { mutableStateOf(false) }
     var editName by remember(botId) { mutableStateOf("") }
+    var editTag by remember(botId) { mutableStateOf("") }
     var editDesc by remember(botId) { mutableStateOf("") }
     var editAvatar by remember(botId) { mutableStateOf("") }
     var editColor by remember(botId) { mutableStateOf("") }
@@ -173,7 +175,7 @@ fun BotInfoSheet(
         store.t("botRecentMessagesPh", mapOf("n" to globalN))
     }
 
-    val dirty = remember(active, detail, store.settings, editName, editDesc, editAvatar, editColor, editHarness, editModel, editPrivate, editRecentMessages, editDesktopTarget, editProjectTarget, editBrowserMode, editPermMode, editWorkspaceSandbox, editInst, editRestrictProjects, editAllowedProjects, canBindDesktop, canIsolateBrowser) {
+    val dirty = remember(active, detail, store.settings, editName, editTag, editDesc, editAvatar, editColor, editHarness, editModel, editPrivate, editRecentMessages, editDesktopTarget, editProjectTarget, editBrowserMode, editPermMode, editWorkspaceSandbox, editInst, editRestrictProjects, editAllowedProjects, canBindDesktop, canIsolateBrowser) {
         val activePerm = store.clampPermissionMode(active?.permissionMode, active?.harness)
         val effectiveEditPerm = store.clampPermissionMode(editPermMode, editHarness)
         val effectiveEditSandbox = if (store.supportsNativeSandbox(editHarness)) editWorkspaceSandbox else false
@@ -183,6 +185,7 @@ fun BotInfoSheet(
         val effectiveAllowed = if (editRestrictProjects) editAllowedProjects else emptySet()
         active != null && (
             editName != (active.name ?: botId) ||
+                editTag != active.tag.orEmpty() ||
                 editDesc != active.description.orEmpty() ||
                 editAvatar != active.avatar.orEmpty() ||
                 editColor != active.color.orEmpty() ||
@@ -263,6 +266,7 @@ fun BotInfoSheet(
     fun apply(d: BotStatus) {
         detail = d
         editName = d.name ?: botId
+        editTag = d.tag.orEmpty()
         editDesc = d.description.orEmpty()
         editAvatar = d.avatar.orEmpty()
         editColor = d.color.orEmpty()
@@ -287,6 +291,7 @@ fun BotInfoSheet(
     LaunchedEffect(botId) {
         val src = detail ?: bot
         editName = src?.name ?: botId
+        editTag = src?.tag.orEmpty()
         editDesc = src?.description.orEmpty()
         editAvatar = src?.avatar.orEmpty()
         editColor = src?.color.orEmpty()
@@ -328,6 +333,7 @@ fun BotInfoSheet(
             try {
                 val payload = mutableMapOf<String, Any?>(
                     "name" to n,
+                    "tag" to editTag.trim(),
                     "description" to editDesc.trim(),
                     "avatar" to editAvatar,
                     "color" to editColor,
@@ -449,6 +455,17 @@ fun BotInfoSheet(
                             Text("@$botId", color = p.mute, fontSize = PebbleFont.secondary, fontFamily = MonoFont)
                         }
                     }
+
+                    OutlinedTextField(
+                        value = editTag,
+                        onValueChange = { editTag = clampBotTagInput(it) },
+                        label = { Text(store.t("botTag"), fontSize = PebbleFont.secondary) },
+                        placeholder = { Text(store.t("botTagPh")) },
+                        singleLine = true,
+                        shape = PebbleDimens.rowShape,
+                        colors = pebbleFieldColors(),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
 
                     OutlinedTextField(
                         value = editDesc,

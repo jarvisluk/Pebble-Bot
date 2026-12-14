@@ -99,6 +99,7 @@ export const BotDetailPanel: React.FC<BotDetailPanelProps> = ({
   const t = (k: string, vars?: Record<string, string | number>) => translate(lang, k, vars);
 
   const [editName, setEditName] = useState('');
+  const [editTag, setEditTag] = useState('');
   const [editDesc, setEditDesc] = useState('');
   const [editAvatar, setEditAvatar] = useState('');
   const [editColor, setEditColor] = useState('');
@@ -182,6 +183,7 @@ export const BotDetailPanel: React.FC<BotDetailPanelProps> = ({
   useEffect(() => {
     if (!open || !detail) return;
     setEditName(detail.name || '');
+    setEditTag(detail.tag || '');
     setEditDesc(detail.description || '');
     setEditAvatar(detail.avatar || '');
     setEditColor(detail.color || '');
@@ -207,6 +209,7 @@ export const BotDetailPanel: React.FC<BotDetailPanelProps> = ({
     open,
     detail?.id,
     detail?.name,
+    detail?.tag,
     detail?.description,
     detail?.avatar,
     detail?.color,
@@ -260,6 +263,7 @@ export const BotDetailPanel: React.FC<BotDetailPanelProps> = ({
   const isDirty = Boolean(
     detail &&
       (editName !== (detail.name || '') ||
+        editTag !== (detail.tag || '') ||
         editDesc !== (detail.description || '') ||
         editAvatar !== (detail.avatar || '') ||
         editColor !== (detail.color || '') ||
@@ -300,6 +304,7 @@ export const BotDetailPanel: React.FC<BotDetailPanelProps> = ({
     try {
       const body: BotUpdate = {
         name,
+        tag: editTag.trim(),
         description: editDesc.trim(),
         avatar: editAvatar,
         color: editColor,
@@ -427,6 +432,15 @@ export const BotDetailPanel: React.FC<BotDetailPanelProps> = ({
                 value={editName}
                 onChange={(e) => setEditName(e.target.value)}
                 aria-label={t('name')}
+              />
+              <input
+                id="pTag"
+                className="p-hero-tag"
+                value={editTag}
+                maxLength={16}
+                placeholder={t('botTagPh')}
+                onChange={(e) => setEditTag(e.target.value.replace(/[\r\n\t]+/g, ' '))}
+                aria-label={t('botTag')}
               />
               <input
                 id="pDesc"

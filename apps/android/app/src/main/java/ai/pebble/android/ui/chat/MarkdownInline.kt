@@ -21,11 +21,12 @@ import ai.pebble.android.ui.theme.PebblePalette
 
 private val safeInlineTags = setOf("sup", "sub", "u", "s", "del", "b", "strong", "i", "em", "code", "kbd", "mark")
 private val safeTagRegex = Regex("^<(sup|sub|u|s|del|b|strong|i|em|code|kbd|mark)>([\\s\\S]*?)</\\1>", RegexOption.IGNORE_CASE)
-private val safeAnchorRegex = Regex("^<a\\s+[^>]*href\\s*=\\s*[\"']([^\"'>\\s]+)[\"'][^>]*>([\\s\\S]*?)</a>", RegexOption.IGNORE_CASE)
+private val safeAnchorRegex = Regex("^<a\\s+[^>]*href\\s*=\\s*(?:\"([^\">]+)\"|'([^'>]+)')[^>]*>([\\s\\S]*?)</a>", RegexOption.IGNORE_CASE)
 private val brTagRegex = Regex("^<br\\s*/?>", RegexOption.IGNORE_CASE)
-private val autoLinkRegex = Regex("^<(https?://[^>\\s]+|mailto:[^>\\s]+)>", RegexOption.IGNORE_CASE)
+private val autoLinkRegex = Regex("^<(https?://[^>\\s]+|mailto:[^>\\s]+|file://[^>\\s]+)>", RegexOption.IGNORE_CASE)
 private val footnoteRefRegex = Regex("^\\[\\^([^\\]]+)](?!:)")
 private val bareUrlRegex = Regex("^https?://[^\\s<]+")
+private val bareUrlPrecedingChars = "([:：，。、；！？（「『【《".toSet() // i18n:allow-cjk
 private val pureNumberRegex = Regex("^\\d+(?:[.,]\\d+)?$")
 private val escapableChars = "\\`*_{}[]()#+-.!|>~$".toSet()
 private val trailingUrlPunct = ".,;:!?。，；：！？、）】」』》\"'".toSet() // i18n:allow-cjk
@@ -139,8 +140,7 @@ private fun splitTrailingPunct(url: String): Pair<String, String> {
 }
 
 internal fun isSafeUrl(url: String): Boolean {
-    val lower = url.trim().lowercase()
-    return lower.startsWith("http://") || lower.startsWith("https://") || lower.startsWith("mailto:")
+    return WorkspaceLinkResolver.classifyHref(url, allowMailto = true) != MarkdownHrefKind.UNSAFE
 }
 
 internal fun buildInlineMarkdown(
@@ -225,8 +225,8 @@ internal fun buildInlineMarkdown(
                 }
                 val anc = safeAnchorRegex.find(tail)
                 if (anc != null) {
-                    val href = anc.groupValues[1].trim()
-                    val inner = anc.groupValues[2]
+                    val href = (anc.groupValues[1].ifEmpty { anc.groupValues[2] }).trim()
+                    val inner = anc.groupValues[3]
                     flushPlain()
                     if (isSafeUrl(href)) {
                         withLink(
@@ -343,7 +343,7 @@ internal fun buildInlineMarkdown(
                     val closeP = findMatchingParen(cleaned, closeB + 1)
                     if (closeP != null) {
                         val label = cleaned.substring(i + 1, closeB)
-                        val urlStr = cleaned.substring(closeB + 2, closeP).trim().split(Regex("\\s+")).firstOrNull().orEmpty()
+                        val urlStr = WorkspaceLinkResolver.parseLinkTarget(cleaned.substring(closeB + 2, closeP))
                         if (isSafeUrl(urlStr)) {
                             flushPlain()
                             withLink(
@@ -453,7 +453,7 @@ internal fun buildInlineMarkdown(
                 }
             }
 
-            if (ch == 'h' && (i == 0 || cleaned[i - 1].isWhitespace() || cleaned[i - 1] == '(')) {
+            if (ch == 'h' && (i == 0 || cleaned[i - 1].isWhitespace() || cleaned[i - 1] in bareUrlPrecedingChars)) {
                 val m = bareUrlRegex.find(cleaned.substring(i))
                 if (m != null) {
                     val rawUrl = m.value

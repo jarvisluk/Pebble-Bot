@@ -518,6 +518,27 @@ func TestBotAvatarAndColorValidation(t *testing.T) {
 	if _, _, err := Load(root, badCfg); err == nil {
 		t.Fatal("expected Load to fail on invalid bot avatar")
 	}
+
+	for _, tc := range []struct {
+		in   string
+		want string
+	}{
+		{"", ""},
+		{"  Architect  ", "Architect"},
+		{"AI   Ops", "AI Ops"},
+		{"\u67b6\u6784\u5e08", "\u67b6\u6784\u5e08"},
+		{"1234567890123456", "1234567890123456"},
+	} {
+		got, err := NormalizeBotTag(tc.in)
+		if err != nil || got != tc.want {
+			t.Fatalf("NormalizeBotTag(%q) = (%q, %v), want (%q, nil)", tc.in, got, err, tc.want)
+		}
+	}
+	for _, bad := range []string{"12345678901234567", "line1\nline2", "tab\there"} {
+		if _, err := NormalizeBotTag(bad); err == nil {
+			t.Fatalf("expected invalid tag %q to fail", bad)
+		}
+	}
 }
 
 func TestBotDesktopTargetAndBrowserModeValidation(t *testing.T) {

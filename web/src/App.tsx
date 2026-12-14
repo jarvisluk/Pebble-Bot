@@ -78,6 +78,7 @@ import {
   upsertTab,
 } from './lib/stageTabs';
 import { upsertRippleList, upsertTaskList } from './lib/tasks';
+import { resolveWorkspaceLink } from './lib/workspaceLinks';
 import { Sidebar } from './components/Sidebar';
 import { ChatView } from './components/ChatView';
 import { AppOverlays } from './components/AppOverlays';
@@ -401,6 +402,43 @@ export default function App() {
     });
     const onDocCopyClick = (e: MouseEvent) => {
       const target = e.target as HTMLElement | null;
+      const mdLink = target?.closest<HTMLElement>('a[data-md-href]');
+      if (mdLink) {
+        e.preventDefault();
+        const rawHref = mdLink.dataset.mdHref || '';
+        const botId = activeBotIdRef.current;
+        const bot = botsRef.current.find((b) => b.id === botId);
+        const fileRoot = mdLink.closest<HTMLElement>('[data-file-path]');
+        const currentFilePath = fileRoot?.dataset.filePath || undefined;
+        const resolved = resolveWorkspaceLink(rawHref, {
+          botId: botId || undefined,
+          botWorkspace: bot?.workspace,
+          currentFilePath,
+        });
+        if (!resolved) return;
+        const tNow = (k: string, vars?: Record<string, string | number>) => translate(langRef.current, k, vars);
+        if (resolved.kind === 'file' && botId) {
+          setDeskChatOpen(window.innerWidth > 820);
+          openStageWithTabRef.current(botId, createFileTab(resolved.relPath), false);
+          return;
+        }
+        if (resolved.kind === 'files' && botId) {
+          setDeskChatOpen(window.innerWidth > 820);
+          openStageWithTabRef.current(botId, createFilesTab(tNow, resolved.relPath), false);
+          return;
+        }
+        if (resolved.kind === 'unmapped_file') {
+          if (navigator.clipboard?.writeText) {
+            void navigator.clipboard
+              .writeText(resolved.path)
+              .then(() => showToast(tNow('filePathCopied')))
+              .catch(() => showToast(resolved.path));
+          } else {
+            showToast(resolved.path);
+          }
+        }
+        return;
+      }
       const runBtn = target?.closest<HTMLElement>('[data-run]');
       if (runBtn) {
         const code =

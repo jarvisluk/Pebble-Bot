@@ -8,6 +8,7 @@ struct CreateBotView: View {
     @State private var name = ""
     @State private var botId = ""
     @State private var idTouched = false
+    @State private var tag = ""
     @State private var desc = ""
     @State private var avatar = ""
     @State private var color = ""
@@ -48,6 +49,13 @@ struct CreateBotView: View {
                 HubFormField(label: hub.t("botIdLabel")) {
                     TextField(hub.t("botIdLabel"), text: Binding(get: { botId }, set: { idTouched = true; botId = $0 }), prompt: Text(hub.t("botIdPh")))
                         .monoInput()
+                }
+                HubFormField(label: hub.t("botTag")) {
+                    TextField(
+                        hub.t("botTag"),
+                        text: Binding(get: { tag }, set: { tag = clampBotTagInput($0) }),
+                        prompt: Text(hub.t("botTagPh"))
+                    )
                 }
                 HubFormField(label: hub.t("descOptional")) {
                     TextField(hub.t("descOptional"), text: $desc, prompt: Text(hub.t("botDescCreatePh")))
@@ -209,8 +217,10 @@ struct CreateBotView: View {
         var body: [String: Any] = ["id": id, "name": n, "harness": harness]
         body["permissionMode"] = hub.clampPermissionMode(permMode, harnessId: harness)
         body["workspaceSandbox"] = hub.supportsNativeSandbox(for: harness) && workspaceSandbox
+        let t = tag.trimmingCharacters(in: .whitespaces)
         let d = desc.trimmingCharacters(in: .whitespaces), m = model.trimmingCharacters(in: .whitespaces)
         let ins = instructions.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !t.isEmpty { body["tag"] = t }
         if !d.isEmpty { body["description"] = d }
         if !avatar.isEmpty { body["avatar"] = avatar }
         if !color.isEmpty { body["color"] = color }

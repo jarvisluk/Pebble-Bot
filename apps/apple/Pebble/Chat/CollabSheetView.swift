@@ -214,6 +214,7 @@ struct CollabSheetView: View {
             }
         }
         .hubSheetFrame(width: 520, height: 560)
+        .hubMarkdownFileLinks(botId: botId)
         .sheet(item: $previewMedia) { media in
             MediaPreviewSheet(media: media)
                 .environment(\.palette, p)

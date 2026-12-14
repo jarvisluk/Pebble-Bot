@@ -14,6 +14,7 @@ interface StageFilePreviewPaneProps {
   filePath: string;
   lang: ResolvedLang;
   onQuotePath: (relPath: string) => void;
+  onOpenDir?: (dirPath: string) => void;
   onToast: (msg: string) => void;
 }
 
@@ -22,6 +23,7 @@ export const StageFilePreviewPane: React.FC<StageFilePreviewPaneProps> = ({
   filePath,
   lang,
   onQuotePath,
+  onOpenDir,
   onToast,
 }) => {
   const t = (k: string, vars?: Record<string, string | number>) => translate(lang, k, vars);
@@ -50,12 +52,17 @@ export const StageFilePreviewPane: React.FC<StageFilePreviewPaneProps> = ({
       }
     } catch (e) {
       if (seq !== seqRef.current) return;
+      const msg = e instanceof Error ? e.message : translate(lang, 'failed');
+      if (onOpenDir && /path is a directory/i.test(msg)) {
+        onOpenDir(filePath);
+        return;
+      }
       setPreview(null);
-      setErr(e instanceof Error ? e.message : translate(lang, 'failed'));
+      setErr(msg);
     } finally {
       if (seq === seqRef.current) setLoading(false);
     }
-  }, [botId, filePath, lang]);
+  }, [botId, filePath, lang, onOpenDir]);
 
   useEffect(() => {
     setPreview(null);
@@ -166,6 +173,7 @@ export const StageFilePreviewPane: React.FC<StageFilePreviewPaneProps> = ({
               {preview.kind === 'markdown' ? (
                 <div
                   className="md ws-md"
+                  data-file-path={preview.path || filePath}
                   dangerouslySetInnerHTML={{
                     __html: renderMarkdownHtml(preview.content || '', t('copy'), {
                       details: t('mdDetails'),

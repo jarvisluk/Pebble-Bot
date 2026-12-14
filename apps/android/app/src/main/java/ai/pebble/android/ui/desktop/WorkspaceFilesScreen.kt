@@ -86,6 +86,7 @@ fun WorkspaceFilesView(
     onOpenFile: (String) -> Unit,
     modifier: Modifier = Modifier,
     inWideStage: Boolean = false,
+    initialDir: String = "",
 ) {
     val p = LocalPalette.current
     val scope = rememberCoroutineScope()
@@ -93,7 +94,7 @@ fun WorkspaceFilesView(
     val botObj = store.bots.getOrNull(botIdx)
     val botPal = p.bot(botId, botIdx, botObj?.color)
 
-    var dirPath by remember(botId) { mutableStateOf("") }
+    var dirPath by remember(botId, initialDir) { mutableStateOf(initialDir) }
     var listResult by remember(botId) { mutableStateOf<WorkspaceListResult?>(null) }
     var listLoading by remember(botId) { mutableStateOf(false) }
     var listErr by remember(botId) { mutableStateOf("") }
@@ -124,10 +125,10 @@ fun WorkspaceFilesView(
         scope.launch { loadDir(parent) }
     }
 
-    LaunchedEffect(botId) {
-        dirPath = ""
+    LaunchedEffect(botId, initialDir) {
+        dirPath = initialDir
         listResult = null
-        loadDir("")
+        loadDir(initialDir)
     }
 
     LaunchedEffect(showHidden, refreshTrigger) {

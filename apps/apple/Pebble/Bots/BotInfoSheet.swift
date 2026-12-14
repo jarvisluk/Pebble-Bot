@@ -10,6 +10,7 @@ struct BotInfoSheet: View {
     @State private var loading = false
     @State private var techOpen = false
     @State private var editName = ""
+    @State private var editTag = ""
     @State private var editDesc = ""
     @State private var editAvatar = ""
     @State private var editColor = ""
@@ -75,7 +76,7 @@ struct BotInfoSheet: View {
         let currentEditPerm = hub.clampPermissionMode(editPermMode, harnessId: editHarness)
         let baseModel = (a.modelInherited == true ? "" : (a.model ?? "")).trimmingCharacters(in: .whitespaces)
         let baseRecentMessages = a.sessionContext?.recentMessages.map(String.init) ?? ""
-        return editName != (a.name ?? botId) || editDesc != (a.description ?? "")
+        return editName != (a.name ?? botId) || editTag != (a.tag ?? "") || editDesc != (a.description ?? "")
             || editAvatar != (a.avatar ?? "") || editColor != (a.color ?? "")
             || editHarness != (a.harness ?? "")
             || editModel.trimmingCharacters(in: .whitespaces) != baseModel
@@ -172,6 +173,13 @@ struct BotInfoSheet: View {
                                 .font(AppFont.font(.body, weight: .semibold))
                             Text("@\(botId)").font(AppFont.font(.caption, design: .monospaced)).foregroundStyle(.secondary)
                         }
+                    }
+                    HubFormField(label: hub.t("botTag")) {
+                        TextField(
+                            hub.t("botTag"),
+                            text: Binding(get: { editTag }, set: { editTag = clampBotTagInput($0) }),
+                            prompt: Text(hub.t("botTagPh"))
+                        )
                     }
                     TextField(hub.t("descOptional"), text: $editDesc, prompt: Text(hub.t("descPh")), axis: .vertical)
                         .lineLimit(1...6)
@@ -429,6 +437,7 @@ struct BotInfoSheet: View {
     private func open() async {
         let src = detail ?? bot
         editName = src?.name ?? botId
+        editTag = src?.tag ?? ""
         editDesc = src?.description ?? ""
         editAvatar = src?.avatar ?? ""
         editColor = src?.color ?? ""
@@ -461,6 +470,7 @@ struct BotInfoSheet: View {
     private func apply(_ d: BotStatus) {
         detail = d
         editName = d.name ?? botId
+        editTag = d.tag ?? ""
         editDesc = d.description ?? ""
         editAvatar = d.avatar ?? ""
         editColor = d.color ?? ""
@@ -516,6 +526,7 @@ struct BotInfoSheet: View {
             do {
                 var body: [String: Any] = [
                     "name": n,
+                    "tag": editTag.trimmingCharacters(in: .whitespaces),
                     "description": editDesc.trimmingCharacters(in: .whitespaces),
                     "avatar": editAvatar,
                     "color": editColor,

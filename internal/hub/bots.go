@@ -16,6 +16,7 @@ import (
 type BotStatus struct {
 	ID                    string                       `json:"id"`
 	Name                  string                       `json:"name"`
+	Tag                   string                       `json:"tag,omitempty"`
 	Description           string                       `json:"description,omitempty"`
 	Avatar                string                       `json:"avatar,omitempty"`
 	Color                 string                       `json:"color,omitempty"`
@@ -53,6 +54,7 @@ type BotDetail struct {
 type CreateBotRequest struct {
 	ID                    string `json:"id"`
 	Name                  string `json:"name"`
+	Tag                   string `json:"tag,omitempty"`
 	Description           string `json:"description,omitempty"`
 	Avatar                string `json:"avatar,omitempty"`
 	Color                 string `json:"color,omitempty"`
@@ -71,6 +73,7 @@ type CreateBotRequest struct {
 
 type BotUpdate struct {
 	Name                  *string                      `json:"name,omitempty"`
+	Tag                   *string                      `json:"tag,omitempty"`
 	Description           *string                      `json:"description,omitempty"`
 	Avatar                *string                      `json:"avatar,omitempty"`
 	Color                 *string                      `json:"color,omitempty"`
@@ -402,6 +405,7 @@ func (h *Hub) buildBotStatus(snap botLaneSnapshot) BotStatus {
 	return BotStatus{
 		ID:                    snap.bot.ID,
 		Name:                  snap.bot.Name,
+		Tag:                   snap.bot.Tag,
 		Description:           snap.bot.Description,
 		Avatar:                snap.bot.Avatar,
 		Color:                 snap.bot.Color,
@@ -475,6 +479,11 @@ func (h *Hub) GetBotDetail(botID string) (*BotDetail, error) {
 func (h *Hub) CreateBot(req CreateBotRequest) (*BotStatus, error) {
 	req.ID = strings.TrimSpace(req.ID)
 	req.Name = strings.TrimSpace(req.Name)
+	tag, err := config.NormalizeBotTag(req.Tag)
+	if err != nil {
+		return nil, err
+	}
+	req.Tag = tag
 	req.Description = strings.TrimSpace(req.Description)
 	avatar, err := config.NormalizeBotAvatar(req.Avatar)
 	if err != nil {
@@ -555,6 +564,7 @@ func (h *Hub) CreateBot(req CreateBotRequest) (*BotStatus, error) {
 	bot := config.BotConfig{
 		ID:                    req.ID,
 		Name:                  req.Name,
+		Tag:                   req.Tag,
 		Description:           req.Description,
 		Avatar:                req.Avatar,
 		Color:                 req.Color,
@@ -626,6 +636,13 @@ func (h *Hub) normalizeBotUpdate(upd *BotUpdate) error {
 	}
 	if upd.Name != nil && strings.TrimSpace(*upd.Name) == "" {
 		return errors.New("name is required")
+	}
+	if upd.Tag != nil {
+		tag, err := config.NormalizeBotTag(*upd.Tag)
+		if err != nil {
+			return err
+		}
+		*upd.Tag = tag
 	}
 	if upd.Avatar != nil {
 		avatar, err := config.NormalizeBotAvatar(*upd.Avatar)
@@ -707,6 +724,9 @@ func (h *Hub) normalizeBotUpdate(upd *BotUpdate) error {
 
 func (h *Hub) ValidateCreateBot(ctx context.Context, req CreateBotRequest, strict bool) error {
 	if err := config.ValidateBotID(strings.TrimSpace(req.ID)); err != nil {
+		return err
+	}
+	if _, err := config.NormalizeBotTag(req.Tag); err != nil {
 		return err
 	}
 	model := strings.TrimSpace(req.Model)
@@ -830,6 +850,9 @@ func (h *Hub) UpdateBot(botID string, upd BotUpdate) (*BotStatus, error) {
 	if upd.Name != nil {
 		bot.Name = strings.TrimSpace(*upd.Name)
 	}
+	if upd.Tag != nil {
+		bot.Tag = *upd.Tag
+	}
 	if upd.Description != nil {
 		bot.Description = strings.TrimSpace(*upd.Description)
 	}
@@ -917,7 +940,7 @@ func (h *Hub) UpdateBot(botID string, upd BotUpdate) (*BotStatus, error) {
 				if rb.ID != botID {
 					continue
 				}
-				rb.Name, rb.Description, rb.Harness = bot.Name, bot.Description, bot.Harness
+				rb.Name, rb.Tag, rb.Description, rb.Harness = bot.Name, bot.Tag, bot.Description, bot.Harness
 				rb.Avatar, rb.Color = bot.Avatar, bot.Color
 				rb.PrivateSessions = bot.PrivateSessions
 				rb.DesktopTarget = bot.DesktopTarget

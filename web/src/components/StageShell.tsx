@@ -619,6 +619,11 @@ export const StageShell: React.FC<StageShellProps> = ({
                     setDeskChatOpen(true);
                     setStageInsert({ seq: Date.now(), botId: activeBotId || '', text: `@${relPath} ` });
                   }}
+                  onOpenDir={(dirPath) => {
+                    const tabId = activeTab.id;
+                    onOpenStageTab(createFilesTab(t, dirPath), false);
+                    onCloseStageTab(tabId);
+                  }}
                   onToast={showToast}
                 />
               </div>

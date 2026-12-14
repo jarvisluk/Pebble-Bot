@@ -16,6 +16,7 @@ import (
 type PortableBotConfig struct {
 	ID               string           `json:"id"`
 	Name             string           `json:"name"`
+	Tag              string           `json:"tag,omitempty"`
 	Description      string           `json:"description,omitempty"`
 	Avatar           string           `json:"avatar,omitempty"`
 	Color            string           `json:"color,omitempty"`
@@ -165,6 +166,7 @@ func PortableBotDigest(b BotConfig) string {
 	snap := PortableBotConfig{
 		ID:              strings.TrimSpace(b.ID),
 		Name:            strings.TrimSpace(b.Name),
+		Tag:             strings.TrimSpace(b.Tag),
 		Description:     b.Description,
 		Avatar:           b.Avatar,
 		Color:            b.Color,
@@ -288,6 +290,7 @@ func ExportPortableWithOptions(cfg *HubConfig, sourceHost string, opts PortableE
 		out.Bots = append(out.Bots, PortableBotConfig{
 			ID:               b.ID,
 			Name:             b.Name,
+			Tag:              b.Tag,
 			Description:      b.Description,
 			Avatar:           b.Avatar,
 			Color:            b.Color,
@@ -675,6 +678,7 @@ func ApplyPortableWithOptions(cfg *HubConfig, bundle PortableBundle, opts Portab
 			mergedScheds := mergeSchedulesWithTombstones(cur.Schedules, pb.Schedules, pb.DeletedSchedules, localMeta, pb.UpdatedAt, forceRemote)
 			curAllowed := SanitizePortableAllowedProjects(cur.AllowedProjects)
 			nextName := name
+			nextTag, _ := NormalizeBotTag(pb.Tag)
 			nextDesc := pb.Description
 			nextAvatar := pb.Avatar
 			nextColor := pb.Color
@@ -685,6 +689,9 @@ func ApplyPortableWithOptions(cfg *HubConfig, bundle PortableBundle, opts Portab
 			if mergeMode {
 				if strings.TrimSpace(cur.Name) != "" {
 					nextName = cur.Name
+				}
+				if strings.TrimSpace(cur.Tag) != "" {
+					nextTag = cur.Tag
 				}
 				if strings.TrimSpace(cur.Description) != "" {
 					nextDesc = cur.Description
@@ -703,6 +710,7 @@ func ApplyPortableWithOptions(cfg *HubConfig, bundle PortableBundle, opts Portab
 				nextAllowed = mergePortableAllowedProjects(curAllowed, remoteAllowed)
 			}
 			if cur.Name != nextName ||
+				cur.Tag != nextTag ||
 				cur.Description != nextDesc ||
 				cur.Avatar != nextAvatar ||
 				cur.Color != nextColor ||
@@ -712,6 +720,7 @@ func ApplyPortableWithOptions(cfg *HubConfig, bundle PortableBundle, opts Portab
 				!slices.Equal(curAllowed, nextAllowed) ||
 				!reflect.DeepEqual(cur.Schedules, mergedScheds) {
 				cur.Name = nextName
+				cur.Tag = nextTag
 				cur.Description = nextDesc
 				cur.Avatar = nextAvatar
 				cur.Color = nextColor
@@ -741,9 +750,11 @@ func ApplyPortableWithOptions(cfg *HubConfig, bundle PortableBundle, opts Portab
 			ws = filepath.Join(cfg.ProjectRoot, "workspaces", id)
 		}
 		defModel := cfg.DefaultModelFor(defHarness)
+		nbTag, _ := NormalizeBotTag(pb.Tag)
 		nb := BotConfig{
 			ID:              id,
 			Name:            name,
+			Tag:             nbTag,
 			Description:     pb.Description,
 			Avatar:          pb.Avatar,
 			Color:           pb.Color,
@@ -837,6 +848,7 @@ func ApplyPortableWithOptions(cfg *HubConfig, bundle PortableBundle, opts Portab
 			if idx, ok := rawIdx[id]; ok {
 				cur := raw.Bots[idx]
 				cur.Name = resolved.Name
+				cur.Tag = resolved.Tag
 				cur.Description = resolved.Description
 				cur.Avatar = resolved.Avatar
 				cur.Color = resolved.Color
@@ -851,6 +863,7 @@ func ApplyPortableWithOptions(cfg *HubConfig, bundle PortableBundle, opts Portab
 				raw.Bots = append(raw.Bots, BotConfig{
 					ID:              id,
 					Name:            resolved.Name,
+					Tag:             resolved.Tag,
 					Description:     resolved.Description,
 					Avatar:          resolved.Avatar,
 					Color:           resolved.Color,

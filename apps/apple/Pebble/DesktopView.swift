@@ -575,6 +575,13 @@ struct DesktopView: View {
                         } else {
                             showChatSheet = true
                         }
+                    },
+                    onOpenDir: { dirPath in
+                        let closingId = activeTab.id
+                        let base = StageStateOps.basename(of: dirPath)
+                        let tab = StageStateOps.filesTab(title: base.isEmpty ? hub.t("stageFilesTab") : base, path: dirPath)
+                        router.openStage(botId: resolvedBotId, tab: tab, replaceNew: false)
+                        router.closeStageTab(botId: resolvedBotId, tabId: closingId, newTabTitle: hub.t("stageNewTab"))
                     }
                 )
                 .id("file:\(resolvedBotId):\(activeTab.id)")
@@ -585,6 +592,7 @@ struct DesktopView: View {
                     taskId: tid,
                     inWideStage: false
                 )
+                .hubMarkdownFileLinks(botId: resolvedBotId)
                 .id("task:\(resolvedBotId):\(tid)")
             } else if activeTab.kind == .ripple {
                 let rid = activeTab.rippleId ?? (activeTab.id.hasPrefix("ripple:") ? String(activeTab.id.dropFirst(7)) : activeTab.id)
@@ -593,6 +601,7 @@ struct DesktopView: View {
                     rippleId: rid,
                     inWideStage: false
                 )
+                .hubMarkdownFileLinks(botId: resolvedBotId)
                 .id("ripple:\(resolvedBotId):\(rid)")
             } else if activeTab.kind != .desktop && activeTab.kind != .terminal {
                 ContentUnavailableView(

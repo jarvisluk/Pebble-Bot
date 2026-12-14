@@ -56,7 +56,7 @@ struct BotListView: View {
     private var orderedBots: [(Int, BotStatus)] {
         let q = query.trimmingCharacters(in: .whitespaces).lowercased()
         let indexed = hub.bots.enumerated().filter { _, b in
-            q.isEmpty || b.displayName.lowercased().contains(q) || b.id.lowercased().contains(q)
+            q.isEmpty || b.displayName.lowercased().contains(q) || b.trimmedTag.lowercased().contains(q) || b.id.lowercased().contains(q)
                 || (b.description ?? "").lowercased().contains(q)
         }
         let sorted = indexed.sorted { a, b in
@@ -559,7 +559,8 @@ struct BotListView: View {
                     BotRow(
                         bot: bot,
                         index: idx,
-                        pinned: pinned
+                        pinned: pinned,
+                        selected: active
                     )
                     .padding(.horizontal, 10)
                     .padding(.vertical, 10)
@@ -1016,6 +1017,7 @@ struct BotRow: View {
     var bot: BotStatus
     var index: Int
     var pinned = false
+    var selected = false
     @State private var selectBounce = 0
 
     var body: some View {
@@ -1080,13 +1082,16 @@ struct BotRow: View {
         HStack(spacing: 12) {
             BotAvatar(id: bot.id, size: 40, index: index, avatar: bot.avatar, color: bot.color, busy: bot.isBusy, bounceTrigger: selectBounce)
             VStack(alignment: .leading, spacing: 2) {
-                HStack(alignment: .firstTextBaseline, spacing: 4) {
+                HStack(alignment: .firstTextBaseline, spacing: 5) {
                     if pinned {
                         Image(systemName: "pin.fill")
                             .font(AppFont.font(.caption))
                             .foregroundStyle(.secondary)
                     }
                     Text(bot.displayName).font(AppFont.font(.body, weight: .semibold)).foregroundStyle(p.text).lineLimit(1)
+                    if !bot.trimmedTag.isEmpty {
+                        BotTagBadge(tag: bot.trimmedTag, onSelected: selected)
+                    }
                     Spacer(minLength: 4)
                     Text(formatShortTime(lastMsg?.createdAt))
                         .font(AppFont.font(.caption))

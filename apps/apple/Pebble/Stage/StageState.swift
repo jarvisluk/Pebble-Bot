@@ -195,15 +195,18 @@ enum StageStateOps {
                 closable: ref.closable ?? true
             )
         case .files:
+            let cleanPath = (ref.path ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let base = basename(of: cleanPath)
             let rawTitle = (ref.title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let rawSub = (ref.subtitle ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             return StageTab(
                 id: (ref.id ?? "").isEmpty ? "files" : ref.id!,
                 kind: .files,
                 rawKind: ref.kind,
-                title: rawTitle.isEmpty ? filesTitle : rawTitle,
-                subtitle: rawSub.isEmpty ? nil : rawSub,
+                title: rawTitle.isEmpty ? (base.isEmpty ? filesTitle : base) : rawTitle,
+                subtitle: rawSub.isEmpty ? (cleanPath.isEmpty ? nil : cleanPath) : rawSub,
                 botId: botId,
+                path: cleanPath.isEmpty ? nil : cleanPath,
                 closable: ref.closable ?? true
             )
         case .desktopGrid:

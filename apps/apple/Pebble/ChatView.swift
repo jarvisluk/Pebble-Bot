@@ -312,6 +312,7 @@ struct ChatView: View {
                     p.page.ignoresSafeArea()
                 }
             }
+            .hubMarkdownFileLinks(botId: botId)
             .sheet(item: $previewMedia) { media in
                 MediaPreviewSheet(media: media)
             }
@@ -685,21 +686,27 @@ struct ChatView: View {
     }
 
     private var titleView: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 6) {
             BotAvatar(id: botId, size: 28, index: index, avatar: bot?.avatar, color: bot?.color, busy: bot?.isBusy ?? false)
             Text(name).font(AppFont.font(.cardTitle, weight: .bold)).lineLimit(1)
+            if let tag = bot?.trimmedTag, !tag.isEmpty {
+                BotTagBadge(tag: tag)
+            }
         }
         .dynamicTypeSize(...DynamicTypeSize.xLarge)
         .hubNavPrincipalPill()
     }
 
     private var sidebarTitleView: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 6) {
             BotAvatar(id: botId, size: 24, index: index, avatar: bot?.avatar, color: bot?.color, busy: bot?.isBusy ?? false)
             Text(name)
                 .font(AppFont.font(.cardTitle, weight: .semibold))
                 .foregroundStyle(p.text)
                 .lineLimit(1)
+            if let tag = bot?.trimmedTag, !tag.isEmpty {
+                BotTagBadge(tag: tag)
+            }
         }
     }
 
@@ -1289,7 +1296,12 @@ struct ChatView: View {
     private func emptyState(_ pal: (accent: Color, text: Color, soft: Color)) -> some View {
         VStack(spacing: 10) {
             BotAvatar(id: botId, size: 72, index: index, avatar: bot?.avatar, color: bot?.color, interactive: true)
-            Text(name).font(AppFont.font(.hero, weight: .bold))
+            HStack(spacing: 8) {
+                Text(name).font(AppFont.font(.hero, weight: .bold))
+                if let tag = bot?.trimmedTag, !tag.isEmpty {
+                    BotTagBadge(tag: tag)
+                }
+            }
             Text((bot?.description ?? "").isEmpty ? hub.t("emptyChatHint") : bot!.description!)
                 .font(AppFont.font(.secondary)).foregroundStyle(p.text2).multilineTextAlignment(.center)
         }

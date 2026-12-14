@@ -1,3 +1,5 @@
+import { classifyMarkdownHref } from './workspaceLinks.ts';
+
 export function escHtml(s: unknown): string {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({
     '&': '&amp;',
@@ -279,8 +281,25 @@ function parseLinkTarget(rawInsideParens: string): string {
     const endAngle = trimmed.indexOf('>');
     if (endAngle > 1) return trimmed.slice(1, endAngle).trim();
   }
-  const spaceIdx = trimmed.search(/\s/);
-  return spaceIdx === -1 ? trimmed : trimmed.slice(0, spaceIdx);
+  const withoutTitle = trimmed.replace(/\s+(?:"[^"]*"|'[^']*')\s*$/, '').trim();
+  if (withoutTitle.toLowerCase().startsWith('file://')) {
+    return withoutTitle;
+  }
+  const spaceIdx = withoutTitle.search(/\s/);
+  return spaceIdx === -1 ? withoutTitle : withoutTitle.slice(0, spaceIdx);
+}
+
+function renderAnchorHtml(href: string, innerHtml: string): string | null {
+  const kind = classifyMarkdownHref(href, true);
+  if (kind === 'external') {
+    const safe = escHtml(href);
+    return `<a href="${safe}" target="_blank" rel="noopener noreferrer">${innerHtml}</a>`;
+  }
+  if (kind === 'file') {
+    const safe = escHtml(href);
+    return `<a href="#" class="md-file-link" data-md-href="${safe}" title="${safe}">${innerHtml}</a>`;
+  }
+  return null;
 }
 
 function splitTrailingPunct(url: string): { url: string; trailing: string } {
@@ -308,6 +327,7 @@ function splitTrailingPunct(url: string): { url: string; trailing: string } {
 }
 
 const SAFE_INLINE_TAG_RE = /^<(sup|sub|u|s|del|b|strong|i|em|code|kbd|mark)>([\s\S]*?)<\/\1>/i;
+const SAFE_ANCHOR_TAG_RE = /^<a\s+[^>]*href\s*=\s*(?:"([^">]+)"|'([^'>]+)')[^>]*>([\s\S]*?)<\/a>/i;
 
 const RUNNABLE_SHELL_LANGS = new Set([
   'bash',
@@ -382,12 +402,22 @@ function inlineMd(src: string, depth = 0, imageLabel = 'Image'): string {
         i += safeTagMatch[0].length;
         continue;
       }
-      const autoMatch = slice.match(/^<((?:https?:\/\/|mailto:)[^>\s]+)>/i);
+      const anchorMatch = slice.match(SAFE_ANCHOR_TAG_RE);
+      if (anchorMatch) {
+        const href = (anchorMatch[1] ?? anchorMatch[2] ?? '').trim();
+        const inner = anchorMatch[3] ?? '';
+        const renderedInner = inlineMd(inner, depth + 1, imageLabel);
+        const anchorHtml = renderAnchorHtml(href, renderedInner);
+        out += anchorHtml ?? renderedInner;
+        i += anchorMatch[0].length;
+        continue;
+      }
+      const autoMatch = slice.match(/^<((?:https?:\/\/|mailto:|file:\/\/)[^>\s]+)>/i);
       if (autoMatch) {
         const url = autoMatch[1];
-        if (isSafeUrl(url, true)) {
-          const safe = escHtml(url);
-          out += `<a href="${safe}" target="_blank" rel="noopener noreferrer">${safe}</a>`;
+        const anchorHtml = renderAnchorHtml(url, escHtml(url));
+        if (anchorHtml) {
+          out += anchorHtml;
           i += autoMatch[0].length;
           continue;
         }
@@ -430,9 +460,9 @@ function inlineMd(src: string, depth = 0, imageLabel = 'Image'): string {
         if (closeParen !== -1) {
           const label = src.slice(i + 1, closeBracket);
           const url = parseLinkTarget(src.slice(closeBracket + 2, closeParen));
-          if (isSafeUrl(url, true)) {
-            const safeUrl = escHtml(url);
-            out += `<a href="${safeUrl}" target="_blank" rel="noopener noreferrer">${inlineMd(label, depth + 1, imageLabel)}</a>`;
+          const anchorHtml = renderAnchorHtml(url, inlineMd(label, depth + 1, imageLabel));
+          if (anchorHtml) {
+            out += anchorHtml;
             i = closeParen + 1;
             continue;
           }
@@ -512,7 +542,10 @@ function inlineMd(src: string, depth = 0, imageLabel = 'Image'): string {
       }
     }
 
-    if ((src.startsWith('https://', i) || src.startsWith('http://', i)) && (i === 0 || /[\s(]/.test(src[i - 1]))) {
+    if (
+      (src.startsWith('https://', i) || src.startsWith('http://', i)) &&
+      (i === 0 || /[\s([:：，。、；！？（「『【《]/.test(src[i - 1])) // i18n:allow-cjk
+    ) {
       const urlMatch = src.slice(i).match(/^https?:\/\/[^\s<]+/);
       if (urlMatch) {
         const { url, trailing } = splitTrailingPunct(urlMatch[0]);

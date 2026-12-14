@@ -54,6 +54,7 @@ import ai.pebble.android.ui.settings.harnessLabelForSelection
 import ai.pebble.android.ui.settings.installedHarnessList
 import ai.pebble.android.ui.theme.BotAppearancePicker
 import ai.pebble.android.ui.theme.BotAvatar
+import ai.pebble.android.ui.theme.clampBotTagInput
 import ai.pebble.android.ui.theme.LoadingContent
 import ai.pebble.android.ui.theme.LocalPalette
 import ai.pebble.android.ui.theme.MonoFont
@@ -81,6 +82,7 @@ fun CreateBotSheet(
     var name by remember { mutableStateOf("") }
     var botId by remember { mutableStateOf("") }
     var idTouched by remember { mutableStateOf(false) }
+    var tag by remember { mutableStateOf("") }
     var desc by remember { mutableStateOf("") }
     var avatar by remember { mutableStateOf("") }
     var color by remember { mutableStateOf("") }
@@ -174,6 +176,7 @@ fun CreateBotSheet(
         val request = CreateBotRequest(
             id = id,
             name = n,
+            tag = tag.trim().takeIf { it.isNotEmpty() },
             description = desc.trim().takeIf { it.isNotEmpty() },
             avatar = avatar.takeIf { it.isNotEmpty() },
             color = color.takeIf { it.isNotEmpty() },
@@ -283,6 +286,16 @@ fun CreateBotSheet(
                             placeholder = { Text(store.t("botIdPh"), fontFamily = MonoFont) },
                             singleLine = true,
                             textStyle = TextStyle(fontFamily = MonoFont, fontSize = PebbleFont.body),
+                            shape = PebbleDimens.rowShape,
+                            colors = pebbleFieldColors(),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        OutlinedTextField(
+                            value = tag,
+                            onValueChange = { tag = clampBotTagInput(it) },
+                            label = { Text(store.t("botTag"), fontSize = PebbleFont.secondary) },
+                            placeholder = { Text(store.t("botTagPh")) },
+                            singleLine = true,
                             shape = PebbleDimens.rowShape,
                             colors = pebbleFieldColors(),
                             modifier = Modifier.fillMaxWidth(),

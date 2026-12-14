@@ -54,6 +54,7 @@ export const CreateBotModal: React.FC<CreateBotModalProps> = ({
   const [name, setName] = useState('');
   const [id, setId] = useState('');
   const [idTouched, setIdTouched] = useState(false);
+  const [tag, setTag] = useState('');
   const [desc, setDesc] = useState('');
   const [avatar, setAvatar] = useState('');
   const [color, setColor] = useState('');
@@ -78,6 +79,7 @@ export const CreateBotModal: React.FC<CreateBotModalProps> = ({
     setName('');
     setId('');
     setIdTouched(false);
+    setTag('');
     setDesc('');
     setAvatar('');
     setColor('');
@@ -121,6 +123,7 @@ export const CreateBotModal: React.FC<CreateBotModalProps> = ({
       const req: CreateBotRequest = {
         id: id.trim(),
         name: name.trim(),
+        tag: tag.trim() || undefined,
         description: desc.trim(),
         avatar,
         color,
@@ -208,9 +211,21 @@ export const CreateBotModal: React.FC<CreateBotModalProps> = ({
               />
             </div>
           </div>
-          <div className="fld">
-            <label dangerouslySetInnerHTML={{ __html: t('descOptional') }} />
-            <input id="fDesc" placeholder={t('descPh')} value={desc} onChange={(e) => setDesc(e.target.value)} />
+          <div className="two">
+            <div className="fld">
+              <label htmlFor="fTag">{t('botTag')}</label>
+              <input
+                id="fTag"
+                maxLength={16}
+                placeholder={t('botTagPh')}
+                value={tag}
+                onChange={(e) => setTag(e.target.value.replace(/[\r\n\t]+/g, ' '))}
+              />
+            </div>
+            <div className="fld">
+              <label htmlFor="fDesc" dangerouslySetInnerHTML={{ __html: t('descOptional') }} />
+              <input id="fDesc" placeholder={t('descPh')} value={desc} onChange={(e) => setDesc(e.target.value)} />
+            </div>
           </div>
           <BotAppearancePicker
             botId={id || 'new'}

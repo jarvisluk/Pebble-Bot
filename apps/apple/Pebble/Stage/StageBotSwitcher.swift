@@ -19,7 +19,7 @@ struct StageBotSwitcherMenuContent: View {
         Picker(hub.t("deskSwitchBot"), selection: selection) {
             ForEach(Array(hub.bots.enumerated()), id: \.element.id) { idx, bot in
                 Label {
-                    Text(bot.displayName)
+                    Text(bot.trimmedTag.isEmpty ? bot.displayName : "\(bot.displayName) · \(bot.trimmedTag)")
                 } icon: {
                     if let img = botAvatarMenuImage(
                         id: bot.id,

@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/robfig/cron/v3"
 )
@@ -200,6 +202,36 @@ func NormalizeBotAvatar(v string) (string, error) {
 		}
 	}
 	return "", fmt.Errorf("invalid bot avatar %q (expected one of %s)", v, strings.Join(ValidBotAvatars, ", "))
+}
+
+const MaxBotTagRunes = 16
+
+func NormalizeBotTag(v string) (string, error) {
+	s := strings.TrimSpace(v)
+	if s == "" {
+		return "", nil
+	}
+	var b strings.Builder
+	prevSpace := false
+	for _, r := range s {
+		if r == '\n' || r == '\r' || r == '\t' || unicode.IsControl(r) {
+			return "", fmt.Errorf("bot tag must be a single short word without control characters")
+		}
+		if unicode.IsSpace(r) {
+			if !prevSpace {
+				b.WriteRune(' ')
+				prevSpace = true
+			}
+			continue
+		}
+		prevSpace = false
+		b.WriteRune(r)
+	}
+	clean := strings.TrimSpace(b.String())
+	if utf8.RuneCountInString(clean) > MaxBotTagRunes {
+		return "", fmt.Errorf("bot tag must be at most %d characters", MaxBotTagRunes)
+	}
+	return clean, nil
 }
 
 func NormalizeBotColor(v string) (string, error) {
@@ -622,6 +654,9 @@ func NormalizeBot(b *BotConfig, cfg *HubConfig) {
 func normalizeBot(b *BotConfig, cfg *HubConfig, expand bool) {
 	if b.Name == "" {
 		b.Name = b.ID
+	}
+	if tag, err := NormalizeBotTag(b.Tag); err == nil {
+		b.Tag = tag
 	}
 	if avatar, err := NormalizeBotAvatar(b.Avatar); err == nil {
 		b.Avatar = avatar

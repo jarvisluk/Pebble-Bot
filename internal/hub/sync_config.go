@@ -350,6 +350,7 @@ func (h *Hub) recordPortableEntitiesToEventLog(bots []config.BotConfig, projects
 		snap := config.PortableBotConfig{
 			ID:               id,
 			Name:             strings.TrimSpace(b.Name),
+			Tag:              b.Tag,
 			Description:      b.Description,
 			Avatar:           b.Avatar,
 			Color:            b.Color,
