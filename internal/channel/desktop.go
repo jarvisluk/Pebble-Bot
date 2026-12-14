@@ -1060,3 +1060,138 @@ func (s *HTTPServer) handleDesktopFocus(w http.ResponseWriter, r *http.Request) 
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
+
+func (s *HTTPServer) resolveWindowBorrowTarget(r *http.Request, bodyTarget string) string {
+	t := strings.TrimSpace(bodyTarget)
+	if t == "" && r != nil {
+		t = strings.TrimSpace(r.URL.Query().Get("target"))
+	}
+	if t == "" {
+		return "virtual:default"
+	}
+	return desktop.NormalizeTarget(t)
+}
+
+func (s *HTTPServer) handleDesktopWindowBorrow(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Target   string `json:"target"`
+		App      string `json:"app"`
+		WindowID string `json:"windowId"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
+		return
+	}
+	if strings.TrimSpace(body.App) == "" && strings.TrimSpace(body.WindowID) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "app or windowId is required"})
+		return
+	}
+	target := s.resolveWindowBorrowTarget(r, body.Target)
+	spec := desktop.ParseTarget(target)
+	if !spec.IsLocalFor(s.selfHostID()) {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "window borrowing currently supports local virtual display slots only"})
+		return
+	}
+	if !spec.IsVirtualSlot() {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "target must be a virtual display slot (virtual:<slot>)"})
+		return
+	}
+	eng, err := s.localDeskPool().ForSlot(spec.VirtualSlot)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+	bw, err := eng.BorrowWindow(ctx, body.App, body.WindowID)
+	if err != nil {
+		status := http.StatusBadRequest
+		code := ""
+		if desktop.IsAccessibilityDeniedError(err) {
+			status = http.StatusForbidden
+			code = "accessibility_denied"
+		}
+		payload := map[string]any{"error": err.Error()}
+		if code != "" {
+			payload["code"] = code
+		}
+		writeJSON(w, status, payload)
+		return
+	}
+	metrics := eng.DisplayMetrics(ctx)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":             true,
+		"target":         spec.Raw,
+		"displayId":      eng.VirtualDisplayID(),
+		"displayMetrics": metrics,
+		"borrowed":       bw,
+	})
+}
+
+func (s *HTTPServer) handleDesktopWindowReturn(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Target string `json:"target"`
+		ID     string `json:"id"`
+		All    bool   `json:"all"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
+		return
+	}
+	target := s.resolveWindowBorrowTarget(r, body.Target)
+	spec := desktop.ParseTarget(target)
+	if !spec.IsLocalFor(s.selfHostID()) || !spec.IsVirtualSlot() {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "target must be a local virtual display slot (virtual:<slot>)"})
+		return
+	}
+	eng := s.localDeskPool().PeekSlot(spec.VirtualSlot)
+	if eng == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "target": spec.Raw, "remaining": 0, "displayStopped": true})
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+	var err error
+	if body.All || strings.TrimSpace(body.ID) == "" {
+		err = eng.ReturnAllWindows(ctx)
+	} else {
+		err = eng.ReturnWindow(ctx, body.ID)
+	}
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":             true,
+		"target":         spec.Raw,
+		"remaining":      len(eng.BorrowedWindows()),
+		"displayStopped": eng.VirtualDisplayID() == 0,
+	})
+}
+
+func (s *HTTPServer) handleDesktopWindowBorrowed(w http.ResponseWriter, r *http.Request) {
+	target := s.resolveWindowBorrowTarget(r, "")
+	spec := desktop.ParseTarget(target)
+	if !spec.IsLocalFor(s.selfHostID()) || !spec.IsVirtualSlot() {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "target must be a local virtual display slot (virtual:<slot>)"})
+		return
+	}
+	eng := s.localDeskPool().PeekSlot(spec.VirtualSlot)
+	if eng == nil {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"target":    spec.Raw,
+			"displayId": 0,
+			"windows":   []desktop.BorrowedWindow{},
+		})
+		return
+	}
+	wins := eng.BorrowedWindows()
+	if wins == nil {
+		wins = []desktop.BorrowedWindow{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"target":    spec.Raw,
+		"displayId": eng.VirtualDisplayID(),
+		"windows":   wins,
+	})
+}

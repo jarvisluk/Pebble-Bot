@@ -366,6 +366,78 @@ func (e *Engine) Env() []string {
 	return nil
 }
 
+func (e *Engine) VirtualDisplayID() uint32 {
+	if e == nil || e.vm == nil {
+		return 0
+	}
+	if wb, ok := e.vm.backend.(windowBorrower); ok {
+		return wb.DisplayID()
+	}
+	return 0
+}
+
+func (e *Engine) BorrowWindow(ctx context.Context, app, windowID string) (*BorrowedWindow, error) {
+	if e == nil || e.vm == nil {
+		return nil, errors.New("desktop engine unavailable")
+	}
+	wb, ok := e.vm.backend.(windowBorrower)
+	if !ok {
+		return nil, ErrWindowBorrowUnsupported
+	}
+	if err := e.prepareActive(ctx); err != nil {
+		return nil, err
+	}
+	return wb.BorrowWindow(ctx, app, parseWindowIDUint32(windowID))
+}
+
+func (e *Engine) ReturnWindow(ctx context.Context, id string) error {
+	if e == nil || e.vm == nil {
+		return errors.New("desktop engine unavailable")
+	}
+	wb, ok := e.vm.backend.(windowBorrower)
+	if !ok {
+		return ErrWindowBorrowUnsupported
+	}
+	if err := wb.ReturnWindow(ctx, id); err != nil {
+		return err
+	}
+	e.vm.ReleaseIfIdle(ctx)
+	e.invalidateStatusCache()
+	return nil
+}
+
+func (e *Engine) ReturnAllWindows(ctx context.Context) error {
+	if e == nil || e.vm == nil {
+		return nil
+	}
+	wb, ok := e.vm.backend.(windowBorrower)
+	if !ok {
+		return nil
+	}
+	err := wb.ReturnAllWindows(ctx)
+	e.vm.ReleaseIfIdle(ctx)
+	e.invalidateStatusCache()
+	return err
+}
+
+func (e *Engine) BorrowedWindows() []BorrowedWindow {
+	if e == nil || e.vm == nil {
+		return nil
+	}
+	wb, ok := e.vm.backend.(windowBorrower)
+	if !ok {
+		return nil
+	}
+	return wb.BorrowedWindows()
+}
+
+func (e *Engine) tryCloseIfStopped() bool {
+	if e == nil || e.vm == nil {
+		return false
+	}
+	return e.vm.tryCloseIfStopped()
+}
+
 func (e *Engine) Power(ctx context.Context, action string) (*HostStatus, error) {
 	if e == nil || e.vm == nil {
 		return nil, errors.New("desktop engine unavailable")

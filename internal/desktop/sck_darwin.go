@@ -41,16 +41,22 @@ type sckSession struct {
 }
 
 var (
-	sckStartFn         = cgoSCKStart
-	sckSetBitrateFn    = cgoSCKSetBitrate
-	sckForceKeyframeFn = cgoSCKForceKeyframe
-	sckStopFn          = cgoSCKStop
+	sckStartFn          = cgoSCKStart
+	sckStartDisplayFn   func(handle cgo.Handle, displayID uint32, w, h, fps, bitrateKbps, isHEVC int) (unsafe.Pointer, error)
+	sckSetBitrateFn     = cgoSCKSetBitrate
+	sckForceKeyframeFn  = cgoSCKForceKeyframe
+	sckStopFn           = cgoSCKStop
 )
 
 func cgoSCKStart(handle cgo.Handle, w, h, fps, bitrateKbps, isHEVC int) (unsafe.Pointer, error) {
+	return cgoSCKStartDisplay(handle, 0, w, h, fps, bitrateKbps, isHEVC)
+}
+
+func cgoSCKStartDisplay(handle cgo.Handle, displayID uint32, w, h, fps, bitrateKbps, isHEVC int) (unsafe.Pointer, error) {
 	var errPtr *C.char
 	ptr := C.bh_sck_start(
 		C.uintptr_t(handle),
+		C.uint32_t(displayID),
 		C.int(w),
 		C.int(h),
 		C.int(fps),
@@ -337,7 +343,19 @@ func startNativeVideoStream(
 		isHEVC = 1
 	}
 
-	ptr, err := sckStartFn(handle, w, h, fps, bitrateKbps, isHEVC)
+	var (
+		ptr unsafe.Pointer
+		err error
+	)
+	if did := nativeDisplayIDFromContext(ctx); did != 0 {
+		if sckStartDisplayFn != nil {
+			ptr, err = sckStartDisplayFn(handle, did, w, h, fps, bitrateKbps, isHEVC)
+		} else {
+			ptr, err = cgoSCKStartDisplay(handle, did, w, h, fps, bitrateKbps, isHEVC)
+		}
+	} else {
+		ptr, err = sckStartFn(handle, w, h, fps, bitrateKbps, isHEVC)
+	}
 	if err != nil {
 		return err
 	}

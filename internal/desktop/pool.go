@@ -107,7 +107,7 @@ func (p *EnginePool) ForSlot(slot string) (*Engine, error) {
 		return nil, fmt.Errorf("invalid virtual screen slot %q (use 1-64 letters, digits, - or _)", s)
 	}
 	if !p.VirtualSupported() {
-		return nil, errors.New("this host does not support dedicated virtual screens (Linux only)")
+		return nil, errors.New("this host does not support dedicated virtual screens")
 	}
 
 	p.mu.Lock()
@@ -132,6 +132,12 @@ func (p *EnginePool) ForSlot(slot string) (*Engine, error) {
 		backend = p.newBackend()
 	}
 	eng := NewEngineWithBackend(slotCfg, backend)
+	if eng.vm != nil {
+		slotName := s
+		eng.vm.SetOnAutoStop(func() {
+			p.pruneStoppedSlot(slotName, eng)
+		})
+	}
 	if fn := p.hasTakeover; fn != nil {
 		target := "virtual:" + s
 		eng.SetHasTakeover(func() bool { return fn(target) })
@@ -141,6 +147,23 @@ func (p *EnginePool) ForSlot(slot string) (*Engine, error) {
 	}
 	p.slots[s] = eng
 	return eng, nil
+}
+
+func (p *EnginePool) pruneStoppedSlot(slot string, target *Engine) {
+	if p == nil || target == nil || strings.TrimSpace(slot) == "" {
+		return
+	}
+	p.mu.Lock()
+	if p.slots[slot] != target {
+		p.mu.Unlock()
+		return
+	}
+	if !target.tryCloseIfStopped() {
+		p.mu.Unlock()
+		return
+	}
+	delete(p.slots, slot)
+	p.mu.Unlock()
 }
 
 func (p *EnginePool) PeekSlot(slot string) *Engine {

@@ -922,7 +922,7 @@ func (a *Agent) capabilities() []string {
 	if a.hasPerm(PermFiles) {
 		caps = append(caps, protocol.CapNodeWorkspaces, protocol.CapNodeProjectSync)
 	}
-	if runtime.GOOS == "linux" && a.desktopPool().VirtualSupported() {
+	if a.desktopPool().VirtualSupported() {
 		caps = append(caps, protocol.CapNodeVirtualSlots)
 	}
 	if a.autoUpdate && a.nodeInstallTarget().Supported {

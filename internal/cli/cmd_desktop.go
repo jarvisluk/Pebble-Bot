@@ -36,7 +36,7 @@ func defaultRunLocalDesktopSetup(ctx context.Context, stdout io.Writer) error {
 
 func runDesktopCmd(ctx context.Context, args []string, cwd string, stdout, stderr io.Writer) error {
 	if len(args) == 0 {
-		return errors.New("usage: pebble desktop <task|takeover|setup|power|targets|focus> [flags]")
+		return errors.New("usage: pebble desktop <task|takeover|setup|power|targets|focus|window> [flags]")
 	}
 	action := args[0]
 	rest := args[1:]
@@ -186,7 +186,58 @@ func runDesktopCmd(ctx context.Context, args []string, cwd string, stdout, stder
 		}
 		return writeJSONOut(stdout, body)
 
+	case "window":
+		if len(rest) == 0 {
+			return errors.New("usage: pebble desktop window <borrow|return|list> [flags]")
+		}
+		sub := rest[0]
+		subRest := rest[1:]
+		switch sub {
+		case "borrow":
+			fs := newSubFlagSet("desktop window borrow", stderr, &co)
+			target := fs.String("target", "", "virtual display target (virtual:<slot>)")
+			app := fs.String("app", "", "application name or bundle ID")
+			windowID := fs.String("window-id", "", "optional CGWindowID (e.g. w-123 or 123)")
+			if err := fs.Parse(subRest); err != nil {
+				return err
+			}
+			c := resolveClient(co, cwd)
+			body, err := c.DesktopWindowBorrow(ctx, *target, *app, *windowID)
+			if err != nil {
+				return err
+			}
+			return writeJSONOut(stdout, body)
+		case "return":
+			fs := newSubFlagSet("desktop window return", stderr, &co)
+			target := fs.String("target", "", "virtual display target (virtual:<slot>)")
+			id := fs.String("id", "", "borrowed window ID")
+			all := fs.Bool("all", false, "return all borrowed windows on this virtual display")
+			if err := fs.Parse(subRest); err != nil {
+				return err
+			}
+			c := resolveClient(co, cwd)
+			body, err := c.DesktopWindowReturn(ctx, *target, *id, *all)
+			if err != nil {
+				return err
+			}
+			return writeJSONOut(stdout, body)
+		case "list":
+			fs := newSubFlagSet("desktop window list", stderr, &co)
+			target := fs.String("target", "", "virtual display target (virtual:<slot>)")
+			if err := fs.Parse(subRest); err != nil {
+				return err
+			}
+			c := resolveClient(co, cwd)
+			body, err := c.DesktopWindowBorrowed(ctx, *target)
+			if err != nil {
+				return err
+			}
+			return writeJSONOut(stdout, body)
+		default:
+			return fmt.Errorf("unknown desktop window action %q (expected borrow|return|list)", sub)
+		}
+
 	default:
-		return fmt.Errorf("unknown desktop action %q (expected task|takeover|setup|power|targets|focus)", action)
+		return fmt.Errorf("unknown desktop action %q (expected task|takeover|setup|power|targets|focus|window)", action)
 	}
 }

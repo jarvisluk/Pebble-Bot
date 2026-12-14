@@ -490,7 +490,7 @@ static void bh_sck_teardown(BHScreenCapturer *cap) {
     atomic_store(&cap->_goHandle, 0);
 }
 
-void *bh_sck_start(uintptr_t handle, int width, int height, int fps, int bitrateKbps, int isHEVC, char **errOut) {
+void *bh_sck_start(uintptr_t handle, uint32_t displayID, int width, int height, int fps, int bitrateKbps, int isHEVC, char **errOut) {
     if (@available(macOS 12.3, *)) {
         __block SCShareableContent *content = nil;
         __block NSError *scErr = nil;
@@ -512,10 +512,10 @@ void *bh_sck_start(uintptr_t handle, int width, int height, int fps, int bitrate
             return NULL;
         }
 
-        CGDirectDisplayID mainID = CGMainDisplayID();
+        CGDirectDisplayID wantedID = displayID != 0 ? (CGDirectDisplayID)displayID : CGMainDisplayID();
         SCDisplay *targetDisplay = content.displays.firstObject;
         for (SCDisplay *d in content.displays) {
-            if (d.displayID == mainID) {
+            if (d.displayID == wantedID) {
                 targetDisplay = d;
                 break;
             }
