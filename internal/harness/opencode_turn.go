@@ -4,7 +4,6 @@ import (
 	"bot-hub/internal/config"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -15,9 +14,9 @@ import (
 
 func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, error) {
 	started := time.Now()
-	bot := opts.Bot
-	ctx, cancel := withTurnTimeout(ctx, bot.TimeoutSec, opts)
+	ctx, opts, cancel := prepareTurnTimeout(ctx, opts)
 	defer cancel()
+	bot := opts.Bot
 
 	var (
 		srv *ocServer
@@ -782,10 +781,7 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 			} else {
 				h.markPendingInterrupt(sid)
 			}
-			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-				return partial, fmt.Errorf("bot %q timed out after %ds", bot.ID, bot.TimeoutSec)
-			}
-			return partial, fmt.Errorf("bot %q interrupted", bot.ID)
+			return partial, ctxErr(ctx, bot.ID, bot.TimeoutSec)
 
 		case <-sseResync:
 			sseResync = srv.resyncChan()

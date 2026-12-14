@@ -15,7 +15,11 @@ import (
 	"bot-hub/internal/config"
 )
 
-const approvalTurnMinTimeoutSec = 900
+const (
+	approvalTurnMinTimeoutSec = 900
+	idleExtendMinTimeoutSec   = 60
+	maxTurnTimeoutCapSec      = 7200
+)
 
 func EffectivePermissionMode(opts RunOptions) string {
 	if pm, err := config.NormalizePermissionMode(opts.PermissionMode); err == nil && pm != "" {
@@ -44,16 +48,70 @@ func StandardPermissionOptions(allowAlways bool) []PermissionOption {
 	return opts
 }
 
-func withTurnTimeout(ctx context.Context, timeoutSec int, opts RunOptions) (context.Context, context.CancelFunc) {
+func effectiveTurnTimeoutSec(timeoutSec int, opts RunOptions) int {
 	if timeoutSec <= 0 {
-		return ctx, func() {}
+		return 0
 	}
 	needsInteractiveFloor := opts.OnQuestion != nil ||
 		(opts.OnPermission != nil && EffectivePermissionMode(opts) != config.PermissionModeAuto)
 	if needsInteractiveFloor && timeoutSec < approvalTurnMinTimeoutSec {
 		timeoutSec = approvalTurnMinTimeoutSec
 	}
-	return NewPausableTimeout(ctx, time.Duration(timeoutSec)*time.Second)
+	return timeoutSec
+}
+
+func withTurnTimeout(ctx context.Context, timeoutSec int, opts RunOptions) (context.Context, context.CancelFunc) {
+	opts.Bot.TimeoutSec = timeoutSec
+	turnCtx, _, cancel := prepareTurnTimeout(ctx, opts)
+	return turnCtx, cancel
+}
+
+func prepareTurnTimeout(ctx context.Context, opts RunOptions) (context.Context, RunOptions, context.CancelFunc) {
+	eff := effectiveTurnTimeoutSec(opts.Bot.TimeoutSec, opts)
+	if eff <= 0 {
+		return ctx, opts, func() {}
+	}
+	opts.Bot.TimeoutSec = eff
+	idleBudget := time.Duration(eff) * time.Second
+	if eff < idleExtendMinTimeoutSec {
+		turnCtx, cancel := NewPausableTimeout(ctx, idleBudget)
+		return turnCtx, opts, cancel
+	}
+	maxBudget := idleBudget * 4
+	if capDur := time.Duration(maxTurnTimeoutCapSec) * time.Second; maxBudget < capDur {
+		maxBudget = capDur
+	}
+	turnCtx, cancel := NewIdlePausableTimeout(ctx, idleBudget, maxBudget)
+	touch := func() { TouchTurnTimeout(turnCtx) }
+	origText := opts.OnText
+	opts.OnText = func(chunk string) {
+		touch()
+		if origText != nil {
+			origText(chunk)
+		}
+	}
+	origThought := opts.OnThought
+	opts.OnThought = func(chunk string) {
+		touch()
+		if origThought != nil {
+			origThought(chunk)
+		}
+	}
+	origTool := opts.OnToolUse
+	opts.OnToolUse = func(toolName string) {
+		touch()
+		if origTool != nil {
+			origTool(toolName)
+		}
+	}
+	origPlan := opts.OnPlan
+	opts.OnPlan = func(plan PlanProgress) {
+		touch()
+		if origPlan != nil {
+			origPlan(plan)
+		}
+	}
+	return turnCtx, opts, cancel
 }
 
 func isTransientPoolEnvKey(key string) bool {

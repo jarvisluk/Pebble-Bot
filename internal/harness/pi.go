@@ -578,9 +578,9 @@ func (h *PiHarness) writePiMCPConfig(workspace string, opts RunOptions) error {
 
 func (h *PiHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, error) {
 	started := time.Now()
-	bot := opts.Bot
-	ctx, cancel := withTurnTimeout(ctx, bot.TimeoutSec, opts)
+	ctx, opts, cancel := prepareTurnTimeout(ctx, opts)
 	defer cancel()
+	bot := opts.Bot
 	var (
 		sessionID string
 		p         *piProc

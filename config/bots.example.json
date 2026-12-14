@@ -28,7 +28,7 @@
       "workspace": "./workspaces/assistant",
       "harness": "opencode",
       "autoApprove": true,
-      "timeoutSec": 300,
+      "timeoutSec": 1800,
       "schedules": [
         {
           "name": "morning-brief",
@@ -45,7 +45,7 @@
       "workspace": "./workspaces/researcher",
       "harness": "opencode",
       "autoApprove": true,
-      "timeoutSec": 600
+      "timeoutSec": 1800
     }
   ]
 }

@@ -1009,3 +1009,53 @@ func TestWorkspaceAntiSelfLimitationAndBalancedCoordinatorGuide(t *testing.T) {
 		t.Fatalf("PlatformInstructionsText missing tiered coordinator guidance:\n%s", plat)
 	}
 }
+
+func TestBotDefaultTimeoutAndInheritedPersistence(t *testing.T) {
+	root := t.TempDir()
+	cfgPath := filepath.Join(root, "config", "bots.json")
+	cfg := &HubConfig{
+		ProjectRoot: root,
+		ConfigPath:  cfgPath,
+		SharedDir:   filepath.Join(root, "workspaces", "_shared"),
+		StateFile:   filepath.Join(root, "state", "sessions.json"),
+		Bots: []BotConfig{
+			{ID: "forge", Name: "Forge", Workspace: filepath.Join(root, "workspaces", "forge")},
+			{ID: "custom", Name: "Custom", Workspace: filepath.Join(root, "workspaces", "custom"), TimeoutSec: 600},
+		},
+	}
+	NormalizeBot(&cfg.Bots[0], cfg)
+	NormalizeBot(&cfg.Bots[1], cfg)
+
+	if cfg.Bots[0].TimeoutSec != DefaultBotTimeoutSec || !cfg.Bots[0].TimeoutInherited {
+		t.Fatalf("expected default timeout %d (inherited=true), got %d (inherited=%v)", DefaultBotTimeoutSec, cfg.Bots[0].TimeoutSec, cfg.Bots[0].TimeoutInherited)
+	}
+	if cfg.Bots[1].TimeoutSec != 600 || cfg.Bots[1].TimeoutInherited {
+		t.Fatalf("expected custom timeout 600 (inherited=false), got %d (inherited=%v)", cfg.Bots[1].TimeoutSec, cfg.Bots[1].TimeoutInherited)
+	}
+
+	if _, err := SaveLocal(cfg); err != nil {
+		t.Fatalf("SaveLocal failed: %v", err)
+	}
+	raw, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatalf("read saved bots.json: %v", err)
+	}
+	var saved struct {
+		Bots []struct {
+			ID         string `json:"id"`
+			TimeoutSec int    `json:"timeoutSec"`
+		} `json:"bots"`
+	}
+	if err := json.Unmarshal(raw, &saved); err != nil {
+		t.Fatalf("unmarshal saved bots.json: %v", err)
+	}
+	if len(saved.Bots) != 2 {
+		t.Fatalf("saved bots len = %d, want 2", len(saved.Bots))
+	}
+	if saved.Bots[0].TimeoutSec != 0 {
+		t.Fatalf("inherited timeout must not be persisted to bots.json, got %d", saved.Bots[0].TimeoutSec)
+	}
+	if saved.Bots[1].TimeoutSec != 600 {
+		t.Fatalf("explicit timeout must be persisted to bots.json, got %d", saved.Bots[1].TimeoutSec)
+	}
+}

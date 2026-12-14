@@ -60,6 +60,9 @@ const (
 	DefaultRoutineWatchTimeoutSec = 30
 	MinRoutineWatchTimeoutSec     = 1
 	MaxRoutineWatchTimeoutSec     = 300
+
+	DefaultBotTimeoutSec       = 1800
+	LegacyDefaultBotTimeoutSec = 300
 )
 
 type ScheduleConfig struct {
@@ -160,6 +163,7 @@ type BotConfig struct {
 	PermissionMode        string                `json:"permissionMode,omitempty"`
 	WorkspaceSandbox      bool                  `json:"workspaceSandbox,omitempty"`
 	TimeoutSec            int                   `json:"timeoutSec,omitempty"`
+	TimeoutInherited      bool                  `json:"-"`
 	PrivateSessions       bool                  `json:"privateSessions,omitempty"`
 	DesktopTarget         string                `json:"desktopTarget,omitempty"`
 	ProjectTarget         string                `json:"projectTarget,omitempty"`
