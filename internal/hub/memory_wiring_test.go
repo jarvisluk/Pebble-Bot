@@ -447,8 +447,8 @@ func TestMemoryDreamAndFlushRequireDreamModelForAutoRuns(t *testing.T) {
 	}
 
 	resSkip, err := h.RunMemoryDream(context.Background(), "a", false)
-	if err != nil || len(resSkip) != 1 || !resSkip[0].Skipped || !strings.Contains(resSkip[0].Reason, "dream model") {
-		t.Fatalf("expected non-forced dream skip without dreamModel, got %+v err=%v", resSkip, err)
+	if err != nil || len(resSkip) != 1 || !resSkip[0].Skipped || !strings.Contains(resSkip[0].Reason, "background model") {
+		t.Fatalf("expected non-forced dream skip without backgroundModel, got %+v err=%v", resSkip, err)
 	}
 
 	mu.Lock()

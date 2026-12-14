@@ -51,9 +51,10 @@ type settingsBody struct {
 	DefaultModel           *string                      `json:"defaultModel,omitempty"`
 	DefaultModels         map[string]string            `json:"defaultModels,omitempty"`
 	DefaultModelsPatch    map[string]string            `json:"defaultModelsPatch,omitempty"`
-	DesktopHarness        *string                      `json:"desktopHarness,omitempty"`
-	DesktopModel          *string                      `json:"desktopModel,omitempty"`
-	SharedUserMD          *string                      `json:"sharedUserMd,omitempty"`
+	DesktopHarness        *string                         `json:"desktopHarness,omitempty"`
+	DesktopModel          *string                         `json:"desktopModel,omitempty"`
+	BackgroundModel       *hub.BackgroundModelConfigPatch `json:"backgroundModel,omitempty"`
+	SharedUserMD          *string                         `json:"sharedUserMd,omitempty"`
 	OnboardingCompleted   *bool                        `json:"onboardingCompleted,omitempty"`
 	Memory                *hub.MemoryConfigPatch       `json:"memory,omitempty"`
 	SessionContext        *settingsSessionContextPatch `json:"sessionContext,omitempty"`
@@ -101,6 +102,7 @@ func (s *HTTPServer) handleSettings(w http.ResponseWriter, r *http.Request) {
 		"primaryBotId":           s.hub.PrimaryBotID(),
 		"desktopHarness":        deskHarness,
 		"desktopModel":          deskModel,
+		"backgroundModel":       s.hub.BackgroundModelConfig(),
 		"defaultHarness":         s.hub.DefaultHarness(),
 		"defaultPermissionMode":  s.hub.DefaultPermissionMode(),
 		"defaultRunningSendMode": s.hub.DefaultRunningSendMode(),
@@ -248,6 +250,12 @@ func (s *HTTPServer) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if body.BackgroundModel != nil {
+		if err := s.hub.ValidateBackgroundModelPatch(*body.BackgroundModel); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+	}
 	if body.Memory != nil {
 		if err := s.hub.ValidateMemoryConfigPatch(*body.Memory); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
@@ -387,6 +395,12 @@ func (s *HTTPServer) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if body.BackgroundModel != nil {
+		if err := s.hub.SetBackgroundModelConfig(*body.BackgroundModel); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+	}
 	if body.DefaultHarness != nil {
 		if err := s.hub.SetDefaultHarness(*body.DefaultHarness); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
@@ -448,6 +462,24 @@ func (s *HTTPServer) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	s.handleSettings(w, r)
+}
+
+func (s *HTTPServer) handleTestBackgroundModel(w http.ResponseWriter, r *http.Request) {
+	var patch *hub.BackgroundModelConfigPatch
+	if r.Body != nil && r.ContentLength != 0 {
+		var body hub.BackgroundModelConfigPatch
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
+			return
+		}
+		if body.Provider != nil || body.Harness != nil || body.Model != nil || body.BaseURL != nil || body.APIKey != nil || body.ClearAPIKey != nil {
+			patch = &body
+		}
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 35*time.Second)
+	defer cancel()
+	res := s.hub.TestBackgroundModel(ctx, patch)
+	writeJSON(w, http.StatusOK, res)
 }
 
 func (s *HTTPServer) handleHarnessInstallStart(w http.ResponseWriter, r *http.Request) {

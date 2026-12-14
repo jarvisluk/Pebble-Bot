@@ -61,6 +61,13 @@ func runSettingsCmd(ctx context.Context, args []string, cwd string, stdout, stde
 		clearDeskHarness := fs.Bool("clear-desktop-harness", false, "clear desktop worker harness")
 		deskModel := fs.String("desktop-model", "", "desktop worker model")
 		clearDeskModel := fs.Bool("clear-desktop-model", false, "clear desktop worker model")
+		bgProvider := fs.String("background-provider", "", "background task model provider (harness|openai)")
+		bgHarness := fs.String("background-harness", "", "background task model harness")
+		bgModel := fs.String("background-model", "", "background task model ID")
+		clearBgModel := fs.Bool("clear-background-model", false, "clear background task model configuration")
+		bgBaseURL := fs.String("background-base-url", "", "background task OpenAI-compatible API base URL")
+		bgAPIKey := fs.String("background-api-key", "", "background task OpenAI-compatible API key")
+		clearBgAPIKey := fs.Bool("clear-background-api-key", false, "clear background task OpenAI-compatible API key")
 		sharedUserMD := fs.String("shared-user-md", "", "shared _shared/USER.md markdown content")
 		sharedUserMDFile := fs.String("shared-user-md-file", "", "path to markdown file for _shared/USER.md")
 		autoRotate := fs.Bool("auto-rotate", false, "enable cache-aware automatic session rotation")
@@ -165,6 +172,39 @@ func runSettingsCmd(ctx context.Context, args []string, cwd string, stdout, stde
 			payload["desktopModel"] = v
 		} else if *clearDeskModel {
 			payload["desktopModel"] = ""
+		}
+
+		bgPayload := map[string]any{}
+		if *clearBgModel {
+			bgPayload["provider"] = "harness"
+			bgPayload["harness"] = ""
+			bgPayload["model"] = ""
+			bgPayload["baseUrl"] = ""
+			bgPayload["clearApiKey"] = true
+		} else {
+			if visited["background-provider"] {
+				bgPayload["provider"] = strings.TrimSpace(*bgProvider)
+			}
+			if visited["background-harness"] {
+				bgPayload["harness"] = strings.TrimSpace(*bgHarness)
+			}
+			if visited["background-model"] {
+				bgPayload["model"] = strings.TrimSpace(*bgModel)
+			}
+			if visited["background-base-url"] {
+				bgPayload["baseUrl"] = strings.TrimSpace(*bgBaseURL)
+			}
+			if visited["background-api-key"] && *clearBgAPIKey {
+				return errors.New("cannot specify both --background-api-key and --clear-background-api-key")
+			}
+			if visited["background-api-key"] {
+				bgPayload["apiKey"] = strings.TrimSpace(*bgAPIKey)
+			} else if *clearBgAPIKey {
+				bgPayload["clearApiKey"] = true
+			}
+		}
+		if len(bgPayload) > 0 {
+			payload["backgroundModel"] = bgPayload
 		}
 
 		if visited["default-running-send-mode"] {

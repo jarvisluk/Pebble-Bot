@@ -14,6 +14,7 @@ import { translate } from '../../lib/i18n';
 import { BotAvatar } from '../BotAvatar';
 import { HarnessIcon } from '../HarnessIcon';
 import { ModelPickerField } from '../ModelPickerField';
+import { BackgroundModelCard, type BackgroundModelDraft } from './BackgroundModelCard';
 
 interface ModelsTabProps {
   active: boolean;
@@ -55,11 +56,20 @@ export const ModelsTab: React.FC<ModelsTabProps> = ({
   const [defaultHarness, setDefaultHarness] = useState('');
   const [defaultPermMode, setDefaultPermMode] = useState<PermissionMode>('auto');
   const [defaultModel, setDefaultModel] = useState('');
+  const [bgDraft, setBgDraft] = useState<BackgroundModelDraft>({
+    provider: 'harness',
+    harness: '',
+    model: '',
+    baseUrl: '',
+    apiKey: '',
+    clearApiKey: false,
+  });
   const [botDrafts, setBotDrafts] = useState<Record<string, { harness: string; model: string }>>({});
   const [touchedFields, setTouchedFields] = useState({
     defaultHarness: false,
     defaultPermMode: false,
     defaultModel: false,
+    backgroundModel: false,
   });
   const [touchedBots, setTouchedBots] = useState<Set<string>>(() => new Set());
   const [err, setErr] = useState('');
@@ -105,19 +115,39 @@ export const ModelsTab: React.FC<ModelsTabProps> = ({
         model: (b.modelInherited ? '' : b.model || '').trim(),
       };
     }
+    const bgCfg = settings?.backgroundModel;
+    const bgBase: BackgroundModelDraft = {
+      provider: bgCfg?.provider === 'openai' ? 'openai' : 'harness',
+      harness: (bgCfg?.harness || '').trim(),
+      model: (bgCfg?.model || '').trim(),
+      baseUrl: (bgCfg?.baseUrl || '').trim(),
+      apiKey: '',
+      clearApiKey: false,
+    };
     return {
       defaultHarness: dh,
       defaultPermMode: clampPermissionMode(settings?.defaultPermissionMode || 'auto', ALL_PERMISSION_MODES),
       defaultModel: dm,
+      bg: bgBase,
       bots: botMap,
     };
   }, [settings, bots]);
+
+  const isBgDirty =
+    touchedFields.backgroundModel &&
+    (bgDraft.provider !== baseline.bg.provider ||
+      bgDraft.harness.trim() !== baseline.bg.harness ||
+      bgDraft.model.trim() !== baseline.bg.model ||
+      bgDraft.baseUrl.trim() !== baseline.bg.baseUrl ||
+      bgDraft.apiKey.trim() !== '' ||
+      bgDraft.clearApiKey);
 
   const isDirty = useMemo(() => {
     if (!settings) return false;
     if (touchedFields.defaultHarness && defaultHarness !== baseline.defaultHarness) return true;
     if (touchedFields.defaultPermMode && defaultPermMode !== baseline.defaultPermMode) return true;
     if (touchedFields.defaultModel && defaultModel.trim() !== baseline.defaultModel) return true;
+    if (isBgDirty) return true;
     for (const b of bots) {
       if (!touchedBots.has(b.id)) continue;
       const cur = botDrafts[b.id];
@@ -133,6 +163,7 @@ export const ModelsTab: React.FC<ModelsTabProps> = ({
     defaultHarness,
     defaultPermMode,
     defaultModel,
+    isBgDirty,
     botDrafts,
     baseline,
     bots,
@@ -154,11 +185,13 @@ export const ModelsTab: React.FC<ModelsTabProps> = ({
       defaultHarness: false,
       defaultPermMode: false,
       defaultModel: false,
+      backgroundModel: false,
     });
     setTouchedBots(new Set());
     setDefaultHarness(baseline.defaultHarness);
     setDefaultPermMode(baseline.defaultPermMode);
     setDefaultModel(baseline.defaultModel);
+    setBgDraft({ ...baseline.bg });
     setBotDrafts({ ...baseline.bots });
     setErr('');
   }, [baseline]);
@@ -168,6 +201,7 @@ export const ModelsTab: React.FC<ModelsTabProps> = ({
     if (!touchedFields.defaultHarness) setDefaultHarness(baseline.defaultHarness);
     if (!touchedFields.defaultPermMode) setDefaultPermMode(baseline.defaultPermMode);
     if (!touchedFields.defaultModel) setDefaultModel(baseline.defaultModel);
+    if (!touchedFields.backgroundModel) setBgDraft({ ...baseline.bg });
   }, [settings, baseline, touchedFields]);
 
   useEffect(() => {
@@ -208,7 +242,7 @@ export const ModelsTab: React.FC<ModelsTabProps> = ({
       const harnessChanged = touchedFields.defaultHarness && defaultHarness !== baseline.defaultHarness;
       const permModeChanged = touchedFields.defaultPermMode && defaultPermMode !== baseline.defaultPermMode;
       const modelChanged = touchedFields.defaultModel && general !== baseline.defaultModel;
-      const defaultsChanged = harnessChanged || permModeChanged || modelChanged;
+      const defaultsChanged = harnessChanged || permModeChanged || modelChanged || isBgDirty;
       let sentModelUpdate = modelChanged;
 
       if (defaultsChanged) {
@@ -226,6 +260,20 @@ export const ModelsTab: React.FC<ModelsTabProps> = ({
         }
         if (modelChanged || body.defaultModelsPatch) {
           body.defaultModel = general;
+        }
+        if (isBgDirty) {
+          const bgBody: Record<string, unknown> = {
+            provider: bgDraft.provider,
+            harness: bgDraft.provider === 'harness' ? bgDraft.harness.trim() : '',
+            model: bgDraft.model.trim(),
+            baseUrl: bgDraft.provider === 'openai' ? bgDraft.baseUrl.trim() : '',
+          };
+          if (bgDraft.clearApiKey) {
+            bgBody.clearApiKey = true;
+          } else if (bgDraft.apiKey.trim()) {
+            bgBody.apiKey = bgDraft.apiKey.trim();
+          }
+          body.backgroundModel = bgBody;
         }
         if (Object.keys(body).length > 0) {
           const next = await api<SettingsData>('/api/settings', {
@@ -252,6 +300,7 @@ export const ModelsTab: React.FC<ModelsTabProps> = ({
         defaultHarness: false,
         defaultPermMode: false,
         defaultModel: false,
+        backgroundModel: false,
       });
       setTouchedBots(new Set());
       onToast(t('saved'));
@@ -274,6 +323,8 @@ export const ModelsTab: React.FC<ModelsTabProps> = ({
     baseline,
     defaultHarness,
     defaultPermMode,
+    isBgDirty,
+    bgDraft,
     touchedFields,
     touchedBots,
     settings?.defaultModels,
@@ -654,6 +705,22 @@ export const ModelsTab: React.FC<ModelsTabProps> = ({
         </section>
         <p className="set-group-ft">{t('permDefaultModeDesc')}</p>
       </div>
+
+      <BackgroundModelCard
+        settings={settings}
+        draft={bgDraft}
+        installedHarnesses={installedHarnesses}
+        defaultHarness={defaultHarness}
+        models={models}
+        modelNames={modelNames}
+        lang={lang}
+        onChange={(next) => {
+          setTouchedFields((prev) => ({ ...prev, backgroundModel: true }));
+          setBgDraft(next);
+        }}
+        onLoadModels={onLoadModels}
+        onToast={onToast}
+      />
 
       <div className="set-group">
         <div className="set-group-hd">

@@ -476,6 +476,28 @@ func ValidateMemoryConfig(m *MemoryConfig) error {
 	return nil
 }
 
+func ValidateBackgroundModelConfig(b *BackgroundModelConfig) error {
+	if b == nil {
+		return nil
+	}
+	provider := strings.ToLower(strings.TrimSpace(b.Provider))
+	if provider != "" && provider != BackgroundModelProviderHarness && provider != BackgroundModelProviderOpenAI {
+		return fmt.Errorf("invalid backgroundModel provider %q (expected harness or openai)", b.Provider)
+	}
+	if base := strings.TrimSpace(b.BaseURL); base != "" && !ContainsEnvRef(base) {
+		u, err := url.ParseRequestURI(base)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			return fmt.Errorf("invalid backgroundModel baseUrl %q (expected http:// or https:// URL)", b.BaseURL)
+		}
+	}
+	if m := strings.TrimSpace(b.Model); m != "" && !ContainsEnvRef(m) {
+		if err := ValidateModelID(m); err != nil {
+			return fmt.Errorf("invalid backgroundModel model: %w", err)
+		}
+	}
+	return nil
+}
+
 func ValidateSessionContextConfig(sc *SessionContextConfig) error {
 	if sc == nil {
 		return nil

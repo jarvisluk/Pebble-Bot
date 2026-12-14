@@ -813,10 +813,35 @@ data class TrashedBotsResp(
 )
 
 @Serializable
+data class BackgroundModelConfig(
+    val provider: String = "harness",
+    val harness: String? = null,
+    val model: String? = null,
+    val baseUrl: String? = null,
+    val hasApiKey: Boolean = false,
+    val apiKeyEnvRef: String? = null,
+    val configured: Boolean = false,
+    val effectiveLabel: String? = null,
+    val legacyDreamModel: String? = null,
+)
+
+@Serializable
+data class BackgroundModelTestResp(
+    val ok: Boolean = false,
+    val provider: String? = null,
+    val harness: String? = null,
+    val model: String? = null,
+    val reply: String? = null,
+    val latencyMs: Long? = null,
+    val error: String? = null,
+)
+
+@Serializable
 data class SettingsData(
     val primaryBotId: String? = null,
     val desktopHarness: String? = null,
     val desktopModel: String? = null,
+    val backgroundModel: BackgroundModelConfig? = null,
     val desktop: DesktopSharingSettings? = null,
     val defaultHarness: String? = null,
     val defaultPermissionMode: String? = null,

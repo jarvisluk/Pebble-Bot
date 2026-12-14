@@ -192,7 +192,7 @@ func (h *Hub) SetMemoryConfig(patch MemoryConfigPatch) error {
 
 	h.cfg.Memory = nextExpanded
 	memStore := h.memory
-	engineCfg := buildMemoryEngineConfig(nextExpanded, "")
+	engineCfg := buildMemoryEngineConfigWithDreamLabel(nextExpanded, "", formatBackgroundEffectiveLabel(h.resolveBackgroundTargetLocked(nil)))
 	h.lanesMu.Unlock()
 
 	if publishEmb != nil {

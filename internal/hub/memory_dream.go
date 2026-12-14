@@ -48,8 +48,8 @@ func (h *Hub) RunMemoryDream(ctx context.Context, botID string, force bool) ([]D
 
 	h.lanesMu.RLock()
 	memCfg := h.cfg.Memory
+	bgConfigured := h.resolveBackgroundTargetLocked(nil).configured
 	h.lanesMu.RUnlock()
-	dreamModel := memCfg.EffectiveDreamModel()
 	minNew := memCfg.EffectiveDreamMinNewMessages()
 
 	results := make([]DreamRunResult, 0, len(targets))
@@ -57,25 +57,16 @@ func (h *Hub) RunMemoryDream(ctx context.Context, botID string, force bool) ([]D
 		if err := ctx.Err(); err != nil {
 			return results, err
 		}
-		results = append(results, h.runDreamForBot(ctx, bot, dreamModel, minNew, force))
+		results = append(results, h.runDreamForBot(ctx, bot, bgConfigured, minNew, force))
 	}
 	return results, nil
 }
 
-func (h *Hub) memoryDreamModel() string {
-	h.lanesMu.RLock()
-	defer h.lanesMu.RUnlock()
-	if h.cfg == nil {
-		return ""
-	}
-	return h.cfg.Memory.EffectiveDreamModel()
-}
-
-func (h *Hub) runDreamForBot(ctx context.Context, bot config.BotConfig, dreamModel string, minNew int, force bool) DreamRunResult {
+func (h *Hub) runDreamForBot(ctx context.Context, bot config.BotConfig, bgConfigured bool, minNew int, force bool) DreamRunResult {
 	res := DreamRunResult{BotID: bot.ID}
-	if !force && strings.TrimSpace(dreamModel) == "" {
+	if !force && !bgConfigured {
 		res.Skipped = true
-		res.Reason = "dream model not configured"
+		res.Reason = "background model not configured"
 		return res
 	}
 	h.dreamMu.Lock()
@@ -126,18 +117,37 @@ func (h *Hub) runDreamForBot(ctx context.Context, bot config.BotConfig, dreamMod
 		MaxIndexLines:   memory.BotIndexMaxLines,
 	})
 
-	turnRes, err := h.RunIsolated(ctx, bot.ID, prompt, IsolatedOptions{
-		Source:         "memory_dream",
-		Model:          dreamModel,
-		PermissionMode: config.PermissionModePlan,
-		TimeoutSec:     180,
-		TextOnly:       true,
-	})
-	if err != nil {
-		res.Error = err.Error()
-		return res
+	var outputText string
+	if bgConfigured {
+		bgRes, err := h.RunBackgroundTask(ctx, BackgroundRunOptions{
+			Kind:       BgTaskMemoryDream,
+			BotID:      bot.ID,
+			Prompt:     prompt,
+			TimeoutSec: 180,
+		})
+		if err != nil {
+			res.Error = err.Error()
+			return res
+		}
+		if bgRes != nil {
+			outputText = bgRes.Text
+		}
+	} else {
+		turnRes, err := h.RunIsolated(ctx, bot.ID, prompt, IsolatedOptions{
+			Source:         "memory_dream",
+			PermissionMode: config.PermissionModePlan,
+			TimeoutSec:     180,
+			TextOnly:       true,
+		})
+		if err != nil {
+			res.Error = err.Error()
+			return res
+		}
+		if turnRes != nil {
+			outputText = turnRes.Text
+		}
 	}
-	plan, err := memory.ParseDreamPlan(turnRes.Text)
+	plan, err := memory.ParseDreamPlan(outputText)
 	if err != nil {
 		res.Error = err.Error()
 		return res
@@ -337,7 +347,7 @@ func (h *Hub) collectDismissedHints(botID string) []string {
 }
 
 func (h *Hub) triggerSessionFlushAsync(botID, sessionID, reason string) {
-	if h.memory == nil || h.store == nil || !h.memoryDreamEnabled() || h.memoryDreamModel() == "" {
+	if h.memory == nil || h.store == nil || !h.memoryDreamEnabled() || !h.BackgroundModelConfigured() {
 		return
 	}
 	h.closeMu.Lock()
@@ -378,26 +388,24 @@ func (h *Hub) triggerSessionFlushAsync(botID, sessionID, reason string) {
 			return
 		}
 
-		dreamModel := h.memoryDreamModel()
-		if dreamModel == "" {
+		if !h.BackgroundModelConfigured() {
 			return
 		}
 
 		prompt := memory.BuildFlushPrompt(botID, reason, strings.Join(lines, "\n"))
-		turnRes, err := h.RunIsolated(ctx, botID, prompt, IsolatedOptions{
-			Source:         "memory_flush",
-			Model:          dreamModel,
-			PermissionMode: config.PermissionModePlan,
-			TimeoutSec:     60,
-			TextOnly:       true,
+		bgRes, err := h.RunBackgroundTask(ctx, BackgroundRunOptions{
+			Kind:       BgTaskSessionFlush,
+			BotID:      botID,
+			Prompt:     prompt,
+			TimeoutSec: 60,
 		})
-		if err != nil || turnRes == nil {
+		if err != nil || bgRes == nil {
 			if err != nil && ctx.Err() == nil {
 				log.Printf("[memory] session flush for %s (%s) failed: %v", botID, reason, err)
 			}
 			return
 		}
-		if _, err := h.memory.ApplyFlushNote(ctx, memory.ScopeBot, botID, turnRes.Text, time.Now()); err != nil && ctx.Err() == nil {
+		if _, err := h.memory.ApplyFlushNote(ctx, memory.ScopeBot, botID, bgRes.Text, time.Now()); err != nil && ctx.Err() == nil {
 			log.Printf("[memory] apply flush note for %s (%s) failed: %v", botID, reason, err)
 		}
 	}()

@@ -134,9 +134,10 @@ func (s *Scheduler) executeMemoryDream(ctx context.Context, scheduledAt time.Tim
 	defer s.finishRun(memoryDreamJobKey)
 
 	memCfg := s.hub.MemoryConfig()
-	if !memCfg.Enabled || !memCfg.Dream.Enabled || strings.TrimSpace(memCfg.Dream.Model) == "" {
+	if !memCfg.Enabled || !memCfg.Dream.Enabled || !s.hub.BackgroundModelConfigured() {
 		return false, nil
 	}
+	bgModelLabel := s.hub.BackgroundModelEffectiveLabel()
 
 	slotAt := scheduledAt
 	if slotAt.IsZero() {
@@ -187,7 +188,7 @@ func (s *Scheduler) executeMemoryDream(ctx context.Context, scheduledAt time.Tim
 		Trigger:     "schedule",
 		Status:      status,
 		Delivery:    config.RoutineDeliveryNone,
-		Model:       memCfg.Dream.Model,
+		Model:       bgModelLabel,
 		Output:      strings.Join(summaries, "\n"),
 		Error:       errStr,
 		DurationMs:  finished.Sub(started).Milliseconds(),

@@ -2,7 +2,7 @@ import SwiftUI
 
 struct SettingsMemoryTab: View {
     @Environment(HubStore.self) var hub
-    @Environment(Router.self) private var router
+    @Environment(Router.self) var router
     @Environment(\.palette) var p
 
     @Binding var error: String
@@ -26,7 +26,6 @@ struct SettingsMemoryTab: View {
     @State var cfgDisableClaudeAuto = false
     @State var cfgDreamEnabled = false
     @State var cfgDreamDailyAt = "03:00"
-    @State var cfgDreamModel = ""
     @State var cfgDreamMinMsgs = ""
     @State var cfgEmbedMode = "off"
     @State var cfgEmbedLocalModel = "embeddinggemma-300m"

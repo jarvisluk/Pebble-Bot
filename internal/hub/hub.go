@@ -240,6 +240,7 @@ type Hub struct {
 	bgCtx       context.Context
 	bgCancel    context.CancelCauseFunc
 	bgWG        sync.WaitGroup
+	bgModelSem  chan struct{}
 	dreamMu     sync.Mutex
 	dreamActive map[string]bool
 
@@ -450,6 +451,7 @@ func NewWithOptions(cfg *config.HubConfig, store *state.Store, messages *state.M
 		localDeskPool:            desktop.NewEnginePool(deskCfg),
 		bgCtx:                    bgCtx,
 		bgCancel:                 bgCancel,
+		bgModelSem:               make(chan struct{}, 2),
 		dreamActive:              make(map[string]bool),
 		lanes:                    make(map[string]*botLane, len(cfg.Bots)),
 		order:                    make([]string, 0, len(cfg.Bots)),
@@ -538,6 +540,9 @@ func NewWithOptions(cfg *config.HubConfig, store *state.Store, messages *state.M
 	h.cacheProber = cachewindow.NewProber(h.probeRunner)
 	if h.memory != nil {
 		h.memory.SetMeshEmbedRouter(newHubMeshEmbedRouter(h))
+		if lbl := h.BackgroundModelEffectiveLabel(); lbl != "" {
+			h.memory.UpdateConfig(buildMemoryEngineConfigWithDreamLabel(cfg.Memory, localEmbedDir, lbl))
+		}
 		if h.memory.LocalLlama() != nil {
 			h.memory.LocalLlama().SetOnChange(func(st memory.LocalEmbedStatus) {
 				h.broadcast(Event{

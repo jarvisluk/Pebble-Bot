@@ -510,6 +510,30 @@ export interface DesktopSharingSettings {
   allowPeerControl: boolean;
 }
 
+export type BackgroundModelProvider = 'harness' | 'openai';
+
+export interface BackgroundModelConfig {
+  provider: BackgroundModelProvider;
+  harness?: string;
+  model?: string;
+  baseUrl?: string;
+  hasApiKey?: boolean;
+  apiKeyEnvRef?: string;
+  configured?: boolean;
+  effectiveLabel?: string;
+  legacyDreamModel?: string;
+}
+
+export interface BackgroundModelTestResult {
+  ok: boolean;
+  provider?: string;
+  harness?: string;
+  model?: string;
+  reply?: string;
+  latencyMs?: number;
+  error?: string;
+}
+
 export interface SettingsData {
   primaryBotId?: string;
   onboarding?: {
@@ -526,6 +550,7 @@ export interface SettingsData {
   sessionContext?: SessionContextConfig;
   desktopHarness?: string;
   desktopModel?: string;
+  backgroundModel?: BackgroundModelConfig;
   canResetDesktopMode?: boolean;
   node?: NodeSettings;
   desktop?: DesktopSharingSettings;

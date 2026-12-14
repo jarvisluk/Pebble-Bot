@@ -53,7 +53,15 @@ func mapMemoryCoexistence(m *config.MemoryConfig) string {
 }
 
 func buildMemoryEngineConfig(m *config.MemoryConfig, localEmbedDir string) memory.Config {
+	return buildMemoryEngineConfigWithDreamLabel(m, localEmbedDir, "")
+}
+
+func buildMemoryEngineConfigWithDreamLabel(m *config.MemoryConfig, localEmbedDir, effectiveDreamLabel string) memory.Config {
 	emb := m.EffectiveEmbedding()
+	dreamModel := strings.TrimSpace(effectiveDreamLabel)
+	if dreamModel == "" {
+		dreamModel = m.EffectiveDreamModel()
+	}
 	return memory.Config{
 		Coexistence: mapMemoryCoexistence(m),
 		Semantic: memory.EmbeddingConfig{
@@ -68,7 +76,7 @@ func buildMemoryEngineConfig(m *config.MemoryConfig, localEmbedDir string) memor
 		},
 		SnapshotMaxChars: m.EffectiveSnapshotMaxChars(),
 		DreamEnabled:     m.DreamEnabled(),
-		DreamModel:       m.EffectiveDreamModel(),
+		DreamModel:       dreamModel,
 		LocalEmbedDir:    localEmbedDir,
 	}
 }

@@ -233,7 +233,7 @@ func (h *Hub) ReconcileMeshEmbeddingPolicy() bool {
 	}
 
 	memStore := h.memory
-	engineCfg := buildMemoryEngineConfig(h.cfg.Memory, "")
+	engineCfg := buildMemoryEngineConfigWithDreamLabel(h.cfg.Memory, "", formatBackgroundEffectiveLabel(h.resolveBackgroundTargetLocked(nil)))
 	changedFields := !meshEmbeddingPolicyFieldsEqual(curPol, evPol)
 	h.lanesMu.Unlock()
 

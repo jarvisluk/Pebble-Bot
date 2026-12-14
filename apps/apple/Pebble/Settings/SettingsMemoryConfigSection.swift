@@ -63,17 +63,23 @@ extension SettingsMemoryTab {
                     TextField(hub.t("memDreamDailyAt"), text: cfgBinding($cfgDreamDailyAt), prompt: Text(hub.t("memDreamDailyAtPh")))
                         .monoInput()
                 }
-                HubFormField(label: hub.t("memDreamModel")) {
-                    let memHarnesses = installedHarnessList(from: hub)
-                    let memDefHarness = hub.settings?.defaultHarness ?? memHarnesses.first?.id ?? ""
-                    GlobalModelFieldRow(
-                        title: hub.t("memDreamModel"),
-                        defaultHarness: memDefHarness,
-                        harnesses: memHarnesses,
-                        text: cfgBinding($cfgDreamModel),
-                        placeholder: hub.t("memDreamModelPh"),
-                        onError: { error = $0 }
-                    )
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(hub.t("bgModelSection"))
+                            .font(AppFont.font(.caption))
+                            .foregroundStyle(.secondary)
+                        let effLabel = (hub.settings?.backgroundModel?.effectiveLabel ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                        Text(effLabel.isEmpty ? hub.t("bgModelNotConfigured") : effLabel)
+                            .font(AppFont.font(.secondary, design: effLabel.isEmpty ? .default : .monospaced))
+                            .foregroundStyle(effLabel.isEmpty ? p.mute : p.text)
+                            .lineLimit(2)
+                    }
+                    Spacer(minLength: 8)
+                    Button(hub.t("bgModelOpenModelsSettings")) {
+                        router.selectSettingsTab(.models)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(platformControlSize)
                 }
                 HubInlineField(label: hub.t("memDreamMinMsgs")) {
                     TextField(hub.t("memDreamMinMsgs"), text: cfgBinding($cfgDreamMinMsgs), prompt: Text(hub.t("memDreamMinMsgsPh")))
@@ -686,7 +692,6 @@ extension SettingsMemoryTab {
         if cfgDreamEnabled != (cfg?.dream?.enabled ?? false) { return true }
         let serverDailyAt = (cfg?.dream?.dailyAt ?? "").isEmpty ? "03:00" : (cfg?.dream?.dailyAt ?? "03:00")
         if cfgDreamDailyAt != serverDailyAt { return true }
-        if cfgDreamModel != (cfg?.dream?.model ?? "") { return true }
         let serverMinMsgs = (cfg?.dream?.minNewMessages ?? 0) > 0 ? "\(cfg!.dream!.minNewMessages!)" : ""
         if cfgDreamMinMsgs != serverMinMsgs { return true }
         let serverIdleInt = cfg?.embedding?.idleTimeoutSec ?? effectiveLocalEmbed?.idleTimeoutSec ?? 300
@@ -718,7 +723,6 @@ extension SettingsMemoryTab {
         cfgDisableClaudeAuto = cfg?.disableClaudeAutoMemory ?? false
         cfgDreamEnabled = cfg?.dream?.enabled ?? false
         cfgDreamDailyAt = (cfg?.dream?.dailyAt ?? "").isEmpty ? "03:00" : (cfg?.dream?.dailyAt ?? "03:00")
-        cfgDreamModel = cfg?.dream?.model ?? ""
         if let mins = cfg?.dream?.minNewMessages, mins > 0 {
             cfgDreamMinMsgs = "\(mins)"
         } else {
@@ -757,7 +761,6 @@ extension SettingsMemoryTab {
         var dreamObj: [String: Any] = [
             "enabled": cfgDreamEnabled,
             "dailyAt": cfgDreamDailyAt.trimmingCharacters(in: .whitespacesAndNewlines),
-            "model": cfgDreamModel.trimmingCharacters(in: .whitespacesAndNewlines),
         ]
         if let n = Int(cfgDreamMinMsgs.trimmingCharacters(in: .whitespacesAndNewlines)), n > 0 {
             dreamObj["minNewMessages"] = n

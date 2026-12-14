@@ -106,6 +106,7 @@ type PortableBundle struct {
 	PrimaryBotID        string                   `json:"primaryBotId,omitempty"`
 	PrimaryBotUpdatedAt string                   `json:"primaryBotUpdatedAt,omitempty"`
 	Memory              *PortableMemoryConfig    `json:"memory,omitempty"`
+	BackgroundModel     *BackgroundModelConfig   `json:"backgroundModel,omitempty"`
 	MeshSchedule        *PortableMeshSchedule    `json:"meshSchedule,omitempty"`
 	Projects            []project.ProjectConfig  `json:"projects,omitempty"`
 	DeletedProjects     []PortableDeletedProject `json:"deletedProjects,omitempty"`
@@ -248,6 +249,7 @@ func ExportPortableWithOptions(cfg *HubConfig, sourceHost string, opts PortableE
 		PrimaryBotID:        strings.TrimSpace(cfg.PrimaryBotID),
 		PrimaryBotUpdatedAt: strings.TrimSpace(opts.PrimaryBotUpdatedAt),
 		Memory:              exportPortableMemory(cfg.Memory),
+		BackgroundModel:     exportPortableBackgroundModel(cfg.BackgroundModel),
 		MeshSchedule:        exportPortableMeshSchedule(cfg.Mesh),
 		Projects:            exportPortableProjects(cfg.Projects),
 		Bots:                make([]PortableBotConfig, 0, len(cfg.Bots)),
@@ -537,6 +539,47 @@ func exportPortableMemory(m *MemoryConfig) *PortableMemoryConfig {
 	return pm
 }
 
+func exportPortableBackgroundModel(b *BackgroundModelConfig) *BackgroundModelConfig {
+	if b == nil {
+		return nil
+	}
+	return &BackgroundModelConfig{
+		Provider: b.EffectiveProvider(),
+		Harness:  strings.TrimSpace(b.Harness),
+		Model:    strings.TrimSpace(b.Model),
+		BaseURL:  strings.TrimSpace(b.BaseURL),
+	}
+}
+
+func applyPortableBackgroundModel(dst, src *BackgroundModelConfig) (*BackgroundModelConfig, bool) {
+	if src == nil {
+		return dst, false
+	}
+	var existingKey, existingBase, existingModel string
+	if dst != nil {
+		existingKey = dst.APIKey
+		existingBase = dst.BaseURL
+		existingModel = dst.Model
+	}
+	next := &BackgroundModelConfig{
+		Provider: src.EffectiveProvider(),
+		Harness:  strings.TrimSpace(src.Harness),
+		Model:    strings.TrimSpace(src.Model),
+		BaseURL:  strings.TrimSpace(src.BaseURL),
+		APIKey:   existingKey,
+	}
+	if ContainsEnvRef(existingBase) {
+		next.BaseURL = existingBase
+	}
+	if ContainsEnvRef(existingModel) {
+		next.Model = existingModel
+	}
+	if dst != nil && *dst == *next {
+		return dst, false
+	}
+	return next, true
+}
+
 func applyPortableMemory(dst *MemoryConfig, src *PortableMemoryConfig) (*MemoryConfig, bool) {
 	if src == nil {
 		return dst, false
@@ -819,6 +862,12 @@ func ApplyPortableWithOptions(cfg *HubConfig, bundle PortableBundle, opts Portab
 			res.Changed = true
 		}
 	}
+	if bundle.BackgroundModel != nil {
+		if nextBG, bgChanged := applyPortableBackgroundModel(cfg.BackgroundModel, bundle.BackgroundModel); bgChanged {
+			cfg.BackgroundModel = nextBG
+			res.Changed = true
+		}
+	}
 
 	if bundle.MeshSchedule != nil {
 		if nextMesh, meshChanged := applyPortableMeshSchedule(cfg.Mesh, bundle.MeshSchedule); meshChanged {
@@ -853,6 +902,11 @@ func ApplyPortableWithOptions(cfg *HubConfig, bundle PortableBundle, opts Portab
 		if bundle.Memory != nil {
 			if nextMem, _ := applyPortableMemory(raw.Memory, bundle.Memory); nextMem != nil {
 				raw.Memory = nextMem
+			}
+		}
+		if bundle.BackgroundModel != nil {
+			if nextBG, _ := applyPortableBackgroundModel(raw.BackgroundModel, bundle.BackgroundModel); nextBG != nil {
+				raw.BackgroundModel = nextBG
 			}
 		}
 		if bundle.MeshSchedule != nil {
