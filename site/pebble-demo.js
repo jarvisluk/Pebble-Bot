@@ -1210,7 +1210,7 @@ export function initPebbleDemo(container, hooks) {
       const fd = new FormData(e.target);
       const name = String(fd.get('name') || '').trim();
       const tag = String(fd.get('tag') || '').trim();
-      const hid = String(fd.get('harness') || 'gemini');
+      const hid = String(fd.get('harness') || 'agy');
       if (!name) return;
       const h = HARNESS_CATALOG.find((x) => x.id === hid) || HARNESS_CATALOG[0];
       const newId = `bot-${Date.now()}`;

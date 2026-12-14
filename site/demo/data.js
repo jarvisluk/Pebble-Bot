@@ -8,30 +8,35 @@ export const PEBBLE_PALETTE = [
   '#c4605e',
 ];
 
-export const HARNESS_LOGOS = {
-  gemini:
-    '<svg viewBox="0 0 24 24" fill="none"><path d="M12 2c.35 5.15 4.85 9.65 10 10-5.15.35-9.65 4.85-10 10-.35-5.15-4.85-9.65-10-10 5.15-.35 9.65-4.85 10-10Z" fill="#4E86F5"/></svg>',
-  codex:
-    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.2a4.6 4.6 0 0 1 4.1 2.5 4.6 4.6 0 0 1 3.7 6.3 4.6 4.6 0 0 1-2.5 5.7 4.6 4.6 0 0 1-5.3 3.1 4.6 4.6 0 0 1-4.1-2.5 4.6 4.6 0 0 1-3.7-6.3 4.6 4.6 0 0 1 2.5-5.7A4.6 4.6 0 0 1 12 3.2Z"/><circle cx="12" cy="12" r="2.7"/></svg>',
-  opencode:
-    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="4"/><path d="m8 10 2.5 2L8 14m4.5 0H16"/></svg>',
-  agy:
-    '<svg viewBox="0 0 24 24" fill="none"><path d="M12 3 4.2 19.5h3.4l1.7-3.8h5.4l1.7 3.8h3.4L12 3Zm-1.4 9.7L12 9.4l1.4 3.3h-2.8Z" fill="#7E67F8"/><circle cx="18.5" cy="5.5" r="2" fill="#4E86F5"/></svg>',
-  dsh:
-    '<svg viewBox="0 0 24 24" fill="none"><path d="M4.5 13.8c0-4.2 3.5-7.3 8.1-7.3 3.7 0 6.7 2.1 7.4 5.2.3 1.3-.3 2.3-1.4 2.5-1.1.2-1.8-.4-2.4-.9-.9.9-2.2 1.5-3.9 1.5-1.6 0-2.8-.4-3.7-1.1-.5 1.1-.1 2.2.8 3-2.9-.1-4.9-1.1-4.9-2.9Z" fill="#4D6BFE"/><circle cx="14.6" cy="10.8" r="1.1" fill="#ffffff"/></svg>',
+export const HARNESS_ICONS = {
+  agy: { kind: 'img', src: 'assets/harnesses/agy.svg' },
+  codex: { kind: 'img', src: 'assets/harnesses/codex.svg' },
+  dsh: { kind: 'img', src: 'assets/harnesses/dsh.svg' },
+  opencode: {
+    kind: 'svg',
+    raw: '<svg fill="currentColor" fill-rule="evenodd" height="1em" style="flex:none;line-height:1" viewBox="0 0 24 24" width="1em" xmlns="http://www.w3.org/2000/svg"><path d="M16 6H8v12h8V6zm4 16H4V2h16v20z"></path></svg>',
+  },
+  grok: {
+    kind: 'svg',
+    raw: '<svg fill="currentColor" fill-rule="evenodd" height="1em" style="flex:none;line-height:1" viewBox="0 0 24 24" width="1em" xmlns="http://www.w3.org/2000/svg"><path d="M9.27 15.29l7.978-5.897c.391-.29.95-.177 1.137.272.98 2.369.542 5.215-1.41 7.169-1.951 1.954-4.667 2.382-7.149 1.406l-2.711 1.257c3.889 2.661 8.611 2.003 11.562-.953 2.341-2.344 3.066-5.539 2.388-8.42l.006.007c-.983-4.232.242-5.924 2.75-9.383.06-.082.12-.164.179-.248l-3.301 3.305v-.01L9.267 15.292M7.623 16.723c-2.792-2.67-2.31-6.801.071-9.184 1.761-1.763 4.647-2.483 7.166-1.425l2.705-1.25a7.808 7.808 0 00-1.829-1A8.975 8.975 0 005.984 5.83c-2.533 2.536-3.33 6.436-1.962 9.764 1.022 2.487-.653 4.246-2.34 6.022-.599.63-1.199 1.259-1.682 1.925l7.62-6.815"></path></svg>',
+  },
 };
 
 export function getHarnessLogo(id) {
-  const svg = HARNESS_LOGOS[id] || HARNESS_LOGOS.gemini;
-  return `<span class="pb-model-logo pb-logo-${id || 'gemini'}" aria-hidden="true">${svg}</span>`;
+  const entry = HARNESS_ICONS[id] || HARNESS_ICONS.agy;
+  const inner =
+    entry.kind === 'img'
+      ? `<img src="${entry.src}" alt="" width="15" height="15" />`
+      : entry.raw;
+  return `<span class="pb-model-logo pb-logo-${id || 'agy'}" aria-hidden="true">${inner}</span>`;
 }
 
 export const HARNESS_CATALOG = [
-  { id: 'gemini', label: 'Gemini CLI', model: 'Gemini 4 Neon', thinking: 'high' },
+  { id: 'agy', label: 'Antigravity', model: 'Gemini 4 Neon', thinking: 'high' },
   { id: 'codex', label: 'Codex', model: 'GPT-6.3 Astra', thinking: 'medium' },
   { id: 'opencode', label: 'OpenCode', model: 'Auto', thinking: 'off' },
-  { id: 'agy', label: 'Antigravity', model: 'Gemini 4 Carbon', thinking: 'high' },
   { id: 'dsh', label: 'DeepSeek', model: 'DeepSeek V4.1', thinking: 'high' },
+  { id: 'grok', label: 'Grok', model: 'Grok 4', thinking: 'high' },
 ];
 
 export const SLASH_COMMANDS = [
@@ -120,7 +125,7 @@ export function createInitialState() {
     detailOpen: false,
     createOpen: false,
     createColor: '#7aaa98',
-    createHarness: 'gemini',
+    createHarness: 'agy',
     chatSearchOpen: false,
     chatSearchQuery: '',
     ctxPopoverOpen: false,
@@ -152,7 +157,7 @@ export function createInitialState() {
       { name: 'pebble-docs', branch: 'main', synced: true },
     ],
     peers: [
-      { id: 'mac-studio', name: 'Mac Studio', role: { en: 'Primary · Gemini + Codex', zh: '主力设备 · Gemini + Codex' }, status: { en: 'Local', zh: '本机' }, ping: '0.4ms', local: true },
+      { id: 'mac-studio', name: 'Mac Studio', role: { en: 'Primary · Antigravity + Codex', zh: '主力设备 · Antigravity + Codex' }, status: { en: 'Local', zh: '本机' }, ping: '0.4ms', local: true },
       { id: 'mac-mini', name: 'Mac mini', role: { en: 'Standard · ScreenCaptureKit', zh: '常规设备 · ScreenCaptureKit' }, status: { en: 'LAN', zh: '局域网' }, ping: '2.1ms', local: false },
       { id: 'predator', name: 'predator', role: { en: 'On-Demand · Linux NVENC · StreamSSH', zh: '按需执行 · Linux NVENC · StreamSSH' }, status: { en: 'QUIC', zh: 'QUIC 穿透' }, ping: '6.4ms', local: false },
       { id: 'iphone', name: 'iPhone Air', role: { en: 'Client Only · Live Activity', zh: '仅客户端 · Live Activity' }, status: { en: 'mTLS', zh: 'mTLS' }, ping: '9.8ms', local: false },
@@ -164,7 +169,7 @@ export function createInitialState() {
         color: '#7aaa98',
         name: { en: 'Pebble', zh: 'Pebble' },
         tag: { en: 'Coordinator', zh: '总协调' },
-        harness: 'gemini',
+        harness: 'agy',
         model: 'Gemini 4 Neon',
         thinking: 'high',
         permMode: 'auto',
