@@ -457,7 +457,7 @@ export const ModelsTab: React.FC<ModelsTabProps> = ({
                   model: (b.modelInherited ? '' : b.model || '').trim(),
                 };
                 const dm = settings?.defaultModels?.[draft.harness]?.trim() || '';
-                const def = dm || resolveDefaultModel(defaultModel.trim(), draft.harness);
+                const def = dm || resolveDefaultModel(defaultModel.trim(), draft.harness, defaultHarness);
                 return (
                   <div key={b.id} className="brow">
                     <BotAvatar id={b.id} bots={bots} />

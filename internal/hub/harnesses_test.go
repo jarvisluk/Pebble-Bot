@@ -236,3 +236,47 @@ func TestModelsQueriesHarnessDirectly(t *testing.T) {
 		t.Fatalf("unexpected claude models: %#v", claudeModels)
 	}
 }
+
+func TestDefaultModelIsolationAndSetDefaultHarnessPropagation(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	store, _ := state.NewStore(filepath.Join(tmp, "sessions.json"))
+	msgStore, _ := state.NewMessageStore(filepath.Join(tmp, "messages"))
+	defer store.Close()
+
+	reg := harness.NewRegistry()
+	reg.Register(&modelCatalogHarness{kind: "opencode", models: []string{"anthropic/claude-sonnet-4-5"}})
+	reg.Register(&modelCatalogHarness{kind: "agy", models: []string{"gemini-4-neon-medium"}})
+
+	cfg := &config.HubConfig{
+		SharedDir:      filepath.Join(tmp, "_shared"),
+		StateFile:      filepath.Join(tmp, "sessions.json"),
+		MessagesDir:    filepath.Join(tmp, "messages"),
+		DefaultHarness: "opencode",
+		DefaultModel:   "gemini-4-neon-medium",
+		Bots: []config.BotConfig{
+			{ID: "inh", Name: "Inherited", Workspace: filepath.Join(tmp, "ws-inh"), Harness: "opencode", HarnessInherited: true, ModelInherited: true},
+			{ID: "exp", Name: "Explicit", Workspace: filepath.Join(tmp, "ws-exp"), Harness: "opencode", HarnessInherited: false, Model: "anthropic/claude-sonnet-4-5", ModelInherited: false},
+		},
+	}
+	h := New(cfg, store, msgStore, reg)
+	defer h.Close()
+
+	if err := h.SetDefaultHarness("agy"); err != nil {
+		t.Fatalf("SetDefaultHarness(agy): %v", err)
+	}
+	if got := cfg.DefaultModelFor("agy"); got != "gemini-4-neon-medium" {
+		t.Fatalf("DefaultModelFor(agy) = %q, want gemini-4-neon-medium", got)
+	}
+	if got := cfg.DefaultModelFor("opencode"); got != "" {
+		t.Fatalf("DefaultModelFor(opencode) leaked global agy model: %q", got)
+	}
+	inhBot, ok := h.GetBot("inh")
+	if !ok || inhBot.Harness != "agy" || inhBot.Model != "gemini-4-neon-medium" {
+		t.Fatalf("expected inherited bot to follow defaultHarness=agy, got %+v", inhBot)
+	}
+	expBot, ok := h.GetBot("exp")
+	if !ok || expBot.Harness != "opencode" || expBot.Model != "anthropic/claude-sonnet-4-5" {
+		t.Fatalf("expected explicit bot unchanged, got %+v", expBot)
+	}
+}

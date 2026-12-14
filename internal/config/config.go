@@ -160,6 +160,7 @@ type BotConfig struct {
 	Workspace             string                `json:"workspace"`
 	Harness               string                `json:"harness,omitempty"`
 	Model                 string                `json:"model,omitempty"`
+	HarnessInherited      bool                  `json:"-"`
 	ModelInherited        bool                  `json:"-"`
 	Agent                 string                `json:"agent,omitempty"`
 	AutoApprove           *bool                 `json:"autoApprove,omitempty"`
@@ -1215,12 +1216,15 @@ func (c *HubConfig) DefaultModelFor(harness string) string {
 	if c.DefaultModel == "" {
 		return ""
 	}
-	if !strings.Contains(c.DefaultModel, "/") {
-		return c.DefaultModel
+	if strings.Contains(c.DefaultModel, "/") {
+		switch harness {
+		case "", "opencode", "pi":
+			return c.DefaultModel
+		}
+		return ""
 	}
-	switch harness {
-	case "", "opencode", "pi":
-		return c.DefaultModel
+	if dh := strings.TrimSpace(c.DefaultHarness); dh != "" && harness != "" && !strings.EqualFold(harness, dh) {
+		return ""
 	}
-	return ""
+	return c.DefaultModel
 }

@@ -149,6 +149,8 @@ class PebbleCoreTest {
         assertEquals("claude-sonnet-4", resolveDefaultModel("claude-sonnet-4", "claude"))
         assertEquals("openai/gpt-5", resolveDefaultModel("openai/gpt-5", "opencode"))
         assertEquals("", resolveDefaultModel("openai/gpt-5", "claude"))
+        assertEquals("gemini-4-neon-medium", resolveDefaultModel("gemini-4-neon-medium", "agy", "agy"))
+        assertEquals("", resolveDefaultModel("gemini-4-neon-medium", "opencode", "agy"))
         assertEquals(5, countToolCalls(listOf("bash×3", "read_file", "grep")))
         assertEquals("1m 5s", formatDurationMs(65_000.0))
         assertEquals("pebble-2", normalizeBotAvatar("cat"))

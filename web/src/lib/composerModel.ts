@@ -411,11 +411,20 @@ export function resolveGroupDisplayName(
   return humanizeModelSlug(group.id);
 }
 
-export function resolveDefaultModel(globalModel: string, harnessId: string): string {
+export function resolveDefaultModel(
+  globalModel: string,
+  harnessId: string,
+  defaultHarness = ''
+): string {
   const g = (globalModel || '').trim();
   if (!g) return '';
-  if (!g.includes('/')) return g;
-  return harnessId === '' || harnessId === 'opencode' || harnessId === 'pi' ? g : '';
+  const h = (harnessId || '').trim();
+  if (g.includes('/')) {
+    return h === '' || h === 'opencode' || h === 'pi' ? g : '';
+  }
+  const dh = (defaultHarness || '').trim();
+  if (dh && h && dh !== h) return '';
+  return g;
 }
 
 export function resolveExplicitBotModel(
@@ -427,13 +436,17 @@ export function resolveExplicitBotModel(
 
 export function resolveHarnessDefaultModel(
   harnessId: string,
-  settings?: Pick<SettingsData, 'defaultModel' | 'defaultModels' | 'harnesses'> | null
+  settings?: Pick<SettingsData, 'defaultHarness' | 'defaultModel' | 'defaultModels' | 'harnesses'> | null
 ): string {
   const h = (harnessId || '').trim();
   const perHarness = h ? settings?.defaultModels?.[h]?.trim() || '' : '';
   if (perHarness) return perHarness;
 
-  const globalDefault = resolveDefaultModel((settings?.defaultModel || '').trim(), h);
+  const globalDefault = resolveDefaultModel(
+    (settings?.defaultModel || '').trim(),
+    h,
+    (settings?.defaultHarness || '').trim()
+  );
   if (globalDefault) return globalDefault;
 
   const harnessInfo = h ? settings?.harnesses?.find((item) => item.id === h) : undefined;
