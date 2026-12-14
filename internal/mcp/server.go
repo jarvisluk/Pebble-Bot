@@ -697,10 +697,6 @@ func toolDefinitions() []map[string]any {
 						"type":        "string",
 						"description": "Optional application name involved.",
 					},
-					"timeoutSec": map[string]any{
-						"type":        "integer",
-						"description": "Optional timeout in seconds.",
-					},
 					"async": map[string]any{
 						"type":        "boolean",
 						"description": "Optional (default false; recommended true for visible mode='desktop' or login/takeover-prone UI flows). When true, launch the worker in the background and return {taskId, status, target, mode, delivery, message} immediately without blocking this turn or hitting outer MCP tool-call timeouts; defaults to delivery='wake' so you are woken automatically when it finishes.",
@@ -1131,10 +1127,6 @@ func toolDefinitions() []map[string]any {
 						"type":        "string",
 						"description": "Optional parent task ID.",
 					},
-					"timeoutSec": map[string]any{
-						"type":        "integer",
-						"description": "Optional timeout in seconds.",
-					},
 				},
 				"required": []string{"prompt"},
 			},
@@ -1430,7 +1422,6 @@ func toolDefinitions() []map[string]any {
 					"branch":         map[string]any{"type": "string", "description": "Optional custom Git branch name for a single worker worktree."},
 					"permissionMode": map[string]any{"type": "string", "enum": []string{"auto", "ask", "plan"}},
 					"forkFrom":       map[string]any{"type": "string"},
-					"timeoutSec":     map[string]any{"type": "integer"},
 				},
 				"required": []string{"alias"},
 			},
@@ -1657,25 +1648,23 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 
 	case "desktop_task":
 		var args struct {
-			Goal       string `json:"goal"`
-			Mode       string `json:"mode"`
-			NodeID     string `json:"nodeId"`
-			App        string `json:"app"`
-			TimeoutSec int    `json:"timeoutSec"`
-			Async      bool   `json:"async"`
-			Delivery   string `json:"delivery"`
+			Goal     string `json:"goal"`
+			Mode     string `json:"mode"`
+			NodeID   string `json:"nodeId"`
+			App      string `json:"app"`
+			Async    bool   `json:"async"`
+			Delivery string `json:"delivery"`
 		}
 		if err := json.Unmarshal(rawArgs, &args); err != nil {
 			return "goal is required", true
 		}
 		body, err := s.client.DesktopTask(ctx, pebbleapi.DesktopTaskRequest{
-			Goal:       args.Goal,
-			Mode:       args.Mode,
-			NodeID:     args.NodeID,
-			App:        args.App,
-			TimeoutSec: args.TimeoutSec,
-			Async:      args.Async,
-			Delivery:   args.Delivery,
+			Goal:     args.Goal,
+			Mode:     args.Mode,
+			NodeID:   args.NodeID,
+			App:      args.App,
+			Async:    args.Async,
+			Delivery: args.Delivery,
 		})
 		if err != nil {
 			return err.Error(), true
@@ -1878,7 +1867,6 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 			Delivery       string   `json:"delivery"`
 			DependsOn      []string `json:"dependsOn"`
 			ParentTaskID   string   `json:"parentTaskId"`
-			TimeoutSec     int      `json:"timeoutSec"`
 		}
 		if err := json.Unmarshal(rawArgs, &args); err != nil {
 			return "prompt is required", true
@@ -1903,7 +1891,6 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 			Delivery:       args.Delivery,
 			DependsOn:      args.DependsOn,
 			ParentTaskID:   args.ParentTaskID,
-			TimeoutSec:     args.TimeoutSec,
 		})
 		if err != nil {
 			return formatToolError(err), true
@@ -2221,7 +2208,6 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 			Branch         string   `json:"branch"`
 			PermissionMode string   `json:"permissionMode"`
 			ForkFrom       string   `json:"forkFrom"`
-			TimeoutSec     int      `json:"timeoutSec"`
 		}
 		if err := json.Unmarshal(rawArgs, &args); err != nil {
 			return "alias is required", true
@@ -2246,7 +2232,6 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 			Branch:         args.Branch,
 			PermissionMode: args.PermissionMode,
 			ForkFrom:       args.ForkFrom,
-			TimeoutSec:     args.TimeoutSec,
 		})
 		if err != nil {
 			return formatToolError(err), true

@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -390,12 +391,18 @@ func (h *Hub) executeViaRunnerOrLocal(
 	return res, false, err
 }
 
+type botInFlightMeta struct {
+	ScopedTokenHash string `json:"scopedTokenHash,omitempty"`
+}
+
 type taskInFlightMeta struct {
-	IsFollowUp bool              `json:"isFollowUp,omitempty"`
-	Hop        int               `json:"hop,omitempty"`
-	MCPRole    string            `json:"mcpRole,omitempty"`
-	TimeoutSec int               `json:"timeoutSec,omitempty"`
-	ExtraEnv   map[string]string `json:"extraEnv,omitempty"`
+	IsFollowUp      bool              `json:"isFollowUp,omitempty"`
+	Hop             int               `json:"hop,omitempty"`
+	MCPRole         string            `json:"mcpRole,omitempty"`
+	TimeoutSec      int               `json:"timeoutSec,omitempty"`
+	ExtraEnv        map[string]string `json:"extraEnv,omitempty"`
+	ScopedTokenHash string            `json:"scopedTokenHash,omitempty"`
+	ScopedDeviceID  string            `json:"scopedDeviceId,omitempty"`
 }
 
 type inFlightRecoveryAction struct {
@@ -556,6 +563,22 @@ func (h *Hub) enqueueBotRecoveryJob(row state.InFlightRun, attachMode bool) {
 		displayText: row.DisplayText,
 	}
 
+	var botMeta botInFlightMeta
+	if strings.TrimSpace(row.MetaJSON) != "" && row.MetaJSON != "{}" {
+		_ = json.Unmarshal([]byte(row.MetaJSON), &botMeta)
+	}
+	var (
+		revokeRestored          func()
+		restoredScopedTokenHash string
+	)
+	if attachMode && strings.TrimSpace(botMeta.ScopedTokenHash) != "" {
+		restoredScopedTokenHash = strings.TrimSpace(botMeta.ScopedTokenHash)
+		revokeRestored = h.RestoreScopedTokenHash(restoredScopedTokenHash, ScopedTokenClaims{
+			BotID:          row.BotID,
+			DynamicApprove: true,
+		})
+	}
+
 	overridePrompt := ""
 	attachRunID := ""
 	if attachMode {
@@ -569,6 +592,9 @@ func (h *Hub) enqueueBotRecoveryJob(row state.InFlightRun, attachMode bool) {
 	lane.enqueueMu.Lock()
 	if lane.stopping {
 		lane.enqueueMu.Unlock()
+		if revokeRestored != nil {
+			revokeRestored()
+		}
 		return
 	}
 	lane.queueMu.Lock()
@@ -581,17 +607,19 @@ func (h *Hub) enqueueBotRecoveryJob(row state.InFlightRun, attachMode bool) {
 		persisted:    false,
 		msgPersisted: true,
 		job: turnJob{
-			ctx:             h.TurnContext(),
-			prompt:          row.Prompt,
-			overridePrompt:  overridePrompt,
-			attachments:     atts,
-			opts:            opts,
-			userMsgID:       row.UserMsgID,
-			queuedSessionID: row.SessionID,
-			queuedTurn:      row.TurnNum,
-			attachRunID:     attachRunID,
-			inFlightRunID:   row.RunID,
-			recoveryCount:   row.RecoveryCount,
+			ctx:                     h.TurnContext(),
+			prompt:                  row.Prompt,
+			overridePrompt:          overridePrompt,
+			attachments:             atts,
+			opts:                    opts,
+			userMsgID:               row.UserMsgID,
+			queuedSessionID:         row.SessionID,
+			queuedTurn:              row.TurnNum,
+			attachRunID:             attachRunID,
+			inFlightRunID:           row.RunID,
+			recoveryCount:           row.RecoveryCount,
+			restoredScopedTokenHash: restoredScopedTokenHash,
+			onTurnDone:              revokeRestored,
 		},
 	}
 	if lane.slots != nil {
@@ -647,59 +675,98 @@ func (h *Hub) resumeTaskFromInFlight(row state.InFlightRun, attachMode bool) {
 		log.Printf("[tasks] auto-recovering interrupted task=%s bot=%s run=%s attempt=%d/%d", task.ID, task.BotID, row.RunID, row.RecoveryCount, maxAutoRecoveries)
 	}
 
+	mcpRole := strings.TrimSpace(meta.MCPRole)
+	if mcpRole == "" && task.Kind == state.TaskKindDesktop {
+		mcpRole = "computer_use"
+	}
+	if task.Kind == state.TaskKindDesktop && !attachMode && strings.TrimSpace(task.Workdir) != "" {
+		_ = os.MkdirAll(strings.TrimSpace(task.Workdir), 0o700)
+	}
+
 	req := TaskSpawnRequest{
-		BotID:          task.BotID,
-		Kind:           task.Kind,
-		Title:          task.Title,
-		Prompt:         prompt,
-		DeviceID:       task.DeviceID,
-		WorkspaceID:    task.WorkspaceID,
-		ProjectID:      task.ProjectID,
-		Isolation:      task.Isolation,
-		RippleID:       task.RippleID,
-		Alias:          task.Alias,
-		Role:           task.Role,
-		GroupName:      task.GroupName,
-		LastReadSeq:    task.LastReadSeq,
-		Harness:        task.Harness,
-		Model:          task.Model,
-		PermissionMode: task.PermissionMode,
-		Workdir:        task.Workdir,
-		Delivery:       task.Delivery,
-		ReplyToBotID:   task.ReplyToBotID,
-		ReplyDelivery:  task.ReplyDelivery,
-		ParentTaskID:   task.ParentTaskID,
-		RoutineID:      task.RoutineID,
-		RoutineName:    task.RoutineName,
-		Trigger:        task.Trigger,
-		SlotKey:        task.SlotKey,
-		MCPRole:        meta.MCPRole,
-		TimeoutSec:     meta.TimeoutSec,
-		ExtraEnv:       meta.ExtraEnv,
-		Attachments:    atts,
-		Hop:            meta.Hop,
-		AttachRunID:    attachRunID,
-		InFlightRunID:  row.RunID,
-		RecoveryCount:  row.RecoveryCount,
-		OverridePrompt: overridePrompt,
+		BotID:                   task.BotID,
+		Kind:                    task.Kind,
+		Title:                   task.Title,
+		Prompt:                  prompt,
+		DeviceID:                task.DeviceID,
+		WorkspaceID:             task.WorkspaceID,
+		ProjectID:               task.ProjectID,
+		Isolation:               task.Isolation,
+		RippleID:                task.RippleID,
+		Alias:                   task.Alias,
+		Role:                    task.Role,
+		GroupName:               task.GroupName,
+		LastReadSeq:             task.LastReadSeq,
+		Harness:                 task.Harness,
+		Model:                   task.Model,
+		PermissionMode:          task.PermissionMode,
+		Workdir:                 task.Workdir,
+		Delivery:                task.Delivery,
+		ReplyToBotID:            task.ReplyToBotID,
+		ReplyDelivery:           task.ReplyDelivery,
+		ParentTaskID:            task.ParentTaskID,
+		RoutineID:               task.RoutineID,
+		RoutineName:             task.RoutineName,
+		Trigger:                 task.Trigger,
+		SlotKey:                 task.SlotKey,
+		MCPRole:                 mcpRole,
+		TimeoutSec:              meta.TimeoutSec,
+		ExtraEnv:                meta.ExtraEnv,
+		Attachments:             atts,
+		Hop:                     meta.Hop,
+		AttachRunID:             attachRunID,
+		InFlightRunID:           row.RunID,
+		RecoveryCount:           row.RecoveryCount,
+		OverridePrompt:          overridePrompt,
+		RestoredScopedTokenHash: strings.TrimSpace(meta.ScopedTokenHash),
+	}
+
+	if task.Kind == state.TaskKindDesktop {
+		h.attachRecoveredDesktopLease(task, &req)
+	}
+
+	var revokeRestored func()
+	if attachMode && strings.TrimSpace(meta.ScopedTokenHash) != "" {
+		scopedDev := strings.TrimSpace(meta.ScopedDeviceID)
+		if scopedDev == "" {
+			scopedDev = strings.TrimSpace(task.DeviceID)
+		}
+		revokeRestored = h.RestoreScopedTokenHash(meta.ScopedTokenHash, ScopedTokenClaims{
+			BotID:      task.BotID,
+			TaskID:     task.ID,
+			DeviceID:   scopedDev,
+			Role:       mcpRole,
+			CanApprove: false,
+		})
 	}
 
 	run := &activeTaskRun{
-		taskID: task.ID,
-		botID:  task.BotID,
-		hop:    meta.Hop,
-		done:   make(chan struct{}),
+		taskID:   task.ID,
+		botID:    task.BotID,
+		kind:     task.Kind,
+		deviceID: task.DeviceID,
+		hop:      meta.Hop,
+		done:     make(chan struct{}),
+		req:      req,
 	}
 	h.tasksMu.Lock()
 	if _, exists := h.taskRuns[task.ID]; exists {
 		h.tasksMu.Unlock()
+		if revokeRestored != nil {
+			revokeRestored()
+		}
 		return
 	}
 	h.taskRuns[task.ID] = run
 	h.tasksMu.Unlock()
 
 	h.taskWg.Add(1)
-	go h.runBotTask(run, task, prompt, req, meta.IsFollowUp, false, 0)
+	go func() {
+		if revokeRestored != nil {
+			defer revokeRestored()
+		}
+		h.runBotTask(run, task, prompt, req, meta.IsFollowUp, false, 0)
+	}()
 }
 
 func serializeBotInFlightRun(
@@ -714,6 +781,7 @@ func serializeBotInFlightRun(
 	opts SendOptions,
 	detached bool,
 	recoveryCount int,
+	scopedTokenHash string,
 ) state.InFlightRun {
 	attJSON := "[]"
 	if len(attachments) > 0 {
@@ -725,6 +793,14 @@ func serializeBotInFlightRun(
 	if opts.Stage != nil {
 		if b, err := json.Marshal(opts.Stage); err == nil {
 			stageJSON = string(b)
+		}
+	}
+	metaJSON := "{}"
+	if strings.TrimSpace(scopedTokenHash) != "" {
+		if b, err := json.Marshal(botInFlightMeta{
+			ScopedTokenHash: strings.TrimSpace(scopedTokenHash),
+		}); err == nil {
+			metaJSON = string(b)
 		}
 	}
 	return state.InFlightRun{
@@ -745,6 +821,7 @@ func serializeBotInFlightRun(
 		Hop:              opts.Hop,
 		AttachmentsJSON:  attJSON,
 		StageJSON:        stageJSON,
+		MetaJSON:         metaJSON,
 		RunnerDetached:   detached,
 		RecoveryCount:    recoveryCount,
 		Status:           state.InFlightStatusRunning,
@@ -764,6 +841,8 @@ func serializeTaskInFlightRun(
 	isFollowUp bool,
 	detached bool,
 	recoveryCount int,
+	scopedTokenHash string,
+	scopedDeviceID string,
 ) state.InFlightRun {
 	attJSON := "[]"
 	if len(attachments) > 0 {
@@ -773,11 +852,13 @@ func serializeTaskInFlightRun(
 	}
 	metaJSON := "{}"
 	if b, err := json.Marshal(taskInFlightMeta{
-		IsFollowUp: isFollowUp,
-		Hop:        hop,
-		MCPRole:    req.MCPRole,
-		TimeoutSec: req.TimeoutSec,
-		ExtraEnv:   req.ExtraEnv,
+		IsFollowUp:      isFollowUp,
+		Hop:             hop,
+		MCPRole:         req.MCPRole,
+		TimeoutSec:      req.TimeoutSec,
+		ExtraEnv:        req.ExtraEnv,
+		ScopedTokenHash: strings.TrimSpace(scopedTokenHash),
+		ScopedDeviceID:  strings.TrimSpace(scopedDeviceID),
 	}); err == nil {
 		metaJSON = string(b)
 	}

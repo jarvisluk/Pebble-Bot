@@ -1657,3 +1657,64 @@ func TestOpenStageAndSendCardSchemaSync(t *testing.T) {
 		t.Fatalf("expected open_stage and send_card in tools/list (foundStage=%v foundCard=%v)", foundStage, foundCard)
 	}
 }
+
+func TestMCPDesktopAndTaskToolsOmitAndIgnoreTimeoutSec(t *testing.T) {
+	var (
+		mu       sync.Mutex
+		gotPaths = map[string]map[string]any{}
+	)
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		mu.Lock()
+		gotPaths[r.URL.Path] = body
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true,"taskId":"tsk_1","status":"queued","target":"local","mode":"desktop","delivery":"wake","message":"started"}`))
+	}))
+	defer api.Close()
+
+	srv := NewServer(api.URL, "assistant")
+	var listOut bytes.Buffer
+	if err := srv.ServeStdio(context.Background(), strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}`+"\n"), &listOut); err != nil {
+		t.Fatalf("tools/list: %v", err)
+	}
+	var listResp struct {
+		Result struct {
+			Tools []struct {
+				Name        string         `json:"name"`
+				InputSchema map[string]any `json:"inputSchema"`
+			} `json:"tools"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(bytes.TrimSpace(listOut.Bytes()), &listResp); err != nil {
+		t.Fatalf("unmarshal tools/list: %v", err)
+	}
+	for _, tool := range listResp.Result.Tools {
+		switch tool.Name {
+		case "desktop_task", "task_spawn", "ripple_add_members":
+			props, _ := tool.InputSchema["properties"].(map[string]any)
+			if _, has := props["timeoutSec"]; has {
+				t.Fatalf("tool %q must not advertise timeoutSec in MCP schema", tool.Name)
+			}
+		}
+	}
+
+	calls := strings.Join([]string{
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"desktop_task","arguments":{"goal":"open app","async":true,"timeoutSec":300}}}`,
+		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"task_spawn","arguments":{"prompt":"run tests","timeoutSec":300}}}`,
+	}, "\n") + "\n"
+	var callOut bytes.Buffer
+	if err := srv.ServeStdio(context.Background(), strings.NewReader(calls), &callOut); err != nil {
+		t.Fatalf("tools/call: %v", err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if got := gotPaths["/api/desktop/task"]["timeoutSec"]; got != nil && got != float64(0) {
+		t.Fatalf("expected desktop_task MCP call to omit/zero timeoutSec, got %#v", got)
+	}
+	if got := gotPaths["/api/tasks"]["timeoutSec"]; got != nil && got != float64(0) {
+		t.Fatalf("expected task_spawn MCP call to omit/zero timeoutSec, got %#v", got)
+	}
+}

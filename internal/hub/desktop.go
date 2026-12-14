@@ -819,7 +819,10 @@ func (h *Hub) RunDesktopTaskResult(ctx context.Context, req DesktopTaskRequest) 
 		taskID := task.ID
 		workdir := cuWorkdir
 		watchAsync := func() {
-			_, _ = h.WaitTask(h.TurnContext(), taskID)
+			finished, waitErr := h.WaitTask(h.TurnContext(), taskID)
+			if waitErr != nil || !state.IsTaskTerminalStatus(finished.Status) {
+				return
+			}
 			releaseDesktopResources(taskID)
 			h.cleanupDesktopWorkdir(taskID, workdir)
 		}
@@ -905,6 +908,105 @@ func (h *Hub) desktopTaskBusyError(target, coordTarget, holder string) error {
 		}
 	}
 	return fmt.Errorf("%w (%s, held by bot %q)", ErrDesktopTaskBusy, target, holder)
+}
+
+func (h *Hub) attachRecoveredDesktopLease(task state.BotTask, req *TaskSpawnRequest) {
+	if h == nil || req == nil || task.Kind != state.TaskKindDesktop {
+		return
+	}
+	target := strings.TrimSpace(task.DeviceID)
+	if target == "" {
+		target = "local"
+	}
+	selfHostID := h.HostID()
+	spec := desktop.ParseTarget(target)
+	isLocalTarget := spec.IsLocalFor(selfHostID)
+	coordTarget := target
+	if isLocalTarget {
+		if spec.IsVirtualSlot() {
+			coordTarget = "virtual:" + spec.VirtualSlot
+		} else {
+			coordTarget = "local"
+		}
+	}
+
+	browserSession := strings.TrimSpace(req.ExtraEnv["AGENT_BROWSER_SESSION"])
+	isBrowserMode := browserSession != ""
+
+	var (
+		lockKey            string
+		lockAcquired       bool
+		releaseEngineLease func()
+		cleanupOnce        sync.Once
+	)
+	if !isBrowserMode {
+		lockKey = desktop.CanonicalTarget(target, selfHostID)
+		h.desktopTaskMu.Lock()
+		if h.activeDesktopTasks[lockKey] == "" {
+			h.activeDesktopTasks[lockKey] = task.BotID
+			lockAcquired = true
+		}
+		h.desktopTaskMu.Unlock()
+		if lockAcquired {
+			if h.desktop != nil {
+				h.desktop.BeginAITask(coordTarget, task.BotID, h.BotName(task.BotID), task.ID, selfHostID)
+			}
+			if isLocalTarget && h.localDeskPool != nil {
+				if eng, err := h.localDeskPool.ForSlot(spec.VirtualSlot); err == nil {
+					releaseEngineLease = eng.AcquireTaskLease()
+				}
+			}
+		}
+	}
+
+	workdir := strings.TrimSpace(task.Workdir)
+	prevOnFinished := req.OnFinished
+	req.OnFinished = func(finished state.BotTask) {
+		cleanupOnce.Do(func() {
+			if isBrowserMode && isLocalTarget && browserSession != "" {
+				go h.closeBrowserSession(browserSession)
+			}
+			if !isBrowserMode && lockAcquired {
+				if h.desktop != nil {
+					h.desktop.EndAITask(coordTarget, finished.ID)
+				}
+				h.desktopTaskMu.Lock()
+				if h.activeDesktopTasks[lockKey] == task.BotID {
+					delete(h.activeDesktopTasks, lockKey)
+				}
+				h.desktopTaskMu.Unlock()
+			}
+			if releaseEngineLease != nil {
+				releaseEngineLease()
+			}
+			if workdir != "" {
+				fid := finished.ID
+				cleanup := func() {
+					h.cleanupDesktopWorkdir(fid, workdir)
+				}
+				if !h.GoBackground(cleanup) {
+					go cleanup()
+				}
+			}
+		})
+		if prevOnFinished != nil {
+			prevOnFinished(finished)
+		}
+	}
+
+	prevOnToolUse := req.OnToolUse
+	req.OnToolUse = func(toolName string) {
+		if toolName != "" {
+			prefix := "desktop:"
+			if isBrowserMode {
+				prefix = "browser:"
+			}
+			h.emitLiveToolStepByBot(task.BotID, prefix+toolName)
+		}
+		if prevOnToolUse != nil {
+			prevOnToolUse(toolName)
+		}
+	}
 }
 
 func (h *Hub) cleanupDesktopWorkdir(taskID, dir string) {
