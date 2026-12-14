@@ -773,14 +773,19 @@ func openSQLite(dbPath string) (*sql.DB, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("repair non-model cache_hit_rate: %w", err)
 	}
+	if err := repairUnmeasuredZeroCacheHitRate(db); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("repair unmeasured cache_hit_rate: %w", err)
+	}
 	return db, nil
 }
 
 const (
-	metaKeyMigrationMessagesNormTS           = "migration_messages_norm_ts_v1"
-	metaKeyMigrationRoutinesNormTS           = "migration_routine_runs_norm_ts_v1"
-	metaKeyMigrationBackfillReadAt           = "migration_backfill_bot_read_at_v1"
-	metaKeyMigrationRepairNonModelCacheHitRate = "migration_repair_non_model_cache_hit_rate_v1"
+	metaKeyMigrationMessagesNormTS               = "migration_messages_norm_ts_v1"
+	metaKeyMigrationRoutinesNormTS               = "migration_routine_runs_norm_ts_v1"
+	metaKeyMigrationBackfillReadAt               = "migration_backfill_bot_read_at_v1"
+	metaKeyMigrationRepairNonModelCacheHitRate   = "migration_repair_non_model_cache_hit_rate_v1"
+	metaKeyMigrationRepairUnmeasuredCacheHitRate = "migration_repair_unmeasured_zero_cache_hit_rate_v1"
 )
 
 func hasMetaMarker(db *sql.DB, key string) bool {
@@ -1151,6 +1156,35 @@ func repairNonModelZeroCacheHitRate(db *sql.DB) error {
 		return err
 	}
 	if _, err := tx.Exec(`INSERT OR REPLACE INTO meta(key, value) VALUES (?, '1')`, metaKeyMigrationRepairNonModelCacheHitRate); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func repairUnmeasuredZeroCacheHitRate(db *sql.DB) error {
+	if hasMetaMarker(db, metaKeyMigrationRepairUnmeasuredCacheHitRate) {
+		return nil
+	}
+	if !tableHasAnyRow(db, "messages") {
+		return nil
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.Exec(`
+		UPDATE messages
+		SET cache_hit_rate = -1
+		WHERE cache_hit_rate = 0
+		  AND cache_read_tokens = 0
+		  AND cache_write_tokens = 0
+		  AND context_tokens = 0
+		  AND first_step_context_tokens = 0
+	`); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`INSERT OR REPLACE INTO meta(key, value) VALUES (?, '1')`, metaKeyMigrationRepairUnmeasuredCacheHitRate); err != nil {
 		return err
 	}
 	return tx.Commit()

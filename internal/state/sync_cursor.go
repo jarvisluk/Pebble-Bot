@@ -261,7 +261,7 @@ func (s *Store) ImportMessages(rows []SyncMessageRow) (int, error) {
 			first_step_context_tokens = CASE WHEN messages.first_step_context_tokens = 0 AND excluded.first_step_context_tokens > 0 THEN excluded.first_step_context_tokens ELSE messages.first_step_context_tokens END,
 			cache_hit_rate            = CASE
 				WHEN messages.cache_hit_rate < 0 AND excluded.cache_hit_rate >= 0 THEN excluded.cache_hit_rate
-				WHEN messages.cache_hit_rate = 0 AND messages.input_tokens = 0 AND messages.cache_read_tokens = 0 AND messages.cache_write_tokens = 0 AND messages.context_tokens = 0 AND excluded.cache_hit_rate != 0 THEN excluded.cache_hit_rate
+				WHEN messages.cache_hit_rate = 0 AND messages.cache_read_tokens = 0 AND messages.cache_write_tokens = 0 AND messages.context_tokens = 0 AND messages.first_step_context_tokens = 0 AND excluded.cache_hit_rate != 0 THEN excluded.cache_hit_rate
 				ELSE messages.cache_hit_rate
 			END,
 			rotation_json             = CASE WHEN messages.rotation_json = '' AND excluded.rotation_json != '' THEN excluded.rotation_json ELSE messages.rotation_json END
@@ -277,7 +277,7 @@ func (s *Store) ImportMessages(rows []SyncMessageRow) (int, error) {
 			(messages.context_tokens = 0 AND excluded.context_tokens > 0) OR
 			(messages.first_step_context_tokens = 0 AND excluded.first_step_context_tokens > 0) OR
 			(messages.cache_hit_rate < 0 AND excluded.cache_hit_rate >= 0) OR
-			(messages.cache_hit_rate = 0 AND messages.input_tokens = 0 AND messages.cache_read_tokens = 0 AND messages.cache_write_tokens = 0 AND messages.context_tokens = 0 AND excluded.cache_hit_rate != 0) OR
+			(messages.cache_hit_rate = 0 AND messages.cache_read_tokens = 0 AND messages.cache_write_tokens = 0 AND messages.context_tokens = 0 AND messages.first_step_context_tokens = 0 AND excluded.cache_hit_rate != 0) OR
 			(messages.rotation_json = '' AND excluded.rotation_json != '')
 	`)
 	if err != nil {
@@ -301,8 +301,7 @@ func (s *Store) ImportMessages(rows []SyncMessageRow) (int, error) {
 			toolsJSON = "[]"
 		}
 		cacheHitRate := r.CacheHitRate
-		if cacheHitRate == 0 && r.InputTokens == 0 && r.CacheReadTokens == 0 && r.CacheWriteTokens == 0 && r.ContextTokens == 0 &&
-			r.Role != "assistant" && r.Role != "internal" && r.Role != "bot_out" {
+		if cacheHitRate == 0 && r.CacheReadTokens == 0 && r.CacheWriteTokens == 0 && r.ContextTokens == 0 && r.FirstStepContextTokens == 0 {
 			cacheHitRate = -1
 		}
 		res, err := stmt.Exec(

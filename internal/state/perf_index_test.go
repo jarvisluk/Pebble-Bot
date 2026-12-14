@@ -167,6 +167,59 @@ func TestRepairNonModelZeroCacheHitRateMigration(t *testing.T) {
 	}
 }
 
+func TestRepairUnmeasuredZeroCacheHitRateMigration(t *testing.T) {
+	t.Parallel()
+	dbPath := filepath.Join(t.TempDir(), "hub.db")
+	st, err := NewStore(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := "2026-12-14T00:00:00.000000000Z"
+	// Simulate pre-fix legacy-peer synced rows:
+	// - assistant with input_tokens > 0 but zero context/cache telemetry and defaulted 0.0
+	// - agent_reply with zero tokens and defaulted 0.0
+	// - real assistant 0.0% cache miss with context_tokens > 0
+	if _, err := st.DB().Exec(`
+		INSERT INTO messages(msg_uid, session_id, bot_id, turn, role, text, input_tokens, cache_read_tokens, cache_write_tokens, context_tokens, first_step_context_tokens, cache_hit_rate, created_at)
+		VALUES
+			('m_legacy_asst_zero', 's1', 'alpha', 2, 'assistant', 'legacy sync', 29436, 0, 0, 0, 0, 0, ?),
+			('m_legacy_reply_zero', 's1', 'alpha', 2, 'agent_reply', 'legacy reply', 0, 0, 0, 0, 0, 0, ?),
+			('m_real_asst_zero', 's1', 'alpha', 3, 'assistant', 'real cold miss', 41942, 0, 0, 41942, 41942, 0, ?)
+	`, now, now, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.DB().Exec(`DELETE FROM meta WHERE key = ?`, metaKeyMigrationRepairUnmeasuredCacheHitRate); err != nil {
+		t.Fatal(err)
+	}
+	_ = st.Close()
+
+	st2, err := NewStore(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st2.Close()
+
+	var legacyAsst, legacyReply, realAsst float64
+	if err := st2.DB().QueryRow(`SELECT cache_hit_rate FROM messages WHERE msg_uid = 'm_legacy_asst_zero'`).Scan(&legacyAsst); err != nil {
+		t.Fatal(err)
+	}
+	if err := st2.DB().QueryRow(`SELECT cache_hit_rate FROM messages WHERE msg_uid = 'm_legacy_reply_zero'`).Scan(&legacyReply); err != nil {
+		t.Fatal(err)
+	}
+	if err := st2.DB().QueryRow(`SELECT cache_hit_rate FROM messages WHERE msg_uid = 'm_real_asst_zero'`).Scan(&realAsst); err != nil {
+		t.Fatal(err)
+	}
+	if legacyAsst != -1 {
+		t.Fatalf("expected legacy synced assistant 0.0 without context/cache telemetry repaired to -1, got %v", legacyAsst)
+	}
+	if legacyReply != -1 {
+		t.Fatalf("expected legacy synced agent_reply 0.0 without telemetry repaired to -1, got %v", legacyReply)
+	}
+	if realAsst != 0 {
+		t.Fatalf("expected real assistant 0.0 miss with context_tokens>0 preserved, got %v", realAsst)
+	}
+}
+
 func TestBatchTaskPlacementAndDeliveries(t *testing.T) {
 	t.Parallel()
 	st, err := NewStore(filepath.Join(t.TempDir(), "hub.db"))
