@@ -1063,7 +1063,7 @@ func (h *Hub) Interrupt(botID string) (bool, error) {
 	}
 	if interrupted {
 		if h.desktop != nil {
-			h.desktop.CancelTakeoversByBot(botID)
+			h.desktop.CancelMainSessionTakeoversByBot(botID)
 		}
 		h.cancelMainSessionApprovalsByBot(botID)
 		h.cancelMainSessionQuestionsByBot(botID)

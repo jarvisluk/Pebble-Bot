@@ -589,9 +589,9 @@ func NewWithOptions(cfg *config.HubConfig, store *state.Store, messages *state.M
 			})
 		}
 	}
-	var startupRecoveryActions []inFlightRecoveryAction
+	var startupRecoveryPlan startupRecoveryPlan
 	if store != nil {
-		startupRecoveryActions = h.prepareInFlightStartupSettlement()
+		startupRecoveryPlan = h.prepareInFlightStartupSettlement()
 	}
 	h.nodes = node.NewRegistry(func() {
 		h.reconcileActiveDesktopTarget()
@@ -629,7 +629,7 @@ func NewWithOptions(cfg *config.HubConfig, store *state.Store, messages *state.M
 		h.syncBotWorkspaceTokenLocked(&cfg.Bots[i])
 	}
 	h.initDurableRuntime()
-	h.dispatchInFlightRecoveryActions(startupRecoveryActions)
+	h.dispatchInFlightRecoveryActions(startupRecoveryPlan)
 	if cfg != nil && cfg.Mesh != nil && cfg.Mesh.IsEnabled() {
 		if err := h.StartMesh(); err != nil {
 			log.Printf("[mesh] startup failed: %v", err)
