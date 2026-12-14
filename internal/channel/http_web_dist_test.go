@@ -3,6 +3,7 @@ package channel
 import (
 	"bot-hub/internal/config"
 	"bot-hub/internal/web"
+	"errors"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
@@ -27,21 +28,24 @@ func TestWebDistFSDefaultAndOverride(t *testing.T) {
 
 	t.Setenv("PEBBLE_WEB_DIST_DIR", "")
 	embeddedIndex, err := fs.ReadFile(web.DistFS(), "index.html")
-	if err != nil {
+	hasEmbedded := err == nil
+	if err != nil && (!errors.Is(err, fs.ErrNotExist) || os.Getenv("PEBBLE_REQUIRE_WEB_DIST") == "1") {
 		t.Fatalf("read embedded index.html: %v", err)
 	}
-	rec := doGet("/")
-	if rec.Code != http.StatusOK {
-		t.Fatalf("default GET / status = %d, want 200", rec.Code)
-	}
-	if ct := rec.Header().Get("Content-Type"); !strings.Contains(ct, "text/html") {
-		t.Fatalf("default GET / Content-Type = %q, want text/html", ct)
-	}
-	if cc := rec.Header().Get("Cache-Control"); cc != "no-cache" {
-		t.Fatalf("default GET / Cache-Control = %q, want no-cache", cc)
-	}
-	if rec.Body.String() != string(embeddedIndex) {
-		t.Fatalf("default GET / did not match embedded index.html")
+	if hasEmbedded {
+		rec := doGet("/")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("default GET / status = %d, want 200", rec.Code)
+		}
+		if ct := rec.Header().Get("Content-Type"); !strings.Contains(ct, "text/html") {
+			t.Fatalf("default GET / Content-Type = %q, want text/html", ct)
+		}
+		if cc := rec.Header().Get("Cache-Control"); cc != "no-cache" {
+			t.Fatalf("default GET / Cache-Control = %q, want no-cache", cc)
+		}
+		if rec.Body.String() != string(embeddedIndex) {
+			t.Fatalf("default GET / did not match embedded index.html")
+		}
 	}
 
 	parentDir := t.TempDir()
@@ -90,16 +94,18 @@ func TestWebDistFSDefaultAndOverride(t *testing.T) {
 		t.Fatalf("override handleIndex /../secret.txt = (%d, %q), want 404 without secret", travRec.Code, travRec.Body.String())
 	}
 
-	t.Setenv("PEBBLE_WEB_DIST_DIR", filepath.Join(distDir, "does-not-exist"))
-	fbMissing := doGet("/")
-	if fbMissing.Code != http.StatusOK || fbMissing.Body.String() != string(embeddedIndex) {
-		t.Fatalf("nonexistent PEBBLE_WEB_DIST_DIR did not fall back to embedded index.html: code=%d", fbMissing.Code)
-	}
+	if hasEmbedded {
+		t.Setenv("PEBBLE_WEB_DIST_DIR", filepath.Join(distDir, "does-not-exist"))
+		fbMissing := doGet("/")
+		if fbMissing.Code != http.StatusOK || fbMissing.Body.String() != string(embeddedIndex) {
+			t.Fatalf("nonexistent PEBBLE_WEB_DIST_DIR did not fall back to embedded index.html: code=%d", fbMissing.Code)
+		}
 
-	notADir := filepath.Join(distDir, "index.html")
-	t.Setenv("PEBBLE_WEB_DIST_DIR", notADir)
-	fbFile := doGet("/")
-	if fbFile.Code != http.StatusOK || fbFile.Body.String() != string(embeddedIndex) {
-		t.Fatalf("file PEBBLE_WEB_DIST_DIR did not fall back to embedded index.html: code=%d", fbFile.Code)
+		notADir := filepath.Join(distDir, "index.html")
+		t.Setenv("PEBBLE_WEB_DIST_DIR", notADir)
+		fbFile := doGet("/")
+		if fbFile.Code != http.StatusOK || fbFile.Body.String() != string(embeddedIndex) {
+			t.Fatalf("file PEBBLE_WEB_DIST_DIR did not fall back to embedded index.html: code=%d", fbFile.Code)
+		}
 	}
 }

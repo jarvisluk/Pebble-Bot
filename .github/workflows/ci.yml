@@ -31,6 +31,19 @@ jobs:
       - name: Build Web UI and run unit tests
         run: cd web && npm ci && npm run build && npm test
 
+      - name: Setup Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Verify embedded Web UI assets in Go
+        env:
+          PEBBLE_REQUIRE_WEB_DIST: "1"
+        run: |
+          GO_TAGS=$(grep -v '^#' scripts/go-build-tags.txt | grep -v '^$' | paste -sd, -)
+          go test -count=1 -tags="$GO_TAGS" ./internal/web
+          go test -count=1 -tags="$GO_TAGS" -run TestWebDistFSDefaultAndOverride ./internal/channel
+
   verify-go-channel:
     runs-on: ubuntu-latest
     steps:

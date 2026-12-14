@@ -1,7 +1,9 @@
 package web
 
 import (
+	"errors"
 	"io/fs"
+	"os"
 	"regexp"
 	"strings"
 	"testing"
@@ -18,6 +20,9 @@ func TestDistFSContainsIndexAndReferencedAssets(t *testing.T) {
 
 	indexBytes, err := fs.ReadFile(dist, "index.html")
 	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) && os.Getenv("PEBBLE_REQUIRE_WEB_DIST") != "1" {
+			t.Skip("internal/web/dist/index.html not built; run 'make web' or set PEBBLE_REQUIRE_WEB_DIST=1")
+		}
 		t.Fatalf("read index.html from DistFS: %v", err)
 	}
 	if len(indexBytes) == 0 {
