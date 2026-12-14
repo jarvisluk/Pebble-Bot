@@ -98,14 +98,13 @@ func (h *Hub) findRemoteDesktopNode(target string) (node.NodeInfo, bool) {
 	if h.nodes == nil {
 		return node.NodeInfo{}, false
 	}
-	for _, n := range h.nodes.List() {
-		if n.ID != target || !n.Connected {
-			continue
-		}
-		for _, p := range n.Permissions {
-			if p == node.PermDesktop {
-				return n, true
-			}
+	n, ok := h.nodes.ResolveConnected(target)
+	if !ok {
+		return node.NodeInfo{}, false
+	}
+	for _, p := range n.Permissions {
+		if p == node.PermDesktop {
+			return n, true
 		}
 	}
 	return node.NodeInfo{}, false
@@ -343,9 +342,15 @@ func (h *Hub) ResolveBotDesktopTarget(botID, explicitTarget string) (string, err
 	}
 	if spec.IsVirtualSlot() && !n.HasCapability(protocol.CapNodeVirtualSlots) {
 		if n.OS != "linux" {
-			return "", fmt.Errorf("remote node %q (%s) does not support virtual screens", spec.NodeID, n.OS)
+			return "", fmt.Errorf("remote node %q (%s) does not support virtual screens", n.ID, n.OS)
 		}
-		return "", fmt.Errorf("remote node %q is outdated and does not support dedicated virtual screens; upgrade the node or bind its main desktop in Bot Details: %w", spec.NodeID, ErrNodeUpgradeRequired)
+		return "", fmt.Errorf("remote node %q is outdated and does not support dedicated virtual screens; upgrade the node or bind its main desktop in Bot Details: %w", n.ID, ErrNodeUpgradeRequired)
+	}
+	if n.ID != spec.NodeID {
+		if spec.IsVirtualSlot() {
+			return n.ID + ":virtual:" + spec.VirtualSlot, nil
+		}
+		return n.ID, nil
 	}
 	return spec.Raw, nil
 }

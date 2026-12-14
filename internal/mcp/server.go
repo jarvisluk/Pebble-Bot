@@ -533,7 +533,7 @@ func toolDefinitions() []map[string]any {
 	defs := []map[string]any{
 		{
 			"name":        "send_message",
-			"description": "Optionally send an explicit visible message (text, local images, and/or files) to the user in Pebble. In direct user chat, your final post-tool text reply is already shown automatically; call send_message when attaching local images/files, posting a mid-turn update before finishing, or notifying the user from a background routine/webhook.",
+			"description": "Send an explicit visible message (text, local images, and/or files) to the user. In direct chat your final text reply already shows automatically — call send_message directly when delivering generated local images/files (don't just print file paths), posting mid-turn progress, or notifying from a routine/webhook.",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -592,7 +592,7 @@ func toolDefinitions() []map[string]any {
 		},
 		{
 			"name":        "message_bot",
-			"description": "Send a message to another bot in Pebble and return its reply (or dispatch asynchronously when async=true). Both bots' chat timelines will record the collaboration.",
+			"description": "Send a message or task to another bot in Pebble. Use async=true for slow or multi-step delegation so your turn stays responsive; reserve sync (async=false) for quick lookups.",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -676,7 +676,7 @@ func toolDefinitions() []map[string]any {
 		},
 		{
 			"name":        "desktop_task",
-			"description": "Delegate a multi-step desktop GUI or web/browser task to an isolated lightweight computer-use worker (runs on the configured low-cost desktopModel; returns desktop_model_not_configured if unset—inspect models with `pebble settings models`, explain your recommendation briefly in chat, and call `send_card` with `kind: 'settings'` and `settings: [{key: 'desktop.harness', value: ...}, {key: 'desktop.model', value: ...}]` so the user sees all real Settings options with your pick pre-selected and can apply in one click). Use mode='desktop' (default) for visible desktop GUI or takeover-ready visible browser tasks, or mode='browser' for background/headless web browsing and scraping without locking the visible screen. Prefer async=true for mode='desktop' or multi-step UI tasks that may wait on the user (credential cards via request_secret, or visual takeover for QR/CAPTCHA/Passkey/payment), so the parent turn does not hold an MCP tool call open while waiting; async=true defaults to delivery='wake' so this session is automatically woken on completion to review results, resolve blockers, or ask the user before concluding. Reserve sync (async=false) for quick checks that must return immediately inline.",
+			"description": "Delegate multi-step desktop GUI or browser work to an isolated computer-use worker on desktopModel (if desktop_model_not_configured, check `pebble settings models` and immediately call `send_card(kind='settings')` with desktop.harness + desktop.model). Execute autonomously end-to-end (calling `request_secret` for logins/OTP) and only hand off via `request_takeover` for visual/hardware steps a bot cannot perform. Use mode='desktop' for visible GUI/browser or mode='browser' for background web work; prefer async=true (default delivery='wake') for visible or multi-step flows.",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -712,7 +712,7 @@ func toolDefinitions() []map[string]any {
 		},
 		{
 			"name":        "request_takeover",
-			"description": "Pause automation and request a human to handle an interactive visual/hardware step (such as QR login, CAPTCHA, Passkey/biometrics, payment confirmation, or after request_secret returns status='takeover_requested') via the live Remote Desktop view. For standard username/password login or 2FA/OTP codes, call request_secret first instead. Registers the takeover request immediately and resumes execution automatically once the user clicks 'Done & Resume AI' — stop calling further tools and end your turn right after calling this.",
+			"description": "Hand off to the user in Remote Desktop ONLY for visual/hardware steps a bot cannot perform (QR login, CAPTCHA, Passkey/biometrics, payment confirmation) or after request_secret returns status='takeover_requested'. For standard username/password login or 2FA/OTP codes, call request_secret first and complete it yourself. Stop calling further tools and end your turn right after calling this; resumes automatically on 'Done & Resume AI'.",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -734,7 +734,7 @@ func toolDefinitions() []map[string]any {
 		},
 		{
 			"name":        "request_secret",
-			"description": "Immediately prompt the user for sensitive credentials (website login, 2FA/OTP code, sudo password, SSH key, API token, pairing code) via a private secret card that never enters chat history or LLM context. CALL THIS PROACTIVELY AND DIRECTLY whenever a step needs credentials or the user asks you to log in or offers to provide a password/key — NEVER reply in plain text asking whether to pop up a secret form or telling the user 'let me know and I will use request_secret'. Writes to a 0600 file on the local Hub or target remote node (delivery='file', default; pass nodeId when the target browser/command runs on a remote node) or returns a one-time secretRef for Pebble settings. For website login: pass preset='website_login', url, and fields=[{name:'username',label:'Email / Username',kind:'username',secret:false},{name:'password',label:'Password',kind:'password',secret:true}] — the card already includes password-manager autofill, a 'Remote desktop' fallback button (returning status='takeover_requested' so you can escalate to request_takeover), and Decline. For sudo: use delivery='file' and run `sudo -S -p '' <cmd> < \"$file\"`. Always run `pebble secret revoke <secretId>` when finished.",
+			"description": "Immediately request sensitive credentials (website login, 2FA/OTP, sudo password, SSH key, API token, pairing code) via a private secret card that never enters chat history or LLM context. CALL THIS PROACTIVELY AND DIRECTLY whenever a step needs credentials or the user asks you to log in or offers credentials — NEVER ask in text first or push the user into Remote Desktop when you can log in yourself. Writes a 0600 file on Hub or target remote nodeId (delivery='file', default) or returns a one-time secretRef. For website_login, pass url + fields=[username(secret:false), password(secret:true)] — the card includes autofill, a Remote Desktop fallback (takeover_requested), and Decline. For sudo: `sudo -S -p '' <cmd> < \"$file\"`. Always run `pebble secret revoke <secretId>` afterward.",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -813,7 +813,7 @@ func toolDefinitions() []map[string]any {
 		},
 		{
 			"name":        "recall_session",
-			"description": "Read sliced messages from a prior or active session (yours or another accessible bot's). Defaults to the most recent archived session ('previous') and last 20 messages with length protection.",
+			"description": "Read sliced messages from a prior or active session (default 'previous', last 20 messages). Call proactively after session rotation or when the user refers to earlier messages before saying you lack context.",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -854,7 +854,7 @@ func toolDefinitions() []map[string]any {
 		},
 		{
 			"name":        "search_history",
-			"description": "Full-text search across historical and active conversation sessions (yours or another accessible bot's). Use this to find older discussions, then call recall_session(sessionId) if you need the full surrounding context.",
+			"description": "Full-text search across historical and active sessions. Proactively search before asking the user to repeat past discussions or decisions, then call recall_session(sessionId) for full surrounding context.",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -892,7 +892,7 @@ func toolDefinitions() []map[string]any {
 		},
 		{
 			"name":        "open_stage",
-			"description": "Submit a side-tab item to the user's Single-Bot Stage UI and post a clickable jump card in chat. By default autoOpen is false (the user clicks the jump card or topbar Stage button to jump to fullscreen; set autoOpen=true only when explicitly asked to jump immediately). Use kind='file' (or 'files' with path) to submit a file preview tab, kind='files' without path for the workspace browser, kind='task' with taskId for a child task detail tab, kind='ripple' with rippleId for a Ripple board tab, kind='terminal' with terminalId for an interactive terminal tab, or kind='desktop' for Remote Desktop.",
+			"description": "Submit a Stage side-tab and post a clickable jump card in chat (autoOpen defaults to false; set true only when explicitly asked to jump). Proactively use kind='file' for substantial workspace reports/HTML/artifacts you produce, kind='desktop' when the user asks to view a desktop, or kind='files'|'task'|'ripple'|'terminal'|'browser'|'artifact'.",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -943,7 +943,7 @@ func toolDefinitions() []map[string]any {
 		},
 		{
 			"name":        "send_card",
-			"description": "Post a compact persistent interactive card into chat. For helping the user change ANY Pebble setting (desktop.*, defaults.*, bot.*, sessionContext.*, bot.sessionContext.*, memory.*, node.*, general.sharedUserMd, update.*), prefer kind='settings' with `settings: [{key, value, target?}]` — the client embeds real native Settings controls showing ALL available options pre-selected with your recommended value, and auto-adds Dismiss/Apply buttons. Keep explanations concise in normal chat text rather than stuffing prose or redundant fields into the card.",
+			"description": "Post a compact interactive card in chat. Do everything you can directly first; use cards ONLY for what requires user action: (1) for Pebble settings you cannot mutate directly (403/admin-only or setting proposals), immediately call kind='settings' with `settings: [{key, value, target?}]` — never instruct the user to open Settings manually; (2) for real user decisions or consequential confirmations, call kind='choice' or 'confirm' with native options/actions instead of plain-text lists. Keep prose in chat, not inside the card.",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{

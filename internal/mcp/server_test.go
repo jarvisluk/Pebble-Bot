@@ -1627,7 +1627,11 @@ func TestOpenStageAndSendCardSchemaSync(t *testing.T) {
 	foundCard := false
 	foundSecret := false
 	foundTakeover := false
+	foundRecallMem := false
+	foundSaveMem := false
+	totalDescChars := 0
 	for _, tool := range resp.Result.Tools {
+		totalDescChars += len(tool.Description)
 		switch tool.Name {
 		case "request_secret":
 			foundSecret = true
@@ -1638,6 +1642,16 @@ func TestOpenStageAndSendCardSchemaSync(t *testing.T) {
 			foundTakeover = true
 			if !strings.Contains(tool.Description, "call request_secret first") {
 				t.Fatalf("request_takeover description should steer username/password and OTP to request_secret first: %q", tool.Description)
+			}
+		case "recall_memory":
+			foundRecallMem = true
+			if !strings.Contains(tool.Description, "Proactively check") {
+				t.Fatalf("recall_memory description missing proactive guidance: %q", tool.Description)
+			}
+		case "save_memory":
+			foundSaveMem = true
+			if !strings.Contains(tool.Description, "Call directly") {
+				t.Fatalf("save_memory description missing proactive guidance: %q", tool.Description)
 			}
 		case "open_stage":
 			foundStage = true
@@ -1658,6 +1672,9 @@ func TestOpenStageAndSendCardSchemaSync(t *testing.T) {
 			}
 		case "send_card":
 			foundCard = true
+			if !strings.Contains(tool.Description, "kind='choice' or 'confirm'") {
+				t.Fatalf("send_card description missing choice/confirm guidance: %q", tool.Description)
+			}
 			props, _ := tool.InputSchema["properties"].(map[string]any)
 			settingsObj, _ := props["settings"].(map[string]any)
 			desc, _ := settingsObj["description"].(string)
@@ -1666,8 +1683,12 @@ func TestOpenStageAndSendCardSchemaSync(t *testing.T) {
 			}
 		}
 	}
-	if !foundStage || !foundCard || !foundSecret || !foundTakeover {
-		t.Fatalf("expected open_stage, send_card, request_secret, and request_takeover in tools/list (stage=%v card=%v secret=%v takeover=%v)", foundStage, foundCard, foundSecret, foundTakeover)
+	if !foundStage || !foundCard || !foundSecret || !foundTakeover || !foundRecallMem || !foundSaveMem {
+		t.Fatalf("expected core tools in tools/list (stage=%v card=%v secret=%v takeover=%v recallMem=%v saveMem=%v)", foundStage, foundCard, foundSecret, foundTakeover, foundRecallMem, foundSaveMem)
+	}
+	const maxCoreToolDescChars = 5500
+	if totalDescChars > maxCoreToolDescChars {
+		t.Fatalf("core MCP tool descriptions grew to %d chars (budget <= %d); keep detailed guidance in progressive skills", totalDescChars, maxCoreToolDescChars)
 	}
 }
 

@@ -302,3 +302,29 @@ func TestOpenBotStageTask(t *testing.T) {
 		t.Fatalf("expected stage message to inherit active session/turn, got session=%q turn=%d", msgs[0].SessionID, msgs[0].Turn)
 	}
 }
+
+func TestOpenBotStageDesktopInheritsActiveTarget(t *testing.T) {
+	t.Parallel()
+	h, _, _ := newWorkspaceTestHub(t)
+
+	out, err := h.OpenBotStage("helper", StageOpenPayload{
+		Kind: "desktop",
+	})
+	if err != nil {
+		t.Fatalf("OpenBotStage desktop default: %v", err)
+	}
+	if out.Target != "local" {
+		t.Fatalf("expected default desktop stage target local, got %q", out.Target)
+	}
+
+	outExplicit, err := h.OpenBotStage("helper", StageOpenPayload{
+		Kind:   "desktop",
+		Target: "host:" + h.HostID(),
+	})
+	if err != nil {
+		t.Fatalf("OpenBotStage desktop self host: %v", err)
+	}
+	if outExplicit.Target != "host:"+h.HostID() {
+		t.Fatalf("expected self host target preserved, got %q", outExplicit.Target)
+	}
+}

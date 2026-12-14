@@ -268,16 +268,23 @@ func isLongRunningEndpoint(method, path string) bool {
 		return true
 	case strings.HasSuffix(cleanPath, "/wait"):
 		return true
-	case method == http.MethodPost && strings.HasPrefix(cleanPath, "/api/bots/") && strings.HasSuffix(cleanPath, "/message"):
-		return true
-	case method == http.MethodPost && strings.HasPrefix(cleanPath, "/api/bots/") && strings.HasSuffix(cleanPath, "/secrets"):
+	case method == http.MethodPost && strings.HasPrefix(cleanPath, "/api/bots/") &&
+		(strings.HasSuffix(cleanPath, "/message") ||
+			strings.HasSuffix(cleanPath, "/secrets") ||
+			strings.HasSuffix(cleanPath, "/tasks") ||
+			strings.HasSuffix(cleanPath, "/ripples")):
 		return true
 	case method == http.MethodPost && strings.HasPrefix(cleanPath, "/api/bots/") && strings.Contains(cleanPath, "/routines/") && strings.HasSuffix(cleanPath, "/run"):
 		return true
+	case method == http.MethodPost && strings.HasPrefix(cleanPath, "/api/tasks/") && strings.HasSuffix(cleanPath, "/land"):
+		return true
+	case method == http.MethodPost && strings.HasPrefix(cleanPath, "/api/ripples/") &&
+		(strings.HasSuffix(cleanPath, "/members") || strings.HasSuffix(cleanPath, "/land")):
+		return true
 	case method == http.MethodPost && strings.HasPrefix(cleanPath, "/api/nodes/") && strings.HasSuffix(cleanPath, "/call"):
 		return true
-	case method == http.MethodPost && strings.HasPrefix(cleanPath, "/api/projects/") &&
-		(strings.HasSuffix(cleanPath, "/sync") || strings.HasSuffix(cleanPath, "/attach") || strings.HasSuffix(cleanPath, "/checkout")):
+	case method == http.MethodPost && (cleanPath == "/api/projects" || (strings.HasPrefix(cleanPath, "/api/projects/") &&
+		(strings.HasSuffix(cleanPath, "/sync") || strings.HasSuffix(cleanPath, "/attach") || strings.HasSuffix(cleanPath, "/checkout")))):
 		return true
 	default:
 		return false
