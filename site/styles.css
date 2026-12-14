@@ -378,62 +378,44 @@ html[data-theme="dark"] .flock-item {
 }
 
 .flock-1 {
-  left: 36px;
-  top: -8px;
-  --rot: -7deg;
-  --from-x: 260px;
-  --from-y: 120px;
-  --drop-delay: 80ms;
+  left: 16px;
+  top: -38px;
+  --rot: -8deg;
   --float-delay: 0s;
 }
 
 .flock-2 {
-  left: -4px;
-  top: 112px;
+  left: -34px;
+  top: 96px;
   --rot: 6deg;
-  --from-x: 310px;
-  --from-y: 26px;
-  --drop-delay: 160ms;
   --float-delay: -0.75s;
 }
 
 .flock-3 {
-  right: 22px;
-  top: -14px;
+  right: -18px;
+  top: -44px;
   --rot: 7deg;
-  --from-x: -260px;
-  --from-y: 130px;
-  --drop-delay: 120ms;
   --float-delay: -1.5s;
 }
 
 .flock-4 {
-  right: 122px;
-  top: 116px;
-  --rot: -8deg;
-  --from-x: -180px;
-  --from-y: 30px;
-  --drop-delay: 220ms;
+  right: 146px;
+  top: 132px;
+  --rot: -10deg;
   --float-delay: -2.25s;
 }
 
 .flock-5 {
-  right: 10px;
-  top: 192px;
+  right: -12px;
+  top: 210px;
   --rot: -5deg;
-  --from-x: -280px;
-  --from-y: -50px;
-  --drop-delay: 280ms;
   --float-delay: -3s;
 }
 
 .flock-6 {
-  left: 72px;
-  top: 220px;
-  --rot: 8deg;
-  --from-x: 230px;
-  --from-y: -65px;
-  --drop-delay: 240ms;
+  left: 84px;
+  top: 244px;
+  --rot: 9deg;
   --float-delay: -3.75s;
 }
 

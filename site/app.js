@@ -485,7 +485,7 @@ async function fetchLatestRelease() {
   }
 }
 
-// Hero BOT parade: pure black-screen intro -> enlarged 6 BOTs line up dead-center -> background text slowly fades in -> BOTs hop out to their home spots
+// Hero BOT parade: pure black-screen tight playful huddle -> BOTs hop out to surrounding spots FIRST -> background text fades in cleanly with zero overlap
 function initHeroPebbleParade() {
   const root = document.documentElement;
   const constellation = document.querySelector('.pebble-constellation');
@@ -521,49 +521,58 @@ function initHeroPebbleParade() {
   root.dataset.intro = 'blackout';
   constellation.classList.add('is-parading');
 
-  const PARADE_SCALE = 1.42;
-  const cx = stageRect.width / 2;
-  const lineupY = Math.round(stageRect.height * 0.42); // Dead-center of the opening screen
-  const gap = Math.min(156, Math.max(114, (stageRect.width - 56) / items.length));
-  const halfSpan = (items.length - 1) / 2;
+  // Tight, cozy huddle with organic varied sizes and playful poses (like a little squad playing together)
+  const PARADE_SCALE = 1.16;
+  const EDGE_GAP = 10;
+  const yJitter = [14, -18, 22, -26, -8, 16];
+  const poseRot = [-11, 9, -7, 15, -8, 12];
+  const rects = items.map((el) => el.getBoundingClientRect());
+  const scaledWidths = rects.map((r) => r.width * PARADE_SCALE);
+  const totalRowW = scaledWidths.reduce((sum, w) => sum + w, 0) + EDGE_GAP * (items.length - 1);
+  let cursorX = (stageRect.width - totalRowW) / 2;
+  const baseLineupY = Math.round(stageRect.height * 0.42);
 
-  // Beat 2: slowly fade in the background headline & chrome while the big BOTs stand center stage
+  // Beat 3: reveal the background headline ONLY AFTER the BOTs have cleared the center and are landing in place
   const revealTimer = setTimeout(() => {
     root.dataset.intro = 'reveal';
-  }, 740);
+  }, 1480);
 
   const animations = [];
 
   items.forEach((el, i) => {
-    const rect = el.getBoundingClientRect();
+    const rect = rects[i];
     const homeX = rect.left - stageRect.left + rect.width / 2;
     const homeY = rect.top - stageRect.top + rect.height / 2;
-    const slotX = cx + (i - halfSpan) * gap;
-    const slotY = lineupY;
+    const slotX = cursorX + scaledWidths[i] / 2;
+    cursorX += scaledWidths[i] + EDGE_GAP;
+    const slotY = baseLineupY + (yJitter[i] || 0);
 
     const dx = Math.round(slotX - homeX);
     const dy = Math.round(slotY - homeY);
     const midX = Math.round(dx * 0.46);
-    const midY = Math.round(Math.min(dy, 0) - 110 - (i % 2) * 28);
+    const midY = Math.round(Math.min(dy, 0) - 108 - (i % 2) * 26);
+    const rot0 = poseRot[i] || 0;
     const tilt = dx > 0 ? -18 : 18;
 
-    // Beat 1: pop in left-to-right on pure black screen -> Beat 2: stand center while text fades in -> Beat 3: hop to home spots
-    const popDelay = 60 + i * 70;
-    const popPeak = popDelay + 180;
-    const popLand = popDelay + 330;
-    const hopStart = 1480 + i * 115;
-    const hopDur = 700;
+    // Beat 1: cozy huddle + playful buddy wiggle on black screen -> Beat 2: hop out to home spots FIRST
+    const popDelay = 35 + i * 55;
+    const popPeak = popDelay + 170;
+    const popLand = popDelay + 300;
+    const wiggleAt = popLand + 150;
+    const hopStart = 840 + i * 88;
+    const hopDur = 640;
     const totalDur = hopStart + hopDur;
     const at = (ms) => Math.max(0, Math.min(1, ms / totalDur));
 
     const keyframes = [
-      { offset: 0, opacity: 0, transform: `translate(${dx}px, ${dy + 34}px) scale(0.18)` },
-      { offset: at(popDelay), opacity: 0, transform: `translate(${dx}px, ${dy + 34}px) scale(0.18)` },
-      { offset: at(popPeak), opacity: 1, transform: `translate(${dx}px, ${dy - 18}px) scale(${(PARADE_SCALE * 1.12).toFixed(2)}, ${(PARADE_SCALE * 0.92).toFixed(2)})`, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' },
-      { offset: at(popLand), opacity: 1, transform: `translate(${dx}px, ${dy}px) scale(${PARADE_SCALE})` },
-      { offset: at(hopStart - 120), opacity: 1, transform: `translate(${dx}px, ${dy - 4}px) scale(${(PARADE_SCALE * 1.03).toFixed(2)})` },
-      { offset: at(hopStart), opacity: 1, transform: `translate(${dx}px, ${dy + 14}px) scale(${(PARADE_SCALE * 1.14).toFixed(2)}, ${(PARADE_SCALE * 0.84).toFixed(2)})`, easing: 'cubic-bezier(0.2, 0.9, 0.3, 1)' },
-      { offset: at(hopStart + hopDur * 0.42), opacity: 1, transform: `translate(${midX}px, ${midY}px) scale(1.04, 1.24) rotate(${tilt}deg)`, easing: 'cubic-bezier(0.32, 0, 0.22, 1)' },
+      { offset: 0, opacity: 0, transform: `translate(${dx}px, ${dy + 34}px) scale(0.18) rotate(${rot0}deg)` },
+      { offset: at(popDelay), opacity: 0, transform: `translate(${dx}px, ${dy + 34}px) scale(0.18) rotate(${rot0}deg)` },
+      { offset: at(popPeak), opacity: 1, transform: `translate(${dx}px, ${dy - 16}px) scale(${(PARADE_SCALE * 1.12).toFixed(2)}, ${(PARADE_SCALE * 0.92).toFixed(2)}) rotate(${rot0}deg)`, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' },
+      { offset: at(popLand), opacity: 1, transform: `translate(${dx}px, ${dy}px) scale(${PARADE_SCALE}) rotate(${rot0}deg)` },
+      { offset: at(Math.min(wiggleAt, hopStart - 130)), opacity: 1, transform: `translate(${dx + (i % 2 === 0 ? 4 : -4)}px, ${dy - 12}px) scale(${(PARADE_SCALE * 1.03).toFixed(2)}) rotate(${-rot0 * 0.6}deg)` },
+      { offset: at(hopStart - 70), opacity: 1, transform: `translate(${dx}px, ${dy}px) scale(${PARADE_SCALE}) rotate(${rot0 * 0.5}deg)` },
+      { offset: at(hopStart), opacity: 1, transform: `translate(${dx}px, ${dy + 13}px) scale(${(PARADE_SCALE * 1.14).toFixed(2)}, ${(PARADE_SCALE * 0.84).toFixed(2)}) rotate(0deg)`, easing: 'cubic-bezier(0.2, 0.9, 0.3, 1)' },
+      { offset: at(hopStart + hopDur * 0.42), opacity: 1, transform: `translate(${midX}px, ${midY}px) scale(0.96, 1.16) rotate(${tilt}deg)`, easing: 'cubic-bezier(0.32, 0, 0.22, 1)' },
       { offset: at(hopStart + hopDur * 0.82), opacity: 1, transform: `translate(0px, 7px) scale(1.14, 0.86) rotate(${Math.round(-tilt * 0.25)}deg)`, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' },
       { offset: at(hopStart + hopDur * 0.93), opacity: 1, transform: 'translate(0px, -4px) scale(0.97, 1.04) rotate(0deg)' },
       { offset: 1, opacity: 1, transform: 'translate(0px, 0px) scale(1, 1) rotate(0deg)' },
