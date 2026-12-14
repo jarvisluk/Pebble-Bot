@@ -1323,6 +1323,15 @@ extension View {
     }
 
     @ViewBuilder
+    func macRestoreWindowToolbar() -> some View {
+        #if os(macOS)
+        self.toolbar(.visible, for: .windowToolbar)
+        #else
+        self
+        #endif
+    }
+
+    @ViewBuilder
     func hubBorderlessMenu() -> some View {
         #if os(macOS)
         self.menuStyle(.borderlessButton)

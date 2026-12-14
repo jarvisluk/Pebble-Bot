@@ -254,8 +254,17 @@ internal suspend fun PebbleStore.loadMessagesImpl(botId: String, force: Boolean 
     val sentEtag = messageEtags[botId].orEmpty()
     val fetchStartUpdateSeq = messageUpdateSeq
     val preFetchIds = msgs[botId].orEmpty().mapNotNull { it.id.takeIf(String::isNotEmpty) }.toHashSet()
+    if (botId !in loadingMessageBots) {
+        loadingMessageBots = loadingMessageBots + botId
+    }
 
-    val res = api.fetchMessages(botId = botId, limit = 200, etag = sentEtag)
+    val res = try {
+        api.fetchMessages(botId = botId, limit = 200, etag = sentEtag)
+    } finally {
+        if (messageLoadSeq[botId] == seq && connSeq == connSeqAtStart && activeCacheScope == scopeAtStart && botId in loadingMessageBots) {
+            loadingMessageBots = loadingMessageBots - botId
+        }
+    }
     if (messageLoadSeq[botId] != seq || connSeq != connSeqAtStart || activeCacheScope != scopeAtStart) return
 
     when (res) {
@@ -267,6 +276,7 @@ internal suspend fun PebbleStore.loadMessagesImpl(botId: String, force: Boolean 
             if (last[botId] == null) {
                 msgs[botId]?.let { pickLastPreviewMessage(it) }?.let { last[botId] = it }
             }
+            messageSyncSeq[botId] = (messageSyncSeq[botId] ?: 0) + 1
         }
         is ApiClient.MessagesFetchResult.Modified -> {
             val cur = msgs[botId].orEmpty()
@@ -298,6 +308,7 @@ internal suspend fun PebbleStore.loadMessagesImpl(botId: String, force: Boolean 
             } else if (last[botId]?.id in preFetchIds) {
                 last.remove(botId)
             }
+            messageSyncSeq[botId] = (messageSyncSeq[botId] ?: 0) + 1
             persistBotCacheImmediate(botId, mergedRes.messages, effectiveEtag)
         }
     }

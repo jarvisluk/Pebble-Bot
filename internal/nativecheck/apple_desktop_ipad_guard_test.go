@@ -927,3 +927,85 @@ func TestAppleStageToolbarFullscreenAndKeyboardGuard(t *testing.T) {
 		t.Fatalf("Apple Stage toolbar/fullscreen/keyboard guard violations:\n%s", strings.Join(violations, "\n"))
 	}
 }
+
+func checkAppleMacStageCloseDoesNotCrossFadeSplitViews(src string) []string {
+	var violations []string
+	closeBlock, ok := extractSwiftStructBlock(src, "func closeStage()")
+	if !ok {
+		violations = append(violations, "PebbleApp.swift: missing Router.closeStage()")
+	} else if strings.Contains(closeBlock, "withAnimation(") {
+		violations = append(violations, "PebbleApp.swift: Router.closeStage() must not animate desktop = nil on macOS; cross-fading DesktopView's NavigationSplitView and RootView's NavigationSplitView breaks sidebar titlebar safe-area insets")
+	}
+
+	lines := stripCommentsLineByLine(src)
+	macBranch := ""
+	for i, line := range lines {
+		idx := strings.Index(line, "else if macStage, let pres = router.desktop")
+		if idx < 0 {
+			continue
+		}
+		openCol := strings.Index(line[idx:], "{")
+		if openCol >= 0 {
+			if end := braceBlockEndFromCol(lines, i, idx+openCol); end >= i {
+				macBranch = linesRange(lines, i, 0, end-i)
+			}
+		}
+		break
+	}
+	if macBranch == "" {
+		violations = append(violations, "PebbleApp.swift: missing macStage DesktopView branch in RootView")
+	} else if strings.Contains(macBranch, ".transition(") {
+		violations = append(violations, "PebbleApp.swift: macStage DesktopView branch must not attach .transition(...) because overlapping NavigationSplitViews corrupt NSWindow toolbar and sidebar safe-area binding")
+	}
+
+	rootIdx := strings.Index(src, "struct RootView:")
+	if rootIdx < 0 {
+		violations = append(violations, "PebbleApp.swift: missing RootView")
+	} else {
+		rootSrc := src[rootIdx:]
+		if !strings.Contains(rootSrc, ".macRestoreWindowToolbar()") {
+			violations = append(violations, "PebbleApp.swift: RootView must call .macRestoreWindowToolbar() on non-stage branches so returning from fullscreen desktop restores window toolbar visibility")
+		}
+		if !strings.Contains(rootSrc, "NavigationSplitView(columnVisibility:") {
+			violations = append(violations, "PebbleApp.swift: RootView NavigationSplitView must bind columnVisibility so collapsing Stage chat sidebar does not collapse the main bot sidebar on return")
+		}
+	}
+	return violations
+}
+
+func TestAppleMacStageCloseDoesNotCrossFadeSplitViews(t *testing.T) {
+	t.Parallel()
+	root := repoRoot(t)
+	raw, err := os.ReadFile(filepath.Join(root, "apps/apple/Pebble/PebbleApp.swift"))
+	if err != nil {
+		t.Fatalf("read PebbleApp.swift: %v", err)
+	}
+	if violations := checkAppleMacStageCloseDoesNotCrossFadeSplitViews(string(raw)); len(violations) > 0 {
+		t.Fatalf("macOS stage close split-view guard violations:\n%s", strings.Join(violations, "\n"))
+	}
+
+	bad := `
+final class Router {
+    func closeStage() {
+        withAnimation(.easeInOut(duration: 0.22)) {
+            desktop = nil
+        }
+    }
+}
+struct RootView: View {
+    var body: some View {
+        if showGate {
+            EmptyView()
+        } else if macStage, let pres = router.desktop {
+            DesktopView()
+                .transition(.opacity)
+        } else {
+            NavigationSplitView {} detail: {}
+        }
+    }
+}
+`
+	if got := checkAppleMacStageCloseDoesNotCrossFadeSplitViews(bad); len(got) != 4 {
+		t.Fatalf("expected 4 violations for bad macOS stage close snippet, got %d: %v", len(got), got)
+	}
+}

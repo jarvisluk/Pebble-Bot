@@ -542,6 +542,8 @@ export default function App() {
 
   const {
     loadMessages,
+    messageSyncSeqMap,
+    loadingMessagesMap,
     markMessageUpdated,
     onBotMessagesMutated,
     invalidateSyncedBots,
@@ -1513,6 +1515,8 @@ export default function App() {
               bots={bots}
             activeBot={activeBot}
             messages={activeBotId ? msgsMap[activeBotId] || [] : []}
+            messageSyncSeq={activeBotId ? messageSyncSeqMap[activeBotId] || 0 : 0}
+            messagesLoading={Boolean(activeBotId && loadingMessagesMap[activeBotId])}
             tasks={activeBotId ? tasksMap[activeBotId] || [] : []}
             ripples={activeBotId ? ripplesMap[activeBotId] || [] : []}
             taskToolMap={taskToolMap}
@@ -1699,6 +1703,8 @@ export default function App() {
         activeBot={activeBot}
         activeBotId={activeBotId}
         msgsMap={msgsMap}
+        messageSyncSeqMap={messageSyncSeqMap}
+        loadingMessagesMap={loadingMessagesMap}
         tasksMap={tasksMap}
         ripplesMap={ripplesMap}
         taskToolMap={taskToolMap}

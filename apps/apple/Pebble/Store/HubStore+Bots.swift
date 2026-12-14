@@ -207,6 +207,12 @@ extension HubStore {
         let sentEtag = messageEtags[botId] ?? ""
         let fetchStartUpdateSeq = messageUpdateSeq
         let preFetchIds = Set((msgs[botId] ?? []).map(\.id).filter { !$0.isEmpty })
+        loadingMessageBots.insert(botId)
+        defer {
+            if messageLoadSeq[botId] == seq && connSeq == connSeqAtStart && activeCacheScope == scopeAtStart {
+                loadingMessageBots.remove(botId)
+            }
+        }
 
         let res = try await performAPI { try await $0.fetchMessages(botId: botId, limit: 200, etag: sentEtag) }
         guard messageLoadSeq[botId] == seq,
@@ -223,6 +229,7 @@ extension HubStore {
             if last[botId] == nil, let cur = msgs[botId], let m = pickLastPreviewMessage(from: cur) {
                 last[botId] = m
             }
+            messageSyncSeq[botId, default: 0] += 1
         case let .modified(list, etag):
             let cur = msgs[botId] ?? []
             let updatedIds = collectUpdatedSince(cur, sinceVer: fetchStartUpdateSeq)
@@ -252,6 +259,7 @@ extension HubStore {
             } else if let curLast = last[botId], preFetchIds.contains(curLast.id) {
                 last.removeValue(forKey: botId)
             }
+            messageSyncSeq[botId, default: 0] += 1
             persistBotCacheImmediate(botId: botId, messages: merged, etag: effectiveEtag)
         }
     }

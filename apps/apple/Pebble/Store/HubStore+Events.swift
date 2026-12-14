@@ -13,9 +13,52 @@ struct PendingTurnChunkBatch {
 }
 
 extension HubStore {
+    var totalBadgeCount: Int {
+        computeAppBadgeCount(
+            unread: unread,
+            takeoverCount: takeovers.count,
+            approvalCount: approvals.count,
+            questionCount: questions.count,
+            secretCount: secrets.count
+        )
+    }
+
+    func syncAppBadge(force: Bool = false) {
+        guard !ephemeralPrefs else { return }
+        guard force || connState == .connected else { return }
+        PushManager.shared.setAppBadgeCount(totalBadgeCount)
+    }
+
+    func mergePendingRemoteUnread(validBotIds: Set<String>? = nil) {
+        guard !ephemeralPrefs else { return }
+        let pending = PebbleNotificationBadgeStore.consumePendingBotUnread()
+        guard !pending.isEmpty else { return }
+        for (botId, delta) in pending where delta > 0 {
+            if let validBotIds, !validBotIds.contains(botId) { continue }
+            if isAppActive && activeChat == botId { continue }
+            unread[botId, default: 0] += delta
+        }
+    }
+
+    func setAppActive(_ active: Bool) {
+        isAppActive = active
+        guard active else { return }
+        mergePendingRemoteUnread()
+        if let botId = activeChat, !botId.isEmpty {
+            if (unread[botId] ?? 0) > 0 {
+                unread[botId] = nil
+            }
+            PushManager.shared.clearDeliveredNotifications(for: botId)
+        }
+        syncAppBadge()
+    }
+
     func setActiveChat(_ botId: String?) {
         activeChat = botId
-        if let botId { unread[botId] = nil }
+        if let botId, isAppActive {
+            unread[botId] = nil
+            PushManager.shared.clearDeliveredNotifications(for: botId)
+        }
     }
 
     func clearActiveChat(ifMatching botId: String) {
@@ -36,6 +79,8 @@ extension HubStore {
         pendingTurnChunks.removeValue(forKey: id)
         bots.removeAll { $0.id == id }
         msgs[id] = nil
+        messageSyncSeq[id] = nil
+        loadingMessageBots.remove(id)
         last[id] = nil
         unread[id] = nil
         tools[id] = nil
@@ -273,7 +318,9 @@ extension HubStore {
                 if !isSyntheticLocalMessage(msg) {
                     scheduleBotSnapshotPersist()
                 }
-                if activeChat != botId { unread[botId, default: 0] += 1 }
+                if msg.role != "user" && !(isAppActive && activeChat == botId) {
+                    unread[botId, default: 0] += 1
+                }
                 if msg.role != "user" {
                     let botIdx = bots.firstIndex(where: { $0.id == botId }) ?? -1
                     let botObj = botIdx >= 0 ? bots[botIdx] : nil
@@ -296,7 +343,8 @@ extension HubStore {
                         botAvatar: botObj?.avatar,
                         botColor: botObj?.color,
                         botIndex: botIdx,
-                        kind: "bot_message"
+                        kind: "bot_message",
+                        badgeCount: totalBadgeCount
                     )
                 }
             }
@@ -728,8 +776,9 @@ extension HubStore {
             }
         case "takeover":
             if let arr = p["items"], let list = decodeAny(arr, as: [TakeoverRequest].self) {
-                #if os(macOS)
                 let oldIDs = Set(takeovers.map(\.id))
+                takeovers = list
+                #if os(macOS)
                 for item in list where !oldIDs.contains(item.id) {
                     let botIdx = item.botId.flatMap { bid in bots.firstIndex(where: { $0.id == bid }) } ?? -1
                     let botObj = botIdx >= 0 ? bots[botIdx] : nil
@@ -750,19 +799,20 @@ extension HubStore {
                         botAvatar: botObj?.avatar,
                         botColor: botObj?.color,
                         botIndex: botIdx,
-                        kind: "takeover"
+                        kind: "takeover",
+                        badgeCount: totalBadgeCount
                     )
                 }
                 #endif
-                takeovers = list
                 LiveActivityManager.shared.handleTakeovers(list)
             }
         case "questions":
             if let arr = p["items"], let list = decodeAny(arr, as: [PendingQuestion].self) { questions = list }
         case "secret_requests":
             if let arr = p["items"], let list = decodeAny(arr, as: [PendingSecretRequest].self) {
-                #if os(macOS)
                 let oldIDs = Set(secrets.map(\.id))
+                secrets = list
+                #if os(macOS)
                 for item in list where !oldIDs.contains(item.id) {
                     let botIdx = bots.firstIndex(where: { $0.id == item.botId }) ?? -1
                     let botObj = botIdx >= 0 ? bots[botIdx] : nil
@@ -777,16 +827,17 @@ extension HubStore {
                         botAvatar: botObj?.avatar,
                         botColor: botObj?.color,
                         botIndex: botIdx,
-                        kind: "secret"
+                        kind: "secret",
+                        badgeCount: totalBadgeCount
                     )
                 }
                 #endif
-                secrets = list
             }
         case "approvals":
             if let arr = p["items"], let list = decodeAny(arr, as: [PendingApproval].self) {
-                #if os(macOS)
                 let oldIDs = Set(approvals.map(\.id))
+                approvals = list
+                #if os(macOS)
                 for item in list where !oldIDs.contains(item.id) {
                     let botIdx = bots.firstIndex(where: { $0.id == item.botId }) ?? -1
                     let botObj = botIdx >= 0 ? bots[botIdx] : nil
@@ -805,17 +856,20 @@ extension HubStore {
                         botAvatar: botObj?.avatar,
                         botColor: botObj?.color,
                         botIndex: botIdx,
-                        kind: "approval"
+                        kind: "approval",
+                        badgeCount: totalBadgeCount
                     )
                 }
                 #endif
-                approvals = list
                 LiveActivityManager.shared.handleApprovals(list, bots: bots)
             }
         case "routine_updated", "routine_run":
             if type == "routine_run", let run = decodeAny(p, as: RoutineRun.self), run.status == "error" {
                 let bid = (p["botId"] as? String) ?? ""
                 if !bid.isEmpty {
+                    if !(isAppActive && activeChat == bid) {
+                        unread[bid, default: 0] += 1
+                    }
                     let botIdx = bots.firstIndex(where: { $0.id == bid }) ?? -1
                     let botObj = botIdx >= 0 ? bots[botIdx] : nil
                     let botName = botObj?.displayName ?? bid
@@ -834,7 +888,8 @@ extension HubStore {
                         botAvatar: botObj?.avatar,
                         botColor: botObj?.color,
                         botIndex: botIdx,
-                        kind: "routine_error"
+                        kind: "routine_error",
+                        badgeCount: totalBadgeCount
                     )
                 }
             }

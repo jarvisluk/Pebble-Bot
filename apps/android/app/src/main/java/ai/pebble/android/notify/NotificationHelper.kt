@@ -60,14 +60,18 @@ object NotificationHelper {
                 CHANNEL_ACTIVITY,
                 L.t("notifChannelActivity"),
                 NotificationManager.IMPORTANCE_LOW,
-            ),
+            ).apply {
+                setShowBadge(false)
+            },
         )
         mgr.createNotificationChannel(
             NotificationChannel(
                 CHANNEL_ALERTS,
                 L.t("notifChannelAlerts"),
                 NotificationManager.IMPORTANCE_HIGH,
-            ),
+            ).apply {
+                setShowBadge(true)
+            },
         )
     }
 
@@ -178,6 +182,7 @@ object NotificationHelper {
             .setContentTitle(title)
             .setContentText(text)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+            .setNumber(1)
             .setAutoCancel(true)
             .setContentIntent(openIntent)
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
@@ -217,6 +222,7 @@ object NotificationHelper {
             .setContentTitle(title.ifBlank { senderName })
             .setContentText(messageText)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+            .setNumber(1)
             .setAutoCancel(true)
             .setContentIntent(openIntent)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
@@ -261,6 +267,7 @@ object NotificationHelper {
             .setColor(BUSY_COLOR_INT)
             .setContentTitle(L.t("notifTakeoverTitle", mapOf("target" to resolvedTarget)))
             .setContentText(reason.ifBlank { L.t("notifTakeoverBody") })
+            .setNumber(1)
             .setAutoCancel(true)
             .setOngoing(true)
             .setContentIntent(openIntent)
@@ -299,6 +306,7 @@ object NotificationHelper {
             .setColor(BUSY_COLOR_INT)
             .setContentTitle(L.t("notifApprovalTitle", mapOf("name" to name)))
             .setContentText(summary.ifBlank { L.t("notifApprovalBody") })
+            .setNumber(1)
             .setAutoCancel(true)
             .setContentIntent(openIntent)
             .setPriority(NotificationCompat.PRIORITY_HIGH)

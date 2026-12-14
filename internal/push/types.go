@@ -102,6 +102,7 @@ type APSAlert struct {
 
 type APSBody struct {
 	Alert             *APSAlert                 `json:"alert,omitempty"`
+	Badge             *int                      `json:"badge,omitempty"`
 	Sound             string                    `json:"sound,omitempty"`
 	InterruptionLevel string                    `json:"interruption-level,omitempty"`
 	MutableContent    int                       `json:"mutable-content,omitempty"`

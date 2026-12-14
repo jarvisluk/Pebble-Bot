@@ -91,6 +91,9 @@ class PebbleStore(context: Context) {
     var trashedBots by mutableStateOf<List<TrashedBotSummary>>(emptyList())
         internal set
     val msgs = mutableStateMapOf<String, List<ChatMessage>>()
+    val messageSyncSeq = mutableStateMapOf<String, Int>()
+    var loadingMessageBots by mutableStateOf<Set<String>>(emptySet())
+        internal set
     val last = mutableStateMapOf<String, ChatMessage>()
     val unread = mutableStateMapOf<String, Int>()
     val tools = mutableStateMapOf<String, String>()
@@ -559,6 +562,8 @@ class PebbleStore(context: Context) {
     internal fun removeBotState(id: String) {
         bots = bots.filterNot { it.id == id }
         msgs.remove(id)
+        messageSyncSeq.remove(id)
+        if (id in loadingMessageBots) loadingMessageBots = loadingMessageBots - id
         last.remove(id)
         unread.remove(id)
         tools.remove(id)

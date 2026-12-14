@@ -280,6 +280,37 @@ func TestManagerApprovalsAndQuestionTitle(t *testing.T) {
 	if qPl.APS.Alert == nil || qPl.APS.Alert.Body != "Confirm branch name" {
 		t.Fatalf("expected alert body from Title, got %+v", qPl.APS.Alert)
 	}
+	if qPl.APS.MutableContent != 1 {
+		t.Fatalf("expected mutable-content=1 for NSE badge increment, got %d", qPl.APS.MutableContent)
+	}
+	if qPl.APS.Badge == nil || *qPl.APS.Badge != 1 {
+		t.Fatalf("expected fallback aps.badge=1, got %+v", qPl.APS.Badge)
+	}
+
+	beforeTk := len(sender.list())
+	mgr.processEvent(rawEvent{
+		Type: "takeover",
+		Payload: map[string]any{
+			"items": []map[string]any{
+				{"id": "tk-no-bot", "target": "local", "reason": "Sign in required"},
+			},
+		},
+	})
+	reqsTk := sender.list()[beforeTk:]
+	var sawTakeoverAlert bool
+	for _, r := range reqsTk {
+		pl, ok := r.Payload.(APNSPayload)
+		if !ok || r.PushType != PushTypeAlert {
+			continue
+		}
+		sawTakeoverAlert = true
+		if pl.APS.MutableContent != 1 || pl.APS.Badge == nil || *pl.APS.Badge != 1 {
+			t.Fatalf("expected mutable-content=1 and badge=1 even without botId, got %+v", pl.APS)
+		}
+	}
+	if !sawTakeoverAlert {
+		t.Fatalf("expected takeover alert without botId, got %+v", reqsTk)
+	}
 }
 
 func TestManagerMessageAgentReplyAndRoutineTaskReceipts(t *testing.T) {

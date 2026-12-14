@@ -12,7 +12,7 @@ extension HubStore {
         let targetScope: String? = (ephemeralPrefs || ephemeralServer != nil) ? nil : "profile:\(profile.id)"
         if targetScope != activeCacheScope {
             cancelAllPersistTasks()
-            bots = []; msgs = [:]; last = [:]
+            bots = []; msgs = [:]; messageSyncSeq = [:]; loadingMessageBots = []; last = [:]
             hydratedMessageBots = []; syncedMessageBots = []; messageEtags = [:]
             unread = [:]; tools = [:]; routines = [:]
             tasks = [:]; taskEvents = [:]; taskTools = [:]; taskStreamText = [:]; taskUnsequencedToolTick = [:]; taskFetchedMaxSeq = [:]
@@ -137,10 +137,12 @@ extension HubStore {
             bots = list
             if !sameScope {
                 cancelAllPersistTasks()
-                msgs = [:]; last = [:]
+                msgs = [:]; messageSyncSeq = [:]; loadingMessageBots = []; last = [:]
                 hydratedMessageBots = []; messageEtags = [:]
             } else {
                 for key in Array(msgs.keys) where !validIds.contains(key) { msgs.removeValue(forKey: key) }
+                for key in Array(messageSyncSeq.keys) where !validIds.contains(key) { messageSyncSeq.removeValue(forKey: key) }
+                loadingMessageBots = loadingMessageBots.intersection(validIds)
                 for key in Array(last.keys) where !validIds.contains(key) { last.removeValue(forKey: key) }
                 hydratedMessageBots = hydratedMessageBots.intersection(validIds)
                 messageEtags = messageEtags.filter { validIds.contains($0.key) }
@@ -148,7 +150,12 @@ extension HubStore {
             sseGen += 1
             syncedMessageBots = []
             activeCacheScope = nextScope
-            unread = [:]; tools = [:]; routines = [:]
+            if !sameScope {
+                unread = [:]
+            } else {
+                unread = unread.filter { validIds.contains($0.key) }
+            }
+            tools = [:]; routines = [:]
             tasks = [:]; taskEvents = [:]; taskTools = [:]; taskStreamText = [:]; taskUnsequencedToolTick = [:]; taskFetchedMaxSeq = [:]
             clearPendingStreamChunks()
             liveTurns = [:]; expandedLiveTurnIds = []; expandedAgentReplyIds = []
@@ -174,6 +181,8 @@ extension HubStore {
                     "tailscale": norm.isTailscale ? "true" : "false",
                 ]
             )
+            mergePendingRemoteUnread(validBotIds: validIds)
+            syncAppBadge()
 
             if let bid = activeChat, validIds.contains(bid) {
                 Task { [weak self] in
@@ -472,7 +481,7 @@ extension HubStore {
             await Tunnel.stop()
             baseURL = ""; authToken = ""
             PushManager.shared.configureConnection(base: "", token: "")
-            bots = []; msgs = [:]; last = [:]
+            bots = []; msgs = [:]; messageSyncSeq = [:]; loadingMessageBots = []; last = [:]
             clearPendingStreamChunks()
             tools = [:]; liveTurns = [:]; expandedLiveTurnIds = []; expandedAgentReplyIds = []
             taskTools = [:]; taskStreamText = [:]; taskUnsequencedToolTick = [:]; taskFetchedMaxSeq = [:]
@@ -536,10 +545,12 @@ extension HubStore {
             bots = list
             if !sameScope {
                 cancelAllPersistTasks()
-                msgs = [:]; last = [:]
+                msgs = [:]; messageSyncSeq = [:]; loadingMessageBots = []; last = [:]
                 hydratedMessageBots = []; messageEtags = [:]
             } else {
                 for key in Array(msgs.keys) where !validIds.contains(key) { msgs.removeValue(forKey: key) }
+                for key in Array(messageSyncSeq.keys) where !validIds.contains(key) { messageSyncSeq.removeValue(forKey: key) }
+                loadingMessageBots = loadingMessageBots.intersection(validIds)
                 for key in Array(last.keys) where !validIds.contains(key) { last.removeValue(forKey: key) }
                 hydratedMessageBots = hydratedMessageBots.intersection(validIds)
                 messageEtags = messageEtags.filter { validIds.contains($0.key) }
@@ -547,7 +558,12 @@ extension HubStore {
             sseGen += 1
             syncedMessageBots = []
             activeCacheScope = nextScope
-            unread = [:]; tools = [:]; routines = [:]
+            if !sameScope {
+                unread = [:]
+            } else {
+                unread = unread.filter { validIds.contains($0.key) }
+            }
+            tools = [:]; routines = [:]
             tasks = [:]; taskEvents = [:]; taskTools = [:]; taskStreamText = [:]; taskUnsequencedToolTick = [:]; taskFetchedMaxSeq = [:]
             clearPendingStreamChunks()
             liveTurns = [:]; expandedLiveTurnIds = []; expandedAgentReplyIds = []
@@ -575,6 +591,8 @@ extension HubStore {
                 "connected to managed endpoint",
                 fields: ["remote": isRemote ? "true" : "false"]
             )
+            mergePendingRemoteUnread(validBotIds: validIds)
+            syncAppBadge()
 
             if let bid = activeChat, validIds.contains(bid) {
                 Task { [weak self] in
@@ -613,6 +631,8 @@ extension HubStore {
         LiveActivityManager.shared.endAll()
         bots = []
         msgs = [:]
+        messageSyncSeq = [:]
+        loadingMessageBots = []
         last = [:]
         unread = [:]
         tools = [:]
@@ -636,6 +656,7 @@ extension HubStore {
         questions = []
         secrets = []
         approvals = []
+        syncAppBadge(force: true)
         cacheWindowProfiles = []
         activeCacheProbes = []
         contextStats = nil
