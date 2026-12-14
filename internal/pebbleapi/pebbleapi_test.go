@@ -337,6 +337,7 @@ func TestLongRunningEndpointsBypassCRUDTimeoutCeiling(t *testing.T) {
 
 	longCases := []struct{ method, path string }{
 		{http.MethodPost, "/api/bots/worker/message"},
+		{http.MethodPost, "/api/bots/assistant/secrets"},
 		{http.MethodPost, "/api/desktop/task"},
 		{http.MethodPost, "/api/desktop/takeover/request"},
 		{http.MethodPost, "/api/nodes/_default/call"},
@@ -371,6 +372,9 @@ func TestLongRunningEndpointsBypassCRUDTimeoutCeiling(t *testing.T) {
 	}
 	if _, err := client.DesktopTakeover(context.Background(), DesktopTakeoverRequest{Reason: "2FA"}); err != nil {
 		t.Fatalf("expected DesktopTakeover to bypass CRUD ceiling, got %v", err)
+	}
+	if _, err := client.RequestSecret(context.Background(), SecretRequest{Label: "Portal Login", Preset: "website_login"}); err != nil {
+		t.Fatalf("expected RequestSecret to bypass CRUD ceiling, got %v", err)
 	}
 	if _, err := client.MessageBot(context.Background(), BotMessageRequest{BotID: "worker", Message: "long turn"}); err != nil {
 		t.Fatalf("expected MessageBot to bypass CRUD ceiling, got %v", err)

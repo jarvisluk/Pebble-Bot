@@ -4540,7 +4540,7 @@ func subtaskPlatformInstructions(task state.BotTask) string {
 			"# Pebble Sub-bot Worker Guide",
 			"- You are an isolated sub-bot worker (`PEBBLE_TASK_ID` set) executing a scoped task directly in this workspace.",
 			"- Reply directly in ordinary text (do NOT call `send_message` to message the user directly). Your output is returned to the parent Coordinator; if blocked outside your scope, report exact evidence and actionable next steps for the Coordinator rather than a passive user-facing refusal.",
-			"- Stay focused on the assigned task; use `pebble` CLI or available `pebble` MCP tools (`recall_memory`, `read_memory`, `save_memory`, `open_stage`, etc.) when needed.",
+			"- Stay focused on the assigned task; use `pebble` CLI or available `pebble` MCP tools (`recall_memory`, `read_memory`, `save_memory`, `open_stage`, `request_secret`, etc.) when needed. Whenever credentials, logins, OTP codes, API tokens, or `sudo` are needed, call `request_secret` directly (0600 file, `revoke` after use) instead of asking in text.",
 		}, "\n")
 	}
 }
