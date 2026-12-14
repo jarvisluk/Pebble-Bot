@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.2.69] - 2026-12-14
+
+### Features
+- **streaming**: stream prose in live reply bubbles with plain-text staggered thought settle and SSE resume (`57c00784`)
+- add unified background task model for maintenance tasks (`7eae3726`)
+- **memory**: add 3-channel Dream promotion, evidence tracking, and anti-bloat hygiene (`bad24ad3`)
+- **chat**: render bottom dashed queue bubbles, guard non-user edits, and track steered bot-read status (`0c4e1e4c`)
+- **macos**: render bot pebble avatars in macOS menu bar items (`f8b90362`)
+
+### Bug Fixes
+- **macos**: set preferredImageVisibility=.visible on NSMenuItem for macOS 27+ menu bar icons and bot avatars (`73c2afab`)
+- **macos**: switch menu bar to AppKit NSStatusItem and NSMenu so bot avatars and SF Symbols render (`17e695a0`)
+
+### Performance
+- **streaming**: optimize backend streaming I/O, IPC batching, and SSE broadcast locking (`936bcbe5`)
+
 ## [v0.2.62] - 2026-12-14
 
 ### Features
