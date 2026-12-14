@@ -334,7 +334,9 @@ struct APIClient {
         mimeType: String,
         onProgress: (@Sendable (Double) -> Void)? = nil
     ) async throws -> InboundAttachmentResponse {
-        let sha256Hex = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        let sha256Hex = await Task.detached(priority: .userInitiated) {
+            SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        }.value
         if !data.isEmpty {
             let checkBody: [String: Any] = [
                 "sha256": sha256Hex,
@@ -444,13 +446,17 @@ struct APIClient {
             req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         }
 
-        var body = Data()
-        body.append("--\(boundary)\r\n".data(using: .utf8)!)
         let safeFilename = filename.replacingOccurrences(of: "\"", with: "_")
-        body.append("Content-Disposition: form-data; name=\"file\"; filename=\"\(safeFilename)\"\r\n".data(using: .utf8)!)
-        body.append("Content-Type: \(mimeType)\r\n\r\n".data(using: .utf8)!)
-        body.append(data)
-        body.append("\r\n--\(boundary)--\r\n".data(using: .utf8)!)
+        let body = await Task.detached(priority: .userInitiated) {
+            var buf = Data()
+            buf.reserveCapacity(data.count + 256)
+            buf.append("--\(boundary)\r\n".data(using: .utf8)!)
+            buf.append("Content-Disposition: form-data; name=\"file\"; filename=\"\(safeFilename)\"\r\n".data(using: .utf8)!)
+            buf.append("Content-Type: \(mimeType)\r\n\r\n".data(using: .utf8)!)
+            buf.append(data)
+            buf.append("\r\n--\(boundary)--\r\n".data(using: .utf8)!)
+            return buf
+        }.value
         req.httpBody = body
 
         let (respData, resp) = try await hubAPISession.data(for: req)
