@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import type { ResolvedLang } from '../../types';
 import { translate } from '../../lib/i18n';
 import {
@@ -132,7 +133,7 @@ export const DiagnosticsLogsModal: React.FC<DiagnosticsLogsModalProps> = ({
     }
   };
 
-  return (
+  return createPortal(
     <div
       className="dlg-wrap open"
       role="dialog"
@@ -234,6 +235,7 @@ export const DiagnosticsLogsModal: React.FC<DiagnosticsLogsModalProps> = ({
           </button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 };

@@ -640,6 +640,7 @@
   .rt-set-row-top { flex-direction: column; align-items: stretch; gap: 8px; }
   .rt-set-row-top .prov-acts { justify-content: flex-start; }
 }
+.diag-dlg .dlg-b { display: flex; flex-direction: column; gap: 10px; }
 .diag-toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .diag-toolbar select,
 .diag-search { min-height: 32px; padding: 4px 10px; border-radius: 999px; border: 1px solid var(--s2); background: var(--s1); color: var(--text); font-size: var(--fs-sm); }
