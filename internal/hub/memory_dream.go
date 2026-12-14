@@ -73,11 +73,6 @@ func (h *Hub) memoryDreamModel() string {
 
 func (h *Hub) runDreamForBot(ctx context.Context, bot config.BotConfig, dreamModel string, minNew int, force bool) DreamRunResult {
 	res := DreamRunResult{BotID: bot.ID}
-	if !force && strings.TrimSpace(dreamModel) == "" {
-		res.Skipped = true
-		res.Reason = "dream model not configured"
-		return res
-	}
 	h.dreamMu.Lock()
 	if h.dreamActive[bot.ID] {
 		h.dreamMu.Unlock()

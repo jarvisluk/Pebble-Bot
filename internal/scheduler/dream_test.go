@@ -37,33 +37,20 @@ func TestSchedulerDreamTimerSyncAndFailover(t *testing.T) {
 	h.SetOnSchedulesChanged(s.Sync)
 	s.Start(ctx)
 
-	if firstNext := s.DreamNextRunAt(); !firstNext.IsZero() {
-		t.Fatalf("expected system Dream timer unarmed by default on Start, got %v", firstNext)
+	firstNext := s.DreamNextRunAt()
+	if firstNext.IsZero() || firstNext.In(time.Local).Format("15:04") != "03:30" {
+		t.Fatalf("expected system Dream timer armed by default at 03:30 on Start, got %v", firstNext)
 	}
 
-	enabled := true
 	newTime := "05:15"
 	if err := h.SetMemoryConfig(hub.MemoryConfigPatch{
-		Dream: &hub.MemoryDreamConfigPatch{Enabled: &enabled, DailyAt: &newTime},
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if noModelNext := s.DreamNextRunAt(); !noModelNext.IsZero() {
-		t.Fatalf("expected Dream timer unarmed when dreamModel is empty, got %v", noModelNext)
-	}
-	if ran, err := s.executeMemoryDream(ctx, s.currentTime()); err != nil || ran {
-		t.Fatalf("expected executeMemoryDream skipped when dreamModel is empty, got ran=%v err=%v", ran, err)
-	}
-
-	dreamModel := "cheap-dream-model"
-	if err := h.SetMemoryConfig(hub.MemoryConfigPatch{
-		Dream: &hub.MemoryDreamConfigPatch{Model: &dreamModel},
+		Dream: &hub.MemoryDreamConfigPatch{DailyAt: &newTime},
 	}); err != nil {
 		t.Fatal(err)
 	}
 	secondNext := s.DreamNextRunAt()
 	if secondNext.IsZero() || secondNext.In(time.Local).Format("15:04") != "05:15" {
-		t.Fatalf("expected Dream timer armed to 05:15 when enabled with dreamModel, got %v", secondNext)
+		t.Fatalf("expected Dream timer armed to 05:15 even when dreamModel is empty, got %v", secondNext)
 	}
 
 	var probeMu sync.Mutex
