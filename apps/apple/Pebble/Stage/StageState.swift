@@ -105,6 +105,22 @@ enum StageStateOps {
         )
     }
 
+    static func resolveTakeoverTarget(takeover: TakeoverRequest?, task: BotTask? = nil) -> String {
+        let candidates: [String?] = [
+            takeover?.target,
+            takeover?.deviceId,
+            task?.placement?.targetDeviceId,
+            task?.deviceId,
+        ]
+        for raw in candidates {
+            let trimmed = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                return trimmed
+            }
+        }
+        return "local"
+    }
+
     static func taskTab(task: BotTask) -> StageTab {
         let sub = [task.kind, (task.deviceId ?? "").isEmpty || task.deviceId == "local" ? nil : task.deviceId]
             .compactMap { $0 }

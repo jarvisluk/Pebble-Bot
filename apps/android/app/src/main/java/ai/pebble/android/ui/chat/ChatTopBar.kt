@@ -88,6 +88,7 @@ import ai.pebble.android.data.ContextThermalInfo
 import ai.pebble.android.data.MentionCandidate
 import ai.pebble.android.data.MessageMedia
 import ai.pebble.android.data.PebbleStore
+import ai.pebble.android.ui.desktop.StageStateOps
 import ai.pebble.android.data.PendingAttachment
 import ai.pebble.android.data.SessionRecord
 import ai.pebble.android.data.SlashCommandItem
@@ -662,7 +663,7 @@ internal fun ChatStatusBanners(
                     }
                 }
                 OutlinedButton(
-                    onClick = { onOpenDesktop(to.target ?: "local", to.botId) },
+                    onClick = { onOpenDesktop(StageStateOps.resolveTakeoverTarget(to), to.botId) },
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                 ) {
                     Text(store.t("handleAction"), fontSize = PebbleFont.secondary, color = p.text)

@@ -362,6 +362,20 @@ struct DesktopView: View {
                 chatBotId = nextId
             }
         }
+        .onChange(of: router.desktop?.target) { _, nextTarget in
+            let cleaned = (nextTarget ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !cleaned.isEmpty else { return }
+            if standalone {
+                if target != cleaned {
+                    target = cleaned
+                }
+                if router.desktop?.gridMode == false && standaloneGridMode {
+                    standaloneGridMode = false
+                }
+            } else if activeTab.kind == .desktop, target != cleaned {
+                target = cleaned
+            }
+        }
         .onChange(of: activeTab.id) { _, _ in
             hubDismissKeyboard()
             guard !standalone else { return }

@@ -74,6 +74,7 @@ import {
   isSubBotRunning,
   isTaskActive,
   resolveRemoteDeviceName,
+  resolveTakeoverTarget,
   subBotAvatarSeed,
   subBotLabel,
   taskElapsedMs,
@@ -1845,12 +1846,14 @@ export const StageTaskPane: React.FC<StageTaskPaneProps> = ({
                       <div className="note">{t('taskWaitingSecretHint')}</div>
                     ))}
 
-                  {task.status === 'waiting_takeover' && (
+                  {task.status === 'waiting_takeover' && (() => {
+                    const resolvedTakeoverTarget = resolveTakeoverTarget(matchingTakeover, task);
+                    return (
                     <div className="task-drawer-takeover">
                       <div className="task-drawer-takeover-head">
                         <span className="task-pill busy">{t('takeoverWaitingBadge')}</span>
-                        {matchingTakeover?.target && matchingTakeover.target !== 'local' && (
-                          <span className="task-drawer-takeover-target">{matchingTakeover.target}</span>
+                        {resolvedTakeoverTarget !== 'local' && (
+                          <span className="task-drawer-takeover-target">{resolvedTakeoverTarget}</span>
                         )}
                       </div>
                       <div className="task-drawer-takeover-msg">
@@ -1860,9 +1863,7 @@ export const StageTaskPane: React.FC<StageTaskPaneProps> = ({
                         <button
                           type="button"
                           className="btn"
-                          onClick={() =>
-                            onOpenDesktopTarget(matchingTakeover?.target || task.deviceId || 'local')
-                          }
+                          onClick={() => onOpenDesktopTarget(resolvedTakeoverTarget)}
                         >
                           {t('taskOpenDesktop')}
                         </button>
@@ -1877,7 +1878,8 @@ export const StageTaskPane: React.FC<StageTaskPaneProps> = ({
                         )}
                       </div>
                     </div>
-                  )}
+                    );
+                  })()}
 
                   {task.status === 'paused_quota' && (
                     <div className="subchat-quota-card">

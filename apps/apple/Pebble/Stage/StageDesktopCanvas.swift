@@ -634,7 +634,7 @@ struct StageDesktopCanvas: View {
         .hubIgnoreUndockedKeyboard()
         .sensoryFeedback(.selection, trigger: feedbackCount)
         .onChange(of: hub.activeDesktopTarget.target) { _, newTarget in
-            guard !hasBoundTarget else { return }
+            guard !standalone, !hasBoundTarget, activeTakeover == nil else { return }
             let next = newTarget.isEmpty ? "local" : newTarget
             if target != next {
                 target = next

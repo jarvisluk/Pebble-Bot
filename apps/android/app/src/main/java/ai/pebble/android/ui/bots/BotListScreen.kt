@@ -93,6 +93,7 @@ import ai.pebble.android.data.formatLastMessagePreview
 import ai.pebble.android.data.formatShortTime
 import ai.pebble.android.ui.chat.SidebarSubBotTree
 import ai.pebble.android.ui.chat.isSubBotRunning
+import ai.pebble.android.ui.desktop.StageStateOps
 import ai.pebble.android.ui.chat.parentBotColorHex
 import ai.pebble.android.ui.chat.subBotAvatarSeed
 import ai.pebble.android.ui.chat.subBotLabel
@@ -694,7 +695,7 @@ fun BotListScreen(
                             }
                         }
                         TextButton(
-                            onClick = { onOpenDesktop(to.target ?: "local", to.botId) },
+                            onClick = { onOpenDesktop(StageStateOps.resolveTakeoverTarget(to), to.botId) },
                             contentPadding = PaddingValues(horizontal = 8.dp),
                         ) {
                             Text(store.t("handleAction"), color = p.text, fontSize = PebbleFont.secondary, fontWeight = FontWeight.SemiBold)

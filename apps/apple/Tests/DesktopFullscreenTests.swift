@@ -204,6 +204,28 @@ enum DesktopFullscreenTests {
         expectEqual(m3.next.mode, .page, "manual fullscreen in portrait stays fullscreen after landscape round-trip")
         expectEqual(m3.next.autoEnteredByLandscape, false, "manual fullscreen does not become auto-entered")
 
+        let splitTask = BotTask(
+            id: "tsk_split",
+            botId: "ops",
+            kind: "desktop",
+            title: "Tailscale",
+            prompt: "Update Tailscale",
+            status: "waiting_takeover",
+            deviceId: "predator-a0c1",
+            placement: TaskPlacementView(
+                mode: "split_remote_tools",
+                agentHostId: "predator-a0c1",
+                targetDeviceId: "luks-macbook-pro"
+            )
+        )
+        let toWithTarget = TakeoverRequest(id: "to1", target: "luks-macbook-pro", botId: "ops", taskId: "tsk_split", deviceId: "predator-a0c1")
+        expectEqual(StageStateOps.resolveTakeoverTarget(takeover: toWithTarget, task: splitTask), "luks-macbook-pro", "explicit takeover target wins")
+        let toWithDeviceOnly = TakeoverRequest(id: "to2", target: " ", botId: "ops", taskId: "tsk_split", deviceId: "luks-macbook-pro")
+        expectEqual(StageStateOps.resolveTakeoverTarget(takeover: toWithDeviceOnly, task: splitTask), "luks-macbook-pro", "blank takeover target falls back to takeover deviceId")
+        let toEmpty = TakeoverRequest(id: "to3", target: "", botId: "ops", taskId: "tsk_split", deviceId: nil)
+        expectEqual(StageStateOps.resolveTakeoverTarget(takeover: toEmpty, task: splitTask), "luks-macbook-pro", "split task falls back to placement targetDeviceId instead of brain deviceId")
+        expectEqual(StageStateOps.resolveTakeoverTarget(takeover: nil, task: nil), "local", "nil takeover and task default to local")
+
         if failed > 0 {
             fputs("DesktopFullscreenTests: \(passed) passed, \(failed) failed\n", stderr)
             exit(1)

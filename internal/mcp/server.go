@@ -721,7 +721,7 @@ func toolDefinitions() []map[string]any {
 					},
 					"nodeId": map[string]any{
 						"type":        "string",
-						"description": "Optional target desktop ('local', 'virtual:<slot>', or remote node ID). Omit to use this bot's bound screen.",
+						"description": "Optional target desktop ('local', 'virtual:<slot>', or remote node ID). Omit to use the current task's target desktop or this bot's bound screen.",
 					},
 					"app": map[string]any{
 						"type":        "string",

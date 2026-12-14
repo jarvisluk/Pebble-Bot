@@ -287,15 +287,31 @@ func (s *HTTPServer) handleDesktopTakeoverRequest(w http.ResponseWriter, r *http
 		if p.TaskID != "" {
 			body.TaskID = p.TaskID
 		}
+		if did := strings.TrimSpace(p.DeviceID); did != "" {
+			body.DeviceID = did
+			if strings.EqualFold(strings.TrimSpace(p.Role), "computer_use") {
+				body.Target = did
+			}
+		}
 	}
 
 	botName := body.BotID
 	if s.hub != nil && body.BotID != "" {
 		botName = s.hub.BotName(body.BotID)
-		if strings.TrimSpace(body.Target) == "" {
-			if resolved, rerr := s.hub.ResolveBotDesktopTarget(body.BotID, ""); rerr == nil && resolved != "" {
-				body.Target = resolved
-			}
+	}
+	if strings.TrimSpace(body.Target) == "" && s.hub != nil && strings.TrimSpace(body.TaskID) != "" {
+		if resolved := s.hub.ResolveTaskDesktopTarget(body.TaskID); resolved != "" {
+			body.Target = resolved
+		}
+	}
+	if strings.TrimSpace(body.Target) == "" {
+		if did := strings.TrimSpace(body.DeviceID); did != "" && !strings.EqualFold(did, "local") {
+			body.Target = did
+		}
+	}
+	if strings.TrimSpace(body.Target) == "" && s.hub != nil && body.BotID != "" {
+		if resolved, rerr := s.hub.ResolveBotDesktopTarget(body.BotID, ""); rerr == nil && resolved != "" {
+			body.Target = resolved
 		}
 	}
 	coordTarget := s.normalizeCoordTarget(desktop.NormalizeTarget(body.Target))
@@ -334,7 +350,7 @@ func (s *HTTPServer) handleDesktopTakeoverRequest(w http.ResponseWriter, r *http
 	if s.hub != nil {
 		defer s.hub.PauseTurnTimeoutForTakeover(body.TaskID, body.BotID)()
 		if strings.TrimSpace(body.TaskID) != "" {
-			s.hub.NotifyTaskTakeoverStarted(body.TaskID, body.Target)
+			s.hub.NotifyTaskTakeoverStarted(body.TaskID, coordTarget)
 			defer s.hub.NotifyTaskTakeoverEnded(body.TaskID)
 		}
 	}

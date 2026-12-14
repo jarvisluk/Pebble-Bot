@@ -348,6 +348,39 @@ func (h *Hub) ResolveBotDesktopTarget(botID, explicitTarget string) (string, err
 	return spec.Raw, nil
 }
 
+func (h *Hub) ResolveTaskDesktopTarget(taskID string) string {
+	if h == nil {
+		return ""
+	}
+	tid := strings.TrimSpace(taskID)
+	if tid == "" {
+		return ""
+	}
+	placementRec, hasPlacement := h.getTaskPlacementRecord(tid)
+	task, _ := h.GetTask(tid)
+	if hasPlacement && placementRec.Decision.IsSplit() {
+		if target := firstNonEmptyTrimmed(placementRec.TargetDeviceID, placementRec.Decision.HandsPeerID); target != "" {
+			return target
+		}
+	}
+	if task != nil && task.Kind == state.TaskKindDesktop {
+		if target := firstNonEmptyTrimmed(firstNonEmptyTrimmed(placementRec.TargetDeviceID, placementRec.Decision.HandsPeerID), task.DeviceID); target != "" {
+			return target
+		}
+	}
+	if hasPlacement {
+		if target := firstNonEmptyTrimmed(placementRec.TargetDeviceID, placementRec.Decision.HandsPeerID); target != "" && !strings.EqualFold(target, "local") {
+			return target
+		}
+	}
+	if task != nil {
+		if did := strings.TrimSpace(task.DeviceID); did != "" && !strings.EqualFold(did, "local") {
+			return did
+		}
+	}
+	return ""
+}
+
 func (h *Hub) BrowserProfileDir(botID string) string {
 	base := ""
 	if h.cfg != nil && strings.TrimSpace(h.cfg.StateFile) != "" {

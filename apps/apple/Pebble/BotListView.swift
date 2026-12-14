@@ -1001,7 +1001,7 @@ struct BotListView: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            Button(hub.t("handleAction")) { router.openDesktop(to.target ?? "local", botId: to.botId) }
+            Button(hub.t("handleAction")) { router.openDesktop(StageStateOps.resolveTakeoverTarget(takeover: to), botId: to.botId) }
                 .buttonStyle(.bordered)
                 .controlSize(platformControlSize)
         }

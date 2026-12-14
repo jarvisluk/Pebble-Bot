@@ -376,3 +376,120 @@ func TestDesktopWebRTCRoutesRetired(t *testing.T) {
 		t.Fatalf("GET /api/desktop/state still advertises webrtc: %s", stateRec.Body.String())
 	}
 }
+
+func TestDesktopTakeoverScopedTargetAndCoordNormalization(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	store, err := state.NewStore(filepath.Join(tmp, "sessions.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	msgStore, err := state.NewMessageStore(filepath.Join(tmp, "messages"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg := harness.NewRegistry()
+	reg.Register(&stubHTTPTestHarness{})
+
+	cfg := &config.HubConfig{
+		ProjectRoot: tmp,
+		SharedDir:   filepath.Join(tmp, "workspaces", "_shared"),
+		StateFile:   filepath.Join(tmp, "sessions.json"),
+		MessagesDir: filepath.Join(tmp, "messages"),
+		Sync: &config.SyncConfig{
+			Peers: []config.SyncPeerConfig{
+				{ID: "luks-macbook-pro", Label: "MacBook Pro", URL: "http://127.0.0.1:19999"},
+			},
+		},
+		Bots: []config.BotConfig{
+			{
+				ID:            "ops",
+				Name:          "Ops",
+				Workspace:     filepath.Join(tmp, "workspaces", "ops"),
+				Harness:       "stub",
+				DesktopTarget: "predator-a0c1",
+			},
+		},
+	}
+	h := hub.New(cfg, store, msgStore, reg)
+	defer h.Close()
+
+	s := NewHTTPServer(h, config.HTTPConfig{Host: "127.0.0.1", APIToken: "master-tok"})
+	defer s.Shutdown(t.Context())
+	mux := s.srv.Handler
+
+	if got := s.normalizeCoordTarget(s.selfHostID()); got != "local" {
+		t.Fatalf("normalizeCoordTarget(selfHostID) = %q, want local", got)
+	}
+	if got := s.normalizeCoordTarget("luks-macbook-pro"); got != "host:luks-macbook-pro" {
+		t.Fatalf("normalizeCoordTarget(peerHostID) = %q, want host:luks-macbook-pro", got)
+	}
+	if got := s.normalizeCoordTarget("node:standalone-mac"); got != "standalone-mac" {
+		t.Fatalf("normalizeCoordTarget(node:standalone-mac) = %q, want standalone-mac", got)
+	}
+
+	cuTok := h.IssueScopedToken(hub.ScopedTokenClaims{
+		BotID:    "ops",
+		DeviceID: "standalone-mac",
+		Role:     "computer_use",
+	})
+	defer h.RevokeScopedToken(cuTok)
+
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{
+			name: "omitted target uses scoped computer_use deviceId instead of bot DesktopTarget",
+			body: `{"reason":"Touch ID approval needed","async":true}`,
+		},
+		{
+			name: "wrong brain target is pinned to scoped computer_use deviceId",
+			body: `{"target":"predator-a0c1","reason":"Touch ID approval needed","async":true}`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s.desktopCoord().CancelTakeoversByBot("ops")
+			req := httptest.NewRequest(http.MethodPost, "/api/desktop/takeover/request", bytes.NewBufferString(tc.body))
+			req.Host = "127.0.0.1:3789"
+			req.Header.Set("Authorization", "Bearer "+cuTok)
+			rec := httptest.NewRecorder()
+			mux.ServeHTTP(rec, req)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("expected 200, got %d %s", rec.Code, rec.Body.String())
+			}
+			list := s.desktopCoord().ListTakeovers()
+			if len(list) != 1 {
+				t.Fatalf("expected 1 active takeover, got %+v", list)
+			}
+			if list[0].Target != "standalone-mac" {
+				t.Fatalf("takeover target = %q, want standalone-mac (deviceId=%q)", list[0].Target, list[0].DeviceID)
+			}
+			if list[0].DeviceID != "standalone-mac" {
+				t.Fatalf("takeover deviceId = %q, want standalone-mac", list[0].DeviceID)
+			}
+			s.desktopCoord().CancelTakeoversByBot("ops")
+		})
+	}
+
+	cuPeerTok := h.IssueScopedToken(hub.ScopedTokenClaims{
+		BotID:    "ops",
+		DeviceID: "luks-macbook-pro",
+		Role:     "computer_use",
+	})
+	defer h.RevokeScopedToken(cuPeerTok)
+
+	reqPeer := httptest.NewRequest(http.MethodPost, "/api/desktop/takeover/request", bytes.NewBufferString(`{"reason":"Touch ID","async":true}`))
+	reqPeer.Host = "127.0.0.1:3789"
+	reqPeer.Header.Set("Authorization", "Bearer "+cuPeerTok)
+	recPeer := httptest.NewRecorder()
+	mux.ServeHTTP(recPeer, reqPeer)
+	if recPeer.Code != http.StatusOK {
+		t.Fatalf("expected 200 for peer takeover, got %d %s", recPeer.Code, recPeer.Body.String())
+	}
+	peerList := s.desktopCoord().ListTakeovers()
+	if len(peerList) != 1 || peerList[0].Target != "host:luks-macbook-pro" {
+		t.Fatalf("expected takeover target host:luks-macbook-pro, got %+v", peerList)
+	}
+	s.desktopCoord().CancelTakeoversByBot("ops")
+}

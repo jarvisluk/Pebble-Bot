@@ -6,7 +6,7 @@ import type {
   TakeoverRequest,
 } from '../../types';
 import { translate } from '../../lib/i18n';
-import type { SubBotHeaderSummary } from '../../lib/tasks';
+import { resolveTakeoverTarget, type SubBotHeaderSummary } from '../../lib/tasks';
 import { BotAvatar } from '../BotAvatar';
 import { StageBotSwitcher } from '../stage/StageBotSwitcher';
 
@@ -363,7 +363,7 @@ export const ChatHeader: React.FC<ChatHeaderProps> = ({
               type="button"
               id={inDesktopSidebar ? `${uid}-toBannerOpen` : 'toBannerOpen'}
               className="btn"
-              onClick={() => onOpenDesktopTarget(firstTakeover.target || 'local', firstTakeover.botId)}
+              onClick={() => onOpenDesktopTarget(resolveTakeoverTarget(firstTakeover), firstTakeover.botId)}
             >
               {t('openDesktop')}
             </button>

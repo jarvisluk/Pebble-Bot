@@ -206,6 +206,9 @@ func TestHubExecPlaneBrainHandsSplitRemoteShellAndZeroProxyRefusal(t *testing.T)
 	if !ok || deskDecision.Mode != execplane.ModeSplitRemoteTools || deskDecision.BrainPeerID != "desktop-primary" || deskDecision.HandsPeerID != "linux-gpu" {
 		t.Fatalf("unexpected desktop PlacementDecision: %+v ok=%v", deskDecision, ok)
 	}
+	if gotTarget := h.ResolveTaskDesktopTarget(deskTk.ID); gotTarget != "linux-gpu" {
+		t.Fatalf("ResolveTaskDesktopTarget(%s) = %q, want linux-gpu (hands, not brain %q)", deskTk.ID, gotTarget, doneDesk.DeviceID)
+	}
 
 	// 4. Primary goes offline -> local (standard) seamlessly assumes Brain duty for linux-gpu split,
 	//    running inside an isolated temp_dir so local disk cannot be accidentally mutated!

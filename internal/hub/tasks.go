@@ -3813,7 +3813,11 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 	}
 	mcpEnv["PEBBLE_TASK_ID"] = task.ID
 	mcpEnv["PEBBLE_TASK_KIND"] = task.Kind
-	mcpEnv["PEBBLE_DEVICE_ID"] = task.DeviceID
+	if scopedDeviceID != "" {
+		mcpEnv["PEBBLE_DEVICE_ID"] = scopedDeviceID
+	} else {
+		mcpEnv["PEBBLE_DEVICE_ID"] = task.DeviceID
+	}
 	if effectiveProjectID != "" {
 		mcpEnv["PEBBLE_PROJECT_ID"] = effectiveProjectID
 	}

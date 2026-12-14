@@ -1032,7 +1032,7 @@ struct StageTaskView: View {
 
     private func takeoverActionCard(_ to: TakeoverRequest) -> some View {
         let reasonText = (to.reason ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let targetText = (to.target ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let targetText = StageStateOps.resolveTakeoverTarget(takeover: to, task: task)
         return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
                 Text(hub.t("takeoverWaitingBadge"))
@@ -1061,7 +1061,7 @@ struct StageTaskView: View {
             FlowLayout(spacing: 8) {
                 Button(hub.t("taskOpenTakeover")) {
                     feedbackCount += 1
-                    let target = to.target ?? task?.deviceId ?? "local"
+                    let target = StageStateOps.resolveTakeoverTarget(takeover: to, task: task)
                     router.openStage(botId: botId, tab: StageStateOps.desktopTab(target: target, title: hub.t("stageDesktopTab")))
                 }
                 .buttonStyle(.bordered)
