@@ -1617,6 +1617,7 @@ internal val enStrings: Map<String, String> = mapOf(
     "subBotChangesCount" to "Changes ({n})",
     "subBotCollapse" to "Hide sub-bots",
     "subBotComposerPh" to "Message {name}…",
+    "subBotComposerPhDefault" to "Message sub-bot…",
     "subBotCountBadge" to "{n} sub-bots",
     "subBotDetailsBtn" to "Details",
     "subBotDetailsTitle" to "Sub-bot Details",

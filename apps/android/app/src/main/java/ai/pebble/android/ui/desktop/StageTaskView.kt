@@ -128,6 +128,8 @@ import ai.pebble.android.data.LiveTurn
 import ai.pebble.android.ui.chat.CompactRoutingBadge
 import ai.pebble.android.ui.chat.formatTaskRouting
 import ai.pebble.android.ui.chat.subBotAvatarSeed
+import ai.pebble.android.ui.chat.subBotComposerPlaceholder
+import ai.pebble.android.ui.chat.subBotComposerTargetName
 import ai.pebble.android.ui.chat.subBotLabel
 import ai.pebble.android.ui.chat.taskDeviceLabel
 import ai.pebble.android.ui.chat.taskKindText
@@ -273,6 +275,8 @@ internal fun StageTaskView(
     val subPal = p.bot(resolvedBotId.ifEmpty { avatarSeed }, parentIdx, parentCustomColor)
     val running = task?.let { isSubBotRunning(it.status) } ?: false
     val displayName = task?.let { subBotLabel(it) } ?: taskId
+    val composerTargetName = subBotComposerTargetName(task, store.t("stageTaskTab"))
+    val composerPlaceholder = subBotComposerPlaceholder(task) { k, vars -> store.t(k, vars) }
 
     val virtualBot = remember(task, bot, displayName, running) {
         val t = task ?: return@remember null
@@ -1403,7 +1407,7 @@ internal fun StageTaskView(
                         store = store,
                         botId = task.id,
                         bot = virtualBot,
-                        botName = displayName,
+                        botName = composerTargetName,
                         pal = subPal,
                         compact = false,
                         inDesktopSidebar = true,
@@ -1440,7 +1444,7 @@ internal fun StageTaskView(
                         onInterrupt = ::cancelCurrentTask,
                         onSubmit = { mode -> submitFollowUp(mode) },
                         onError = { err = it },
-                        placeholderOverride = store.t("subBotComposerPh", mapOf("name" to displayName)),
+                        placeholderOverride = composerPlaceholder,
                         openSettingsTrigger = openSettingsTrigger,
                         running = running,
                         supportsSteer = task.supportsSteer,
@@ -1492,7 +1496,7 @@ internal fun StageTaskView(
                     store = store,
                     botId = task.id,
                     bot = virtualBot,
-                    botName = displayName,
+                    botName = composerTargetName,
                     pal = subPal,
                     compact = true,
                     inDesktopSidebar = false,
@@ -1529,7 +1533,7 @@ internal fun StageTaskView(
                     onInterrupt = ::cancelCurrentTask,
                     onSubmit = { mode -> submitFollowUp(mode) },
                     onError = { err = it },
-                    placeholderOverride = store.t("subBotComposerPh", mapOf("name" to displayName)),
+                    placeholderOverride = composerPlaceholder,
                     openSettingsTrigger = openSettingsTrigger,
                     running = running,
                     supportsSteer = task.supportsSteer,

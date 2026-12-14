@@ -264,6 +264,15 @@ export function subBotLabel(task: BotTask): string {
   return taskDisplayTitle(task);
 }
 
+export function subBotComposerPlaceholder(
+  task: Pick<BotTask, 'alias'> | null | undefined,
+  t: (k: string, vars?: Record<string, string | number>) => string
+): string {
+  const alias = (task?.alias || '').trim();
+  if (alias) return t('subBotComposerPh', { name: `@${alias}` });
+  return t('subBotComposerPhDefault');
+}
+
 export function resolveTakeoverTarget(
   takeover?: Pick<TakeoverRequest, 'target' | 'deviceId'> | null,
   task?: Pick<BotTask, 'deviceId' | 'placement'> | null

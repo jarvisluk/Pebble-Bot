@@ -76,6 +76,7 @@ import {
   resolveRemoteDeviceName,
   resolveTakeoverTarget,
   subBotAvatarSeed,
+  subBotComposerPlaceholder,
   subBotLabel,
   taskElapsedMs,
   taskStatusTone,
@@ -1995,7 +1996,7 @@ export const StageTaskPane: React.FC<StageTaskPaneProps> = ({
               canChangeMode
               filteredCommands={filteredCommands}
               mentionItems={mentionItems}
-              placeholder={t('subBotComposerPh', { name: displayName })}
+              placeholder={subBotComposerPlaceholder(task, t)}
               openSettingsTrigger={openSettingsTrigger}
               allowWorkspaceSandbox={false}
               running={running}
