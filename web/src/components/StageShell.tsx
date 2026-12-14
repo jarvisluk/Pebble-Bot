@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   ActiveDesktopTarget,
   BotStatus,
@@ -43,8 +43,7 @@ import { botColor, contrastText } from '../lib/theme';
 import { api } from '../lib/api';
 import { ChatView } from './ChatView';
 import type { BotRuntimePatch } from './chat/ChatSettingsPopover';
-import { DesktopStage } from './DesktopStage';
-import { DesktopGridPane, type GridLayoutMode } from './desktop/DesktopGridPane';
+import type { GridLayoutMode } from './desktop/DesktopGridPane';
 import { WorkspaceFilesPane } from './WorkspaceFilesPane';
 import { StageExtensionPane } from './stage/StageExtensionPane';
 import { StageFilePreviewPane } from './stage/StageFilePreviewPane';
@@ -52,7 +51,16 @@ import { StageNewTabPane } from './stage/StageNewTabPane';
 import { StageRipplePane } from './stage/StageRipplePane';
 import { StageTabBar } from './stage/StageTabBar';
 import { StageTaskPane } from './stage/StageTaskPane';
-import { StageTerminalPane } from './stage/StageTerminalPane';
+
+const DesktopStage = lazy(() =>
+  import('./DesktopStage').then((m) => ({ default: m.DesktopStage })),
+);
+const DesktopGridPane = lazy(() =>
+  import('./desktop/DesktopGridPane').then((m) => ({ default: m.DesktopGridPane })),
+);
+const StageTerminalPane = lazy(() =>
+  import('./stage/StageTerminalPane').then((m) => ({ default: m.StageTerminalPane })),
+);
 
 interface StageShellProps {
   authenticated?: boolean;
@@ -564,32 +572,35 @@ const StageShellInner: React.FC<StageShellProps> = ({
           <div ref={stageBodyRef} className="stage-body">
             {activeTab.kind === 'desktop_grid' && (
               <div className="stage-pane-slot">
-                <DesktopGridPane
-                  active={deskOpen && activeTab.kind === 'desktop_grid'}
-                  layout={gridLayout}
-                  takeovers={takeovers}
-                  lang={lang}
-                  selfHostId={selfHostId}
-                  clientSameHost={clientSameHost}
-                  onTakeoversChange={setTakeovers}
-                  onToast={showToast}
-                  onOpenScreen={(target, label, targetBotId) => {
-                    const cleanBot = (targetBotId || '').trim();
-                    const resolvedBot =
-                      cleanBot && bots.some((b) => b.id === cleanBot) ? cleanBot : activeBotId || '';
-                    if (resolvedBot && resolvedBot !== activeBotId) {
-                      void selectBot(resolvedBot);
-                    }
-                    setDeskTarget(target);
-                    onOpenStageTab(createDesktopTab(t, target, label), false, resolvedBot || undefined);
-                  }}
-                />
+                <Suspense fallback={null}>
+                  <DesktopGridPane
+                    active={deskOpen && activeTab.kind === 'desktop_grid'}
+                    layout={gridLayout}
+                    takeovers={takeovers}
+                    lang={lang}
+                    selfHostId={selfHostId}
+                    clientSameHost={clientSameHost}
+                    onTakeoversChange={setTakeovers}
+                    onToast={showToast}
+                    onOpenScreen={(target, label, targetBotId) => {
+                      const cleanBot = (targetBotId || '').trim();
+                      const resolvedBot =
+                        cleanBot && bots.some((b) => b.id === cleanBot) ? cleanBot : activeBotId || '';
+                      if (resolvedBot && resolvedBot !== activeBotId) {
+                        void selectBot(resolvedBot);
+                      }
+                      setDeskTarget(target);
+                      onOpenStageTab(createDesktopTab(t, target, label), false, resolvedBot || undefined);
+                    }}
+                  />
+                </Suspense>
               </div>
             )}
 
             {hasDesktopTab && (
               <div className="stage-pane-slot stage-desktop-slot" hidden={activeTab.kind !== 'desktop'}>
-                <DesktopStage
+                <Suspense fallback={null}>
+                  <DesktopStage
                   open={deskOpen && activeTab.kind === 'desktop'}
                   target={activeDesktopTarget}
                   activeDeskTarget={activeDeskTarget}
@@ -620,7 +631,8 @@ const StageShellInner: React.FC<StageShellProps> = ({
                   onToggleChat={() => setDeskChatOpen((v) => !v)}
                   onOpenPermissions={onOpenPermissions}
                   onClose={() => setDeskOpen(false)}
-                />
+                  />
+                </Suspense>
               </div>
             )}
 
@@ -750,13 +762,15 @@ const StageShellInner: React.FC<StageShellProps> = ({
                   className="stage-pane-slot"
                   hidden={activeTab.id !== tab.id}
                 >
-                  <StageTerminalPane
-                    terminalId={tab.terminalId!}
-                    session={terminalsMap[tab.terminalId!]}
-                    active={deskOpen && activeTab.id === tab.id}
-                    lang={lang}
-                    onToast={showToast}
-                  />
+                  <Suspense fallback={null}>
+                    <StageTerminalPane
+                      terminalId={tab.terminalId!}
+                      session={terminalsMap[tab.terminalId!]}
+                      active={deskOpen && activeTab.id === tab.id}
+                      lang={lang}
+                      onToast={showToast}
+                    />
+                  </Suspense>
                 </div>
               ))}
 

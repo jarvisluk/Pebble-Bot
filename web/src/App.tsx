@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { diagLogger } from './lib/diagnosticsLogger';
 import type {
   ActiveDesktopTarget,
@@ -85,14 +85,17 @@ import { Sidebar } from './components/Sidebar';
 import { ChatView } from './components/ChatView';
 import { AppOverlays } from './components/AppOverlays';
 import { StageShell } from './components/StageShell';
-import {
-  StandaloneDesktopShell,
-  type StandaloneDesktopState,
-} from './components/StandaloneDesktopShell';
+import type { StandaloneDesktopState } from './components/StandaloneDesktopShell';
 import { isSelfControlDesktopTarget } from './components/desktop/desktopV2Protocol';
 import { SettingsView } from './components/settings/SettingsView';
-import { UnboxPage } from './components/onboarding/UnboxPage';
 import { LanJoinApprovalModal } from './components/LanJoinApprovalModal';
+
+const StandaloneDesktopShell = lazy(() =>
+  import('./components/StandaloneDesktopShell').then((m) => ({ default: m.StandaloneDesktopShell })),
+);
+const UnboxPage = lazy(() =>
+  import('./components/onboarding/UnboxPage').then((m) => ({ default: m.UnboxPage })),
+);
 
 
 const VIEW_ORDER = ['chat', 'settings'] as const;
@@ -1587,25 +1590,27 @@ export default function App() {
   if (unboxOpen) {
     return (
       <>
-        <UnboxPage
-          open
-          initialStep={unboxStep}
-          bots={bots}
-          settings={settings}
-          models={modelsMap}
-          modelNames={modelNamesMap}
-          lang={lang}
-          onClose={() => setUnboxOpen(false)}
-          onToast={showToast}
-          onSettingsUpdated={setSettings}
-          onLoadSettings={loadSettings}
-          onLoadModels={loadModels}
-          onReloadBots={loadBots}
-          onBotUpdated={(st) => {
-            setBots((prev) => prev.map((b) => (b.id === st.id ? { ...b, ...st } : b)));
-          }}
-          onResetModels={resetModels}
-        />
+        <Suspense fallback={null}>
+          <UnboxPage
+            open
+            initialStep={unboxStep}
+            bots={bots}
+            settings={settings}
+            models={modelsMap}
+            modelNames={modelNamesMap}
+            lang={lang}
+            onClose={() => setUnboxOpen(false)}
+            onToast={showToast}
+            onSettingsUpdated={setSettings}
+            onLoadSettings={loadSettings}
+            onLoadModels={loadModels}
+            onReloadBots={loadBots}
+            onBotUpdated={(st) => {
+              setBots((prev) => prev.map((b) => (b.id === st.id ? { ...b, ...st } : b)));
+            }}
+            onResetModels={resetModels}
+          />
+        </Suspense>
         {toastMsg && <div className="toast">{toastMsg}</div>}
       </>
     );
@@ -1996,34 +2001,38 @@ export default function App() {
         showToast={showToast}
       />
 
-      <StandaloneDesktopShell
-        state={standaloneDesktop}
-        activeDeskTarget={activeDeskTarget}
-        screenSeq={screenSeq}
-        liveScreen={liveScreen}
-        takeovers={takeovers}
-        lang={lang}
-        supportsV2={hasServerCap('desktop.v2')}
-        supportsV2HEVC={hasServerCap('desktop.v2_hevc')}
-        supportsV2RemoteVideo={hasServerCap('desktop.v2_remote_video')}
-        supportsWS={hasServerCap('desktop.ws_h264')}
-        supportsHEVC={hasServerCap('desktop.ws_hevc')}
-        selfHostId={serverInfo?.hostId}
-        clientSameHost={serverInfo?.clientSameHost}
-        onUnsupportedCap={markCapUnsupported}
-        onActiveTargetSync={applyActiveDesktopTarget}
-        onTakeoversChange={setTakeovers}
-        onResolveTakeover={handleResolveTakeover}
-        onOpenPermissions={() => {
-          setStandaloneDesktop(null);
-          setDeskOpen(false);
-          setSettingsTab('desktop');
-          setView('settings');
-          void loadSettings();
-        }}
-        onChangeState={setStandaloneDesktop}
-        onToast={showToast}
-      />
+      {standaloneDesktop && (
+        <Suspense fallback={null}>
+          <StandaloneDesktopShell
+            state={standaloneDesktop}
+            activeDeskTarget={activeDeskTarget}
+            screenSeq={screenSeq}
+            liveScreen={liveScreen}
+            takeovers={takeovers}
+            lang={lang}
+            supportsV2={hasServerCap('desktop.v2')}
+            supportsV2HEVC={hasServerCap('desktop.v2_hevc')}
+            supportsV2RemoteVideo={hasServerCap('desktop.v2_remote_video')}
+            supportsWS={hasServerCap('desktop.ws_h264')}
+            supportsHEVC={hasServerCap('desktop.ws_hevc')}
+            selfHostId={serverInfo?.hostId}
+            clientSameHost={serverInfo?.clientSameHost}
+            onUnsupportedCap={markCapUnsupported}
+            onActiveTargetSync={applyActiveDesktopTarget}
+            onTakeoversChange={setTakeovers}
+            onResolveTakeover={handleResolveTakeover}
+            onOpenPermissions={() => {
+              setStandaloneDesktop(null);
+              setDeskOpen(false);
+              setSettingsTab('desktop');
+              setView('settings');
+              void loadSettings();
+            }}
+            onChangeState={setStandaloneDesktop}
+            onToast={showToast}
+          />
+        </Suspense>
+      )}
 
 
       <AppOverlays
