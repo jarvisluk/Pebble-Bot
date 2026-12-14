@@ -2104,6 +2104,14 @@ func (h *Hub) GetTask(taskID string) (*state.BotTask, error) {
 		return nil, err
 	}
 	if !ok {
+		run, runOK, runErr := h.store.GetRoutineRun(taskID)
+		if runErr != nil {
+			return nil, runErr
+		}
+		if runOK {
+			projected := h.routineRunToBotTask(run)
+			return &projected, nil
+		}
 		return nil, fmt.Errorf("task %q not found: %w", taskID, state.ErrTaskNotFound)
 	}
 	h.hydrateTaskLiveState(&t)
@@ -2138,9 +2146,136 @@ func (h *Hub) ListTaskEventsFiltered(taskID string, afterSeq int64, limit int, e
 	if _, ok, err := h.store.GetBotTask(taskID); err != nil {
 		return nil, err
 	} else if !ok {
-		return nil, fmt.Errorf("task %q not found: %w", taskID, state.ErrTaskNotFound)
+		run, runOK, runErr := h.store.GetRoutineRun(taskID)
+		if runErr != nil {
+			return nil, runErr
+		}
+		if !runOK {
+			return nil, fmt.Errorf("task %q not found: %w", taskID, state.ErrTaskNotFound)
+		}
+		evs, evErr := h.store.ListBotTaskEventsFiltered(taskID, afterSeq, limit, excludeChunks)
+		if evErr != nil {
+			return nil, evErr
+		}
+		if len(evs) > 0 {
+			return evs, nil
+		}
+		return routineRunSyntheticEvents(run, afterSeq, limit), nil
 	}
 	return h.store.ListBotTaskEventsFiltered(taskID, afterSeq, limit, excludeChunks)
+}
+
+func (h *Hub) routineRunToBotTask(run state.RoutineRun) state.BotTask {
+	status := state.TaskStatusCompleted
+	switch strings.ToLower(strings.TrimSpace(run.Status)) {
+	case "error", "failed":
+		status = state.TaskStatusFailed
+	case "cancelled":
+		status = state.TaskStatusCancelled
+	case "running":
+		status = state.TaskStatusRunning
+	}
+
+	delivery := state.TaskDeliveryReceipt
+	switch strings.ToLower(strings.TrimSpace(run.Delivery)) {
+	case config.RoutineDeliveryNotify, state.TaskDeliveryWake:
+		delivery = state.TaskDeliveryWake
+	case config.RoutineDeliveryNone, state.TaskDeliverySilent:
+		delivery = state.TaskDeliverySilent
+	case config.RoutineDeliveryReceipt:
+		delivery = state.TaskDeliveryReceipt
+	}
+
+	title := strings.TrimSpace(run.RoutineName)
+	if title == "" {
+		title = strings.TrimSpace(run.RoutineID)
+	}
+
+	prompt := ""
+	if h != nil && strings.TrimSpace(run.BotID) != "" && strings.TrimSpace(run.RoutineID) != "" {
+		if bot, ok := h.GetBot(run.BotID); ok {
+			for _, sc := range bot.Schedules {
+				if sc.EffectiveID() == run.RoutineID {
+					prompt = sc.Prompt
+					if title == "" {
+						title = strings.TrimSpace(sc.Name)
+					}
+					break
+				}
+			}
+		}
+	}
+
+	return state.BotTask{
+		ID:           run.ID,
+		BotID:        run.BotID,
+		Kind:         state.TaskKindRoutine,
+		Title:        title,
+		Prompt:       prompt,
+		Status:       status,
+		Harness:      run.Harness,
+		Model:        run.Model,
+		Delivery:     delivery,
+		RoutineID:    run.RoutineID,
+		RoutineName:  run.RoutineName,
+		Trigger:      run.Trigger,
+		SlotKey:      run.SlotKey,
+		Output:       run.Output,
+		Error:        run.Error,
+		DurationMs:   run.DurationMs,
+		CostUSD:      run.CostUSD,
+		InputTokens:  run.InputTokens,
+		OutputTokens: run.OutputTokens,
+		CreatedAt:    run.StartedAt,
+		StartedAt:    run.StartedAt,
+		FinishedAt:   run.FinishedAt,
+		InjectedAt:   run.InjectedAt,
+	}
+}
+
+func routineRunSyntheticEvents(run state.RoutineRun, afterSeq int64, limit int) []state.BotTaskEvent {
+	ts := strings.TrimSpace(run.FinishedAt)
+	if ts == "" {
+		ts = strings.TrimSpace(run.StartedAt)
+	}
+	var all []state.BotTaskEvent
+	var seq int64
+	if out := strings.TrimSpace(run.Output); out != "" {
+		seq++
+		all = append(all, state.BotTaskEvent{
+			Seq:       seq,
+			TaskID:    run.ID,
+			BotID:     run.BotID,
+			EventType: state.TaskEventMessage,
+			Payload:   map[string]any{"role": "assistant", "text": out},
+			CreatedAt: ts,
+		})
+	}
+	if errMsg := strings.TrimSpace(run.Error); errMsg != "" {
+		seq++
+		all = append(all, state.BotTaskEvent{
+			Seq:       seq,
+			TaskID:    run.ID,
+			BotID:     run.BotID,
+			EventType: state.TaskEventError,
+			Payload:   map[string]any{"error": errMsg},
+			CreatedAt: ts,
+		})
+	}
+	if len(all) == 0 {
+		return []state.BotTaskEvent{}
+	}
+	filtered := make([]state.BotTaskEvent, 0, len(all))
+	for _, ev := range all {
+		if ev.Seq <= afterSeq {
+			continue
+		}
+		filtered = append(filtered, ev)
+		if limit > 0 && len(filtered) >= limit {
+			break
+		}
+	}
+	return filtered
 }
 
 func (h *Hub) WaitTask(ctx context.Context, taskID string) (*state.BotTask, error) {
