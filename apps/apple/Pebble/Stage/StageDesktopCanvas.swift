@@ -707,106 +707,119 @@ struct StageDesktopCanvas: View {
             draft = oldValue
             sendKeyWithSticky(key: hit.key, code: hit.code)
         }
-        .onChange(of: coordinator.fsm.lastErrorCode) { _, nextCode in
-            if nextCode == "self_control_blocked" {
-                serverFlaggedSelfControl = true
+
+        let canvasWithCoordinator = canvas
+            .onChange(of: coordinator.fsm.lastErrorCode) { _, nextCode in
+                if nextCode == "self_control_blocked" {
+                    serverFlaggedSelfControl = true
+                }
+                syncBoundState()
             }
-            syncBoundState()
-        }
-        .onChange(of: coordinator.fsm.state) { _, next in
-            syncBoundState()
-            if next == .blockedPermission && streaming {
-                streaming = false
+            .onChange(of: coordinator.fsm.state) { _, next in
+                syncBoundState()
+                if next == .blockedPermission && streaming {
+                    streaming = false
+                }
             }
-        }
-        .onChange(of: coordinator.fsm.currentTier) { _, _ in
-            syncBoundState()
-        }
-        .onChange(of: coordinator.fallbackImage) { _, img in
-            fallbackImage = img
-        }
-        .onChange(of: coordinator.frameFps) { _, nextFps in
-            frameFps = nextFps
-        }
-        .onChange(of: coordinator.fsm.lastErrorMessage) { _, _ in
-            syncBoundState()
-        }
-        .onChange(of: controlClient.selfControl) { _, sc in
-            if sc && controlClient.isRunningForTarget == target {
-                serverFlaggedSelfControl = true
+            .onChange(of: coordinator.fsm.currentTier) { _, _ in
+                syncBoundState()
             }
-        }
-        .onChange(of: controlClient.screenRecordingDenied) { _, denied in
-            if denied {
-                coordinator.notifyPermissionDenied(message: hub.t("deskScreenRecordingDenied"))
+            .onChange(of: coordinator.fallbackImage) { _, img in
+                fallbackImage = img
             }
-        }
-        .onChange(of: controlClient.targetStateSeq) { _, _ in
-            if !controlClient.targetState.isEmpty {
-                coordinator.notifyControlTargetState(
-                    state: controlClient.targetState,
-                    code: controlClient.targetStateCode,
-                    error: controlClient.targetStateError
-                )
+            .onChange(of: coordinator.frameFps) { _, nextFps in
+                frameFps = nextFps
             }
-        }
-        .onChange(of: controlClient.accessibilityDenied) { _, denied in
-            if denied {
-                accessibilityBannerDismissed = false
+            .onChange(of: coordinator.fsm.lastErrorMessage) { _, _ in
+                syncBoundState()
             }
-        }
-        .onChange(of: streaming) { _, shouldStream in
-            guard isActive, windowVisible else { return }
-            if !shouldStream {
-                if coordinator.fsm.state != .blockedPermission && coordinator.fsm.state != .paused {
+
+        let canvasWithControl = canvasWithCoordinator
+            .onChange(of: controlClient.selfControl) { _, sc in
+                if sc && controlClient.isRunningForTarget == target {
+                    serverFlaggedSelfControl = true
+                }
+            }
+            .onChange(of: controlClient.screenRecordingDenied) { _, denied in
+                if denied {
+                    coordinator.notifyPermissionDenied(message: hub.t("deskScreenRecordingDenied"))
+                }
+            }
+            .onChange(of: controlClient.targetStateSeq) { _, _ in
+                if !controlClient.targetState.isEmpty {
+                    coordinator.notifyControlTargetState(
+                        state: controlClient.targetState,
+                        code: controlClient.targetStateCode,
+                        error: controlClient.targetStateError
+                    )
+                }
+            }
+            .onChange(of: controlClient.accessibilityDenied) { _, denied in
+                if denied {
+                    accessibilityBannerDismissed = false
+                }
+            }
+            .onChange(of: streaming) { _, shouldStream in
+                guard isActive, windowVisible else { return }
+                if !shouldStream {
+                    if coordinator.fsm.state != .blockedPermission && coordinator.fsm.state != .paused {
+                        coordinator.pause()
+                    }
+                } else {
+                    if coordinator.fsm.state == .paused {
+                        coordinator.resume()
+                    } else if coordinator.fsm.state == .blockedPermission || coordinator.fsm.state == .error || coordinator.fsm.state == .disconnected {
+                        coordinator.manualRetry()
+                    }
+                }
+            }
+
+        let v2Supported = hub.supports("desktop.v2")
+        let v2HevcSupported = hub.supports("desktop.v2_hevc")
+        let hostId = hub.serverInfo?.hostId ?? ""
+        let ctrlTaskKey = "ctrl-\(target)-\(isActive)-\(windowVisible)-\(v2Supported)-\(hub.baseURL)-\(hub.authToken)"
+        let videoTaskKey = "video-\(target)-\(isActive)-\(windowVisible)-\(v2Supported)-\(v2HevcSupported)-\(hostId)-\(hub.baseURL)"
+        let stateTaskKey = "state-\(target)-\(streaming)-\(isActive)-\(windowVisible)-\(v2Supported)"
+
+        let canvasWithTasks = canvasWithControl
+            .task(id: ctrlTaskKey) {
+                guard isActive, windowVisible, hub.supports("desktop.v2"),
+                      let req = hub.makeDesktopV2ControlWSRequest(target: target) else {
+                    controlClient.disconnect()
+                    return
+                }
+                controlClient.connect(request: req, target: target)
+            }
+            .task(id: videoTaskKey) {
+                guard isActive, windowVisible else {
+                    coordinator.disconnect(clearImage: false)
+                    return
+                }
+                if streaming {
+                    coordinator.open(hub: hub, target: target, viewOnly: effectiveSelfControl)
+                } else {
+                    coordinator.bind(hub: hub, target: target, viewOnly: effectiveSelfControl)
                     coordinator.pause()
                 }
-            } else {
-                if coordinator.fsm.state == .paused {
-                    coordinator.resume()
-                } else if coordinator.fsm.state == .blockedPermission || coordinator.fsm.state == .error || coordinator.fsm.state == .disconnected {
-                    coordinator.manualRetry()
-                }
+                syncBoundState()
             }
-        }
-        .task(id: "ctrl-\(target)-\(isActive)-\(windowVisible)-\(hub.supports("desktop.v2"))-\(hub.baseURL)-\(hub.authToken)") {
-            guard isActive, windowVisible, hub.supports("desktop.v2"),
-                  let req = hub.makeDesktopV2ControlWSRequest(target: target) else {
-                controlClient.disconnect()
-                return
+            .task(id: stateTaskKey) {
+                guard isActive, windowVisible, !hub.supports("desktop.v2") else { return }
+                try? await Task.sleep(nanoseconds: 80_000_000)
+                guard !Task.isCancelled, isActive, windowVisible else { return }
+                await pollV1State()
             }
-            controlClient.connect(request: req, target: target)
-        }
-        .task(id: "video-\(target)-\(isActive)-\(windowVisible)-\(hub.supports("desktop.v2"))-\(hub.supports("desktop.v2_hevc"))-\(hub.serverInfo?.hostId ?? "")-\(hub.baseURL)") {
-            guard isActive, windowVisible else {
+            .onDisappear {
+                showViewOnlyAlert = false
+                rippleClearTask?.cancel()
+                localHintTask?.cancel()
+                viewport.reset()
+                stickyMods.reset()
                 coordinator.disconnect(clearImage: false)
-                return
+                controlClient.disconnect()
             }
-            if streaming {
-                coordinator.open(hub: hub, target: target, viewOnly: effectiveSelfControl)
-            } else {
-                coordinator.bind(hub: hub, target: target, viewOnly: effectiveSelfControl)
-                coordinator.pause()
-            }
-            syncBoundState()
-        }
-        .task(id: "state-\(target)-\(streaming)-\(isActive)-\(windowVisible)-\(hub.supports("desktop.v2"))") {
-            guard isActive, windowVisible, !hub.supports("desktop.v2") else { return }
-            try? await Task.sleep(nanoseconds: 80_000_000)
-            guard !Task.isCancelled, isActive, windowVisible else { return }
-            await pollV1State()
-        }
-        .onDisappear {
-            showViewOnlyAlert = false
-            rippleClearTask?.cancel()
-            localHintTask?.cancel()
-            viewport.reset()
-            stickyMods.reset()
-            coordinator.disconnect(clearImage: false)
-            controlClient.disconnect()
-        }
 
-        canvas
+        canvasWithTasks
             .alert(hub.t("deskSelfControlTitle"), isPresented: $showViewOnlyAlert) {
                 if let other = firstOtherTarget {
                     let otherName = (other.name?.isEmpty == false ? other.name! : other.id)
