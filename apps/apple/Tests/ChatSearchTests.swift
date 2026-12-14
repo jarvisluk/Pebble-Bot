@@ -164,6 +164,116 @@ enum ChatSearchTests {
             0,
             "short content clamps bottom target Y to zero"
         )
+        expectEqual(
+            ChatSearchLogic.isUserUpwardScroll(
+                prevHeightBucket: 400,
+                nextHeightBucket: 400,
+                prevViewportBucket: 150,
+                nextViewportBucket: 150,
+                prevOffsetBucket: 250,
+                nextOffsetBucket: 245,
+                resized: false
+            ),
+            true,
+            "upward offset change at constant height detects user upward scroll"
+        )
+        expectEqual(
+            ChatSearchLogic.isUserUpwardScroll(
+                prevHeightBucket: 400,
+                nextHeightBucket: 412,
+                prevViewportBucket: 150,
+                nextViewportBucket: 150,
+                prevOffsetBucket: 250,
+                nextOffsetBucket: 245,
+                resized: false
+            ),
+            true,
+            "upward offset change during concurrent streaming growth still detects user upward scroll"
+        )
+        expectEqual(
+            ChatSearchLogic.isUserUpwardScroll(
+                prevHeightBucket: 412,
+                nextHeightBucket: 400,
+                prevViewportBucket: 150,
+                nextViewportBucket: 150,
+                prevOffsetBucket: 250,
+                nextOffsetBucket: 238,
+                resized: false
+            ),
+            false,
+            "content height shrink clamping offset downward is not treated as user upward scroll"
+        )
+        expectEqual(
+            ChatSearchLogic.isUserUpwardScroll(
+                prevHeightBucket: 400,
+                nextHeightBucket: 400,
+                prevViewportBucket: 100,
+                nextViewportBucket: 150,
+                prevOffsetBucket: 250,
+                nextOffsetBucket: 200,
+                resized: false
+            ),
+            false,
+            "keyboard closing viewport expansion clamping offset is not treated as user upward scroll"
+        )
+        expectEqual(
+            ChatSearchLogic.isUserUpwardScroll(
+                prevHeightBucket: 400,
+                nextHeightBucket: 400,
+                prevViewportBucket: 150,
+                nextViewportBucket: 150,
+                prevBottomInsetBucket: 100,
+                nextBottomInsetBucket: 30,
+                prevOffsetBucket: 250,
+                nextOffsetBucket: 180,
+                resized: false
+            ),
+            false,
+            "bottom inset shrink clamping offset is not treated as user upward scroll"
+        )
+        expectEqual(
+            ChatSearchLogic.isUserUpwardScroll(
+                prevHeightBucket: 400,
+                nextHeightBucket: 400,
+                prevViewportBucket: 150,
+                nextViewportBucket: 150,
+                prevOffsetBucket: 250,
+                nextOffsetBucket: 245,
+                resized: true
+            ),
+            false,
+            "width resize is never treated as user upward scroll"
+        )
+        expectEqual(
+            ChatSearchLogic.shouldAutoFollow(isPinned: true, isJumpingToLatest: false, isUserScrolling: true, force: false),
+            false,
+            "active user scrolling suppresses non-forced auto-follow even when still pinned"
+        )
+        expectEqual(
+            ChatSearchLogic.shouldAutoFollow(isPinned: true, isJumpingToLatest: false, isUserScrolling: true, force: true),
+            true,
+            "forced auto-follow (send or jump) overrides active scrolling"
+        )
+        expectEqual(
+            ChatSearchLogic.shouldAutoFollow(isPinned: true, isJumpingToLatest: false, isUserScrolling: false, force: false),
+            true,
+            "pinned idle scroll view auto-follows"
+        )
+        expectEqual(
+            ChatSearchLogic.shouldEmitBottomScroll(distanceToBottom: 1.5),
+            false,
+            "already at bottom skips redundant scrollTo"
+        )
+        expectEqual(
+            ChatSearchLogic.shouldEmitBottomScroll(distanceToBottom: 12.0),
+            true,
+            "distance beyond tolerance emits scrollTo"
+        )
+        expectEqual(
+            ChatSearchLogic.shouldEmitBottomScroll(distanceToBottom: 0, force: true),
+            true,
+            "forced scroll always emits"
+        )
 
         print("ChatSearchTests: \(passed) passed, \(failed) failed")
         if failed > 0 {

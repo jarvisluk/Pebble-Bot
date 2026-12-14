@@ -49,6 +49,7 @@ struct ChatComposerView: View {
     @State private var stopFeedbackSeq = 0
     @State private var stopGuardActive = false
     @State private var stopGuardTask: Task<Void, Never>?
+    @State private var draftSyncTask: Task<Void, Never>?
     @State private var commandModifierHeld = false
 
     private var resolvedDraftKey: String {
@@ -429,6 +430,12 @@ struct ChatComposerView: View {
         .padding(.bottom, inDesktopSidebar ? 10 : 8)
         .frame(maxWidth: .infinity)
         .task(id: resolvedDraftKey) {
+            draftSyncTask?.cancel()
+            draftSyncTask = nil
+            if !hydratedDraftKey.isEmpty, hydratedDraftKey != resolvedDraftKey {
+                hub.setChatDraft(input, for: hydratedDraftKey)
+                hub.setChatDraftAttachments(pendingAttachments, for: hydratedDraftKey)
+            }
             cancelAllUploadTasks()
             let key = resolvedDraftKey
             hydratedDraftKey = ""
@@ -441,10 +448,22 @@ struct ChatComposerView: View {
         }
         .onChange(of: input) { _, next in
             guard hydratedDraftKey == resolvedDraftKey, !resolvedDraftKey.isEmpty else { return }
-            hub.setChatDraft(next, for: resolvedDraftKey)
+            let key = resolvedDraftKey
+            draftSyncTask?.cancel()
+            if next.isEmpty {
+                draftSyncTask = nil
+                hub.setChatDraft("", for: key)
+            } else {
+                draftSyncTask = Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(150))
+                    guard !Task.isCancelled, hydratedDraftKey == key else { return }
+                    draftSyncTask = nil
+                    hub.setChatDraft(next, for: key)
+                }
+            }
         }
         .onChange(of: hub.chatDrafts[resolvedDraftKey]) { _, next in
-            guard hydratedDraftKey == resolvedDraftKey else { return }
+            guard hydratedDraftKey == resolvedDraftKey, draftSyncTask == nil else { return }
             let val = next ?? ""
             if input != val {
                 input = val
@@ -455,6 +474,8 @@ struct ChatComposerView: View {
             hub.setChatDraftAttachments(pendingAttachments, for: resolvedDraftKey)
         }
         .onDisappear {
+            draftSyncTask?.cancel()
+            draftSyncTask = nil
             if hydratedDraftKey == resolvedDraftKey, !resolvedDraftKey.isEmpty {
                 hub.setChatDraft(input, for: resolvedDraftKey)
                 hub.setChatDraftAttachments(pendingAttachments, for: resolvedDraftKey)

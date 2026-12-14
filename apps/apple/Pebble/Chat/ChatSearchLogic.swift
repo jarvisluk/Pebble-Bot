@@ -197,6 +197,43 @@ enum ChatSearchLogic {
         return viewportShrank && !userScrolling && !offsetMovedUp
     }
 
+    static func isUserUpwardScroll(
+        prevHeightBucket: Int,
+        nextHeightBucket: Int,
+        prevViewportBucket: Int,
+        nextViewportBucket: Int,
+        prevBottomInsetBucket: Int = 0,
+        nextBottomInsetBucket: Int = 0,
+        prevOffsetBucket: Int,
+        nextOffsetBucket: Int,
+        resized: Bool
+    ) -> Bool {
+        guard !resized else { return false }
+        guard nextOffsetBucket < prevOffsetBucket else { return false }
+        guard nextHeightBucket >= prevHeightBucket else { return false }
+        guard nextViewportBucket == prevViewportBucket else { return false }
+        guard nextBottomInsetBucket == prevBottomInsetBucket else { return false }
+        return true
+    }
+
+    static func shouldAutoFollow(
+        isPinned: Bool,
+        isJumpingToLatest: Bool,
+        isUserScrolling: Bool,
+        force: Bool
+    ) -> Bool {
+        if force { return true }
+        return isPinned && !isJumpingToLatest && !isUserScrolling
+    }
+
+    static func shouldEmitBottomScroll(
+        distanceToBottom: Double,
+        tolerance: Double = 2.0,
+        force: Bool = false
+    ) -> Bool {
+        force || distanceToBottom > tolerance
+    }
+
     static func nextAwayFromBottom(current: Bool, zone: ScrollZone) -> Bool {
         switch zone {
         case .far: return true

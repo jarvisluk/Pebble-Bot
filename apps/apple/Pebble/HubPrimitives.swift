@@ -338,6 +338,44 @@ struct HubSheetScaffold<Content: View>: View {
     }
 }
 
+@MainActor
+final class HubChatScrollController {
+    var isPinnedToBottom = true
+    var isUserScrolling = false
+    var isJumpingToLatest = false
+    var didInitialScroll = false
+    var suppressAwayUntil = Date.distantPast
+    var scrollBottomTask: Task<Void, Never>? = nil
+    var jumpSettleTask: Task<Void, Never>? = nil
+    var searchScrollTask: Task<Void, Never>? = nil
+    var departingFallbackTask: Task<Void, Never>? = nil
+    var onScrollEdge: ((Edge, Bool, Bool) -> Void)? = nil
+
+    func scrollToEdge(_ edge: Edge, animated: Bool, force: Bool = false) {
+        onScrollEdge?(edge, animated, force)
+    }
+
+    func cancelAutoScroll() {
+        scrollBottomTask?.cancel()
+        scrollBottomTask = nil
+    }
+
+    func cancelJumpToLatest() {
+        jumpSettleTask?.cancel()
+        jumpSettleTask = nil
+        isJumpingToLatest = false
+    }
+
+    func cancelAllTasks() {
+        cancelAutoScroll()
+        searchScrollTask?.cancel()
+        searchScrollTask = nil
+        departingFallbackTask?.cancel()
+        departingFallbackTask = nil
+        cancelJumpToLatest()
+    }
+}
+
 private struct HubChatScrollMetrics: Equatable {
     let isNearBottom: Bool
     let isCloseToBottom: Bool
@@ -350,18 +388,34 @@ private struct HubChatScrollMetrics: Equatable {
     let needsBottomSnap: Bool
 }
 
+private final class HubScrollObserverState {
+    var userScrolling = false
+    var lastReportedPin: Bool? = nil
+}
+
 private struct HubChatScrollObserverModifier: ViewModifier {
     var onPinChanged: (Bool) -> Void
     var onContentHeightChanged: () -> Void
     var onScrollZoneChanged: ((ChatSearchLogic.ScrollZone) -> Void)? = nil
     var onUserScrollStart: (() -> Void)? = nil
-    @State private var userScrolling = false
+    var onUserScrollStateChanged: ((Bool) -> Void)? = nil
+    @State private var obs = HubScrollObserverState()
+
+    private func emitPin(_ pinned: Bool) {
+        guard obs.lastReportedPin != pinned else { return }
+        obs.lastReportedPin = pinned
+        onPinChanged(pinned)
+    }
 
     func body(content: Content) -> some View {
         if #available(iOS 18.0, macOS 15.0, *) {
             content
                 .onScrollPhaseChange { prevPhase, nextPhase in
-                    userScrolling = (nextPhase == .interacting || nextPhase == .decelerating)
+                    let active = (nextPhase == .interacting || nextPhase == .decelerating)
+                    if obs.userScrolling != active {
+                        obs.userScrolling = active
+                        onUserScrollStateChanged?(active)
+                    }
                     if nextPhase == .interacting && prevPhase != .interacting {
                         onUserScrollStart?()
                     }
@@ -396,7 +450,7 @@ private struct HubChatScrollObserverModifier: ViewModifier {
                         nextHeightBucket: newVal.contentHeightBucket,
                         prevOffsetBucket: oldVal.offsetBucket,
                         nextOffsetBucket: newVal.offsetBucket,
-                        userScrolling: userScrolling
+                        userScrolling: obs.userScrolling
                     )
                     let passiveShrink = ChatSearchLogic.isPassiveViewportShrink(
                         prevViewportBucket: oldVal.viewportHeightBucket,
@@ -405,32 +459,40 @@ private struct HubChatScrollObserverModifier: ViewModifier {
                         nextBottomInsetBucket: newVal.bottomInsetBucket,
                         prevOffsetBucket: oldVal.offsetBucket,
                         nextOffsetBucket: newVal.offsetBucket,
-                        userScrolling: userScrolling
+                        userScrolling: obs.userScrolling
                     )
                     if pureGrowth || passiveShrink {
                         if newVal.isCloseToBottom {
-                            onPinChanged(true)
+                            emitPin(true)
                         }
-                        if !resized && newVal.needsBottomSnap {
+                        if !resized && !obs.userScrolling && newVal.needsBottomSnap {
                             onContentHeightChanged()
                         }
                         return
                     }
-                    if !resized &&
-                        newVal.offsetBucket < oldVal.offsetBucket &&
-                        newVal.contentHeightBucket == oldVal.contentHeightBucket &&
-                        newVal.viewportHeightBucket == oldVal.viewportHeightBucket {
+                    let upward = ChatSearchLogic.isUserUpwardScroll(
+                        prevHeightBucket: oldVal.contentHeightBucket,
+                        nextHeightBucket: newVal.contentHeightBucket,
+                        prevViewportBucket: oldVal.viewportHeightBucket,
+                        nextViewportBucket: newVal.viewportHeightBucket,
+                        prevBottomInsetBucket: oldVal.bottomInsetBucket,
+                        nextBottomInsetBucket: newVal.bottomInsetBucket,
+                        prevOffsetBucket: oldVal.offsetBucket,
+                        nextOffsetBucket: newVal.offsetBucket,
+                        resized: resized
+                    )
+                    if upward {
                         onUserScrollStart?()
-                    }
-                    if !newVal.isNearBottom {
-                        onPinChanged(false)
-                    } else if newVal.isCloseToBottom {
-                        onPinChanged(true)
+                        emitPin(false)
+                    } else if !newVal.isNearBottom {
+                        emitPin(false)
+                    } else if newVal.isCloseToBottom && (!obs.userScrolling || newVal.offsetBucket >= oldVal.offsetBucket) {
+                        emitPin(true)
                     }
                     if newVal.scrollZone != oldVal.scrollZone || newVal.scrollZone == .far {
                         onScrollZoneChanged?(newVal.scrollZone)
                     }
-                    if !resized && oldVal.contentHeightBucket != newVal.contentHeightBucket && !userScrolling && newVal.needsBottomSnap {
+                    if !resized && !upward && oldVal.contentHeightBucket != newVal.contentHeightBucket && !obs.userScrolling && newVal.needsBottomSnap {
                         onContentHeightChanged()
                     }
                 }
@@ -449,6 +511,7 @@ struct HubScrollEdgeCommand: Equatable {
 @available(iOS 18.0, macOS 15.0, *)
 private final class HubScrollGeoBox {
     var targetY: Double = 0
+    var distanceToBottom: Double = 0
     var hasContainer = false
 }
 
@@ -456,16 +519,25 @@ private final class HubScrollGeoBox {
 private struct HubSmoothScrollToBottomModifier: ViewModifier {
     var trigger: Int
     var edgeCommand: HubScrollEdgeCommand?
+    var controller: HubChatScrollController?
     var reduceMotion: Bool
     @State private var scrollPosition = ScrollPosition(idType: Never.self)
     @State private var geoBox = HubScrollGeoBox()
 
-    private func scrollToEdge(_ edge: Edge, animated: Bool) {
+    private func scrollToEdge(_ edge: Edge, animated: Bool, force: Bool) {
+        if !force, controller?.isUserScrolling == true {
+            return
+        }
+        if edge == .bottom,
+           geoBox.hasContainer,
+           !ChatSearchLogic.shouldEmitBottomScroll(distanceToBottom: geoBox.distanceToBottom, force: force) {
+            return
+        }
         let perform = {
             if edge == .top {
-                scrollPosition.scrollTo(y: 0)
+                scrollPosition.scrollTo(point: .zero)
             } else if geoBox.hasContainer {
-                scrollPosition.scrollTo(y: geoBox.targetY)
+                scrollPosition.scrollTo(point: CGPoint(x: 0, y: geoBox.targetY))
             } else {
                 scrollPosition.scrollTo(edge: .bottom)
             }
@@ -482,15 +554,69 @@ private struct HubSmoothScrollToBottomModifier: ViewModifier {
     func body(content: Content) -> some View {
         content
             .scrollPosition($scrollPosition)
-            .onScrollGeometryChange(for: Double.self) { geo in
+            .onScrollGeometryChange(for: Int.self) { geo in
                 let targetY = ChatSearchLogic.bottomScrollTargetY(
                     contentSizeHeight: Double(geo.contentSize.height),
                     containerHeight: Double(geo.containerSize.height)
                 )
                 geoBox.targetY = targetY
+                geoBox.distanceToBottom = ChatSearchLogic.distanceToBottom(
+                    contentSizeHeight: Double(geo.contentSize.height),
+                    visibleRectMaxY: Double(geo.visibleRect.maxY),
+                    bottomInset: Double(geo.contentInsets.bottom)
+                )
                 geoBox.hasContainer = geo.containerSize.height > 0
-                return (targetY / 16.0).rounded()
+                return 0
             } action: { _, _ in
+            }
+            .onAppear {
+                controller?.onScrollEdge = { edge, animated, force in
+                    scrollToEdge(edge, animated: animated, force: force)
+                }
+            }
+            .onDisappear {
+                controller?.onScrollEdge = nil
+            }
+            .onChange(of: trigger) { _, next in
+                guard next > 0 else { return }
+                scrollToEdge(.bottom, animated: true, force: true)
+            }
+            .onChange(of: edgeCommand) { _, next in
+                guard let next else { return }
+                scrollToEdge(next.edge, animated: next.animated, force: false)
+            }
+    }
+}
+
+private struct HubLegacySmoothScrollToBottomModifier: ViewModifier {
+    var trigger: Int
+    var edgeCommand: HubScrollEdgeCommand?
+    var controller: HubChatScrollController?
+    var reduceMotion: Bool
+    var bottomId: String
+    var proxy: ScrollViewProxy
+
+    private func scrollToEdge(_ edge: Edge, animated: Bool) {
+        let targetId = edge == .top ? "top" : bottomId
+        let anchor: UnitPoint = edge == .top ? .top : .bottom
+        if !animated || reduceMotion {
+            proxy.scrollTo(targetId, anchor: anchor)
+        } else {
+            withAnimation(.easeOut(duration: 0.28)) {
+                proxy.scrollTo(targetId, anchor: anchor)
+            }
+        }
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .onAppear {
+                controller?.onScrollEdge = { edge, animated, _ in
+                    scrollToEdge(edge, animated: animated)
+                }
+            }
+            .onDisappear {
+                controller?.onScrollEdge = nil
             }
             .onChange(of: trigger) { _, next in
                 guard next > 0 else { return }
@@ -503,52 +629,20 @@ private struct HubSmoothScrollToBottomModifier: ViewModifier {
     }
 }
 
-private struct HubLegacySmoothScrollToBottomModifier: ViewModifier {
-    var trigger: Int
-    var edgeCommand: HubScrollEdgeCommand?
-    var reduceMotion: Bool
-    var bottomId: String
-    var proxy: ScrollViewProxy
-
-    func body(content: Content) -> some View {
-        content
-            .onChange(of: trigger) { _, next in
-                guard next > 0 else { return }
-                if reduceMotion {
-                    proxy.scrollTo(bottomId, anchor: .bottom)
-                } else {
-                    withAnimation(.easeOut(duration: 0.28)) {
-                        proxy.scrollTo(bottomId, anchor: .bottom)
-                    }
-                }
-            }
-            .onChange(of: edgeCommand) { _, next in
-                guard let next else { return }
-                let targetId = next.edge == .top ? "top" : bottomId
-                let anchor: UnitPoint = next.edge == .top ? .top : .bottom
-                if !next.animated || reduceMotion {
-                    proxy.scrollTo(targetId, anchor: anchor)
-                } else {
-                    withAnimation(.easeOut(duration: 0.28)) {
-                        proxy.scrollTo(targetId, anchor: anchor)
-                    }
-                }
-            }
-    }
-}
-
 extension View {
     func hubChatScrollObserver(
         onPinChanged: @escaping (Bool) -> Void,
         onContentHeightChanged: @escaping () -> Void,
         onScrollZoneChanged: ((ChatSearchLogic.ScrollZone) -> Void)? = nil,
-        onUserScrollStart: (() -> Void)? = nil
+        onUserScrollStart: (() -> Void)? = nil,
+        onUserScrollStateChanged: ((Bool) -> Void)? = nil
     ) -> some View {
         modifier(HubChatScrollObserverModifier(
             onPinChanged: onPinChanged,
             onContentHeightChanged: onContentHeightChanged,
             onScrollZoneChanged: onScrollZoneChanged,
-            onUserScrollStart: onUserScrollStart
+            onUserScrollStart: onUserScrollStart,
+            onUserScrollStateChanged: onUserScrollStateChanged
         ))
     }
 
@@ -556,14 +650,15 @@ extension View {
     func hubSmoothScrollToBottom(
         trigger: Int,
         edgeCommand: HubScrollEdgeCommand? = nil,
+        controller: HubChatScrollController? = nil,
         reduceMotion: Bool,
         bottomId: String = "bottom",
         fallbackProxy: ScrollViewProxy
     ) -> some View {
         if #available(iOS 18.0, macOS 15.0, *) {
-            modifier(HubSmoothScrollToBottomModifier(trigger: trigger, edgeCommand: edgeCommand, reduceMotion: reduceMotion))
+            modifier(HubSmoothScrollToBottomModifier(trigger: trigger, edgeCommand: edgeCommand, controller: controller, reduceMotion: reduceMotion))
         } else {
-            modifier(HubLegacySmoothScrollToBottomModifier(trigger: trigger, edgeCommand: edgeCommand, reduceMotion: reduceMotion, bottomId: bottomId, proxy: fallbackProxy))
+            modifier(HubLegacySmoothScrollToBottomModifier(trigger: trigger, edgeCommand: edgeCommand, controller: controller, reduceMotion: reduceMotion, bottomId: bottomId, proxy: fallbackProxy))
         }
     }
 

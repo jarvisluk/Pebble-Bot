@@ -42,12 +42,9 @@ struct StageTaskView: View {
     @State private var openSettingsTrigger = 0
     @State private var err = ""
     @State private var stageDropTargeted = false
-    @State private var isPinnedToBottom = true
     @State private var awayFromBottom = false
     @State private var jumpToBottomSeq = 0
-    @State private var scrollEdgeCmd: HubScrollEdgeCommand? = nil
-    @State private var isJumpingToLatest = false
-    @State private var jumpSettleTask: Task<Void, Never>?
+    @State private var scrollCtl = HubChatScrollController()
     @State private var feedbackCount = 0
     @State private var copyFeedbackCount = 0
     @ScaledMetric(relativeTo: .caption) private var gitStatusColWidth: CGFloat = 24
@@ -406,7 +403,7 @@ struct StageTaskView: View {
             }
 
             ScrollViewReader { proxy in
-                ScrollView {
+                ScrollView(.vertical) {
                     LazyVStack(alignment: .leading, spacing: 16) {
                         if !err.isEmpty {
                             StatusText(text: err)
@@ -669,25 +666,25 @@ struct StageTaskView: View {
 
                         Color.clear.frame(height: 1).id("__subchat_bottom__")
                     }
-                    .scrollTargetLayout()
                     .frame(maxWidth: 760, alignment: .leading)
                     .padding(16)
-                    .frame(maxWidth: .infinity)
+                    .containerRelativeFrame(.horizontal, alignment: .center)
                 }
+                .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
                 .hubChatScrollAnchor()
                 .scrollDismissesKeyboard(.interactively)
                 .hubDismissKeyboardOnTap()
                 .hubSmoothScrollToBottom(
                     trigger: jumpToBottomSeq,
-                    edgeCommand: scrollEdgeCmd,
+                    controller: scrollCtl,
                     reduceMotion: reduceMotion,
                     bottomId: "__subchat_bottom__",
                     fallbackProxy: proxy
                 )
                 .hubChatScrollObserver(
                     onPinChanged: { pinned in
-                        if !isJumpingToLatest {
-                            isPinnedToBottom = pinned
+                        if !scrollCtl.isJumpingToLatest {
+                            scrollCtl.isPinnedToBottom = pinned
                             if pinned && awayFromBottom {
                                 withAnimation(reduceMotion ? .easeOut(duration: 0.12) : .easeOut(duration: 0.18)) {
                                     awayFromBottom = false
@@ -696,12 +693,17 @@ struct StageTaskView: View {
                         }
                     },
                     onContentHeightChanged: {
-                        if isPinnedToBottom && !isJumpingToLatest {
-                            scrollEdgeCmd = HubScrollEdgeCommand(seq: (scrollEdgeCmd?.seq ?? 0) + 1, edge: .bottom, animated: false)
+                        if ChatSearchLogic.shouldAutoFollow(
+                            isPinned: scrollCtl.isPinnedToBottom,
+                            isJumpingToLatest: scrollCtl.isJumpingToLatest,
+                            isUserScrolling: scrollCtl.isUserScrolling,
+                            force: false
+                        ) {
+                            scrollCtl.scrollToEdge(.bottom, animated: false)
                         }
                     },
                     onScrollZoneChanged: { zone in
-                        guard !isJumpingToLatest else { return }
+                        guard !scrollCtl.isJumpingToLatest else { return }
                         let next = ChatSearchLogic.nextAwayFromBottom(current: awayFromBottom, zone: zone)
                         if next != awayFromBottom {
                             withAnimation(reduceMotion ? .easeOut(duration: 0.12) : .easeOut(duration: 0.18)) {
@@ -710,10 +712,15 @@ struct StageTaskView: View {
                         }
                     },
                     onUserScrollStart: {
-                        if isJumpingToLatest {
-                            jumpSettleTask?.cancel()
-                            jumpSettleTask = nil
-                            isJumpingToLatest = false
+                        scrollCtl.cancelAutoScroll()
+                        if scrollCtl.isJumpingToLatest {
+                            scrollCtl.cancelJumpToLatest()
+                        }
+                    },
+                    onUserScrollStateChanged: { active in
+                        scrollCtl.isUserScrolling = active
+                        if active {
+                            scrollCtl.cancelAutoScroll()
                         }
                     }
                 )
@@ -722,17 +729,18 @@ struct StageTaskView: View {
                         Spacer(minLength: 0)
                         if awayFromBottom {
                             ChatJumpToLatestButton(newCount: 0) {
-                                jumpSettleTask?.cancel()
-                                isPinnedToBottom = true
-                                isJumpingToLatest = true
+                                scrollCtl.jumpSettleTask?.cancel()
+                                scrollCtl.isPinnedToBottom = true
+                                scrollCtl.isUserScrolling = false
+                                scrollCtl.isJumpingToLatest = true
                                 withAnimation(reduceMotion ? .easeOut(duration: 0.12) : .easeOut(duration: 0.18)) {
                                     awayFromBottom = false
                                 }
                                 jumpToBottomSeq += 1
-                                jumpSettleTask = Task {
+                                scrollCtl.jumpSettleTask = Task { @MainActor in
                                     try? await Task.sleep(for: .milliseconds(reduceMotion ? 120 : 420))
                                     guard !Task.isCancelled else { return }
-                                    isJumpingToLatest = false
+                                    scrollCtl.isJumpingToLatest = false
                                 }
                             }
                             .transition(
@@ -749,27 +757,45 @@ struct StageTaskView: View {
                     .allowsHitTesting(awayFromBottom)
                 }
                 .onChange(of: items.count) { _, _ in
-                    guard isPinnedToBottom && !isJumpingToLatest else { return }
-                    scrollEdgeCmd = HubScrollEdgeCommand(seq: (scrollEdgeCmd?.seq ?? 0) + 1, edge: .bottom, animated: !reduceMotion)
+                    guard ChatSearchLogic.shouldAutoFollow(
+                        isPinned: scrollCtl.isPinnedToBottom,
+                        isJumpingToLatest: scrollCtl.isJumpingToLatest,
+                        isUserScrolling: scrollCtl.isUserScrolling,
+                        force: false
+                    ) else { return }
+                    scrollCtl.scrollToEdge(.bottom, animated: false)
                 }
                 .onChange(of: hub.taskEvents[taskId]?.count) { _, _ in
-                    guard isPinnedToBottom && !isJumpingToLatest else { return }
-                    scrollEdgeCmd = HubScrollEdgeCommand(seq: (scrollEdgeCmd?.seq ?? 0) + 1, edge: .bottom, animated: !reduceMotion)
+                    guard ChatSearchLogic.shouldAutoFollow(
+                        isPinned: scrollCtl.isPinnedToBottom,
+                        isJumpingToLatest: scrollCtl.isJumpingToLatest,
+                        isUserScrolling: scrollCtl.isUserScrolling,
+                        force: false
+                    ) else { return }
+                    scrollCtl.scrollToEdge(.bottom, animated: false)
                 }
                 .onChange(of: liveTool) { _, _ in
-                    if running && isPinnedToBottom && !isJumpingToLatest {
-                        scrollEdgeCmd = HubScrollEdgeCommand(seq: (scrollEdgeCmd?.seq ?? 0) + 1, edge: .bottom, animated: false)
+                    if running && ChatSearchLogic.shouldAutoFollow(
+                        isPinned: scrollCtl.isPinnedToBottom,
+                        isJumpingToLatest: scrollCtl.isJumpingToLatest,
+                        isUserScrolling: scrollCtl.isUserScrolling,
+                        force: false
+                    ) {
+                        scrollCtl.scrollToEdge(.bottom, animated: false)
                     }
                 }
                 .onChange(of: liveStream) { _, _ in
-                    if isPinnedToBottom && !isJumpingToLatest {
-                        scrollEdgeCmd = HubScrollEdgeCommand(seq: (scrollEdgeCmd?.seq ?? 0) + 1, edge: .bottom, animated: false)
+                    if ChatSearchLogic.shouldAutoFollow(
+                        isPinned: scrollCtl.isPinnedToBottom,
+                        isJumpingToLatest: scrollCtl.isJumpingToLatest,
+                        isUserScrolling: scrollCtl.isUserScrolling,
+                        force: false
+                    ) {
+                        scrollCtl.scrollToEdge(.bottom, animated: false)
                     }
                 }
                 .onDisappear {
-                    jumpSettleTask?.cancel()
-                    jumpSettleTask = nil
-                    isJumpingToLatest = false
+                    scrollCtl.cancelAllTasks()
                 }
                 .hubFloatingComposerBar(fadeColor: inWideStage ? p.card : p.page) {
                     if t?.status != "cancelled" {
@@ -823,10 +849,9 @@ struct StageTaskView: View {
                                 fallbackTask = updated
                             },
                             onWillSend: {
-                                jumpSettleTask?.cancel()
-                                jumpSettleTask = nil
-                                isJumpingToLatest = false
-                                isPinnedToBottom = true
+                                scrollCtl.cancelJumpToLatest()
+                                scrollCtl.isPinnedToBottom = true
+                                scrollCtl.isUserScrolling = false
                                 awayFromBottom = false
                             }
                         )

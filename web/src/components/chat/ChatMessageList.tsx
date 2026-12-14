@@ -141,7 +141,7 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
   const [expandedReplies, setExpandedReplies] = useState<Record<string, boolean>>({});
   const threadRef = useRef<HTMLDivElement>(null);
   const lastFlashedElRef = useRef<HTMLElement | null>(null);
-  useSearchHighlight(threadRef, searchQuery, [messages, expandedReplies, liveTurn?.text]);
+  useSearchHighlight(threadRef, searchQuery, [messages, expandedReplies, searchQuery ? liveTurn?.text : '']);
 
   useEffect(() => {
     if (!jumpRequest) return;
