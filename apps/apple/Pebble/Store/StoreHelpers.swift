@@ -663,12 +663,18 @@ func classifyToolName(_ raw: String) -> ToolSummaryCategory {
     return .other
 }
 
+func normalizeToolLabel(_ raw: String) -> String {
+    raw.components(separatedBy: .whitespacesAndNewlines)
+        .filter { !$0.isEmpty }
+        .joined(separator: " ")
+}
+
 func aggregateToolChips(steps: [LiveTurnStep], fallbackTools: [String]? = nil) -> [String] {
     if !steps.isEmpty {
         var order: [String] = []
         var counts: [String: Int] = [:]
         for step in steps {
-            let name = (step.tool ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let name = normalizeToolLabel(step.tool ?? "")
             guard !name.isEmpty else { continue }
             if counts[name] == nil { order.append(name) }
             counts[name, default: 0] += 1
@@ -678,7 +684,7 @@ func aggregateToolChips(steps: [LiveTurnStep], fallbackTools: [String]? = nil) -
             return n > 1 ? "\(name) \u{00d7}\(n)" : name
         }
     }
-    return (fallbackTools ?? []).filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    return (fallbackTools ?? []).map { normalizeToolLabel($0) }.filter { !$0.isEmpty }
 }
 
 func formatToolSummary(_ tools: [String]?, t: (String, [String: String]) -> String) -> String {

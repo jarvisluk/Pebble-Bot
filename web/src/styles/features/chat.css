@@ -167,43 +167,29 @@
 }
 .agent-reply-body {
   margin-top: 6px;
-  padding: 10px 16px;
-  border-radius: var(--r-bubble);
-  background: var(--s1);
+  margin-left: 6px;
+  padding: 4px 0 4px 12px;
+  border-left: 2px solid var(--s2);
+  background: transparent;
   color: var(--text);
   min-width: 0;
   max-width: 100%;
   overflow-wrap: anywhere;
 }
 .agent-reply-content { min-width: 0; }
-.agent-reply-body .md code,
-.agent-reply-body .md th,
-.agent-reply-body .md-math,
-.agent-reply-body .md-math-inline,
-.agent-reply-body .md kbd,
-.agent-reply-body .md-details,
-.agent-reply-body .md-img-fallback,
-.agent-reply-body .code,
-.agent-reply-body .msg-img-btn,
-.agent-reply-body .msg-file-card { background: var(--card); }
-.agent-reply-body .code pre code { background: none; }
-.agent-reply-body .msg-file-card:hover { background: var(--s2); }
 .agent-reply-tools {
   display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-  margin-top: 8px;
-  padding-top: 8px;
+  flex-direction: column;
+  gap: 3px;
+  margin-top: 6px;
+  padding-top: 6px;
   border-top: 1px solid var(--s2);
 }
 .agent-reply-tools:first-child { margin-top: 0; padding-top: 0; border-top: 0; }
 .agent-reply-tool {
   font-family: var(--mono);
   font-size: var(--fs-xs);
-  line-height: 1.35;
-  padding: 2px 8px;
-  border-radius: 999px;
-  background: var(--card);
+  line-height: 1.45;
   color: var(--text-2);
   max-width: 100%;
   overflow: hidden;

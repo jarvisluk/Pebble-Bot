@@ -62,6 +62,11 @@ internal fun classifyToolName(raw: String): ToolSummaryCategory {
     }
 }
 
+private val TOOL_WHITESPACE_RE = Regex("\\s+")
+
+internal fun normalizeToolLabel(raw: String): String =
+    raw.trim().replace(TOOL_WHITESPACE_RE, " ")
+
 internal fun aggregateToolChips(
     steps: List<LiveTurnStep>,
     fallbackTools: List<String>? = null,
@@ -70,7 +75,7 @@ internal fun aggregateToolChips(
         val order = ArrayList<String>()
         val counts = HashMap<String, Int>()
         for (step in steps) {
-            val name = step.tool.trim()
+            val name = normalizeToolLabel(step.tool)
             if (name.isEmpty()) continue
             if (!counts.containsKey(name)) order.add(name)
             counts[name] = (counts[name] ?: 0) + 1
@@ -80,7 +85,7 @@ internal fun aggregateToolChips(
             if (n > 1) "$name \u00d7$n" else name
         }
     }
-    return fallbackTools.orEmpty().filter { it.isNotBlank() }
+    return fallbackTools.orEmpty().map { normalizeToolLabel(it) }.filter { it.isNotEmpty() }
 }
 
 internal fun formatToolSummary(

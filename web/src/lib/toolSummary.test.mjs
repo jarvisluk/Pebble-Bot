@@ -32,14 +32,15 @@ test('formatToolSummary produces natural English and Chinese summaries', () => {
   assert.equal(formatToolSummary([], tEn), '');
 });
 
-test('aggregateToolChips preserves order and merges counts', () => {
+test('aggregateToolChips preserves order, normalizes multiline whitespace, and merges counts', () => {
   assert.deepEqual(
     aggregateToolChips([
       { tool: 'read_file' },
-      { tool: 'run_command' },
+      { tool: 'ssh macbook \'\necho ok\n\'' },
       { tool: 'read_file' },
+      { tool: 'ssh macbook \'  echo ok \'' },
       { tool: 'read_file' },
     ]),
-    ['read_file \u00d73', 'run_command']
+    ['read_file \u00d73', "ssh macbook ' echo ok ' \u00d72"]
   );
 });

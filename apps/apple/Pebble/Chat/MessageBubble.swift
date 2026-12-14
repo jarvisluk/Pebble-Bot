@@ -485,7 +485,6 @@ struct AgentReplyBubble: View {
 
     var body: some View {
         let surface = inSidebar ? p.s2 : p.s1
-        let radius: CGFloat = inSidebar ? 16 : 20
         let label = pillLabel
         let meta = pillMeta
         let accessibilityTitle = meta.isEmpty ? label : "\(label), \(meta)"
@@ -537,19 +536,17 @@ struct AgentReplyBubble: View {
 
                 if expanded {
                     let footer = footerMeta
-                    let toolList = (msg.tools ?? []).filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+                    let toolList = (msg.tools ?? []).map { normalizeToolLabel($0) }.filter { !$0.isEmpty }
                     VStack(alignment: .leading, spacing: 6) {
                         if !toolList.isEmpty {
-                            FlowLayout(spacing: 6) {
+                            VStack(alignment: .leading, spacing: 3) {
                                 ForEach(Array(toolList.enumerated()), id: \.offset) { _, tool in
                                     Text(tool)
                                         .font(AppFont.font(.caption, design: .monospaced))
                                         .foregroundStyle(p.text2)
                                         .lineLimit(1)
-                                        .truncationMode(.middle)
-                                        .padding(.horizontal, 8)
-                                        .padding(.vertical, 3)
-                                        .background(inSidebar ? p.s1 : p.card, in: Capsule())
+                                        .truncationMode(.tail)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
                                 }
                             }
                         }
@@ -565,10 +562,14 @@ struct AgentReplyBubble: View {
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                     }
-                    .padding(.horizontal, 13)
-                    .padding(.vertical, 9)
-                    .background(surface, in: RoundedRectangle(cornerRadius: radius, style: .continuous))
-                    .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
+                    .padding(.leading, 12)
+                    .padding(.vertical, 4)
+                    .overlay(alignment: .leading) {
+                        Rectangle()
+                            .fill(p.s2)
+                            .frame(width: 2)
+                    }
+                    .padding(.leading, 6)
                     .transition(.opacity)
                 }
             }

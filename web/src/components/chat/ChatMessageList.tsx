@@ -24,7 +24,7 @@ import { translate } from '../../lib/i18n';
 import { renderMarkdownHtml } from '../../lib/markdown';
 import type { LiveTurnState } from '../../lib/liveTurn';
 import { botColor, countToolCalls, formatClockTime, formatDurationMs, formatStamp } from '../../lib/theme';
-import { formatToolSummary } from '../../lib/toolSummary';
+import { formatToolSummary, normalizeToolLabel } from '../../lib/toolSummary';
 import { findLiveTurnInsertIndex } from '../../lib/chatTimeline';
 import { ApprovalCard } from '../ApprovalCard';
 import { ActionCard } from '../ActionCard';
@@ -889,7 +889,7 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
                           <div className="agent-reply-tools">
                             {tools.map((tool, idx) => (
                               <span key={`${tool}-${idx}`} className="agent-reply-tool">
-                                {tool}
+                                {normalizeToolLabel(tool)}
                               </span>
                             ))}
                           </div>
