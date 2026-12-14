@@ -304,10 +304,16 @@ func (h *Hub) botSupportsSteer(bot config.BotConfig) bool {
 }
 
 func (h *Hub) taskSupportsSteer(t state.BotTask) bool {
-	if h == nil || h.registry == nil || t.Kind != state.TaskKindWorker {
+	if h == nil || h.registry == nil {
 		return false
 	}
-	if isRemoteAgentTask(t.Kind, t.DeviceID) {
+	if t.Kind != state.TaskKindWorker && t.Kind != state.TaskKindDesktop {
+		return false
+	}
+	if t.Kind == state.TaskKindDesktop && state.IsTaskTerminalStatus(t.Status) {
+		return false
+	}
+	if h.isRemoteBrainTask(&t) {
 		return false
 	}
 	hk := h.resolveTaskHarness(t)
@@ -896,7 +902,7 @@ func (h *Hub) hydrateTaskQueueState(t *state.BotTask) {
 		return
 	}
 	t.SupportsSteer = h.taskSupportsSteer(*t)
-	if h.store == nil || t.Kind != state.TaskKindWorker {
+	if h.store == nil || (t.Kind != state.TaskKindWorker && t.Kind != state.TaskKindDesktop) {
 		return
 	}
 	pending, err := h.store.ListPendingDeliveries(state.DeliveryTargetTask, t.ID, 50)

@@ -17,6 +17,14 @@ export function isTaskActive(status?: string): boolean {
   return !isTaskTerminal(status);
 }
 
+export function canSendToTask(task?: Pick<BotTask, 'kind' | 'status'> | null): boolean {
+  if (!task) return false;
+  const kind = (task.kind || '').trim();
+  if (kind === 'desktop') return isTaskActive(task.status);
+  if (!kind || kind === 'worker') return task.status !== 'cancelled';
+  return false;
+}
+
 export type TaskStatusTone = 'ok' | 'busy' | 'bad';
 
 export function taskStatusTone(status?: string): TaskStatusTone {

@@ -1082,8 +1082,8 @@ func (h *Hub) SendToTaskWithReceipt(ctx context.Context, taskID, message string,
 	if !ok {
 		return nil, SendReceipt{}, fmt.Errorf("task %q not found: %w", taskID, state.ErrTaskNotFound)
 	}
-	if task.Kind != state.TaskKindWorker {
-		return nil, SendReceipt{}, fmt.Errorf("cannot send follow-up message to %s task (only worker tasks support follow-ups)", task.Kind)
+	if task.Kind != state.TaskKindWorker && task.Kind != state.TaskKindDesktop {
+		return nil, SendReceipt{}, fmt.Errorf("cannot send follow-up message to %s task (only worker tasks and active desktop tasks support follow-ups)", task.Kind)
 	}
 	if task.Status == state.TaskStatusCancelled {
 		return nil, SendReceipt{}, errors.New("cannot send message to cancelled task")
@@ -1256,6 +1256,9 @@ func (h *Hub) SendToTaskWithReceipt(ctx context.Context, taskID, message string,
 		}
 		if latest.Kind != state.TaskKindWorker {
 			h.tasksMu.Unlock()
+			if latest.Kind == state.TaskKindDesktop {
+				return nil, SendReceipt{}, errors.New("cannot send follow-up message to finished desktop task (desktop tasks only accept messages while running)")
+			}
 			return nil, SendReceipt{}, fmt.Errorf("cannot send follow-up message to %s task (only worker tasks support follow-ups)", latest.Kind)
 		}
 		if latest.Status == state.TaskStatusCancelled {
@@ -2974,6 +2977,9 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 				turnAttachments = nil
 				continue
 			}
+			if task.Kind == state.TaskKindDesktop {
+				prompt = buildDesktopFollowUpPrompt(task, prompt, len(turnAttachments) > 0)
+			}
 		}
 
 		_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventStatus, map[string]any{
@@ -3127,13 +3133,20 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 				h.desktop.CancelTakeoversByTask(task.ID)
 			}
 			droppedMem := run.markFinishing()
-			if len(claimed) > 0 && h.store != nil {
-				_, _ = h.store.ReleaseInFlightDeliveries(state.DeliveryTargetTask, task.ID, dispatchSeq)
-			}
 			preserved := len(droppedMem)
-			if h.store != nil {
-				if pend, pErr := h.store.ListPendingDeliveries(state.DeliveryTargetTask, task.ID, 1000); pErr == nil {
-					preserved += len(pend)
+			if task.Kind == state.TaskKindDesktop {
+				if h.store != nil {
+					_, _ = h.store.MarkDeliveriesDead(state.DeliveryTargetTask, task.ID)
+				}
+				preserved = 0
+			} else {
+				if len(claimed) > 0 && h.store != nil {
+					_, _ = h.store.ReleaseInFlightDeliveries(state.DeliveryTargetTask, task.ID, dispatchSeq)
+				}
+				if h.store != nil {
+					if pend, pErr := h.store.ListPendingDeliveries(state.DeliveryTargetTask, task.ID, 1000); pErr == nil {
+						preserved += len(pend)
+					}
 				}
 			}
 			errMsg := err.Error()
@@ -3278,6 +3291,9 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 				nextFU := run.followUps[0]
 				run.followUps = run.followUps[1:]
 				prompt = nextFU.Text
+				if task.Kind == state.TaskKindDesktop {
+					prompt = buildDesktopFollowUpPrompt(task, nextFU.Text, len(nextFU.Attachments) > 0)
+				}
 				turnAttachments = nextFU.Attachments
 				turnFollowUp = true
 				hasMore = true
@@ -3998,7 +4014,7 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 		var taskSteerCh <-chan harness.SteerRequest
 		activeRun := h.lookupTaskRun(task.ID)
 		if activeRun != nil {
-			steerAllowed := task.Kind == state.TaskKindWorker && !isComputerUse && !isSlashPrompt(prompt) && harness.SupportsSteer(runner)
+			steerAllowed := (task.Kind == state.TaskKindWorker || task.Kind == state.TaskKindDesktop) && !isSlashPrompt(prompt) && harness.SupportsSteer(runner)
 			activeRun.clearPendingSteerEvents()
 			for seq := range excludeEventSeqs {
 				activeRun.addPendingSteerEvent(seq)

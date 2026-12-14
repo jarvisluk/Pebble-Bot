@@ -2122,6 +2122,13 @@ struct BotTask: Codable, Identifiable, Hashable {
         !isTerminal
     }
 
+    var canAcceptMessages: Bool {
+        let k = kind.trimmingCharacters(in: .whitespacesAndNewlines)
+        if k == "desktop" { return isActive }
+        if k.isEmpty || k == "worker" { return status != "cancelled" }
+        return false
+    }
+
     var effectiveWorktreeBranch: String? {
         if let wb = worktreeBranch?.trimmingCharacters(in: .whitespacesAndNewlines), !wb.isEmpty {
             return wb

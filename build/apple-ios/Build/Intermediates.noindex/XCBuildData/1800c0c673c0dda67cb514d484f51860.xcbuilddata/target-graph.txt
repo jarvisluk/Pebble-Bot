@@ -1,6 +1,0 @@
-Target dependency graph (3 targets)
-Target 'Pebble' in project 'Pebble'
-➜ Explicit dependency on target 'PebbleLiveActivity' in project 'Pebble'
-➜ Explicit dependency on target 'PebbleNotificationService' in project 'Pebble'
-Target 'PebbleNotificationService' in project 'Pebble' (no dependencies)
-Target 'PebbleLiveActivity' in project 'Pebble' (no dependencies)

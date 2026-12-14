@@ -242,6 +242,26 @@ func buildTaskTakeoverResumePrompt(task state.BotTask, target, reason, note stri
 	return strings.Join(lines, "\n")
 }
 
+func buildDesktopFollowUpPrompt(task state.BotTask, userFollowUp string, hasAttachments bool) string {
+	var parts []string
+	if orig := strings.TrimSpace(task.Prompt); orig != "" {
+		parts = append(parts, orig)
+	}
+	if prevOut := strings.TrimSpace(task.Output); prevOut != "" {
+		parts = append(parts, "[Progress So Far]\n"+truncateRunes(prevOut, 2000))
+	}
+	var followLines []string
+	followLines = append(followLines, "[User Follow-Up Instruction]")
+	if msg := strings.TrimSpace(userFollowUp); msg != "" {
+		followLines = append(followLines, msg)
+	} else if hasAttachments {
+		followLines = append(followLines, "The user attached new image/file(s) for you to inspect.")
+	}
+	followLines = append(followLines, "Incorporate this user instruction/feedback, inspect the current screen/browser state, and continue completing the goal above.")
+	parts = append(parts, strings.Join(followLines, "\n"))
+	return strings.Join(parts, "\n\n")
+}
+
 func (h *Hub) waitTaskTakeoverResume(ctx context.Context, run *activeTaskRun, task *state.BotTask, pending *desktop.TakeoverHandle) (string, string, string, bool) {
 	if h == nil || pending == nil || task == nil {
 		return "", "", "", false

@@ -261,6 +261,30 @@ enum WorktreeContractTests {
         expectNil(plainErr.files, "non-JSON 500 nil files")
         expectNil(plainErr.branch, "non-JSON 500 nil branch")
 
+        let messageCases: [(String, String, Bool)] = [
+            ("worker", "running", true),
+            ("worker", "completed", true),
+            ("worker", "failed", true),
+            ("worker", "cancelled", false),
+            ("desktop", "running", true),
+            ("desktop", "queued", true),
+            ("desktop", "waiting_takeover", true),
+            ("desktop", "completed", false),
+            ("desktop", "failed", false),
+            ("desktop", "cancelled", false),
+            ("routine", "running", false),
+            ("routine", "completed", false),
+        ]
+        for (kind, status, expected) in messageCases {
+            if let tk = decode(
+                BotTask.self,
+                #"{"id":"t","botId":"b","kind":"\#(kind)","prompt":"p","status":"\#(status)"}"#,
+                "decode BotTask \(kind)/\(status)"
+            ) {
+                expectEqual(tk.canAcceptMessages, expected, "canAcceptMessages \(kind)/\(status)")
+            }
+        }
+
         if failed > 0 {
             fputs("WorktreeContractTests: \(passed) passed, \(failed) failed\n", stderr)
             exit(1)
