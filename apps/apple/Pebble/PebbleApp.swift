@@ -1036,9 +1036,15 @@ struct RootView: View {
                     ? router.selected.flatMap { id in hub.bots.contains(where: { $0.id == id }) ? id : nil }
                     : nil
                 let inspectorPresented = Binding<Bool>(
-                    get: { !router.inSettings && selectedBotId != nil && router.detailOpen },
+                    get: {
+                        guard !router.inSettings, let id = router.selected else { return false }
+                        return hub.bots.contains(where: { $0.id == id }) && router.detailOpen
+                    },
                     set: { next in
-                        router.detailOpen = (!router.inSettings && selectedBotId != nil) ? next : false
+                        let hasBot = !router.inSettings && router.selected.map { id in
+                            hub.bots.contains(where: { $0.id == id })
+                        } == true
+                        router.detailOpen = hasBot ? next : false
                     }
                 )
                 NavigationSplitView(columnVisibility: $columnVisibility, preferredCompactColumn: $r.preferredColumn) {

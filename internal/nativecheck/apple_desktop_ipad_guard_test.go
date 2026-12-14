@@ -1015,8 +1015,24 @@ func checkAppleScrollViewAvoidsContainerRelativeFrame(rel, src string) []string 
 	var violations []string
 	for idx, line := range stripCommentsLineByLine(src) {
 		if strings.Contains(line, ".containerRelativeFrame(.horizontal") {
-			violations = append(violations, fmt.Sprintf("%s:%d: avoid .containerRelativeFrame(.horizontal) inside ScrollView (resolves stale/outer split-view width on macOS/iPadOS and clips chat under sidebar); size from an enclosing GeometryReader width instead", rel, idx+1))
+			violations = append(violations, fmt.Sprintf("%s:%d: avoid .containerRelativeFrame(.horizontal) inside ScrollView (resolves stale/outer split-view width on macOS/iPadOS and clips chat under sidebar); use ChatThreadColumnLayout instead", rel, idx+1))
 		}
+	}
+	return violations
+}
+
+func checkAppleInspectorBindingDoesNotCaptureStaleSelectedBot(src string) []string {
+	var violations []string
+	lines := stripCommentsLineByLine(src)
+	for i, line := range lines {
+		if !strings.Contains(line, "let inspectorPresented = Binding<Bool>(") {
+			continue
+		}
+		block := linesRange(lines, i, 0, 14)
+		if strings.Contains(block, "selectedBotId") {
+			violations = append(violations, fmt.Sprintf("PebbleApp.swift:%d: inspectorPresented Binding must read router/hub dynamically instead of capturing local selectedBotId snapshot (cached stale nil collapses macOS .inspector immediately on open)", i+1))
+		}
+		break
 	}
 	return violations
 }
@@ -1039,13 +1055,16 @@ func TestAppleScrollViewAvoidsContainerRelativeFrame(t *testing.T) {
 		}
 		rel, _ := filepath.Rel(root, path)
 		violations = append(violations, checkAppleScrollViewAvoidsContainerRelativeFrame(filepath.ToSlash(rel), string(raw))...)
+		if filepath.Base(path) == "PebbleApp.swift" {
+			violations = append(violations, checkAppleInspectorBindingDoesNotCaptureStaleSelectedBot(string(raw))...)
+		}
 		return nil
 	})
 	if err != nil {
 		t.Fatalf("walk %s: %v", appleDir, err)
 	}
 	if len(violations) > 0 {
-		t.Fatalf("Apple ScrollView containerRelativeFrame guard violations:\n%s", strings.Join(violations, "\n"))
+		t.Fatalf("Apple ScrollView/Inspector guard violations:\n%s", strings.Join(violations, "\n"))
 	}
 
 	bad := `
@@ -1056,5 +1075,17 @@ ScrollView(.vertical) {
 `
 	if got := checkAppleScrollViewAvoidsContainerRelativeFrame("ChatView.swift", bad); len(got) != 1 {
 		t.Fatalf("expected 1 violation for .containerRelativeFrame(.horizontal), got %d: %v", len(got), got)
+	}
+
+	badInspector := `
+let inspectorPresented = Binding<Bool>(
+    get: { selectedBotId != nil && router.detailOpen },
+    set: { next in
+        router.detailOpen = selectedBotId != nil ? next : false
+    }
+)
+`
+	if got := checkAppleInspectorBindingDoesNotCaptureStaleSelectedBot(badInspector); len(got) != 1 {
+		t.Fatalf("expected 1 violation for stale selectedBotId capture in inspectorPresented, got %d: %v", len(got), got)
 	}
 }

@@ -881,14 +881,13 @@ struct ChatView: View {
 
         let hPad = ChatThreadMetrics.horizontalPadding(compact: compact, inSidebar: inDesktopSidebar)
 
-        return GeometryReader { geo in
-            let viewportWidth = geo.size.width
-            let contentWidth = ChatThreadMetrics.resolvedContentWidth(
-                viewportWidth: viewportWidth,
-                horizontalPadding: hPad
-            )
-            ScrollView(.vertical) {
-            VStack(alignment: .leading, spacing: 6) {
+        return ScrollView(.vertical) {
+            ChatThreadColumnLayout(
+                maxContentWidth: ChatThreadMetrics.maxContentWidth,
+                horizontalPadding: hPad,
+                verticalPadding: 12
+            ) {
+                VStack(alignment: .leading, spacing: 6) {
                 Color.clear.frame(height: 1).id("top")
                 if hasHiddenEarlier {
                     HStack {
@@ -979,12 +978,7 @@ struct ChatView: View {
                     }
             }
             .environment(\.runCodeBlock, runCodeAction)
-            .frame(width: contentWidth, alignment: .leading)
-            .frame(maxWidth: contentWidth == nil ? ChatThreadMetrics.maxContentWidth : nil)
-            .padding(.horizontal, hPad)
-            .padding(.vertical, 12)
-            .frame(width: viewportWidth > 0 ? viewportWidth : nil, alignment: .center)
-            .frame(maxWidth: viewportWidth > 0 ? nil : .infinity)
+            }
         }
         .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
         .hubChatScrollAnchor()
@@ -1067,8 +1061,6 @@ struct ChatView: View {
         .hubFloatingComposerBar(fadeColor: composerFade) {
             bottomComposerDock(pal)
         }
-        }
-        .hubIgnoreUndockedKeyboard()
     }
 
     private func applyCoreScrollObservers<V: View>(to view: V, proxy: ScrollViewProxy) -> some View {
