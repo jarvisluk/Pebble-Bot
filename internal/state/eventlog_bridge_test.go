@@ -629,6 +629,39 @@ func TestEventLogBridgeSyncPreservesCacheTelemetry(t *testing.T) {
 	if foundLegacy.CacheHitRate != nil {
 		t.Fatalf("expected legacy user message CacheHitRate to normalize to nil, got %v", *foundLegacy.CacheHitRate)
 	}
+
+	// Legacy peer assistant row with InputTokens > 0 but zero context/cache telemetry must also normalize 0.0 -> nil (-1).
+	nAsst, err := storeB.ImportMessages([]SyncMessageRow{{
+		MsgUID:       "msg_legacy_asst_zero",
+		SessionID:    "ses_cache_1",
+		BotID:        "assistant",
+		Turn:         4,
+		Role:         "assistant",
+		Text:         "legacy assistant row",
+		InputTokens:  29436,
+		OutputTokens: 2187,
+		CreatedAt:    t2,
+	}})
+	if err != nil || nAsst != 1 {
+		t.Fatalf("ImportMessages legacy assistant row: n=%d err=%v", nAsst, err)
+	}
+	msgsB3, err := storeB.ListMessages("assistant", 10)
+	if err != nil {
+		t.Fatalf("ListMessages B3: %v", err)
+	}
+	var foundLegacyAsst *ChatMessage
+	for i := range msgsB3 {
+		if msgsB3[i].ID == "msg_legacy_asst_zero" {
+			foundLegacyAsst = &msgsB3[i]
+			break
+		}
+	}
+	if foundLegacyAsst == nil {
+		t.Fatal("legacy assistant message not found")
+	}
+	if foundLegacyAsst.CacheHitRate != nil {
+		t.Fatalf("expected legacy assistant message without context/cache telemetry to normalize CacheHitRate to nil, got %v", *foundLegacyAsst.CacheHitRate)
+	}
 }
 
 func TestEventLogBridgeSyncUpgradesTurnMetaTelemetry(t *testing.T) {

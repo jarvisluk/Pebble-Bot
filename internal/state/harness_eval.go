@@ -188,7 +188,13 @@ func (s *Store) getHarnessCacheEvaluations(botID, cutoff string) ([]HarnessCache
 			MAX(CASE WHEN TRIM(m.tools_json) NOT IN ('', '[]') THEN 1 ELSE 0 END),
 			MAX(m.cache_read_tokens),
 			MAX(m.cache_write_tokens),
-			MAX(CASE WHEN m.role IN ('assistant', 'internal', 'bot_out', 'agent_reply') THEN m.cache_hit_rate ELSE -1 END),
+			MAX(CASE
+				WHEN m.role IN ('assistant', 'internal', 'bot_out', 'agent_reply')
+				 AND m.cache_hit_rate >= 0
+				 AND (m.cache_hit_rate > 0 OR m.context_tokens > 0 OR m.first_step_context_tokens > 0 OR m.cache_read_tokens > 0 OR m.cache_write_tokens > 0)
+				THEN m.cache_hit_rate
+				ELSE -1
+			END),
 			MAX(m.duration_ms)
 		FROM messages m
 		JOIN sessions s ON s.id = m.session_id

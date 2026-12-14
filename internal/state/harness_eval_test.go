@@ -495,3 +495,75 @@ func TestHarnessCacheEvalIgnoresNonModelZeroCacheHitRate(t *testing.T) {
 		t.Fatalf("expected non-model 0.0 row ignored (WarmTurnCount=1, AvgCacheHitRate=0.90), got %+v", ev)
 	}
 }
+
+func TestHarnessCacheEvalIgnoresUnmeasuredZeroTelemetryModelRows(t *testing.T) {
+	t.Parallel()
+	store, err := NewStore(filepath.Join(t.TempDir(), "pebble.db"))
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	defer store.Close()
+
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	sess, err := store.EnsureActiveSession("agy-legacy-sync", "agy", "gemini-4-neon-high")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	r96 := 0.96
+	if _, err := store.AppendMessage(ChatMessage{
+		BotID:                  "agy-legacy-sync",
+		SessionID:              sess.ID,
+		Turn:                   2,
+		Role:                   "assistant",
+		From:                   "bot:agy-legacy-sync",
+		Text:                   "warm hit",
+		ContextTokens:          50000,
+		FirstStepContextTokens: 50000,
+		CacheReadTokens:        48000,
+		CacheHitRate:           &r96,
+		CreatedAt:              now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate legacy synced assistant row with input_tokens > 0, zero context/cache telemetry, and defaulted cache_hit_rate = 0.0.
+	if _, err := store.DB().Exec(`
+		INSERT INTO messages(msg_uid, session_id, bot_id, turn, role, text, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, context_tokens, first_step_context_tokens, cache_hit_rate, created_at)
+		VALUES
+			('m_legacy_asst_t3', ?, 'agy-legacy-sync', 3, 'assistant', 'synced without telemetry', 29436, 2187, 0, 0, 0, 0, 0.0, ?),
+			('m_legacy_reply_t4', ?, 'agy-legacy-sync', 4, 'agent_reply', 'synced reply', 0, 0, 0, 0, 0, 0, 0.0, ?)
+	`, sess.ID, now, sess.ID, now); err != nil {
+		t.Fatal(err)
+	}
+
+	// Real 0.0% cache miss with context_tokens > 0 must still be counted.
+	r0 := 0.0
+	if _, err := store.AppendMessage(ChatMessage{
+		BotID:                  "agy-legacy-sync",
+		SessionID:              sess.ID,
+		Turn:                   5,
+		Role:                   "assistant",
+		From:                   "bot:agy-legacy-sync",
+		Text:                   "real cold miss",
+		InputTokens:            40000,
+		ContextTokens:          40000,
+		FirstStepContextTokens: 40000,
+		CacheHitRate:           &r0,
+		CreatedAt:              now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	summary, err := store.GetContextStats("agy-legacy-sync", 30, 20)
+	if err != nil {
+		t.Fatalf("GetContextStats: %v", err)
+	}
+	if len(summary.HarnessEvaluations) != 1 {
+		t.Fatalf("expected 1 harness evaluation, got %+v", summary.HarnessEvaluations)
+	}
+	ev := summary.HarnessEvaluations[0]
+	if ev.WarmTurnCount != 2 || ev.AvgCacheHitRate != 0.48 {
+		t.Fatalf("expected WarmTurnCount=2 and AvgCacheHitRate=0.48 (ignoring legacy unmeasured 0.0 rows), got %+v", ev)
+	}
+}
