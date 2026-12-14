@@ -125,6 +125,10 @@ func (b *darwinVirtualBackend) DisplayID() uint32 {
 	return b.displayID
 }
 
+func (b *darwinVirtualBackend) Ephemeral() bool {
+	return true
+}
+
 func (b *darwinVirtualBackend) Env() []string {
 	b.mu.Lock()
 	did := b.displayID

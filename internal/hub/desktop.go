@@ -599,6 +599,12 @@ func (h *Hub) RunDesktopTaskResult(ctx context.Context, req DesktopTaskRequest) 
 			if isBrowserMode && isLocalTarget && browserSession != "" {
 				go h.closeBrowserSession(browserSession)
 			}
+			if virtualSlotEng != nil {
+				_ = virtualSlotEng.ReturnAllWindows(context.Background())
+			}
+			if releaseEngineLease != nil {
+				releaseEngineLease()
+			}
 			if !isBrowserMode && lockAcquired {
 				if h.desktop != nil {
 					h.desktop.EndAITask(coordTarget, tid)
@@ -608,12 +614,6 @@ func (h *Hub) RunDesktopTaskResult(ctx context.Context, req DesktopTaskRequest) 
 					delete(h.activeDesktopTasks, lockKey)
 				}
 				h.desktopTaskMu.Unlock()
-			}
-			if virtualSlotEng != nil {
-				_ = virtualSlotEng.ReturnAllWindows(context.Background())
-			}
-			if releaseEngineLease != nil {
-				releaseEngineLease()
 			}
 		})
 	}
@@ -1005,6 +1005,12 @@ func (h *Hub) attachRecoveredDesktopLease(task state.BotTask, req *TaskSpawnRequ
 			if isBrowserMode && isLocalTarget && browserSession != "" {
 				go h.closeBrowserSession(browserSession)
 			}
+			if virtualSlotEng != nil {
+				_ = virtualSlotEng.ReturnAllWindows(context.Background())
+			}
+			if releaseEngineLease != nil {
+				releaseEngineLease()
+			}
 			if !isBrowserMode && lockAcquired {
 				if h.desktop != nil {
 					h.desktop.EndAITask(coordTarget, finished.ID)
@@ -1014,12 +1020,6 @@ func (h *Hub) attachRecoveredDesktopLease(task state.BotTask, req *TaskSpawnRequ
 					delete(h.activeDesktopTasks, lockKey)
 				}
 				h.desktopTaskMu.Unlock()
-			}
-			if virtualSlotEng != nil {
-				_ = virtualSlotEng.ReturnAllWindows(context.Background())
-			}
-			if releaseEngineLease != nil {
-				releaseEngineLease()
 			}
 			if workdir != "" {
 				fid := finished.ID

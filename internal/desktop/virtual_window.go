@@ -39,6 +39,14 @@ type windowBorrower interface {
 	BorrowedWindows() []BorrowedWindow
 }
 
+// ephemeralVirtualBackend is implemented by virtual display backends (such as
+// macOS CGVirtualDisplay) that attach a virtual monitor to the user's live
+// desktop session and should be destroyed immediately once all leases and
+// borrowed windows are returned.
+type ephemeralVirtualBackend interface {
+	Ephemeral() bool
+}
+
 func envLookup(extraEnv []string, key string) string {
 	prefix := key + "="
 	for _, kv := range extraEnv {

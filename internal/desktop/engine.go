@@ -398,7 +398,12 @@ func (e *Engine) ReturnWindow(ctx context.Context, id string) error {
 	if !ok {
 		return ErrWindowBorrowUnsupported
 	}
-	return wb.ReturnWindow(ctx, id)
+	if err := wb.ReturnWindow(ctx, id); err != nil {
+		return err
+	}
+	e.vm.ReleaseIfIdle(ctx)
+	e.invalidateStatusCache()
+	return nil
 }
 
 func (e *Engine) ReturnAllWindows(ctx context.Context) error {
@@ -409,7 +414,10 @@ func (e *Engine) ReturnAllWindows(ctx context.Context) error {
 	if !ok {
 		return nil
 	}
-	return wb.ReturnAllWindows(ctx)
+	err := wb.ReturnAllWindows(ctx)
+	e.vm.ReleaseIfIdle(ctx)
+	e.invalidateStatusCache()
+	return err
 }
 
 func (e *Engine) BorrowedWindows() []BorrowedWindow {
@@ -421,6 +429,13 @@ func (e *Engine) BorrowedWindows() []BorrowedWindow {
 		return nil
 	}
 	return wb.BorrowedWindows()
+}
+
+func (e *Engine) tryCloseIfStopped() bool {
+	if e == nil || e.vm == nil {
+		return false
+	}
+	return e.vm.tryCloseIfStopped()
 }
 
 func (e *Engine) Power(ctx context.Context, action string) (*HostStatus, error) {
