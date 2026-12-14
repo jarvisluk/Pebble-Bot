@@ -46,6 +46,10 @@ struct StageTaskView: View {
     @State private var awayFromBottom = false
     @State private var jumpToBottomSeq = 0
     @State private var scrollEdgeCmd: HubScrollEdgeCommand? = nil
+    @State private var visibleItemLimit = ChatTimelineWindow.initialLimit
+    @State private var prependAnchor: HubScrollPrependAnchor? = nil
+    @State private var isExpandingHistory = false
+    @State private var expandResetTask: Task<Void, Never>?
     @State private var isJumpingToLatest = false
     @State private var jumpSettleTask: Task<Void, Never>?
     @State private var feedbackCount = 0
@@ -60,6 +64,42 @@ struct StageTaskView: View {
 
     private var task: BotTask? {
         hub.tasks[botId]?.first(where: { $0.id == taskId }) ?? fallbackTask
+    }
+
+    private func expandEarlierItems(totalCount: Int, contentHeight: Double, normalizedY: Double) {
+        let nextLimit = ChatTimelineWindow.expandedLimit(currentLimit: visibleItemLimit, totalCount: totalCount)
+        guard nextLimit > visibleItemLimit else { return }
+        isExpandingHistory = true
+        prependAnchor = HubScrollPrependAnchor(
+            seq: (prependAnchor?.seq ?? 0) + 1,
+            prevContentHeight: contentHeight,
+            prevNormalizedY: normalizedY
+        )
+        visibleItemLimit = nextLimit
+        expandResetTask?.cancel()
+        let targetTask = taskId
+        expandResetTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(180))
+            guard !Task.isCancelled, taskId == targetTask else { return }
+            isExpandingHistory = false
+        }
+    }
+
+    private func expandEarlierItemsLegacy(totalCount: Int, anchorId: String, proxy: ScrollViewProxy) {
+        let nextLimit = ChatTimelineWindow.expandedLimit(currentLimit: visibleItemLimit, totalCount: totalCount)
+        guard nextLimit > visibleItemLimit, !isExpandingHistory else { return }
+        isExpandingHistory = true
+        visibleItemLimit = nextLimit
+        expandResetTask?.cancel()
+        let targetTask = taskId
+        expandResetTask = Task { @MainActor in
+            await Task.yield()
+            guard !Task.isCancelled, taskId == targetTask else { return }
+            proxy.scrollTo(anchorId, anchor: .top)
+            try? await Task.sleep(for: .milliseconds(180))
+            guard !Task.isCancelled, taskId == targetTask else { return }
+            isExpandingHistory = false
+        }
     }
 
     private var avatarSeed: String {
@@ -406,12 +446,29 @@ struct StageTaskView: View {
             }
 
             ScrollViewReader { proxy in
+                let startIdx = ChatTimelineWindow.sliceStartIndex(totalCount: items.count, visibleLimit: visibleItemLimit)
+                let visibleItems = startIdx > 0 ? Array(items[startIdx...]) : items
+                let hasHiddenEarlier = startIdx > 0
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 16) {
+                    VStack(alignment: .leading, spacing: 16) {
                         if !err.isEmpty {
                             StatusText(text: err)
                         }
                         worktreeFeedbackBanner(inForm: false)
+                        if hasHiddenEarlier {
+                            HStack {
+                                Spacer(minLength: 0)
+                                ProgressView()
+                                    .controlSize(platformInlineProgressControlSize)
+                                    .padding(.vertical, 6)
+                                Spacer(minLength: 0)
+                            }
+                            .onAppear {
+                                if #unavailable(iOS 18.0, macOS 15.0), !isPinnedToBottom, let firstId = visibleItems.first?.id {
+                                    expandEarlierItemsLegacy(totalCount: items.count, anchorId: firstId, proxy: proxy)
+                                }
+                            }
+                        }
 
                         let subBotLiveIdx: Int = running
                             ? findSubBotLiveInsertIndex(
@@ -427,7 +484,8 @@ struct StageTaskView: View {
                             )
                             : items.count
 
-                        ForEach(Array(items.enumerated()), id: \.element.id) { idx, item in
+                        ForEach(Array(visibleItems.enumerated()), id: \.element.id) { offset, item in
+                            let idx = startIdx + offset
                             if running && idx == subBotLiveIdx {
                                 subBotLiveStatusView(
                                     avatarSeed: avatarSeed,
@@ -669,7 +727,6 @@ struct StageTaskView: View {
 
                         Color.clear.frame(height: 1).id("__subchat_bottom__")
                     }
-                    .scrollTargetLayout()
                     .frame(maxWidth: 760, alignment: .leading)
                     .padding(16)
                     .frame(maxWidth: .infinity)
@@ -680,13 +737,14 @@ struct StageTaskView: View {
                 .hubSmoothScrollToBottom(
                     trigger: jumpToBottomSeq,
                     edgeCommand: scrollEdgeCmd,
+                    prependAnchor: prependAnchor,
                     reduceMotion: reduceMotion,
                     bottomId: "__subchat_bottom__",
                     fallbackProxy: proxy
                 )
                 .hubChatScrollObserver(
                     onPinChanged: { pinned in
-                        if !isJumpingToLatest {
+                        if !isJumpingToLatest && !isExpandingHistory {
                             isPinnedToBottom = pinned
                             if pinned && awayFromBottom {
                                 withAnimation(reduceMotion ? .easeOut(duration: 0.12) : .easeOut(duration: 0.18)) {
@@ -696,7 +754,7 @@ struct StageTaskView: View {
                         }
                     },
                     onContentHeightChanged: {
-                        if isPinnedToBottom && !isJumpingToLatest {
+                        if isPinnedToBottom && !isJumpingToLatest && !isExpandingHistory {
                             scrollEdgeCmd = HubScrollEdgeCommand(seq: (scrollEdgeCmd?.seq ?? 0) + 1, edge: .bottom, animated: false)
                         }
                     },
@@ -715,6 +773,10 @@ struct StageTaskView: View {
                             jumpSettleTask = nil
                             isJumpingToLatest = false
                         }
+                    },
+                    onNearTop: { contentHeight, normalizedY in
+                        guard hasHiddenEarlier, !isPinnedToBottom, !isJumpingToLatest, !isExpandingHistory else { return }
+                        expandEarlierItems(totalCount: items.count, contentHeight: contentHeight, normalizedY: normalizedY)
                     }
                 )
                 .overlay(alignment: .bottom) {
@@ -769,6 +831,9 @@ struct StageTaskView: View {
                 .onDisappear {
                     jumpSettleTask?.cancel()
                     jumpSettleTask = nil
+                    expandResetTask?.cancel()
+                    expandResetTask = nil
+                    isExpandingHistory = false
                     isJumpingToLatest = false
                 }
                 .hubFloatingComposerBar(fadeColor: inWideStage ? p.card : p.page) {
