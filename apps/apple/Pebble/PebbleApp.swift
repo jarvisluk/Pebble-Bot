@@ -503,6 +503,36 @@ final class Router {
     @ObservationIgnored var deepLinkRouteSeq = 0
     @ObservationIgnored var settingsSaveAction: (() async -> Bool)? = nil
     @ObservationIgnored var settingsDiscardAction: (() -> Void)? = nil
+    @ObservationIgnored private var columnBeforeSettings: NavigationSplitViewColumn = .sidebar
+    @ObservationIgnored private var compactPopCleanupTask: Task<Void, Never>? = nil
+
+    func setDesktopPresentation(_ next: DesktopPresentation?) {
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            desktop = next
+        }
+    }
+
+    func cancelCompactPopCleanup() {
+        compactPopCleanupTask?.cancel()
+        compactPopCleanupTask = nil
+    }
+
+    func scheduleCompactPopCleanup() {
+        cancelCompactPopCleanup()
+        compactPopCleanupTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(240))
+            guard let self, !Task.isCancelled else { return }
+            guard self.preferredColumn == .sidebar,
+                  !self.inSettings,
+                  self.desktop == nil,
+                  self.sheet == nil,
+                  self.selected != nil else { return }
+            self.detailOpen = false
+            self.selected = nil
+        }
+    }
 
     func requestChatScroll(botId: String, position: String) {
         let trimmed = botId.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -553,6 +583,7 @@ final class Router {
     }
 
     func openBot(_ id: String) {
+        cancelCompactPopCleanup()
         if pendingBotId == id { pendingBotId = nil }
         if case .botInfo = sheet { sheet = nil }
         if inSettings { leaveSettings() }
@@ -567,13 +598,18 @@ final class Router {
     }
 
     func closeBot() {
+        cancelCompactPopCleanup()
         detailOpen = false
         selected = nil
         preferredColumn = .sidebar
     }
 
     func openSettings(compact: Bool) {
-        desktop = nil
+        cancelCompactPopCleanup()
+        if !inSettings {
+            columnBeforeSettings = preferredColumn
+        }
+        setDesktopPresentation(nil)
         if compact {
             detailOpen = false
             inSettings = true
@@ -661,9 +697,13 @@ final class Router {
     }
 
     func leaveSettings() {
+        guard inSettings else {
+            clearSettingsDirty()
+            return
+        }
         inSettings = false
         clearSettingsDirty()
-        preferredColumn = selected == nil ? .sidebar : .detail
+        preferredColumn = (columnBeforeSettings == .detail && selected != nil) ? .detail : .sidebar
     }
 
     func hasUnreadLatestStage(_ botId: String) -> Bool {
@@ -714,7 +754,7 @@ final class Router {
         let hadSheet = sheet != nil
         #endif
         sheet = nil
-        leaveSettings()
+        if inSettings { leaveSettings() }
         detailOpen = false
         var cur = botStages[bid] ?? BotStageState()
         cur = replaceNew ? StageStateOps.replaceNewOrOpen(cur, tab: tab) : StageStateOps.upsert(cur, tab: tab, activate: true)
@@ -732,12 +772,12 @@ final class Router {
                 Task { @MainActor in
                     try? await Task.sleep(for: .milliseconds(350))
                     guard self.deepLinkRouteSeq == seq, self.desktop == nil else { return }
-                    self.desktop = DesktopPresentation(target: target, botId: presBotId)
+                    self.setDesktopPresentation(DesktopPresentation(target: target, botId: presBotId))
                 }
                 return
             }
             #endif
-            desktop = DesktopPresentation(target: target, botId: presBotId)
+            setDesktopPresentation(DesktopPresentation(target: target, botId: presBotId))
         } else {
             if desktop?.botId != presBotId {
                 desktop?.botId = presBotId
@@ -767,11 +807,11 @@ final class Router {
         if let existing = botStages[botId], !existing.tabs.isEmpty {
             clearUnreadLatestStage(botId: botId)
             sheet = nil
-            leaveSettings()
+            if inSettings { leaveSettings() }
             detailOpen = false
             let target = existing.activeTab?.target ?? "local"
             if desktop == nil {
-                desktop = DesktopPresentation(target: target, botId: botId)
+                setDesktopPresentation(DesktopPresentation(target: target, botId: botId))
             } else {
                 if desktop?.botId != botId {
                     desktop?.botId = botId
@@ -796,16 +836,16 @@ final class Router {
         let resolved = target.trimmingCharacters(in: .whitespacesAndNewlines)
         let dest = resolved.isEmpty ? "local" : resolved
         sheet = nil
-        leaveSettings()
+        if inSettings { leaveSettings() }
         detailOpen = false
-        desktop = DesktopPresentation(target: dest, botId: nil, standalone: true, gridMode: false)
+        setDesktopPresentation(DesktopPresentation(target: dest, botId: nil, standalone: true, gridMode: false))
     }
 
     func openStandaloneDesktopGrid() {
         sheet = nil
-        leaveSettings()
+        if inSettings { leaveSettings() }
         detailOpen = false
-        desktop = DesktopPresentation(target: "local", botId: nil, standalone: true, gridMode: true)
+        setDesktopPresentation(DesktopPresentation(target: "local", botId: nil, standalone: true, gridMode: true))
     }
 
     func openQuickDesktop(hub: HubStore) {
@@ -879,15 +919,7 @@ final class Router {
     }
 
     func closeStage() {
-        #if os(macOS)
-        var transaction = Transaction()
-        transaction.disablesAnimations = true
-        withTransaction(transaction) {
-            desktop = nil
-        }
-        #else
-        desktop = nil
-        #endif
+        setDesktopPresentation(nil)
     }
 }
 
@@ -1018,36 +1050,41 @@ struct RootView: View {
                     .frame(minHeight: 0)
                     .navigationSplitViewColumnWidth(min: 260, ideal: 300, max: 400)
                 } detail: {
-                    NavigationStack {
-                        Group {
-                            if router.inSettings && !compact {
-                                SettingsView(tab: router.settingsTab ?? .general)
-                            } else if let id = selectedBotId {
-                                ChatView(botId: id)
-                            } else {
-                                let detailHint: String = {
-                                    if !hub.bots.isEmpty || hub.isConnected {
-                                        return hub.t("selectBotHint")
-                                    }
-                                    if hub.connState == .connecting {
-                                        return hub.managedMode && !hub.managedStatusText.isEmpty
-                                            ? hub.managedStatusText
-                                            : hub.t("connectingHost")
-                                    }
-                                    return hub.t("connectHost")
-                                }()
-                                ContentUnavailableView(
-                                    detailHint,
-                                    systemImage: "bubble.left.and.bubble.right"
-                                )
-                                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                                .background(palette.page.ignoresSafeArea())
-                                .hubDismissKeyboardOnTap()
-                                .navigationTitle("")
-                                .inlineNavTitle()
-                            }
+                    let detailBody = Group {
+                        if router.inSettings && !compact {
+                            SettingsView(tab: router.settingsTab ?? .general)
+                        } else if let id = selectedBotId {
+                            ChatView(botId: id)
+                        } else {
+                            let detailHint: String = {
+                                if !hub.bots.isEmpty || hub.isConnected {
+                                    return hub.t("selectBotHint")
+                                }
+                                if hub.connState == .connecting {
+                                    return hub.managedMode && !hub.managedStatusText.isEmpty
+                                        ? hub.managedStatusText
+                                        : hub.t("connectingHost")
+                                }
+                                return hub.t("connectHost")
+                            }()
+                            ContentUnavailableView(
+                                detailHint,
+                                systemImage: "bubble.left.and.bubble.right"
+                            )
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .background(palette.page.ignoresSafeArea())
+                            .hubDismissKeyboardOnTap()
+                            .navigationTitle("")
+                            .inlineNavTitle()
                         }
-                        .frame(minWidth: 0, minHeight: 0)
+                    }
+                    .frame(minWidth: 0, minHeight: 0)
+                    if compact {
+                        detailBody
+                    } else {
+                        NavigationStack {
+                            detailBody
+                        }
                     }
                 }
                 .hubSplitInspector(isPresented: inspectorPresented) {
@@ -1120,6 +1157,13 @@ struct RootView: View {
         .onChange(of: router.selected) { _, id in
             if id == nil { router.detailOpen = false }
         }
+        .onChange(of: router.preferredColumn) { _, col in
+            if compact && col == .sidebar {
+                router.scheduleCompactPopCleanup()
+            } else if col == .detail {
+                router.cancelCompactPopCleanup()
+            }
+        }
         .lanJoinApprovalAlert()
         #if os(iOS)
         .deepLinkConfirmationAlerts(active: router.sheet == nil && router.desktop == nil)
@@ -1128,7 +1172,8 @@ struct RootView: View {
                 initialTarget: pres.target,
                 initialBotId: pres.standalone ? nil : (pres.botId ?? router.selected),
                 standalone: pres.standalone,
-                initialGridMode: pres.gridMode
+                initialGridMode: pres.gridMode,
+                onClose: { router.closeStage() }
             )
             .deepLinkConfirmationAlerts(active: true)
             .environment(\.palette, palette)

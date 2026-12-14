@@ -142,17 +142,63 @@ func IsScreenRecordingDeniedError(err error) bool {
 		(strings.Contains(msg, "denied") || strings.Contains(msg, "declined"))
 }
 
+const (
+	ffmpegProbeCacheTTL = 30 * time.Second
+	statusFastCacheTTL  = 2 * time.Second
+)
+
+var (
+	ffmpegProbeMu      sync.Mutex
+	ffmpegProbeExpires time.Time
+	ffmpegProbeAvail   bool
+)
+
+func cachedHasFFmpeg() bool {
+	now := time.Now()
+	ffmpegProbeMu.Lock()
+	if now.Before(ffmpegProbeExpires) {
+		avail := ffmpegProbeAvail
+		ffmpegProbeMu.Unlock()
+		return avail
+	}
+	ffmpegProbeMu.Unlock()
+
+	_, err := exec.LookPath("ffmpeg")
+	avail := err == nil
+
+	ffmpegProbeMu.Lock()
+	ffmpegProbeAvail = avail
+	ffmpegProbeExpires = time.Now().Add(ffmpegProbeCacheTTL)
+	ffmpegProbeMu.Unlock()
+	return avail
+}
+
+func cloneHostStatus(in *HostStatus) *HostStatus {
+	if in == nil {
+		return nil
+	}
+	cp := *in
+	if in.MissingDeps != nil {
+		cp.MissingDeps = append([]string(nil), in.MissingDeps...)
+	}
+	return &cp
+}
+
 type Engine struct {
-	host                  *botHostClient
-	vm                    *virtualManager
-	wakeMu                sync.Mutex
-	lastWake              time.Time
-	permMu                sync.Mutex
-	srDenied              bool
-	srChecked             time.Time
-	streamMu              sync.Mutex
-	streamLease           func()
-	streamLeaseCount      int
+	host                *botHostClient
+	vm                  *virtualManager
+	wakeMu              sync.Mutex
+	lastWake            time.Time
+	permMu              sync.Mutex
+	srDenied            bool
+	srChecked           time.Time
+	statusMu            sync.Mutex
+	cachedStatus        *HostStatus
+	statusCachedAt      time.Time
+	statusCacheKey      string
+	streamMu            sync.Mutex
+	streamLease         func()
+	streamLeaseCount    int
 	hubMu               sync.Mutex
 	streamHub           *StreamHub
 	streamInputDisabled atomic.Bool
@@ -191,14 +237,30 @@ func (e *Engine) VirtualStatus() VirtualStatus {
 	return e.vm.Status()
 }
 
+func (e *Engine) invalidateStatusCache() {
+	if e == nil {
+		return
+	}
+	e.statusMu.Lock()
+	e.cachedStatus = nil
+	e.statusCachedAt = time.Time{}
+	e.statusCacheKey = ""
+	e.statusMu.Unlock()
+}
+
 func (e *Engine) recordScreenRecording(state string) {
 	if state == "" {
 		return
 	}
+	denied := strings.EqualFold(state, "denied")
 	e.permMu.Lock()
-	e.srDenied = strings.EqualFold(state, "denied")
+	changed := e.srChecked.IsZero() || e.srDenied != denied
+	e.srDenied = denied
 	e.srChecked = time.Now()
 	e.permMu.Unlock()
+	if changed {
+		e.invalidateStatusCache()
+	}
 }
 
 func (e *Engine) isScreenRecordingDenied(ctx context.Context) bool {
@@ -263,6 +325,7 @@ func (e *Engine) Close() {
 	if e == nil {
 		return
 	}
+	e.invalidateStatusCache()
 	e.hubMu.Lock()
 	sh := e.streamHub
 	e.streamHub = nil
@@ -313,6 +376,7 @@ func (e *Engine) Power(ctx context.Context, action string) (*HostStatus, error) 
 	if err := e.vm.Power(ctx, action); err != nil {
 		return nil, err
 	}
+	e.invalidateStatusCache()
 	return e.Status(ctx)
 }
 
@@ -320,7 +384,9 @@ func (e *Engine) Setup(ctx context.Context) (*SetupResult, error) {
 	if e == nil || e.vm == nil {
 		return nil, errors.New("desktop engine unavailable")
 	}
-	return e.vm.Setup(ctx)
+	res, err := e.vm.Setup(ctx)
+	e.invalidateStatusCache()
+	return res, err
 }
 
 func (e *Engine) prepareActive(ctx context.Context) error {
@@ -374,13 +440,25 @@ func (e *Engine) releaseStreamLease() {
 }
 
 func (e *Engine) Status(ctx context.Context) (*HostStatus, error) {
-	b := fallbackBounds(ctx)
 	var vst VirtualStatus
-	if e.vm != nil {
+	if e != nil && e.vm != nil {
 		vst = e.vm.Status()
 	}
-	_, hasFFmpeg := exec.LookPath("ffmpeg")
-	linuxSupported := runtime.GOOS == "linux" && (e.host.Available() || (vst.UsingNative && (hasAgentDesktop() || hasFFmpeg == nil)) || (vst.Virtual && vst.VirtualReady && (hasAgentDesktop() || hasFFmpeg == nil)))
+	hostAvail := e != nil && e.host != nil && e.host.Available()
+	cacheKey := fmt.Sprintf("%t:%s:%t:%t", vst.Virtual, vst.PowerState, vst.KeepAwake, hostAvail)
+	if e != nil {
+		e.statusMu.Lock()
+		if e.cachedStatus != nil && e.statusCacheKey == cacheKey && time.Since(e.statusCachedAt) < statusFastCacheTTL {
+			hit := cloneHostStatus(e.cachedStatus)
+			e.statusMu.Unlock()
+			return hit, nil
+		}
+		e.statusMu.Unlock()
+	}
+
+	b := fallbackBounds(ctx)
+	hasFFmpeg := cachedHasFFmpeg()
+	linuxSupported := runtime.GOOS == "linux" && (hostAvail || (vst.UsingNative && (hasAgentDesktop() || hasFFmpeg)) || (vst.Virtual && vst.VirtualReady && (hasAgentDesktop() || hasFFmpeg)))
 	st := &HostStatus{
 		Platform:       runtime.GOOS,
 		Supported:      runtime.GOOS == "darwin" || runtime.GOOS == "windows" || linuxSupported,
@@ -399,10 +477,10 @@ func (e *Engine) Status(ctx context.Context) (*HostStatus, error) {
 	}
 	if nativeCaptureAvailable() {
 		st.Backend = "native (ScreenCaptureKit)"
-	} else if hasFFmpeg == nil {
+	} else if hasFFmpeg {
 		st.Backend = "native (ffmpeg)"
 	}
-	if runtime.GOOS == "linux" && hasAgentDesktop() && !e.host.Available() {
+	if runtime.GOOS == "linux" && hasAgentDesktop() && !hostAvail {
 		st.Backend = "agent-desktop"
 	}
 	if e.host.Available() {
@@ -459,6 +537,13 @@ func (e *Engine) Status(ctx context.Context) (*HostStatus, error) {
 				st.Accessibility = p.Status
 			}
 		}
+	}
+	if e != nil {
+		e.statusMu.Lock()
+		e.cachedStatus = cloneHostStatus(st)
+		e.statusCachedAt = time.Now()
+		e.statusCacheKey = cacheKey
+		e.statusMu.Unlock()
 	}
 	return st, nil
 }

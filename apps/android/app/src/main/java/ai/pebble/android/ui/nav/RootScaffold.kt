@@ -44,7 +44,9 @@ import ai.pebble.android.ui.desktop.StageStateOps
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.layout.layout
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.hideFromAccessibility
@@ -808,12 +810,20 @@ internal fun isWideStageViewport(widthDp: Float, heightDp: Float): Boolean =
 internal fun isCompactLandscapeViewport(widthDp: Float, heightDp: Float): Boolean =
     heightDp > 0f && heightDp < 480f && widthDp > heightDp
 
-private fun Modifier.occluded(hidden: Boolean): Modifier =
+internal fun Modifier.occluded(hidden: Boolean): Modifier =
     if (!hidden) {
         this
     } else {
         this
-            .layout { _, _ -> layout(0, 0) {} }
+            .drawWithContent { /* keep subcomposition & layout warm, skip GPU draw */ }
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        event.changes.forEach { it.consume() }
+                    }
+                }
+            }
             .clearAndSetSemantics { hideFromAccessibility() }
     }
 

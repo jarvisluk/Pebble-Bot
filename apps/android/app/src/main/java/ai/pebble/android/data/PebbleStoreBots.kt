@@ -1,5 +1,7 @@
 package ai.pebble.android.data
 
+import kotlinx.coroutines.async
+
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.time.Instant
@@ -128,6 +130,8 @@ internal fun PebbleStore.prehydrateCachedScope(scopeKey: String) {
 
 internal fun PebbleStore.invalidateSyncedMessages() {
     syncedMessageBots.clear()
+    tasksFetchedAtMs.clear()
+    ripplesFetchedAtMs.clear()
 }
 
 internal fun PebbleStore.markMessageUpdated(msgId: String) {
@@ -276,7 +280,9 @@ internal suspend fun PebbleStore.loadMessagesImpl(botId: String, force: Boolean 
             if (last[botId] == null) {
                 msgs[botId]?.let { pickLastPreviewMessage(it) }?.let { last[botId] = it }
             }
-            messageSyncSeq[botId] = (messageSyncSeq[botId] ?: 0) + 1
+            if (messageSyncSeq[botId] == null) {
+                messageSyncSeq[botId] = 1
+            }
         }
         is ApiClient.MessagesFetchResult.Modified -> {
             val cur = msgs[botId].orEmpty()
@@ -345,8 +351,36 @@ internal suspend fun PebbleStore.fetchMediaBytesImpl(path: String): ByteArray {
     return bytes
 }
 
-internal suspend fun PebbleStore.fetchCommandsImpl(botId: String): List<SlashCommandItem> =
-    api.call<CommandsResp>("/api/bots/${encodeURIComponent(botId)}/commands").commands.orEmpty()
+private const val BOT_COMMANDS_CACHE_TTL_MS = 15_000L
+private const val BOT_SUBRESOURCE_COALESCE_TTL_MS = 2_500L
+
+internal suspend fun PebbleStore.fetchCommandsImpl(botId: String, force: Boolean = false): List<SlashCommandItem> {
+    if (botId.isBlank() || baseURL.isEmpty()) return emptyList()
+    val now = android.os.SystemClock.elapsedRealtime()
+    if (!force) {
+        commandsCache[botId]?.let { (cachedAt, cachedList) ->
+            if (now - cachedAt < BOT_COMMANDS_CACHE_TTL_MS) {
+                return cachedList
+            }
+        }
+        commandLoadJobs[botId]?.let { inflight ->
+            if (inflight.isActive) return inflight.await()
+        }
+    }
+    val job = scope.async {
+        val list = api.call<CommandsResp>("/api/bots/${encodeURIComponent(botId)}/commands").commands.orEmpty()
+        commandsCache[botId] = android.os.SystemClock.elapsedRealtime() to list
+        list
+    }
+    commandLoadJobs[botId] = job
+    return try {
+        job.await()
+    } finally {
+        if (commandLoadJobs[botId] === job) {
+            commandLoadJobs.remove(botId)
+        }
+    }
+}
 
 internal suspend fun PebbleStore.fetchMentionsImpl(botId: String, query: String): List<MentionCandidate> =
     api.call<MentionsResp>(
@@ -662,26 +696,46 @@ internal suspend fun PebbleStore.fetchBotTasksImpl(
     limit: Int = 50,
 ): List<BotTask> {
     val isUnfiltered = kind.isNullOrBlank() && status.isNullOrBlank()
-    val seq = if (isUnfiltered) {
-        val next = (taskLoadSeq[botId] ?: 0) + 1
-        taskLoadSeq[botId] = next
-        next
-    } else {
-        0
+    if (isUnfiltered && limit == 50) {
+        val now = android.os.SystemClock.elapsedRealtime()
+        val lastAt = tasksFetchedAtMs[botId] ?: 0L
+        val existing = tasks[botId]
+        if (existing != null && now - lastAt < BOT_SUBRESOURCE_COALESCE_TTL_MS) {
+            return existing
+        }
+        taskLoadJobs[botId]?.let { inflight ->
+            if (inflight.isActive) return inflight.await()
+        }
+        val seq = (taskLoadSeq[botId] ?: 0) + 1
+        taskLoadSeq[botId] = seq
+        val job = scope.async {
+            val list = api.call<TasksResp>(
+                "/api/bots/${encodeURIComponent(botId)}/tasks?limit=$limit"
+            ).tasks.orEmpty()
+            if (taskLoadSeq[botId] == seq) {
+                tasksFetchedAtMs[botId] = android.os.SystemClock.elapsedRealtime()
+                tasks[botId] = list
+                list.forEach { hydrateTaskLiveState(it) }
+                cloneActivity.syncTasksForBot(botId, list)
+                syncBackgroundService()
+            }
+            list
+        }
+        taskLoadJobs[botId] = job
+        return try {
+            job.await()
+        } finally {
+            if (taskLoadJobs[botId] === job) {
+                taskLoadJobs.remove(botId)
+            }
+        }
     }
     val params = mutableListOf("limit=$limit")
     if (!kind.isNullOrBlank()) params.add("kind=${encodeURIComponent(kind)}")
     if (!status.isNullOrBlank()) params.add("status=${encodeURIComponent(status)}")
-    val list = api.call<TasksResp>(
+    return api.call<TasksResp>(
         "/api/bots/${encodeURIComponent(botId)}/tasks?${params.joinToString("&")}"
     ).tasks.orEmpty()
-    if (isUnfiltered && taskLoadSeq[botId] == seq) {
-        tasks[botId] = list
-        list.forEach { hydrateTaskLiveState(it) }
-        cloneActivity.syncTasksForBot(botId, list)
-        syncBackgroundService()
-    }
-    return list
 }
 
 internal suspend fun PebbleStore.spawnBotTaskImpl(
@@ -867,22 +921,42 @@ internal suspend fun PebbleStore.fetchBotRipplesImpl(
     limit: Int = 30,
 ): List<Ripple> {
     val isUnfiltered = status.isNullOrBlank()
-    val seq = if (isUnfiltered) {
-        val next = (rippleLoadSeq[botId] ?: 0) + 1
-        rippleLoadSeq[botId] = next
-        next
-    } else {
-        0
+    if (isUnfiltered && limit == 30) {
+        val now = android.os.SystemClock.elapsedRealtime()
+        val lastAt = ripplesFetchedAtMs[botId] ?: 0L
+        val existing = ripples[botId]
+        if (existing != null && now - lastAt < BOT_SUBRESOURCE_COALESCE_TTL_MS) {
+            return existing
+        }
+        rippleLoadJobs[botId]?.let { inflight ->
+            if (inflight.isActive) return inflight.await()
+        }
+        val seq = (rippleLoadSeq[botId] ?: 0) + 1
+        rippleLoadSeq[botId] = seq
+        val job = scope.async {
+            val list = api.call<RipplesResp>(
+                "/api/bots/${encodeURIComponent(botId)}/ripples?limit=$limit"
+            ).ripples.orEmpty()
+            if (rippleLoadSeq[botId] == seq) {
+                ripplesFetchedAtMs[botId] = android.os.SystemClock.elapsedRealtime()
+                ripples[botId] = list
+            }
+            list
+        }
+        rippleLoadJobs[botId] = job
+        return try {
+            job.await()
+        } finally {
+            if (rippleLoadJobs[botId] === job) {
+                rippleLoadJobs.remove(botId)
+            }
+        }
     }
     val params = mutableListOf("limit=$limit")
     if (!status.isNullOrBlank()) params.add("status=${encodeURIComponent(status)}")
-    val list = api.call<RipplesResp>(
+    return api.call<RipplesResp>(
         "/api/bots/${encodeURIComponent(botId)}/ripples?${params.joinToString("&")}"
     ).ripples.orEmpty()
-    if (isUnfiltered && rippleLoadSeq[botId] == seq) {
-        ripples[botId] = list
-    }
-    return list
 }
 
 internal suspend fun PebbleStore.fetchRippleImpl(rippleId: String): Ripple {

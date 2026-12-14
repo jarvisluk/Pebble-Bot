@@ -222,6 +222,18 @@ fun BotListScreen(
     val scrolledBottom by remember { derivedStateOf { listState.canScrollForward } }
     val keyboardController = LocalSoftwareKeyboardController.current
     val haptic = LocalHapticFeedback.current
+    val takeoverBotIds by remember {
+        derivedStateOf { store.takeovers.mapNotNullTo(HashSet()) { it.botId?.takeIf(String::isNotEmpty) } }
+    }
+    val secretBotIds by remember {
+        derivedStateOf { store.secrets.mapNotNullTo(HashSet()) { it.botId?.takeIf(String::isNotEmpty) } }
+    }
+    val approvalBotIds by remember {
+        derivedStateOf { store.approvals.mapNotNullTo(HashSet()) { it.botId?.takeIf(String::isNotEmpty) } }
+    }
+    val questionBotIds by remember {
+        derivedStateOf { store.questions.mapNotNullTo(HashSet()) { it.botId?.takeIf(String::isNotEmpty) } }
+    }
 
     fun handleDragStart(key: String) {
         draggingKey = key
@@ -853,6 +865,10 @@ fun BotListScreen(
                     selected = parentSelected,
                     pinned = pinned,
                     isUnread = isUnread,
+                    hasTakeover = bot.id in takeoverBotIds,
+                    hasSecret = bot.id in secretBotIds,
+                    hasApproval = bot.id in approvalBotIds,
+                    hasQuestion = bot.id in questionBotIds,
                     showDragHandle = draggable,
                     onDragStart = { handleDragStart(itemKey) },
                     onDragDelta = { delta -> handleDragDelta(itemKey, delta) },
@@ -1280,6 +1296,10 @@ private fun BotListRow(
     selected: Boolean,
     pinned: Boolean,
     isUnread: Boolean,
+    hasTakeover: Boolean,
+    hasSecret: Boolean,
+    hasApproval: Boolean,
+    hasQuestion: Boolean,
     showDragHandle: Boolean,
     onDragStart: () -> Unit,
     onDragDelta: (Float) -> Unit,
@@ -1298,10 +1318,6 @@ private fun BotListRow(
     val unreadCount = store.unread[bot.id] ?: 0
     val tool = store.tools[bot.id].orEmpty()
     val liveLastTool = store.liveTurns[bot.id]?.lastTool.orEmpty()
-    val hasTakeover = store.takeovers.any { it.botId == bot.id }
-    val hasSecret = store.secrets.any { it.botId == bot.id }
-    val hasApproval = store.approvals.any { it.botId == bot.id }
-    val hasQuestion = store.questions.any { it.botId == bot.id }
     val previewColor = when {
         hasTakeover || hasSecret || hasApproval || hasQuestion || bot.isBusy -> p.busyInk
         bot.routineErrorCount > 0 -> p.danger

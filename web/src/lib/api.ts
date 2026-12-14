@@ -286,11 +286,92 @@ export async function fetchCollabMessages<T = unknown>(
   return data.messages || [];
 }
 
-export async function fetchBotCommands(botId: string): Promise<SlashCommandItem[]> {
-  const data = await api<{ commands?: SlashCommandItem[] }>(
-    `/api/bots/${encodeURIComponent(botId)}/commands`
-  );
-  return data.commands || [];
+const BOT_COMMANDS_TTL_MS = 15_000;
+
+interface BotCommandsCacheEntry {
+  commands: SlashCommandItem[];
+  etag: string;
+  expiresAt: number;
+}
+
+const botCommandsCache = new Map<string, BotCommandsCacheEntry>();
+const botCommandsInFlight = new Map<string, Promise<SlashCommandItem[]>>();
+
+export function clearBotCommandsCache(botId?: string): void {
+  if (!botId) {
+    botCommandsCache.clear();
+    botCommandsInFlight.clear();
+    return;
+  }
+  botCommandsCache.delete(botId);
+  botCommandsInFlight.delete(botId);
+}
+
+export async function fetchBotCommands(
+  botId: string,
+  opts: { force?: boolean } = {}
+): Promise<SlashCommandItem[]> {
+  if (!botId) return [];
+  const now = Date.now();
+  const cached = botCommandsCache.get(botId);
+  if (!opts.force && cached && now < cached.expiresAt) {
+    return cached.commands;
+  }
+  const inflight = !opts.force ? botCommandsInFlight.get(botId) : undefined;
+  if (inflight) {
+    return inflight;
+  }
+  const req = (async () => {
+    const path = `/api/bots/${encodeURIComponent(botId)}/commands`;
+    const headers: Record<string, string> = {
+      'X-Pebble-Protocol': String(CLIENT_PROTOCOL),
+      'X-Pebble-Client': 'web',
+    };
+    if (!opts.force && cached?.etag) {
+      headers['If-None-Match'] = cached.etag;
+    }
+    const res = await fetch(path, { method: 'GET', headers, cache: 'no-store' });
+    if (res.status === 401) {
+      unauthorizedHandler?.();
+      throw new APIError('unauthorized', 401);
+    }
+    const responseEtag = res.headers?.get?.('ETag') || res.headers?.get?.('etag') || '';
+    if (res.status === 304 && cached) {
+      const refreshed: BotCommandsCacheEntry = {
+        commands: cached.commands,
+        etag: responseEtag || cached.etag,
+        expiresAt: Date.now() + BOT_COMMANDS_TTL_MS,
+      };
+      botCommandsCache.set(botId, refreshed);
+      return refreshed.commands;
+    }
+    let data: unknown = undefined;
+    try {
+      data = await res.json();
+    } catch {
+      data = undefined;
+    }
+    if (!res.ok) {
+      throw buildAPIError(res.status, data);
+    }
+    const obj =
+      data && typeof data === 'object' && !Array.isArray(data)
+        ? (data as { commands?: SlashCommandItem[] })
+        : {};
+    const commands = Array.isArray(obj.commands) ? obj.commands : [];
+    botCommandsCache.set(botId, {
+      commands,
+      etag: responseEtag,
+      expiresAt: Date.now() + BOT_COMMANDS_TTL_MS,
+    });
+    return commands;
+  })().finally(() => {
+    if (botCommandsInFlight.get(botId) === req) {
+      botCommandsInFlight.delete(botId);
+    }
+  });
+  botCommandsInFlight.set(botId, req);
+  return req;
 }
 
 export async function fetchBotMentions(

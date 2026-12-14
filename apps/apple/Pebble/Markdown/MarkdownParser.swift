@@ -7,7 +7,7 @@ private final class ParsedBlocksBox {
 
 private let parsedCache: NSCache<NSString, ParsedBlocksBox> = {
     let c = NSCache<NSString, ParsedBlocksBox>()
-    c.countLimit = 256
+    c.countLimit = 1024
     return c
 }()
 

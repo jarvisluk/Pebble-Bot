@@ -131,6 +131,10 @@ export function useHubData(opts: UseHubDataOpts) {
   const previewLoadSeqRef = useRef<Record<string, number>>({});
   const taskLoadSeqRef = useRef<Record<string, number>>({});
   const rippleLoadSeqRef = useRef<Record<string, number>>({});
+  const tasksInFlightRef = useRef<Map<string, Promise<void>>>(new Map());
+  const tasksFetchedAtRef = useRef<Map<string, number>>(new Map());
+  const ripplesInFlightRef = useRef<Map<string, Promise<void>>>(new Map());
+  const ripplesFetchedAtRef = useRef<Map<string, number>>(new Map());
   const msgUpdateSeqRef = useRef(0);
   const msgUpdatedVerRef = useRef<Map<string, number>>(new Map());
   const cacheScopeRef = useRef<string>('');
@@ -160,6 +164,8 @@ export function useHubData(opts: UseHubDataOpts) {
     syncedBotsRef.current.clear();
     syncedTasksBotsRef.current.clear();
     syncedRipplesBotsRef.current.clear();
+    tasksFetchedAtRef.current.clear();
+    ripplesFetchedAtRef.current.clear();
   }, []);
 
   const persistBotCacheImmediate = useCallback(
@@ -288,7 +294,7 @@ export function useHubData(opts: UseHubDataOpts) {
           if (lastVisible) {
             setLastMap((prev) => (prev[id] ? prev : { ...prev, [id]: lastVisible }));
           }
-          setMessageSyncSeqMap((prev) => ({ ...prev, [id]: (prev[id] || 0) + 1 }));
+          setMessageSyncSeqMap((prev) => (prev[id] ? prev : { ...prev, [id]: 1 }));
           return;
         }
         const list = res.messages || [];
@@ -414,21 +420,40 @@ export function useHubData(opts: UseHubDataOpts) {
   const loadBotTasks = useCallback(
     async (id: string, opts?: { force?: boolean }) => {
       if (!id) return;
-      if (!opts?.force && sseOnlineRef?.current && syncedTasksBotsRef.current.has(id)) {
-        return;
+      if (!opts?.force) {
+        if (sseOnlineRef?.current && syncedTasksBotsRef.current.has(id)) {
+          return;
+        }
+        const inflight = tasksInFlightRef.current.get(id);
+        if (inflight) {
+          return inflight;
+        }
+        const lastAt = tasksFetchedAtRef.current.get(id) ?? 0;
+        if (Date.now() - lastAt < 2500) {
+          return;
+        }
       }
       const seq = (taskLoadSeqRef.current[id] || 0) + 1;
       taskLoadSeqRef.current[id] = seq;
       const sseOnlineAtStart = Boolean(sseOnlineRef?.current);
       const sseGenAtStart = sseGenRef?.current ?? 0;
-      try {
-        const list = await fetchBotTasks(id, { limit: 50 });
-        if (taskLoadSeqRef.current[id] !== seq) return;
-        if (sseOnlineAtStart && sseOnlineRef?.current && (sseGenRef?.current ?? 0) === sseGenAtStart) {
-          syncedTasksBotsRef.current.add(id);
+      const run = (async () => {
+        try {
+          const list = await fetchBotTasks(id, { limit: 50 });
+          if (taskLoadSeqRef.current[id] !== seq) return;
+          tasksFetchedAtRef.current.set(id, Date.now());
+          if (sseOnlineAtStart && sseOnlineRef?.current && (sseGenRef?.current ?? 0) === sseGenAtStart) {
+            syncedTasksBotsRef.current.add(id);
+          }
+          setTasksMap((prev) => ({ ...prev, [id]: list }));
+        } catch {}
+      })().finally(() => {
+        if (tasksInFlightRef.current.get(id) === run) {
+          tasksInFlightRef.current.delete(id);
         }
-        setTasksMap((prev) => ({ ...prev, [id]: list }));
-      } catch {}
+      });
+      tasksInFlightRef.current.set(id, run);
+      return run;
     },
     [setTasksMap, sseGenRef, sseOnlineRef]
   );
@@ -436,21 +461,40 @@ export function useHubData(opts: UseHubDataOpts) {
   const loadBotRipples = useCallback(
     async (id: string, opts?: { force?: boolean }) => {
       if (!id) return;
-      if (!opts?.force && sseOnlineRef?.current && syncedRipplesBotsRef.current.has(id)) {
-        return;
+      if (!opts?.force) {
+        if (sseOnlineRef?.current && syncedRipplesBotsRef.current.has(id)) {
+          return;
+        }
+        const inflight = ripplesInFlightRef.current.get(id);
+        if (inflight) {
+          return inflight;
+        }
+        const lastAt = ripplesFetchedAtRef.current.get(id) ?? 0;
+        if (Date.now() - lastAt < 2500) {
+          return;
+        }
       }
       const seq = (rippleLoadSeqRef.current[id] || 0) + 1;
       rippleLoadSeqRef.current[id] = seq;
       const sseOnlineAtStart = Boolean(sseOnlineRef?.current);
       const sseGenAtStart = sseGenRef?.current ?? 0;
-      try {
-        const list = await fetchBotRipples(id, { limit: 30 });
-        if (rippleLoadSeqRef.current[id] !== seq) return;
-        if (sseOnlineAtStart && sseOnlineRef?.current && (sseGenRef?.current ?? 0) === sseGenAtStart) {
-          syncedRipplesBotsRef.current.add(id);
+      const run = (async () => {
+        try {
+          const list = await fetchBotRipples(id, { limit: 30 });
+          if (rippleLoadSeqRef.current[id] !== seq) return;
+          ripplesFetchedAtRef.current.set(id, Date.now());
+          if (sseOnlineAtStart && sseOnlineRef?.current && (sseGenRef?.current ?? 0) === sseGenAtStart) {
+            syncedRipplesBotsRef.current.add(id);
+          }
+          setRipplesMap((prev) => ({ ...prev, [id]: list }));
+        } catch {}
+      })().finally(() => {
+        if (ripplesInFlightRef.current.get(id) === run) {
+          ripplesInFlightRef.current.delete(id);
         }
-        setRipplesMap((prev) => ({ ...prev, [id]: list }));
-      } catch {}
+      });
+      ripplesInFlightRef.current.set(id, run);
+      return run;
     },
     [setRipplesMap, sseGenRef, sseOnlineRef]
   );

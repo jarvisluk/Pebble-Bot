@@ -3,6 +3,8 @@ package hub
 import (
 	"bot-hub/internal/harness"
 	"context"
+	"fmt"
+	"hash/fnv"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -11,6 +13,15 @@ import (
 	"time"
 )
 
+const botCommandsCacheTTL = 15 * time.Second
+
+type botCommandsCacheEntry struct {
+	cacheKey  string
+	commands  []harness.SlashCommand
+	etag      string
+	expiresAt time.Time
+}
+
 type MentionCandidate struct {
 	Kind        string `json:"kind"`
 	Value       string `json:"value"`
@@ -18,11 +29,65 @@ type MentionCandidate struct {
 	Description string `json:"description,omitempty"`
 }
 
+func (h *Hub) InvalidateBotCommandsCache(botID string) {
+	if h == nil {
+		return
+	}
+	h.cmdCacheMu.Lock()
+	if botID == "" {
+		clear(h.cmdCache)
+	} else {
+		delete(h.cmdCache, botID)
+	}
+	h.cmdCacheMu.Unlock()
+}
+
+func cloneSlashCommands(in []harness.SlashCommand) []harness.SlashCommand {
+	if len(in) == 0 {
+		return []harness.SlashCommand{}
+	}
+	out := make([]harness.SlashCommand, len(in))
+	copy(out, in)
+	return out
+}
+
+func computeBotCommandsETag(botID, cacheKey string, cmds []harness.SlashCommand) string {
+	hasher := fnv.New64a()
+	_, _ = hasher.Write([]byte(cacheKey))
+	for _, c := range cmds {
+		_, _ = hasher.Write([]byte{0})
+		_, _ = hasher.Write([]byte(c.Name))
+		_, _ = hasher.Write([]byte{0})
+		_, _ = hasher.Write([]byte(c.Description))
+		_, _ = hasher.Write([]byte{0})
+		_, _ = hasher.Write([]byte(c.ArgumentHint))
+		_, _ = hasher.Write([]byte{0})
+		_, _ = hasher.Write([]byte(c.Source))
+	}
+	return fmt.Sprintf(`"cmd-%s-%016x"`, botID, hasher.Sum64())
+}
+
 func (h *Hub) ListBotCommands(ctx context.Context, botID string) ([]harness.SlashCommand, error) {
+	cmds, _, err := h.ListBotCommandsWithETag(ctx, botID)
+	return cmds, err
+}
+
+func (h *Hub) ListBotCommandsWithETag(ctx context.Context, botID string) ([]harness.SlashCommand, string, error) {
 	bot, ok := h.GetBot(botID)
 	if !ok {
-		return nil, ErrBotNotFound
+		return nil, "", ErrBotNotFound
 	}
+	cacheKey := botID + "\x00" + bot.Harness + "\x00" + bot.Workspace
+	now := time.Now()
+
+	h.cmdCacheMu.RLock()
+	if entry, ok := h.cmdCache[botID]; ok && entry.cacheKey == cacheKey && now.Before(entry.expiresAt) {
+		cmds := cloneSlashCommands(entry.commands)
+		etag := entry.etag
+		h.cmdCacheMu.RUnlock()
+		return cmds, etag, nil
+	}
+	h.cmdCacheMu.RUnlock()
 
 	hubBuiltins := []harness.SlashCommand{
 		{Name: "ripple", Description: "Show active Ripple status, or explicitly start a Ripple", ArgumentHint: "[task]", Source: "hub"},
@@ -69,7 +134,19 @@ func (h *Hub) ListBotCommands(ctx context.Context, botID string) ([]harness.Slas
 			out = append(out, c)
 		}
 	}
-	return out, nil
+	etag := computeBotCommandsETag(botID, cacheKey, out)
+	h.cmdCacheMu.Lock()
+	if h.cmdCache == nil {
+		h.cmdCache = make(map[string]botCommandsCacheEntry)
+	}
+	h.cmdCache[botID] = botCommandsCacheEntry{
+		cacheKey:  cacheKey,
+		commands:  cloneSlashCommands(out),
+		etag:      etag,
+		expiresAt: time.Now().Add(botCommandsCacheTTL),
+	}
+	h.cmdCacheMu.Unlock()
+	return out, etag, nil
 }
 
 var skipMentionDirs = map[string]bool{

@@ -159,20 +159,40 @@ extension HubStore {
     }
 
     @discardableResult
-    func refreshDesktopTargets() async throws -> [DesktopTarget] {
-        let d: TargetsResp = try await callAPI("/api/desktop/targets")
-        desktopTargets = d.targets ?? []
-        if let activeHost = d.clusterActiveHostId {
-            clusterActiveHostId = activeHost
+    func refreshDesktopTargets(force: Bool = false) async throws -> [DesktopTarget] {
+        if !force {
+            if !desktopTargets.isEmpty && shouldCoalesceDesktopTargets() {
+                return desktopTargets
+            }
+            if let inflight = derivedCache.desktopTargetsTask {
+                return try await inflight.1.value
+            }
         }
-        if let same = d.clientSameHost {
-            desktopClientSameHost = same
+        let token = UUID()
+        let task = Task<[DesktopTarget], Error> { @MainActor in
+            let d: TargetsResp = try await self.callAPI("/api/desktop/targets")
+            let list = d.targets ?? []
+            self.derivedCache.desktopTargetsFetchedAt = .now
+            self.desktopTargets = list
+            if let activeHost = d.clusterActiveHostId {
+                self.clusterActiveHostId = activeHost
+            }
+            if let same = d.clientSameHost {
+                self.desktopClientSameHost = same
+            }
+            if let at = d.activeTarget {
+                self.activeDesktopTarget = at
+            }
+            self.takeovers = d.takeovers ?? []
+            return list
         }
-        if let at = d.activeTarget {
-            activeDesktopTarget = at
+        derivedCache.desktopTargetsTask = (token, task)
+        defer {
+            if derivedCache.desktopTargetsTask?.0 == token {
+                derivedCache.desktopTargetsTask = nil
+            }
         }
-        takeovers = d.takeovers ?? []
-        return desktopTargets
+        return try await task.value
     }
 
     func setActiveDesktopTarget(_ target: String) async throws {

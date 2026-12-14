@@ -70,6 +70,7 @@ final class HubStore {
 
     var bots: [BotStatus] = [] {
         didSet {
+            botsRevision &+= 1
             #if os(iOS)
             if bots.count != oldValue.count || zip(bots, oldValue).contains(where: {
                 $0.id != $1.id || $0.name != $1.name || $0.avatar != $1.avatar || $0.color != $1.color
@@ -83,7 +84,11 @@ final class HubStore {
     var msgs: [String: [ChatMessage]] = [:]
     var messageSyncSeq: [String: Int] = [:]
     var loadingMessageBots: Set<String> = []
-    var last: [String: ChatMessage] = [:]
+    var last: [String: ChatMessage] = [:] {
+        didSet {
+            lastRevision &+= 1
+        }
+    }
     var unread: [String: Int] = [:] {
         didSet {
             if unread != oldValue { syncAppBadge() }
@@ -122,21 +127,25 @@ final class HubStore {
     var tsBinding = false
     var takeovers: [TakeoverRequest] = [] {
         didSet {
+            attentionRevision &+= 1
             if takeovers.count != oldValue.count { syncAppBadge() }
         }
     }
     var questions: [PendingQuestion] = [] {
         didSet {
+            attentionRevision &+= 1
             if questions.count != oldValue.count { syncAppBadge() }
         }
     }
     var secrets: [PendingSecretRequest] = [] {
         didSet {
+            attentionRevision &+= 1
             if secrets.count != oldValue.count { syncAppBadge() }
         }
     }
     var approvals: [PendingApproval] = [] {
         didSet {
+            attentionRevision &+= 1
             if approvals.count != oldValue.count { syncAppBadge() }
         }
     }
@@ -178,6 +187,10 @@ final class HubStore {
     @ObservationIgnored var draftChannels: [String: DraftChannel] = [:]
     @ObservationIgnored var groupedModelsCache: [String: [GroupedModel]] = [:]
     @ObservationIgnored var compactModelDisplayCache: [String: (label: String, thinkingLevel: String?)] = [:]
+    @ObservationIgnored var botsRevision: UInt64 = 0
+    @ObservationIgnored var lastRevision: UInt64 = 0
+    @ObservationIgnored var attentionRevision: UInt64 = 0
+    @ObservationIgnored let derivedCache = HubDerivedCacheStore()
 
     @ObservationIgnored var chatDraftPersistTask: Task<Void, Never>? = nil
     @ObservationIgnored var chatDraftLoadedScope: String = ""

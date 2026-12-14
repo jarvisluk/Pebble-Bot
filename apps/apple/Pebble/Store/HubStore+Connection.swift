@@ -12,6 +12,7 @@ extension HubStore {
         let targetScope: String? = (ephemeralPrefs || ephemeralServer != nil) ? nil : "profile:\(profile.id)"
         if targetScope != activeCacheScope {
             cancelAllPersistTasks()
+            derivedCache.resetAll()
             bots = []; msgs = [:]; messageSyncSeq = [:]; loadingMessageBots = []; last = [:]
             hydratedMessageBots = []; syncedMessageBots = []; messageEtags = [:]
             unread = [:]; routines = [:]
@@ -139,6 +140,7 @@ extension HubStore {
             bots = list
             if !sameScope {
                 cancelAllPersistTasks()
+                derivedCache.resetAll()
                 msgs = [:]; messageSyncSeq = [:]; loadingMessageBots = []; last = [:]
                 hydratedMessageBots = []; messageEtags = [:]
             } else {
@@ -479,6 +481,7 @@ extension HubStore {
             connSeq += 1
             sseGen += 1
             cancelAllPersistTasks()
+            derivedCache.resetAll()
             activeCacheScope = nil
             hydratedMessageBots = []
             syncedMessageBots = []
@@ -555,6 +558,7 @@ extension HubStore {
             bots = list
             if !sameScope {
                 cancelAllPersistTasks()
+                derivedCache.resetAll()
                 msgs = [:]; messageSyncSeq = [:]; loadingMessageBots = []; last = [:]
                 hydratedMessageBots = []; messageEtags = [:]
             } else {
@@ -628,6 +632,7 @@ extension HubStore {
         connSeq += 1
         sseGen += 1
         cancelAllPersistTasks()
+        derivedCache.resetAll()
         activeCacheScope = nil
         hydratedMessageBots = []
         syncedMessageBots = []

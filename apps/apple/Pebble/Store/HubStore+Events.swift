@@ -56,14 +56,17 @@ extension HubStore {
     func setActiveChat(_ botId: String?) {
         activeChat = botId
         if let botId, isAppActive {
-            unread[botId] = nil
+            if unread[botId] != nil {
+                unread[botId] = nil
+            }
             PushManager.shared.clearDeliveredNotifications(for: botId)
         }
     }
 
     func clearActiveChat(ifMatching botId: String) {
+        derivedCache.activeChatOwners.removeAll { $0.botId == botId }
         if activeChat == botId {
-            activeChat = nil
+            activeChat = derivedCache.activeChatOwners.last?.botId
         }
     }
 
@@ -91,6 +94,7 @@ extension HubStore {
         hydratedMessageBots.remove(id)
         syncedMessageBots.remove(id)
         messageEtags.removeValue(forKey: id)
+        derivedCache.removeBot(id)
         if canPersistChatCache, let scope = activeCacheScope, !scope.isEmpty {
             let cache = chatCache
             Task { await cache.deleteBot(scope: scope, botId: id) }

@@ -7,7 +7,7 @@ private final class InlineAttrBox {
 
 private let inlineCache: NSCache<NSString, InlineAttrBox> = {
     let c = NSCache<NSString, InlineAttrBox>()
-    c.countLimit = 512
+    c.countLimit = 4096
     return c
 }()
 

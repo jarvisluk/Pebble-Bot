@@ -15,8 +15,39 @@ import (
 	"os"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 )
+
+const localHostNameCacheTTL = 30 * time.Second
+
+var (
+	localHostNameMu      sync.Mutex
+	localHostNameCached  string
+	localHostNameExpires time.Time
+)
+
+func cachedOSHostName() string {
+	now := time.Now()
+	localHostNameMu.Lock()
+	if now.Before(localHostNameExpires) {
+		val := localHostNameCached
+		localHostNameMu.Unlock()
+		return val
+	}
+	localHostNameMu.Unlock()
+
+	hn, err := os.Hostname()
+	trimmed := ""
+	if err == nil {
+		trimmed = strings.TrimSpace(hn)
+	}
+	localHostNameMu.Lock()
+	localHostNameCached = trimmed
+	localHostNameExpires = time.Now().Add(localHostNameCacheTTL)
+	localHostNameMu.Unlock()
+	return trimmed
+}
 
 func (s *HTTPServer) desktopCoord() *desktop.Coordinator {
 	if s.hub != nil && s.hub.Desktop() != nil {
@@ -232,8 +263,8 @@ func (s *HTTPServer) handleDesktopTargets(w http.ResponseWriter, r *http.Request
 	}
 	localVirtualSupported := pool.VirtualSupported()
 	localHostName := "This Device"
-	if hn, err := os.Hostname(); err == nil && strings.TrimSpace(hn) != "" {
-		localHostName = strings.TrimSpace(hn)
+	if hn := cachedOSHostName(); hn != "" {
+		localHostName = hn
 	} else if selfHostID != "" && selfHostID != "pebble" {
 		localHostName = selfHostID
 	}

@@ -617,6 +617,7 @@ func (h *Hub) CreateBot(req CreateBotRequest) (*BotStatus, error) {
 	}
 
 	h.InvalidateBotStatusCache(bot.ID)
+	h.InvalidateBotCommandsCache(bot.ID)
 	st := h.buildBotStatus(snap)
 	h.broadcast(Event{
 		Type:    "bot_created",
@@ -1013,6 +1014,7 @@ func (h *Hub) UpdateBot(botID string, upd BotUpdate) (*BotStatus, error) {
 	h.lanesMu.Unlock()
 
 	h.InvalidateBotStatusCache(botID)
+	h.InvalidateBotCommandsCache(botID)
 	var st BotStatus
 	if harnessChanged {
 		if bot.Harness == "claude" {

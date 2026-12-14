@@ -477,6 +477,7 @@ fun DesktopScreen(
 
     DisposableEffect(Unit) {
         onDispose {
+            router.desktopStream.releaseLease(DesktopStreamOwner.STAGE, immediate = true)
             controlClient.dispose()
             store.scope.launch { store.reportViewerFocus(clientId = viewerClientId, clear = true) }
         }

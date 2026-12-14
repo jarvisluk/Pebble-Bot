@@ -2032,22 +2032,20 @@ internal class H264NativeSurfaceView(
 
     override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
         hub.detachView(owner, this)
-        val latch = CountDownLatch(1)
-        val posted = runCatching {
-            val h = synchronized(threadLock) { decodeHandler }
-            if (h != null) {
+        val h = synchronized(threadLock) { decodeHandler }
+        if (h != null) {
+            h.removeCallbacksAndMessages(null)
+            val posted = runCatching {
                 h.post {
                     releaseCodecOnlyOnDecodeThread()
                     surface?.release()
                     surface = null
-                    latch.countDown()
+                    runCatching { st.release() }
                 }
-            } else {
-                false
+            }.getOrDefault(false)
+            if (posted) {
+                return false
             }
-        }.getOrDefault(false)
-        if (posted) {
-            runCatching { latch.await(500L, TimeUnit.MILLISECONDS) }
         }
         return true
     }
@@ -2057,12 +2055,29 @@ internal class H264NativeSurfaceView(
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         ensureDecodeHandler()
+        if (textureView.isAvailable) {
+            val st = textureView.surfaceTexture
+            if (st != null) {
+                val restoredSurface = Surface(st)
+                updateTextureTransform(textureView.width, textureView.height)
+                postDecode {
+                    if (surface == null) {
+                        surface = restoredSurface
+                        val replay = pendingKeyFrame
+                        if (replay != null && replay.attemptId == activeAttemptId) {
+                            handleVideoFrameOnDecodeThread(replay)
+                        }
+                    } else {
+                        restoredSurface.release()
+                    }
+                }
+            }
+        }
         hub.attachView(owner, this)
     }
 
     override fun onDetachedFromWindow() {
         hub.detachView(owner, this)
-        val latch = CountDownLatch(1)
         val threadToQuit: HandlerThread?
         val handlerToStop: Handler?
         synchronized(threadLock) {
@@ -2072,14 +2087,18 @@ internal class H264NativeSurfaceView(
             decodeHandler = null
         }
         if (handlerToStop != null && threadToQuit != null && threadToQuit.isAlive) {
-            handlerToStop.post {
-                resetDecoderOnDecodeThread()
-                surface?.release()
-                surface = null
-                latch.countDown()
+            handlerToStop.removeCallbacksAndMessages(null)
+            val posted = runCatching {
+                handlerToStop.post {
+                    resetDecoderOnDecodeThread()
+                    surface?.release()
+                    surface = null
+                    runCatching { threadToQuit.quitSafely() }
+                }
+            }.getOrDefault(false)
+            if (!posted) {
+                runCatching { threadToQuit.quitSafely() }
             }
-            runCatching { latch.await(500L, TimeUnit.MILLISECONDS) }
-            runCatching { threadToQuit.quitSafely() }
         }
         super.onDetachedFromWindow()
     }

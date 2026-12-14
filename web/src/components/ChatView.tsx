@@ -221,6 +221,7 @@ const ChatViewInner: React.FC<ChatViewProps> = ({
   const scrollRafRef = useRef(0);
   const prevScrolledBotIdRef = useRef<string | undefined>(undefined);
   const prevLastMsgIdRef = useRef<string | undefined>(undefined);
+  const lastLayoutSnapRef = useRef<string>('');
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [jumpRequest, setJumpRequest] = useState<{ id: string; seq: number } | null>(null);
@@ -609,6 +610,27 @@ const ChatViewInner: React.FC<ChatViewProps> = ({
     const lastMsg = messages.length > 0 ? messages[messages.length - 1] : undefined;
     const isNewUserMsg = Boolean(lastMsg && lastMsg.role === 'user' && lastMsg.id !== prevLastMsgIdRef.current);
     prevLastMsgIdRef.current = lastMsg?.id;
+    const layoutSnap = [
+      activeBotId || '',
+      messages.length,
+      lastMsg?.id || '',
+      lastMsg?.text?.length ?? 0,
+      messageSyncSeq,
+      showSyncIndicator ? 1 : 0,
+      approvals.length,
+      questions.length,
+      secrets.length,
+      activeBot?.busy ? 1 : 0,
+      activeBot?.compacting ? 1 : 0,
+      toolName || '',
+      liveTurn?.segmentSeq ?? -1,
+      liveTurn?.text?.length ?? 0,
+      liveTurn?.interimText?.length ?? 0,
+      liveTurn?.toolCount ?? 0,
+      liveTurn?.steps.length ?? 0,
+    ].join('|');
+    const unchangedLayoutSnap = lastLayoutSnapRef.current === layoutSnap;
+    lastLayoutSnapRef.current = layoutSnap;
     if (isNewUserMsg) {
       stickToBottomRef.current = true;
       userScrolledAwayRef.current = false;
@@ -630,6 +652,9 @@ const ChatViewInner: React.FC<ChatViewProps> = ({
         awayBaselineRef.current = null;
         setAwayFromBottom(false);
       }
+    }
+    if (!switchedBot && !shouldSnapSync && !isNewUserMsg && unchangedLayoutSnap) {
+      return;
     }
     let rafId = 0;
     if (

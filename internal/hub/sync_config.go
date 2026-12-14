@@ -788,6 +788,7 @@ func (h *Hub) ApplyPortableBundleWithOptions(bundle config.PortableBundle, opts 
 		}
 		rem.lane.waitStopped()
 		h.InvalidateBotStatusCache(rem.botID)
+		h.InvalidateBotCommandsCache(rem.botID)
 		h.stageMu.Lock()
 		delete(h.latestStages, rem.botID)
 		if h.stageGen == nil {
@@ -803,11 +804,13 @@ func (h *Hub) ApplyPortableBundleWithOptions(bundle config.PortableBundle, opts 
 	}
 	for _, snap := range addedSnaps {
 		h.InvalidateBotStatusCache(snap.bot.ID)
+		h.InvalidateBotCommandsCache(snap.bot.ID)
 		st := h.buildBotStatus(snap)
 		h.broadcast(Event{Type: "bot_created", BotID: st.ID, Payload: st})
 	}
 	for _, snap := range updatedSnaps {
 		h.InvalidateBotStatusCache(snap.bot.ID)
+		h.InvalidateBotCommandsCache(snap.bot.ID)
 		st := h.buildBotStatus(snap)
 		h.broadcast(Event{Type: "bot_status", BotID: st.ID, Payload: st})
 	}
@@ -1050,6 +1053,8 @@ func (h *Hub) RenameLocalBotForJoin(oldID, newID string) error {
 	}
 	h.InvalidateBotStatusCache(oldID)
 	h.InvalidateBotStatusCache(newID)
+	h.InvalidateBotCommandsCache(oldID)
+	h.InvalidateBotCommandsCache(newID)
 	st := h.buildBotStatus(newSnap)
 	h.broadcast(Event{Type: "bot_deleted", BotID: oldID, Payload: map[string]any{"id": oldID}})
 	h.broadcast(Event{Type: "bot_created", BotID: newID, Payload: st})

@@ -14,6 +14,7 @@ struct ChatView: View {
     @State private var sendErr = ""
     @State private var previewMedia: MessageMedia?
     @State private var commands: [SlashCommandItem] = []
+    @State private var activeChatOwner = ActiveChatOwnerToken()
     @State private var pendingDrop: (seq: Int, urls: [URL])?
     @State private var chatDropTargeted = false
     @State private var departingInterim: DepartingInterimSnapshot? = nil
@@ -60,38 +61,7 @@ struct ChatView: View {
         let query: String
     }
 
-    private struct TimelineRow: Identifiable {
-        let entry: TimelineEntry
-        let stampVisible: Bool
-        let switchedSide: Bool
-        var id: String { entry.id }
-    }
-
-    private enum TimelineEntry: Identifiable {
-        case message(ChatMessage)
-        case collab(id: String, peerId: String, items: [ChatMessage], createdAt: String?)
-
-        var id: String {
-            switch self {
-            case let .message(m): return m.id
-            case let .collab(id, _, _, _): return id
-            }
-        }
-        var createdAt: String? {
-            switch self {
-            case let .message(m): return m.createdAt
-            case let .collab(_, _, _, ts): return ts
-            }
-        }
-        var endCreatedAt: String? {
-            switch self {
-            case let .message(m): return m.createdAt
-            case let .collab(_, _, items, ts): return items.last?.createdAt ?? ts
-            }
-        }
-    }
-
-    private func liveTurnInsertIndex(in entries: [TimelineEntry]) -> Int {
+    private func liveTurnInsertIndex(in entries: [CachedTimelineEntry]) -> Int {
         let ch = hub.botLiveChannel(botId)
         let effectiveLive: LiveTurn? = ch.liveTurnActive
             ? LiveTurn(
@@ -125,45 +95,12 @@ struct ChatView: View {
         )
     }
 
-    private var timelineEntries: [TimelineEntry] {
-        var entries: [TimelineEntry] = []
-        var brokeCollabChain = false
-        for m in orderMessagesForDisplay(list) {
-            if m.role == "context_rotation" {
-                brokeCollabChain = true
-                if hub.showContextStatsInChat(for: botId) || m.rotation?.reason == "auto_compact" {
-                    entries.append(.message(m))
-                }
-                continue
-            }
-            if m.role == "bot_out" || m.role == "bot_in" {
-                let rawPeer = (m.role == "bot_out" ? (m.to ?? "") : (m.from ?? ""))
-                let peerId = rawPeer.hasPrefix("bot:") ? String(rawPeer.dropFirst(4)) : rawPeer
-                let canMerge: Bool = {
-                    guard !brokeCollabChain,
-                          case let .collab(_, lastPeer, items, _) = entries.last,
-                          lastPeer == peerId,
-                          let prevItem = items.last else { return false }
-                    let sameSession = (prevItem.sessionId ?? "") == (m.sessionId ?? "")
-                    let sameTurn = (prevItem.turn ?? 0) == (m.turn ?? 0)
-                    guard sameSession && sameTurn else { return false }
-                    if let d1 = parseISO(prevItem.createdAt), let d2 = parseISO(m.createdAt) {
-                        return abs(d2.timeIntervalSince(d1)) <= 300
-                    }
-                    return true
-                }()
-                if canMerge, case let .collab(eid, lastPeer, items, ts) = entries.last {
-                    entries[entries.count - 1] = .collab(id: eid, peerId: lastPeer, items: items + [m], createdAt: ts)
-                } else {
-                    entries.append(.collab(id: "collab_\(m.id)", peerId: peerId, items: [m], createdAt: m.createdAt))
-                }
-                brokeCollabChain = false
-            } else {
-                entries.append(.message(m))
-                brokeCollabChain = false
-            }
-        }
-        return entries
+    private var timelineSnapshot: HubTimelineSnapshot {
+        hub.cachedTimelineSnapshot(for: botId)
+    }
+
+    private var timelineEntries: [CachedTimelineEntry] {
+        timelineSnapshot.entries
     }
 
     private var index: Int { hub.bots.firstIndex { $0.id == botId } ?? -1 }
@@ -295,10 +232,12 @@ struct ChatView: View {
             }
             .sensoryFeedback(.selection, trigger: searchFeedbackSeq)
             .sensoryFeedback(.impact(weight: .light), trigger: jumpLatestFeedbackSeq)
-            .onChange(of: botId) { _, _ in
+            .onChange(of: botId) { oldBotId, nextBotId in
+                hub.clearActiveChat(ifMatching: oldBotId, owner: ObjectIdentifier(activeChatOwner))
+                hub.setActiveChat(nextBotId, owner: ObjectIdentifier(activeChatOwner))
                 sendErr = ""
                 previewMedia = nil
-                commands = []
+                commands = hub.cachedCommands(for: nextBotId)
                 pendingDrop = nil
                 chatDropTargeted = false
                 takeoverExpanded = false
@@ -329,7 +268,11 @@ struct ChatView: View {
                 showSyncIndicator = true
             }
             .task(id: "\(botId)-\(hub.isConnected)") {
-                hub.setActiveChat(botId)
+                hub.setActiveChat(botId, owner: ObjectIdentifier(activeChatOwner))
+                let cachedCmds = hub.cachedCommands(for: botId)
+                if !cachedCmds.isEmpty && commands != cachedCmds {
+                    commands = cachedCmds
+                }
                 try? await hub.loadMessages(botId)
                 guard hub.isConnected, !Task.isCancelled else { return }
                 async let tasksFetch: [BotTask]? = try? await hub.fetchBotTasks(botId)
@@ -367,7 +310,7 @@ struct ChatView: View {
             .sheet(item: $previewMedia) { media in
                 MediaPreviewSheet(media: media)
             }
-            .onDisappear { hub.clearActiveChat(ifMatching: botId) }
+            .onDisappear { hub.clearActiveChat(ifMatching: botId, owner: ObjectIdentifier(activeChatOwner)) }
             .onChange(of: hub.bots.map(\.id)) { _, ids in
                 if !inDesktopSidebar, !ids.isEmpty, !ids.contains(botId) {
                     router.closeBot()
@@ -794,7 +737,8 @@ struct ChatView: View {
 
     @ViewBuilder
     private func thread(_ pal: (accent: Color, text: Color, soft: Color)) -> some View {
-        let allEntries = timelineEntries
+        let snapshot = timelineSnapshot
+        let allEntries = snapshot.entries
         let composerFade = inDesktopSidebar ? p.card : p.page
         let hasQueued = (bot?.queued ?? 0) > 0 || !(bot?.queuedItems?.isEmpty ?? true) || bot?.queueHeld == true
         if allEntries.isEmpty && bot?.isBusy != true && bot?.isCompacting != true && !hasQueued && botQuestions.isEmpty && botSecrets.isEmpty && sendErr.isEmpty {
@@ -828,33 +772,18 @@ struct ChatView: View {
                 bottomComposerDock(pal)
             }
         } else {
-            let entries = allEntries.filter { entry in
-                if case let .message(m) = entry,
-                   m.role == "assistant",
-                   heldFinalMsgId == m.id,
-                   departingInterim != nil {
-                    return false
-                }
-                return true
-            }
+            let heldId = departingInterim != nil ? heldFinalMsgId : nil
+            let resolvedRows = snapshot.rowsExcludingHeldAssistant(heldId: heldId)
+            let entries = resolvedRows.entries
+            let allRows = resolvedRows.rows
             let liveIdx = liveTurnInsertIndex(in: entries)
-            let startIdx = ChatTimelineWindow.sliceStartIndex(totalCount: entries.count, visibleLimit: visibleRowLimit)
-            let visibleRows: [TimelineRow] = (startIdx..<entries.count).map { i in
-                let entry = entries[i]
-                let prevEntry = i > 0 ? entries[i - 1] : nil
-                let stampVisible = showStamp(entry.createdAt, prevEntry?.endCreatedAt)
-                let switchedSide: Bool = {
-                    guard !stampVisible, let prevEntry else { return false }
-                    let a = entrySide(prevEntry)
-                    let b = entrySide(entry)
-                    return a != .neutral && b != .neutral && a != b
-                }()
-                return TimelineRow(entry: entry, stampVisible: stampVisible, switchedSide: switchedSide)
-            }
+            let startIdx = ChatTimelineWindow.sliceStartIndex(totalCount: allRows.count, visibleLimit: visibleRowLimit)
             let adjustedLiveIdx = max(0, liveIdx - startIdx)
-            let splitAt = min(adjustedLiveIdx, visibleRows.count)
-            let beforeRows = Array(visibleRows[..<splitAt])
-            let afterRows = Array(visibleRows[splitAt...])
+            let visibleCount = allRows.count - startIdx
+            let splitOffset = min(adjustedLiveIdx, visibleCount)
+            let splitGlobalIdx = startIdx + splitOffset
+            let beforeRows = Array(allRows[startIdx..<splitGlobalIdx])
+            let afterRows = Array(allRows[splitGlobalIdx..<allRows.count])
 
             ScrollViewReader { proxy in
                 let baseScroll = threadScrollBody(
@@ -862,6 +791,7 @@ struct ChatView: View {
                     afterRows: afterRows,
                     totalRowCount: entries.count,
                     hasHiddenEarlier: startIdx > 0,
+                    suppressedTaskIds: snapshot.stageTaskIds,
                     pal: pal,
                     composerFade: composerFade,
                     proxy: proxy
@@ -874,15 +804,15 @@ struct ChatView: View {
     }
 
     private func threadScrollBody(
-        beforeRows: [TimelineRow],
-        afterRows: [TimelineRow],
+        beforeRows: [CachedTimelineRow],
+        afterRows: [CachedTimelineRow],
         totalRowCount: Int,
         hasHiddenEarlier: Bool,
+        suppressedTaskIds: Set<String>,
         pal: (accent: Color, text: Color, soft: Color),
         composerFade: Color,
         proxy: ScrollViewProxy
     ) -> some View {
-        let suppressedTaskIds = stageTaskIds
         let standaloneLiveTasks = trailingLiveStandaloneTasks(excluding: suppressedTaskIds)
         let runCodeAction: RunCodeBlockHandler? = hub.supports("stage.terminal") ? RunCodeBlockHandler(id: "chat:\(botId)") { code in
             Task {
@@ -1196,13 +1126,13 @@ struct ChatView: View {
 
     @ViewBuilder
     private func timelineRowView(
-        _ row: TimelineRow,
+        _ row: CachedTimelineRow,
         pal: (accent: Color, text: Color, soft: Color),
         suppressedTaskIds: Set<String>
     ) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             if row.stampVisible {
-                Text(formatStamp(row.entry.createdAt))
+                Text(row.stampText)
                     .font(AppFont.font(.caption))
                     .foregroundStyle(p.mute)
                     .frame(maxWidth: .infinity)
@@ -1471,17 +1401,11 @@ struct ChatView: View {
         scrollCtl.isPinnedToBottom = true
         scrollCtl.hasUserScrolledAway = false
         setAwayFromBottom(false)
-        scrollCtl.suppressAwayUntil = Date().addingTimeInterval(0.8)
+        scrollCtl.suppressAwayUntil = Date().addingTimeInterval(0.35)
         scrollCtl.cancelAutoScroll()
         let targetBot = botId
         scrollCtl.scrollBottomTask = Task { @MainActor in
             await Task.yield()
-            guard !Task.isCancelled, botId == targetBot, scrollCtl.isPinnedToBottom, !scrollCtl.isUserScrolling else { return }
-            emitScrollEdge(.bottom, animated: false, force: true)
-            try? await Task.sleep(for: .milliseconds(120))
-            guard !Task.isCancelled, botId == targetBot, scrollCtl.isPinnedToBottom, !scrollCtl.isUserScrolling else { return }
-            emitScrollEdge(.bottom, animated: false)
-            try? await Task.sleep(for: .milliseconds(220))
             guard !Task.isCancelled, botId == targetBot, scrollCtl.isPinnedToBottom, !scrollCtl.isUserScrolling else { return }
             emitScrollEdge(.bottom, animated: false)
         }
@@ -1496,17 +1420,11 @@ struct ChatView: View {
         if visibleRowLimit > ChatTimelineWindow.initialLimit {
             visibleRowLimit = ChatTimelineWindow.initialLimit
         }
-        scrollCtl.suppressAwayUntil = Date().addingTimeInterval(0.8)
+        scrollCtl.suppressAwayUntil = Date().addingTimeInterval(0.4)
         scrollCtl.cancelAutoScroll()
         let targetBot = botId
         scrollCtl.scrollBottomTask = Task { @MainActor in
             await Task.yield()
-            guard !Task.isCancelled, botId == targetBot, scrollCtl.isPinnedToBottom, !scrollCtl.isUserScrolling else { return }
-            emitScrollEdge(.bottom, animated: false, force: true)
-            try? await Task.sleep(for: .milliseconds(120))
-            guard !Task.isCancelled, botId == targetBot, scrollCtl.isPinnedToBottom, !scrollCtl.isUserScrolling else { return }
-            emitScrollEdge(.bottom, animated: false, force: true)
-            try? await Task.sleep(for: .milliseconds(220))
             guard !Task.isCancelled, botId == targetBot, scrollCtl.isPinnedToBottom, !scrollCtl.isUserScrolling else { return }
             emitScrollEdge(.bottom, animated: false)
         }
@@ -1574,34 +1492,6 @@ struct ChatView: View {
             guard !Task.isCancelled, botId == targetBot else { return }
             isExpandingHistory = false
         }
-    }
-
-    private enum MessageSide {
-        case user
-        case bot
-        case neutral
-    }
-
-    private func entrySide(_ entry: TimelineEntry) -> MessageSide {
-        switch entry {
-        case .collab:
-            return .bot
-        case let .message(m):
-            switch m.role {
-            case "user", "bot_out":
-                return .user
-            case "assistant", "agent_reply", "bot_in", "stage", "card":
-                return .bot
-            default:
-                return m.from == "command" ? .bot : .neutral
-            }
-        }
-    }
-
-    private func showStamp(_ cur: String?, _ prev: String?) -> Bool {
-        guard let prev else { return true }
-        guard let a = parseISO(cur), let b = parseISO(prev) else { return false }
-        return a.timeIntervalSince(b) > 300
     }
 
     private func emptyState(_ pal: (accent: Color, text: Color, soft: Color)) -> some View {
@@ -1751,12 +1641,7 @@ struct ChatView: View {
 
     /// 被合并进协作 chip 的消息映射到 chip 本身，其余消息就是自身的行。
     private func timelineEntryId(forMessage messageId: String) -> String {
-        for entry in timelineEntries {
-            if case let .collab(eid, _, items, _) = entry, items.contains(where: { $0.id == messageId }) {
-                return eid
-            }
-        }
-        return messageId
+        timelineSnapshot.entryIdByMessageId[messageId] ?? messageId
     }
 
     private func scrollToSearchTarget(_ entryId: String, proxy: ScrollViewProxy) {

@@ -33,8 +33,9 @@ const EMPTY_TASKS: BotTask[] = [];
 const EMPTY_RIPPLES: Ripple[] = [];
 const EMPTY_TASK_TOOL_MAP: Record<string, string> = {};
 const EMPTY_QUEUED_ITEMS: QueuedItem[] = [];
-const INITIAL_VISIBLE_LIMIT = 60;
-const VISIBLE_STEP = 60;
+const MAIN_INITIAL_VISIBLE_LIMIT = 36;
+const SIDEBAR_INITIAL_VISIBLE_LIMIT = 24;
+const VISIBLE_STEP = 48;
 
 export type TimelineEntry =
   | { kind: 'msg'; msg: ChatMessage }
@@ -148,19 +149,22 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
   onDeleteQueueItem,
 }) => {
   const t = (k: string, vars?: Record<string, string | number>) => translate(lang, k, vars);
+  const initialVisibleLimit = inDesktopSidebar
+    ? SIDEBAR_INITIAL_VISIBLE_LIMIT
+    : MAIN_INITIAL_VISIBLE_LIMIT;
   const [expandedTurns, setExpandedTurns] = useState<Record<string, boolean>>({});
   const [expandedReplies, setExpandedReplies] = useState<Record<string, boolean>>({});
-  const [visibleLimit, setVisibleLimit] = useState(INITIAL_VISIBLE_LIMIT);
+  const [visibleLimit, setVisibleLimit] = useState(initialVisibleLimit);
   const threadRef = useRef<HTMLDivElement>(null);
   const lastFlashedElRef = useRef<HTMLElement | null>(null);
   const pendingTopRestoreRef = useRef<{ scrollHeight: number; scrollTop: number } | null>(null);
   const expandingTopRef = useRef(false);
 
   useEffect(() => {
-    setVisibleLimit(INITIAL_VISIBLE_LIMIT);
+    setVisibleLimit(initialVisibleLimit);
     pendingTopRestoreRef.current = null;
     expandingTopRef.current = false;
-  }, [activeBot?.id]);
+  }, [activeBot?.id, initialVisibleLimit]);
 
   const effectiveLimit = searchQuery ? timelineItems.length : visibleLimit;
   const visibleStart = Math.max(0, timelineItems.length - effectiveLimit);

@@ -102,6 +102,7 @@ struct DesktopView: View {
     private func closeView() {
         hubDismissKeyboard()
         applyFullscreen(.reset, animated: false)
+        hub.desktopStream.stopNow()
         if let onClose { onClose() } else { dismiss() }
     }
 
@@ -186,6 +187,7 @@ struct DesktopView: View {
     private func closeStage() {
         hubDismissKeyboard()
         applyFullscreen(.reset, animated: false)
+        hub.desktopStream.stopNow()
         if let onClose { onClose() } else { dismiss() }
     }
 

@@ -78,6 +78,9 @@ extension HubStore {
 
     func invalidateSyncedMessages() {
         syncedMessageBots.removeAll()
+        derivedCache.tasksFetchedAtByBot.removeAll()
+        derivedCache.ripplesFetchedAtByBot.removeAll()
+        derivedCache.desktopTargetsFetchedAt = nil
     }
 
     func markMessageUpdated(_ msgId: String) {
@@ -148,6 +151,7 @@ extension HubStore {
             if msgs[b.id] != merged {
                 msgs[b.id] = merged
             }
+            prewarmRecentMarkdown(for: b.id, limit: 8)
             if last[b.id] == nil, let prev = pickLastPreviewMessage(from: merged) {
                 last[b.id] = prev
             }
@@ -184,6 +188,7 @@ extension HubStore {
         if msgs[botId] != merged {
             msgs[botId] = merged
         }
+        prewarmRecentMarkdown(for: botId, limit: 16)
         if last[botId] == nil, let prev = pickLastPreviewMessage(from: merged) {
             last[botId] = prev
         }
@@ -229,7 +234,9 @@ extension HubStore {
             if last[botId] == nil, let cur = msgs[botId], let m = pickLastPreviewMessage(from: cur) {
                 last[botId] = m
             }
-            messageSyncSeq[botId, default: 0] += 1
+            if messageSyncSeq[botId] == nil {
+                messageSyncSeq[botId] = 1
+            }
         case let .modified(list, etag):
             let cur = msgs[botId] ?? []
             let updatedIds = collectUpdatedSince(cur, sinceVer: fetchStartUpdateSeq)
@@ -252,6 +259,7 @@ extension HubStore {
             if msgs[botId] != merged {
                 msgs[botId] = merged
             }
+            prewarmRecentMarkdown(for: botId, limit: 16)
             if let m = pickLastPreviewMessage(from: merged) {
                 if last[botId] != m {
                     last[botId] = m
@@ -281,9 +289,30 @@ extension HubStore {
         return data
     }
 
-    func fetchCommands(_ botId: String) async throws -> [SlashCommandItem] {
-        let resp: CommandsResp = try await callAPI("/api/bots/\(enc(botId))/commands")
-        return resp.commands ?? []
+    func fetchCommands(_ botId: String, force: Bool = false) async throws -> [SlashCommandItem] {
+        guard !botId.isEmpty, !baseURL.isEmpty else { return [] }
+        if !force {
+            if let hit = cachedCommandsFresh(for: botId) {
+                return hit
+            }
+            if let existing = derivedCache.commandTasksByBot[botId] {
+                return try await existing.1.value
+            }
+        }
+        let token = UUID()
+        let task = Task<[SlashCommandItem], Error> { @MainActor in
+            let resp: CommandsResp = try await self.callAPI("/api/bots/\(enc(botId))/commands")
+            let list = resp.commands ?? []
+            self.derivedCache.commandsByBot[botId] = (fetchedAt: .now, items: list)
+            return list
+        }
+        derivedCache.commandTasksByBot[botId] = (token, task)
+        defer {
+            if derivedCache.commandTasksByBot[botId]?.0 == token {
+                derivedCache.commandTasksByBot.removeValue(forKey: botId)
+            }
+        }
+        return try await task.value
     }
 
     func fetchMentions(_ botId: String, query: String) async throws -> [MentionCandidate] {
@@ -577,10 +606,37 @@ extension HubStore {
     @discardableResult
     func fetchBotTasks(_ botId: String, kind: String? = nil, status: String? = nil, limit: Int = 50) async throws -> [BotTask] {
         let isUnfiltered = (kind ?? "").isEmpty && (status ?? "").isEmpty
-        var seq = 0
-        if isUnfiltered {
-            seq = (taskLoadSeq[botId] ?? 0) + 1
+        if isUnfiltered && limit == 50 {
+            if let existing = tasks[botId], shouldCoalesceSubresource(fetchedAt: derivedCache.tasksFetchedAtByBot[botId]) {
+                return existing
+            }
+            if let inflight = derivedCache.taskFetchTasksByBot[botId] {
+                return try await inflight.1.value
+            }
+            let seq = (taskLoadSeq[botId] ?? 0) + 1
             taskLoadSeq[botId] = seq
+            let token = UUID()
+            let task = Task<[BotTask], Error> { @MainActor in
+                let r: TasksResp = try await self.callAPI("/api/bots/\(enc(botId))/tasks?limit=\(limit)")
+                let list = r.tasks ?? []
+                if self.taskLoadSeq[botId] == seq, !Task.isCancelled {
+                    self.derivedCache.tasksFetchedAtByBot[botId] = .now
+                    if self.tasks[botId] != list {
+                        self.tasks[botId] = list
+                    }
+                    for tk in list { self.syncTaskLiveState(tk) }
+                    let botName = self.bots.first(where: { $0.id == botId })?.displayName
+                    LiveActivityManager.shared.handleTasks(botId: botId, tasks: list, botName: botName)
+                }
+                return list
+            }
+            derivedCache.taskFetchTasksByBot[botId] = (token, task)
+            defer {
+                if derivedCache.taskFetchTasksByBot[botId]?.0 == token {
+                    derivedCache.taskFetchTasksByBot.removeValue(forKey: botId)
+                }
+            }
+            return try await task.value
         }
         var items = [URLQueryItem(name: "limit", value: "\(limit)")]
         if let kind, !kind.isEmpty { items.append(URLQueryItem(name: "kind", value: kind)) }
@@ -589,16 +645,7 @@ extension HubStore {
         comps.queryItems = items
         let qs = comps.percentEncodedQuery.map { "?\($0)" } ?? ""
         let r: TasksResp = try await callAPI("/api/bots/\(enc(botId))/tasks\(qs)")
-        let list = r.tasks ?? []
-        if isUnfiltered, taskLoadSeq[botId] == seq, !Task.isCancelled {
-            if tasks[botId] != list {
-                tasks[botId] = list
-            }
-            for tk in list { syncTaskLiveState(tk) }
-            let botName = bots.first(where: { $0.id == botId })?.displayName
-            LiveActivityManager.shared.handleTasks(botId: botId, tasks: list, botName: botName)
-        }
-        return list
+        return r.tasks ?? []
     }
 
     @discardableResult
@@ -769,10 +816,34 @@ extension HubStore {
     @discardableResult
     func fetchBotRipples(_ botId: String, status: String? = nil, limit: Int = 30) async throws -> [Ripple] {
         let isUnfiltered = (status ?? "").isEmpty
-        var seq = 0
-        if isUnfiltered {
-            seq = (rippleLoadSeq[botId] ?? 0) + 1
+        if isUnfiltered && limit == 30 {
+            if let existing = ripples[botId], shouldCoalesceSubresource(fetchedAt: derivedCache.ripplesFetchedAtByBot[botId]) {
+                return existing
+            }
+            if let inflight = derivedCache.rippleFetchTasksByBot[botId] {
+                return try await inflight.1.value
+            }
+            let seq = (rippleLoadSeq[botId] ?? 0) + 1
             rippleLoadSeq[botId] = seq
+            let token = UUID()
+            let task = Task<[Ripple], Error> { @MainActor in
+                let r: RipplesResp = try await self.callAPI("/api/bots/\(enc(botId))/ripples?limit=\(limit)")
+                let list = r.ripples ?? []
+                if self.rippleLoadSeq[botId] == seq, !Task.isCancelled {
+                    self.derivedCache.ripplesFetchedAtByBot[botId] = .now
+                    if self.ripples[botId] != list {
+                        self.ripples[botId] = list
+                    }
+                }
+                return list
+            }
+            derivedCache.rippleFetchTasksByBot[botId] = (token, task)
+            defer {
+                if derivedCache.rippleFetchTasksByBot[botId]?.0 == token {
+                    derivedCache.rippleFetchTasksByBot.removeValue(forKey: botId)
+                }
+            }
+            return try await task.value
         }
         var items = [URLQueryItem(name: "limit", value: "\(limit)")]
         if let status, !status.isEmpty { items.append(URLQueryItem(name: "status", value: status)) }
@@ -780,13 +851,7 @@ extension HubStore {
         comps.queryItems = items
         let qs = comps.percentEncodedQuery.map { "?\($0)" } ?? ""
         let r: RipplesResp = try await callAPI("/api/bots/\(enc(botId))/ripples\(qs)")
-        let list = r.ripples ?? []
-        if isUnfiltered, rippleLoadSeq[botId] == seq, !Task.isCancelled {
-            if ripples[botId] != list {
-                ripples[botId] = list
-            }
-        }
-        return list
+        return r.ripples ?? []
     }
 
     @discardableResult

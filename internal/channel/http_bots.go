@@ -397,7 +397,7 @@ func (s *HTTPServer) handleBotCommands(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": "bot commands are private"})
 		return
 	}
-	cmds, err := s.hub.ListBotCommands(r.Context(), botID)
+	cmds, etag, err := s.hub.ListBotCommandsWithETag(r.Context(), botID)
 	if err != nil {
 		status := http.StatusInternalServerError
 		if errors.Is(err, hub.ErrBotNotFound) {
@@ -405,6 +405,14 @@ func (s *HTTPServer) handleBotCommands(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, status, map[string]any{"error": err.Error()})
 		return
+	}
+	if etag != "" {
+		w.Header().Set("ETag", etag)
+		w.Header().Set("Cache-Control", "no-cache")
+		if etagMatches(r.Header.Get("If-None-Match"), etag) {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
 	}
 	if cmds == nil {
 		cmds = []harness.SlashCommand{}

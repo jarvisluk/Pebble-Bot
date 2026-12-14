@@ -1041,8 +1041,12 @@ struct StageTaskView: View {
             MediaPreviewSheet(media: media)
         }
         .task(id: "\(botId)|\(taskId)") {
+            let cached = hub.cachedCommands(for: botId)
+            if !cached.isEmpty && commands != cached {
+                commands = cached
+            }
             await loadInspectorData()
-            if let list = try? await hub.fetchCommands(botId), !Task.isCancelled {
+            if let list = try? await hub.fetchCommands(botId), !Task.isCancelled, commands != list {
                 commands = list
             }
         }

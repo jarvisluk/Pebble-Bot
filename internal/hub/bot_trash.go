@@ -316,6 +316,7 @@ func (h *Hub) DeleteBotWithActor(botID, deletedBy string) error {
 	}
 
 	h.InvalidateBotStatusCache(botID)
+	h.InvalidateBotCommandsCache(botID)
 	h.stageMu.Lock()
 	delete(h.latestStages, botID)
 	if h.stageGen == nil {
@@ -460,6 +461,7 @@ func (h *Hub) RestoreTrashedBot(botID string) (*BotStatus, error) {
 	_, _ = h.store.DeleteTrashedBot(id)
 
 	h.InvalidateBotStatusCache(id)
+	h.InvalidateBotCommandsCache(id)
 	st := h.buildBotStatus(snap)
 	h.broadcast(Event{
 		Type:    "bot_created",

@@ -192,6 +192,19 @@ let hubAPISession: URLSession = {
     cfg.httpShouldSetCookies = false
     cfg.httpCookieAcceptPolicy = .never
     cfg.httpCookieStorage = nil
+    cfg.httpMaximumConnectionsPerHost = 24
+    cfg.timeoutIntervalForRequest = 3600
+    return URLSession(configuration: cfg)
+}()
+
+let hubEventSession: URLSession = {
+    let cfg = URLSessionConfiguration.ephemeral
+    cfg.httpShouldSetCookies = false
+    cfg.httpCookieAcceptPolicy = .never
+    cfg.httpCookieStorage = nil
+    cfg.urlCache = nil
+    cfg.urlCredentialStorage = nil
+    cfg.httpMaximumConnectionsPerHost = 4
     cfg.timeoutIntervalForRequest = 3600
     return URLSession(configuration: cfg)
 }()
@@ -779,7 +792,7 @@ final class EventStream {
                         req.setValue(lastEventId, forHTTPHeaderField: "Last-Event-ID")
                     }
                     if !token.isEmpty { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
-                    let (bytes, resp) = try await hubAPISession.bytes(for: req)
+                    let (bytes, resp) = try await hubEventSession.bytes(for: req)
                     let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
                     if code == 401 {
                         if Task.isCancelled { return }

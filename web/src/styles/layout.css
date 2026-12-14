@@ -7,7 +7,7 @@
   height: 100%;
 }
 .app.side-collapsed:not(.in-settings) { grid-template-columns: minmax(0, 1fr); gap: 0; }
-.app.desk-open { content-visibility: hidden; }
+.app.desk-open { visibility: hidden; pointer-events: none; }
 
 .side { background: var(--card); border-radius: var(--r-card); display: flex; flex-direction: column; min-height: 0; min-width: 0; padding: 0 var(--pad) var(--pad); overflow: hidden; }
 .app.side-collapsed:not(.in-settings) .side,

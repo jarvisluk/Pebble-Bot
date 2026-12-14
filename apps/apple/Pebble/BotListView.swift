@@ -24,17 +24,8 @@ struct BotListView: View {
         BotSortMode(rawValue: sortModeRaw) ?? .recent
     }
 
-    private var lastTimestamps: [String: String] {
-        var out: [String: String] = [:]
-        out.reserveCapacity(hub.last.count)
-        for (k, v) in hub.last {
-            out[k] = v.createdAt
-        }
-        return out
-    }
-
     private var resolved: ResolvedBotList {
-        layout.resolve(bots: hub.bots, lastTimestamps: lastTimestamps, sortMode: sortMode, query: query)
+        hub.cachedResolvedBotList(layout: layout, sortMode: sortMode, query: query)
     }
 
     private var allBotIds: [String] {
@@ -133,12 +124,13 @@ struct BotListView: View {
     }
 
     private func groupHasAttention(_ members: [ResolvedBotItem]) -> Bool {
-        let ids = Set(members.map(\.id))
-        if hub.takeovers.contains(where: { ids.contains($0.botId ?? "") }) { return true }
-        if hub.secrets.contains(where: { ids.contains($0.botId) }) { return true }
-        if hub.approvals.contains(where: { ids.contains($0.botId) }) { return true }
-        if hub.questions.contains(where: { ids.contains($0.botId) }) { return true }
-        return members.contains(where: { $0.bot.isBusy || $0.bot.isCompacting })
+        let attn = hub.cachedAttentionSnapshot()
+        for member in members {
+            if attn.allAttentionBotIds.contains(member.id) || member.bot.isBusy || member.bot.isCompacting {
+                return true
+            }
+        }
+        return false
     }
 
     private func groupHasUnread(_ members: [ResolvedBotItem]) -> Bool {
@@ -233,10 +225,7 @@ struct BotListView: View {
     }
 
     private var sortedDesktopTargets: [DesktopTarget] {
-        let takeoverTargets = Set(hub.takeovers.compactMap { to -> String? in
-            let t = (to.target ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            return t.isEmpty ? "local" : t
-        })
+        let takeoverTargets = hub.cachedAttentionSnapshot().takeoverTargetIds
         var selfIds: Set<String> = []
         selfIds.reserveCapacity(hub.desktopTargets.count)
         for tr in hub.desktopTargets where hub.isSelfControlDesktopTarget(tr.id) {
@@ -255,10 +244,7 @@ struct BotListView: View {
 
     @ViewBuilder
     private var desktopTargetMenuItems: some View {
-        let takeoverTargets = Set(hub.takeovers.compactMap { to -> String? in
-            let t = (to.target ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            return t.isEmpty ? "local" : t
-        })
+        let takeoverTargets = hub.cachedAttentionSnapshot().takeoverTargetIds
         let targets = sortedDesktopTargets
         let selfIds = Set(targets.compactMap { hub.isSelfControlDesktopTarget($0.id) ? $0.id : nil })
         ForEach(targets) { tr in
@@ -1087,17 +1073,18 @@ struct BotRow: View {
     var body: some View {
         let lastMsg = hub.last[bot.id]
         let unread = hub.unread[bot.id] ?? 0
+        let attn = hub.cachedAttentionSnapshot()
         let (sub, subColor): (String, Color) = {
-            if hub.takeovers.contains(where: { $0.botId == bot.id }) {
+            if attn.takeoverBotIds.contains(bot.id) {
                 return (hub.t("takeoverWaitingBadge"), p.busyInk)
             }
-            if hub.secrets.contains(where: { $0.botId == bot.id }) {
+            if attn.secretBotIds.contains(bot.id) {
                 return (hub.t("secretWaitingBadge"), p.busyInk)
             }
-            if hub.approvals.contains(where: { $0.botId == bot.id }) {
+            if attn.approvalBotIds.contains(bot.id) {
                 return (hub.t("approvalWaitingBadge"), p.busyInk)
             }
-            if hub.questions.contains(where: { $0.botId == bot.id }) {
+            if attn.questionBotIds.contains(bot.id) {
                 return (hub.t("questionWaitingBadge"), p.busyInk)
             }
             if bot.isCompacting {
@@ -1114,30 +1101,7 @@ struct BotRow: View {
                 return (hub.t("rtBannerErrors", ["n": bot.failingRoutineCount]), p.danger)
             }
             if let m = lastMsg {
-                if m.role == "card", let card = m.card {
-                    return ("\(hub.t("cardPreviewPrefix"))\(card.title)".trimmingCharacters(in: .whitespacesAndNewlines), p.text2)
-                }
-                if m.role == "stage", let st = m.stage {
-                    let lbl = (st.title ?? st.path ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                    return (lbl.isEmpty ? st.kind : lbl, p.text2)
-                }
-                if m.role == "agent_reply" {
-                    let snippet = plainPreview(m.body)
-                    let label = hub.t("agentReplyLabel")
-                    return (snippet.isEmpty ? label : "\(label): \(snippet)", p.text2)
-                }
-                let pre = m.role == "user" ? hub.t("youPrefix") : ""
-                var rawBody = m.body
-                if rawBody.isEmpty, let first = m.media?.first {
-                    if first.isImage {
-                        rawBody = "[\(hub.t("imageAltFallback"))]"
-                    } else {
-                        let fn = (first.name ?? "").isEmpty ? "" : " \(first.name!)"
-                        rawBody = "[\(hub.t("fileAltFallback"))]\(fn)"
-                    }
-                }
-                let s = plainPreview(pre + rawBody)
-                return (s.isEmpty ? " " : s, p.text2)
+                return (hub.cachedBotRowPreview(for: m), p.text2)
             }
             return (bot.description ?? bot.harness ?? "", p.mute)
         }()
@@ -1150,7 +1114,7 @@ struct BotRow: View {
                         BotTagBadge(tag: bot.trimmedTag, onSelected: selected)
                     }
                     Spacer(minLength: 4)
-                    Text(formatShortTime(lastMsg?.createdAt))
+                    Text(fastFormatShortTime(lastMsg?.createdAt))
                         .font(AppFont.font(.caption))
                         .monospacedDigit()
                         .foregroundStyle(p.mute)

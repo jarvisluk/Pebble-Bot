@@ -67,6 +67,7 @@ internal suspend fun PebbleStore.connectProfileImpl(profile: ServerProfile) {
         bots = emptyList()
         msgs.clear(); messageSyncSeq.clear(); loadingMessageBots = emptySet(); last.clear()
         hydratedMessageBots.clear(); syncedMessageBots.clear(); messageEtags.clear()
+        commandsCache.clear(); tasksFetchedAtMs.clear(); ripplesFetchedAtMs.clear()
         unread.clear(); tools.clear(); liveTurns.clear(); expandedReplyKeys.clear(); routines.clear()
         tasks.clear(); taskEvents.clear(); taskFetchedSeq.clear(); taskTools.clear(); taskToolSeq.clear(); taskStreamText.clear()
         ripples.clear(); ripplePosts.clear(); rippleEventSeq.clear()
@@ -215,6 +216,8 @@ private suspend fun PebbleStore.connectEndpoint(
             }
             sseGen += 1
             syncedMessageBots.clear()
+            tasksFetchedAtMs.clear()
+            ripplesFetchedAtMs.clear()
             activeCacheScope = nextScope
             unread.clear(); tools.clear(); liveTurns.clear(); expandedReplyKeys.clear(); routines.clear()
             tasks.clear(); taskEvents.clear(); taskFetchedSeq.clear(); taskTools.clear(); taskToolSeq.clear(); taskStreamText.clear()
@@ -646,6 +649,9 @@ internal suspend fun PebbleStore.removeServerImpl(id: String) {
         hydratedMessageBots.clear()
         syncedMessageBots.clear()
         messageEtags.clear()
+        commandsCache.clear()
+        tasksFetchedAtMs.clear()
+        ripplesFetchedAtMs.clear()
         stream.stop()
         PebbleTunnel.stop()
         baseURL = ""; authToken = ""

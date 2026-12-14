@@ -260,6 +260,8 @@ class PebbleStore(context: Context) {
     }
 
     companion object {
+        internal val DEFAULT_ACTIVE_CHAT_OWNER = Any()
+
         fun isSemVerNewer(candidate: String, current: String): Boolean = isSemVerNewerImpl(candidate, current)
 
         fun supportsCapability(
@@ -304,6 +306,7 @@ class PebbleStore(context: Context) {
     var onOpenExternalUrl: ((String) -> Unit)? = null
 
     internal var activeChat: String? = null
+    internal val activeChatOwners = LinkedHashMap<Any, String>()
     internal var connSeq = 0
     internal var inForeground = false
     internal val botSteps = mutableMapOf<String, Int>()
@@ -317,6 +320,12 @@ class PebbleStore(context: Context) {
     internal val messageLoadSeq = mutableMapOf<String, Int>()
     internal val taskLoadSeq = mutableMapOf<String, Int>()
     internal val rippleLoadSeq = mutableMapOf<String, Int>()
+    internal val commandsCache = mutableMapOf<String, Pair<Long, List<SlashCommandItem>>>()
+    internal val commandLoadJobs = mutableMapOf<String, Deferred<List<SlashCommandItem>>>()
+    internal val taskLoadJobs = mutableMapOf<String, Deferred<List<BotTask>>>()
+    internal val tasksFetchedAtMs = mutableMapOf<String, Long>()
+    internal val rippleLoadJobs = mutableMapOf<String, Deferred<List<Ripple>>>()
+    internal val ripplesFetchedAtMs = mutableMapOf<String, Long>()
     internal var activeCacheScope: String? = null
     internal val hydratedMessageBots = mutableSetOf<String>()
     internal val syncedMessageBots = mutableSetOf<String>()
@@ -623,18 +632,33 @@ class PebbleStore(context: Context) {
         }
     }
 
-    fun setActiveChat(botId: String?) {
-        activeChat = botId
+    fun setActiveChat(botId: String?, owner: Any = DEFAULT_ACTIVE_CHAT_OWNER) {
+        activeChatOwners.remove(owner)
         if (botId != null) {
+            activeChatOwners[owner] = botId
             unread.remove(botId)
         }
+        activeChat = activeChatOwners.values.lastOrNull()
     }
 
-    fun clearActiveChatIf(botId: String) {
-        if (activeChat == botId) {
-            activeChat = null
+    fun clearActiveChatIf(botId: String, owner: Any? = null) {
+        if (owner != null) {
+            if (activeChatOwners[owner] == botId) {
+                activeChatOwners.remove(owner)
+            }
+        } else {
+            val it = activeChatOwners.entries.iterator()
+            while (it.hasNext()) {
+                if (it.next().value == botId) {
+                    it.remove()
+                }
+            }
         }
+        activeChat = activeChatOwners.values.lastOrNull()
     }
+
+    fun cachedCommands(botId: String): List<SlashCommandItem> =
+        commandsCache[botId]?.second.orEmpty()
 
     fun toggleUnread(id: String) {
         if ((unread[id] ?: 0) > 0) unread.remove(id) else unread[id] = 1
@@ -652,6 +676,12 @@ class PebbleStore(context: Context) {
         hydratedMessageBots.remove(id)
         syncedMessageBots.remove(id)
         messageEtags.remove(id)
+        commandsCache.remove(id)
+        commandLoadJobs.remove(id)?.cancel()
+        taskLoadJobs.remove(id)?.cancel()
+        tasksFetchedAtMs.remove(id)
+        rippleLoadJobs.remove(id)?.cancel()
+        ripplesFetchedAtMs.remove(id)
         val scopeKey = activeCacheScope
         if (!isEphemeralSession && !scopeKey.isNullOrEmpty()) {
             scope.launch { chatCache.deleteBot(scopeKey, id) }
@@ -800,7 +830,7 @@ class PebbleStore(context: Context) {
     suspend fun loadMessages(botId: String, force: Boolean = false) = loadMessagesImpl(botId, force)
     suspend fun loadCollabMessages(botId: String, peerId: String, limit: Int = 200) : List<ChatMessage> = loadCollabMessagesImpl(botId, peerId, limit)
     suspend fun fetchMediaBytes(path: String) : ByteArray = fetchMediaBytesImpl(path)
-    suspend fun fetchCommands(botId: String) : List<SlashCommandItem> = fetchCommandsImpl(botId)
+    suspend fun fetchCommands(botId: String, force: Boolean = false) : List<SlashCommandItem> = fetchCommandsImpl(botId, force)
     suspend fun fetchMentions(botId: String, query: String) : List<MentionCandidate> = fetchMentionsImpl(botId, query)
     suspend fun searchHistory(botId: String, query: String) : List<HistoryHit> = searchHistoryImpl(botId, query)
     suspend fun uploadAttachment(

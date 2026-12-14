@@ -290,6 +290,9 @@ type Hub struct {
 	reloadMu      sync.Mutex
 	pendingReload map[string]bool
 
+	cmdCacheMu sync.RWMutex
+	cmdCache   map[string]botCommandsCacheEntry
+
 	activeEphemeralMu sync.Mutex
 	activeEphemeral   map[string]int
 

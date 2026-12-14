@@ -134,7 +134,8 @@ fun ChatScreen(
     var sendErr by remember(botId) { mutableStateOf("") }
     var collabPeerId by remember(botId) { mutableStateOf<String?>(null) }
     var previewMedia by remember(botId) { mutableStateOf<MessageMedia?>(null) }
-    var commands by remember(botId) { mutableStateOf<List<SlashCommandItem>>(emptyList()) }
+    var commands by remember(botId) { mutableStateOf<List<SlashCommandItem>>(store.cachedCommands(botId)) }
+    val activeChatOwner = remember { Any() }
     var mentions by remember(botId) { mutableStateOf<List<MentionCandidate>>(emptyList()) }
     var dismissedForText by remember(botId) { mutableStateOf<String?>(null) }
     val pendingAttachments = remember(draftKey) {
@@ -276,7 +277,7 @@ fun ChatScreen(
     }
 
     LaunchedEffect(botId, store.isConnected) {
-        store.setActiveChat(botId)
+        store.setActiveChat(botId, activeChatOwner)
         runCatching { store.loadMessages(botId) }
         if (!store.isConnected) return@LaunchedEffect
         launch { runCatching { store.fetchBotTasks(botId) } }
@@ -299,7 +300,7 @@ fun ChatScreen(
 
     DisposableEffect(botId) {
         onDispose {
-            store.clearActiveChatIf(botId)
+            store.clearActiveChatIf(botId, activeChatOwner)
         }
     }
 
