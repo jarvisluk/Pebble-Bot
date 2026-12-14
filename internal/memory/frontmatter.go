@@ -9,24 +9,30 @@ import (
 )
 
 type Frontmatter struct {
-	ID            string
-	Scope         string
-	BotID         string
-	ProjectID     string
-	Kind          string
-	Title         string
-	Status        string
-	Confidence    float64
-	Pin           bool
-	Tags          []string
-	CreatedAt     string
-	UpdatedAt     string
-	ValidFrom     string
-	ValidUntil    string
-	SupersededBy  string
-	SourceSession string
-	SourceAuthor  string
-	Why           string
+	ID               string
+	Scope            string
+	BotID            string
+	ProjectID        string
+	Kind             string
+	Title            string
+	Status           string
+	Confidence       float64
+	Pin              bool
+	Explicit         bool
+	Tags             []string
+	EvidenceCount    int
+	EvidenceBots     []string
+	EvidenceSessions []string
+	EvidenceDates    []string
+	LastConfirmedAt  string
+	CreatedAt        string
+	UpdatedAt        string
+	ValidFrom        string
+	ValidUntil       string
+	SupersededBy     string
+	SourceSession    string
+	SourceAuthor     string
+	Why              string
 }
 
 func ParseMarkdownItem(raw string) (Frontmatter, string, bool) {
@@ -65,10 +71,19 @@ func parseFrontmatterBlock(block string) Frontmatter {
 			continue
 		}
 		if strings.HasPrefix(rawLine, " ") || strings.HasPrefix(rawLine, "\t") {
-			if activeListKey == "tags" && strings.HasPrefix(trimmed, "-") {
+			if strings.HasPrefix(trimmed, "-") {
 				val := parseYAMLScalar(strings.TrimSpace(strings.TrimPrefix(trimmed, "-")))
 				if val != "" {
-					fm.Tags = append(fm.Tags, val)
+					switch activeListKey {
+					case "tags":
+						fm.Tags = append(fm.Tags, val)
+					case "evidence_bots", "evidencebots":
+						fm.EvidenceBots = append(fm.EvidenceBots, val)
+					case "evidence_sessions", "evidencesessions":
+						fm.EvidenceSessions = append(fm.EvidenceSessions, val)
+					case "evidence_dates", "evidencedates":
+						fm.EvidenceDates = append(fm.EvidenceDates, val)
+					}
 				}
 			}
 			continue
@@ -103,12 +118,38 @@ func parseFrontmatterBlock(block string) Frontmatter {
 			}
 		case "pin", "pinned":
 			fm.Pin = strings.EqualFold(parseYAMLScalar(rawVal), "true")
+		case "explicit":
+			fm.Explicit = strings.EqualFold(parseYAMLScalar(rawVal), "true")
 		case "tags":
 			if rawVal == "" {
 				activeListKey = "tags"
 			} else {
 				fm.Tags = append(fm.Tags, parseYAMLList(rawVal)...)
 			}
+		case "evidence_count", "evidencecount":
+			if n, err := strconv.Atoi(parseYAMLScalar(rawVal)); err == nil && n > 0 {
+				fm.EvidenceCount = n
+			}
+		case "evidence_bots", "evidencebots":
+			if rawVal == "" {
+				activeListKey = key
+			} else {
+				fm.EvidenceBots = append(fm.EvidenceBots, parseYAMLList(rawVal)...)
+			}
+		case "evidence_sessions", "evidencesessions":
+			if rawVal == "" {
+				activeListKey = key
+			} else {
+				fm.EvidenceSessions = append(fm.EvidenceSessions, parseYAMLList(rawVal)...)
+			}
+		case "evidence_dates", "evidencedates":
+			if rawVal == "" {
+				activeListKey = key
+			} else {
+				fm.EvidenceDates = append(fm.EvidenceDates, parseYAMLList(rawVal)...)
+			}
+		case "last_confirmed_at", "lastconfirmedat":
+			fm.LastConfirmedAt = parseYAMLScalar(rawVal)
 		case "created_at", "created":
 			fm.CreatedAt = parseYAMLScalar(rawVal)
 		case "updated_at", "updated":
@@ -132,6 +173,9 @@ func parseFrontmatterBlock(block string) Frontmatter {
 		}
 	}
 	fm.Tags = NormalizeTags(fm.Tags)
+	fm.EvidenceBots = dedupeTrimmed(fm.EvidenceBots, DreamMaxEvidenceEntries)
+	fm.EvidenceSessions = dedupeTrimmed(fm.EvidenceSessions, DreamMaxEvidenceEntries)
+	fm.EvidenceDates = dedupeTrimmed(fm.EvidenceDates, DreamMaxEvidenceEntries)
 	return fm
 }
 
@@ -159,15 +203,29 @@ func RenderMarkdownItem(fm Frontmatter, body string) string {
 	} else {
 		b.WriteString("pin: false\n")
 	}
+	if fm.Explicit {
+		b.WriteString("explicit: true\n")
+	}
 	tags := NormalizeTags(fm.Tags)
 	if len(tags) > 0 {
-		quoted := make([]string, len(tags))
-		for i, t := range tags {
-			quoted[i] = formatYAMLScalar(t)
-		}
-		b.WriteString("tags: [" + strings.Join(quoted, ", ") + "]\n")
+		writeYAMLStringList(&b, "tags", tags)
 	} else {
 		b.WriteString("tags: []\n")
+	}
+	if fm.EvidenceCount > 0 {
+		b.WriteString(fmt.Sprintf("evidence_count: %d\n", fm.EvidenceCount))
+	}
+	if bots := dedupeTrimmed(fm.EvidenceBots, DreamMaxEvidenceEntries); len(bots) > 0 {
+		writeYAMLStringList(&b, "evidence_bots", bots)
+	}
+	if sessions := dedupeTrimmed(fm.EvidenceSessions, DreamMaxEvidenceEntries); len(sessions) > 0 {
+		writeYAMLStringList(&b, "evidence_sessions", sessions)
+	}
+	if dates := dedupeTrimmed(fm.EvidenceDates, DreamMaxEvidenceEntries); len(dates) > 0 {
+		writeYAMLStringList(&b, "evidence_dates", dates)
+	}
+	if fm.LastConfirmedAt != "" {
+		writeYAMLField(&b, "last_confirmed_at", fm.LastConfirmedAt)
 	}
 	if fm.CreatedAt != "" {
 		writeYAMLField(&b, "created_at", fm.CreatedAt)
@@ -207,6 +265,17 @@ func writeYAMLField(b *strings.Builder, key, val string) {
 	b.WriteString(": ")
 	b.WriteString(formatYAMLScalar(val))
 	b.WriteByte('\n')
+}
+
+func writeYAMLStringList(b *strings.Builder, key string, items []string) {
+	quoted := make([]string, len(items))
+	for i, item := range items {
+		quoted[i] = formatYAMLScalar(item)
+	}
+	b.WriteString(key)
+	b.WriteString(": [")
+	b.WriteString(strings.Join(quoted, ", "))
+	b.WriteString("]\n")
 }
 
 func formatYAMLScalar(s string) string {

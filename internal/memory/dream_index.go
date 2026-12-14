@@ -104,16 +104,6 @@ func dreamOwnsItem(normScope, botID string, fm Frontmatter) bool {
 	return fm.Scope == ScopeBot && fm.BotID == botID
 }
 
-func dreamNewItemStatus(scope string, confidence float64) string {
-	if scope == ScopeGlobal {
-		return StatusCandidate
-	}
-	if confidence > 0 && confidence < 0.6 {
-		return StatusCandidate
-	}
-	return StatusActive
-}
-
 func (s *Store) listActiveItemsForIndex(ctx context.Context, scope, botID string) ([]Item, error) {
 	if s.readerDB() == nil {
 		return nil, nil
@@ -212,8 +202,8 @@ func (s *Store) appendDreamDiary(
 	if strings.TrimSpace(summary) != "" {
 		entry.WriteString("Summary: " + strings.TrimSpace(summary) + "\n\n")
 	}
-	entry.WriteString(fmt.Sprintf("Stats: added=%d updated=%d superseded=%d archived=%d skipped=%d blocked=%d\n",
-		res.Added, res.Updated, res.Superseded, res.Archived, res.Skipped, res.Blocked))
+	entry.WriteString(fmt.Sprintf("Stats: added=%d updated=%d superseded=%d archived=%d reinforced=%d promoted=%d expired=%d pruned=%d skipped=%d blocked=%d\n",
+		res.Added, res.Updated, res.Superseded, res.Archived, res.Reinforced, res.Promoted, res.Expired, res.Pruned, res.Skipped, res.Blocked))
 	if len(ops) > 0 {
 		entry.WriteString("\nOperations:\n" + strings.Join(ops, "\n") + "\n")
 	}
