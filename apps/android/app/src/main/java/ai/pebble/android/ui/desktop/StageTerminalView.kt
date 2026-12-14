@@ -170,9 +170,9 @@ internal fun StageTerminalView(
 
     LaunchedEffect(isActive) {
         if (isActive) {
-            webViewRef?.evaluateJavascript("window.__pebbleTerm && window.__pebbleTerm.fit();", null)
+            webViewRef?.evaluateJavascript("window.__pebbleTerm && (window.__pebbleTerm.setActive(true), window.__pebbleTerm.fit());", null)
         } else {
-            webViewRef?.evaluateJavascript("window.__pebbleTerm && window.__pebbleTerm.blur();", null)
+            webViewRef?.evaluateJavascript("window.__pebbleTerm && window.__pebbleTerm.setActive(false);", null)
             webViewRef?.clearFocus()
             keyboardController?.hide()
         }

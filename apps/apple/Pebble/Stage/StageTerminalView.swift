@@ -82,7 +82,7 @@ struct StageTerminalView: View {
 
             Rectangle().fill(p.s2).frame(height: 0.5)
 
-            TerminalSurfaceView(controller: controller)
+            TerminalSurfaceView(controller: controller, isActive: isActive)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(p.stage)
 
@@ -126,8 +126,10 @@ struct StageTerminalView: View {
             if let req = try? hub.terminalWSRequest(termId: terminalId) {
                 controller.connect(request: req)
             }
+            controller.setActive(isActive)
         }
         .onChange(of: isActive) { _, nowActive in
+            controller.setActive(nowActive)
             if nowActive {
                 controller.fit()
                 if !platformIsTouch {
@@ -139,6 +141,7 @@ struct StageTerminalView: View {
             }
         }
         .onDisappear {
+            controller.setActive(false)
             controller.blur()
             controller.disconnect()
         }

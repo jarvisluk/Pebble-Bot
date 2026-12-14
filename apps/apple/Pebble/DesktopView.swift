@@ -528,6 +528,7 @@ struct DesktopView: View {
                     StageTerminalView(terminalId: termId, isActive: activeTab.id == termTab.id)
                         .opacity(activeTab.id == termTab.id ? 1 : 0)
                         .allowsHitTesting(activeTab.id == termTab.id)
+                        .accessibilityHidden(activeTab.id != termTab.id)
                 }
             }
 
