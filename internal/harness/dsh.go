@@ -626,7 +626,7 @@ func (h *DshHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult,
 		}
 	}()
 
-	var texts strings.Builder
+	var textTracker stepTextTracker
 	var contextUsed, contextSize int
 	cancelled := false
 	sawToolCall := false
@@ -642,13 +642,27 @@ func (h *DshHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult,
 			}
 		case "agent_message_chunk":
 			if chunk := extractACPChunkText(u.Content); chunk != "" {
-				texts.WriteString(chunk)
+				if textTracker.appendChunk(u.MessageID, chunk) && opts.OnTextBreak != nil {
+					opts.OnTextBreak()
+				}
 				if opts.OnText != nil {
 					opts.OnText(chunk)
 				}
 			}
+		case "agent_thought_chunk":
+			if chunk := extractACPChunkText(u.Content); chunk != "" {
+				if textTracker.hasCurrentText() && (u.MessageID == "" || textTracker.curID == "" || u.MessageID != textTracker.curID) {
+					textTracker.markBoundary()
+				}
+				if opts.OnThought != nil {
+					opts.OnThought(chunk)
+				}
+			}
 		case "tool_call", "tool_call_update":
 			sawToolCall = true
+			if u.SessionUpdate == "tool_call" || (isACPTerminalToolStatus(u.Status) && textTracker.hasCurrentText()) {
+				textTracker.markBoundary()
+			}
 			toolName := u.toolDisplayName()
 			if toolName == "" {
 				return
@@ -659,6 +673,7 @@ func (h *DshHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult,
 				}
 				seenToolIDs[u.ToolCallID] = true
 			}
+			textTracker.markBoundary()
 			if opts.OnToolUse != nil {
 				opts.OnToolUse(toolName)
 			}
@@ -693,12 +708,12 @@ func (h *DshHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult,
 			if killProc {
 				c.proc.kill()
 			}
-			partial.Text = strings.TrimSpace(texts.String())
+			partial.Text = textTracker.finalText()
 			return partial, ctxErr(ctx, bot.ID, bot.TimeoutSec)
 		case u := <-updates:
 			applyUpdate(u)
 		case sendErr := <-sendErrCh:
-			partial.Text = strings.TrimSpace(texts.String())
+			partial.Text = textTracker.finalText()
 			return partial, fmt.Errorf("dsh failed for bot %q: %w", bot.ID, sendErr)
 		case r := <-respCh:
 			for drained := false; !drained; {
@@ -710,15 +725,15 @@ func (h *DshHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult,
 				}
 			}
 			if r.Err != nil {
-				partial.Text = strings.TrimSpace(texts.String())
+				partial.Text = textTracker.finalText()
 				return partial, fmt.Errorf("dsh failed for bot %q: %w", bot.ID, r.Err)
 			}
 			res := parseACPPromptResult(r.Result)
 			if cancelled || res.StopReason == "cancelled" {
-				partial.Text = strings.TrimSpace(texts.String())
+				partial.Text = textTracker.finalText()
 				return partial, ctxErr(ctx, bot.ID, bot.TimeoutSec)
 			}
-			text := strings.TrimSpace(texts.String())
+			text := textTracker.finalText()
 			if res.StopReason == "refusal" && text == "" {
 				return partial, fmt.Errorf("dsh refused the prompt for bot %q", bot.ID)
 			}

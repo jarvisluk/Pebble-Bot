@@ -107,7 +107,7 @@ func (l *LiveTurnStatus) finalizeTurnTexts(fallbackText string) (finalText, proc
 		return fallback, ""
 	}
 	postToolProse := ""
-	if l.sawTool && !l.proseSealed {
+	if (l.sawTool || len(l.Segments) > 0) && !l.proseSealed {
 		postToolProse = strings.TrimSpace(l.activeProseFull)
 	}
 	if postToolProse != "" && (fallback == "" || strings.HasSuffix(fallback, postToolProse)) {
@@ -131,8 +131,12 @@ func (l *LiveTurnStatus) finalizeTurnTexts(fallbackText string) (finalText, proc
 	}
 	if l.InterimKind == "thought" {
 		addTrace(l.InterimText)
-	} else if l.sawTool && (l.proseSealed || postToolProse != finalText) {
-		addTrace(l.InterimText)
+	} else if (l.sawTool || len(l.Segments) > 0) && (l.proseSealed || postToolProse != finalText) {
+		interim := strings.TrimSpace(l.InterimText)
+		if finalText != "" && strings.HasSuffix(interim, finalText) {
+			interim = strings.TrimSpace(strings.TrimSuffix(interim, finalText))
+		}
+		addTrace(interim)
 	}
 	return finalText, strings.Join(traceParts, "\n\n")
 }
@@ -246,6 +250,22 @@ func (l *botLane) stopLiveTimerLocked() {
 // auto-separating text across tool boundaries with "\n", updating the active
 // stay-readable interim segment, and coalescing emission (~80ms or >=512 bytes).
 // No-op while no live turn is active (auto-compact / non-user-visible turns).
+func (h *Hub) liveSealProse(lane *botLane) {
+	if lane == nil {
+		return
+	}
+	lane.liveMu.Lock()
+	if lt := lane.live; lt != nil {
+		if lt.Text != "" {
+			lt.needNewline = true
+		}
+		if strings.TrimSpace(lt.activeProse) != "" {
+			lt.proseSealed = true
+		}
+	}
+	lane.liveMu.Unlock()
+}
+
 func (h *Hub) liveAppendText(lane *botLane, chunk string) {
 	if lane == nil || chunk == "" {
 		return

@@ -777,6 +777,7 @@ func (h *PiHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, 
 	}
 
 	var texts []string
+	var needTextBreak bool
 	var usage Usage
 	var lastErr string
 	interrupted := false
@@ -819,7 +820,7 @@ func (h *PiHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, 
 			failPendingSteers(ErrSteerTurnInactive)
 			cancelAllForms()
 			if err := p.send(map[string]any{"type": "abort"}); err != nil {
-				partial.Text = strings.Join(texts, "\n")
+				partial.Text = lastNonEmptyText(texts)
 				dropProc()
 				if lastErr != "" {
 					return partial, &InterruptedAfterError{Cause: fmt.Sprintf("pi interrupted after error for bot %q: %s", bot.ID, lastErr)}
@@ -828,7 +829,7 @@ func (h *PiHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, 
 			}
 			abortDeadline = time.After(10 * time.Second)
 		case <-abortDeadline:
-			partial.Text = strings.Join(texts, "\n")
+			partial.Text = lastNonEmptyText(texts)
 			dropProc()
 			if lastErr != "" {
 				return partial, &InterruptedAfterError{Cause: fmt.Sprintf("pi interrupted after error for bot %q: %s", bot.ID, lastErr)}
@@ -878,7 +879,7 @@ func (h *PiHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, 
 			pendingSteers[reqID] = req.ResultCh
 		case line, ok := <-p.lines:
 			if !ok {
-				partial.Text = strings.Join(texts, "\n")
+				partial.Text = lastNonEmptyText(texts)
 				dropProc()
 				return partial, fmt.Errorf("pi failed for bot %q: %s", bot.ID, p.exitDetail())
 			}
@@ -909,10 +910,21 @@ func (h *PiHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, 
 					}
 				}
 			case "message_update":
-				if evt.AME != nil && evt.AME.Type == "text_delta" && opts.OnText != nil {
-					opts.OnText(evt.AME.Delta)
+				if evt.AME != nil && evt.AME.Type == "text_delta" && evt.AME.Delta != "" {
+					if needTextBreak {
+						needTextBreak = false
+						if opts.OnTextBreak != nil {
+							opts.OnTextBreak()
+						}
+					}
+					if opts.OnText != nil {
+						opts.OnText(evt.AME.Delta)
+					}
 				}
 			case "tool_execution_start":
+				if len(texts) > 0 {
+					needTextBreak = true
+				}
 				if opts.OnToolUse != nil {
 					opts.OnToolUse(evt.ToolName)
 				}
@@ -933,6 +945,7 @@ func (h *PiHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, 
 				}
 				if t := strings.TrimSpace(piText(m.Content)); t != "" {
 					texts = append(texts, t)
+					needTextBreak = true
 				}
 				if m.Stop == "error" {
 					if msg := strings.TrimSpace(m.ErrMsg); msg != "" {
@@ -1020,7 +1033,7 @@ func (h *PiHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, 
 				}
 				partial.Usage = usage
 				if interrupted || evt.Aborted {
-					partial.Text = strings.Join(texts, "\n")
+					partial.Text = lastNonEmptyText(texts)
 					if lastErr != "" {
 						if interrupted {
 							return partial, &InterruptedAfterError{Cause: fmt.Sprintf("pi interrupted after error for bot %q: %s", bot.ID, lastErr)}
@@ -1030,10 +1043,10 @@ func (h *PiHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, 
 					return partial, ctxErr(ctx, bot.ID, bot.TimeoutSec)
 				}
 				if lastErr != "" {
-					partial.Text = strings.Join(texts, "\n")
+					partial.Text = lastNonEmptyText(texts)
 					return partial, fmt.Errorf("pi failed for bot %q: %s", bot.ID, lastErr)
 				}
-				return finish(partial, strings.Join(texts, "\n"), usage, started), nil
+				return finish(partial, lastNonEmptyText(texts), usage, started), nil
 			}
 		}
 	}

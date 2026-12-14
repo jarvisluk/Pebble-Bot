@@ -515,12 +515,12 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 	streamedToolIDs := make(map[string]bool)
 	streamedToolNames := make(map[string]int)
 	partialText := func() string {
-		parts := append([]string(nil), texts...)
 		if tail := strings.TrimSpace(streamedTextBuf.String()); tail != "" {
-			parts = append(parts, tail)
+			return tail
 		}
-		return strings.Join(parts, "\n")
+		return lastNonEmptyText(texts)
 	}
+	needTextBreak := false
 	var permMu sync.Mutex
 	activePerms := make(map[string]*activePermEntry)
 	cancelAllPerms := func() {
@@ -714,7 +714,11 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 				switch se.Type {
 				case "message_start":
 					if se.Message != nil {
-						curStreamMsgID = strings.TrimSpace(se.Message.ID)
+						nextID := strings.TrimSpace(se.Message.ID)
+						if nextID != "" && curStreamMsgID != "" && nextID != curStreamMsgID && (len(texts) > 0 || streamedTextBuf.Len() > 0) {
+							needTextBreak = true
+						}
+						curStreamMsgID = nextID
 						if m := strings.TrimSpace(se.Message.Model); m != "" {
 							runtimeModel = m
 							partial.Model = m
@@ -727,6 +731,12 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 					switch se.ContentBlock.Type {
 					case "text":
 						if se.ContentBlock.Text != "" {
+							if needTextBreak {
+								needTextBreak = false
+								if opts.OnTextBreak != nil {
+									opts.OnTextBreak()
+								}
+							}
 							if curStreamMsgID != "" {
 								streamedTextMsgIDs[curStreamMsgID] = true
 							} else {
@@ -762,6 +772,12 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 					}
 				case "content_block_delta":
 					if se.Delta != nil && se.Delta.Type == "text_delta" && se.Delta.Text != "" {
+						if needTextBreak {
+							needTextBreak = false
+							if opts.OnTextBreak != nil {
+								opts.OnTextBreak()
+							}
+						}
 						if curStreamMsgID != "" {
 							streamedTextMsgIDs[curStreamMsgID] = true
 						} else {
@@ -813,8 +829,16 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 						if t := strings.TrimSpace(c.Text); t != "" {
 							texts = append(texts, t)
 							sawAssistantText = true
-							if !alreadyStreamedText && opts.OnText != nil {
-								opts.OnText(c.Text)
+							if !alreadyStreamedText {
+								if needTextBreak {
+									needTextBreak = false
+									if opts.OnTextBreak != nil {
+										opts.OnTextBreak()
+									}
+								}
+								if opts.OnText != nil {
+									opts.OnText(c.Text)
+								}
 							}
 						}
 					case "tool_use":
@@ -840,6 +864,7 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 				}
 				if sawAssistantText {
 					streamedTextBuf.Reset()
+					needTextBreak = true
 					if streamedTextPending {
 						streamedTextPending = false
 						if msgID != "" {

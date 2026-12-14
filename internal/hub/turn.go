@@ -1906,6 +1906,9 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 					opts.OnText(chunk)
 				}
 			},
+			OnTextBreak: func() {
+				h.liveSealProse(lane)
+			},
 			OnThought: func(chunk string) {
 				if chunk != "" {
 					h.liveAppendThought(lane, chunk)

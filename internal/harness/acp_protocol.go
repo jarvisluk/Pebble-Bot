@@ -541,7 +541,9 @@ type acpPlanEntry struct {
 
 type acpSessionUpdate struct {
 	SessionUpdate     string                `json:"sessionUpdate"`
+	MessageID         string                `json:"messageId"`
 	ToolCallID        string                `json:"toolCallId"`
+	Status            string                `json:"status"`
 	Title             string                `json:"title"`
 	Kind              string                `json:"kind"`
 	ToolName          string                `json:"toolName"`
@@ -550,6 +552,15 @@ type acpSessionUpdate struct {
 	Used              int                   `json:"used"`
 	Size              int                   `json:"size"`
 	AvailableCommands []acpAvailableCommand `json:"availableCommands"`
+}
+
+func isACPTerminalToolStatus(status string) bool {
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case "completed", "failed", "error", "cancelled", "canceled", "done":
+		return true
+	default:
+		return false
+	}
 }
 
 func parseACPSessionUpdate(msg rpcMessage) (acpSessionUpdateParams, bool) {
@@ -606,7 +617,7 @@ func extractACPChunkText(raw json.RawMessage) string {
 type acpTurnAccumulator struct {
 	opts        RunOptions
 	onCommands  func([]SlashCommand)
-	textBuf     strings.Builder
+	textTracker stepTextTracker
 	tools       []string
 	seenToolIDs map[string]bool
 	contextUsed int
@@ -636,14 +647,21 @@ func (a *acpTurnAccumulator) applyUpdate(u acpSessionUpdate) {
 		}
 	case "agent_message_chunk":
 		if chunk := extractACPChunkText(u.Content); chunk != "" {
-			a.textBuf.WriteString(chunk)
+			if a.textTracker.appendChunk(u.MessageID, chunk) && a.opts.OnTextBreak != nil {
+				a.opts.OnTextBreak()
+			}
 			if a.opts.OnText != nil {
 				a.opts.OnText(chunk)
 			}
 		}
 	case "agent_thought_chunk":
-		if chunk := extractACPChunkText(u.Content); chunk != "" && a.opts.OnThought != nil {
-			a.opts.OnThought(chunk)
+		if chunk := extractACPChunkText(u.Content); chunk != "" {
+			if a.textTracker.hasCurrentText() && (u.MessageID == "" || a.textTracker.curID == "" || u.MessageID != a.textTracker.curID) {
+				a.textTracker.markBoundary()
+			}
+			if a.opts.OnThought != nil {
+				a.opts.OnThought(chunk)
+			}
 		}
 	case "plan":
 		if a.opts.OnPlan != nil && len(u.Entries) > 0 {
@@ -679,6 +697,9 @@ func (a *acpTurnAccumulator) applyUpdate(u acpSessionUpdate) {
 			})
 		}
 	case "tool_call", "tool_call_update":
+		if u.SessionUpdate == "tool_call" || (isACPTerminalToolStatus(u.Status) && a.textTracker.hasCurrentText()) {
+			a.textTracker.markBoundary()
+		}
 		if toolName := u.toolDisplayName(); toolName != "" {
 			if u.ToolCallID != "" {
 				if a.seenToolIDs == nil {
@@ -689,6 +710,7 @@ func (a *acpTurnAccumulator) applyUpdate(u acpSessionUpdate) {
 				}
 				a.seenToolIDs[u.ToolCallID] = true
 			}
+			a.textTracker.markBoundary()
 			a.tools = append(a.tools, toolName)
 			if a.opts.OnToolUse != nil {
 				a.opts.OnToolUse(toolName)
@@ -698,7 +720,7 @@ func (a *acpTurnAccumulator) applyUpdate(u acpSessionUpdate) {
 }
 
 func (a *acpTurnAccumulator) text() string {
-	return strings.TrimSpace(a.textBuf.String())
+	return a.textTracker.finalText()
 }
 
 func (a *acpTurnAccumulator) partialResult(botID, sessionID string) *TurnResult {

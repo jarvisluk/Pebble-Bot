@@ -247,8 +247,24 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 	}
 
 	var texts []string
+	var lastStepText string
+	var stepSealed bool
+	var needTextBreak bool
 	var usage Usage
 	sawTurnActivity := false
+	finalText := func() string {
+		if cur := strings.TrimSpace(strings.Join(texts, "\n")); cur != "" {
+			return cur
+		}
+		return lastStepText
+	}
+	markStepBoundary := func() {
+		if cur := strings.TrimSpace(strings.Join(texts, "\n")); cur != "" {
+			lastStepText = cur
+			stepSealed = true
+			needTextBreak = true
+		}
+	}
 	var formMu sync.Mutex
 	activeForms := make(map[string]*activePermEntry)
 	cancelAllForms := func() {
@@ -285,7 +301,7 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 
 	finishSuccess := func() *TurnResult {
 		dur := time.Since(started)
-		text := strings.Join(texts, "\n")
+		text := finalText()
 		if isCompact && text == "" {
 			text = "Session context compacted."
 		}
@@ -360,8 +376,16 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 		case "session.text.delta":
 			sawTurnActivity = true
 			h.clearPendingInterrupt(sid)
-			if opts.OnText != nil && d.Delta != "" {
-				opts.OnText(d.Delta)
+			if d.Delta != "" {
+				if needTextBreak {
+					needTextBreak = false
+					if opts.OnTextBreak != nil {
+						opts.OnTextBreak()
+					}
+				}
+				if opts.OnText != nil {
+					opts.OnText(d.Delta)
+				}
 			}
 		case "session.reasoning.delta":
 			sawTurnActivity = true
@@ -373,17 +397,23 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 			sawTurnActivity = true
 			h.clearPendingInterrupt(sid)
 			if t := strings.TrimSpace(d.Text); t != "" {
+				if stepSealed {
+					texts = nil
+					stepSealed = false
+				}
 				texts = append(texts, t)
 			}
 		case "session.tool.input.started":
 			sawTurnActivity = true
 			h.clearPendingInterrupt(sid)
+			markStepBoundary()
 			if opts.OnToolUse != nil {
 				opts.OnToolUse(d.Name)
 			}
 		case "session.step.ended":
 			sawTurnActivity = true
 			h.clearPendingInterrupt(sid)
+			markStepBoundary()
 			usage.CostUSD += d.Cost
 			if p := strings.TrimSpace(d.ProviderID); p != "" {
 				partial.Provider = p
@@ -582,7 +612,7 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 			}
 		case "session.execution.failed":
 			h.clearPendingInterrupt(sid)
-			partial.Text = strings.Join(texts, "\n")
+			partial.Text = finalText()
 			msg := "unknown error"
 			if d.Error != nil && d.Error.Message != "" {
 				msg = d.Error.Message
@@ -592,7 +622,7 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 			if ctx.Err() == nil && !sawTurnActivity && h.consumePendingInterrupt(sid) {
 				return nil, nil, false
 			}
-			partial.Text = strings.Join(texts, "\n")
+			partial.Text = finalText()
 			return partial, fmt.Errorf("bot %q interrupted", bot.ID), true
 		case "session.execution.succeeded":
 			h.clearPendingInterrupt(sid)
@@ -619,7 +649,7 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 			return r, e, true
 		}
 		if srv.isDown() {
-			partial.Text = strings.Join(texts, "\n")
+			partial.Text = finalText()
 			return partial, fmt.Errorf("opencode server stopped for bot %q", bot.ID), true
 		}
 		statusCtx, statusCancel := context.WithTimeout(ctx, 5*time.Second)
@@ -629,11 +659,11 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 			return nil, nil, false
 		}
 		if code == http.StatusNotFound {
-			partial.Text = strings.Join(texts, "\n")
+			partial.Text = finalText()
 			return partial, fmt.Errorf("opencode session %q lost after event stream disconnect", sid), true
 		}
 		if err != nil && code == 0 {
-			partial.Text = strings.Join(texts, "\n")
+			partial.Text = finalText()
 			return partial, fmt.Errorf("opencode server unreachable for bot %q: %w", bot.ID, err), true
 		}
 		if err != nil || len(raw) == 0 {
@@ -643,7 +673,7 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 		switch state {
 		case "failed":
 			h.clearPendingInterrupt(sid)
-			partial.Text = strings.Join(texts, "\n")
+			partial.Text = finalText()
 			if errMsg == "" {
 				errMsg = "unknown error"
 			}
@@ -652,7 +682,7 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 			if ctx.Err() == nil && !sawTurnActivity && h.consumePendingInterrupt(sid) {
 				return nil, nil, false
 			}
-			partial.Text = strings.Join(texts, "\n")
+			partial.Text = finalText()
 			return partial, fmt.Errorf("bot %q interrupted", bot.ID), true
 		case "idle":
 			if r, e, done := drainBuffered(); done {
@@ -673,21 +703,23 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 					return nil, nil, false
 				}
 				texts = []string{fetched.text}
+				stepSealed = false
 				applyFetchedOpenCodeMeta(partial, &usage, fetched)
 				h.clearPendingInterrupt(sid)
 				return finishSuccess(), nil, true
 			}
 			if fetchedOK && fetched.text != "" {
 				texts = []string{fetched.text}
+				stepSealed = false
 				applyFetchedOpenCodeMeta(partial, &usage, fetched)
 				h.clearPendingInterrupt(sid)
 				return finishSuccess(), nil, true
 			}
-			if len(texts) > 0 {
+			if finalText() != "" {
 				h.clearPendingInterrupt(sid)
 				return finishSuccess(), nil, true
 			}
-			partial.Text = strings.Join(texts, "\n")
+			partial.Text = finalText()
 			return partial, fmt.Errorf("opencode turn for bot %q lost final output after event stream disconnect", bot.ID), true
 		default:
 			return nil, nil, false
@@ -699,13 +731,13 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 		case <-srv.down:
 			cancelAllForms()
 			cancelAllPerms()
-			partial.Text = strings.Join(texts, "\n")
+			partial.Text = finalText()
 			return partial, fmt.Errorf("opencode server stopped for bot %q", bot.ID)
 
 		case <-ctx.Done():
 			cancelAllForms()
 			cancelAllPerms()
-			partial.Text = strings.Join(texts, "\n")
+			partial.Text = finalText()
 			ictx, icancel := context.WithTimeout(context.Background(), 5*time.Second)
 			_, _ = api.do(ictx, http.MethodPost, "/api/session/"+sid+"/interrupt", nil, nil)
 			icancel()
