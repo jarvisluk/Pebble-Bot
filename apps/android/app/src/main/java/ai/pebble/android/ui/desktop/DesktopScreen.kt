@@ -182,9 +182,11 @@ fun DesktopScreen(
 
     var fallbackBitmap by remember { mutableStateOf<ImageBitmap?>(router.desktopStream.cachedFallback(target)?.first) }
     var frameFps by remember { mutableIntStateOf(0) }
+    var frameBitrateKbps by remember { mutableIntStateOf(0) }
     var streamMeta by remember { mutableStateOf<DesktopStreamMeta?>(router.desktopStream.cachedFallback(target)?.second) }
     var streamConnected by remember { mutableStateOf(false) }
     var streamFps by remember { mutableIntStateOf(0) }
+    var streamBitrateKbps by remember { mutableIntStateOf(0) }
     var activeCodecLabel by remember { mutableStateOf("") }
     var legacyInputError by remember { mutableStateOf("") }
     var legacyInputErrorCode by remember { mutableStateOf("") }
@@ -302,8 +304,10 @@ fun DesktopScreen(
         val cached = router.desktopStream.cachedFallback(next)
         fallbackBitmap = cached?.first
         frameFps = 0
+        frameBitrateKbps = 0
         streamConnected = false
         streamFps = 0
+        streamBitrateKbps = 0
         activeCodecLabel = ""
         legacyInputError = ""
         legacyInputErrorCode = ""
@@ -467,23 +471,26 @@ fun DesktopScreen(
         }
         val pollAttemptId = fsmSnap.attemptId
         var windowFrames = 0
+        var windowBytes = 0L
         var fpsWindowStartMs = SystemClock.elapsedRealtime()
         while (isActive && streaming && activeKind == StageKind.DESKTOP && isStarted && fsm.currentState == DesktopSessionState.DegradedPolling) {
             val t0 = SystemClock.elapsedRealtime()
             var sleepMs = 350L
             runCatching {
                 val fr = store.fetchDesktopFrame(target)
-                val bmp = withContext(Dispatchers.IO) {
+                val decoded = withContext(Dispatchers.IO) {
                     if (fr.jpegBase64.isEmpty()) return@withContext null
                     val raw = Base64.decode(fr.jpegBase64, Base64.DEFAULT)
-                    BitmapFactory.decodeByteArray(raw, 0, raw.size)?.asImageBitmap()
+                    val img = BitmapFactory.decodeByteArray(raw, 0, raw.size)?.asImageBitmap() ?: return@withContext null
+                    img to raw.size
                 }
-                fr to bmp
-            }.onSuccess { (fr, bmp) ->
+                fr to decoded
+            }.onSuccess { (fr, decoded) ->
                 if (!isActive || !streaming || activeKind != StageKind.DESKTOP || !isStarted || fsm.currentState != DesktopSessionState.DegradedPolling) {
                     return@onSuccess
                 }
-                if (bmp != null) {
+                if (decoded != null) {
+                    val (bmp, byteLen) = decoded
                     val iw = (fr.imageWidth ?: 0.0).let { if (it > 0) it else bmp.width.toDouble() }
                     val ih = (fr.imageHeight ?: 0.0).let { if (it > 0) it else bmp.height.toDouble() }
                     val nextMeta = DesktopStreamMeta(
@@ -494,18 +501,21 @@ fun DesktopScreen(
                         logicalWidth = (fr.logicalWidth ?: 0.0).let { if (it > 0) it else 1440.0 },
                         logicalHeight = (fr.logicalHeight ?: 0.0).let { if (it > 0) it else 900.0 },
                         preset = "frame",
-                        bitrateKbps = 0,
+                        bitrateKbps = frameBitrateKbps,
                     )
                     streamMeta = nextMeta
                     fallbackBitmap = bmp
                     router.desktopStream.cacheFallbackFrame(target, bmp, nextMeta)
                     syncFsm(fsm.onFrameRendered(pollAttemptId, SystemClock.elapsedRealtime()))
                     windowFrames += 1
+                    windowBytes += byteLen.toLong()
                     val now = SystemClock.elapsedRealtime()
                     val elapsedWin = now - fpsWindowStartMs
                     if (elapsedWin >= 1000L) {
                         frameFps = maxOf(1, (windowFrames * 1000L / elapsedWin).toInt())
+                        frameBitrateKbps = ((windowBytes * 8L) / elapsedWin).toInt()
                         windowFrames = 0
+                        windowBytes = 0L
                         fpsWindowStartMs = now
                     }
                 }
@@ -1238,6 +1248,9 @@ fun DesktopScreen(
                                     fallbackBitmap = fallbackBitmap,
                                     streamMeta = effectiveMeta,
                                     streamConnected = streamConnected,
+                                    streamFps = if (fsmSnap.tier == DesktopTransportTier.DEGRADED_POLLING) frameFps else streamFps,
+                                    streamBitrateKbps = if (fsmSnap.tier == DesktopTransportTier.DEGRADED_POLLING) frameBitrateKbps else streamBitrateKbps,
+                                    activeCodecLabel = activeCodecLabel,
                                     controlConnected = controlClient.connected,
                                     controlWarningCode = effectiveWarnCode,
                                     controlWarningMessage = effectiveWarnMsg,
@@ -1300,9 +1313,10 @@ fun DesktopScreen(
                                         syncFsm(fsm.onFrameRendered(frameAttemptId, SystemClock.elapsedRealtime()))
                                     },
                                     onMeta = { streamMeta = it },
-                                    onStreamStatus = { conn, fps ->
+                                    onStreamStatus = { conn, fps, kbps ->
                                         streamConnected = conn
                                         streamFps = fps
+                                        streamBitrateKbps = kbps
                                     },
                                     onStreamError = { errAttemptId, code, msg, preFirstFrame ->
                                         val now = SystemClock.elapsedRealtime()

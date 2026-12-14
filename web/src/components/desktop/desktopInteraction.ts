@@ -135,3 +135,73 @@ export function extractShortcutKeyDelta(
   }
   return null;
 }
+
+export type TwoFingerGestureKind = 'pending' | 'pinch' | 'scroll';
+export type SingleFingerMoveAction = 'viewport_pan' | 'mouse_drag' | 'ignore';
+
+export const TWO_FINGER_PINCH_THRESHOLD_PX = 14;
+export const TWO_FINGER_SCROLL_THRESHOLD_PX = 10;
+export const TWO_FINGER_RIGHT_CLICK_MAX_MS = 400;
+export const LONG_PRESS_DRAG_DELAY_MS = 400;
+export const TWO_FINGER_WHEEL_SCALE = 1.8;
+export const TWO_FINGER_MAX_WHEEL_DELTA = 120;
+
+export function classifyTwoFingerGesture(
+  distChange: number,
+  panTotal: number,
+  pinchThreshold = TWO_FINGER_PINCH_THRESHOLD_PX,
+  scrollThreshold = TWO_FINGER_SCROLL_THRESHOLD_PX
+): TwoFingerGestureKind {
+  if (distChange >= pinchThreshold && distChange > panTotal * 0.75) {
+    return 'pinch';
+  }
+  if (panTotal >= scrollThreshold) {
+    return 'scroll';
+  }
+  return 'pending';
+}
+
+export function isTwoFingerRightClickTap(durationMs: number): boolean {
+  return durationMs >= 0 && durationMs <= TWO_FINGER_RIGHT_CLICK_MAX_MS;
+}
+
+export function computeTwoFingerWheelDelta(
+  panDx: number,
+  panDy: number,
+  scaleFactor = TWO_FINGER_WHEEL_SCALE,
+  maxAbs = TWO_FINGER_MAX_WHEEL_DELTA
+): { dx: number; dy: number } {
+  const clamp = (v: number) => Math.max(-maxAbs, Math.min(maxAbs, v));
+  return {
+    dx: clamp(-panDx * scaleFactor),
+    dy: clamp(-panDy * scaleFactor),
+  };
+}
+
+export function classifySingleFingerDirectMove(
+  isZoomed: boolean,
+  readOnly: boolean,
+  longPressDragActive: boolean
+): SingleFingerMoveAction {
+  if (longPressDragActive) {
+    return readOnly ? 'ignore' : 'mouse_drag';
+  }
+  if (isZoomed) {
+    return 'viewport_pan';
+  }
+  return readOnly ? 'ignore' : 'mouse_drag';
+}
+
+export function formatDesktopFps(fps: number, live: boolean): string {
+  if (!live) return '—';
+  return `${Math.max(0, Math.round(fps))} fps`;
+}
+
+export function formatDesktopBitrate(kbps: number, live: boolean): string {
+  if (!live) return '—';
+  const clamped = Math.max(0, Math.round(kbps));
+  if (clamped >= 1000) {
+    return `${(clamped / 1000).toFixed(1)} Mbps`;
+  }
+  return `${clamped} kbps`;
+}

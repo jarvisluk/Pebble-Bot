@@ -32,6 +32,8 @@ import {
   INITIAL_STICKY_MODS,
   INITIAL_VIEWPORT,
   extractShortcutKeyDelta,
+  formatDesktopBitrate,
+  formatDesktopFps,
   hasAnyStickyModifier,
   isViewportZoomed,
   type DesktopStickyModifiers,
@@ -120,6 +122,7 @@ export const DesktopStage: React.FC<DesktopStageProps> = ({
   const [resLabel, setResLabel] = useState('—');
   const [activePreset, setActivePreset] = useState('');
   const [bitrateKbps, setBitrateKbps] = useState(0);
+  const [liveBitrateKbps, setLiveBitrateKbps] = useState(0);
   const [screen, setScreen] = useState<ScreenState>({ target: 'local', owner: 'idle' });
   const [hostStatus, setHostStatus] = useState<DesktopHostStatus | null>(null);
   const [setupBusy, setSetupBusy] = useState(false);
@@ -177,6 +180,7 @@ export const DesktopStage: React.FC<DesktopStageProps> = ({
     setViewport(INITIAL_VIEWPORT);
     viewportRef.current = INITIAL_VIEWPORT;
     setStickyMods(INITIAL_STICKY_MODS);
+    setLiveBitrateKbps(0);
     frameRef.current = null;
   }, [target]);
 
@@ -354,6 +358,7 @@ export const DesktopStage: React.FC<DesktopStageProps> = ({
     setResLabel,
     setActivePreset,
     setBitrateKbps,
+    setLiveBitrateKbps,
     setScreen,
     setHostStatus,
     setInstallCmdHint,
@@ -409,6 +414,9 @@ export const DesktopStage: React.FC<DesktopStageProps> = ({
     control,
     isV2ControlActive: control.connected && !inputReadOnly,
     readOnly: inputReadOnly,
+    onReadOnlyTap: () => {
+      if (isSelfControlTarget) setViewOnlyDialogOpen(true);
+    },
     viewportContainerRef,
     viewportRef,
     onViewportChange: setViewport,
@@ -462,28 +470,42 @@ export const DesktopStage: React.FC<DesktopStageProps> = ({
           ? 'd-dot err'
           : 'd-dot';
 
-  const statusLabel = (() => {
-    const prefix = isSelfControlTarget ? `${t('deskSelfControlViewOnlyBadge')} · ` : '';
+  const isLiveStream =
+    session.state === 'streaming' ||
+    (session.state === 'degraded_polling' && hasRenderedFrame);
+
+  const connectionStatusShort = (() => {
     switch (session.state) {
       case 'streaming':
-        return `${prefix}${codecBadge} · ${fps || 0} fps`;
+        return t('deskStatusConnected');
       case 'degraded_polling':
-        return hasRenderedFrame
-          ? `${prefix}${t('deskFrameModeLabel', { fps: fps || 0 })}`
-          : t('deskConnectingShort');
-      case 'reconnecting':
-        return t('deskStateReconnecting');
-      case 'paused':
-        return t('deskStatePaused');
-      case 'blocked_permission':
-        return t('deskBlocked');
-      case 'error':
-        return session.errorCode === 'asleep' ? t('deskSleeping') : t('deskBlocked');
+        return hasRenderedFrame ? t('deskStatusCompat') : t('deskStatusConnecting');
+      case 'connecting':
+        return t('deskStatusConnecting');
       case 'waiting_first_frame':
-        return t('deskStateWaitingFrame');
+        return t('deskStatusWaiting');
+      case 'reconnecting':
+        return t('deskStatusReconnecting');
+      case 'paused':
+        return t('deskStatusPaused');
+      case 'blocked_permission':
+        return t('deskStatusBlocked');
+      case 'error':
+        return session.errorCode === 'asleep' ? t('deskSleeping') : t('deskStatusError');
       default:
-        return t('deskConnectingShort');
+        return t('deskStatusDisconnected');
     }
+  })();
+
+  const fpsLabel = formatDesktopFps(fps, isLiveStream);
+  const bitrateLabel = formatDesktopBitrate(liveBitrateKbps, isLiveStream);
+
+  const statusLabel = (() => {
+    const prefix = isSelfControlTarget ? `${t('deskSelfControlViewOnlyBadge')} · ` : '';
+    if (isLiveStream) {
+      return `${prefix}${connectionStatusShort} · ${fpsLabel} · ${bitrateLabel}`;
+    }
+    return `${prefix}${connectionStatusShort}`;
   })();
 
   const modeDetailsLabel = (() => {
@@ -649,19 +671,15 @@ export const DesktopStage: React.FC<DesktopStageProps> = ({
             }
             tabIndex={inputReadOnly ? -1 : 0}
             data-desk-stage=""
-            {...(inputReadOnly
-              ? {
-                  onClick: () => {
-                    if (isSelfControlTarget) setViewOnlyDialogOpen(true);
-                  },
-                  onContextMenu: (e) => {
-                    if (isSelfControlTarget) {
-                      e.preventDefault();
-                      setViewOnlyDialogOpen(true);
-                    }
-                  },
-                }
-              : mediaHandlers)}
+            {...mediaHandlers}
+            onContextMenu={(e) => {
+              if (inputReadOnly && isSelfControlTarget) {
+                e.preventDefault();
+                setViewOnlyDialogOpen(true);
+                return;
+              }
+              mediaHandlers.onContextMenu(e);
+            }}
           />
         </div>
 
@@ -869,6 +887,16 @@ export const DesktopStage: React.FC<DesktopStageProps> = ({
                 </select>
               </div>
               <dl id="deskDetails" className="d-details" hidden={!detailsOpen}>
+                <dt>{t('deskInfoStatus')}</dt>
+                <dd id="ddStatus">
+                  {isSelfControlTarget
+                    ? `${t('deskSelfControlViewOnlyBadge')} · ${connectionStatusShort}`
+                    : connectionStatusShort}
+                </dd>
+                <dt>{t('deskInfoFps')}</dt>
+                <dd id="ddFps">{fpsLabel}</dd>
+                <dt>{t('deskInfoBitrate')}</dt>
+                <dd id="ddBitrate">{bitrateLabel}</dd>
                 <dt>{t('deskMode')}</dt>
                 <dd id="ddMode">{modeDetailsLabel}</dd>
                 <dt>{t('deskLatency')}</dt>
@@ -1195,21 +1223,6 @@ export const DesktopStage: React.FC<DesktopStageProps> = ({
             </div>
           </div>
           <div className="d-tools">
-            {isTouchZoomed && (
-              <button
-                type="button"
-                id="deskResetZoomBtn"
-                className="d-btn on"
-                title={t('deskResetZoom')}
-                aria-label={t('deskResetZoom')}
-                onClick={() => {
-                  viewportRef.current = INITIAL_VIEWPORT;
-                  setViewport(INITIAL_VIEWPORT);
-                }}
-              >
-                {`${Math.round(viewport.scale * 100)}%`}
-              </button>
-            )}
             {!inputReadOnly && (
               <button
                 type="button"

@@ -108,6 +108,7 @@ export interface DesktopV2VideoWsOpts {
   setResLabel: (s: string) => void;
   setActivePreset: (s: string) => void;
   setBitrateKbps: (v: number) => void;
+  setLiveBitrateKbps?: (v: number) => void;
   onOpen: (attemptId: number) => void;
   onFrameRendered: (
     attemptId: number,
@@ -156,6 +157,7 @@ export function connectDesktopV2VideoWs(
     setResLabel,
     setActivePreset,
     setBitrateKbps,
+    setLiveBitrateKbps,
     onOpen,
     onFrameRendered,
     onConnectTimeout,
@@ -193,6 +195,7 @@ export function connectDesktopV2VideoWs(
   let pendingFrames: PendingBufferedFrame[] = [];
 
   let activeFrameCount = 0;
+  let bytesInWindow = 0;
   let droppedFramesWindow = 0;
   let decodeMsSum = 0;
   let decodeMsCount = 0;
@@ -573,6 +576,8 @@ export function connectDesktopV2VideoWs(
       if (disposed || failureLatched || document.hidden) return;
       const decodedFps = activeFrameCount;
       activeFrameCount = 0;
+      const measuredBitrateKbps = Math.round((bytesInWindow * 8) / 1000);
+      bytesInWindow = 0;
       const dropped = droppedFramesWindow;
       droppedFramesWindow = 0;
       const avgDecodeMs =
@@ -580,6 +585,7 @@ export function connectDesktopV2VideoWs(
       decodeMsSum = 0;
       decodeMsCount = 0;
       setFps((prev) => (prev === decodedFps ? prev : decodedFps));
+      setLiveBitrateKbps?.(measuredBitrateKbps);
       if (hadFrame && ws.readyState === WebSocket.OPEN) {
         sendJson({
           type: 'qos_feedback',
@@ -654,6 +660,7 @@ export function connectDesktopV2VideoWs(
     }
 
     if (!(ev.data instanceof ArrayBuffer)) return;
+    bytesInWindow += ev.data.byteLength;
     if (document.hidden) return;
 
     let pkt: ReturnType<typeof parseDesktopV2Packet>;
@@ -768,6 +775,7 @@ export interface DesktopV1VideoWsOpts {
   setResLabel: (s: string) => void;
   setActivePreset: (s: string) => void;
   setBitrateKbps: (v: number) => void;
+  setLiveBitrateKbps?: (v: number) => void;
   onOpen: (attemptId: number) => void;
   onFrameRendered: (attemptId: number, codec: DesktopActiveCodec) => void;
   onConnectTimeout: (attemptId: number) => void;
@@ -804,6 +812,7 @@ export function connectDesktopV1VideoWs(
     setResLabel,
     setActivePreset,
     setBitrateKbps,
+    setLiveBitrateKbps,
     onOpen,
     onFrameRendered,
     onConnectTimeout,
@@ -832,6 +841,7 @@ export function connectDesktopV1VideoWs(
   let hadFrame = false;
   let needKeyframe = true;
   let frameCount = 0;
+  let bytesInWindow = 0;
   let tsCounter = 0;
   let streamFps = 30;
   let streamCodec: 'h264' | 'hevc' = codec;
@@ -1016,7 +1026,10 @@ export function connectDesktopV1VideoWs(
       if (disposed || failureLatched || document.hidden) return;
       const next = frameCount;
       frameCount = 0;
+      const measuredBitrateKbps = Math.round((bytesInWindow * 8) / 1000);
+      bytesInWindow = 0;
       setFps((prev) => (prev === next ? prev : next));
+      setLiveBitrateKbps?.(measuredBitrateKbps);
     }, 1000);
   };
 
@@ -1081,6 +1094,7 @@ export function connectDesktopV1VideoWs(
     }
 
     if (!(ev.data instanceof ArrayBuffer) || document.hidden) return;
+    bytesInWindow += ev.data.byteLength;
     const bytes = new Uint8Array(ev.data);
     if (bytes.length < 2) return;
     const kind = bytes[0];

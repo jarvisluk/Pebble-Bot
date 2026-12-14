@@ -121,6 +121,112 @@ struct DesktopViewportState: Equatable, Sendable {
             y: cy + (point.y - cy) * scale + offset.height
         )
     }
+
+    func ensuringVisible(screenPoint: CGPoint, boxSize: CGSize, imageSize: CGSize? = nil, margin: CGFloat? = nil) -> DesktopViewportState {
+        guard isZoomed, boxSize.width > 0, boxSize.height > 0 else { return self }
+        let pad = margin ?? min(48, min(boxSize.width, boxSize.height) * 0.12)
+        var dx: CGFloat = 0
+        var dy: CGFloat = 0
+        if screenPoint.x < pad {
+            dx = pad - screenPoint.x
+        } else if screenPoint.x > boxSize.width - pad {
+            dx = (boxSize.width - pad) - screenPoint.x
+        }
+        if screenPoint.y < pad {
+            dy = pad - screenPoint.y
+        } else if screenPoint.y > boxSize.height - pad {
+            dy = (boxSize.height - pad) - screenPoint.y
+        }
+        if dx == 0 && dy == 0 {
+            return self
+        }
+        return applyingPan(delta: CGSize(width: dx, height: dy), boxSize: boxSize, imageSize: imageSize)
+    }
+}
+
+enum DesktopTwoFingerGestureKind: Equatable, Sendable {
+    case pending
+    case pinch
+    case scroll
+}
+
+enum DesktopTwoFingerGesture {
+    static let pinchThreshold: CGFloat = 14
+    static let scrollThreshold: CGFloat = 10
+    static let rightClickMaxDuration: TimeInterval = 0.40
+    static let wheelScaleFactor: Double = 1.8
+    static let maxWheelDelta: Double = 120
+
+    static func classify(
+        distChange: CGFloat,
+        panTotal: CGFloat,
+        pinchThreshold: CGFloat = Self.pinchThreshold,
+        scrollThreshold: CGFloat = Self.scrollThreshold
+    ) -> DesktopTwoFingerGestureKind {
+        if distChange >= pinchThreshold && distChange > panTotal * 0.75 {
+            return .pinch
+        }
+        if panTotal >= scrollThreshold {
+            return .scroll
+        }
+        return .pending
+    }
+
+    static func isRightClickTap(duration: TimeInterval) -> Bool {
+        duration >= 0 && duration <= rightClickMaxDuration
+    }
+
+    static func wheelDelta(
+        panDx: CGFloat,
+        panDy: CGFloat,
+        scaleFactor: Double = Self.wheelScaleFactor,
+        maxAbs: Double = Self.maxWheelDelta
+    ) -> (dx: Double, dy: Double) {
+        let dx = min(max(-Double(panDx) * scaleFactor, -maxAbs), maxAbs)
+        let dy = min(max(-Double(panDy) * scaleFactor, -maxAbs), maxAbs)
+        return (dx, dy)
+    }
+}
+
+enum DesktopSingleFingerMoveAction: Equatable, Sendable {
+    case viewportPan
+    case mouseDrag
+    case ignore
+}
+
+enum DesktopSingleFingerGesture {
+    static let longPressDragDelay: TimeInterval = 0.40
+
+    static func classifyDirectMove(
+        isZoomed: Bool,
+        readOnly: Bool,
+        longPressDragActive: Bool
+    ) -> DesktopSingleFingerMoveAction {
+        if longPressDragActive {
+            return readOnly ? .ignore : .mouseDrag
+        }
+        if isZoomed {
+            return .viewportPan
+        }
+        return readOnly ? .ignore : .mouseDrag
+    }
+}
+
+enum DesktopTelemetryFormat {
+    static func fpsText(_ fps: Int, live: Bool) -> String {
+        guard live else { return "—" }
+        return "\(max(0, fps)) fps"
+    }
+
+    static func bitrateText(kbps: Int, live: Bool) -> String {
+        guard live else { return "—" }
+        let clamped = max(0, kbps)
+        if clamped >= 1000 {
+            let mbps = Double(clamped) / 1000.0
+            return String(format: "%.1f Mbps", mbps)
+        }
+        return "\(clamped) kbps"
+    }
 }
 
 struct DesktopVirtualCursorState: Equatable, Sendable {

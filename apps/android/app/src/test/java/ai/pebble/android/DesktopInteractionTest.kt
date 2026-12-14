@@ -3,7 +3,12 @@ package ai.pebble.android
 import ai.pebble.android.ui.desktop.DesktopControlMessage
 import ai.pebble.android.ui.desktop.DesktopDoubleTapTracker
 import ai.pebble.android.ui.desktop.DesktopLandscapeFullscreenState
+import ai.pebble.android.ui.desktop.DesktopSingleFingerGesture
+import ai.pebble.android.ui.desktop.DesktopSingleFingerMoveAction
 import ai.pebble.android.ui.desktop.DesktopStickyModifiers
+import ai.pebble.android.ui.desktop.DesktopTelemetryFormat
+import ai.pebble.android.ui.desktop.DesktopTwoFingerGesture
+import ai.pebble.android.ui.desktop.DesktopTwoFingerGestureKind
 import ai.pebble.android.ui.desktop.DesktopViewportState
 import ai.pebble.android.ui.desktop.DesktopVirtualCursorState
 import ai.pebble.android.ui.desktop.parseControlTextMessage
@@ -159,5 +164,65 @@ class DesktopInteractionTest {
 
         assertFalse(isCompactViewport(834f, 1210f))
         assertFalse(isCompactLandscapeViewport(834f, 1210f))
+    }
+
+    @Test
+    fun twoFingerGesturesDisambiguateScrollPinchAndRightClick() {
+        assertEquals(DesktopTwoFingerGestureKind.PENDING, DesktopTwoFingerGesture.classify(4f, 5f))
+        assertEquals(DesktopTwoFingerGestureKind.SCROLL, DesktopTwoFingerGesture.classify(3f, 14f))
+        assertEquals(DesktopTwoFingerGestureKind.PINCH, DesktopTwoFingerGesture.classify(18f, 6f))
+        assertEquals(DesktopTwoFingerGestureKind.SCROLL, DesktopTwoFingerGesture.classify(14f, 30f))
+
+        assertTrue(DesktopTwoFingerGesture.isRightClickTap(180L))
+        assertTrue(DesktopTwoFingerGesture.isRightClickTap(400L))
+        assertFalse(DesktopTwoFingerGesture.isRightClickTap(450L))
+
+        val (dxUp, dyUp) = DesktopTwoFingerGesture.wheelDelta(panDxDp = -10f, panDyDp = -20f)
+        assertTrue(dxUp > 0.0)
+        assertTrue(dyUp > 0.0)
+        val (_, dyClamped) = DesktopTwoFingerGesture.wheelDelta(panDxDp = 0f, panDyDp = -500f)
+        assertEquals(120.0, dyClamped, 0.001)
+    }
+
+    @Test
+    fun singleFingerMovePansWhenZoomedAndDragsAfterLongPress() {
+        assertEquals(
+            DesktopSingleFingerMoveAction.VIEWPORT_PAN,
+            DesktopSingleFingerGesture.classifyDirectMove(isZoomed = true, readOnly = false, longPressDragActive = false),
+        )
+        assertEquals(
+            DesktopSingleFingerMoveAction.VIEWPORT_PAN,
+            DesktopSingleFingerGesture.classifyDirectMove(isZoomed = true, readOnly = true, longPressDragActive = false),
+        )
+        assertEquals(
+            DesktopSingleFingerMoveAction.MOUSE_DRAG,
+            DesktopSingleFingerGesture.classifyDirectMove(isZoomed = true, readOnly = false, longPressDragActive = true),
+        )
+        assertEquals(
+            DesktopSingleFingerMoveAction.MOUSE_DRAG,
+            DesktopSingleFingerGesture.classifyDirectMove(isZoomed = false, readOnly = false, longPressDragActive = false),
+        )
+        assertEquals(
+            DesktopSingleFingerMoveAction.IGNORE,
+            DesktopSingleFingerGesture.classifyDirectMove(isZoomed = false, readOnly = true, longPressDragActive = false),
+        )
+    }
+
+    @Test
+    fun viewportEnsuringVisiblePansZoomedCanvasTowardEdgeCursor() {
+        val zoomed = DesktopViewportState(scale = 2f, offsetX = 0f, offsetY = 0f)
+        val shifted = zoomed.ensuringVisible(Offset(390f, 300f), boxW = 400f, boxH = 600f, margin = 40f)
+        assertTrue(shifted.offsetX < 0f)
+        assertEquals(0f, shifted.offsetY, 0.01f)
+    }
+
+    @Test
+    fun telemetryFormatsFpsAndBitrate() {
+        assertEquals("—", DesktopTelemetryFormat.fpsText(60, live = false))
+        assertEquals("60 fps", DesktopTelemetryFormat.fpsText(60, live = true))
+        assertEquals("—", DesktopTelemetryFormat.bitrateText(2400, live = false))
+        assertEquals("0 kbps", DesktopTelemetryFormat.bitrateText(0, live = true))
+        assertEquals("480 kbps", DesktopTelemetryFormat.bitrateText(480, live = true))
+        assertEquals("2.4 Mbps", DesktopTelemetryFormat.bitrateText(2400, live = true))
     }
 }
