@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/url"
 	"sort"
 	"strings"
 	"time"
@@ -89,9 +90,10 @@ func (s *HTTPServer) handleSettings(w http.ResponseWriter, r *http.Request) {
 	defaultModel, defaultModels := s.hub.DefaultModelsSnapshot()
 	deskHarness, deskModel := s.hub.DesktopWorkerSnapshot()
 	harnesses := s.hub.Harnesses(ctx)
+	harnesses = s.enrichHarnessesWithMesh(ctx, harnesses)
 	installedIDs := []string{}
 	for _, hi := range harnesses {
-		if hi.Installed {
+		if hi.Installed || len(hi.MeshInstalledPeers) > 0 {
 			installedIDs = append(installedIDs, hi.ID)
 		}
 	}
@@ -488,6 +490,22 @@ func (s *HTTPServer) handleHarnessInstallStart(w http.ResponseWriter, r *http.Re
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid harness id"})
 		return
 	}
+	peerID, isRemote, ok := s.resolveRemotePeerID(w, r)
+	if !ok {
+		return
+	}
+	if isRemote {
+		ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+		defer cancel()
+		var task harness.SetupTask
+		ep := "/api/harnesses/" + url.PathEscape(kind) + "/install"
+		if err := s.callPeerJSON(ctx, peerID, http.MethodPost, ep, map[string]any{}, &task); err != nil {
+			writePeerProxyError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, task)
+		return
+	}
 	task, err := harness.StartInstall(kind)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
@@ -502,6 +520,22 @@ func (s *HTTPServer) handleHarnessInstallStatus(w http.ResponseWriter, r *http.R
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid harness id"})
 		return
 	}
+	peerID, isRemote, ok := s.resolveRemotePeerID(w, r)
+	if !ok {
+		return
+	}
+	if isRemote {
+		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+		defer cancel()
+		var task harness.SetupTask
+		ep := "/api/harnesses/" + url.PathEscape(kind) + "/install"
+		if err := s.callPeerJSON(ctx, peerID, http.MethodGet, ep, nil, &task); err != nil {
+			writePeerProxyError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, task)
+		return
+	}
 	writeJSON(w, http.StatusOK, harness.GetInstallStatus(kind))
 }
 
@@ -511,7 +545,24 @@ func (s *HTTPServer) handleHarnessLoginStart(w http.ResponseWriter, r *http.Requ
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid harness id"})
 		return
 	}
-	task, err := harness.StartLogin(kind)
+	peerID, isRemote, ok := s.resolveRemotePeerID(w, r)
+	if !ok {
+		return
+	}
+	if isRemote {
+		ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+		defer cancel()
+		var task harness.SetupTask
+		ep := "/api/harnesses/" + url.PathEscape(kind) + "/login?headless=1"
+		if err := s.callPeerJSON(ctx, peerID, http.MethodPost, ep, map[string]any{}, &task); err != nil {
+			writePeerProxyError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, task)
+		return
+	}
+	headless := r.URL.Query().Get("headless") == "1" || isPeerForwardedRequest(r)
+	task, err := harness.StartLoginWithOptions(kind, harness.LoginOptions{NoOpenBrowser: headless})
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
@@ -525,6 +576,22 @@ func (s *HTTPServer) handleHarnessLoginStatus(w http.ResponseWriter, r *http.Req
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid harness id"})
 		return
 	}
+	peerID, isRemote, ok := s.resolveRemotePeerID(w, r)
+	if !ok {
+		return
+	}
+	if isRemote {
+		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+		defer cancel()
+		var task harness.SetupTask
+		ep := "/api/harnesses/" + url.PathEscape(kind) + "/login"
+		if err := s.callPeerJSON(ctx, peerID, http.MethodGet, ep, nil, &task); err != nil {
+			writePeerProxyError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, task)
+		return
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
 	writeJSON(w, http.StatusOK, harness.GetLoginStatus(ctx, kind))
@@ -533,8 +600,36 @@ func (s *HTTPServer) handleHarnessLoginStatus(w http.ResponseWriter, r *http.Req
 func (s *HTTPServer) handleModels(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
-	kind := r.URL.Query().Get("harness")
+	kind := strings.TrimSpace(r.URL.Query().Get("harness"))
+	peerID, isRemote, ok := s.resolveRemotePeerID(w, r)
+	if !ok {
+		return
+	}
+	if isRemote {
+		models, names, err := s.fetchPeerModels(ctx, peerID, kind)
+		if err != nil {
+			writePeerProxyError(w, err)
+			return
+		}
+		resp := map[string]any{"models": models}
+		if len(names) > 0 {
+			resp["modelNames"] = names
+		}
+		writeJSON(w, http.StatusOK, resp)
+		return
+	}
 	models, err := s.hub.Models(ctx, kind)
+	var names map[string]string
+	if err == nil {
+		names = s.hub.ModelDisplayNames(ctx, kind)
+	}
+	if (err != nil || len(models) == 0) && !isPeerForwardedRequest(r) && kind != "" {
+		if peerModels, peerNames, found := s.fetchModelsFromEligiblePeer(ctx, kind); found {
+			models = peerModels
+			names = peerNames
+			err = nil
+		}
+	}
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
@@ -543,7 +638,7 @@ func (s *HTTPServer) handleModels(w http.ResponseWriter, r *http.Request) {
 		models = []string{}
 	}
 	resp := map[string]any{"models": models}
-	if names := s.hub.ModelDisplayNames(ctx, kind); len(names) > 0 {
+	if len(names) > 0 {
 		resp["modelNames"] = names
 	}
 	writeJSON(w, http.StatusOK, resp)

@@ -8,18 +8,18 @@ func harnessDisplayLabel(_ h: HarnessInfo, hub: HubStore) -> String {
 func orderedGlobalHarnesses(harnesses: [HarnessInfo], defaultHarness: String, models: [String: [String]]) -> [HarnessInfo] {
     var seen: Set<String> = []
     var out: [HarnessInfo] = []
-    let anyInstalled = harnesses.contains { $0.installed == true }
+    let anyInstalled = harnesses.contains { $0.isAvailableInMesh }
     func appendIfNeeded(_ h: HarnessInfo) {
         guard seen.insert(h.id).inserted else { return }
         out.append(h)
     }
-    if let def = harnesses.first(where: { $0.id == defaultHarness }), !anyInstalled || def.installed == true {
+    if let def = harnesses.first(where: { $0.id == defaultHarness }), !anyInstalled || def.isAvailableInMesh {
         appendIfNeeded(def)
     }
-    for h in harnesses where !anyInstalled || h.installed == true {
+    for h in harnesses where !anyInstalled || h.isAvailableInMesh {
         appendIfNeeded(h)
     }
-    for h in harnesses where !anyInstalled || (h.installed == true && !(models[h.id] ?? []).isEmpty) {
+    for h in harnesses where !anyInstalled || (h.isAvailableInMesh && !(models[h.id] ?? []).isEmpty) {
         appendIfNeeded(h)
     }
     return out
@@ -33,7 +33,7 @@ func settingsHarnessList(from hub: HubStore) -> [HarnessInfo] {
 
 @MainActor
 func installedHarnessList(from hub: HubStore) -> [HarnessInfo] {
-    (hub.settings?.harnesses ?? []).filter { $0.installed == true }
+    (hub.settings?.harnesses ?? []).filter { $0.isAvailableInMesh }
 }
 
 @MainActor
@@ -48,7 +48,7 @@ func harnessLabelForSelection(_ id: String, from hub: HubStore) -> String {
     if id.isEmpty { return hub.t("notInstalled") }
     let h = hub.settings?.harnesses?.first(where: { $0.id == id })
     let title = h?.title ?? id
-    return h?.installed == true ? title : "\(title) (\(hub.t("notInstalled")))"
+    return h?.isAvailableInMesh == true ? title : "\(title) (\(hub.t("notInstalled")))"
 }
 
 @MainActor

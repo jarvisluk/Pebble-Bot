@@ -88,13 +88,13 @@ fun settingsHarnessList(store: PebbleStore): List<HarnessInfo> {
 }
 
 fun installedHarnessList(store: PebbleStore): List<HarnessInfo> =
-    store.settings?.harnesses.orEmpty().filter { it.installed == true }
+    store.settings?.harnesses.orEmpty().filter { it.isAvailableInMesh }
 
 fun harnessLabelForSelection(id: String, store: PebbleStore): String {
     if (id.isEmpty()) return store.t("notInstalled")
     val h = store.settings?.harnesses?.firstOrNull { it.id == id }
     val title = h?.title ?: id
-    return if (h?.installed == true) title else "$title (${store.t("notInstalled")})"
+    return if (h?.isAvailableInMesh == true) title else "$title (${store.t("notInstalled")})"
 }
 
 fun harnessDisplayLabel(h: HarnessInfo, store: PebbleStore): String = h.title
@@ -111,13 +111,13 @@ fun orderedGlobalHarnesses(
     models: Map<String, List<String>>,
 ): List<HarnessInfo> = buildList {
     val seen = mutableSetOf<String>()
-    val anyInstalled = harnesses.any { it.installed == true }
+    val anyInstalled = harnesses.any { it.isAvailableInMesh }
     fun addUnique(h: HarnessInfo) {
         if (seen.add(h.id)) add(h)
     }
-    harnesses.firstOrNull { it.id == defaultHarness && (!anyInstalled || it.installed == true) }?.let(::addUnique)
-    harnesses.filter { !anyInstalled || it.installed == true }.forEach(::addUnique)
-    harnesses.filter { !anyInstalled || (it.installed == true && !models[it.id].isNullOrEmpty()) }.forEach(::addUnique)
+    harnesses.firstOrNull { it.id == defaultHarness && (!anyInstalled || it.isAvailableInMesh) }?.let(::addUnique)
+    harnesses.filter { !anyInstalled || it.isAvailableInMesh }.forEach(::addUnique)
+    harnesses.filter { !anyInstalled || (it.isAvailableInMesh && !models[it.id].isNullOrEmpty()) }.forEach(::addUnique)
 }
 
 val MEMORY_KINDS = listOf(

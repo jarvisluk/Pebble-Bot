@@ -1,24 +1,14 @@
 package ai.pebble.android.ui.settings
 
-import android.content.Intent
-import android.net.Uri
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -37,7 +27,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -45,14 +34,12 @@ import androidx.compose.ui.unit.dp
 import ai.pebble.android.data.BotStatus
 import ai.pebble.android.data.CANONICAL_PERMISSION_MODES
 import ai.pebble.android.data.PebbleStore
-import ai.pebble.android.data.SetupTaskStatus
 import ai.pebble.android.data.errText
 import ai.pebble.android.data.normalizePermissionMode
 import ai.pebble.android.data.resolveDefaultModel
 import ai.pebble.android.ui.nav.PebbleRouter
 import ai.pebble.android.ui.theme.BotAvatar
 import ai.pebble.android.ui.theme.CardDivider
-import ai.pebble.android.ui.theme.LoadingContent
 import ai.pebble.android.ui.theme.LocalPalette
 import ai.pebble.android.ui.theme.MonoFont
 import ai.pebble.android.ui.theme.PebbleDimens
@@ -61,11 +48,6 @@ import ai.pebble.android.ui.theme.PebbleIcons
 import ai.pebble.android.ui.theme.SectionCard
 import ai.pebble.android.ui.theme.SectionFooter
 import ai.pebble.android.ui.theme.SectionHeader
-import ai.pebble.android.ui.theme.TagPill
-import ai.pebble.android.ui.theme.copyToClipboard
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 private data class BotModelDraft(val harness: String, val model: String)
@@ -79,10 +61,8 @@ fun ModelsSettingsTab(
     onSaved: (String) -> Unit,
 ) {
     val p = LocalPalette.current
-    val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    val harnesses = settingsHarnessList(store)
     val installedHarnesses = installedHarnessList(store)
     fun currentBaseDefaultHarness(): String {
         val primary = installedHarnessList(store).firstOrNull()?.id.orEmpty()
@@ -119,14 +99,6 @@ fun ModelsSettingsTab(
     val drafts = remember { mutableStateMapOf<String, BotModelDraft>() }
     var touchedBots by remember { mutableStateOf(setOf<String>()) }
     var loadingModelsFor by remember { mutableStateOf(setOf<String>()) }
-
-    var moreEnginesOpen by remember { mutableStateOf(false) }
-    var expandedInstall by remember { mutableStateOf(setOf<String>()) }
-    val installTasks = remember { mutableStateMapOf<String, SetupTaskStatus>() }
-    val loginTasks = remember { mutableStateMapOf<String, SetupTaskStatus>() }
-    val pollJobs = remember { mutableMapOf<String, Job>() }
-    var copiedKey by remember { mutableStateOf("") }
-    var busy by remember { mutableStateOf("") }
 
     fun origModel(b: BotStatus): String =
         (if (b.modelInherited == true) "" else b.model.orEmpty()).trim()
@@ -244,87 +216,6 @@ fun ModelsSettingsTab(
         }
     }
 
-    fun runOp(key: String, failKey: String, op: suspend () -> String?) {
-        onError("")
-        onSaved("")
-        busy = key
-        scope.launch {
-            try {
-                op()?.let(onSaved)
-            } catch (e: Throwable) {
-                onError(errText(e, store.t(failKey)))
-            } finally {
-                busy = ""
-            }
-        }
-    }
-
-    fun startHarnessLogin(id: String) {
-        onError("")
-        onSaved("")
-        pollJobs["login:$id"]?.cancel()
-        pollJobs["login:$id"] = scope.launch {
-            try {
-                var st = store.startHarnessLogin(id)
-                loginTasks[id] = st
-                st.loginUrl?.takeIf { it.isNotEmpty() }?.let { url ->
-                    ai.pebble.android.data.openExternalHttpUrl(context, url)
-                }
-                while (st.state == "running" && st.authStatus != "ready") {
-                    delay(1400)
-                    st = store.getHarnessLoginStatus(id)
-                    loginTasks[id] = st
-                }
-                if (st.state == "done" || st.authStatus == "ready") {
-                    store.resetModelsCache()
-                    runCatching { store.loadSettings(fresh = true) }
-                    preloadAllModels(force = true)
-                    onSaved(store.t("engineLoginConfirmed"))
-                } else if (st.state == "error" && !st.error.isNullOrEmpty()) {
-                    onError(st.error)
-                }
-            } catch (e: Throwable) {
-                if (e !is CancellationException) {
-                    onError(errText(e, store.t("opFailed")))
-                }
-            }
-        }
-    }
-
-    fun startHarnessInstall(id: String) {
-        onError("")
-        onSaved("")
-        pollJobs["install:$id"]?.cancel()
-        pollJobs["install:$id"] = scope.launch {
-            try {
-                var st = store.startHarnessInstall(id)
-                installTasks[id] = st
-                while (st.state == "running") {
-                    delay(1200)
-                    st = store.getHarnessInstallStatus(id)
-                    installTasks[id] = st
-                }
-                if (st.state == "done") {
-                    store.resetModelsCache()
-                    val fresh = store.loadSettings(fresh = true)
-                    preloadAllModels(force = true)
-                    val h = fresh.harnesses?.firstOrNull { it.id == id }
-                    onSaved(store.t("engineInstallDone", mapOf("label" to (h?.title ?: id))))
-                    if (h?.requiresLogin == true && h.authStatus == "needs_login") {
-                        startHarnessLogin(id)
-                    }
-                } else if (st.state == "error") {
-                    expandedInstall = expandedInstall + id
-                }
-            } catch (e: Throwable) {
-                if (e !is CancellationException) {
-                    expandedInstall = expandedInstall + id
-                    onError(errText(e, store.t("opFailed")))
-                }
-            }
-        }
-    }
-
     LaunchedEffect(dirty) {
         router.updateSettingsDirty(SettingsTab.MODELS, dirty)
     }
@@ -364,13 +255,9 @@ fun ModelsSettingsTab(
             },
         )
         onDispose {
-            pollJobs.values.forEach { it.cancel() }
-            pollJobs.clear()
             router.clearSettingsHandlers(SettingsTab.MODELS)
         }
     }
-
-    val uninstalledHarnesses = harnesses.filter { it.installed != true }
 
     SectionHeader(store.t("globalDefaults"))
     SectionCard {
@@ -600,257 +487,37 @@ fun ModelsSettingsTab(
         }
     }
 
-    SectionHeader(
-        title = store.t("enginesTitle"),
-        trailing = {
-            TextButton(
-                onClick = {
-                    runOp("recheck", "opFailed") {
-                        store.loadSettings(fresh = true)
-                        store.resetModelsCache()
-                        preloadAllModels(force = true)
-                        store.t("ubRecheckDone")
-                    }
-                },
-                enabled = busy != "recheck",
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-            ) {
-                LoadingContent(loading = busy == "recheck", color = p.accent) {
-                    Text(store.t("enginesRecheck"), color = p.accent, fontSize = PebbleFont.secondary)
-                }
-            }
-        },
-    )
+    SectionHeader(store.t("enginesTitle"))
     SectionCard {
         Column(
             modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            if (installedHarnesses.isEmpty()) {
-                Text(store.t("engineNoInstalled"), color = p.mute, fontSize = PebbleFont.secondary)
-            } else {
+            Text(
+                text = if (installedHarnesses.isEmpty()) {
+                    store.t("engineNoInstalled")
+                } else {
+                    installedHarnesses.joinToString(" · ") { it.title }
+                },
+                color = if (installedHarnesses.isEmpty()) p.mute else p.text,
+                fontSize = PebbleFont.body,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Text(
+                text = store.t("engineMeshOverviewIntro"),
+                color = p.text2,
+                fontSize = PebbleFont.caption,
+            )
+            OutlinedButton(
+                onClick = { router.requestSelectSettingsTab(SettingsTab.REMOTE) },
+                modifier = Modifier.heightIn(min = 48.dp),
+            ) {
                 Text(
-                    text = "${store.t("enginesInstalled")} (${installedHarnesses.size})",
-                    color = p.mute,
-                    fontSize = PebbleFont.caption,
-                    fontWeight = FontWeight.SemiBold,
+                    text = store.t("engineManageInDevices"),
+                    color = p.text,
+                    fontSize = PebbleFont.secondary,
                 )
-                installedHarnesses.forEachIndexed { idx, h ->
-                    if (idx > 0) CardDivider()
-                    val loginTask = loginTasks[h.id]
-                    val loggingIn = loginTask?.state == "running"
-                    val needsLogin = h.requiresLogin == true && h.authStatus != "ready"
-                    val authReady = h.authStatus == "ready"
-
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(7.dp)
-                                    .clip(CircleShape)
-                                    .background(if (authReady) p.sageInk else if (needsLogin) p.danger else p.mute.copy(alpha = 0.45f)),
-                            )
-                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Text(h.title, color = p.text, fontSize = PebbleFont.body, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    if (needsLogin) {
-                                        TagPill(store.t("engineNeedsLogin"), p.pink, p.pinkInk)
-                                    }
-                                }
-                                val subText = when {
-                                    !h.summary.isNullOrEmpty() -> h.summary.orEmpty()
-                                    else -> if (authReady) store.t("engineReady") else h.id
-                                }
-                                Text(
-                                    text = subText,
-                                    color = p.text2,
-                                    fontSize = PebbleFont.caption,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                                if (needsLogin) {
-                                    Button(
-                                        onClick = { startHarnessLogin(h.id) },
-                                        enabled = !loggingIn,
-                                        colors = ButtonDefaults.buttonColors(containerColor = p.accent, contentColor = p.onAccent),
-                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                                    ) {
-                                        if (loggingIn) {
-                                            CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = p.onAccent)
-                                        } else {
-                                            Text(store.t("engineLoginBtn"), fontSize = PebbleFont.secondary)
-                                        }
-                                    }
-                                }
-                            }
-
-                            if (loggingIn) {
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    if (!loginTask?.loginUrl.isNullOrEmpty()) {
-                                        OutlinedButton(
-                                            onClick = {
-                                                ai.pebble.android.data.openExternalHttpUrl(context, loginTask?.loginUrl)
-                                            },
-                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                        ) {
-                                            Text(store.t("engineOpenLogin"), fontSize = PebbleFont.secondary, color = p.text)
-                                        }
-                                    }
-                                    OutlinedButton(
-                                        onClick = {
-                                            scope.launch {
-                                                runCatching { store.getHarnessLoginStatus(h.id) }.getOrNull()?.let { st ->
-                                                    loginTasks[h.id] = st
-                                                    if (st.state == "done" || st.authStatus == "ready") {
-                                                        store.resetModelsCache()
-                                                        runCatching { store.loadSettings(fresh = true) }
-                                                        preloadAllModels(force = true)
-                                                        onSaved(store.t("engineLoginConfirmed"))
-                                                    }
-                                                }
-                                            }
-                                        },
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                    ) {
-                                        Text(store.t("engineCheckLogin"), fontSize = PebbleFont.secondary, color = p.text)
-                                    }
-                                }
-                            }
-
-                            val detailText = loginTask?.authDetail ?: h.authDetail
-                            if (!detailText.isNullOrEmpty() && (needsLogin || loginTask?.state == "error")) {
-                                Text(detailText, color = if (loginTask?.state == "error") p.danger else p.text2, fontSize = PebbleFont.caption)
-                            }
-                            if (loginTask?.state == "error" && !loginTask.error.isNullOrEmpty()) {
-                                Text(loginTask.error, color = p.danger, fontSize = PebbleFont.caption)
-                            }
-                        }
-                }
-            }
-
-            if (uninstalledHarnesses.isNotEmpty()) {
-                if (installedHarnesses.isNotEmpty()) {
-                    CardDivider()
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(PebbleDimens.rowShape)
-                            .clickable { moreEnginesOpen = !moreEnginesOpen }
-                            .padding(vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = if (moreEnginesOpen) store.t("collapse") else store.t("enginesMoreAvailable", mapOf("n" to uninstalledHarnesses.size)),
-                            color = p.accent,
-                            fontSize = PebbleFont.secondary,
-                            fontWeight = FontWeight.Medium,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Icon(painterResource(if (moreEnginesOpen) PebbleIcons.ExpandLess else PebbleIcons.ExpandMore), contentDescription = null, tint = p.mute)
-                    }
-                }
-                AnimatedVisibility(visible = installedHarnesses.isEmpty() || moreEnginesOpen) {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        uninstalledHarnesses.forEachIndexed { idx, h ->
-                            if (idx > 0) CardDivider()
-                            val task = installTasks[h.id]
-                            val installing = task?.state == "running"
-                            val cmd = h.install?.command.orEmpty().trim()
-                            val urlStr = h.install?.url.orEmpty().trim()
-                            val isExpanded = h.id in expandedInstall || task?.state == "error"
-
-                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(h.title, color = p.text, fontSize = PebbleFont.body, fontWeight = FontWeight.SemiBold)
-                                        h.summary?.takeIf { it.isNotEmpty() }?.let {
-                                            Text(it, color = p.text2, fontSize = PebbleFont.caption)
-                                        }
-                                    }
-                                    if (h.canAutoInstall == true) {
-                                        Button(
-                                            onClick = { startHarnessInstall(h.id) },
-                                            enabled = !installing,
-                                            colors = ButtonDefaults.buttonColors(containerColor = p.accent, contentColor = p.onAccent),
-                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                                        ) {
-                                            if (installing) {
-                                                CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = p.onAccent)
-                                                Spacer(Modifier.width(6.dp))
-                                                Text(store.t("engineInstalling"), fontSize = PebbleFont.secondary)
-                                            } else {
-                                                Text(store.t("engineInstallBtn"), fontSize = PebbleFont.secondary)
-                                            }
-                                        }
-                                    } else {
-                                        OutlinedButton(
-                                            onClick = {
-                                                expandedInstall = if (h.id in expandedInstall) expandedInstall - h.id else expandedInstall + h.id
-                                            },
-                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                        ) {
-                                            Text(store.t(if (isExpanded) "collapse" else "engineManualInstall"), fontSize = PebbleFont.secondary, color = p.text)
-                                        }
-                                    }
-                                }
-
-                                if (isExpanded) {
-                                    if (task?.state == "error" && !task.error.isNullOrEmpty()) {
-                                        Text(task.error, color = p.danger, fontSize = PebbleFont.caption)
-                                    }
-                                    val shownCmd = cmd.ifEmpty { store.t("engineManualHint", mapOf("name" to h.title)) }
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    ) {
-                                        Text(shownCmd, color = p.text2, fontSize = PebbleFont.caption, fontFamily = MonoFont, modifier = Modifier.weight(1f))
-                                        if (cmd.isNotEmpty()) {
-                                            OutlinedButton(
-                                                onClick = {
-                                                    copyToClipboard(context, cmd)
-                                                    copiedKey = "eng-inst-${h.id}"
-                                                    scope.launch {
-                                                        delay(1200)
-                                                        if (copiedKey == "eng-inst-${h.id}") copiedKey = ""
-                                                    }
-                                                },
-                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
-                                            ) {
-                                                Text(
-                                                    text = store.t(if (copiedKey == "eng-inst-${h.id}") "copied" else "copy"),
-                                                    fontSize = PebbleFont.caption,
-                                                    color = p.text,
-                                                )
-                                            }
-                                        }
-                                    }
-                                    if (urlStr.isNotEmpty()) {
-                                        TextButton(
-                                            onClick = {
-                                                ai.pebble.android.data.openExternalHttpUrl(context, urlStr)
-                                            },
-                                            contentPadding = PaddingValues(0.dp),
-                                        ) {
-                                            Text(store.t("engineViewDocs"), color = p.accent, fontSize = PebbleFont.secondary)
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
             }
         }
     }
-    SectionFooter(store.t("enginesIntro"))
 }

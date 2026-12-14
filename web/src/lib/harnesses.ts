@@ -1,7 +1,12 @@
 import type { HarnessInfo, SettingsData } from '../types';
 
+export function isHarnessAvailableInMesh(h: HarnessInfo | undefined): boolean {
+  if (!h) return false;
+  return h.installed === true || Boolean(h.meshInstalledPeers && h.meshInstalledPeers.length > 0);
+}
+
 export function installedHarnesses(settings: SettingsData | null | undefined): HarnessInfo[] {
-  return (settings?.harnesses || []).filter((h) => h.installed === true);
+  return (settings?.harnesses || []).filter((h) => isHarnessAvailableInMesh(h));
 }
 
 export function harnessDisplayLabel(
@@ -21,5 +26,5 @@ export function harnessSelectionLabel(
   if (!id) return notInstalledText;
   const h = settings?.harnesses?.find((item) => item.id === id);
   const label = h?.label || id;
-  return h?.installed === true ? label : `${label} (${notInstalledText})`;
+  return isHarnessAvailableInMesh(h) ? label : `${label} (${notInstalledText})`;
 }

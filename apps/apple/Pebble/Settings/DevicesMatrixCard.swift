@@ -8,6 +8,8 @@ struct DevicesMatrixCard: View {
 
     @Binding var saved: String
     @Binding var error: String
+    var onPeersUpdated: (([MeshPeerItem]) -> Void)? = nil
+    var onManageHarnesses: ((String) -> Void)? = nil
 
     @State private var status: ClusterStatus?
     @State private var conflicts: [SyncConflictDetail] = []
@@ -92,6 +94,7 @@ struct DevicesMatrixCard: View {
                 onOpenDesktopTarget: { target in
                     router.openDesktop(target)
                 },
+                onManageHarnesses: onManageHarnesses,
                 onPullUpdate: { targetPeer in
                     feedbackSeq += 1
                     Task { await pullUpdateFromPeer(targetPeer) }
@@ -612,6 +615,7 @@ struct DevicesMatrixCard: View {
             status = st
             autoOrderOverride = nil
             conflicts = st.conflicts ?? []
+            onPeersUpdated?(resolvedPeers(from: st))
         }
         if let list = try? await hub.fetchSyncConflicts() {
             conflicts = list

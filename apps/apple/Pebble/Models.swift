@@ -1122,6 +1122,13 @@ struct HarnessInstallInfo: Codable, Hashable {
     var url: String?
 }
 
+struct HarnessPeerRef: Codable, Identifiable, Hashable {
+    var id: String
+    var name: String
+    var isSelf: Bool?
+    var online: Bool
+}
+
 struct HarnessInfo: Codable, Identifiable, Hashable {
     var id: String
     var label: String?
@@ -1138,14 +1145,41 @@ struct HarnessInfo: Codable, Identifiable, Hashable {
     var install: HarnessInstallInfo?
     var permissions: PermissionCapabilities?
     var permissionCapabilities: PermissionCapabilities? = nil
+    var meshReadyPeers: [HarnessPeerRef]? = nil
+    var meshInstalledPeers: [HarnessPeerRef]? = nil
 
     var title: String { (label ?? "").isEmpty ? id : label! }
+    var isAvailableInMesh: Bool {
+        installed == true || !(meshInstalledPeers ?? []).isEmpty
+    }
     var supportedModes: [String] {
         PermissionModes.sanitizeList(permissions?.modes ?? permissionCapabilities?.modes)
     }
     var supportsNativeSandbox: Bool {
         (permissions?.supportsNativeSandbox ?? permissionCapabilities?.supportsNativeSandbox) == true
     }
+}
+
+struct PeerHarnessesResponse: Codable {
+    var peerId: String?
+    var harnesses: [HarnessInfo]?
+}
+
+struct PeerHarnessInstallResult: Codable, Identifiable {
+    var peerId: String
+    var peerName: String
+    var isSelf: Bool?
+    var online: Bool
+    var state: String
+    var error: String?
+    var logs: [String]?
+
+    var id: String { peerId }
+}
+
+struct BatchHarnessInstallStatus: Codable {
+    var target: String
+    var results: [PeerHarnessInstallResult]
 }
 
 struct SetupTaskStatus: Codable {

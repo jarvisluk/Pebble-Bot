@@ -84,6 +84,8 @@ fun DevicesMatrixCard(
     onError: (String) -> Unit,
     onSaved: (String) -> Unit,
     onConfirm: (ConfirmItem) -> Unit,
+    onPeersUpdated: ((List<MeshPeerItem>) -> Unit)? = null,
+    onManageHarnesses: ((String) -> Unit)? = null,
 ) {
     val p = LocalPalette.current
     val context = LocalContext.current
@@ -137,6 +139,9 @@ fun DevicesMatrixCard(
     val cluster: ClusterStatus? = store.clusterStatus
     val peers = remember(cluster, store.activeServer, store.online, store.nodes, store.langRevision) {
         resolveMeshPeers(cluster, store)
+    }
+    LaunchedEffect(peers) {
+        onPeersUpdated?.invoke(peers)
     }
     val baseAutoPeers = remember(peers) { peers.filter { it.scheduleMode == "auto" } }
     val autoPeers = remember(baseAutoPeers, autoOrderOverride) {
@@ -626,6 +631,7 @@ fun DevicesMatrixCard(
             onMoveAutoPeer = { id, delta -> moveAutoPeer(id, delta) },
             onChangeScheduleMode = { id, mode -> changeScheduleMode(id, mode) },
             onOpenDesktop = { target -> onOpenDesktop(target) },
+            onManageHarnesses = onManageHarnesses,
             onPullUpdate = { targetPeer ->
                 val peerVer = targetPeer.version?.trim().orEmpty()
                 busy = true

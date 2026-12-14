@@ -488,6 +488,7 @@ func (s *HTTPServer) currentMeshPeersSnapshot(ctx context.Context) []meshPeerVie
 			Online:         obs.Online,
 			PriorityTier:   obs.PriorityTier,
 			PriorityWeight: obs.PriorityWeight,
+			Harnesses:      append([]string(nil), obs.Harnesses...),
 		})
 	}
 	nodesOut := make([]clusterNodeView, 0)

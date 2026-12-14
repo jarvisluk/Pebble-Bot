@@ -53,6 +53,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import ai.pebble.android.data.ConnState
 import ai.pebble.android.data.HubException
+import ai.pebble.android.data.MeshPeerItem
 import ai.pebble.android.data.PebbleStore
 import ai.pebble.android.data.buildPairingLink
 import ai.pebble.android.data.errText
@@ -97,6 +98,8 @@ fun NetworkSettingsTab(
     var tcTokenIn by remember { mutableStateOf("") }
     var tcTokenVal by remember { mutableStateOf("") }
     var tcTokenShow by remember { mutableStateOf(false) }
+    var meshPeers by remember { mutableStateOf<List<MeshPeerItem>>(emptyList()) }
+    var harnessScope by remember { mutableStateOf("all") }
 
     var tsQRBytes by remember { mutableStateOf<ByteArray?>(null) }
     var tsQRVersion by remember { mutableIntStateOf(0) }
@@ -231,6 +234,17 @@ fun NetworkSettingsTab(
             onError = onError,
             onSaved = onSaved,
             onConfirm = onConfirm,
+            onPeersUpdated = { meshPeers = it },
+            onManageHarnesses = { harnessScope = it },
+        )
+        DeviceHarnessesCard(
+            store = store,
+            peers = meshPeers,
+            selectedScope = harnessScope,
+            onScopeChange = { harnessScope = it },
+            onOpenDesktop = { onOpenDesktop(it, null) },
+            onError = onError,
+            onSaved = onSaved,
         )
     }
 

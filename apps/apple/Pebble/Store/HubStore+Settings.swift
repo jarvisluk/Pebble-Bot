@@ -223,20 +223,40 @@ extension HubStore {
         settings = try await callAPI("/api/settings", method: "PUT", body: ["sharedUserMd": content])
     }
 
-    func startHarnessInstall(_ harness: String) async throws -> SetupTaskStatus {
-        try await callAPI("/api/harnesses/\(enc(harness))/install", method: "POST", body: [:])
+    func loadPeerHarnesses(peerId: String? = nil, fresh: Bool = false) async throws -> PeerHarnessesResponse {
+        var parts: [String] = []
+        if let peerId, !peerId.isEmpty { parts.append("peerId=\(enc(peerId))") }
+        if fresh { parts.append("fresh=1") }
+        let q = parts.isEmpty ? "" : "?" + parts.joined(separator: "&")
+        return try await callAPI("/api/harnesses\(q)")
     }
 
-    func harnessInstallStatus(_ harness: String) async throws -> SetupTaskStatus {
-        try await callAPI("/api/harnesses/\(enc(harness))/install")
+    func startHarnessInstall(_ harness: String, peerId: String? = nil) async throws -> SetupTaskStatus {
+        let q = (peerId?.isEmpty == false) ? "?peerId=\(enc(peerId!))" : ""
+        return try await callAPI("/api/harnesses/\(enc(harness))/install\(q)", method: "POST", body: [:])
     }
 
-    func startHarnessLogin(_ harness: String) async throws -> SetupTaskStatus {
-        try await callAPI("/api/harnesses/\(enc(harness))/login", method: "POST", body: [:])
+    func harnessInstallStatus(_ harness: String, peerId: String? = nil) async throws -> SetupTaskStatus {
+        let q = (peerId?.isEmpty == false) ? "?peerId=\(enc(peerId!))" : ""
+        return try await callAPI("/api/harnesses/\(enc(harness))/install\(q)")
     }
 
-    func harnessLoginStatus(_ harness: String) async throws -> SetupTaskStatus {
-        try await callAPI("/api/harnesses/\(enc(harness))/login")
+    func startHarnessInstallAll(_ harness: String) async throws -> BatchHarnessInstallStatus {
+        try await callAPI("/api/harnesses/\(enc(harness))/install-all", method: "POST", body: [:])
+    }
+
+    func harnessInstallAllStatus(_ harness: String) async throws -> BatchHarnessInstallStatus {
+        try await callAPI("/api/harnesses/\(enc(harness))/install-all")
+    }
+
+    func startHarnessLogin(_ harness: String, peerId: String? = nil) async throws -> SetupTaskStatus {
+        let q = (peerId?.isEmpty == false) ? "?peerId=\(enc(peerId!))" : ""
+        return try await callAPI("/api/harnesses/\(enc(harness))/login\(q)", method: "POST", body: [:])
+    }
+
+    func harnessLoginStatus(_ harness: String, peerId: String? = nil) async throws -> SetupTaskStatus {
+        let q = (peerId?.isEmpty == false) ? "?peerId=\(enc(peerId!))" : ""
+        return try await callAPI("/api/harnesses/\(enc(harness))/login\(q)")
     }
 
     func setDesktopWorker(harness: String, model: String) async throws {

@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type {
   ConfirmOptions,
   LocalNodeState,
+  MeshPeerView,
   MeshStatus,
   NodeInfo,
   ResolvedLang,
@@ -17,6 +18,7 @@ import {
 import { translate } from '../../lib/i18n';
 import { isMacShell, postMacShellLocalNode } from '../../lib/macShell';
 import { buildPairingLink, maskedPairingLink, stripLinkFragment } from '../../lib/pairing';
+import { DeviceHarnessesCard } from './DeviceHarnessesCard';
 import { DevicesMatrixCard } from './DevicesMatrixCard';
 
 interface NetworkTabProps {
@@ -29,6 +31,7 @@ interface NetworkTabProps {
   onToast: (msg: string) => void;
   onConfirm: (opts: ConfirmOptions) => void;
   onSettingsUpdated?: (s: SettingsData) => void;
+  onResetModels?: () => void;
   onOpenDesktopTarget: (target: string) => void;
   onClusterJoined?: () => Promise<void> | void;
 }
@@ -43,6 +46,7 @@ export const NetworkTab: React.FC<NetworkTabProps> = ({
   onToast,
   onConfirm,
   onSettingsUpdated,
+  onResetModels,
   onOpenDesktopTarget,
   onClusterJoined,
 }) => {
@@ -51,6 +55,8 @@ export const NetworkTab: React.FC<NetworkTabProps> = ({
   const [localNode, setLocalNode] = useState<LocalNodeState | null>(null);
   const [localNodeName, setLocalNodeName] = useState('');
   const [meshStatus, setMeshStatus] = useState<MeshStatus | null>(settings?.mesh ?? null);
+  const [meshPeers, setMeshPeers] = useState<MeshPeerView[]>([]);
+  const [harnessScope, setHarnessScope] = useState<string>('all');
   const [localClusterRefresh, setLocalClusterRefresh] = useState(0);
   const [tailcat, setTailcat] = useState<TailcatStatus | null>(null);
   const [tailscale, setTailscale] = useState<TailscaleStatus | null>(null);
@@ -335,6 +341,23 @@ export const NetworkTab: React.FC<NetworkTabProps> = ({
             })
             .catch(() => {});
         }}
+        onPeersChange={setMeshPeers}
+        onManageHarnesses={(peerId) => {
+          setHarnessScope(peerId);
+          document.getElementById('sDeviceHarnessesGroup')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }}
+      />
+      <DeviceHarnessesCard
+        active={active}
+        peers={meshPeers}
+        selectedScope={harnessScope}
+        onScopeChange={setHarnessScope}
+        settings={settings ?? null}
+        lang={lang}
+        onToast={onToast}
+        onSettingsUpdated={onSettingsUpdated}
+        onResetModels={onResetModels}
+        onOpenDesktopTarget={onOpenDesktopTarget}
       />
       {localNode && (
         <section className="set-card" id="localNodeBox">

@@ -156,6 +156,8 @@ interface DevicesMatrixCardProps {
   onOpenDesktopTarget: (target: string) => void;
   onClusterJoined?: () => Promise<void> | void;
   onScheduleChanged?: () => void;
+  onPeersChange?: (peers: MeshPeerView[]) => void;
+  onManageHarnesses?: (peerId: string) => void;
 }
 
 export const DevicesMatrixCard: React.FC<DevicesMatrixCardProps> = ({
@@ -169,6 +171,8 @@ export const DevicesMatrixCard: React.FC<DevicesMatrixCardProps> = ({
   onOpenDesktopTarget,
   onClusterJoined,
   onScheduleChanged,
+  onPeersChange,
+  onManageHarnesses,
 }) => {
   const t = (k: string, vars?: Record<string, string | number>) => translate(lang, k, vars);
 
@@ -190,11 +194,12 @@ export const DevicesMatrixCard: React.FC<DevicesMatrixCardProps> = ({
       ]);
       setStatus(cl);
       setConflicts(cf.items || cl.conflicts || []);
+      onPeersChange?.(cl.peers && cl.peers.length > 0 ? cl.peers : deriveFallbackPeers(cl));
     } catch {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [onPeersChange]);
 
   useEffect(() => {
     if (!active) return;
@@ -732,6 +737,7 @@ export const DevicesMatrixCard: React.FC<DevicesMatrixCardProps> = ({
         onMoveAutoPeer={moveAutoPeer}
         onChangeScheduleMode={(id, mode) => void changeScheduleMode(id, mode)}
         onOpenDesktopTarget={onOpenDesktopTarget}
+        onManageHarnesses={onManageHarnesses}
         onPullUpdate={(peer) => void pullUpdateFromPeer(peer)}
         onRemovePeer={removePeer}
         isNewerVersion={isSemVerNewer}

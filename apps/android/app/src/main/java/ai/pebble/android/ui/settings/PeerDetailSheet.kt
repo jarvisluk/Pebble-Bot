@@ -56,6 +56,7 @@ internal fun PeerDetailSheet(
     onMoveAutoPeer: (String, Int) -> Unit,
     onChangeScheduleMode: (String, String) -> Unit,
     onOpenDesktop: (String) -> Unit,
+    onManageHarnesses: ((String) -> Unit)? = null,
     onPullUpdate: (MeshPeerItem) -> Unit,
     onRemovePeer: (MeshPeerItem) -> Unit,
 ) {
@@ -384,12 +385,28 @@ internal fun PeerDetailSheet(
                 }
             }
 
-            if (canOpenDesktop || canPullUpdate || peer.canRemove) {
+            val canManageHarnesses = peer.scheduleMode != "client_only" && onManageHarnesses != null
+            if (canManageHarnesses || canOpenDesktop || canPullUpdate || peer.canRemove) {
                 CardDivider()
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
+                    if (canManageHarnesses && onManageHarnesses != null) {
+                        OutlinedButton(
+                            onClick = {
+                                onDismiss()
+                                onManageHarnesses(peer.id)
+                            },
+                            modifier = Modifier.heightIn(min = 48.dp),
+                        ) {
+                            Text(
+                                text = store.t("engineManageThisDevice"),
+                                color = p.text,
+                                fontSize = PebbleFont.secondary,
+                            )
+                        }
+                    }
                     if (canOpenDesktop && !peer.desktopTarget.isNullOrBlank()) {
                         Button(
                             onClick = {

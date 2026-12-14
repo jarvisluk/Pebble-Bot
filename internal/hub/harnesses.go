@@ -16,6 +16,13 @@ var (
 	detectHarnessAuthFunc = harness.DetectHarnessAuthCached
 )
 
+type HarnessPeerRef struct {
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	IsSelf bool   `json:"isSelf,omitempty"`
+	Online bool   `json:"online"`
+}
+
 type HarnessInfo struct {
 	ID                     string                          `json:"id"`
 	Label                  string                          `json:"label"`
@@ -33,6 +40,8 @@ type HarnessInfo struct {
 	SupportsCompact        bool                            `json:"supportsCompact"`
 	SupportsSteer          bool                            `json:"supportsSteer"`
 	Install                harness.HarnessInstallInfo      `json:"install"`
+	MeshReadyPeers         []HarnessPeerRef                `json:"meshReadyPeers,omitempty"`
+	MeshInstalledPeers     []HarnessPeerRef                `json:"meshInstalledPeers,omitempty"`
 }
 
 func (h *Hub) reloadHarness(kind string) {
