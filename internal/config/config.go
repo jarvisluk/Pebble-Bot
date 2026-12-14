@@ -687,7 +687,7 @@ func (m *MemoryConfig) DreamEnabled() bool {
 	if !m.IsEnabled() {
 		return false
 	}
-	return m != nil && m.Dream != nil && m.Dream.Enabled != nil && *m.Dream.Enabled
+	return m == nil || m.Dream == nil || m.Dream.Enabled == nil || *m.Dream.Enabled
 }
 
 func (m *MemoryConfig) EffectiveDreamDailyAt() string {

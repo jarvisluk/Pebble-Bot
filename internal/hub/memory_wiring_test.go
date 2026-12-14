@@ -348,18 +348,24 @@ func TestMemoryDreamAndSessionRotateFlushWiring(t *testing.T) {
 		t.Fatal("expected Dream run to pass configured dream.Model to RunIsolated")
 	}
 
+	dreamOff := false
+	if err := h.SetMemoryConfig(MemoryConfigPatch{
+		Dream: &MemoryDreamConfigPatch{Enabled: &dreamOff},
+	}); err != nil {
+		t.Fatal(err)
+	}
 	capH.mu.Lock()
-	callsBeforeDefaultRotate := len(capH.calls)
+	callsBeforeDisabledRotate := len(capH.calls)
 	capH.mu.Unlock()
 	if _, err := h.RotateSession("a", "", false); err != nil {
 		t.Fatal(err)
 	}
 	time.Sleep(50 * time.Millisecond)
 	capH.mu.Lock()
-	callsAfterDefaultRotate := len(capH.calls)
+	callsAfterDisabledRotate := len(capH.calls)
 	capH.mu.Unlock()
-	if callsAfterDefaultRotate != callsBeforeDefaultRotate {
-		t.Fatalf("expected zero background memory_flush calls when Dream is disabled by default, got %d extra calls", callsAfterDefaultRotate-callsBeforeDefaultRotate)
+	if callsAfterDisabledRotate != callsBeforeDisabledRotate {
+		t.Fatalf("expected zero background memory_flush calls when Dream is explicitly disabled, got %d extra calls", callsAfterDisabledRotate-callsBeforeDisabledRotate)
 	}
 
 	dreamOn := true
@@ -446,9 +452,15 @@ func TestMemoryDreamAndFlushRequireDreamModelForAutoRuns(t *testing.T) {
 		}
 	}
 
-	resSkip, err := h.RunMemoryDream(context.Background(), "a", false)
-	if err != nil || len(resSkip) != 1 || !resSkip[0].Skipped || !strings.Contains(resSkip[0].Reason, "dream model") {
-		t.Fatalf("expected non-forced dream skip without dreamModel, got %+v err=%v", resSkip, err)
+	resAuto, err := h.RunMemoryDream(context.Background(), "a", false)
+	if err != nil || len(resAuto) != 1 || resAuto[0].Skipped || resAuto[0].Error != "" || resAuto[0].Summary != "manual forced dream" {
+		t.Fatalf("expected non-forced dream to fall back to bot default model when dreamModel is empty, got %+v err=%v", resAuto, err)
+	}
+	mu.Lock()
+	lastAuto := calls[len(calls)-1]
+	mu.Unlock()
+	if lastAuto.Bot.Model != "expensive-main" || !lastAuto.TextOnly || !lastAuto.SkipWorkspaceWrites || len(lastAuto.MCPCommand) != 0 {
+		t.Fatalf("expected auto dream without dreamModel to use bot default model in TextOnly mode, got %+v", lastAuto)
 	}
 
 	mu.Lock()
