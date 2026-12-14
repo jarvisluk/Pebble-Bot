@@ -834,7 +834,6 @@ export const ProjectsTab: React.FC<ProjectsTabProps> = ({
                 </>
               )}
             </h2>
-            <p className="set-card-desc mt-4">{t('projectSectionSubtitle')}</p>
           </div>
           {!notSupported && (
             <div className="prj-hd-acts">
@@ -909,15 +908,20 @@ export const ProjectsTab: React.FC<ProjectsTabProps> = ({
             {projects.map((proj) => {
               const cfg = proj.config;
               const mounts = proj.mounts || [];
-              const relayMode = effectiveRelayMode(cfg.relay?.mode);
-              const hasUpstream = Boolean(cfg.upstream?.url);
               const overallStatus = deriveProjectOverallStatus(proj);
-              const branchCount = countProjectBranches(proj.mirror);
               const lastIso = latestProjectSyncTime(proj);
               const lastSyncText = lastIso
                 ? t('projectLastSynced', { time: formatProjectTime(lastIso, lang) })
                 : t('projectNeverSynced');
               const isSyncing = syncingId === cfg.id || syncingAll;
+              const statusTone =
+                overallStatus === 'synced'
+                  ? 'ok'
+                  : overallStatus === 'error' || overallStatus === 'diverged'
+                    ? 'bad'
+                    : overallStatus === 'ahead' || overallStatus === 'behind'
+                      ? 'warn'
+                      : 'mute';
 
               return (
                 <div key={cfg.id} className="prj-list-row">
@@ -928,34 +932,22 @@ export const ProjectsTab: React.FC<ProjectsTabProps> = ({
                   >
                     <div className="prj-list-top">
                       <span className="prj-list-name">{cfg.name || cfg.id}</span>
-                      {cfg.name && cfg.name !== cfg.id && (
-                        <code className="prj-id-mono">{cfg.id}</code>
-                      )}
-                      <span className={statusPillClass(overallStatus)}>
+                    </div>
+                    <div className="prj-list-meta">
+                      <span className={`st-ind ${statusTone}`}>
+                        <span className="st-dot" />
                         {t(`projectStatus_${overallStatus}`)}
                       </span>
-                    </div>
-                    {cfg.description && <div className="prj-list-desc">{cfg.description}</div>}
-                    <div className="prj-list-meta">
-                      <span className="mp">
-                        {relayMode === 'external'
-                          ? t('projectBadgeExternal')
-                          : t('projectBadgeHubMirror')}
-                      </span>
-                      {hasUpstream && <span className="mp">{t('projectUpstreamBadge')}</span>}
-                      {hasProjectWipRefs(proj) && <span className="mp">{t('projectBadgeWip')}</span>}
-                      {hasProjectDirtyMount(proj) && (
-                        <span className="mp warn">{t('projectBadgeDirty')}</span>
-                      )}
+                      <span className="st-sep">·</span>
                       <span className="prj-meta-sub">
-                        {t('projectMountsCount', { n: mounts.length })}
+                        {t('projectMountsCount', { n: mounts.length })} · {lastSyncText}
                       </span>
-                      {branchCount > 0 && (
-                        <span className="prj-meta-sub">
-                          {t('projectBranchesCount', { n: branchCount })}
-                        </span>
+                      {hasProjectDirtyMount(proj) && (
+                        <>
+                          <span className="st-sep">·</span>
+                          <span className="st-txt warn">{t('projectBadgeDirty')}</span>
+                        </>
                       )}
-                      <span className="prj-meta-sub">{lastSyncText}</span>
                     </div>
                   </button>
                   <div className="prj-list-acts">

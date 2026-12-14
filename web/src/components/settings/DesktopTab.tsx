@@ -360,7 +360,6 @@ export const DesktopTab: React.FC<DesktopTabProps> = ({
             </button>
           </div>
         </div>
-        <p className="set-card-desc">{t('deskPermsDesc')}</p>
         <div id="sDeskPermsList" className="stack6">
           {deskPerms.map((perm) => {
             const statusLabel =
@@ -371,7 +370,7 @@ export const DesktopTab: React.FC<DesktopTabProps> = ({
                   : perm.status === 'unsupported'
                     ? t('deskPermUnsupported')
                     : t('deskPermNotDetermined');
-            const statusClass = perm.status === 'granted' ? ' ok' : perm.status === 'denied' ? ' bad' : '';
+            const statusClass = perm.status === 'granted' ? ' ok' : perm.status === 'denied' ? ' bad' : ' mute';
             const isBusy = permBusyId === perm.id;
             const permName = permText(`deskPermName_${perm.id}`, perm.name);
             const permDesc = permText(`deskPermDesc_${perm.id}`, perm.description);
@@ -380,9 +379,12 @@ export const DesktopTab: React.FC<DesktopTabProps> = ({
                 <div className="desk-perm-info">
                   <div className="desk-perm-head">
                     <span className="nm">{permName}</span>
-                    <span className={`mp${statusClass}`}>{statusLabel}</span>
+                    <span className={`st-ind${statusClass}`}>
+                      <span className="st-dot" />
+                      {statusLabel}
+                    </span>
                   </div>
-                  <div className="meta">{permDesc}</div>
+                  {perm.status !== 'granted' && <div className="meta">{permDesc}</div>}
                 </div>
                 <div className="desk-perm-acts">
                   {perm.canPrompt && perm.status !== 'granted' && (
@@ -417,7 +419,7 @@ export const DesktopTab: React.FC<DesktopTabProps> = ({
         <div className="set-card-hd">
           <h2>{t('desktopSharingTitle')}</h2>
           {selectedTargetObj && (
-            <span className="mp">{targetLabel(selectedTargetObj)}</span>
+            <span className="st-txt">{targetLabel(selectedTargetObj)}</span>
           )}
         </div>
         {selectedIsSelf ? (
@@ -460,13 +462,13 @@ export const DesktopTab: React.FC<DesktopTabProps> = ({
             <div className="set-kv-list">
               <div className="set-kv-row">
                 <span>{t('desktopAllowPeerView')}</span>
-                <span className={`mp${allowPeerView ? ' ok' : ''}`}>
+                <span className={`st-txt${allowPeerView ? ' ok' : ''}`}>
                   {allowPeerView ? t('desktopSharingAllowed') : t('desktopSharingBlocked')}
                 </span>
               </div>
               <div className="set-kv-row">
                 <span>{t('desktopAllowPeerControl')}</span>
-                <span className={`mp${allowPeerControl ? ' ok' : ''}`}>
+                <span className={`st-txt${allowPeerControl ? ' ok' : ''}`}>
                   {allowPeerControl ? t('desktopSharingAllowed') : t('desktopSharingBlocked')}
                 </span>
               </div>
@@ -479,7 +481,7 @@ export const DesktopTab: React.FC<DesktopTabProps> = ({
       <section className="set-card" id="localDeskBox">
         <div className="set-card-hd">
           <h2>{t('localDesktopTitle')}</h2>
-          <span id="localDeskEngine" className={`mp${localDeskSupported ? ' ok' : ''}`}>
+          <span id="localDeskEngine" className={`st-txt mono${localDeskSupported ? ' ok' : ''}`}>
             {localDeskEngine || t('checking')}
           </span>
         </div>
@@ -538,7 +540,6 @@ export const DesktopTab: React.FC<DesktopTabProps> = ({
           />
         </div>
         <div className="desk-worker-foot">
-          <p className="set-card-desc">{t('deskWorkerDesc')}</p>
           <button
             type="button"
             id="sDeskWorkerSave"

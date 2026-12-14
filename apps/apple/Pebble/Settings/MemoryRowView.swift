@@ -15,6 +15,7 @@ struct MemoryRow: View {
     var onArchive: (() -> Void)? = nil
     var onRestore: (() -> Void)? = nil
     var onDelete: () -> Void
+    @State private var expanded = false
     @State private var successFeedback = 0
     @State private var selectionFeedback = 0
     @State private var warningFeedback = 0
@@ -27,34 +28,65 @@ struct MemoryRow: View {
         VStack(alignment: .leading, spacing: 6) {
             metadataBar
 
-            if let title = item.title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty {
-                Text(title)
-                    .font(AppFont.font(.body, weight: .semibold))
+            if expanded {
+                if let title = item.title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty {
+                    Text(title)
+                        .font(AppFont.font(.body, weight: .semibold))
+                        .foregroundStyle(isMutedStatus ? p.text2 : p.text)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                Text(item.displayBody)
+                    .font(AppFont.font(.body))
                     .foregroundStyle(isMutedStatus ? p.text2 : p.text)
+                    .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
-            }
 
-            Text(item.displayBody)
-                .font(AppFont.font(.body))
-                .foregroundStyle(isMutedStatus ? p.text2 : p.text)
-                .textSelection(.enabled)
-                .fixedSize(horizontal: false, vertical: true)
+                if let why = item.why?.trimmingCharacters(in: .whitespacesAndNewlines), !why.isEmpty {
+                    Text(hub.t("memWhyPrefix") + why)
+                        .font(AppFont.font(.secondary))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
 
-            if let why = item.why?.trimmingCharacters(in: .whitespacesAndNewlines), !why.isEmpty {
-                Text(hub.t("memWhyPrefix") + why)
-                    .font(AppFont.font(.secondary))
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-
-            if showTags && !item.visibleTags.isEmpty {
-                FlowLayout(spacing: 6) {
-                    ForEach(item.visibleTags, id: \.self) { tag in
-                        Text("#\(tag)")
-                            .font(AppFont.font(.caption))
-                            .foregroundStyle(.secondary)
+                if showTags && !item.visibleTags.isEmpty {
+                    FlowLayout(spacing: 6) {
+                        ForEach(item.visibleTags, id: \.self) { tag in
+                            Text("#\(tag)")
+                                .font(AppFont.font(.caption))
+                                .foregroundStyle(.secondary)
+                        }
                     }
                 }
+
+                Button(hub.t("collapse")) {
+                    expanded = false
+                }
+                .buttonStyle(.borderless)
+                .font(AppFont.font(.caption, weight: .medium))
+                .foregroundStyle(p.mute)
+            } else {
+                Button {
+                    expanded = true
+                } label: {
+                    VStack(alignment: .leading, spacing: 3) {
+                        if let title = item.title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty {
+                            Text(title)
+                                .font(AppFont.font(.body, weight: .semibold))
+                                .foregroundStyle(isMutedStatus ? p.text2 : p.text)
+                                .lineLimit(1)
+                        }
+
+                        Text(item.displayBody)
+                            .font(AppFont.font(.secondary))
+                            .foregroundStyle(isMutedStatus ? p.mute : p.text2)
+                            .lineLimit(2)
+                            .multilineTextAlignment(.leading)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
             }
 
             if !isSessionHit {
@@ -98,7 +130,9 @@ struct MemoryRow: View {
     private var metadataBar: some View {
         FlowLayout(spacing: 6) {
             if isSessionHit {
-                Tag(text: hub.t("memOriginSession"), bg: p.s1, fg: p.text2)
+                Text(hub.t("memOriginSession"))
+                    .font(AppFont.font(.caption, weight: .semibold))
+                    .foregroundStyle(p.text2)
             } else {
                 Text(localizedMemoryKind(item.kind, hub: hub))
                     .font(AppFont.font(.caption, weight: .semibold))
@@ -117,11 +151,9 @@ struct MemoryRow: View {
 
             if status != "active" {
                 let isCand = status == "candidate"
-                Tag(
-                    text: statusBadgeText(status),
-                    bg: isCand ? p.lilac : p.s1,
-                    fg: isCand ? p.lilacInk : p.mute
-                )
+                Text(statusBadgeText(status))
+                    .font(AppFont.font(.caption, weight: .semibold))
+                    .foregroundStyle(isCand ? p.lilacInk : p.mute)
             }
 
             if showScope, let sc = item.scope, !sc.isEmpty {

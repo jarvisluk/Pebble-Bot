@@ -165,17 +165,18 @@ struct SettingsNetworkTab: View {
                             .lineLimit(1)
                             .truncationMode(.middle)
                     }
-                    FlowLayout(spacing: 6) {
-                        Tag(
-                            text: hub.isTailscale ? hub.t("tailscaleE2E") : hub.isTailcat ? hub.t("tailcatE2E") : hub.t("httpLan"),
-                            bg: p.lilac,
-                            fg: p.lilacInk
-                        )
-                        Tag(
+                    HStack(spacing: 6) {
+                        StatusIndicator(
                             text: hub.online ? hub.t("streamConnected") : hub.t("reconnecting"),
-                            bg: hub.online ? p.sage : p.s2,
-                            fg: hub.online ? p.sageInk : .secondary
+                            color: hub.online ? p.sageInk : p.mute
                         )
+                        Text("·")
+                            .font(AppFont.font(.caption))
+                            .foregroundStyle(p.mute)
+                        Text(hub.isTailscale ? hub.t("tailscaleE2E") : hub.isTailcat ? hub.t("tailcatE2E") : hub.t("httpLan"))
+                            .font(AppFont.font(.caption))
+                            .foregroundStyle(p.text2)
+                            .lineLimit(1)
                     }
                     if hub.isClientOutdated {
                         Text(hub.t(hub.isClientUpgradeRequired ? "clientUpgradeRequired" : "clientUpdateHint"))

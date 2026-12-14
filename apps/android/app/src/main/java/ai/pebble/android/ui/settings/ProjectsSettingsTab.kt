@@ -48,14 +48,13 @@ import ai.pebble.android.data.formatStamp
 import ai.pebble.android.ui.theme.CardDivider
 import ai.pebble.android.ui.theme.LoadingContent
 import ai.pebble.android.ui.theme.LocalPalette
-import ai.pebble.android.ui.theme.MonoFont
 import ai.pebble.android.ui.theme.PebbleDimens
 import ai.pebble.android.ui.theme.PebbleFont
 import ai.pebble.android.ui.theme.PebbleIcons
 import ai.pebble.android.ui.theme.PebblePalette
 import ai.pebble.android.ui.theme.SectionCard
-import ai.pebble.android.ui.theme.SectionFooter
 import ai.pebble.android.ui.theme.SectionHeader
+import ai.pebble.android.ui.theme.StatusIndicator
 import ai.pebble.android.ui.theme.TagPill
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -414,11 +413,6 @@ fun ProjectsSettingsTab(
                 modifier = Modifier.padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Text(
-                    text = store.t("projectSectionSubtitle"),
-                    color = p.text2,
-                    fontSize = PebbleFont.secondary,
-                )
                 FlowRow(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -587,7 +581,6 @@ fun ProjectsSettingsTab(
                     }
                 }
             }
-            SectionFooter(store.t("projectOfflineCacheHint"))
         }
     }
 
@@ -673,7 +666,6 @@ fun ProjectsSettingsTab(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ProjectListRow(
     store: PebbleStore,
@@ -686,10 +678,8 @@ private fun ProjectListRow(
     val p = LocalPalette.current
     val cfg = view.config
     val status = resolveProjectSummaryStatus(view, mirror, busy)
-    val (statusBg, statusFg) = projectStatusColors(status, p)
-    val isExternal = cfg.relay.effectiveMode == "external"
+    val (_, statusFg) = projectStatusColors(status, p)
     val hasDirty = view.mounts.any { it.dirty }
-    val hasWip = mirror?.nodes?.any { it.wipRefs.isNotEmpty() } == true
     val lastSyncIso = latestProjectSyncIso(view, mirror)
     val lastSyncText = if (lastSyncIso.isNotBlank()) {
         val stamp = formatStamp(lastSyncIso).ifBlank { lastSyncIso }
@@ -697,12 +687,13 @@ private fun ProjectListRow(
     } else {
         store.t("projectNeverSynced")
     }
+    val mountsText = store.t("projectMountsCount", mapOf("n" to view.mounts.size))
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .padding(14.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Row(
             modifier = Modifier
@@ -711,38 +702,17 @@ private fun ProjectListRow(
                 .clickable(onClick = onOpenDetail)
                 .padding(vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Column(
+            Text(
+                text = cfg.displayName,
+                color = p.text,
+                fontSize = PebbleFont.cardTitle,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
-            ) {
-                Text(
-                    text = cfg.displayName,
-                    color = p.text,
-                    fontSize = PebbleFont.cardTitle,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = cfg.id,
-                    color = p.mute,
-                    fontSize = PebbleFont.caption,
-                    fontFamily = MonoFont,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (cfg.description.isNotBlank()) {
-                    Text(
-                        text = cfg.description,
-                        color = p.text2,
-                        fontSize = PebbleFont.secondary,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
+            )
             Icon(
                 painter = painterResource(PebbleIcons.ChevronRight),
                 contentDescription = store.t("projectDetailTitle"),
@@ -751,61 +721,40 @@ private fun ProjectListRow(
             )
         }
 
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            TagPill(
-                text = store.t("projectStatus_$status"),
-                bg = statusBg,
-                fg = statusFg,
-            )
-            TagPill(
-                text = store.t(if (isExternal) "projectBadgeExternal" else "projectBadgeHubMirror"),
-                bg = if (isExternal) p.lilac else p.s1,
-                fg = if (isExternal) p.lilacInk else p.text2,
-            )
-            if (cfg.hasUpstream) {
-                TagPill(
-                    text = store.t("projectUpstreamBadge"),
-                    bg = p.s1,
-                    fg = p.text2,
-                )
-            }
-            TagPill(
-                text = store.t("projectMountsCount", mapOf("n" to view.mounts.size)),
-                bg = p.s1,
-                fg = p.text2,
-            )
-            if (hasDirty) {
-                TagPill(
-                    text = store.t("projectBadgeDirty"),
-                    bg = p.s1,
-                    fg = p.busyInk,
-                )
-            }
-            if (hasWip) {
-                TagPill(
-                    text = store.t("projectBadgeWip"),
-                    bg = p.lilac,
-                    fg = p.lilacInk,
-                )
-            }
-        }
-
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Text(
-                text = lastSyncText,
-                color = p.mute,
-                fontSize = PebbleFont.caption,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+            Row(
                 modifier = Modifier.weight(1f),
-            )
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                StatusIndicator(
+                    text = store.t("projectStatus_$status"),
+                    color = statusFg,
+                )
+                Text("·", color = p.mute, fontSize = PebbleFont.caption)
+                Text(
+                    text = "$mountsText · $lastSyncText",
+                    color = p.mute,
+                    fontSize = PebbleFont.caption,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                if (hasDirty) {
+                    Text("·", color = p.mute, fontSize = PebbleFont.caption)
+                    Text(
+                        text = store.t("projectBadgeDirty"),
+                        color = p.busyInk,
+                        fontSize = PebbleFont.caption,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                    )
+                }
+            }
             FilledTonalButton(
                 onClick = onSyncNow,
                 enabled = !busy,

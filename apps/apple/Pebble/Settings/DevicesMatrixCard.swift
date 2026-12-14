@@ -242,9 +242,6 @@ struct DevicesMatrixCard: View {
             Text(hub.t("meshAutoScheduleGroup"))
                 .font(AppFont.font(.caption, weight: .semibold))
                 .foregroundStyle(p.mute)
-            Text(hub.t("meshDevicesHint"))
-                .font(AppFont.font(.caption))
-                .foregroundStyle(p.mute)
 
             if autoPeers.isEmpty {
                 Text(hub.t("noRemoteNodes"))
@@ -276,11 +273,9 @@ struct DevicesMatrixCard: View {
                 .accessibilityHidden(true)
 
             Text("#\(rank)")
-                .font(AppFont.font(.caption, weight: .bold, design: .monospaced))
-                .foregroundStyle(peer.online ? p.text : p.mute)
-                .padding(.horizontal, 7)
-                .padding(.vertical, 3)
-                .background(p.s1, in: Capsule())
+                .font(AppFont.font(.caption, weight: .medium, design: .monospaced))
+                .foregroundStyle(peer.online ? p.text2 : p.mute)
+                .frame(minWidth: 22, alignment: .center)
 
             Button {
                 feedbackSeq += 1
@@ -327,9 +322,6 @@ struct DevicesMatrixCard: View {
             Text(hub.t("meshOnDemandGroup"))
                 .font(AppFont.font(.caption, weight: .semibold))
                 .foregroundStyle(p.mute)
-            Text(hub.t("meshOnDemandHint"))
-                .font(AppFont.font(.caption))
-                .foregroundStyle(p.mute)
 
             VStack(alignment: .leading, spacing: 6) {
                 ForEach(onDemandPeers) { peer in
@@ -370,7 +362,11 @@ struct DevicesMatrixCard: View {
                         .lineLimit(1)
 
                     if hub.isThisDevicePeer(peer) {
-                        Tag(text: hub.t("meshThisDeviceBadge"), bg: p.s2, fg: p.text)
+                        Text("· \(hub.t("meshThisDeviceBadge"))")
+                            .font(AppFont.font(.caption))
+                            .foregroundStyle(p.mute)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
                     }
                 }
 
@@ -384,9 +380,11 @@ struct DevicesMatrixCard: View {
             Spacer(minLength: 4)
 
             if let bots = peer.activeBots, !bots.isEmpty {
-                Tag(text: bots[0].name ?? bots[0].id, bg: p.sage, fg: p.sageInk)
+                StatusIndicator(text: bots[0].name ?? bots[0].id, color: p.sageInk)
             } else if !peer.online {
-                Tag(text: hub.t("offline"), bg: p.s1, fg: p.mute)
+                Text(hub.t("offline"))
+                    .font(AppFont.font(.caption))
+                    .foregroundStyle(p.mute)
             }
 
             Image(systemName: "chevron.right")
@@ -413,16 +411,17 @@ struct DevicesMatrixCard: View {
                         feedbackSeq += 1
                         selectedPeer = peer
                     } label: {
-                        Tag(
+                        StatusIndicator(
                             text: "\(peer.name) · \(hub.t("meshScheduleClientOnly"))",
-                            bg: peer.online ? p.sage : p.s1,
-                            fg: peer.online ? p.sageInk : p.mute
+                            color: peer.online ? p.sageInk : p.mute
                         )
                     }
                     .buttonStyle(.borderless)
                 }
                 ForEach(st.mobileClients) { m in
-                    Tag(text: m.name, bg: p.s1, fg: p.text2)
+                    Text(m.name)
+                        .font(AppFont.font(.caption))
+                        .foregroundStyle(p.text2)
                 }
                 Spacer(minLength: 4)
                 if let activeHost = st.hosts.first(where: { $0.hostId == st.activeHostId }) ?? st.hosts.first {
@@ -603,11 +602,7 @@ struct DevicesMatrixCard: View {
         }
         let osArch = [peer.os ?? "", peer.arch ?? ""].filter { !$0.isEmpty }.joined(separator: "/")
         let ver = (peer.version?.isEmpty == false) ? "v\(peer.version!)" : ""
-        let harnesses = (peer.harnesses ?? []).prefix(3).joined(separator: ", ")
-        let embed = (peer.embeddingModels?.isEmpty == false) ? hub.t("meshEmbeddingLabel") : ""
-        let batt = peer.onBattery == true ? hub.t("meshBatteryBadge") : ""
-        let rtt = (peer.rttMs ?? 0) > 0 ? "\(peer.rttMs!) ms" : ""
-        let parts = [osArch, ver, harnesses, embed, batt, rtt].filter { !$0.isEmpty }
+        let parts = [osArch, ver].filter { !$0.isEmpty }
         return parts.isEmpty ? (peer.online ? hub.t("online") : hub.t("offline")) : parts.joined(separator: " · ")
     }
 

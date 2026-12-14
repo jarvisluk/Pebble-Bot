@@ -83,7 +83,6 @@ import ai.pebble.android.data.errText
 import ai.pebble.android.data.formatDurationMs
 import ai.pebble.android.data.formatShortTime
 import ai.pebble.android.data.formatStamp
-import ai.pebble.android.data.plainPreview
 import ai.pebble.android.ui.desktop.H264SurfaceView
 import ai.pebble.android.ui.settings.harnessDisplayLabel
 import ai.pebble.android.ui.theme.BotAppearancePicker
@@ -98,6 +97,7 @@ import ai.pebble.android.ui.theme.PebbleDimens
 import ai.pebble.android.ui.theme.PebbleSwitch
 import ai.pebble.android.ui.theme.SectionCard
 import ai.pebble.android.ui.theme.SectionHeader
+import ai.pebble.android.ui.theme.StatusIndicator
 import ai.pebble.android.ui.theme.StatusTextBanner
 import ai.pebble.android.ui.theme.TagPill
 import ai.pebble.android.ui.theme.copyToClipboard
@@ -220,33 +220,32 @@ internal fun RoutinesBlock(
                 list.forEachIndexed { idx, rt ->
                     if (idx > 0) CardDivider()
                     val running = rt.running == true
-                    val statusLabel = when {
-                        running -> store.t("rtStatusRunning")
-                        rt.lastRun?.status == "ok" -> store.t("rtStatusOk")
-                        rt.lastRun?.status == "silent" -> store.t("rtStatusSilent")
-                        rt.lastRun?.status == "error" -> store.t("rtStatusError")
+                    val trig = formatRoutineTrigger(rt, store::t)
+                    val hasWatch = !rt.watchCommand?.trim().isNullOrEmpty()
+                    val watchExit = rt.watchState?.lastExitCode ?: 0
+                    val nextStamp = if (rt.enabled == true) formatShortTime(rt.nextRunAt) else ""
+                    val lastRunStamp = formatShortTime(rt.lastRun?.finishedAt ?: rt.lastRun?.startedAt)
+                    val timeSummary = when {
+                        nextStamp.isNotEmpty() -> store.t("rtNextAt", mapOf("time" to nextStamp))
+                        lastRunStamp.isNotEmpty() -> store.t("rtLastRun", mapOf("time" to lastRunStamp))
                         else -> ""
                     }
-                    val meta = formatRoutineMeta(rt, store::t, harnessDisplayLabel(rt.harness, store))
-                    val hasWatch = !rt.watchCommand?.trim().isNullOrEmpty()
-                    val watchChecked = if (hasWatch) formatShortTime(rt.watchState?.lastCheckedAt) else ""
-                    val watchExit = rt.watchState?.lastExitCode ?: 0
-                    val lastRunStamp = formatShortTime(rt.lastRun?.finishedAt ?: rt.lastRun?.startedAt)
-                    val lastRunDur = formatDurationMs(rt.lastRun?.durationMs)
-                    val nextStamp = if (rt.enabled == true) formatShortTime(rt.nextRunAt) else ""
-                    val activityLine = listOfNotNull(
-                        watchChecked.takeIf { it.isNotEmpty() }?.let { ts ->
-                            val stateText = if (watchExit == 0) store.t("rtWatchNoChange") else store.t("rtWatchFailed", mapOf("code" to watchExit))
-                            "${store.t("rtLastChecked", mapOf("time" to ts))} · $stateText"
-                        },
-                        lastRunStamp.takeIf { it.isNotEmpty() }?.let { ts ->
-                            val base = store.t("rtLastRun", mapOf("time" to ts))
-                            if (lastRunDur.isNotEmpty()) "$base · $lastRunDur" else base
-                        },
-                        nextStamp.takeIf { it.isNotEmpty() }?.let { store.t("rtNextAt", mapOf("time" to it)) },
+                    val meta = listOfNotNull(
+                        trig.ifEmpty { null },
+                        timeSummary.ifEmpty { null },
                     ).joinToString(" · ")
                     val lastErr = rt.lastRun?.error?.trim().orEmpty()
-                    val lastOut = plainPreview(rt.lastRun?.output?.trim().orEmpty())
+                    val watchErr = if (hasWatch && watchExit != 0) store.t("rtWatchFailed", mapOf("code" to watchExit)) else ""
+                    val errLine = lastErr.ifEmpty { watchErr }
+                    val isErr = !running && (rt.lastRun?.status == "error" || watchErr.isNotEmpty())
+                    val statusDisplay = when {
+                        running -> Triple(store.t("rtStatusRunning"), p.sageInk, true)
+                        isErr -> Triple(store.t("rtStatusError"), p.danger, true)
+                        rt.enabled != true -> Triple(store.t("rtDisabled"), p.mute, false)
+                        rt.lastRun?.status == "ok" -> Triple(store.t("rtStatusOk"), p.sageInk, true)
+                        rt.lastRun?.status == "silent" -> Triple(store.t("rtStatusSilent"), p.mute, false)
+                        else -> null
+                    }
                     var menuOpen by remember { mutableStateOf(false) }
 
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -255,29 +254,40 @@ internal fun RoutinesBlock(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    Text(rt.name ?: rt.id, color = p.text, fontSize = PebbleFont.cardTitle, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    if (statusLabel.isNotEmpty()) {
-                                        Text(
-                                            text = statusLabel,
-                                            color = if (rt.lastRun?.status == "error" && !running) p.danger else p.sageInk,
-                                            fontSize = PebbleFont.secondary,
-                                            fontWeight = FontWeight.SemiBold,
-                                        )
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Text(
+                                    text = rt.name ?: rt.id,
+                                    color = p.text,
+                                    fontSize = PebbleFont.cardTitle,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (statusDisplay != null || meta.isNotEmpty()) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                    ) {
+                                        if (statusDisplay != null) {
+                                            StatusIndicator(
+                                                text = statusDisplay.first,
+                                                color = statusDisplay.second,
+                                                showDot = statusDisplay.third,
+                                            )
+                                        }
+                                        if (statusDisplay != null && meta.isNotEmpty()) {
+                                            Text("·", color = p.mute, fontSize = PebbleFont.caption)
+                                        }
+                                        if (meta.isNotEmpty()) {
+                                            Text(
+                                                text = meta,
+                                                color = p.text2,
+                                                fontSize = PebbleFont.caption,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
                                     }
-                                }
-                                if (meta.isNotEmpty()) {
-                                    Text(meta, color = p.text2, fontSize = PebbleFont.secondary)
-                                }
-                                if (activityLine.isNotEmpty()) {
-                                    Text(
-                                        text = activityLine,
-                                        color = if (watchExit != 0) p.danger else p.text2,
-                                        fontSize = PebbleFont.caption,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
                                 }
                             }
                             PebbleSwitch(
@@ -290,12 +300,9 @@ internal fun RoutinesBlock(
                                 },
                             )
                         }
-                        if (lastErr.isNotEmpty()) {
-                            Text(lastErr, color = p.danger, fontSize = PebbleFont.caption, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        } else if (lastOut.isNotEmpty()) {
-                            Text(lastOut, color = p.text2, fontSize = PebbleFont.caption, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        if (errLine.isNotEmpty()) {
+                            Text(errLine, color = p.danger, fontSize = PebbleFont.caption, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         }
-                        Text(rt.prompt.orEmpty(), color = p.text, fontSize = PebbleFont.body, maxLines = 3, overflow = TextOverflow.Ellipsis)
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically,

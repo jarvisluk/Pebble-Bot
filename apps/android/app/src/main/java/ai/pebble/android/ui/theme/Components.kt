@@ -146,6 +146,36 @@ fun TagPill(
 }
 
 @Composable
+fun StatusIndicator(
+    text: String,
+    color: Color,
+    showDot: Boolean = true,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier,
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        if (showDot) {
+            Box(
+                modifier = Modifier
+                    .size(6.dp)
+                    .clip(CircleShape)
+                    .background(color),
+            )
+        }
+        Text(
+            text = text,
+            color = color,
+            fontSize = PebbleFont.caption,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
 fun ContextThermalPill(
     text: String,
     hot: Boolean,

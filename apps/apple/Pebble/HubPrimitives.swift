@@ -26,6 +26,27 @@ struct Tag: View {
     }
 }
 
+struct StatusIndicator: View {
+    var text: String
+    var color: Color
+    var showDot: Bool = true
+    var body: some View {
+        HStack(spacing: 5) {
+            if showDot {
+                Circle()
+                    .fill(color)
+                    .frame(width: 6, height: 6)
+                    .accessibilityHidden(true)
+            }
+            Text(text)
+                .font(AppFont.font(.caption, weight: .medium))
+                .foregroundStyle(color)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+        }
+    }
+}
+
 struct StatusText: View {
     @Environment(\.palette) private var p
     var text: String

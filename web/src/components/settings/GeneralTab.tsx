@@ -163,7 +163,6 @@ export const GeneralTab: React.FC<GeneralTabProps> = ({
           <div className="set-row">
             <div className="set-row-main">
               <label htmlFor="sTheme" className="set-row-lbl">{t('appearance')}</label>
-              <span className="set-row-sub">{t('appearanceDesc')}</span>
             </div>
             <div className="set-row-ctrl">
               <select
@@ -181,7 +180,6 @@ export const GeneralTab: React.FC<GeneralTabProps> = ({
           <div className="set-row">
             <div className="set-row-main">
               <label htmlFor="sLang" className="set-row-lbl">{t('language')}</label>
-              <span className="set-row-sub">{t('languageDesc')}</span>
             </div>
             <div className="set-row-ctrl">
               <select

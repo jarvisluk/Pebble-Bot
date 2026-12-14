@@ -241,11 +241,6 @@ struct SettingsProjectsTab: View {
                         .foregroundStyle(p.mute)
                 }
 
-                Text(hub.t("projectSectionSubtitle"))
-                    .font(AppFont.font(.secondary))
-                    .foregroundStyle(p.text2)
-                    .fixedSize(horizontal: false, vertical: true)
-
                 FlowLayout(spacing: 8) {
                     Button {
                         activeSheet = .add
@@ -328,87 +323,57 @@ struct SettingsProjectsTab: View {
         let isSyncing = hub.projectsSyncingIds.contains(item.id)
         let statusKey = isSyncing ? "busy" : item.overallStatus(mirrorOverride: statusObj)
         let colors = ProjectUI.statusColors(statusKey, palette: p)
-        let relayMode = item.config.effectiveRelay.effectiveMode
-        let nodeBranchNames = Set((statusObj?.nodes ?? []).flatMap { ($0.branches ?? []).map(\.name) })
-        let branchCount = (statusObj?.comparisons?.count ?? 0) > 0
-            ? (statusObj?.comparisons?.count ?? 0)
-            : max(statusObj?.upstream?.branches?.count ?? 0, nodeBranchNames.count)
+        let hasDirty = item.mountList.contains { $0.dirty == true }
+        let syncText: String = {
+            if let ts = item.lastSyncAt, !ts.isEmpty {
+                let formatted = formatStamp(ts)
+                return hub.t("projectLastSynced", ["time": formatted.isEmpty ? ts : formatted])
+            }
+            return hub.t("projectNeverSynced")
+        }()
+        let metaLine = "\(hub.t("projectMountsCount", ["n": item.mountList.count])) · \(syncText)"
 
-        return HStack(alignment: .top, spacing: 8) {
+        return HStack(alignment: .center, spacing: 8) {
             Button {
                 error = ""
                 saved = ""
                 selectedProjectId = item.id
             } label: {
-                VStack(alignment: .leading, spacing: 8) {
-                    VStack(alignment: .leading, spacing: 3) {
-                        HStack(spacing: 6) {
-                            Text(item.config.displayName)
-                                .font(AppFont.font(.body, weight: .semibold))
-                                .foregroundStyle(p.text)
-                                .lineLimit(1)
-                            if item.config.displayName != item.config.id {
-                                Text(item.config.id)
-                                    .font(AppFont.font(.caption, design: .monospaced))
-                                    .foregroundStyle(p.mute)
-                                    .lineLimit(1)
-                            }
-                        }
-                        if let desc = item.config.description?.trimmingCharacters(in: .whitespacesAndNewlines), !desc.isEmpty {
-                            Text(desc)
-                                .font(AppFont.font(.secondary))
-                                .foregroundStyle(p.text2)
-                                .lineLimit(2)
-                        }
-                    }
-
-                    FlowLayout(spacing: 6) {
-                        Tag(
-                            text: isSyncing ? hub.t("projectSyncing") : ProjectUI.statusLabel(statusKey, hub: hub),
-                            bg: colors.bg,
-                            fg: colors.fg
-                        )
-                        Tag(
-                            text: hub.t(relayMode == "external" ? "projectBadgeExternal" : "projectBadgeHubMirror"),
-                            bg: relayMode == "external" ? p.lilac : p.s1,
-                            fg: relayMode == "external" ? p.lilacInk : p.text2
-                        )
-                        if item.config.hasUpstream {
-                            Tag(text: hub.t("projectUpstreamBadge"), bg: p.s1, fg: p.text2)
-                        }
-                        Tag(
-                            text: hub.t("projectMountsCount", ["n": item.mountList.count]),
-                            bg: p.s1,
-                            fg: p.text2
-                        )
-                        if branchCount > 0 {
-                            Tag(
-                                text: hub.t("projectBranchesCount", ["n": branchCount]),
-                                bg: p.s1,
-                                fg: p.text2
-                            )
-                        }
-                        if item.config.effectiveSync.isShadowWip {
-                            Tag(text: hub.t("projectBadgeWip"), bg: p.lilac, fg: p.lilacInk)
-                        }
-                    }
-
+                VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 6) {
-                        if let ts = item.lastSyncAt, !ts.isEmpty {
-                            let formatted = formatStamp(ts)
-                            Text(hub.t("projectLastSynced", ["time": formatted.isEmpty ? ts : formatted]))
-                                .font(AppFont.font(.caption))
-                                .foregroundStyle(p.mute)
-                        } else {
-                            Text(hub.t("projectNeverSynced"))
-                                .font(AppFont.font(.caption))
-                                .foregroundStyle(p.mute)
-                        }
-                        Spacer()
+                        Text(item.config.displayName)
+                            .font(AppFont.font(.body, weight: .semibold))
+                            .foregroundStyle(p.text)
+                            .lineLimit(1)
+                        Spacer(minLength: 4)
                         Image(systemName: "chevron.right")
                             .font(AppFont.font(.caption, weight: .semibold))
                             .foregroundStyle(p.mute)
                             .accessibilityHidden(true)
+                    }
+
+                    HStack(spacing: 5) {
+                        StatusIndicator(
+                            text: isSyncing ? hub.t("projectSyncing") : ProjectUI.statusLabel(statusKey, hub: hub),
+                            color: colors.fg
+                        )
+                        Text("·")
+                            .font(AppFont.font(.caption))
+                            .foregroundStyle(p.mute)
+                        Text(metaLine)
+                            .font(AppFont.font(.caption))
+                            .foregroundStyle(p.mute)
+                            .lineLimit(1)
+                        if hasDirty {
+                            Text("·")
+                                .font(AppFont.font(.caption))
+                                .foregroundStyle(p.mute)
+                            Text(hub.t("projectBadgeDirty"))
+                                .font(AppFont.font(.caption, weight: .medium))
+                                .foregroundStyle(p.busyInk)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
                     }
                 }
                 .padding(.vertical, 4)

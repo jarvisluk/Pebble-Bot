@@ -655,7 +655,6 @@ export const MemorySettingsCard: React.FC<MemorySettingsCardProps> = ({
       <div className="set-card-hd">
         <div>
           <h2>{t('memSettingsTitle')}</h2>
-          <span className="set-card-desc">{t('memSettingsDesc')}</span>
         </div>
         <div className="mem-card-hd-acts">
           {memStatus?.semantic && (
