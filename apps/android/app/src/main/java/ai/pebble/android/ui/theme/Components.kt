@@ -48,6 +48,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Brush
@@ -351,12 +352,12 @@ fun ScrollEdgeDivider(
     modifier: Modifier = Modifier,
 ) {
     val p = LocalPalette.current
-    val alpha by animateFloatAsState(
+    val alphaState = animateFloatAsState(
         targetValue = if (visible) 1f else 0f,
         label = "scroll_edge_divider",
     )
     HorizontalDivider(
-        modifier = modifier.alpha(alpha),
+        modifier = modifier.graphicsLayer { alpha = alphaState.value },
         thickness = 0.5.dp,
         color = p.s2,
     )

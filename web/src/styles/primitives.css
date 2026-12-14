@@ -133,12 +133,12 @@ button.mp:hover { background: var(--s2); color: var(--text); }
 
 .shade { position: fixed; inset: 0; background: var(--shade); opacity: 0; pointer-events: none; transition: opacity var(--dur-panel) var(--ease-out); z-index: var(--z-shade); }
 .shade.open { opacity: 1; pointer-events: auto; }
-.panel { position: fixed; top: var(--edge-t); right: var(--edge-r); bottom: var(--edge-b); width: min(380px, calc(100vw - var(--edge-l) - var(--edge-r))); background: var(--float); border-radius: var(--r-card); padding: 4px var(--pad) var(--pad); z-index: var(--z-panel); display: flex; flex-direction: column; box-shadow: 0 24px 60px rgba(0, 0, 0, .18); transform: translateX(calc(100% + var(--edge-r) + 16px)); visibility: hidden; transition: transform var(--dur-panel) var(--ease-out), visibility 0s linear var(--dur-panel); }
+.panel { position: fixed; top: var(--edge-t); right: var(--edge-r); bottom: var(--edge-b); width: min(380px, calc(100vw - var(--edge-l) - var(--edge-r))); background: var(--float); border-radius: var(--r-card); padding: 4px var(--pad) var(--pad); z-index: var(--z-panel); display: flex; flex-direction: column; contain: layout style; box-shadow: 0 24px 60px rgba(0, 0, 0, .18); transform: translateX(calc(100% + var(--edge-r) + 16px)); visibility: hidden; transition: transform var(--dur-panel) var(--ease-out), visibility 0s linear var(--dur-panel); }
 .panel.open { transform: none; visibility: visible; will-change: transform; transition: transform var(--dur-panel) var(--ease-out), visibility 0s linear 0s; }
 
 .dlg-wrap { position: fixed; inset: 0; z-index: var(--z-modal); display: grid; place-items: center; padding: calc(16px + env(safe-area-inset-top)) calc(16px + env(safe-area-inset-right)) calc(16px + env(safe-area-inset-bottom)) calc(16px + env(safe-area-inset-left)); background: var(--shade); opacity: 0; pointer-events: none; visibility: hidden; transition: opacity var(--dur-fast), visibility 0s linear var(--dur-fast); }
 .dlg-wrap.open { opacity: 1; pointer-events: auto; visibility: visible; transition: opacity var(--dur-fast), visibility 0s linear 0s; }
-.dlg { width: min(520px, 100%); max-height: calc(100dvh - 32px - env(safe-area-inset-top) - env(safe-area-inset-bottom)); display: flex; flex-direction: column; overflow: hidden; background: var(--float); border-radius: var(--r-card); box-shadow: 0 24px 60px rgba(0, 0, 0, .2); transform: scale(.98); transition: transform var(--dur-fast); }
+.dlg { width: min(520px, 100%); max-height: calc(100dvh - 32px - env(safe-area-inset-top) - env(safe-area-inset-bottom)); display: flex; flex-direction: column; overflow: hidden; contain: layout style; background: var(--float); border-radius: var(--r-card); box-shadow: 0 24px 60px rgba(0, 0, 0, .2); transform: scale(.98); transition: transform var(--dur-fast); }
 .dlg-wrap.open .dlg { transform: none; }
 .dlg.sm { width: min(400px, 100%); }
 .dlg.wide { width: min(680px, 100%); }
@@ -154,7 +154,7 @@ button.mp:hover { background: var(--s2); color: var(--text); }
 .toast { position: fixed; left: 50%; bottom: calc(76px + env(safe-area-inset-bottom)); transform: translateX(-50%); background: var(--text); color: var(--float); font-size: var(--fs-base); padding: 8px 16px; border-radius: 999px; z-index: var(--z-toast); pointer-events: none; animation: toastRise .18s var(--ease-out); }
 
 .view-deck { position: relative; flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
-.view-pane { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+.view-pane { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; contain: layout style; }
 .view-pane[data-view-state="hidden"] { display: none !important; }
 .view-pane[data-view-state="active"] { position: relative; z-index: 2; }
 .view-pane[data-view-state="active"][data-view-anim="1"] { will-change: transform, opacity; }
@@ -179,8 +179,8 @@ button.mp:hover { background: var(--s2); color: var(--text); }
 
 @keyframes rise { from { opacity: 0; transform: translateY(6px); } }
 @keyframes lineSettle {
-  0% { opacity: 0; transform: translateY(6px); filter: blur(2.2px); }
-  100% { opacity: 1; transform: translateY(0); filter: blur(0); }
+  0% { opacity: 0; transform: translateY(6px); }
+  100% { opacity: 1; transform: translateY(0); }
 }
 @keyframes toastRise {
   from { opacity: 0; transform: translate(-50%, 6px); }

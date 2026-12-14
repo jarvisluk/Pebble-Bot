@@ -1,4 +1,4 @@
-import { api } from './api';
+import { api } from './api.ts';
 
 export interface DiagLogEntry {
   seq: number;
@@ -121,12 +121,12 @@ class WebDiagnosticsLogger {
     try {
       const resp = await api<{ accepted?: number }>('/api/debug/logs', {
         method: 'POST',
-        body: JSON.stringify({
+        body: {
           source: this.source,
           sourceId: this.sourceId,
           sourceName: this.sourceName,
           entries: batch,
-        }),
+        },
       });
       return resp.accepted ?? batch.length;
     } catch {

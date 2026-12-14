@@ -5,7 +5,10 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestDetectHarnessAndPreference(t *testing.T) {
@@ -261,20 +264,79 @@ func TestDetectHarnessAuthCachedTimeoutDoesNotCacheNeedsLogin(t *testing.T) {
 	}
 
 	st, _ = DetectHarnessAuthCached(context.Background(), "claude")
-	if st != "unknown" {
-		t.Fatalf("second DetectHarnessAuthCached on cancel = %q, want unknown", st)
+	if st != "unknown" || calls != 1 {
+		t.Fatalf("second DetectHarnessAuthCached during unknown backoff = (%q, calls=%d), want (unknown, 1)", st, calls)
 	}
 
+	InvalidateAuthCache()
+	st, _ = DetectHarnessAuthCached(context.Background(), "claude")
+	if st != "unknown" {
+		t.Fatalf("DetectHarnessAuthCached on cancel after invalidate = %q, want unknown", st)
+	}
+
+	InvalidateAuthCache()
 	st, _ = DetectHarnessAuthCached(context.Background(), "claude")
 	if st != "ready" {
 		t.Fatalf("third DetectHarnessAuthCached after recovery = %q, want ready", st)
 	}
 	if calls != 3 {
-		t.Fatalf("expected 3 probes (timeout & cancel uncached), got %d", calls)
+		t.Fatalf("expected 3 probes across invalidations, got %d", calls)
 	}
 	st, _ = DetectHarnessAuthCached(context.Background(), "claude")
 	if st != "ready" || calls != 3 {
 		t.Fatalf("expected cached ready without extra probe, got st=%q calls=%d", st, calls)
+	}
+}
+
+func TestDetectHarnessAuthCachedSingleflight(t *testing.T) {
+	origLookPath := lookPathFunc
+	origAuthCheck := runAuthCheckFunc
+	t.Cleanup(func() {
+		lookPathFunc = origLookPath
+		runAuthCheckFunc = origAuthCheck
+		InvalidateAuthCache()
+	})
+
+	fakeHome := t.TempDir()
+	t.Setenv("HOME", fakeHome)
+	t.Setenv("QODER_API_KEY", "")
+	InvalidateAuthCache()
+
+	lookPathFunc = func(bin string) (string, error) {
+		return "/usr/local/bin/" + bin, nil
+	}
+
+	var calls atomic.Int32
+	gate := make(chan struct{})
+	runAuthCheckFunc = func(context.Context, string, ...string) (int, string, error) {
+		calls.Add(1)
+		<-gate
+		return -1, "", context.DeadlineExceeded
+	}
+
+	const workers = 10
+	var wg sync.WaitGroup
+	results := make([]string, workers)
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			st, _ := DetectHarnessAuthCached(context.Background(), "qoder")
+			results[idx] = st
+		}(i)
+	}
+
+	time.Sleep(30 * time.Millisecond)
+	close(gate)
+	wg.Wait()
+
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("concurrent DetectHarnessAuthCached triggered %d probes, want 1", got)
+	}
+	for i, st := range results {
+		if st != "unknown" {
+			t.Fatalf("worker %d got %q, want unknown", i, st)
+		}
 	}
 }
 

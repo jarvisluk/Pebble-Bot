@@ -32,7 +32,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -424,9 +424,9 @@ fun BotAvatar(
         }
         if (busy && showBusyDot && !subBot) {
             val dotSize = max(9f, (size.value * 0.24f)).dp
-            val dotAlpha = if (isStarted && !reduceMotion) {
+            val dotAlphaState = if (isStarted && !reduceMotion) {
                 val inf = rememberInfiniteTransition(label = "busyDot")
-                val animated by inf.animateFloat(
+                inf.animateFloat(
                     initialValue = 1f,
                     targetValue = 0.55f,
                     animationSpec = infiniteRepeatable(
@@ -435,15 +435,14 @@ fun BotAvatar(
                     ),
                     label = "busyPulse",
                 )
-                animated
             } else {
-                1f
+                null
             }
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .size(dotSize)
-                    .alpha(dotAlpha)
+                    .graphicsLayer { alpha = dotAlphaState?.value ?: 1f }
                     .background(p.busy, CircleShape)
                     .border(2.dp, p.page, CircleShape),
             )

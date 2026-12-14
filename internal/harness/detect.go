@@ -266,14 +266,25 @@ type authCacheEntry struct {
 	status  string
 	detail  string
 	fetched time.Time
+	ttl     time.Duration
+}
+
+type authInflightCall struct {
+	done   chan struct{}
+	status string
+	detail string
 }
 
 var (
-	authCacheMu sync.Mutex
-	authCache   = make(map[string]authCacheEntry)
+	authCacheMu  sync.Mutex
+	authCache    = make(map[string]authCacheEntry)
+	authInflight = make(map[string]*authInflightCall)
 )
 
-const authCacheTTL = 30 * time.Second
+const (
+	authCacheTTL        = 30 * time.Second
+	authUnknownCacheTTL = 15 * time.Second
+)
 
 func InvalidateAuthCache() {
 	authCacheMu.Lock()
@@ -290,19 +301,50 @@ func isTransientAuthCheckErr(ctx context.Context, err error) bool {
 
 func DetectHarnessAuthCached(ctx context.Context, kind string) (string, string) {
 	authCacheMu.Lock()
-	if ent, ok := authCache[kind]; ok && time.Since(ent.fetched) < authCacheTTL {
+	if ent, ok := authCache[kind]; ok && time.Since(ent.fetched) < ent.ttl {
 		authCacheMu.Unlock()
 		return ent.status, ent.detail
 	}
+	if call, ok := authInflight[kind]; ok {
+		authCacheMu.Unlock()
+		if ctx != nil {
+			select {
+			case <-call.done:
+				return call.status, call.detail
+			case <-ctx.Done():
+				return "unknown", "Auth check timed out"
+			}
+		}
+		<-call.done
+		return call.status, call.detail
+	}
+	call := &authInflightCall{done: make(chan struct{})}
+	authInflight[kind] = call
 	authCacheMu.Unlock()
 
-	status, detail := DetectHarnessAuth(ctx, kind)
-	if (ctx != nil && ctx.Err() != nil) || status == "unknown" {
-		return status, detail
+	probeCtx := context.Background()
+	if ctx != nil {
+		if deadline, ok := ctx.Deadline(); ok {
+			var cancel context.CancelFunc
+			probeCtx, cancel = context.WithDeadline(context.Background(), deadline)
+			defer cancel()
+		}
 	}
 
+	status, detail := DetectHarnessAuth(probeCtx, kind)
+	call.status = status
+	call.detail = detail
+
 	authCacheMu.Lock()
-	authCache[kind] = authCacheEntry{status: status, detail: detail, fetched: time.Now()}
+	delete(authInflight, kind)
+	if ctx == nil || ctx.Err() == nil {
+		ttl := authCacheTTL
+		if status == "unknown" {
+			ttl = authUnknownCacheTTL
+		}
+		authCache[kind] = authCacheEntry{status: status, detail: detail, fetched: time.Now(), ttl: ttl}
+	}
+	close(call.done)
 	authCacheMu.Unlock()
 	return status, detail
 }

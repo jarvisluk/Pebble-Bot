@@ -238,42 +238,46 @@ struct ChatView: View {
                 }
             }
             topBanners(pal)
-            if !inDesktopSidebar && searchPresented {
-                ChatSearchBarView(
-                    query: $searchQuery,
-                    focusTrigger: searchFocusSeq,
-                    phase: searchPhase,
-                    hasHits: !searchHits.isEmpty,
-                    position: ChatSearchLogic.position(searchHits, loaded: searchLoadedIds, current: searchCurrent),
-                    resultsVisible: searchResultsVisible,
-                    onToggleResults: {
-                        withAnimation(.easeOut(duration: 0.16)) {
-                            searchResultsVisible.toggle()
-                        }
-                    },
-                    onStep: stepSearch,
-                    onClose: closeSearch
-                )
-                .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
+            Group {
+                if !inDesktopSidebar && searchPresented {
+                    ChatSearchBarView(
+                        query: $searchQuery,
+                        focusTrigger: searchFocusSeq,
+                        phase: searchPhase,
+                        hasHits: !searchHits.isEmpty,
+                        position: ChatSearchLogic.position(searchHits, loaded: searchLoadedIds, current: searchCurrent),
+                        resultsVisible: searchResultsVisible,
+                        onToggleResults: {
+                            withAnimation(.easeOut(duration: 0.16)) {
+                                searchResultsVisible.toggle()
+                            }
+                        },
+                        onStep: stepSearch,
+                        onClose: closeSearch
+                    )
+                    .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
+                }
             }
+            .animation(reduceMotion ? .easeOut(duration: 0.12) : .snappy(duration: 0.18, extraBounce: 0), value: searchPresented)
             thread(pal)
                 .overlay {
-                    if searchActive && searchResultsVisible {
-                        ChatSearchResultsList(
-                            hits: searchHits,
-                            loaded: searchLoadedIds,
-                            current: searchCurrent,
-                            query: searchQuery,
-                            phase: searchPhase,
-                            senderName: searchSenderName,
-                            onSelect: jumpToSearchHit
-                        )
-                        .transition(.opacity)
+                    Group {
+                        if searchActive && searchResultsVisible {
+                            ChatSearchResultsList(
+                                hits: searchHits,
+                                loaded: searchLoadedIds,
+                                current: searchCurrent,
+                                query: searchQuery,
+                                phase: searchPhase,
+                                senderName: searchSenderName,
+                                onSelect: jumpToSearchHit
+                            )
+                            .transition(.opacity)
+                        }
                     }
+                    .animation(.easeOut(duration: 0.14), value: searchActive && searchResultsVisible)
                 }
-                .animation(.easeOut(duration: 0.16), value: searchActive && searchResultsVisible)
         }
-            .animation(reduceMotion ? .easeOut(duration: 0.12) : .snappy(duration: 0.20, extraBounce: 0), value: searchPresented)
             .task(id: SearchKey(botId: botId, query: inDesktopSidebar ? "" : ChatSearchLogic.normalizedQuery(searchQuery))) {
                 await runSearch()
             }

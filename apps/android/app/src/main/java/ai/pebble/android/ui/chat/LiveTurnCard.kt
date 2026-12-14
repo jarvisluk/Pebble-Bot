@@ -174,11 +174,11 @@ private fun rememberReducedMotion(): Boolean {
 
 @Composable
 private fun LivePulseDot(color: Color, reducedMotion: Boolean) {
-    val alpha = if (reducedMotion) {
-        1f
+    val alphaState = if (reducedMotion) {
+        null
     } else {
         val transition = rememberInfiniteTransition(label = "live_dot")
-        val anim by transition.animateFloat(
+        transition.animateFloat(
             initialValue = 1f,
             targetValue = 0.35f,
             animationSpec = infiniteRepeatable(
@@ -187,20 +187,19 @@ private fun LivePulseDot(color: Color, reducedMotion: Boolean) {
             ),
             label = "live_dot_alpha",
         )
-        anim
     }
     Canvas(modifier = Modifier.size(7.dp)) {
-        drawCircle(color = color.copy(alpha = alpha), radius = size.minDimension / 2f)
+        drawCircle(color = color.copy(alpha = alphaState?.value ?: 1f), radius = size.minDimension / 2f)
     }
 }
 
 @Composable
 private fun InterimShimmerFooter(text: String, color: Color, reducedMotion: Boolean) {
-    val alpha = if (reducedMotion) {
-        0.82f
+    val alphaState = if (reducedMotion) {
+        null
     } else {
         val transition = rememberInfiniteTransition(label = "interim_shimmer")
-        val anim by transition.animateFloat(
+        transition.animateFloat(
             initialValue = 0.95f,
             targetValue = 0.42f,
             animationSpec = infiniteRepeatable(
@@ -209,14 +208,14 @@ private fun InterimShimmerFooter(text: String, color: Color, reducedMotion: Bool
             ),
             label = "interim_shimmer_alpha",
         )
-        anim
     }
     Text(
         text = text,
-        color = color.copy(alpha = alpha),
+        color = color,
         fontSize = PebbleFont.caption,
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,
+        modifier = Modifier.graphicsLayer { alpha = alphaState?.value ?: 0.82f },
     )
 }
 
@@ -244,9 +243,9 @@ private fun SettleRevealBox(
         )
     }
 
-    val v = progress.value
     Box(
         modifier = Modifier.graphicsLayer {
+            val v = progress.value
             alpha = v
             translationY = (1f - v) * shiftPx
         },

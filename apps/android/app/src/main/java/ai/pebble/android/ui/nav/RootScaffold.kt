@@ -1072,8 +1072,8 @@ fun RootScaffold(
                     val showDockedDetail = hasInspectorSpace && router.detailOpen && selId != null && store.bots.any { it.id == selId }
                     AnimatedVisibility(
                         visible = showDockedDetail,
-                        enter = expandHorizontally(tween(240), expandFrom = Alignment.End) + fadeIn(tween(180)),
-                        exit = shrinkHorizontally(tween(200), shrinkTowards = Alignment.End) + fadeOut(tween(150)),
+                        enter = fadeIn(tween(150)),
+                        exit = fadeOut(tween(120)),
                     ) {
                         if (selId != null) {
                             Row(modifier = Modifier.fillMaxHeight()) {

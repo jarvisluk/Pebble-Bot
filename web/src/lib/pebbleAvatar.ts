@@ -245,6 +245,7 @@ interface LiveEntry {
   busy: boolean;
   subBot: boolean;
   g: PebbleGaze;
+  styleSig?: string;
 }
 
 interface PressState {
@@ -258,6 +259,7 @@ const press = new Map<string, PressState>();
 const mouse = { x: 0, y: 0, on: false };
 let listenersBound = false;
 let rafId = 0;
+let moveCheckRaf = 0;
 let clock = 0;
 let lastNow = 0;
 let lastBusyDrawNow = 0;
@@ -298,14 +300,17 @@ function bindGlobalListeners(): void {
       mouse.x = e.clientX;
       mouse.y = e.clientY;
       mouse.on = true;
-      if (isReducedMotion() || isDocumentHidden()) return;
-      if (rafId !== 0) return;
-      for (const a of live) {
-        if (a.g.k > 0.001 || hitZone(a.el, mouse.x, mouse.y)) {
-          ensureTick();
-          break;
+      if (isReducedMotion() || isDocumentHidden() || rafId !== 0 || moveCheckRaf !== 0) return;
+      moveCheckRaf = requestAnimationFrame(() => {
+        moveCheckRaf = 0;
+        if (rafId !== 0 || isReducedMotion() || isDocumentHidden() || !mouse.on) return;
+        for (const a of live) {
+          if (a.g.k > 0.001 || hitZone(a.el, mouse.x, mouse.y)) {
+            ensureTick();
+            break;
+          }
         }
-      }
+      });
     },
     { passive: true }
   );
@@ -319,6 +324,10 @@ function bindGlobalListeners(): void {
       if (rafId !== 0) {
         cancelAnimationFrame(rafId);
         rafId = 0;
+      }
+      if (moveCheckRaf !== 0) {
+        cancelAnimationFrame(moveCheckRaf);
+        moveCheckRaf = 0;
       }
     } else {
       ensureTick();
@@ -372,13 +381,9 @@ function fxOf(key: string): { sx: number; sy: number; dy: number; eye: number } 
   };
 }
 
-function updateGaze(dt: number, hitSet: Set<LiveEntry>): boolean {
+function updateGaze(dt: number, visibleEntries: LiveEntry[], hitSet: Set<LiveEntry>): boolean {
   let moving = false;
-  for (const a of live) {
-    if (!isElementVisible(a.el)) {
-      if (a.g.k !== 0) a.g.k = 0;
-      continue;
-    }
+  for (const a of visibleEntries) {
     const g = a.g;
     const hit = mouse.on && hitZone(a.el, mouse.x, mouse.y);
     if (hit) {
@@ -428,36 +433,40 @@ function drawEntry(a: LiveEntry, t: number): void {
   }
   a.bodyGroup.setAttribute('transform', `rotate(${f.bodyRotDeg.toFixed(1)} 50 50)`);
   a.pathEl.setAttribute('d', f.pathD);
-  a.pathEl.setAttribute('fill', a.color);
-  if (a.subBot) {
-    a.pathEl.setAttribute('fill-opacity', a.busy ? '0.22' : '0.15');
-    a.pathEl.setAttribute('stroke', a.color);
-    a.pathEl.setAttribute('stroke-opacity', a.busy ? '1' : '0.88');
-    a.pathEl.setAttribute('stroke-width', '8');
-    a.pathEl.setAttribute('stroke-linecap', 'round');
-    a.pathEl.setAttribute('stroke-linejoin', 'round');
-    if (a.busy) {
-      a.pathEl.removeAttribute('stroke-dasharray');
+  const sig = `${a.color}|${a.subBot ? 1 : 0}|${a.busy ? 1 : 0}`;
+  if (a.styleSig !== sig) {
+    a.styleSig = sig;
+    a.pathEl.setAttribute('fill', a.color);
+    if (a.subBot) {
+      a.pathEl.setAttribute('fill-opacity', a.busy ? '0.22' : '0.15');
+      a.pathEl.setAttribute('stroke', a.color);
+      a.pathEl.setAttribute('stroke-opacity', a.busy ? '1' : '0.88');
+      a.pathEl.setAttribute('stroke-width', '8');
+      a.pathEl.setAttribute('stroke-linecap', 'round');
+      a.pathEl.setAttribute('stroke-linejoin', 'round');
+      if (a.busy) {
+        a.pathEl.removeAttribute('stroke-dasharray');
+      } else {
+        a.pathEl.setAttribute('stroke-dasharray', '17 11');
+      }
+      const eyeOpacity = a.busy ? '1' : '0.9';
+      a.eyeL.setAttribute('fill', a.color);
+      a.eyeL.setAttribute('fill-opacity', eyeOpacity);
+      a.eyeR.setAttribute('fill', a.color);
+      a.eyeR.setAttribute('fill-opacity', eyeOpacity);
     } else {
-      a.pathEl.setAttribute('stroke-dasharray', '17 11');
+      a.pathEl.removeAttribute('fill-opacity');
+      a.pathEl.removeAttribute('stroke');
+      a.pathEl.removeAttribute('stroke-opacity');
+      a.pathEl.removeAttribute('stroke-width');
+      a.pathEl.removeAttribute('stroke-linecap');
+      a.pathEl.removeAttribute('stroke-linejoin');
+      a.pathEl.removeAttribute('stroke-dasharray');
+      a.eyeL.setAttribute('fill', 'var(--eye)');
+      a.eyeL.removeAttribute('fill-opacity');
+      a.eyeR.setAttribute('fill', 'var(--eye)');
+      a.eyeR.removeAttribute('fill-opacity');
     }
-    const eyeOpacity = a.busy ? '1' : '0.9';
-    a.eyeL.setAttribute('fill', a.color);
-    a.eyeL.setAttribute('fill-opacity', eyeOpacity);
-    a.eyeR.setAttribute('fill', a.color);
-    a.eyeR.setAttribute('fill-opacity', eyeOpacity);
-  } else {
-    a.pathEl.removeAttribute('fill-opacity');
-    a.pathEl.removeAttribute('stroke');
-    a.pathEl.removeAttribute('stroke-opacity');
-    a.pathEl.removeAttribute('stroke-width');
-    a.pathEl.removeAttribute('stroke-linecap');
-    a.pathEl.removeAttribute('stroke-linejoin');
-    a.pathEl.removeAttribute('stroke-dasharray');
-    a.eyeL.setAttribute('fill', 'var(--eye)');
-    a.eyeL.removeAttribute('fill-opacity');
-    a.eyeR.setAttribute('fill', 'var(--eye)');
-    a.eyeR.removeAttribute('fill-opacity');
   }
   applyEye(a.eyeL, f.eyes[0]);
   applyEye(a.eyeR, f.eyes[1]);
@@ -480,23 +489,27 @@ function tick(now: number): void {
   const dt = lastNow ? Math.min(0.05, (now - lastNow) / 1000) : 0.016;
   lastNow = now;
   const reduce = isReducedMotion();
-  const hitSet = new Set<LiveEntry>();
-  const gazing = !reduce && updateGaze(dt, hitSet);
-  const hasHighRate = gazing || press.size > 0;
+
+  const visibleEntries: LiveEntry[] = [];
   let anyBusy = false;
   for (const a of live) {
-    if (a.busy && isElementVisible(a.el)) {
-      anyBusy = true;
-      break;
+    if (isElementVisible(a.el)) {
+      visibleEntries.push(a);
+      if (a.busy) anyBusy = true;
+    } else if (a.g.k !== 0) {
+      a.g.k = 0;
     }
   }
+
+  const hitSet = new Set<LiveEntry>();
+  const gazing = !reduce && updateGaze(dt, visibleEntries, hitSet);
+  const hasHighRate = gazing || press.size > 0;
 
   if (!reduce) {
     clock += dt;
     const drawBusyThisFrame = anyBusy && (hasHighRate || now - lastBusyDrawNow >= 48);
     if (drawBusyThisFrame) lastBusyDrawNow = now;
-    for (const a of live) {
-      if (!isElementVisible(a.el)) continue;
+    for (const a of visibleEntries) {
       const isGazingEntry = a.g.k > 0 || hitSet.has(a);
       const isPressedEntry = press.has(a.key);
       if (isPressedEntry || isGazingEntry || (a.busy && drawBusyThisFrame)) {
@@ -504,8 +517,8 @@ function tick(now: number): void {
       }
     }
   } else if (press.size > 0) {
-    for (const a of live) {
-      if (press.has(a.key) && isElementVisible(a.el)) drawEntry(a, 0);
+    for (const a of visibleEntries) {
+      if (press.has(a.key)) drawEntry(a, 0);
     }
   }
 
