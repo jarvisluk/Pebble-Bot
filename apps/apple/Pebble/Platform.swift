@@ -1171,6 +1171,15 @@ extension View {
     }
 
     @ViewBuilder
+    func hubCompactFitDetents(_ compact: Bool, height: CGFloat) -> some View {
+        if compact {
+            self.presentationDetents([.height(max(160, height)), .large])
+        } else {
+            self
+        }
+    }
+
+    @ViewBuilder
     func hubListSectionSpacing(_ spacing: CGFloat) -> some View {
         #if os(iOS)
         self.listSectionSpacing(spacing)
