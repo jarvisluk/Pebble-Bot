@@ -2,8 +2,6 @@ package harness
 
 import (
 	"context"
-	"encoding/json"
-	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -37,10 +35,6 @@ type ACPHarness struct {
 
 type acpProc struct {
 	*acpClient
-	appliedModel      string
-	advertisesModels  bool
-	availableModels   map[string]bool
-	modelConfigID     string
 	needsInstructions bool
 	tempDir           string
 	cleanOnce         sync.Once
@@ -116,6 +110,8 @@ func NewACPHarness(opts ACPOptions) *ACPHarness {
 func (h *ACPHarness) Kind() string  { return h.opts.Kind }
 func (h *ACPHarness) Label() string { return h.opts.Label }
 
+func (h *ACPHarness) SupportsSteer() bool { return true }
+
 func (h *ACPHarness) PermissionCapabilities() PermissionCapabilities {
 	return acpPermissionCapabilities()
 }
@@ -181,6 +177,18 @@ func (h *ACPHarness) Close() {
 
 func (h *ACPHarness) Reload() {
 	h.pool.clear()
+}
+
+func (h *ACPHarness) CleanupSession(ctx context.Context, sessionID string) error {
+	sid := strings.TrimSpace(sessionID)
+	if sid == "" {
+		return nil
+	}
+	for _, p := range h.pool.popMatching(func(p *acpProc) bool { return p.sessionID == sid }) {
+		_ = p.closeSession(ctx)
+		p.kill()
+	}
+	return nil
 }
 
 func (h *ACPHarness) resolveBinary() (string, error) {
@@ -265,149 +273,15 @@ func (h *ACPHarness) startProc(ctx context.Context, opts RunOptions) (*acpProc, 
 		ap.kill()
 		return nil, err
 	}
-	if err := ap.openGenericSession(ctx, bot.Workspace, opts, func(msg rpcMessage) {
+	info, err := ap.openSession(ctx, bot.Workspace, opts, true, "acp", func(msg rpcMessage) {
 		h.captureUpdateCommands(bot.ID, msg)
-	}); err != nil {
+	})
+	if err != nil {
 		ap.kill()
 		return nil, err
 	}
+	ap.needsInstructions = !info.Resumed
 	return ap, nil
-}
-
-func (p *acpProc) openGenericSession(ctx context.Context, workspace string, opts RunOptions, onMsg func(rpcMessage)) error {
-	timeout := p.effectiveSessionOpenTimeout()
-	cwd := workspace
-	if cwd == "" {
-		cwd, _ = os.Getwd()
-	}
-	mcpServers := acpMCPServers(opts)
-
-	var (
-		res     json.RawMessage
-		err     error
-		sid     string
-		resumed bool
-	)
-	if !opts.Ephemeral && opts.SessionID != "" {
-		resumeCtx, resumeCancel := context.WithTimeout(ctx, timeout)
-		res, err = p.call(resumeCtx, "session/resume", map[string]any{
-			"sessionId":  opts.SessionID,
-			"cwd":        cwd,
-			"mcpServers": mcpServers,
-		}, onMsg)
-		resumeCancel()
-		if err != nil {
-			if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
-				err = formatACPTimeoutError(p.logPrefix, "session/resume", timeout, p.stderrDetail(), err)
-			}
-			fallback, retErr := classifyACPResumeError(opts.SessionID, err)
-			if !fallback {
-				return retErr
-			}
-			log.Printf("[%s] session/resume unsupported for %s, creating new session: %v", p.logPrefix, opts.SessionID, err)
-			res = nil
-		} else {
-			sid = opts.SessionID
-			resumed = true
-		}
-	}
-	if res == nil {
-		newCtx, newCancel := context.WithTimeout(ctx, timeout)
-		res, err = p.call(newCtx, "session/new", map[string]any{
-			"cwd":        cwd,
-			"mcpServers": mcpServers,
-		}, onMsg)
-		newCancel()
-		if err != nil {
-			if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
-				return formatACPTimeoutError(p.logPrefix, "session/new", timeout, p.stderrDetail(), err)
-			}
-			return err
-		}
-	}
-
-	var out struct {
-		SessionID string `json:"sessionId"`
-		Modes     *struct {
-			CurrentModeID  string `json:"currentModeId"`
-			AvailableModes []struct {
-				ID string `json:"id"`
-			} `json:"availableModes"`
-		} `json:"modes"`
-		Models *struct {
-			CurrentModelID  string `json:"currentModelId"`
-			AvailableModels []struct {
-				ID      string `json:"id"`
-				ModelID string `json:"modelId"`
-			} `json:"availableModels"`
-		} `json:"models"`
-		ConfigOptions []struct {
-			ID           string `json:"id"`
-			Category     string `json:"category"`
-			CurrentValue string `json:"currentValue"`
-		} `json:"configOptions"`
-	}
-	_ = json.Unmarshal(res, &out)
-	if out.SessionID != "" {
-		sid = out.SessionID
-	}
-	if sid == "" {
-		sid = fmt.Sprintf("acp-%d", time.Now().UnixNano())
-	}
-	modes := make(map[string]bool)
-	var currentMode string
-	if out.Modes != nil {
-		currentMode = strings.TrimSpace(out.Modes.CurrentModeID)
-		for _, m := range out.Modes.AvailableModes {
-			if m.ID != "" {
-				modes[m.ID] = true
-			}
-		}
-	}
-	var currentModel string
-	var availModels map[string]bool
-	if out.Models != nil {
-		p.advertisesModels = true
-		currentModel = strings.TrimSpace(out.Models.CurrentModelID)
-		if len(out.Models.AvailableModels) > 0 {
-			availModels = make(map[string]bool, len(out.Models.AvailableModels))
-			for _, m := range out.Models.AvailableModels {
-				if id := strings.TrimSpace(m.ModelID); id != "" {
-					availModels[id] = true
-				}
-				if id := strings.TrimSpace(m.ID); id != "" {
-					availModels[id] = true
-				}
-			}
-		}
-	}
-	var modelConfigID string
-	for _, opt := range out.ConfigOptions {
-		id := strings.TrimSpace(opt.ID)
-		val := strings.TrimSpace(opt.CurrentValue)
-		if id == "model" || strings.EqualFold(strings.TrimSpace(opt.Category), "model") {
-			if modelConfigID == "" && id != "" {
-				modelConfigID = id
-			}
-			if currentModel == "" && val != "" {
-				currentModel = val
-			}
-		}
-		if id == "mode" && currentMode == "" && val != "" {
-			currentMode = val
-		}
-	}
-	p.sessionID = sid
-	p.availableModes = modes
-	p.appliedMode = currentMode
-	if isACPBypassMode(currentMode) {
-		p.bypassSession = true
-	}
-	p.appliedModel = currentModel
-	p.availableModels = availModels
-	p.modelConfigID = modelConfigID
-	p.needsInstructions = !resumed
-	return nil
 }
 
 func (p *acpProc) setModelBestEffort(ctx context.Context, modelID string) error {
@@ -426,8 +300,9 @@ func (p *acpProc) setModelBestEffort(ctx context.Context, modelID string) error 
 	if sameACPModelID(p.appliedModel, modelID) {
 		return nil
 	}
+	timeout := p.effectiveControlRPCTimeout()
 	if p.advertisesModels {
-		mCtx, mCancel := context.WithTimeout(ctx, acpControlRPCTimeout)
+		mCtx, mCancel := context.WithTimeout(ctx, timeout)
 		_, mErr := p.call(mCtx, "session/set_model", map[string]any{
 			"sessionId": p.sessionID,
 			"modelId":   modelID,
@@ -445,7 +320,7 @@ func (p *acpProc) setModelBestEffort(ctx context.Context, modelID string) error 
 			if cfgID == "" {
 				cfgID = "model"
 			}
-			cCtx, cCancel := context.WithTimeout(ctx, acpControlRPCTimeout)
+			cCtx, cCancel := context.WithTimeout(ctx, timeout)
 			_, cErr := p.call(cCtx, "session/set_config_option", map[string]any{
 				"sessionId": p.sessionID,
 				"configId":  cfgID,
@@ -477,7 +352,7 @@ func (p *acpProc) setModelBestEffort(ctx context.Context, modelID string) error 
 		return nil
 	}
 
-	cCtx, cCancel := context.WithTimeout(ctx, acpControlRPCTimeout)
+	cCtx, cCancel := context.WithTimeout(ctx, timeout)
 	_, cErr := p.call(cCtx, "session/set_config_option", map[string]any{
 		"sessionId": p.sessionID,
 		"configId":  p.modelConfigID,
@@ -495,6 +370,25 @@ func (p *acpProc) setModelBestEffort(ctx context.Context, modelID string) error 
 		return fmt.Errorf("switch model to %q failed: %w", modelID, cErr)
 	}
 	log.Printf("[%s] session/set_config_option(%s=%q) unsupported (%v); keeping server default", p.logPrefix, p.modelConfigID, modelID, cErr)
+	return nil
+}
+
+func (p *acpProc) setAgentBestEffort(ctx context.Context, agent string) error {
+	agent = strings.TrimSpace(agent)
+	if agent == "" || p.agentConfigID == "" || strings.EqualFold(p.appliedAgent, agent) {
+		return nil
+	}
+	if err := p.setConfigOption(ctx, p.agentConfigID, agent); err != nil {
+		if ctx.Err() != nil || !p.alive() {
+			return err
+		}
+		if !isACPMethodUnsupported(err) {
+			return fmt.Errorf("switch agent to %q failed: %w", agent, err)
+		}
+		log.Printf("[%s] session/set_config_option(%s=%q) unsupported (%v); keeping server default", p.logPrefix, p.agentConfigID, agent, err)
+		return nil
+	}
+	p.appliedAgent = agent
 	return nil
 }
 
@@ -582,6 +476,10 @@ func (h *ACPHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult,
 		dropProc()
 		return nil, fmt.Errorf("%s set model %q: %w", h.opts.Kind, strings.TrimSpace(bot.Model), err)
 	}
+	if err := p.setAgentBestEffort(ctx, bot.Agent); err != nil {
+		dropProc()
+		return nil, fmt.Errorf("%s set agent %q: %w", h.opts.Kind, strings.TrimSpace(bot.Agent), err)
+	}
 
 	promptOpts := opts
 	if p.needsInstructions {
@@ -596,8 +494,16 @@ func (h *ACPHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult,
 		onCommands: func(cmds []SlashCommand) {
 			h.commands.set(bot.ID, cmds)
 		},
+		onModeChange:    p.applyModeUpdate,
+		onConfigOptions: p.applyConfigOptions,
+		onSessionInfo:   p.applySessionInfo,
 	}
-	promptOut, err := p.runPrompt(ctx, acpPromptBlocksWithCaps(promptOpts, h.MediaCapabilities()), acc)
+	steerCh := opts.SteerCh
+	if opts.isTextOnly() || IsCompactCommand(opts.Prompt) {
+		steerCh = nil
+	}
+	caps := h.MediaCapabilities()
+	promptOut, err := p.runPromptWithSteer(ctx, acpPromptBlocksWithAgentCaps(promptOpts, caps, p.agentCaps), acc, steerCh, caps)
 	if err != nil {
 		partial := acc.partialResult(bot.ID, p.sessionID)
 		dropProc()
@@ -630,4 +536,8 @@ func (h *ACPHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult,
 	return res, nil
 }
 
-var _ Harness = (*ACPHarness)(nil)
+var (
+	_ Harness        = (*ACPHarness)(nil)
+	_ SteerCapable   = (*ACPHarness)(nil)
+	_ SessionCleaner = (*ACPHarness)(nil)
+)

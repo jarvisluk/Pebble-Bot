@@ -22,8 +22,11 @@ func TestSupportsSteerCapabilities(t *testing.T) {
 	if !SupportsSteer(NewClaudeHarness()) {
 		t.Fatal("claude should support mid-turn steering")
 	}
-	if SupportsSteer(NewDshHarness()) {
-		t.Fatal("dsh should not advertise native mid-turn steering")
+	if !SupportsSteer(NewDshHarness()) {
+		t.Fatal("dsh should support mid-turn steering")
+	}
+	if !SupportsSteer(NewCodeBuddyHarness()) {
+		t.Fatal("generic ACP harness should support mid-turn steering")
 	}
 	if !SupportsSteer(NewAgyHarness()) {
 		t.Fatal("agy should support mid-turn steering")

@@ -1033,6 +1033,7 @@ func finish(partial *TurnResult, text string, usage Usage, started time.Time) *T
 		Provider:   partial.Provider,
 		Model:      partial.Model,
 		Text:       text,
+		Tools:      partial.Tools,
 		DurationMs: dur.Milliseconds(),
 		Duration:   dur,
 		Usage:      usage,

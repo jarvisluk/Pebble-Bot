@@ -15,12 +15,11 @@ import (
 
 type agyACPProc struct {
 	*acpClient
-	binary       string
-	skipPerms    bool
-	agent        string
-	appliedModel string
-	tempDir      string
-	cleanOnce    sync.Once
+	binary    string
+	skipPerms bool
+	agent     string
+	tempDir   string
+	cleanOnce sync.Once
 }
 
 func (p *agyACPProc) kill() {
@@ -116,15 +115,12 @@ func (h *AgyHarness) startACPProc(ctx context.Context, bin string, opts RunOptio
 		return nil, err
 	}
 	h.setACPSupported(bin, true)
-	info, err := ap.openSession(ctx, bot.Workspace, opts, true, "agy-acp", func(msg rpcMessage) {
+	if _, err := ap.openSession(ctx, bot.Workspace, opts, true, "agy-acp", func(msg rpcMessage) {
 		h.commands.captureNotification(bot.ID, msg)
-	})
-	if err != nil {
+	}); err != nil {
 		ap.kill()
 		return nil, err
 	}
-	ap.appliedMode = info.CurrentMode
-	ap.appliedModel = info.CurrentModel
 	return ap, nil
 }
 
@@ -144,7 +140,15 @@ func sameACPModelID(applied, requested string) bool {
 
 func (p *agyACPProc) setModel(ctx context.Context, modelID string) error {
 	modelID = strings.TrimSpace(modelID)
-	if modelID == "" || strings.EqualFold(modelID, "default") || sameACPModelID(p.appliedModel, modelID) {
+	if modelID == "" || strings.EqualFold(modelID, "default") {
+		return nil
+	}
+	if len(p.availableModels) > 0 && !p.availableModels[modelID] {
+		if _, bare := splitProviderModel(modelID); bare != "" && p.availableModels[bare] {
+			modelID = bare
+		}
+	}
+	if sameACPModelID(p.appliedModel, modelID) {
 		return nil
 	}
 	timeout := p.effectiveControlRPCTimeout()
@@ -161,10 +165,14 @@ func (p *agyACPProc) setModel(ctx context.Context, modelID string) error {
 		if ctx.Err() != nil || !p.alive() {
 			return mErr
 		}
+		cfgID := p.modelConfigID
+		if cfgID == "" {
+			cfgID = "model"
+		}
 		cCtx, cCancel := context.WithTimeout(ctx, timeout)
 		_, cErr := p.call(cCtx, "session/set_config_option", map[string]any{
 			"sessionId": p.sessionID,
-			"configId":  "model",
+			"configId":  cfgID,
 			"value":     modelID,
 		}, nil)
 		cCancel()
@@ -261,6 +269,12 @@ func (h *AgyHarness) runACPTurn(ctx context.Context, bin string, opts RunOptions
 			dropProc()
 			return nil, false, fmt.Errorf("agy set mode %q: %w", targetMode, err)
 		}
+	} else if p.appliedMode != "" && !isACPBypassMode(p.appliedMode) {
+		targetMode := agyTargetACPMode(p.availableModes, mode)
+		if err := p.setMode(ctx, targetMode); err != nil {
+			dropProc()
+			return nil, false, fmt.Errorf("agy set mode %q: %w", targetMode, err)
+		}
 	}
 
 	modelID := strings.TrimSpace(bot.Model)
@@ -274,13 +288,16 @@ func (h *AgyHarness) runACPTurn(ctx context.Context, bin string, opts RunOptions
 		onCommands: func(cmds []SlashCommand) {
 			h.commands.set(bot.ID, cmds)
 		},
+		onModeChange:    p.applyModeUpdate,
+		onConfigOptions: p.applyConfigOptions,
+		onSessionInfo:   p.applySessionInfo,
 	}
 	steerCh := opts.SteerCh
 	if opts.isTextOnly() || IsCompactCommand(opts.Prompt) {
 		steerCh = nil
 	}
 	caps := h.MediaCapabilities()
-	promptOut, err := p.runPromptWithSteer(ctx, acpPromptBlocksWithCaps(opts, caps), acc, steerCh, caps)
+	promptOut, err := p.runPromptWithSteer(ctx, acpPromptBlocksWithAgentCaps(opts, caps, p.agentCaps), acc, steerCh, caps)
 	if err != nil {
 		partial := acc.partialResult(bot.ID, p.sessionID)
 		dropProc()
@@ -291,6 +308,10 @@ func (h *AgyHarness) runACPTurn(ctx context.Context, bin string, opts RunOptions
 	}
 	if promptOut.StopReason == "cancelled" {
 		return acc.partialResult(bot.ID, p.sessionID), false, ctxErr(ctx, bot.ID, bot.TimeoutSec)
+	}
+	text := acc.text()
+	if promptOut.StopReason == "refusal" && text == "" {
+		return acc.partialResult(bot.ID, p.sessionID), false, fmt.Errorf("agy refused the prompt for bot %q", bot.ID)
 	}
 
 	usage := acc.usage.toUsage(promptOut, len(acc.tools) > 0)
@@ -303,7 +324,24 @@ func (h *AgyHarness) runACPTurn(ctx context.Context, bin string, opts RunOptions
 		SessionID: p.sessionID,
 		Provider:  inferAgyProvider(resolvedModel),
 		Model:     resolvedModel,
-	}, acc.text(), usage, started)
+	}, text, usage, started)
 	outRes.Tools = acc.tools
 	return outRes, false, nil
 }
+
+func (h *AgyHarness) CleanupSession(ctx context.Context, sessionID string) error {
+	sid := strings.TrimSpace(sessionID)
+	if sid == "" {
+		return nil
+	}
+	for _, p := range h.acpPool.popMatching(func(p *agyACPProc) bool { return p.sessionID == sid }) {
+		_ = p.closeSession(ctx)
+		p.kill()
+	}
+	for _, p := range h.pool.popMatching(func(p *agyProc) bool { return p.sessionID == sid }) {
+		p.kill()
+	}
+	return nil
+}
+
+var _ SessionCleaner = (*AgyHarness)(nil)

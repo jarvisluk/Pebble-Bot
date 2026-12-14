@@ -643,6 +643,28 @@ func (p *procPool[P]) reapIdle(now time.Time) {
 	}
 }
 
+func (p *procPool[P]) popMatching(match func(P) bool) []P {
+	if match == nil {
+		return nil
+	}
+	var popped []P
+	p.mu.Lock()
+	for id, e := range p.entries {
+		if !match(e.proc) {
+			continue
+		}
+		delete(p.entries, id)
+		if e.inUse > 0 {
+			e.evicted = true
+			p.trackUnpooledLocked(e.proc)
+		} else {
+			popped = append(popped, e.proc)
+		}
+	}
+	p.mu.Unlock()
+	return popped
+}
+
 func (p *procPool[P]) drop(botID string, target P) {
 	p.mu.Lock()
 	if e := p.entries[botID]; e != nil && e.proc == target {
