@@ -12,7 +12,7 @@ const (
 	EnvVirtualDisplayBounds = "PEBBLE_VIRTUAL_DISPLAY_BOUNDS"
 )
 
-var ErrWindowBorrowUnsupported = errors.New("window borrowing is only supported on macOS virtual displays")
+var ErrWindowBorrowUnsupported = errors.New("window borrowing is not supported on this host")
 
 type BorrowedWindow struct {
 	ID         string  `json:"id"`

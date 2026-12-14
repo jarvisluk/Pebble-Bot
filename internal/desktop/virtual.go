@@ -237,19 +237,25 @@ func (m *virtualManager) AcquireLease() func() {
 	}
 }
 
-func (m *virtualManager) hasActiveBorrowedWindows(ctx context.Context) bool {
+func (m *virtualManager) hasActiveWindows(ctx context.Context) bool {
 	if wb, ok := m.backend.(windowBorrower); ok {
 		return len(wb.BorrowedWindows()) > 0
 	}
 	hasWin, err := m.backend.HasWindows(ctx)
-	return err == nil && hasWin
+	// For non-ephemeral backends (e.g. Linux Xvfb), err != nil means we could
+	// not inspect windows reliably, so treat it conservatively as having windows.
+	if err != nil {
+		return !m.isEphemeral()
+	}
+	return hasWin
 }
 
-// ReleaseIfIdle immediately stops an ephemeral virtual display (such as macOS
-// CGVirtualDisplay) once all task/stream leases and borrowed windows have been
-// returned, so no idle virtual displays remain attached to the user's desktop.
+// ReleaseIfIdle stops a virtual display once all leases and active/borrowed
+// windows are gone. For ephemeral displays (macOS CGVirtualDisplay, Windows
+// VDD) this runs immediately on borrow/lease return; for Linux Xvfb it also
+// reaps empty displays with zero windows so idle virtual screens do not linger.
 func (m *virtualManager) ReleaseIfIdle(ctx context.Context) bool {
-	if m == nil || !m.isEphemeral() {
+	if m == nil {
 		return false
 	}
 	probe := m.backend.Probe()
@@ -265,7 +271,7 @@ func (m *virtualManager) ReleaseIfIdle(ctx context.Context) bool {
 	if takeoverFn != nil && takeoverFn() {
 		return false
 	}
-	if m.hasActiveBorrowedWindows(ctx) {
+	if m.hasActiveWindows(ctx) {
 		return false
 	}
 
@@ -407,9 +413,8 @@ func (m *virtualManager) Power(ctx context.Context, action string) error {
 	case "stop":
 		if m.state == PowerStopped {
 			onAutoStop := m.onAutoStop
-			ephemeral := m.isEphemeral()
 			m.mu.Unlock()
-			if ephemeral && onAutoStop != nil {
+			if onAutoStop != nil {
 				onAutoStop()
 			}
 			return nil
@@ -424,9 +429,8 @@ func (m *virtualManager) Power(ctx context.Context, action string) error {
 		m.state = PowerStopped
 		m.frozenAt = time.Time{}
 		onAutoStop := m.onAutoStop
-		ephemeral := m.isEphemeral()
 		m.mu.Unlock()
-		if ephemeral && onAutoStop != nil {
+		if onAutoStop != nil {
 			onAutoStop()
 		}
 		return nil
@@ -541,30 +545,36 @@ func (m *virtualManager) tryStopIfNoWindows(ctx context.Context, stopOnlyNoWin b
 		hasWin, err := m.backend.HasWindows(ctx)
 
 		m.mu.Lock()
-		defer m.mu.Unlock()
 		if m.leases > 0 || m.keepAwake {
 			if wasFrozen && m.state == PowerFrozen {
 				m.state = PowerRunning
 				m.frozenAt = time.Time{}
 				m.lastActive = m.now()
 			}
+			m.mu.Unlock()
 			return
 		}
 		if err != nil || hasWin {
 			if wasFrozen {
 				_ = m.backend.Freeze()
 			}
+			m.mu.Unlock()
 			return
 		}
 		_ = m.backend.Stop()
 		m.state = PowerStopped
 		m.frozenAt = time.Time{}
+		onAutoStop := m.onAutoStop
+		m.mu.Unlock()
+		if onAutoStop != nil {
+			onAutoStop()
+		}
 		return
 	}
 
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	if m.leases > 0 || m.keepAwake || m.state == PowerStopped {
+		m.mu.Unlock()
 		return
 	}
 	if m.state == PowerFrozen {
@@ -573,6 +583,11 @@ func (m *virtualManager) tryStopIfNoWindows(ctx context.Context, stopOnlyNoWin b
 	_ = m.backend.Stop()
 	m.state = PowerStopped
 	m.frozenAt = time.Time{}
+	onAutoStop := m.onAutoStop
+	m.mu.Unlock()
+	if onAutoStop != nil {
+		onAutoStop()
+	}
 }
 
 func (m *virtualManager) Setup(ctx context.Context) (*SetupResult, error) {

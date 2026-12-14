@@ -244,6 +244,53 @@ func TestEphemeralVirtualDisplayLeaseAndPoolPruning(t *testing.T) {
 	}
 }
 
+func TestNonEphemeralVirtualDisplayReapsEmptyAndPrunesSlot(t *testing.T) {
+	t.Parallel()
+
+	var created []*mockVirtualBackend
+	pool := NewEnginePoolWithFactory(VirtualConfig{}, func() virtualBackend {
+		mb := &mockVirtualBackend{
+			probe: ProbeInfo{
+				HasNativeDisplay: false,
+				DisplayServer:    "none",
+				VirtualSupported: true,
+				VirtualReady:     true,
+			},
+			hasWindows: true,
+		}
+		created = append(created, mb)
+		return mb
+	})
+	defer pool.Close()
+
+	ctx := context.Background()
+	eng, err := pool.ForSlot("linux-worker")
+	if err != nil {
+		t.Fatalf("ForSlot(linux-worker): %v", err)
+	}
+	release := eng.AcquireTaskLease()
+	if err := eng.PrepareForTask(ctx); err != nil {
+		t.Fatalf("PrepareForTask: %v", err)
+	}
+
+	// While windows are still open inside Xvfb, releasing the lease keeps it running.
+	release()
+	if eng.VirtualStatus().PowerState != PowerRunning || pool.PeekSlot("linux-worker") == nil {
+		t.Fatalf("expected Xvfb with active windows to stay running after lease release")
+	}
+
+	// Once windows are gone, a subsequent lease release immediately stops Xvfb and prunes the slot.
+	mb := created[len(created)-1]
+	mb.mu.Lock()
+	mb.hasWindows = false
+	mb.mu.Unlock()
+	release2 := eng.AcquireTaskLease()
+	release2()
+	if eng.VirtualStatus().PowerState != PowerStopped || pool.PeekSlot("linux-worker") != nil || len(pool.ListSlots()) != 0 {
+		t.Fatalf("expected empty Xvfb stopped and pruned from pool, got state=%s slots=%+v", eng.VirtualStatus().PowerState, pool.ListSlots())
+	}
+}
+
 func TestVirtualDisplayHelpers(t *testing.T) {
 	t.Parallel()
 

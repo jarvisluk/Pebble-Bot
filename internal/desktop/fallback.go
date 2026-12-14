@@ -159,9 +159,16 @@ func captureFallbackFrame(ctx context.Context, extraEnv []string, windowID strin
 try { Add-Type -TypeDefinition 'using System.Runtime.InteropServices; public static class Dpi { [DllImport("user32.dll")] public static extern bool SetProcessDPIAware(); }'; [void][Dpi]::SetProcessDPIAware() } catch {}
 Add-Type -AssemblyName System.Windows.Forms,System.Drawing
 $b = [System.Windows.Forms.SystemInformation]::VirtualScreen
-$bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+$left = $b.Left; $top = $b.Top; $width = $b.Width; $height = $b.Height
+if ($env:BOTHUB_SHOT_BOUNDS) {
+  $parts = $env:BOTHUB_SHOT_BOUNDS.Split(',')
+  if ($parts.Length -eq 4) {
+    $left = [int]$parts[0]; $top = [int]$parts[1]; $width = [int]$parts[2]; $height = [int]$parts[3]
+  }
+}
+$bmp = New-Object System.Drawing.Bitmap $width, $height
 $g = [System.Drawing.Graphics]::FromImage($bmp)
-$g.CopyFromScreen($b.Left, $b.Top, 0, 0, $bmp.Size)
+$g.CopyFromScreen($left, $top, 0, 0, $bmp.Size)
 $g.Dispose()
 $maxW = [int]$env:BOTHUB_SHOT_MAXW
 if ($maxW -gt 0 -and $bmp.Width -gt $maxW) {
@@ -172,13 +179,17 @@ if ($maxW -gt 0 -and $bmp.Width -gt $maxW) {
 }
 $bmp.Save($env:BOTHUB_SHOT_PATH, [System.Drawing.Imaging.ImageFormat]::Jpeg)
 $bmp.Dispose()
-@{x=$b.Left;y=$b.Top;width=$b.Width;height=$b.Height} | ConvertTo-Json -Compress
+@{x=$left;y=$top;width=$width;height=$height} | ConvertTo-Json -Compress
 `
 		c := exec.CommandContext(ctx, "powershell", "-NoProfile", "-NonInteractive", "-Command", ps)
-		c.Env = append(os.Environ(),
+		cmdEnv := append(os.Environ(),
 			"BOTHUB_SHOT_PATH="+jpgPath,
 			"BOTHUB_SHOT_MAXW="+strconv.Itoa(maxDim),
 		)
+		if vBounds := envLookup(extraEnv, EnvVirtualDisplayBounds); vBounds != "" {
+			cmdEnv = append(cmdEnv, "BOTHUB_SHOT_BOUNDS="+vBounds)
+		}
+		c.Env = cmdEnv
 		out, err := c.CombinedOutput()
 		if err != nil {
 			return nil, fmt.Errorf("windows capture failed: %s", strings.TrimSpace(string(out)))
