@@ -958,3 +958,64 @@ func TestControlRetryEndpoint(t *testing.T) {
 	}
 	host2.Halt()
 }
+
+func TestFailoverActiveStateAndStayLocal(t *testing.T) {
+	dir := t.TempDir()
+	host := New(dir, Hooks{})
+	host.Load()
+
+	host.mu.Lock()
+	host.prefs.Mode = "local"
+	host.prefs.Link = "tailscale://mac-mini.ts.net:3789"
+	host.prefs.FailoverActive = false
+	host.mu.Unlock()
+	snap := host.Snapshot()
+	if snap.CanFailback || snap.FailoverActive {
+		t.Fatalf("normal local mode with retained link must not advertise failback: %+v", snap)
+	}
+
+	host.mu.Lock()
+	host.prefs.Mode = "remote"
+	host.mu.Unlock()
+	snapRemote := host.Snapshot()
+	if !snapRemote.CanFailover || snapRemote.CanFailback || snapRemote.FailoverActive {
+		t.Fatalf("remote mode with link should advertise CanFailover only: %+v", snapRemote)
+	}
+
+	host.mu.Lock()
+	host.prefs.Mode = "local"
+	host.prefs.FailoverActive = true
+	host.mu.Unlock()
+	host.Save()
+
+	snapFailover := host.Snapshot()
+	if !snapFailover.FailoverActive || !snapFailover.CanFailback || snapFailover.CanFailover {
+		t.Fatalf("active local failover should advertise FailoverActive & CanFailback: %+v", snapFailover)
+	}
+
+	reloaded := New(dir, Hooks{})
+	reloaded.Load()
+	if snapReload := reloaded.Snapshot(); !snapReload.FailoverActive || !snapReload.CanFailback {
+		t.Fatalf("reloaded host lost FailoverActive state: %+v", snapReload)
+	}
+
+	cs := newControlServer(host, "stay-secret")
+	req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:9000/control/stay-local", nil)
+	req.Header.Set("Authorization", "Bearer stay-secret")
+	rec := httptest.NewRecorder()
+	cs.handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /control/stay-local = %d, want 200 (%s)", rec.Code, rec.Body.String())
+	}
+	if snapAfter := host.Snapshot(); snapAfter.FailoverActive || snapAfter.CanFailback {
+		t.Fatalf("expected StayLocal to clear FailoverActive and CanFailback, got %+v", snapAfter)
+	}
+
+	host.mu.Lock()
+	host.prefs.FailoverActive = true
+	host.mu.Unlock()
+	host.Reset()
+	if snapReset := host.Snapshot(); snapReset.FailoverActive || snapReset.CanFailback || snapReset.Mode != "" {
+		t.Fatalf("expected Reset to clear Mode and FailoverActive, got %+v", snapReset)
+	}
+}

@@ -98,37 +98,27 @@ struct PebbleApp: App {
             HubAppCommands(hub: hub)
         }
 
-        MenuBarExtra {
+        MenuBarExtra(isInserted: Binding(
+            get: { regressionConfig == nil && hub.showMenuBarIcon },
+            set: { next in
+                if regressionConfig == nil {
+                    hub.showMenuBarIcon = next
+                }
+            }
+        )) {
             MacMenuBarContent()
                 .environment(hub)
                 .environment(host)
+                .environment(router)
         } label: {
             MacMenuBarLabel(appDelegate: appDelegate)
+                .environment(hub)
         }
     }
     #endif
 }
 
 #if os(macOS)
-private struct MacMenuBarLabel: View {
-    var appDelegate: MacAppDelegate
-    @Environment(\.openWindow) private var openWindow
-
-    var body: some View {
-        Label("Pebble", image: "MenuBarIcon")
-            .onAppear {
-                appDelegate.onReopenWindow = {
-                    openWindow(id: "main")
-                }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-                    let hasMain = NSApp.windows.contains { $0.canBecomeMain && $0.isVisible }
-                    if !hasMain {
-                        openWindow(id: "main")
-                    }
-                }
-            }
-    }
-}
 private struct MacWindowRootView: View {
     @Environment(HubStore.self) private var hub
     @Environment(DesktopHostManager.self) private var host
@@ -140,6 +130,8 @@ private struct MacWindowRootView: View {
     @State private var showMacPermsUnbox = false
     @State private var checkingMacPerms = false
     @State private var pendingRemoteConnect: (link: String, token: String)? = nil
+    @State private var showFailoverConfirm = false
+    @State private var showFailbackConfirm = false
 
     private var skipMacPermsUnbox: Bool {
         ProcessInfo.processInfo.environment["PEBBLE_E2E_SKIP_UNBOX"] == "1"
@@ -384,60 +376,31 @@ private struct MacWindowRootView: View {
                 router.sheet = .createBot
             }
         }
-    }
-}
-
-private struct MacMenuBarContent: View {
-    @Environment(HubStore.self) private var hub
-    @Environment(DesktopHostManager.self) private var host
-    @Environment(\.openWindow) private var openWindow
-
-    var body: some View {
-        Button(hub.t("macOpenApp")) {
-            NSApp.activate(ignoringOtherApps: true)
-            openWindow(id: "main")
-        }
-        Button(hub.t("remoteDesktop")) {
-            NSApp.activate(ignoringOtherApps: true)
-            openWindow(id: "main")
-            DispatchQueue.main.async {
-                NotificationCenter.default.post(name: .hubOpenDesktop, object: nil)
+        .onReceive(NotificationCenter.default.publisher(for: .hubRequestFailover)) { _ in
+            if host.snapshot.canFailover {
+                showFailoverConfirm = true
             }
         }
-        .disabled(!hub.isConnected)
-        Button(hub.t("macSwitchMode")) {
-            Task {
-                await host.resetMode()
-                NSApp.activate(ignoringOtherApps: true)
-                openWindow(id: "main")
+        .onReceive(NotificationCenter.default.publisher(for: .hubRequestFailback)) { _ in
+            if host.snapshot.canFailback {
+                showFailbackConfirm = true
             }
         }
-        if !host.snapshot.dataDir.isEmpty {
-            Button(hub.t("macOpenDataDir")) {
-                host.openDataDir()
-            }
-        }
-        if host.snapshot.mode == "remote" {
-            Divider()
-            Toggle(hub.t("macAllowNode"), isOn: Binding(
-                get: { host.snapshot.allowNode },
-                set: { next in Task { await host.setLocalNode(enabled: next) } }
-            ))
-        }
-        if host.snapshot.canFailover {
+        .alert(hub.t("macFailoverConfirmTitle"), isPresented: $showFailoverConfirm) {
+            Button(hub.t("cancel"), role: .cancel) {}
             Button(hub.t("macFailover")) {
                 Task { await host.failoverToLocal() }
             }
+        } message: {
+            Text(hub.t("macFailoverConfirmDesc"))
         }
-        if host.snapshot.canFailback {
+        .alert(hub.t("macFailbackConfirmTitle"), isPresented: $showFailbackConfirm) {
+            Button(hub.t("cancel"), role: .cancel) {}
             Button(hub.t("macFailback")) {
                 Task { await host.failbackToRemote() }
             }
-        }
-        Divider()
-        Button(hub.t("macQuit")) {
-            host.shutdown()
-            NSApp.terminate(nil)
+        } message: {
+            Text(hub.t("macFailbackConfirmDesc"))
         }
     }
 }
@@ -1051,6 +1014,12 @@ struct RootView: View {
                         .buttonStyle(.borderedProminent)
                         .tint(palette.accent)
                         .hubProminentForeground()
+                        if DesktopHostManager.shared.snapshot.canFailover {
+                            Button(hub.t("macMenuOfflineTakeover")) {
+                                NotificationCenter.default.post(name: .hubRequestFailover, object: nil)
+                            }
+                            .buttonStyle(.bordered)
+                        }
                         Button(hub.t("macSwitchMode")) {
                             Task { await DesktopHostManager.shared.resetMode() }
                         }

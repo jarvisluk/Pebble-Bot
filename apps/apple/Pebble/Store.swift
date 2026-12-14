@@ -49,6 +49,13 @@ final class HubStore {
             }
         }
     }
+    var showMenuBarIcon: Bool {
+        didSet {
+            if !ephemeralPrefs {
+                UserDefaults.standard.set(showMenuBarIcon, forKey: "pebble.mac.showMenuBar")
+            }
+        }
+    }
 
     var servers: [ServerProfile] = []
     var activeServerId: String?
@@ -348,6 +355,7 @@ final class HubStore {
         langPref = initialLangPref ?? d.string(forKey: "bothub.lang") ?? "system"
         tsBound = d.bool(forKey: "bothub.tsBound")
         tsControlUrl = d.string(forKey: "bothub.tsControlUrl") ?? ""
+        showMenuBarIcon = d.object(forKey: "pebble.mac.showMenuBar") as? Bool ?? true
         dismissedUpdateVersion = d.string(forKey: "pebble.dismissedUpdate") ?? ""
         PlatformAppearance.shared.apply(themePref: themePref)
         L.lang = lang

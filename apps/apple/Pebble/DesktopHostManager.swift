@@ -24,9 +24,14 @@ struct DesktopHostSnapshot: Codable, Equatable {
     var nodePerms: [String] = []
     var canFailover: Bool = false
     var canFailback: Bool = false
+    var failoverActive: Bool? = nil
     var tailscaleBound: Bool = false
     var tailscaleControlUrl: String = ""
     var daemonProtocol: Int? = nil
+
+    var isFailoverActive: Bool {
+        failoverActive ?? canFailback
+    }
 }
 
 private struct DaemonHandshake: Codable {
@@ -395,6 +400,15 @@ final class DesktopHostManager {
     func failbackToRemote() async {
         do {
             _ = try await controlRequest("/control/failback", method: "POST")
+        } catch {
+            daemonError = error.localizedDescription
+        }
+    }
+
+    func stayLocal() async {
+        do {
+            _ = try await controlRequest("/control/stay-local", method: "POST")
+            await refreshStatus()
         } catch {
             daemonError = error.localizedDescription
         }

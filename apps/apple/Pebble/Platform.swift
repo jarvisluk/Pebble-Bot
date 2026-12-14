@@ -545,9 +545,43 @@ struct PlatformNotificationExtrasRows: View {
     }
 }
 
+struct PlatformMacMenuBarRow: View {
+    @Environment(HubStore.self) private var hub
+    @Environment(\.palette) private var p
+
+    var body: some View {
+        #if os(macOS)
+        @Bindable var h = hub
+        Toggle(hub.t("macShowMenuBar"), isOn: $h.showMenuBarIcon)
+            .tint(p.sageInk)
+        #else
+        EmptyView()
+        #endif
+    }
+}
+
 struct PlatformDesktopHostModeSection: View {
     @Environment(HubStore.self) private var hub
     @Environment(\.palette) private var p
+    #if os(macOS)
+    private enum PendingHostAction: Identifiable {
+        case failover
+        case failback
+        case stayLocal
+        case switchMode
+
+        var id: Int {
+            switch self {
+            case .failover: return 1
+            case .failback: return 2
+            case .stayLocal: return 3
+            case .switchMode: return 4
+            }
+        }
+    }
+
+    @State private var pendingAction: PendingHostAction? = nil
+    #endif
 
     var body: some View {
         #if os(macOS)
@@ -559,8 +593,11 @@ struct PlatformDesktopHostModeSection: View {
                     if host.daemonOutdated {
                         Tag(text: hub.t("nodeOutdatedTag"), bg: p.pink, fg: p.pinkInk)
                     }
-                    Text(snap.mode == "remote" ? hub.t("macModeRemoteTag") : hub.t("macModeLocalTag"))
-                        .foregroundStyle(.secondary)
+                    let modeTagKey = snap.mode == "remote"
+                        ? "macModeRemoteTag"
+                        : (snap.isFailoverActive ? "macModeFailoverTag" : "macModeLocalTag")
+                    Text(hub.t(modeTagKey))
+                        .foregroundStyle(snap.isFailoverActive ? p.busyInk : .secondary)
                 }
             }
             if !snap.dataDir.isEmpty {
@@ -589,12 +626,15 @@ struct PlatformDesktopHostModeSection: View {
                 }
                 if snap.canFailover {
                     Button(hub.t("macFailover")) {
-                        Task { await host.failoverToLocal() }
+                        pendingAction = .failover
                     }
                 }
             } else if snap.canFailback {
                 Button(hub.t("macFailback")) {
-                    Task { await host.failbackToRemote() }
+                    pendingAction = .failback
+                }
+                Button(hub.t("macStayLocal")) {
+                    pendingAction = .stayLocal
                 }
             }
             Button(hub.t("macOpenDataDir")) {
@@ -604,13 +644,70 @@ struct PlatformDesktopHostModeSection: View {
                 NotificationCenter.default.post(name: .hubOpenUnboxPermissions, object: nil)
             }
             Button(hub.t("macSwitchMode")) {
-                Task { await host.resetMode() }
+                pendingAction = .switchMode
             }
+        }
+        .alert(
+            alertTitle(for: pendingAction),
+            isPresented: Binding(
+                get: { pendingAction != nil },
+                set: { if !$0 { pendingAction = nil } }
+            ),
+            presenting: pendingAction
+        ) { action in
+            Button(hub.t("cancel"), role: .cancel) {
+                pendingAction = nil
+            }
+            Button(alertConfirmLabel(for: action)) {
+                pendingAction = nil
+                switch action {
+                case .failover:
+                    Task { await host.failoverToLocal() }
+                case .failback:
+                    Task { await host.failbackToRemote() }
+                case .stayLocal:
+                    Task { await host.stayLocal() }
+                case .switchMode:
+                    Task { await host.resetMode() }
+                }
+            }
+        } message: { action in
+            Text(alertMessage(for: action))
         }
         #else
         EmptyView()
         #endif
     }
+
+    #if os(macOS)
+    private func alertTitle(for action: PendingHostAction?) -> String {
+        switch action {
+        case .failover: return hub.t("macFailoverConfirmTitle")
+        case .failback: return hub.t("macFailbackConfirmTitle")
+        case .stayLocal: return hub.t("macStayLocalConfirmTitle")
+        case .switchMode: return hub.t("macSwitchModeConfirmTitle")
+        case nil: return ""
+        }
+    }
+
+    private func alertMessage(for action: PendingHostAction) -> String {
+        switch action {
+        case .failover: return hub.t("macFailoverConfirmDesc")
+        case .failback: return hub.t("macFailbackConfirmDesc")
+        case .stayLocal: return hub.t("macStayLocalConfirmDesc")
+        case .switchMode: return hub.t("macSwitchModeConfirmDesc")
+        }
+    }
+
+    private func alertConfirmLabel(for action: PendingHostAction) -> String {
+        switch action {
+        case .failover: return hub.t("macFailover")
+        case .failback: return hub.t("macFailback")
+        case .stayLocal: return hub.t("macStayLocal")
+        case .switchMode: return hub.t("macSwitchMode")
+        }
+    }
+    #endif
 }
 
 #if os(macOS)
@@ -1918,6 +2015,8 @@ extension Notification.Name {
     static let hubNewBot = Notification.Name("pebble.newBot")
     static let hubOpenDesktop = Notification.Name("pebble.openDesktop")
     static let hubOpenUnboxPermissions = Notification.Name("pebble.openUnboxPermissions")
+    static let hubRequestFailover = Notification.Name("pebble.requestFailover")
+    static let hubRequestFailback = Notification.Name("pebble.requestFailback")
 }
 
 @MainActor

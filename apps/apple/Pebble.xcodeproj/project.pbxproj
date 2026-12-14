@@ -100,6 +100,7 @@
 			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
 			membershipExceptions = (
 				DesktopHostManager.swift,
+				MacMenuBar.swift,
 				MacSetupView.swift,
 				PebbleMac.entitlements,
 			);
