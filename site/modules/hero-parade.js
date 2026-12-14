@@ -15,7 +15,14 @@ export function initHeroPebbleParade() {
   }
 
   const reduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-  const skip = reduced || window.innerWidth <= 900 || typeof Element.prototype.animate !== 'function' || (location.hash && location.hash !== '#top');
+  const navType = performance.getEntriesByType?.('navigation')?.[0]?.type;
+  const isReloadAtTop = navType === 'reload' && window.scrollY < 160;
+  if (isReloadAtTop && location.hash) {
+    history.replaceState(null, '', location.pathname + location.search);
+    window.scrollTo(0, 0);
+  }
+  const hasDeepHash = Boolean(location.hash && location.hash !== '#top') && !isReloadAtTop;
+  const skip = reduced || window.innerWidth <= 900 || typeof Element.prototype.animate !== 'function' || hasDeepHash;
   if (skip) {
     clearIntro();
     if (window.innerWidth > 900) {

@@ -37,6 +37,9 @@ export function initStagedScroll() {
     currentStage = stage;
     root.dataset.stage = stage === 0 ? 'hero' : stage === 1 ? 'demo' : 'content';
     stageDots.forEach((dot, idx) => dot.classList.toggle('active', idx === stage));
+    if (stage === 0 && location.hash) {
+      history.replaceState(null, '', location.pathname + location.search);
+    }
   }
 
   function setPull(px) {

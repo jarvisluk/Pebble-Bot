@@ -390,7 +390,7 @@ html[data-intro="reveal"] #stage-rail {
   position: absolute;
   inset: 0;
   pointer-events: none;
-  z-index: 3;
+  z-index: 5;
 }
 
 .pebble-constellation.is-parading {
