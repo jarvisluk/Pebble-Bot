@@ -299,6 +299,48 @@ enum PebbleBotAvatarRenderer {
         return data
     }
 
+    static func renderTransparentCGImage(
+        botId: String,
+        avatar: String? = nil,
+        color: String? = nil,
+        index: Int = -1,
+        pixelSize: Int = 48
+    ) -> CGImage? {
+        let size = max(16, min(256, pixelSize))
+        let hex = resolveColorHex(botId: botId, index: index, custom: color)
+        let normAvatar = normalizeAvatar(avatar)
+        let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+        let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue
+        guard let ctx = CGContext(
+            data: nil,
+            width: size,
+            height: size,
+            bitsPerComponent: 8,
+            bytesPerRow: size * 4,
+            space: colorSpace,
+            bitmapInfo: bitmapInfo
+        ) else {
+            return nil
+        }
+
+        ctx.setAllowsAntialiasing(true)
+        ctx.setShouldAntialias(true)
+        ctx.interpolationQuality = .high
+
+        let dim = CGFloat(size)
+        ctx.translateBy(x: 0, y: dim)
+        ctx.scaleBy(x: 1, y: -1)
+
+        drawPebble(
+            in: ctx,
+            canvasDim: dim,
+            params: params(for: resolveSeed(botId: botId, avatar: normAvatar)),
+            blobRGB: parseRGB(hex),
+            eyeRGB: parseRGB("#1c1917")
+        )
+        return ctx.makeImage()
+    }
+
     private static func drawPebble(
         in ctx: CGContext,
         canvasDim: CGFloat,
