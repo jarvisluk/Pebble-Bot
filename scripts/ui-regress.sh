@@ -27,8 +27,8 @@ Options:
                                else boot "iPhone Air" on demand; prefers PEBBLE_IOS_SIM_NAME)
   --ipad-udid <udid>           Explicit iPad simulator UDID (default: reuse booted standard model,
                                else boot "iPad Pro 11-inch (M5)" on demand; prefers PEBBLE_IPAD_SIM_NAME)
-  --keep-sim                   Keep simulators booted by this run after capture (default: shut them
-                               down; ios/ipad run serially and at most 1 simulator is online at a time)
+  --keep-sim                   Keep simulators booted by this run after capture (default: shut down
+                               any simulator booted on demand; ios/ipad run in parallel)
   --android-serial <serial>    Explicit adb device serial (default: auto-detect online device)
   --ios-agent-device <bin>     Optional agent-device binary for iOS (env: PEBBLE_IOS_AGENT_DEVICE)
   --ipad-agent-device <bin>    Optional agent-device binary for iPadOS (env: PEBBLE_IPAD_AGENT_DEVICE)
@@ -769,7 +769,7 @@ sim_shutdown_owned() {
     echo "[sim] keeping simulator $udid booted for ${target} (--keep-sim)" >&2
     return 0
   fi
-  echo "[sim] shutting down on-demand simulator $udid after ${target} capture (single-sim policy)" >&2
+  echo "[sim] shutting down on-demand simulator $udid after ${target} capture" >&2
   xcrun simctl shutdown "$udid" >/dev/null 2>&1 || true
 }
 
@@ -812,7 +812,7 @@ run_target_sim() {
       return 0
     fi
     if ! sim_is_booted "$device_id"; then
-      echo "[sim] booting ${sim_kind} simulator $device_id on demand (single-sim policy)" >&2
+      echo "[sim] booting ${sim_kind} simulator $device_id on demand" >&2
       if sim_boot_and_wait "$device_id"; then
         booted_by_us=1
       else
@@ -1123,7 +1123,7 @@ SANDBOX_WEB_DIR=""
 SETTLE_MS=900
 SETTLE_MS_EXPLICIT=0
 KEEP_SIM=0
-SIM_LOCK_FILE="${TMPDIR:-/tmp}/pebble-sim.lock"
+SIM_LOCK_PREFIX="${TMPDIR:-/tmp}/pebble-sim"
 SIM_LOCK_WAIT_SECONDS=1800
 
 while [ "$#" -gt 0 ]; do
@@ -1301,18 +1301,19 @@ fi
 PIDS=()
 RESULT_FILES=()
 
-run_target_sim_serial() {
+run_target_sim_locked() {
   local target="$1"
   local sim_kind="$2"
   local explicit_udid="$3"
   local raw_driver="$4"
   local result_json="$5"
   local captures_jsonl="$RUN_META_DIR/captures_${target}.jsonl"
+  local lock_file="${SIM_LOCK_PREFIX}-${target}.lock"
 
   if command -v flock >/dev/null 2>&1; then
-    exec 9>"$SIM_LOCK_FILE"
+    exec 9>"$lock_file"
     if ! flock -w "$SIM_LOCK_WAIT_SECONDS" 9; then
-      write_target_result "$result_json" "$target" "skipped" "timed out waiting for local simulator lock ($SIM_LOCK_FILE)" "none" "$captures_jsonl"
+      write_target_result "$result_json" "$target" "skipped" "timed out waiting for local simulator lock ($lock_file)" "none" "$captures_jsonl"
       return 0
     fi
     run_target_sim "$target" "$sim_kind" "$explicit_udid" "$raw_driver" "$result_json" || true
@@ -1336,10 +1337,12 @@ for target in ${NORM_TARGETS[@]+"${NORM_TARGETS[@]}"}; do
       PIDS+=("$!")
       ;;
     ios)
-      run_target_sim_serial "ios" "iphone" "$IOS_UDID" "$IOS_AGENT_DEVICE" "$res_file"
+      run_target_sim_locked "ios" "iphone" "$IOS_UDID" "$IOS_AGENT_DEVICE" "$res_file" &
+      PIDS+=("$!")
       ;;
     ipad)
-      run_target_sim_serial "ipad" "ipad" "$IPAD_UDID" "$IPAD_AGENT_DEVICE" "$res_file"
+      run_target_sim_locked "ipad" "ipad" "$IPAD_UDID" "$IPAD_AGENT_DEVICE" "$res_file" &
+      PIDS+=("$!")
       ;;
     android)
       run_target_android "$res_file" &
