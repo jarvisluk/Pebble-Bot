@@ -97,23 +97,6 @@ struct PebbleApp: App {
         .commands {
             HubAppCommands(hub: hub)
         }
-
-        MenuBarExtra(isInserted: Binding(
-            get: { regressionConfig == nil && hub.showMenuBarIcon },
-            set: { next in
-                if regressionConfig == nil {
-                    hub.showMenuBarIcon = next
-                }
-            }
-        )) {
-            MacMenuBarContent()
-                .environment(hub)
-                .environment(host)
-                .environment(router)
-        } label: {
-            MacMenuBarLabel(appDelegate: appDelegate)
-                .environment(hub)
-        }
     }
     #endif
 }
@@ -283,6 +266,12 @@ private struct MacWindowRootView: View {
                 handleMacDeepLink(url)
             }
             if !isRegressionMode {
+                MacStatusBarController.shared.configure(
+                    hub: hub,
+                    host: host,
+                    router: router,
+                    openMainWindow: { openWindow(id: "main") }
+                )
                 host.startDaemonIfNeeded()
                 syncManagedHostState()
             }
