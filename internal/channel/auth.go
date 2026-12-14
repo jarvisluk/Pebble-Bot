@@ -631,6 +631,12 @@ func scopedTokenAllowsRequest(p authPrincipal, method, reqPath string) bool {
 		if cp == "/api/desktop/takeover/request" && method == http.MethodPost {
 			return true
 		}
+		if (cp == "/api/desktop/window/borrow" || cp == "/api/desktop/window/return") && method == http.MethodPost {
+			return true
+		}
+		if cp == "/api/desktop/window/borrowed" && method == http.MethodGet {
+			return true
+		}
 		if botID, rest, ok := splitBotRoute(cp); ok && len(rest) == 1 && rest[0] == "secrets" && method == http.MethodPost {
 			return p.BotID == "" || botID == p.BotID
 		}
@@ -729,10 +735,12 @@ func scopedTokenAllowsRequest(p authPrincipal, method, reqPath string) bool {
 	}
 	switch cp {
 	case "/api/desktop/viewer", "/api/desktop/targets", "/api/desktop/state", "/api/desktop/windows",
+		"/api/desktop/window/borrowed",
 		"/api/questions", "/api/secrets", "/api/models", "/api/cache-windows", "/api/context-stats",
 		"/api/meta", "/api/status", "/api/health", "/api/mesh/status":
 		return method == http.MethodGet
-	case "/api/desktop/task", "/api/desktop/takeover/request":
+	case "/api/desktop/task", "/api/desktop/takeover/request",
+		"/api/desktop/window/borrow", "/api/desktop/window/return":
 		return method == http.MethodPost
 	}
 

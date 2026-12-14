@@ -107,7 +107,7 @@ func (p *EnginePool) ForSlot(slot string) (*Engine, error) {
 		return nil, fmt.Errorf("invalid virtual screen slot %q (use 1-64 letters, digits, - or _)", s)
 	}
 	if !p.VirtualSupported() {
-		return nil, errors.New("this host does not support dedicated virtual screens (Linux only)")
+		return nil, errors.New("this host does not support dedicated virtual screens")
 	}
 
 	p.mu.Lock()

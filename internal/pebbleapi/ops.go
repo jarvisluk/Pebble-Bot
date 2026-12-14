@@ -411,6 +411,42 @@ func (c *Client) DesktopPower(ctx context.Context, target, action string) ([]byt
 	})
 }
 
+func (c *Client) DesktopWindowBorrow(ctx context.Context, target, app, windowID string) ([]byte, error) {
+	if err := c.Check(CapDesktopTakeover, "desktop window borrow"); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(app) == "" && strings.TrimSpace(windowID) == "" {
+		return nil, errors.New("app or windowId is required")
+	}
+	return c.DoJSON(ctx, http.MethodPost, "/api/desktop/window/borrow", map[string]any{
+		"target":   strings.TrimSpace(target),
+		"app":      strings.TrimSpace(app),
+		"windowId": strings.TrimSpace(windowID),
+	})
+}
+
+func (c *Client) DesktopWindowReturn(ctx context.Context, target, id string, all bool) ([]byte, error) {
+	if err := c.Check(CapDesktopTakeover, "desktop window return"); err != nil {
+		return nil, err
+	}
+	return c.DoJSON(ctx, http.MethodPost, "/api/desktop/window/return", map[string]any{
+		"target": strings.TrimSpace(target),
+		"id":     strings.TrimSpace(id),
+		"all":    all,
+	})
+}
+
+func (c *Client) DesktopWindowBorrowed(ctx context.Context, target string) ([]byte, error) {
+	if err := c.Check(CapDesktopTakeover, "desktop window list"); err != nil {
+		return nil, err
+	}
+	apiPath := "/api/desktop/window/borrowed"
+	if t := strings.TrimSpace(target); t != "" {
+		apiPath += "?target=" + url.QueryEscape(t)
+	}
+	return c.DoJSON(ctx, http.MethodGet, apiPath, nil)
+}
+
 func (c *Client) PatchUpdateConfig(ctx context.Context, patch any) ([]byte, error) {
 	if err := c.Check(CapUpdate, "update"); err != nil {
 		return nil, err

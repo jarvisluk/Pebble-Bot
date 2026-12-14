@@ -986,7 +986,7 @@ func (e *Engine) StartVideoStream(
 			Codec:         codecName,
 			Backend:       "sck/" + codecName,
 		}
-		nativeCtx, nativeCancel := context.WithCancel(ctx)
+		nativeCtx, nativeCancel := context.WithCancel(withNativeDisplayID(ctx, virtualDisplayIDFromEnv(e.Env())))
 		defer nativeCancel()
 
 		var (

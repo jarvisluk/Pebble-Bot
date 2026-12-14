@@ -98,8 +98,16 @@ func captureFallbackFrame(ctx context.Context, extraEnv []string, windowID strin
 		rawPath := filepath.Join(tmpDir, "raw.jpg")
 		args := []string{"-x", "-t", "jpg"}
 		wid := strings.TrimPrefix(strings.TrimSpace(windowID), "w-")
+		var bounds displayBounds
+		if _, _, b, ok := mainDisplayMetricsWithEnv(ctx, extraEnv); ok && b.Width > 0 && b.Height > 0 {
+			bounds = b
+		} else {
+			bounds = fallbackBounds(ctx)
+		}
 		if n, err := strconv.Atoi(wid); err == nil && n > 0 {
 			args = append(args, "-l", strconv.Itoa(n))
+		} else if virtualDisplayIDFromEnv(extraEnv) != 0 && bounds.Width > 0 && bounds.Height > 0 {
+			args = append(args, "-R", fmt.Sprintf("%d,%d,%d,%d", int(bounds.X), int(bounds.Y), int(bounds.Width), int(bounds.Height)))
 		}
 		args = append(args, rawPath)
 		if out, err := exec.CommandContext(ctx, "/usr/sbin/screencapture", args...).CombinedOutput(); err != nil {
@@ -133,7 +141,6 @@ func captureFallbackFrame(ctx context.Context, extraEnv []string, windowID strin
 		if err != nil {
 			return nil, err
 		}
-		bounds := fallbackBounds(ctx)
 		return &FrameResult{
 			JPEGBase64:    base64.StdEncoding.EncodeToString(data),
 			ImageWidth:    cfg.Width,

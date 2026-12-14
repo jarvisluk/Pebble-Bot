@@ -218,7 +218,7 @@ func (h *Hub) SetActiveDesktopTarget(target string, ttl time.Duration) (ActiveDe
 	}
 	if spec.IsLocalFor(selfHostID) && spec.IsVirtualSlot() {
 		if h.localDeskPool == nil || !h.localDeskPool.VirtualSupported() {
-			return ActiveDesktopTarget{}, errors.New("this host does not support dedicated virtual screens (Linux only)")
+			return ActiveDesktopTarget{}, errors.New("this host does not support dedicated virtual screens")
 		}
 		h.desktopTargetMu.Lock()
 		if h.activeDesktopTimer != nil {
@@ -328,7 +328,7 @@ func (h *Hub) ResolveBotDesktopTarget(botID, explicitTarget string) (string, err
 	spec := desktop.ParseTarget(raw)
 	if spec.IsLocalFor(h.HostID()) {
 		if spec.IsVirtualSlot() && (h.localDeskPool == nil || !h.localDeskPool.VirtualSupported()) {
-			return "", errors.New("this host does not support dedicated virtual screens (Linux only)")
+			return "", errors.New("this host does not support dedicated virtual screens")
 		}
 		return spec.Raw, nil
 	}
@@ -573,6 +573,8 @@ func (h *Hub) RunDesktopTaskResult(ctx context.Context, req DesktopTaskRequest) 
 		lockKey            string
 		lockAcquired       bool
 		releaseEngineLease func()
+		virtualSlotEng     *desktop.Engine
+		borrowedWin        *desktop.BorrowedWindow
 		cuWorkdir          string
 
 		leaseMu       sync.Mutex
@@ -606,6 +608,9 @@ func (h *Hub) RunDesktopTaskResult(ctx context.Context, req DesktopTaskRequest) 
 					delete(h.activeDesktopTasks, lockKey)
 				}
 				h.desktopTaskMu.Unlock()
+			}
+			if virtualSlotEng != nil {
+				_ = virtualSlotEng.ReturnAllWindows(context.Background())
 			}
 			if releaseEngineLease != nil {
 				releaseEngineLease()
@@ -705,6 +710,14 @@ func (h *Hub) RunDesktopTaskResult(ctx context.Context, req DesktopTaskRequest) 
 			if err := eng.PrepareForTask(ctx); err != nil && spec.IsVirtualSlot() {
 				return nil, err
 			}
+			if spec.IsVirtualSlot() {
+				virtualSlotEng = eng
+				if appName := strings.TrimSpace(req.App); appName != "" {
+					if bw, berr := eng.BorrowWindow(ctx, appName, ""); berr == nil && bw != nil {
+						borrowedWin = bw
+					}
+				}
+			}
 			if envs := eng.Env(); len(envs) > 0 {
 				taskEnv = make(map[string]string, len(envs))
 				for _, kv := range envs {
@@ -712,6 +725,12 @@ func (h *Hub) RunDesktopTaskResult(ctx context.Context, req DesktopTaskRequest) 
 						taskEnv[k] = v
 					}
 				}
+			}
+			if borrowedWin != nil {
+				if taskEnv == nil {
+					taskEnv = make(map[string]string, 1)
+				}
+				taskEnv["PEBBLE_BORROWED_WINDOW_ID"] = borrowedWin.ID
 			}
 		}
 	}
@@ -754,9 +773,20 @@ func (h *Hub) RunDesktopTaskResult(ctx context.Context, req DesktopTaskRequest) 
 		if app := strings.TrimSpace(req.App); app != "" {
 			lines = append(lines, fmt.Sprintf("Target app: %s", app))
 		}
+		if spec.IsVirtualSlot() {
+			if did := strings.TrimSpace(taskEnv[desktop.EnvVirtualDisplayID]); did != "" {
+				lines = append(lines, fmt.Sprintf("Virtual display: id=%s bounds=%s (isolated from the user's physical display)", did, taskEnv[desktop.EnvVirtualDisplayBounds]))
+			}
+			if borrowedWin != nil {
+				lines = append(lines, fmt.Sprintf("Borrowed window: %s (%s, windowId=%d) moved onto the virtual display and will be automatically returned when this task finishes.", borrowedWin.ID, borrowedWin.App, borrowedWin.WindowID))
+			}
+		}
 		lines = append(lines,
 			"Tools & Rules:",
-			"- Operate ONLY on the visible desktop using `agent-desktop` (GUI apps via accessibility-tree `snapshot` + `@ref`) or `agent-browser` (visible browser: `--auto-connect --pin-tab` in attach/auto mode, or `--headed` when isolated/takeover needed; never launch headless browsers). On remote targets, run commands via `node_exec`.",
+			"- Layer 1 (Web/DOM): Use `agent-browser` (`--auto-connect --pin-tab` for logged-in Chromium tabs, or `--headed` when visual/takeover interaction is required; Electron apps launched with `agent-desktop launch <App> --cdp` can hand off web contents to `agent-browser`).",
+			"- Layer 2 (Native GUI headless AX): Prefer `agent-desktop snapshot --app <App> -i` and ref actions (`click`, `type`, `set-value`, `scroll`) which operate through the OS accessibility tree without stealing pointer focus.",
+			"- Layer 3 (Virtual Display & Window Borrowing): When on a `virtual:<slot>` target and a macOS app needs visual screenshots, `--headed` pointer clicks, or Stage takeover, borrow its window with `pebble desktop window borrow --target "+target+" --app <App>` (and return early with `pebble desktop window return --target "+target+" --all` if done; all borrowed windows are also auto-returned on task completion).",
+			"- On remote targets, run CLI commands via `node_exec`.",
 			"- Save tokens: prefer compact snapshots (`agent-desktop snapshot`, `agent-browser snapshot -i -c`) over full-page HTML or repeated full-resolution screenshots; only take a screenshot when visual layout verification is actually needed.",
 			"- Inspect the current UI state before clicking/typing; verify the final state after acting.",
 			"- For website username/password or 2FA/OTP codes, immediately call `request_secret(preset='website_login'|'otp', url=..., fields=[...])` (delivery='file' only) without asking in text first, consume the 0600 temp file without printing secrets, and call `pebble secret revoke <secretId>` afterward. Only call `request_takeover(reason=...)` if the user clicks 'Remote desktop' (`status='takeover_requested'`) or for visual/hardware steps that cannot be entered as text (QR code, CAPTCHA, Passkey/biometrics, payment confirmation); right after calling `request_takeover`, immediately stop calling tools and end this turn so the task remains paused and automatically resumes once the user clicks 'Done & Resume AI'.",
@@ -942,6 +972,7 @@ func (h *Hub) attachRecoveredDesktopLease(task state.BotTask, req *TaskSpawnRequ
 		lockKey            string
 		lockAcquired       bool
 		releaseEngineLease func()
+		virtualSlotEng     *desktop.Engine
 		cleanupOnce        sync.Once
 	)
 	if !isBrowserMode {
@@ -959,6 +990,9 @@ func (h *Hub) attachRecoveredDesktopLease(task state.BotTask, req *TaskSpawnRequ
 			if isLocalTarget && h.localDeskPool != nil {
 				if eng, err := h.localDeskPool.ForSlot(spec.VirtualSlot); err == nil {
 					releaseEngineLease = eng.AcquireTaskLease()
+					if spec.IsVirtualSlot() {
+						virtualSlotEng = eng
+					}
 				}
 			}
 		}
@@ -980,6 +1014,9 @@ func (h *Hub) attachRecoveredDesktopLease(task state.BotTask, req *TaskSpawnRequ
 					delete(h.activeDesktopTasks, lockKey)
 				}
 				h.desktopTaskMu.Unlock()
+			}
+			if virtualSlotEng != nil {
+				_ = virtualSlotEng.ReturnAllWindows(context.Background())
 			}
 			if releaseEngineLease != nil {
 				releaseEngineLease()
