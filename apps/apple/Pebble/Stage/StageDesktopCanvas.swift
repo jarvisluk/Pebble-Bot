@@ -438,6 +438,15 @@ struct StageDesktopCanvas: View {
     @State private var clipboardPullTask: Task<Void, Never>? = nil
     @State private var lastSyncedClipboardText: String = ""
     @State private var lastLocalPasteboardChangeCount: Int = -1
+    @AppStorage("pebble.desktop.smartShortcutMap") private var smartShortcutMap = true
+
+    private var shouldSuppressStandaloneCommand: Bool {
+        DesktopShortcutMapper.shouldSuppressStandaloneCommand(
+            clientIsMac: !platformIsTouch,
+            remotePlatform: controlClient.platform,
+            enabled: smartShortcutMap
+        )
+    }
 
     private var controlClientSelfControlForTarget: Bool {
         controlClient.isRunningForTarget == target && controlClient.selfControl
@@ -698,6 +707,10 @@ struct StageDesktopCanvas: View {
             copyToClipboard(remoteText)
             lastLocalPasteboardChangeCount = readClipboardChangeCount()
         }
+        .onReceive(NotificationCenter.default.publisher(for: platformAppDidBecomeActiveNotification)) { _ in
+            guard isActive, windowVisible else { return }
+            syncLocalClipboardToRemoteIfChanged(force: false)
+        }
         .onChange(of: controlClient.lastAckEditableSeq) { _, _ in
             guard platformIsTouch,
                   isActive,
@@ -943,6 +956,7 @@ struct StageDesktopCanvas: View {
                     isActive: isActive,
                     readOnly: inputReadOnly,
                     captureShortcuts: captureShortcuts && !inputReadOnly,
+                    suppressStandaloneCommand: shouldSuppressStandaloneCommand && !inputReadOnly,
                     isFramePolling: isPolling,
                     fallbackImage: coordinator.fallbackImage,
                     boxSize: geo.size,
@@ -1316,6 +1330,38 @@ struct StageDesktopCanvas: View {
                             Toggle(isOn: $captureShortcuts) {
                                 Label(hub.t("deskCaptureShortcuts"), systemImage: "command")
                             }
+                            Toggle(isOn: $smartShortcutMap) {
+                                Label(hub.t("deskSmartShortcutMap"), systemImage: "arrow.left.arrow.right")
+                            }
+                        }
+                        Divider()
+                        Button {
+                            send(isRemoteMac
+                                ? ["kind": "key", "key": "Tab", "code": "Tab", "meta": true]
+                                : ["kind": "key", "key": "Tab", "code": "Tab", "alt": true])
+                        } label: {
+                            Label(hub.t("deskSwitchWindow"), systemImage: "macwindow.on.rectangle")
+                        }
+                        Button {
+                            send(isRemoteMac
+                                ? ["kind": "key", "key": " ", "code": "Space", "meta": true]
+                                : ["kind": "key", "key": "Meta", "code": "MetaLeft"])
+                        } label: {
+                            Label(hub.t("deskRemoteLauncher"), systemImage: "magnifyingglass")
+                        }
+                        Button("Ctrl+C") { send(["kind": "key", "key": "c", "code": "KeyC", "ctrl": true]) }
+                        Divider()
+                        Button {
+                            _ = controlClient.sendClipboardGet()
+                            showLocalHint(hub.t("deskClipboardSynced"))
+                        } label: {
+                            Label(hub.t("deskClipboardPull"), systemImage: "arrow.down.doc")
+                        }
+                        Button {
+                            syncLocalClipboardToRemoteIfChanged(force: true)
+                            showLocalHint(hub.t("deskClipboardSynced"))
+                        } label: {
+                            Label(hub.t("deskClipboardPush"), systemImage: "arrow.up.doc")
                         }
                         Divider()
                         Button(hub.t("keyEnter")) { send(["kind": "key", "key": "Return", "code": "Enter"]) }
@@ -1772,27 +1818,33 @@ struct StageDesktopCanvas: View {
 
     func send(_ body: [String: Any]) {
         guard isActive, !inputReadOnly else { return }
-        let clipAction = shortcutAction(for: body)
+        let payload = DesktopShortcutMapper.translate(
+            body,
+            clientIsMac: !platformIsTouch,
+            remotePlatform: controlClient.platform,
+            enabled: smartShortcutMap
+        )
+        let clipAction = shortcutAction(for: payload)
         if clipAction == "paste" {
             syncLocalClipboardToRemoteIfChanged(force: true)
         }
-        if controlClient.sendInput(body) {
+        if controlClient.sendInput(payload) {
             if clipAction == "copy" || clipAction == "cut" {
                 scheduleRemoteClipboardPull()
             }
             return
         }
         if streamCtrl.connected && !streamCtrl.isV2Mode {
-            streamCtrl.sendInput(body)
+            streamCtrl.sendInput(payload)
             return
         }
-        let kind = (body["kind"] as? String) ?? ""
+        let kind = (payload["kind"] as? String) ?? ""
         guard kind != "move",
               coordinator.fsm.state == .degradedPolling,
               coordinator.fallbackImage != nil else {
             return
         }
-        var b = body
+        var b = payload
         b["target"] = target
         Task {
             do { try await hub.sendDesktopInput(b) } catch {
