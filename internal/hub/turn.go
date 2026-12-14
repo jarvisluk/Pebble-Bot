@@ -5,6 +5,7 @@ import (
 	"bot-hub/internal/config"
 	"bot-hub/internal/harness"
 	"bot-hub/internal/memory"
+	"bot-hub/internal/runnerd"
 	"bot-hub/internal/state"
 	"context"
 	"crypto/rand"
@@ -32,9 +33,17 @@ var (
 	errTurnHubShutdown = errors.New("hub shutting down")
 )
 
+type turnRecoveryMeta struct {
+	overridePrompt string
+	attachRunID    string
+	inFlightRunID  string
+	recoveryCount  int
+}
+
 type turnJob struct {
 	ctx                     context.Context
 	prompt                  string
+	overridePrompt          string
 	attachments             []harness.Attachment
 	opts                    SendOptions
 	userMsgID               string
@@ -43,6 +52,9 @@ type turnJob struct {
 	countsAsUserQueued      bool
 	queuedHarness           string
 	autoCompactBeforeTokens int
+	attachRunID             string
+	inFlightRunID           string
+	recoveryCount           int
 	respCh                  chan turnResponse
 }
 
@@ -271,7 +283,7 @@ func (h *Hub) runLane(lane *botLane) {
 
 		lane.queueMu.Lock()
 		var qJob *queuedBotJob
-		if !lane.queueHeld.Load() && len(lane.pendingJobs) > 0 {
+		if len(lane.pendingJobs) > 0 && (!lane.queueHeld.Load() || lane.pendingJobs[0].job.attachRunID != "" || lane.pendingJobs[0].job.recoveryCount > 0) {
 			qJob = lane.popNextQueuedLocked()
 		}
 		lane.queueMu.Unlock()
@@ -342,7 +354,12 @@ func (h *Hub) runLane(lane *botLane) {
 		h.emitStatus(lane)
 		h.notifyDrainState()
 
-		res, err := h.executeTurn(ctx, lane, bot, job.prompt, job.attachments, job.opts, job.userMsgID, job.queuedSessionID, job.queuedTurn, job.queuedHarness, job.autoCompactBeforeTokens)
+		res, err := h.executeTurn(ctx, lane, bot, job.prompt, job.attachments, job.opts, job.userMsgID, job.queuedSessionID, job.queuedTurn, job.queuedHarness, job.autoCompactBeforeTokens, turnRecoveryMeta{
+			overridePrompt: job.overridePrompt,
+			attachRunID:    job.attachRunID,
+			inFlightRunID:  job.inFlightRunID,
+			recoveryCount:  job.recoveryCount,
+		})
 		lane.cancelMu.Lock()
 		lane.cancel = nil
 		lane.cancelMu.Unlock()
@@ -352,7 +369,11 @@ func (h *Hub) runLane(lane *botLane) {
 			lane.compacting.Store(false)
 		}
 		if qJob.persisted && h.store != nil {
-			if errors.Is(context.Cause(ctx), errTurnHubShutdown) {
+			detachedOrRecoverable := errors.Is(err, runnerd.ErrRunDetached) ||
+				(errors.Is(context.Cause(ctx), errTurnHubShutdown) && h.shouldAutoRecoverShutdown(isAutoCompact, isSlashPrompt(job.prompt), job.recoveryCount))
+			if detachedOrRecoverable {
+				_ = h.store.AckDeliveryByID(qJob.id)
+			} else if errors.Is(context.Cause(ctx), errTurnHubShutdown) {
 				_ = h.store.ReleaseDeliveryByID(qJob.id)
 			} else {
 				_ = h.store.AckDeliveryByID(qJob.id)
@@ -1382,7 +1403,7 @@ func (h *Hub) reassignUserMessageSession(botID, msgID, sessionID string, turn in
 	}
 }
 
-func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConfig, prompt string, attachments []harness.Attachment, opts SendOptions, userMsgID, queuedSessionID string, queuedTurn int, queuedHarness string, autoCompactBeforeTokens int) (*harness.TurnResult, error) {
+func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConfig, prompt string, attachments []harness.Attachment, opts SendOptions, userMsgID, queuedSessionID string, queuedTurn int, queuedHarness string, autoCompactBeforeTokens int, rec turnRecoveryMeta) (*harness.TurnResult, error) {
 	runner, err := h.registry.Get(bot.Harness)
 	if err != nil {
 		return nil, err
@@ -1762,14 +1783,18 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 
 		currentProjCtx := strings.TrimSpace(h.BuildBotProjectsContext(bot.ID))
 
+		promptForModel := prompt
+		if strings.TrimSpace(rec.overridePrompt) != "" {
+			promptForModel = rec.overridePrompt
+		}
 		var effectivePrompt string
 		switch handoffKind {
 		case handoffDelta:
-			effectivePrompt = h.buildDeltaHandoffPrompt(bot, sess.ID, prompt, deltaMsgs, sc.EffectiveSeedMaxChars(), workspaceNote, pendingReceipts, pendingTasks)
+			effectivePrompt = h.buildDeltaHandoffPrompt(bot, sess.ID, promptForModel, deltaMsgs, sc.EffectiveSeedMaxChars(), workspaceNote, pendingReceipts, pendingTasks)
 		case handoffSeed:
-			effectivePrompt = h.buildCrossHarnessSeedPrompt(bot, sess.ID, prompt, anchorFirst, seedMsgs, totalBefore, sc.EffectiveSeedMaxChars(), workspaceNote, platPath, pendingReceipts, pendingTasks, memSnapshot, isModelSwitchHandoff)
+			effectivePrompt = h.buildCrossHarnessSeedPrompt(bot, sess.ID, promptForModel, anchorFirst, seedMsgs, totalBefore, sc.EffectiveSeedMaxChars(), workspaceNote, platPath, pendingReceipts, pendingTasks, memSnapshot, isModelSwitchHandoff)
 		default:
-			effectivePrompt = h.buildTurnPromptForSession(ctx, bot, prompt, isFreshSession, userMsgID, platPath, pendingReceipts, pendingTasks, memSnapshot)
+			effectivePrompt = h.buildTurnPromptForSession(ctx, bot, promptForModel, isFreshSession, userMsgID, platPath, pendingReceipts, pendingTasks, memSnapshot)
 		}
 
 		var terminalCursors map[string]int64
@@ -1891,7 +1916,27 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 		steerAllowed := !isAutoCompact && !isSlashPrompt(prompt) && harness.SupportsSteer(runner)
 		steerCh := lane.steer.begin(steerAllowed, sess.ID, turnNum)
 		turnAttachments, readOnlyPaths := h.MaterializeAttachmentsForBot(bot.ID, attachments)
-		res, err := runner.RunTurn(turnCtx, harness.RunOptions{
+
+		attachMode := rec.attachRunID != ""
+		runID := ""
+		trackInFlight := !isAutoCompact && !isSlashCmd && h.store != nil
+		var progressTracker *inFlightProgressTracker
+		if attachMode {
+			runID = rec.attachRunID
+		} else if rec.inFlightRunID != "" {
+			runID = rec.inFlightRunID
+		} else {
+			runID = makeBotTurnRunID(bot.ID, userMsgID)
+		}
+		if trackInFlight {
+			_ = h.store.UpsertInFlightRun(serializeBotInFlightRun(
+				runID, bot, sess.ID, effectiveRuntimeSessionID, turnNum, userMsgID,
+				prompt, attachments, opts, h.RunnerClient() != nil, rec.recoveryCount,
+			))
+			progressTracker = newInFlightProgressTracker(h.store, runID)
+		}
+
+		runOpts := harness.RunOptions{
 			Bot:                      bot,
 			Prompt:                   effectivePrompt,
 			Attachments:              turnAttachments,
@@ -1939,7 +1984,10 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 					opts.OnToolUse(toolName)
 				}
 			},
-		})
+		}
+		res, usedRunnerd, err := h.executeViaRunnerOrLocal(
+			turnCtx, runID, state.InFlightOwnerBot, bot.ID, attachMode, bot.Harness, runner, runOpts, 0, progressTracker,
+		)
 		lane.steer.end()
 		clearPauseGroup()
 
@@ -1948,16 +1996,50 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 		lane.activeTurn = 0
 		lane.turnMu.Unlock()
 
-		// Flush any pending coalesced chunk and clear live turn state BEFORE the
-		// terminal message is persisted/emitted, so clients observe chunk -> reply.
 		liveSnap := h.endLiveTurn(lane)
 
 		toolMu.Lock()
 		tools := formatToolCounts(toolOrder, toolCounts)
 		toolMu.Unlock()
 
+		if errors.Is(err, runnerd.ErrRunDetached) {
+			progressTracker.flush(effectiveRuntimeSessionID)
+			return nil, runnerd.ErrRunDetached
+		}
+		if attachMode && errors.Is(err, runnerd.ErrRunNotFound) {
+			rec.attachRunID = ""
+			if h.shouldAutoRecoverShutdown(isAutoCompact, isSlashCmd, rec.recoveryCount) {
+				if h.store != nil {
+					if cnt, incErr := h.store.IncrementInFlightRunRecovery(runID); incErr == nil {
+						rec.recoveryCount = cnt
+					} else {
+						rec.recoveryCount++
+					}
+				} else {
+					rec.recoveryCount++
+				}
+				rec.overridePrompt = buildCrashRecoveryPrompt(prompt, tools, "")
+				rec.inFlightRunID = runID
+				continue
+			}
+		}
+
 		if err != nil {
+			if errors.Is(context.Cause(ctx), errTurnHubShutdown) && h.shouldAutoRecoverShutdown(isAutoCompact, isSlashCmd, rec.recoveryCount) {
+				rtID := effectiveRuntimeSessionID
+				if res != nil && strings.TrimSpace(res.SessionID) != "" {
+					rtID = strings.TrimSpace(res.SessionID)
+				}
+				progressTracker.flush(rtID)
+				return nil, err
+			}
+			clearCurrentInFlight := func() {
+				if trackInFlight {
+					h.clearInFlightRun(runID, usedRunnerd)
+				}
+			}
 			if isAutoCompact {
+				clearCurrentInFlight()
 				if !errors.Is(ctx.Err(), context.Canceled) && gen == lane.sessionGen.Load() {
 					h.recordAutoCompactFailure(lane, sess.ID, bot.Harness, sess.TurnCount)
 					if res != nil && strings.TrimSpace(res.Text) != "" {
@@ -2014,6 +2096,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 						Role: "system", From: "error", Text: fmt.Sprintf("Execution failed: %s", formatCancelReason(ctx, err)),
 					})
 				}
+				clearCurrentInFlight()
 				return nil, err
 			}
 
@@ -2067,6 +2150,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 						Role: "system", From: "error", Text: fmt.Sprintf("Execution failed: %s", formatCancelReason(ctx, err)),
 					})
 				}
+				clearCurrentInFlight()
 				return nil, err
 			}
 
@@ -2082,6 +2166,9 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 				h.InvalidateBotStatusCache(bot.ID)
 				log.Printf("[hub] runtime session %s for bot=%s harness=%s could not be resumed (%v); retrying in a fresh session with handoff context",
 					effectiveRuntimeSessionID, bot.ID, bot.Harness, err)
+				clearCurrentInFlight()
+				rec.attachRunID = ""
+				rec.inFlightRunID = ""
 				h.emitStatus(lane)
 				continue
 			}
@@ -2107,6 +2194,9 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 					Role: "system", From: "system",
 					Text: fmt.Sprintf("Session error detected; archived previous session (%s) and retrying in a new session.", sess.ID),
 				})
+				clearCurrentInFlight()
+				rec.attachRunID = ""
+				rec.inFlightRunID = ""
 				h.emitStatus(lane)
 				continue
 			}
@@ -2124,6 +2214,9 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 				transientRetries++
 				h.emitStatus(lane)
 				if sleepErr := sleepWithContext(ctx, delay); sleepErr != nil {
+					if errors.Is(context.Cause(ctx), errTurnHubShutdown) && h.shouldAutoRecoverShutdown(isAutoCompact, isSlashCmd, rec.recoveryCount) {
+						return nil, sleepErr
+					}
 					if errors.Is(context.Cause(ctx), errTurnUserStopped) {
 						h.appendMessage(state.ChatMessage{
 							BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Tools: tools,
@@ -2133,12 +2226,14 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 							BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Tools: tools,
 							Role: "system", From: "system", Text: "Stopped",
 						})
+						clearCurrentInFlight()
 						return nil, sleepErr
 					}
 					h.appendMessage(state.ChatMessage{
 						BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Tools: tools,
 						Role: "system", From: "error", Text: fmt.Sprintf("Execution failed: %s", formatCancelReason(ctx, sleepErr)),
 					})
+					clearCurrentInFlight()
 					return nil, sleepErr
 				}
 				if gen != lane.sessionGen.Load() {
@@ -2146,8 +2241,12 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 						BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Tools: tools,
 						Role: "system", From: "error", Text: fmt.Sprintf("Execution failed: %v", err),
 					})
+					clearCurrentInFlight()
 					return nil, err
 				}
+				clearCurrentInFlight()
+				rec.attachRunID = ""
+				rec.inFlightRunID = ""
 				continue
 			}
 
@@ -2189,6 +2288,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 				BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Tools: tools,
 				Role: "system", From: "error", Text: fmt.Sprintf("Execution failed: %v", err),
 			})
+			clearCurrentInFlight()
 			return nil, err
 		}
 
@@ -2737,6 +2837,9 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 				lane, bot, sc, sess.ID, effectiveRuntimeID, turnNum,
 				actualContextTokens, reportedWindow, doRotate, isSlashCmd,
 			)
+		}
+		if trackInFlight {
+			h.clearInFlightRun(runID, usedRunnerd)
 		}
 		return res, nil
 	}

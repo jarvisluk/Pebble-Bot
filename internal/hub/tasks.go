@@ -7,6 +7,7 @@ import (
 	"bot-hub/internal/execplane"
 	"bot-hub/internal/harness"
 	"bot-hub/internal/project"
+	"bot-hub/internal/runnerd"
 	"bot-hub/internal/state"
 	"bot-hub/internal/worktree"
 	"context"
@@ -68,6 +69,10 @@ type TaskSpawnRequest struct {
 	OnFinished      func(state.BotTask)   `json:"-"`
 	OnToolUse       func(toolName string) `json:"-"`
 	OnText          func(chunk string)    `json:"-"`
+	AttachRunID     string                `json:"-"`
+	InFlightRunID   string                `json:"-"`
+	RecoveryCount   int                   `json:"-"`
+	OverridePrompt  string                `json:"-"`
 }
 
 type TaskSendOptions struct {
@@ -2869,6 +2874,13 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 			FollowUp: turnFollowUp,
 		})
 		res, err := h.executeBotTaskTurn(taskCtx, &task, prompt, turnAttachments, req, run.hop, turnFollowUp, dispatchSeq, excludeEventSeqs)
+		req.AttachRunID = ""
+		req.InFlightRunID = ""
+		req.OverridePrompt = ""
+		if errors.Is(err, runnerd.ErrRunDetached) || errors.Is(err, errTaskShutdownRecoverable) {
+			_ = run.markFinishing()
+			return
+		}
 		elapsedMs := time.Since(started).Milliseconds()
 		durableRun.completeTurnStep(durableStepSeq, res, err)
 
@@ -3749,7 +3761,11 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 	)
 	maxTotalAttempts := maxTransientTurnRetries + 2
 	for attempt := 0; attempt < maxTotalAttempts; attempt++ {
-		sessionID, handoffKind, effectivePrompt := h.prepareTaskHarnessTurn(turnCtx, task, bot, prompt, bot.Workspace, excludeEventSeqs)
+		promptForTurn := prompt
+		if strings.TrimSpace(req.OverridePrompt) != "" {
+			promptForTurn = req.OverridePrompt
+		}
+		sessionID, handoffKind, effectivePrompt := h.prepareTaskHarnessTurn(turnCtx, task, bot, promptForTurn, bot.Workspace, excludeEventSeqs)
 		if ephemeral {
 			sessionID = ""
 		}
@@ -3842,44 +3858,123 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 			defer activeRun.steer.end()
 		}
 
-		res, err = localExec.RunTurn(turnCtx, execplane.TurnRequest{
-			TaskID:              task.ID,
-			DispatchSeq:         dispatchSeq,
-			Bot:                 bot,
-			Prompt:              effectivePrompt,
-			Attachments:         turnAttachments,
-			SessionID:           sessionID,
-			Ephemeral:           ephemeral,
-			NoPool:              true,
-			SkipWorkspaceWrites: skipWorkspaceWrites,
-			WorkspaceSandbox:    bot.WorkspaceSandbox,
-			ReadOnlyPaths:       readOnlyPaths,
-			PermissionMode:      permMode,
-			ConfigWorkspace:     origWorkspace,
-			SystemPromptAppend:  sysPromptAppend,
-			MCPCommand:          mcpCmd,
-			MCPEnv:              mcpEnv,
-			ExtraEnv:            extraEnv,
-			SteerCh:             taskSteerCh,
-			OnText: func(chunk string) {
-				if chunk != "" {
-					streamer.AppendText(chunk)
-				}
-				if req.OnText != nil {
-					req.OnText(chunk)
-				}
-			},
-			OnQuestion:   onQuestion,
-			OnPermission: onPermission,
-			OnToolUse: func(toolName string) {
-				if toolName != "" {
-					streamer.RecordTool(toolName)
-				}
-				if req.OnToolUse != nil {
-					req.OnToolUse(toolName)
-				}
-			},
-		})
+		attachMode := strings.TrimSpace(req.AttachRunID) != ""
+		trackInFlight := !ephemeral && !isComputerUse && h.store != nil
+		runID := ""
+		var progressTracker *inFlightProgressTracker
+		if attachMode {
+			runID = strings.TrimSpace(req.AttachRunID)
+		} else if strings.TrimSpace(req.InFlightRunID) != "" {
+			runID = strings.TrimSpace(req.InFlightRunID)
+		} else {
+			runID = makeTaskTurnRunID(task.ID, dispatchSeq)
+		}
+		if trackInFlight {
+			_ = h.store.UpsertInFlightRun(serializeTaskInFlightRun(
+				runID, *task, bot, sessionID, dispatchSeq, prompt, attachments, req, hop, isFollowUp, h.RunnerClient() != nil, req.RecoveryCount,
+			))
+			progressTracker = newInFlightProgressTracker(h.store, runID)
+		}
+
+		var usedRunnerd bool
+		if h.RunnerClient() != nil || attachMode {
+			taskTimeoutSec := 0
+			if req.TimeoutSec > 0 && (permMode == config.PermissionModeAuto || task.Kind == state.TaskKindRoutine) {
+				taskTimeoutSec = req.TimeoutSec
+			}
+			res, usedRunnerd, err = h.executeViaRunnerOrLocal(
+				turnCtx,
+				runID,
+				state.InFlightOwnerTask,
+				task.ID,
+				attachMode,
+				bot.Harness,
+				runner,
+				harness.RunOptions{
+					Bot:                 bot,
+					Prompt:              effectivePrompt,
+					Attachments:         turnAttachments,
+					SessionID:           sessionID,
+					Ephemeral:           ephemeral,
+					NoPool:              true,
+					SkipWorkspaceWrites: skipWorkspaceWrites,
+					WorkspaceSandbox:    bot.WorkspaceSandbox,
+					ReadOnlyPaths:       readOnlyPaths,
+					PermissionMode:      permMode,
+					ConfigWorkspace:     origWorkspace,
+					SystemPromptAppend:  sysPromptAppend,
+					MCPCommand:          mcpCmd,
+					MCPEnv:              mcpEnv,
+					ExtraEnv:            extraEnv,
+					SteerCh:             taskSteerCh,
+					OnText: func(chunk string) {
+						if chunk != "" {
+							streamer.AppendText(chunk)
+						}
+						if req.OnText != nil {
+							req.OnText(chunk)
+						}
+					},
+					OnQuestion:   onQuestion,
+					OnPermission: onPermission,
+					OnToolUse: func(toolName string) {
+						if toolName != "" {
+							streamer.RecordTool(toolName)
+						}
+						if req.OnToolUse != nil {
+							req.OnToolUse(toolName)
+						}
+					},
+				},
+				taskTimeoutSec,
+				progressTracker,
+			)
+		} else {
+			res, err = localExec.RunTurn(turnCtx, execplane.TurnRequest{
+				TaskID:              task.ID,
+				DispatchSeq:         dispatchSeq,
+				Bot:                 bot,
+				Prompt:              effectivePrompt,
+				Attachments:         turnAttachments,
+				SessionID:           sessionID,
+				Ephemeral:           ephemeral,
+				NoPool:              true,
+				SkipWorkspaceWrites: skipWorkspaceWrites,
+				WorkspaceSandbox:    bot.WorkspaceSandbox,
+				ReadOnlyPaths:       readOnlyPaths,
+				PermissionMode:      permMode,
+				ConfigWorkspace:     origWorkspace,
+				SystemPromptAppend:  sysPromptAppend,
+				MCPCommand:          mcpCmd,
+				MCPEnv:              mcpEnv,
+				ExtraEnv:            extraEnv,
+				SteerCh:             taskSteerCh,
+				OnText: func(chunk string) {
+					if progressTracker != nil {
+						progressTracker.onText(chunk)
+					}
+					if chunk != "" {
+						streamer.AppendText(chunk)
+					}
+					if req.OnText != nil {
+						req.OnText(chunk)
+					}
+				},
+				OnQuestion:   onQuestion,
+				OnPermission: onPermission,
+				OnToolUse: func(toolName string) {
+					if progressTracker != nil {
+						progressTracker.onTool(toolName)
+					}
+					if toolName != "" {
+						streamer.RecordTool(toolName)
+					}
+					if req.OnToolUse != nil {
+						req.OnToolUse(toolName)
+					}
+				},
+			})
+		}
 		if activeRun := h.lookupTaskRun(task.ID); activeRun != nil {
 			activeRun.steer.end()
 		}
@@ -3887,6 +3982,41 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 		if res != nil && len(res.Tools) == 0 && len(tools) > 0 {
 			res.Tools = tools
 		}
+
+		if errors.Is(err, runnerd.ErrRunDetached) {
+			progressTracker.flush(sessionID)
+			return nil, runnerd.ErrRunDetached
+		}
+		if attachMode && errors.Is(err, runnerd.ErrRunNotFound) {
+			req.AttachRunID = ""
+			if trackInFlight && h.shouldAutoRecoverShutdown(false, false, req.RecoveryCount) {
+				if cnt, incErr := h.store.IncrementInFlightRunRecovery(runID); incErr == nil {
+					req.RecoveryCount = cnt
+				} else {
+					req.RecoveryCount++
+				}
+				req.OverridePrompt = buildCrashRecoveryPrompt(prompt, tools, "")
+				req.InFlightRunID = runID
+				continue
+			}
+		}
+		if err != nil && trackInFlight && h.isClosed() && errors.Is(turnCtx.Err(), context.Canceled) {
+			activeRun := h.lookupTaskRun(task.ID)
+			explicitCancel := activeRun != nil && activeRun.isCancelled()
+			if !explicitCancel && h.shouldAutoRecoverShutdown(false, false, req.RecoveryCount) {
+				rtID := sessionID
+				if res != nil && strings.TrimSpace(res.SessionID) != "" {
+					rtID = strings.TrimSpace(res.SessionID)
+				}
+				progressTracker.flush(rtID)
+				return nil, errTaskShutdownRecoverable
+			}
+		}
+		if trackInFlight {
+			h.clearInFlightRun(runID, usedRunnerd)
+		}
+		req.AttachRunID = ""
+		req.InFlightRunID = ""
 
 		if err != nil && !fatalSessionRetried && !ephemeral && h.store != nil && (handoffKind == handoffDelta || isMissingRuntimeSessionError(err)) && sessionID != "" && isFatalSessionError(err) {
 			b, hasB, _ := h.store.GetHarnessBinding(state.HarnessBindingOwnerTask, task.ID, bot.Harness)

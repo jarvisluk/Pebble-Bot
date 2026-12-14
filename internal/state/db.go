@@ -532,6 +532,39 @@ CREATE TABLE IF NOT EXISTS trashed_bots (
   deleted_by   TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_trashed_bots_expires ON trashed_bots(expires_at ASC);
+
+CREATE TABLE IF NOT EXISTS inflight_runs (
+  run_id             TEXT PRIMARY KEY,
+  owner_kind         TEXT NOT NULL,
+  owner_id           TEXT NOT NULL,
+  bot_id             TEXT NOT NULL,
+  session_id         TEXT NOT NULL DEFAULT '',
+  runtime_session_id TEXT NOT NULL DEFAULT '',
+  harness            TEXT NOT NULL DEFAULT '',
+  model              TEXT NOT NULL DEFAULT '',
+  turn_num           INTEGER NOT NULL DEFAULT 0,
+  dispatch_seq       INTEGER NOT NULL DEFAULT 0,
+  user_msg_id        TEXT NOT NULL DEFAULT '',
+  prompt             TEXT NOT NULL DEFAULT '',
+  display_text       TEXT NOT NULL DEFAULT '',
+  source             TEXT NOT NULL DEFAULT '',
+  from_bot_id        TEXT NOT NULL DEFAULT '',
+  hop                INTEGER NOT NULL DEFAULT 0,
+  attachments_json   TEXT NOT NULL DEFAULT '[]',
+  stage_json         TEXT NOT NULL DEFAULT '',
+  meta_json          TEXT NOT NULL DEFAULT '{}',
+  runner_detached    INTEGER NOT NULL DEFAULT 0,
+  last_seq           INTEGER NOT NULL DEFAULT 0,
+  partial_text       TEXT NOT NULL DEFAULT '',
+  tools_json         TEXT NOT NULL DEFAULT '[]',
+  recovery_count     INTEGER NOT NULL DEFAULT 0,
+  status             TEXT NOT NULL DEFAULT 'running',
+  error              TEXT NOT NULL DEFAULT '',
+  created_at         TEXT NOT NULL,
+  updated_at         TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_inflight_runs_status ON inflight_runs(status, created_at ASC);
+CREATE INDEX IF NOT EXISTS idx_inflight_runs_owner  ON inflight_runs(owner_kind, owner_id, status);
 `
 
 func (s *Store) DB() *sql.DB {
