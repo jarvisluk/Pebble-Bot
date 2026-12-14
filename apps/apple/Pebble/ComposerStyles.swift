@@ -271,7 +271,7 @@ private struct IOSComposerCardSurfaceModifier: ViewModifier {
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: 24, style: .continuous)
         if #available(iOS 26.0, *) {
-            content.glassEffect(.regular.interactive(), in: shape)
+            content.glassEffect(.regular, in: shape)
         } else {
             content
                 .background(onCard ? AnyShapeStyle(p.s1) : AnyShapeStyle(.regularMaterial), in: shape)
