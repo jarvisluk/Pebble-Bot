@@ -88,6 +88,7 @@ class PebbleStore(context: Context) {
         internal set
 
     var bots by mutableStateOf<List<BotStatus>>(emptyList())
+    var trashedBots by mutableStateOf<List<TrashedBotSummary>>(emptyList())
         internal set
     val msgs = mutableStateMapOf<String, List<ChatMessage>>()
     val last = mutableStateMapOf<String, ChatMessage>()
@@ -742,6 +743,9 @@ class PebbleStore(context: Context) {
     suspend fun updateBotAllowedProjects(botId: String, allowedProjects: List<String>) : BotStatus =
         updateBotAllowedProjectsImpl(botId, allowedProjects)
     suspend fun deleteBot(botId: String) = deleteBotImpl(botId)
+    suspend fun loadTrashedBots(): List<TrashedBotSummary> = loadTrashedBotsImpl()
+    suspend fun restoreTrashedBot(botId: String): BotStatus = restoreTrashedBotImpl(botId)
+    suspend fun purgeTrashedBot(botId: String) = purgeTrashedBotImpl(botId)
     suspend fun fetchMemories(
         scope: String,
         botId: String? = null,
@@ -860,6 +864,7 @@ class PebbleStore(context: Context) {
         botUpdates: List<Triple<String, String, String>>,
     ) = saveModelsSettingsImpl(changed, defaultHarness, defaultPermissionMode, defaultModel, defaultModelsPatch, sessionContext, botUpdates)
     suspend fun setDefaultRunningSendMode(mode: String) = setDefaultRunningSendModeImpl(mode)
+    suspend fun setPrimaryBot(botId: String) = setPrimaryBotImpl(botId)
     suspend fun saveSessionContext(
         autoRotate: Boolean,
         warmBloatRotate: Boolean = false,

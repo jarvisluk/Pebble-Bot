@@ -1,12 +1,15 @@
 import React from 'react';
-import type { LangPref, ResolvedLang, RunningSendMode, ServerInfo, ThemePref, UpdateStatus } from '../../types';
+import type { BotStatus, ConfirmOptions, LangPref, ResolvedLang, RunningSendMode, ServerInfo, ThemePref, UpdateStatus } from '../../types';
 import { CLIENT_PROTOCOL, safeHttpsUrl } from '../../lib/api';
 import { translate } from '../../lib/i18n';
+import { BotTrashSection } from './BotTrashSection';
 
 interface GeneralTabProps {
   lang: ResolvedLang;
   langPref: LangPref;
   themePref: ThemePref;
+  bots: BotStatus[];
+  primaryBotId: string;
   defaultRunningSendMode: RunningSendMode;
   serverInfo: ServerInfo | null;
   updateStatus: UpdateStatus | null;
@@ -15,12 +18,16 @@ interface GeneralTabProps {
   canApplyUpdate: boolean;
   onThemeChange: (pref: ThemePref) => void;
   onLangChange: (pref: LangPref) => void;
+  onPrimaryBotChange: (botId: string) => Promise<void>;
   onRunningSendModeChange: (mode: RunningSendMode) => Promise<void>;
   onCheckUpdates: () => Promise<void>;
   onApplyUpdate: () => Promise<void>;
   onCancelUpdate: () => Promise<void>;
   onSaveUpdateConfig: (patch: { autoCheck?: boolean; autoFollowPeers?: boolean; interval?: string; channel?: string }) => Promise<void>;
   onReopenUnbox: () => void;
+  onConfirm: (dlg: ConfirmOptions) => void;
+  onToast: (msg: string) => void;
+  onReloadBots: () => Promise<void>;
 }
 
 function formatCheckedAt(iso: string | undefined, lang: ResolvedLang): string {
@@ -43,6 +50,8 @@ export const GeneralTab: React.FC<GeneralTabProps> = ({
   lang,
   langPref,
   themePref,
+  bots,
+  primaryBotId,
   defaultRunningSendMode,
   serverInfo,
   updateStatus,
@@ -51,12 +60,16 @@ export const GeneralTab: React.FC<GeneralTabProps> = ({
   canApplyUpdate,
   onThemeChange,
   onLangChange,
+  onPrimaryBotChange,
   onRunningSendModeChange,
   onCheckUpdates,
   onApplyUpdate,
   onCancelUpdate,
   onSaveUpdateConfig,
   onReopenUnbox,
+  onConfirm,
+  onToast,
+  onReloadBots,
 }) => {
   const t = (k: string, vars?: Record<string, string | number>) => translate(lang, k, vars);
 
@@ -214,8 +227,38 @@ export const GeneralTab: React.FC<GeneralTabProps> = ({
               </select>
             </div>
           </div>
+
+          {bots.length > 0 && (
+            <div className="set-row">
+              <div className="set-row-main">
+                <label htmlFor="sPrimaryBot" className="set-row-lbl">{t('primaryBotLabel')}</label>
+                <span className="set-row-sub">{t('primaryBotDesc')}</span>
+              </div>
+              <div className="set-row-ctrl">
+                <select
+                  id="sPrimaryBot"
+                  value={primaryBotId || bots.find((b) => b.isPrimary)?.id || bots[0]?.id || ''}
+                  onChange={(e) => void onPrimaryBotChange(e.target.value)}
+                >
+                  {bots.map((b) => (
+                    <option key={b.id} value={b.id}>
+                      {b.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+          )}
         </section>
       </div>
+
+      <BotTrashSection
+        lang={lang}
+        bots={bots}
+        onConfirm={onConfirm}
+        onToast={onToast}
+        onReloadBots={onReloadBots}
+      />
 
       <div className="set-group">
         <div className="set-group-hd">

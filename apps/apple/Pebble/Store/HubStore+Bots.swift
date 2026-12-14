@@ -417,6 +417,33 @@ extension HubStore {
     func deleteBot(_ botId: String) async throws {
         _ = try await rawAPI("/api/bots/\(enc(botId))", method: "DELETE")
         removeBotState(botId)
+        try? await loadTrashedBots()
+    }
+
+    @discardableResult
+    func loadTrashedBots() async throws -> [TrashedBotSummary] {
+        let resp: TrashedBotsResp = try await callAPI("/api/bots/trash")
+        let items = resp.bots ?? []
+        trashedBots = items
+        return items
+    }
+
+    @discardableResult
+    func restoreTrashedBot(_ botId: String) async throws -> BotStatus {
+        let st: BotStatus = try await callAPI("/api/bots/trash/\(enc(botId))/restore", method: "POST")
+        if let idx = bots.firstIndex(where: { $0.id == st.id }) {
+            bots[idx] = st
+        } else {
+            bots.append(st)
+        }
+        trashedBots.removeAll { $0.id == botId }
+        scheduleBotSnapshotPersist()
+        return st
+    }
+
+    func purgeTrashedBot(_ botId: String) async throws {
+        _ = try await rawAPI("/api/bots/trash/\(enc(botId))", method: "DELETE")
+        trashedBots.removeAll { $0.id == botId }
     }
 
     @discardableResult

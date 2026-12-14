@@ -743,6 +743,14 @@ func (s *HTTPServer) handleDeleteBotWithTombstone(w http.ResponseWriter, r *http
 	}
 }
 
+func (s *HTTPServer) handleRestoreTrashedBotWithMeta(w http.ResponseWriter, r *http.Request) {
+	cw := &statusCaptureWriter{ResponseWriter: w}
+	s.handleRestoreTrashedBot(cw, r)
+	if cw.status >= 200 && cw.status < 300 && s.hub != nil {
+		s.hub.SyncPortableMetaSnapshot()
+	}
+}
+
 func (s *HTTPServer) handleCreateRoutineWithMeta(w http.ResponseWriter, r *http.Request) {
 	cw := &statusCaptureWriter{ResponseWriter: w}
 	s.handleCreateRoutine(cw, r)

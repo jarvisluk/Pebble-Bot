@@ -89,6 +89,7 @@ func EnsureStarterConfig(projectRoot, preferredHarness string) (string, bool, er
 		return "", false, err
 	}
 	starter := HubConfig{
+		PrimaryBotID: "assistant",
 		HTTP: HTTPConfig{
 			Host: "127.0.0.1",
 			Port: 3789,

@@ -403,7 +403,7 @@ struct BotListView: View {
                     .tint(p.danger)
                 }
                 .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                    if hub.bots.count > 1 {
+                    if hub.bots.count > 1 && !bot.isPrimaryBot {
                         Button(role: .destructive) {
                             promptDelete(bot)
                         } label: {
@@ -679,7 +679,7 @@ struct BotListView: View {
         } label: {
             Label(hub.t(isUnread ? "markRead" : "markUnread"), systemImage: isUnread ? "envelope.open" : "envelope.badge")
         }
-        if hub.bots.count > 1 {
+        if hub.bots.count > 1 && !bot.isPrimaryBot {
             Divider()
             Button(role: .destructive) {
                 promptDelete(bot)

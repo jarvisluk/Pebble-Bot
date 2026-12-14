@@ -68,6 +68,7 @@ final class HubStore {
             #endif
         }
     }
+    var trashedBots: [TrashedBotSummary] = []
     var msgs: [String: [ChatMessage]] = [:]
     var last: [String: ChatMessage] = [:]
     var unread: [String: Int] = [:]

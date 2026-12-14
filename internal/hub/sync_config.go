@@ -455,17 +455,20 @@ func (h *Hub) ExportPortableBundle(sourceHost string) config.PortableBundle {
 		host = h.HostID()
 	}
 	var (
-		botMeta     map[string]config.PortableBotMeta
-		projectMeta map[string]config.PortableProjectMeta
+		botMeta             map[string]config.PortableBotMeta
+		projectMeta         map[string]config.PortableProjectMeta
+		primaryBotUpdatedAt string
 	)
 	if h.store != nil {
 		st := reconcilePortableMetaInStore(h.store, cfgSnap.Bots, cfgSnap.Projects, host, time.Now())
 		botMeta = stateMetaToConfigMeta(st)
 		projectMeta = stateProjectMetaToConfigMeta(st)
+		primaryBotUpdatedAt = strings.TrimSpace(st.PrimaryBotUpdatedAt)
 	}
 	return config.ExportPortableWithOptions(cfgSnap, host, config.PortableExportOptions{
-		BotMeta:     botMeta,
-		ProjectMeta: projectMeta,
+		BotMeta:             botMeta,
+		ProjectMeta:         projectMeta,
+		PrimaryBotUpdatedAt: primaryBotUpdatedAt,
 	})
 }
 
@@ -517,8 +520,12 @@ func (h *Hub) ApplyPortableBundleWithOptions(bundle config.PortableBundle, opts 
 			}
 			opts.LocalProjectMeta = mergedProjMeta
 		}
+		if opts.LocalPrimaryBotUpdatedAt == "" {
+			opts.LocalPrimaryBotUpdatedAt = strings.TrimSpace(localState.PrimaryBotUpdatedAt)
+		}
 	}
 
+	prevPrimary := h.cfg.PrimaryBotID
 	prevBots := cloneBotsSlice(h.cfg.Bots)
 	prevMem := cloneMemoryConfig(h.cfg.Memory)
 	prevMesh := config.CloneMeshConfig(h.cfg.Mesh)
@@ -526,6 +533,7 @@ func (h *Hub) ApplyPortableBundleWithOptions(bundle config.PortableBundle, opts 
 
 	res, err = config.ApplyPortableWithOptions(h.cfg, bundle, opts)
 	if err != nil {
+		h.cfg.PrimaryBotID = prevPrimary
 		h.cfg.Bots = prevBots
 		h.cfg.Memory = prevMem
 		h.cfg.Mesh = prevMesh
@@ -589,8 +597,9 @@ func (h *Hub) ApplyPortableBundleWithOptions(bundle config.PortableBundle, opts 
 	cfgSnap = &config.HubConfig{
 		ProjectRoot: h.cfg.ProjectRoot,
 		SharedDir:   h.cfg.SharedDir,
-		Projects:    config.CloneProjects(h.cfg.Projects),
-		Bots:        cloneBotsSlice(h.cfg.Bots),
+		Projects:     config.CloneProjects(h.cfg.Projects),
+		Bots:         cloneBotsSlice(h.cfg.Bots),
+		PrimaryBotID: h.cfg.PrimaryBotID,
 	}
 	h.lanesMu.Unlock()
 
@@ -604,6 +613,14 @@ func (h *Hub) ApplyPortableBundleWithOptions(bundle config.PortableBundle, opts 
 			addedSet[id] = true
 		}
 		_, _ = h.store.UpdatePortableMeta(func(meta *state.PortableMetaState) error {
+			if cfgSnap.PrimaryBotID != prevPrimary && cfgSnap.PrimaryBotID != "" {
+				meta.PrimaryBotID = cfgSnap.PrimaryBotID
+				ts := state.NormalizeTimestampUTC(bundle.PrimaryBotUpdatedAt)
+				if ts == "" {
+					ts = nowStr
+				}
+				meta.PrimaryBotUpdatedAt = ts
+			}
 			for _, pb := range bundle.Bots {
 				id := strings.TrimSpace(pb.ID)
 				if id == "" || skippedSet[id] {

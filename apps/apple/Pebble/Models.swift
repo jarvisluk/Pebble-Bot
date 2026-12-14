@@ -630,6 +630,7 @@ struct BotStatus: Codable, Identifiable, Hashable {
     var workspace: String?
     var harness: String?
     var model: String?
+    var isPrimary: Bool? = nil
     var modelInherited: Bool?
     var privateSessions: Bool?
     var desktopTarget: String?
@@ -654,6 +655,7 @@ struct BotStatus: Codable, Identifiable, Hashable {
 
     var displayName: String { (name ?? "").isEmpty ? id : name! }
     var trimmedTag: String { (tag ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
+    var isPrimaryBot: Bool { isPrimary == true }
     var isBusy: Bool { busy ?? false }
     var isCompacting: Bool { compacting == true }
     var isWorkspaceSandboxEnabled: Bool { workspaceSandbox == true }
@@ -1223,7 +1225,30 @@ struct DesktopSharingSettings: Codable, Equatable, Hashable {
     var allowPeerControl: Bool
 }
 
+struct TrashedBotSummary: Codable, Identifiable, Hashable {
+    var id: String
+    var name: String
+    var tag: String?
+    var description: String?
+    var avatar: String?
+    var color: String?
+    var harness: String?
+    var model: String?
+    var workspace: String?
+    var privateSessions: Bool?
+    var deletedAt: String
+    var expiresAt: String
+    var deletedBy: String?
+    var remainingSec: Int
+}
+
+struct TrashedBotsResp: Codable {
+    var bots: [TrashedBotSummary]?
+    var retentionDays: Int?
+}
+
 struct SettingsData: Codable {
+    var primaryBotId: String?
     var onboarding: OnboardingInfo?
     var desktopHarness: String?
     var desktopModel: String?

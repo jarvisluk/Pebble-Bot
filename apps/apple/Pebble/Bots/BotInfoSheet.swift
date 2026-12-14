@@ -382,7 +382,7 @@ struct BotInfoSheet: View {
                             } catch { err = errText(error, hub.t("resetFailed")) }
                         }
                     }
-                    if hub.bots.count > 1 {
+                    if hub.bots.count > 1 && !(bot?.isPrimaryBot ?? false) {
                         Button(hub.t("deleteBotBtn"), role: .destructive) {
                             confirm = ConfirmItem(title: hub.t("deleteBotTitle", ["name": bot?.displayName ?? botId]), message: hub.t("deleteBotDesc")) {
                                 do {
@@ -392,6 +392,10 @@ struct BotInfoSheet: View {
                                 } catch { err = errText(error, hub.t("delFailed")) }
                             }
                         }
+                    } else if bot?.isPrimaryBot == true {
+                        Text(hub.t("primaryBotCannotDelete"))
+                            .font(AppFont.font(.caption))
+                            .foregroundStyle(p.mute)
                     }
                 }
             }

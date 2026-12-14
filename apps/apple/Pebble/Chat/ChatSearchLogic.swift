@@ -246,3 +246,34 @@ enum ChatSearchLogic {
         scrollZone(distance: distance, viewport: viewport) == .far
     }
 }
+
+enum ChatTimelineWindow {
+    static let initialLimit = 40
+    static let pageSize = 40
+    static let nearTopThreshold: Double = 240
+
+    static func sliceStartIndex(totalCount: Int, visibleLimit: Int) -> Int {
+        guard totalCount > 0, visibleLimit > 0 else { return 0 }
+        return max(0, totalCount - visibleLimit)
+    }
+
+    static func expandedLimit(currentLimit: Int, totalCount: Int, step: Int = pageSize) -> Int {
+        guard totalCount > 0 else { return initialLimit }
+        return min(totalCount, max(currentLimit, initialLimit) + max(1, step))
+    }
+
+    static func limitCovering(index: Int, totalCount: Int, currentLimit: Int, buffer: Int = 10) -> Int {
+        guard totalCount > 0, index >= 0, index < totalCount else { return currentLimit }
+        let needed = totalCount - max(0, index - max(0, buffer))
+        return min(totalCount, max(currentLimit, needed))
+    }
+
+    static func preservedPrependTargetY(
+        prevContentHeight: Double,
+        newContentHeight: Double,
+        prevNormalizedY: Double
+    ) -> Double {
+        let delta = max(0, newContentHeight - prevContentHeight)
+        return max(0, prevNormalizedY + delta)
+    }
+}

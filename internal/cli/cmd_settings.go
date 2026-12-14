@@ -48,6 +48,7 @@ func runSettingsCmd(ctx context.Context, args []string, cwd string, stdout, stde
 
 	case "set":
 		fs := newSubFlagSet("settings set", stderr, &co)
+		primaryBot := fs.String("primary-bot", "", "primary bot ID (unique bot allowed to manage other bots in direct user turns)")
 		defHarness := fs.String("default-harness", "", "hub-wide default harness")
 		defModel := fs.String("default-model", "", "hub-wide default model")
 		clearDefModel := fs.Bool("clear-default-model", false, "clear hub-wide default model")
@@ -88,6 +89,13 @@ func runSettingsCmd(ctx context.Context, args []string, cwd string, stdout, stde
 		fs.Visit(func(f *flag.Flag) { visited[f.Name] = true })
 
 		payload := map[string]any{}
+		if visited["primary-bot"] {
+			v := strings.TrimSpace(*primaryBot)
+			if v == "" {
+				return errors.New("--primary-bot cannot be empty")
+			}
+			payload["primaryBotId"] = v
+		}
 		if visited["default-harness"] {
 			v := strings.TrimSpace(*defHarness)
 			if v == "" {

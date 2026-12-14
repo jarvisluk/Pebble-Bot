@@ -38,6 +38,10 @@ struct ChatView: View {
     @State private var newSinceBaseline: Set<String>?
     @State private var jumpLatestFeedbackSeq = 0
     @State private var jumpToBottomSeq = 0
+    @State private var visibleRowLimit = ChatTimelineWindow.initialLimit
+    @State private var prependAnchor: HubScrollPrependAnchor? = nil
+    @State private var isExpandingHistory = false
+    @State private var expandResetTask: Task<Void, Never>? = nil
     @State private var takeoverExpanded = false
     @State private var expandedTakeoverId: String? = nil
 
@@ -281,6 +285,7 @@ struct ChatView: View {
                 newSinceBaseline = nil
                 scrollCtl.didInitialScroll = false
                 scrollCtl.suppressAwayUntil = .distantPast
+                resetHistoryWindow()
             }
             .task(id: "\(botId)-\(hub.isConnected)") {
                 guard hub.isConnected else { return }
@@ -789,14 +794,19 @@ struct ChatView: View {
                 }()
                 return TimelineRow(entry: entry, stampVisible: stampVisible, switchedSide: switchedSide)
             }
-            let splitAt = min(liveIdx, rows.count)
-            let beforeRows = Array(rows[..<splitAt])
-            let afterRows = Array(rows[splitAt...])
+            let startIdx = ChatTimelineWindow.sliceStartIndex(totalCount: rows.count, visibleLimit: visibleRowLimit)
+            let visibleRows = startIdx > 0 ? Array(rows[startIdx...]) : rows
+            let adjustedLiveIdx = max(0, liveIdx - startIdx)
+            let splitAt = min(adjustedLiveIdx, visibleRows.count)
+            let beforeRows = Array(visibleRows[..<splitAt])
+            let afterRows = Array(visibleRows[splitAt...])
 
             ScrollViewReader { proxy in
                 let baseScroll = threadScrollBody(
                     beforeRows: beforeRows,
                     afterRows: afterRows,
+                    totalRowCount: rows.count,
+                    hasHiddenEarlier: startIdx > 0,
                     pal: pal,
                     composerFade: composerFade,
                     proxy: proxy
@@ -811,6 +821,8 @@ struct ChatView: View {
     private func threadScrollBody(
         beforeRows: [TimelineRow],
         afterRows: [TimelineRow],
+        totalRowCount: Int,
+        hasHiddenEarlier: Bool,
         pal: (accent: Color, text: Color, soft: Color),
         composerFade: Color,
         proxy: ScrollViewProxy
@@ -830,8 +842,22 @@ struct ChatView: View {
         } : nil
 
         return ScrollView(.vertical) {
-            LazyVStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 6) {
                 Color.clear.frame(height: 1).id("top")
+                if hasHiddenEarlier {
+                    HStack {
+                        Spacer(minLength: 0)
+                        ProgressView()
+                            .controlSize(platformInlineProgressControlSize)
+                            .padding(.vertical, 6)
+                        Spacer(minLength: 0)
+                    }
+                    .onAppear {
+                        if #unavailable(iOS 18.0, macOS 15.0), !scrollCtl.isPinnedToBottom, let firstId = beforeRows.first?.id ?? afterRows.first?.id {
+                            expandEarlierRowsLegacy(totalCount: totalRowCount, anchorId: firstId, proxy: proxy)
+                        }
+                    }
+                }
                 ForEach(beforeRows) { row in
                     timelineRowView(row, pal: pal, suppressedTaskIds: suppressedTaskIds)
                         .id(row.id)
@@ -884,20 +910,21 @@ struct ChatView: View {
         .hubSmoothScrollToBottom(
             trigger: jumpToBottomSeq,
             controller: scrollCtl,
+            prependAnchor: prependAnchor,
             reduceMotion: reduceMotion,
             bottomId: "bottom",
             fallbackProxy: proxy
         )
         .hubChatScrollObserver(
             onPinChanged: { pinned in
-                if !scrollCtl.isJumpingToLatest {
+                if !scrollCtl.isJumpingToLatest && !isExpandingHistory {
                     if !pinned && Date() < scrollCtl.suppressAwayUntil { return }
                     scrollCtl.isPinnedToBottom = pinned
                     if pinned { setAwayFromBottom(false) }
                 }
             },
             onContentHeightChanged: {
-                if ChatSearchLogic.shouldAutoFollow(
+                if !isExpandingHistory && ChatSearchLogic.shouldAutoFollow(
                     isPinned: scrollCtl.isPinnedToBottom,
                     isJumpingToLatest: scrollCtl.isJumpingToLatest,
                     isUserScrolling: scrollCtl.isUserScrolling,
@@ -923,6 +950,10 @@ struct ChatView: View {
                 if active {
                     scrollCtl.cancelAutoScroll()
                 }
+            },
+            onNearTop: { contentHeight, normalizedY in
+                guard hasHiddenEarlier, !scrollCtl.isPinnedToBottom, !scrollCtl.isJumpingToLatest, !isExpandingHistory else { return }
+                expandEarlierRows(totalCount: totalRowCount, contentHeight: contentHeight, normalizedY: normalizedY)
             }
         )
         .overlay(alignment: .bottom) {
@@ -966,6 +997,9 @@ struct ChatView: View {
             }
             .onDisappear {
                 scrollCtl.cancelAllTasks()
+                expandResetTask?.cancel()
+                expandResetTask = nil
+                isExpandingHistory = false
                 scrollCtl.suppressAwayUntil = .distantPast
             }
             .onChange(of: router.pendingChatScroll) { _, _ in
@@ -1026,6 +1060,7 @@ struct ChatView: View {
                 scrollCtl.isUserScrolling = false
                 scrollCtl.didInitialScroll = false
                 scrollCtl.suppressAwayUntil = .distantPast
+                resetHistoryWindow()
                 resetDepartingInterim()
             }
     }
@@ -1328,8 +1363,55 @@ struct ChatView: View {
         } else {
             scrollCtl.suppressAwayUntil = .distantPast
         }
+        if req.position == "top" {
+            visibleRowLimit = max(visibleRowLimit, timelineEntries.count)
+        }
         let edge: Edge = req.position == "top" ? .top : .bottom
         emitScrollEdge(edge, animated: false, force: true)
+    }
+
+    private func resetHistoryWindow() {
+        expandResetTask?.cancel()
+        expandResetTask = nil
+        isExpandingHistory = false
+        prependAnchor = nil
+        visibleRowLimit = ChatTimelineWindow.initialLimit
+    }
+
+    private func expandEarlierRows(totalCount: Int, contentHeight: Double, normalizedY: Double) {
+        let nextLimit = ChatTimelineWindow.expandedLimit(currentLimit: visibleRowLimit, totalCount: totalCount)
+        guard nextLimit > visibleRowLimit else { return }
+        isExpandingHistory = true
+        prependAnchor = HubScrollPrependAnchor(
+            seq: (prependAnchor?.seq ?? 0) + 1,
+            prevContentHeight: contentHeight,
+            prevNormalizedY: normalizedY
+        )
+        visibleRowLimit = nextLimit
+        expandResetTask?.cancel()
+        let targetBot = botId
+        expandResetTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(180))
+            guard !Task.isCancelled, botId == targetBot else { return }
+            isExpandingHistory = false
+        }
+    }
+
+    private func expandEarlierRowsLegacy(totalCount: Int, anchorId: String, proxy: ScrollViewProxy) {
+        let nextLimit = ChatTimelineWindow.expandedLimit(currentLimit: visibleRowLimit, totalCount: totalCount)
+        guard nextLimit > visibleRowLimit, !isExpandingHistory else { return }
+        isExpandingHistory = true
+        visibleRowLimit = nextLimit
+        expandResetTask?.cancel()
+        let targetBot = botId
+        expandResetTask = Task { @MainActor in
+            await Task.yield()
+            guard !Task.isCancelled, botId == targetBot else { return }
+            proxy.scrollTo(anchorId, anchor: .top)
+            try? await Task.sleep(for: .milliseconds(180))
+            guard !Task.isCancelled, botId == targetBot else { return }
+            isExpandingHistory = false
+        }
     }
 
     private enum MessageSide {
@@ -1477,14 +1559,28 @@ struct ChatView: View {
         hubDismissKeyboard()
         searchFeedbackSeq += 1
         let entryId = timelineEntryId(forMessage: messageId)
+        let allEntries = timelineEntries
+        var expandedWindow = false
+        if let entryIdx = allEntries.firstIndex(where: { $0.id == entryId }) {
+            let nextLimit = ChatTimelineWindow.limitCovering(
+                index: entryIdx,
+                totalCount: allEntries.count,
+                currentLimit: visibleRowLimit
+            )
+            if nextLimit > visibleRowLimit {
+                visibleRowLimit = nextLimit
+                expandedWindow = true
+            }
+        }
         let needsExpand = list.contains(where: { $0.id == messageId && $0.role == "agent_reply" })
             && !hub.expandedAgentReplyIds.contains(messageId)
-        guard needsExpand else {
+        guard needsExpand || expandedWindow else {
             searchJump = SearchJump(seq: (searchJump?.seq ?? 0) + 1, entryId: entryId)
             return
         }
-        // 先展开折叠的回复卡，等布局落定后再滚动；同一帧内展开 + 滚动会被高度变化打断。
-        hub.expandedAgentReplyIds.insert(messageId)
+        if needsExpand {
+            hub.expandedAgentReplyIds.insert(messageId)
+        }
         Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(120))
             searchJump = SearchJump(seq: (searchJump?.seq ?? 0) + 1, entryId: entryId)
