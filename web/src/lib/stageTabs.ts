@@ -123,7 +123,7 @@ export function createRippleTab(
 }
 
 export function createTerminalTab(
-  term: { id: string; title?: string; botId?: string; target?: string; taskId?: string },
+  term: { id: string; title?: string; botId?: string; target?: string; targetName?: string; taskId?: string },
   t: TranslateFn
 ): StageTab {
   const title = (term.title || '').trim() || t('stageTerminalTab');
@@ -131,7 +131,7 @@ export function createTerminalTab(
     id: `terminal:${term.id}`,
     kind: 'terminal',
     title,
-    subtitle: term.target && term.target !== 'local' ? term.target : undefined,
+    subtitle: term.target && term.target !== 'local' ? (term.targetName || term.target) : undefined,
     botId: term.botId,
     target: term.target || 'local',
     taskId: term.taskId,
@@ -279,6 +279,24 @@ export function replaceNewTabOrOpen(state: BotStageState | undefined, targetTab:
     ...prev,
     tabs: prev.tabs.map((x) => (x.id === active.id ? targetTab : x)),
     activeTabId: targetTab.id,
+  };
+}
+
+export function replaceStageTab(
+  state: BotStageState | undefined,
+  oldTabId: string,
+  nextTab: StageTab
+): BotStageState {
+  const prev = state || EMPTY_BOT_STAGE_STATE;
+  const idx = prev.tabs.findIndex((x) => x.id === oldTabId);
+  if (idx < 0) {
+    return upsertTab(prev, nextTab, true);
+  }
+  const nextTabs = prev.tabs.map((x, i) => (i === idx ? nextTab : x));
+  return {
+    ...prev,
+    tabs: nextTabs,
+    activeTabId: prev.activeTabId === oldTabId ? nextTab.id : prev.activeTabId,
   };
 }
 

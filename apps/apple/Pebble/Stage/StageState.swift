@@ -178,12 +178,13 @@ enum StageStateOps {
 
     static func terminalTab(session: TerminalSession, defaultTitle: String) -> StageTab {
         let cleanTitle = session.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let targetSub = (session.targetName?.isEmpty == false ? session.targetName! : session.target)
         return StageTab(
             id: "terminal:\(session.id)",
             kind: .terminal,
             rawKind: StageKind.terminal.rawValue,
             title: cleanTitle.isEmpty ? defaultTitle : cleanTitle,
-            subtitle: session.target == "local" ? nil : session.target,
+            subtitle: session.target == "local" ? nil : targetSub,
             botId: session.botId,
             target: session.target,
             taskId: session.taskId,
@@ -390,6 +391,18 @@ enum StageStateOps {
             next.activeTabId = next.tabs[pick].id
         }
         return next
+    }
+
+    static func replaceTab(_ state: BotStageState, oldTabId: String, with nextTab: StageTab) -> BotStageState {
+        var next = state
+        if let idx = next.tabs.firstIndex(where: { $0.id == oldTabId }) {
+            next.tabs[idx] = nextTab
+            if next.activeTabId == oldTabId {
+                next.activeTabId = nextTab.id
+            }
+            return next
+        }
+        return upsert(state, tab: nextTab, activate: true)
     }
 
     static func ensureNonEmpty(_ state: BotStageState, newTabTitle: String) -> BotStageState {

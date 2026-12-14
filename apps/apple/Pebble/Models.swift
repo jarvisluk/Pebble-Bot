@@ -3076,6 +3076,7 @@ struct TerminalSession: Codable, Hashable, Identifiable {
     var taskId: String?
     var title: String
     var target: String
+    var targetName: String?
     var cwd: String
     var shell: String
     var status: String
@@ -3084,6 +3085,21 @@ struct TerminalSession: Codable, Hashable, Identifiable {
     var rows: Int
     var createdAt: String
     var lastActivityAt: String
+}
+
+struct TerminalTarget: Codable, Hashable, Identifiable {
+    var id: String
+    var name: String
+    var local: Bool?
+    var hostId: String?
+    var os: String?
+    var arch: String?
+    var online: Bool
+    var kind: String?
+}
+
+struct TerminalTargetsResponse: Decodable {
+    var targets: [TerminalTarget]?
 }
 
 struct TerminalSessionEnvelope: Decodable {

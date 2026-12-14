@@ -2028,6 +2028,7 @@ export interface TerminalSession {
   taskId?: string;
   title: string;
   target: string;
+  targetName?: string;
   cwd: string;
   shell: string;
   status: 'running' | 'exited' | string;
@@ -2036,6 +2037,17 @@ export interface TerminalSession {
   rows: number;
   createdAt: string;
   lastActivityAt: string;
+}
+
+export interface TerminalTarget {
+  id: string;
+  name: string;
+  local?: boolean;
+  hostId?: string;
+  os?: string;
+  arch?: string;
+  online: boolean;
+  kind?: 'local' | 'peer' | 'node' | string;
 }
 
 export interface HandbackTerminalResponse {

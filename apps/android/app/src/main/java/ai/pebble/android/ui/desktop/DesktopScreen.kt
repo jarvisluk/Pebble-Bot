@@ -174,6 +174,7 @@ fun DesktopScreen(
     var showHiddenFiles by remember { mutableStateOf(false) }
     var filesRefreshSeq by remember { mutableIntStateOf(0) }
     var retrySeq by remember { mutableIntStateOf(0) }
+    var switchingTerminalTabId by remember { mutableStateOf<String?>(null) }
     var fsState by remember { mutableStateOf(DesktopLandscapeFullscreenState()) }
 
     val initialLadder = remember { buildDesktopLadder(store, target) }
@@ -1515,12 +1516,44 @@ fun DesktopScreen(
                                     }
                                 }
                                 StageKind.TERMINAL -> {
-                                    val termId = activeTab?.terminalId.orEmpty().ifEmpty { activeTab?.id?.removePrefix("terminal:").orEmpty() }
+                                    val termTabId = activeTab?.id.orEmpty()
+                                    val termId = activeTab?.terminalId.orEmpty().ifEmpty { termTabId.removePrefix("terminal:") }
                                     if (termId.isNotBlank()) {
                                         StageTerminalView(
                                             store = store,
                                             terminalId = termId,
                                             isActive = activeKind == StageKind.TERMINAL,
+                                            switchingTarget = switchingTerminalTabId == termTabId,
+                                            onSelectTarget = { nextTarget ->
+                                                val bid = resolvedBotId.orEmpty()
+                                                if (bid.isNotBlank() && switchingTerminalTabId == null) {
+                                                    switchingTerminalTabId = termTabId
+                                                    val taskId = store.terminalsById[termId]?.taskId
+                                                    scope.launch {
+                                                        try {
+                                                            val nextTerm = store.api.createTerminal(
+                                                                botId = bid,
+                                                                taskId = taskId,
+                                                                target = nextTarget,
+                                                            )
+                                                            store.terminalsById[nextTerm.id] = nextTerm
+                                                            router.replaceStageTab(
+                                                                stageBotKey,
+                                                                termTabId,
+                                                                StageStateOps.terminalTab(nextTerm, store.t("stageTerminalTab")),
+                                                            )
+                                                            store.terminalsById.remove(termId)
+                                                            runCatching { store.api.deleteTerminal(termId) }
+                                                        } catch (e: Exception) {
+                                                            store.showToast(errText(e, store.t("terminalCreateFailed")))
+                                                        } finally {
+                                                            if (switchingTerminalTabId == termTabId) {
+                                                                switchingTerminalTabId = null
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            },
                                         )
                                     }
                                 }

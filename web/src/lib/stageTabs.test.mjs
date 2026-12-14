@@ -10,6 +10,7 @@ import {
   createTerminalTab,
   ensureNonEmptyStageState,
   replaceNewTabOrOpen,
+  replaceStageTab,
   stageTabFromRef,
   upsertTab,
 } from './stageTabs.ts';
@@ -96,11 +97,22 @@ test('ensureNonEmptyStageState returns a stable default new tab ID across render
   assert.equal(first.tabs[0].id, second.tabs[0].id);
 });
 
-test('createTerminalTab and stageTabFromRef handle terminal stage tabs', () => {
-  const tab = createTerminalTab({ id: 'term_1', title: 'slate', botId: 'slate', target: 'local' }, t);
+test('createTerminalTab, stageTabFromRef, and replaceStageTab handle terminal target switching', () => {
+  const tab = createTerminalTab({ id: 'term_1', title: 'slate', botId: 'slate', target: 'local', targetName: 'MacBook Pro' }, t);
   assert.equal(tab.id, 'terminal:term_1');
   assert.equal(tab.kind, 'terminal');
   assert.equal(tab.terminalId, 'term_1');
+  assert.equal(tab.subtitle, undefined);
+
+  const remoteTab = createTerminalTab({ id: 'term_2', title: 'slate', botId: 'slate', target: 'host:mini', targetName: 'Mac mini' }, t);
+  assert.equal(remoteTab.id, 'terminal:term_2');
+  assert.equal(remoteTab.subtitle, 'Mac mini');
+
+  let st = upsertTab(undefined, tab, true);
+  st = replaceStageTab(st, tab.id, remoteTab);
+  assert.equal(st.tabs.length, 1);
+  assert.equal(st.tabs[0].id, 'terminal:term_2');
+  assert.equal(st.activeTabId, 'terminal:term_2');
 
   const fromRef = stageTabFromRef({ kind: 'terminal', terminalId: 'term_2', title: 'DS920' }, t, 'slate');
   assert.equal(fromRef.id, 'terminal:term_2');

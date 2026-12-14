@@ -1,18 +1,28 @@
 package channel
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"net/http"
+	"net/url"
+	"runtime"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/coder/websocket"
 
+	"bot-hub/internal/config"
 	"bot-hub/internal/hub"
+	"bot-hub/internal/node"
+	"bot-hub/internal/protocol"
 	"bot-hub/internal/terminal"
 )
 
@@ -27,6 +37,378 @@ type terminalWSServerMsg struct {
 	Type     string `json:"type"`
 	Data     string `json:"data,omitempty"`
 	ExitCode *int   `json:"exitCode,omitempty"`
+}
+
+type TerminalTarget struct {
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	Local  bool   `json:"local,omitempty"`
+	HostID string `json:"hostId,omitempty"`
+	OS     string `json:"os,omitempty"`
+	Arch   string `json:"arch,omitempty"`
+	Online bool   `json:"online"`
+	Kind   string `json:"kind,omitempty"`
+}
+
+func (s *HTTPServer) handleTerminalTargets(w http.ResponseWriter, r *http.Request) {
+	selfHostID := s.selfHostID()
+	localHostName := "This Device"
+	if hn := cachedOSHostName(); hn != "" {
+		localHostName = hn
+	} else if selfHostID != "" && selfHostID != "pebble" {
+		localHostName = selfHostID
+	}
+
+	targets := []TerminalTarget{
+		{
+			ID:     "local",
+			Name:   localHostName,
+			Local:  true,
+			HostID: selfHostID,
+			OS:     runtime.GOOS,
+			Arch:   runtime.GOARCH,
+			Online: true,
+			Kind:   "local",
+		},
+	}
+
+	seen := map[string]bool{
+		"local": true,
+	}
+	if selfHostID != "" {
+		seen[strings.ToLower(selfHostID)] = true
+		seen["host:"+strings.ToLower(selfHostID)] = true
+	}
+
+	peerHostIDs := make(map[string]bool)
+	for _, peer := range s.configuredPeerHosts() {
+		if peer.ID == "" || strings.EqualFold(peer.ID, selfHostID) {
+			continue
+		}
+		peerHostIDs[strings.ToLower(peer.ID)] = true
+		peerTarget := "host:" + peer.ID
+		if seen[strings.ToLower(peerTarget)] {
+			continue
+		}
+		seen[strings.ToLower(peerTarget)] = true
+		seen[strings.ToLower(peer.ID)] = true
+		peerName := strings.TrimSpace(peer.Label)
+		if peerName == "" {
+			peerName = peer.ID
+		}
+		targets = append(targets, TerminalTarget{
+			ID:     peerTarget,
+			Name:   peerName,
+			Local:  false,
+			HostID: peer.ID,
+			Online: true,
+			Kind:   "peer",
+		})
+	}
+
+	if s.nodes() != nil {
+		for _, n := range s.nodes().List() {
+			if !n.Connected {
+				continue
+			}
+			lowerID := strings.ToLower(strings.TrimSpace(n.ID))
+			if lowerID == "" || peerHostIDs[lowerID] || seen[lowerID] {
+				continue
+			}
+			if protocol.EffectivePriorityTier(n.PriorityTier) == protocol.PeerPriorityClientOnly {
+				continue
+			}
+			if !slices.Contains(n.Permissions, node.PermExec) {
+				continue
+			}
+			if s.hub == nil || !s.hub.HasRemoteMeshPeer(n.ID) {
+				continue
+			}
+			seen[lowerID] = true
+			name := strings.TrimSpace(n.Name)
+			if name == "" {
+				name = n.ID
+			}
+			targets = append(targets, TerminalTarget{
+				ID:     n.ID,
+				Name:   name,
+				Local:  false,
+				HostID: n.ID,
+				OS:     n.OS,
+				Arch:   n.Arch,
+				Online: true,
+				Kind:   "node",
+			})
+		}
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{"targets": targets})
+}
+
+type peerWSTerminalBackend struct {
+	conn         *websocket.Conn
+	release      func()
+	peer         config.SyncPeerConfig
+	remoteTermID string
+	server       *HTTPServer
+
+	pr        *io.PipeReader
+	pw        *io.PipeWriter
+	writeMu   sync.Mutex
+	ctx       context.Context
+	cancel    context.CancelFunc
+	waitCh    chan struct{}
+	exitCode  int
+	exitErr   error
+	closeOnce sync.Once
+}
+
+func newPeerWSTerminalBackend(
+	s *HTTPServer,
+	peer config.SyncPeerConfig,
+	remoteTermID string,
+	conn *websocket.Conn,
+	release func(),
+) *peerWSTerminalBackend {
+	pr, pw := io.Pipe()
+	ctx, cancel := context.WithCancel(context.Background())
+	b := &peerWSTerminalBackend{
+		conn:         conn,
+		release:      release,
+		peer:         peer,
+		remoteTermID: remoteTermID,
+		server:       s,
+		pr:           pr,
+		pw:           pw,
+		ctx:          ctx,
+		cancel:       cancel,
+		waitCh:       make(chan struct{}),
+	}
+	go b.readPump()
+	return b
+}
+
+func (b *peerWSTerminalBackend) readPump() {
+	defer close(b.waitCh)
+	defer func() { _ = b.pw.Close() }()
+	for {
+		_, data, err := b.conn.Read(b.ctx)
+		if err != nil {
+			b.exitErr = err
+			return
+		}
+		var msg terminalWSServerMsg
+		if err := json.Unmarshal(data, &msg); err != nil {
+			continue
+		}
+		switch msg.Type {
+		case "output":
+			if msg.Data == "" {
+				continue
+			}
+			decoded, derr := base64.StdEncoding.DecodeString(msg.Data)
+			if derr != nil || len(decoded) == 0 {
+				continue
+			}
+			if _, werr := b.pw.Write(decoded); werr != nil {
+				return
+			}
+		case "exit":
+			if msg.ExitCode != nil {
+				b.exitCode = *msg.ExitCode
+			}
+			return
+		}
+	}
+}
+
+func (b *peerWSTerminalBackend) Read(p []byte) (int, error) {
+	return b.pr.Read(p)
+}
+
+func (b *peerWSTerminalBackend) writeFrame(msg terminalWSClientMsg) error {
+	raw, err := json.Marshal(msg)
+	if err != nil {
+		return err
+	}
+	b.writeMu.Lock()
+	defer b.writeMu.Unlock()
+	wctx, cancel := context.WithTimeout(b.ctx, 5*time.Second)
+	defer cancel()
+	return b.conn.Write(wctx, websocket.MessageText, raw)
+}
+
+func (b *peerWSTerminalBackend) Write(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	if err := b.writeFrame(terminalWSClientMsg{
+		Type: "input",
+		Data: string(p),
+	}); err != nil {
+		return 0, err
+	}
+	return len(p), nil
+}
+
+func (b *peerWSTerminalBackend) Resize(cols, rows uint16) error {
+	if cols == 0 || rows == 0 {
+		return nil
+	}
+	return b.writeFrame(terminalWSClientMsg{
+		Type: "resize",
+		Cols: cols,
+		Rows: rows,
+	})
+}
+
+func (b *peerWSTerminalBackend) Wait() (int, error) {
+	<-b.waitCh
+	return b.exitCode, b.exitErr
+}
+
+func (b *peerWSTerminalBackend) Close() error {
+	var err error
+	b.closeOnce.Do(func() {
+		b.cancel()
+		_ = b.pw.Close()
+		_ = b.pr.Close()
+		if b.conn != nil {
+			err = b.conn.Close(websocket.StatusNormalClosure, "")
+		}
+		if b.release != nil {
+			b.release()
+		}
+		if b.server != nil && b.remoteTermID != "" {
+			go func(srv *HTTPServer, peer config.SyncPeerConfig, remoteID string) {
+				dctx, dcancel := context.WithTimeout(context.Background(), 4*time.Second)
+				defer dcancel()
+				cli, baseURL, token, cleanup, derr := srv.dialPeerHTTP(dctx, peer, 4*time.Second)
+				if derr != nil {
+					return
+				}
+				defer cleanup()
+				req, rerr := http.NewRequestWithContext(dctx, http.MethodDelete, baseURL+"/api/terminals/"+url.PathEscape(remoteID), nil)
+				if rerr != nil {
+					return
+				}
+				req.Header.Set(protocol.HeaderProtocol, strconv.Itoa(protocol.CurrentProtocol))
+				if token != "" {
+					req.Header.Set("Authorization", "Bearer "+token)
+				}
+				resp, rerr := cli.Do(req)
+				if rerr == nil && resp != nil {
+					_ = resp.Body.Close()
+				}
+			}(b.server, b.peer, b.remoteTermID)
+		}
+	})
+	return err
+}
+
+func (s *HTTPServer) openPeerTerminal(ctx context.Context, botID string, req hub.CreateTerminalRequest) (*terminal.OpenResult, error) {
+	rawTarget := strings.TrimSpace(req.Target)
+	if rawTarget == "" {
+		return nil, nil
+	}
+	hostID := rawTarget
+	if strings.HasPrefix(strings.ToLower(hostID), "host:") {
+		hostID = strings.TrimSpace(hostID[len("host:"):])
+	}
+	peer, ok := s.findPeerHost(hostID)
+	if !ok {
+		return nil, nil
+	}
+
+	cli, baseURL, token, cleanup, err := s.dialPeerHTTP(ctx, peer, 12*time.Second)
+	if err != nil {
+		return nil, fmt.Errorf("connect to peer %s: %w", peer.ID, err)
+	}
+	defer cleanup()
+
+	forwardBody := map[string]any{
+		"target": "local",
+	}
+	if tid := strings.TrimSpace(req.TaskID); tid != "" {
+		forwardBody["taskId"] = tid
+	}
+	if title := strings.TrimSpace(req.Title); title != "" {
+		forwardBody["title"] = title
+	}
+	if cwd := strings.TrimSpace(req.Cwd); cwd != "" {
+		forwardBody["cwd"] = cwd
+	}
+	if req.Cols > 0 {
+		forwardBody["cols"] = req.Cols
+	}
+	if req.Rows > 0 {
+		forwardBody["rows"] = req.Rows
+	}
+	payload, err := json.Marshal(forwardBody)
+	if err != nil {
+		return nil, err
+	}
+
+	endpoint := baseURL + "/api/bots/" + url.PathEscape(botID) + "/terminals"
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
+	if err != nil {
+		return nil, err
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+	httpReq.Header.Set(protocol.HeaderProtocol, strconv.Itoa(protocol.CurrentProtocol))
+	if token != "" {
+		httpReq.Header.Set("Authorization", "Bearer "+token)
+	}
+
+	resp, err := cli.Do(httpReq)
+	if err != nil {
+		return nil, fmt.Errorf("create terminal on peer %s: %w", peer.ID, err)
+	}
+	defer resp.Body.Close()
+
+	bodyBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 256*1024))
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		var errObj struct {
+			Error string `json:"error"`
+		}
+		_ = json.Unmarshal(bodyBytes, &errObj)
+		if strings.TrimSpace(errObj.Error) != "" {
+			return nil, fmt.Errorf("peer %s: %s", peer.ID, errObj.Error)
+		}
+		return nil, fmt.Errorf("peer %s returned HTTP %d", peer.ID, resp.StatusCode)
+	}
+
+	var created struct {
+		Terminal terminal.SessionInfo `json:"terminal"`
+	}
+	if err := json.Unmarshal(bodyBytes, &created); err != nil || strings.TrimSpace(created.Terminal.ID) == "" {
+		return nil, fmt.Errorf("invalid terminal response from peer %s", peer.ID)
+	}
+
+	wsPath := fmt.Sprintf("/api/terminals/%s/ws?proto=%d", url.PathEscape(created.Terminal.ID), protocol.CurrentProtocol)
+	wsConn, _, releaseWS, err := s.dialPeerWebSocketConfig(ctx, peer, wsPath, nil)
+	if err != nil {
+		return nil, fmt.Errorf("attach terminal stream on peer %s: %w", peer.ID, err)
+	}
+	wsConn.SetReadLimit(1 << 20)
+
+	peerName := strings.TrimSpace(peer.Label)
+	if peerName == "" {
+		peerName = peer.ID
+	}
+	backend := newPeerWSTerminalBackend(s, peer, created.Terminal.ID, wsConn, releaseWS)
+	title := strings.TrimSpace(req.Title)
+	if title == "" {
+		title = peerName
+	}
+	return &terminal.OpenResult{
+		Backend:    backend,
+		Target:     "host:" + peer.ID,
+		TargetName: peerName,
+		Cwd:        created.Terminal.Cwd,
+		Shell:      created.Terminal.Shell,
+		Title:      title,
+	}, nil
 }
 
 func (s *HTTPServer) handleListBotTerminals(w http.ResponseWriter, r *http.Request) {

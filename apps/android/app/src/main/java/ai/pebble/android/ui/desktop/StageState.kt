@@ -171,12 +171,13 @@ object StageStateOps {
         defaultTitle: String,
     ): StageTab {
         val cleanTitle = session.title.trim()
+        val label = session.targetName?.trim()?.takeIf { it.isNotEmpty() } ?: session.target
         return StageTab(
             id = "terminal:${session.id}",
             kind = StageKind.TERMINAL,
             rawKind = StageKind.TERMINAL.raw,
             title = cleanTitle.ifEmpty { defaultTitle },
-            subtitle = if (session.target == "local") null else session.target,
+            subtitle = if (session.target == "local") null else label,
             botId = session.botId,
             target = session.target,
             taskId = session.taskId,
@@ -363,6 +364,15 @@ object StageStateOps {
             return state.copy(tabs = tabs, activeTabId = tab.id)
         }
         return upsert(state, tab, activate = true)
+    }
+
+    fun replaceTab(state: BotStageState, oldTabId: String, tab: StageTab): BotStageState {
+        val idx = state.tabs.indexOfFirst { it.id == oldTabId }
+        if (idx < 0) return upsert(state, tab, activate = true)
+        val tabs = state.tabs.toMutableList()
+        tabs[idx] = tab
+        val nextActive = if (state.activeTabId == oldTabId) tab.id else state.activeTabId
+        return state.copy(tabs = tabs, activeTabId = nextActive)
     }
 
     fun close(state: BotStageState, tabId: String, newTabTitle: String): BotStageState {

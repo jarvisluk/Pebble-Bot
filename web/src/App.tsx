@@ -76,6 +76,7 @@ import {
   createTerminalTab,
   ensureNonEmptyStageState,
   replaceNewTabOrOpen,
+  replaceStageTab,
   stageTabFromRef,
   upsertTab,
 } from './lib/stageTabs';
@@ -1945,9 +1946,9 @@ export default function App() {
           if (!activeBotId) return;
           openStageByRef(activeBotId, ref);
         }}
-        onOpenTerminal={(replaceNew) => {
+        onOpenTerminal={(replaceNew, target) => {
           if (!activeBotId) return;
-          void createBotTerminal(activeBotId)
+          void createBotTerminal(activeBotId, target ? { target } : {})
             .then((term) => {
               setTerminalsMap((prev) => ({ ...prev, [term.id]: term }));
               openStageWithTab(activeBotId, createTerminalTab(term, t), Boolean(replaceNew));
@@ -1955,6 +1956,29 @@ export default function App() {
             .catch((err) => {
               showToast(err instanceof Error ? err.message : t('terminalCreateFailed'));
             });
+        }}
+        onSwitchTerminalTarget={async (tabId, oldTermId, nextTarget) => {
+          const bid = (activeBotId || '').trim();
+          if (!bid) return;
+          const prevSession = terminalsMap[oldTermId];
+          try {
+            const term = await createBotTerminal(bid, {
+              target: nextTarget,
+              taskId: prevSession?.taskId || undefined,
+            });
+            setTerminalsMap((prev) => {
+              const next = { ...prev, [term.id]: term };
+              delete next[oldTermId];
+              return next;
+            });
+            setBotStages((prev) => ({
+              ...prev,
+              [bid]: replaceStageTab(prev[bid], tabId, createTerminalTab(term, t)),
+            }));
+            void deleteTerminal(oldTermId).catch(() => {});
+          } catch (err) {
+            showToast(err instanceof Error ? err.message : t('terminalCreateFailed'));
+          }
         }}
         setCollabPeerId={setCollabPeerId}
         setCreateOpen={setCreateOpen}

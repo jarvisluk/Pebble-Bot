@@ -23,6 +23,8 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -49,6 +51,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import ai.pebble.android.data.ApiClient
 import ai.pebble.android.data.PebbleStore
 import ai.pebble.android.data.SharedHttp
+import ai.pebble.android.data.TerminalTarget
 import ai.pebble.android.data.errText
 import ai.pebble.android.ui.theme.LocalPalette
 import ai.pebble.android.ui.theme.MonoFont
@@ -76,6 +79,8 @@ internal fun StageTerminalView(
     store: PebbleStore,
     terminalId: String,
     isActive: Boolean,
+    switchingTarget: Boolean = false,
+    onSelectTarget: ((String) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val p = LocalPalette.current
@@ -83,6 +88,7 @@ internal fun StageTerminalView(
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
     val keyboardController = LocalSoftwareKeyboardController.current
     val session = store.terminalsById[terminalId]
+    var targetMenuExpanded by remember { mutableStateOf(false) }
 
     var connected by remember(terminalId) { mutableStateOf(false) }
     var exitCode by remember(terminalId) { mutableStateOf(if (session?.status == "exited") (session.exitCode ?: 0) else null) }
@@ -178,10 +184,39 @@ internal fun StageTerminalView(
         }
     }
 
-    val subtitle = listOfNotNull(
-        session?.target?.takeIf { it.isNotBlank() } ?: "local",
-        session?.cwd?.takeIf { it.isNotBlank() },
-    ).joinToString(" · ")
+    LaunchedEffect(Unit) {
+        runCatching { store.refreshTerminalTargets() }
+    }
+
+    val currentTargetId = session?.target?.takeIf { it.isNotBlank() } ?: "local"
+    val targetOptions = remember(store.terminalTargets, currentTargetId, session?.targetName, store.langRevision) {
+        val base = store.terminalTargets.ifEmpty {
+            listOf(
+                TerminalTarget(
+                    id = "local",
+                    name = store.t("terminalTargetLocal"),
+                    local = true,
+                    kind = "local",
+                    online = true,
+                ),
+            )
+        }
+        if (base.any { it.id == currentTargetId }) {
+            base
+        } else {
+            base + TerminalTarget(
+                id = currentTargetId,
+                name = session?.targetName?.takeIf { it.isNotBlank() } ?: currentTargetId,
+                local = currentTargetId == "local",
+                kind = "remote",
+                online = true,
+            )
+        }
+    }
+    val currentTargetLabel = targetOptions.firstOrNull { it.id == currentTargetId }?.displayName
+        ?: session?.targetName?.takeIf { it.isNotBlank() }
+        ?: currentTargetId
+    val cwdText = session?.cwd?.takeIf { it.isNotBlank() }.orEmpty()
     val isLive = connected && exitCode == null
 
     Column(
@@ -208,15 +243,94 @@ internal fun StageTerminalView(
                         .clip(CircleShape)
                         .background(if (isLive) p.sageInk else p.mute),
                 )
-                Text(
-                    text = subtitle.ifEmpty { store.t("stageTerminalTab") },
-                    color = p.mute,
-                    fontFamily = MonoFont,
-                    fontSize = PebbleFont.caption,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false),
-                )
+                if (onSelectTarget != null) {
+                    Box {
+                        TextButton(
+                            enabled = !switchingTarget,
+                            onClick = { targetMenuExpanded = true },
+                            modifier = Modifier.heightIn(min = 48.dp),
+                        ) {
+                            Text(
+                                text = if (switchingTarget) store.t("terminalSwitchingTarget") else currentTargetLabel,
+                                color = p.text,
+                                fontFamily = MonoFont,
+                                fontSize = PebbleFont.caption,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Icon(
+                                painter = painterResource(PebbleIcons.ArrowDropDown),
+                                contentDescription = store.t("terminalTargetLabel"),
+                                tint = p.mute,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = targetMenuExpanded,
+                            onDismissRequest = { targetMenuExpanded = false },
+                        ) {
+                            targetOptions.forEach { item ->
+                                val isCurrent = item.id == currentTargetId
+                                val itemTitle = if (item.local) {
+                                    "${item.displayName} (${store.t("terminalTargetLocal")})"
+                                } else {
+                                    item.displayName
+                                }
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = itemTitle,
+                                            color = if (item.online || isCurrent) p.text else p.mute,
+                                            fontSize = PebbleFont.body,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    },
+                                    enabled = item.online || isCurrent,
+                                    trailingIcon = if (isCurrent) {
+                                        {
+                                            Icon(
+                                                painter = painterResource(PebbleIcons.Check),
+                                                contentDescription = null,
+                                                tint = p.accent,
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                        }
+                                    } else {
+                                        null
+                                    },
+                                    onClick = {
+                                        targetMenuExpanded = false
+                                        if (!isCurrent && !switchingTarget) {
+                                            onSelectTarget(item.id)
+                                        }
+                                    },
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    Text(
+                        text = currentTargetLabel,
+                        color = p.text,
+                        fontFamily = MonoFont,
+                        fontSize = PebbleFont.caption,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (cwdText.isNotEmpty()) {
+                    Text(
+                        text = cwdText,
+                        color = p.mute,
+                        fontFamily = MonoFont,
+                        fontSize = PebbleFont.caption,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                }
                 exitCode?.let { code ->
                     Text(
                         text = store.t("terminalExited", mapOf("code" to code.toString())),

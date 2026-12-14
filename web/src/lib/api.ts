@@ -37,6 +37,7 @@ import type {
   TaskLandResult,
   TaskRollbackResult,
   TerminalSession,
+  TerminalTarget,
   HandbackTerminalResponse,
   UpdateProjectRequest,
   UpdateStatus,
@@ -1306,6 +1307,11 @@ export async function executeClusterJoin(
     method: 'POST',
     body: req,
   });
+}
+
+export async function listTerminalTargets(): Promise<TerminalTarget[]> {
+  const res = await api<{ targets?: TerminalTarget[] }>('/api/terminals/targets');
+  return res.targets || [];
 }
 
 export async function listBotTerminals(botId: string): Promise<TerminalSession[]> {

@@ -129,6 +129,14 @@ func (h *Hub) ResolveDeviceMeshPeer(deviceID string) (mesh.PeerID, bool) {
 	if id == "" || strings.EqualFold(id, "local") {
 		return mesh.ZeroPeerID, false
 	}
+	if strings.HasPrefix(strings.ToLower(id), "host:") {
+		id = strings.TrimSpace(id[len("host:"):])
+	} else if strings.HasPrefix(strings.ToLower(id), "node:") {
+		id = strings.TrimSpace(id[len("node:"):])
+	}
+	if id == "" || strings.EqualFold(id, "local") {
+		return mesh.ZeroPeerID, false
+	}
 	mn := h.MeshNode()
 	notSelf := func(p mesh.PeerID) bool {
 		if p.IsZero() {

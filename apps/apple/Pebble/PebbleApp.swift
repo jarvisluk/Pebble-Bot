@@ -791,6 +791,13 @@ final class Router {
         }
     }
 
+    func replaceStageTab(botId: String?, oldTabId: String, with tab: StageTab) {
+        let bid = (botId ?? selected ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        var cur = botStages[bid] ?? BotStageState()
+        cur = StageStateOps.replaceTab(cur, oldTabId: oldTabId, with: tab)
+        botStages[bid] = cur
+    }
+
     func openStage(botId: String?, ref: StageRef) {
         let tab = StageStateOps.tab(
             from: ref,

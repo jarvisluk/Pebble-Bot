@@ -700,14 +700,20 @@ struct APIClient {
         return try await raw("/api/nodes/\(enc(id))", method: "PATCH", body: body)
     }
 
+    func listTerminalTargets() async throws -> [TerminalTarget] {
+        let res: TerminalTargetsResponse = try await call("/api/terminals/targets")
+        return res.targets ?? []
+    }
+
     func listTerminals(botId: String) async throws -> [TerminalSession] {
         let res: TerminalListResponse = try await call("/api/bots/\(enc(botId))/terminals")
         return res.terminals ?? []
     }
 
-    func createTerminal(botId: String, taskId: String? = nil, command: String? = nil) async throws -> TerminalSession {
+    func createTerminal(botId: String, taskId: String? = nil, target: String? = nil, command: String? = nil) async throws -> TerminalSession {
         var body: [String: Any] = [:]
         if let taskId, !taskId.isEmpty { body["taskId"] = taskId }
+        if let target, !target.isEmpty { body["target"] = target }
         if let command, !command.isEmpty { body["command"] = command }
         let res: TerminalSessionEnvelope = try await call("/api/bots/\(enc(botId))/terminals", method: "POST", body: body)
         return res.terminal

@@ -263,8 +263,10 @@ type Hub struct {
 	mirrors       *project.MirrorManager
 	localDeskPool *desktop.EnginePool
 	desktop       *desktop.Coordinator
-	terminalsOnce sync.Once
-	terminals     *terminal.Manager
+	terminalsOnce      sync.Once
+	terminals          *terminal.Manager
+	remoteTerminalMu   sync.RWMutex
+	remoteTerminalHook func(ctx context.Context, botID string, req CreateTerminalRequest) (*terminal.OpenResult, error)
 
 	projectsMu               sync.Mutex
 	projectMounts            map[string]*projectMountRuntime
