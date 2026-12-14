@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.2.81] - 2026-12-14
+
+### Features
+- **push**: sync total unread count to app icon badge across APNs, NSE, Apple, and Android (`3fa07f45`)
+- **mesh**: move harness management to devices with install-all support (`c0ce1cbf`)
+
+### Bug Fixes
+- **i18n**: restore missing client localization keys and guard static references (`45e9cdf7`)
+- **stage**: avoid leaking task prompt into sub-bot composer placeholder (`ba764cf9`)
+- **chat**: anchor to latest after history sync and show bottom loading indicator (`4d404c25`)
+- **macos**: prevent sidebar titlebar overlap when returning from Stage and Remote Desktop (`7a62de7c`)
+- **hub**: isolate async desktop tasks and notify main session on cancel or restart (`22312762`)
+- **android**: add missing parentheses in DeviceHarnessesCard if condition (`acac033d`)
+- **desktop**: resolve split task takeover target across backend and clients (`278e8026`)
+- **desktop**: default async desktop and worker tasks to wake coordinator (`cfea2eb5`)
+
+### Refactoring
+- **ui**: remove sidebar sub-bot tree and soften bot-read indicator (`cd1fba9f`)
+- **chat**: render expanded tool drawers as frameless plain-text lists across all clients (`d028ba1b`)
+
 ## [v0.2.70] - 2026-12-14
 
 ### Features

@@ -513,3 +513,173 @@ func readCanonicalScopes(t *testing.T, path string) map[string]map[string]bool {
 		"android":     toSet(doc.Android),
 	}
 }
+
+var (
+	reSwiftTCall     = regexp.MustCompile(`\b(?:hub|L|store)\.t\(`)
+	reKotlinTCall    = regexp.MustCompile(`\b(?:store|L|i18n)\.t\(`)
+	reWebTCall       = regexp.MustCompile(`(^|[^A-Za-z0-9_$.])t\(`)
+	reSingleKeyLit   = regexp.MustCompile(`^\s*["']([A-Za-z0-9_.-]+)["']\s*$`)
+	reBranchKeyLit   = regexp.MustCompile(`(?:\?|:|\belse\b|\))\s*["']([A-Za-z0-9_.-]+)["']`)
+)
+
+func extractStaticI18nKeys(src string, callRe *regexp.Regexp) []string {
+	var keys []string
+	for _, loc := range callRe.FindAllStringIndex(src, -1) {
+		i := loc[1]
+		for i < len(src) && (src[i] == ' ' || src[i] == '\t' || src[i] == '\n' || src[i] == '\r') {
+			i++
+		}
+		start := i
+		depth := 0
+		inQuote := byte(0)
+		for i < len(src) {
+			c := src[i]
+			if inQuote != 0 {
+				if c == '\\' && i+1 < len(src) {
+					i += 2
+					continue
+				}
+				if c == inQuote {
+					inQuote = 0
+				}
+				i++
+				continue
+			}
+			if c == '"' || c == '\'' {
+				inQuote = c
+				i++
+				continue
+			}
+			if c == '(' || c == '[' || c == '{' {
+				depth++
+			} else if c == ')' || c == ']' || c == '}' {
+				if depth == 0 {
+					break
+				}
+				depth--
+			} else if c == ',' && depth == 0 {
+				break
+			}
+			i++
+		}
+		first := src[start:i]
+		if m := reSingleKeyLit.FindStringSubmatch(first); len(m) == 2 {
+			keys = append(keys, m[1])
+			continue
+		}
+		if (strings.Contains(first, "?") && strings.Contains(first, ":")) || (strings.Contains(first, "if") && strings.Contains(first, "else")) {
+			for _, m := range reBranchKeyLit.FindAllStringSubmatch(first, -1) {
+				if len(m) == 2 {
+					keys = append(keys, m[1])
+				}
+			}
+		}
+	}
+	return keys
+}
+
+func scanMissingI18nRefs(t *testing.T, root, relDir string, exts map[string]bool, skipPath func(string) bool, callRe *regexp.Regexp, dict map[string]bool) []string {
+	t.Helper()
+	var missing []string
+	absDir := filepath.Join(root, relDir)
+	err := filepath.WalkDir(absDir, func(path string, d os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		rel = filepath.ToSlash(rel)
+		if d.IsDir() {
+			base := d.Name()
+			if base == ".git" || base == "node_modules" || base == "dist" || base == "build" || base == ".build" {
+				return filepath.SkipDir
+			}
+			if skipPath != nil && skipPath(rel) {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		ext := filepath.Ext(path)
+		if !exts[ext] || (skipPath != nil && skipPath(rel)) {
+			return nil
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		stripped := strings.Join(stripCommentsLineByLine(string(raw), ext), "\n")
+		seen := map[string]bool{}
+		for _, k := range extractStaticI18nKeys(stripped, callRe) {
+			if !dict[k] && !seen[k] {
+				seen[k] = true
+				missing = append(missing, rel+": missing key "+k)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk %s: %v", relDir, err)
+	}
+	sort.Strings(missing)
+	return missing
+}
+
+func TestReferencedI18nKeysExist(t *testing.T) {
+	t.Parallel()
+	root := repoRoot(t)
+
+	enApple := readJSONKeys(t, filepath.Join(root, "apps/apple/Pebble/strings-en.json"))
+
+	enKtRawBytes, err := os.ReadFile(filepath.Join(root, "apps/android/app/src/main/java/ai/pebble/android/i18n/StringsEn.kt"))
+	if err != nil {
+		t.Fatalf("read StringsEn.kt: %v", err)
+	}
+	enKtBlock, _ := extractBlock(string(enKtRawBytes), `internal val enStrings: Map<String, String> = mapOf(`, "\n)")
+	enKt := extractRegexKeys(regexp.MustCompile(`"([^"]+)"\s+to\s+"`), enKtBlock)
+
+	enTsRawBytes, err := os.ReadFile(filepath.Join(root, "web/src/lib/i18n/en.ts"))
+	if err != nil {
+		t.Fatalf("read web/src/lib/i18n/en.ts: %v", err)
+	}
+	enTsBlock, _ := extractBlock(string(enTsRawBytes), "export const en: Record<string, string> = {", "\n};")
+	enTs := extractRegexKeys(regexp.MustCompile(`(?m)^\s+([A-Za-z0-9_]+):`), enTsBlock)
+
+	var violations []string
+	violations = append(violations, scanMissingI18nRefs(
+		t, root, "apps/apple/Pebble",
+		map[string]bool{".swift": true},
+		nil,
+		reSwiftTCall, enApple,
+	)...)
+	violations = append(violations, scanMissingI18nRefs(
+		t, root, "apps/android/app/src/main/java",
+		map[string]bool{".kt": true},
+		func(rel string) bool { return strings.Contains(rel, "/i18n/") },
+		reKotlinTCall, enKt,
+	)...)
+	violations = append(violations, scanMissingI18nRefs(
+		t, root, "web/src",
+		map[string]bool{".ts": true, ".tsx": true},
+		func(rel string) bool { return strings.Contains(rel, "/i18n/") || strings.Contains(rel, ".test.") },
+		reWebTCall, enTs,
+	)...)
+
+	if len(violations) > 0 {
+		t.Fatalf("found references to undefined i18n keys:\n%s", strings.Join(violations, "\n"))
+	}
+
+	got := extractStaticI18nKeys(`hub.t("missingKey"); store.t(if (x) "a" else "b"); t('webKey', { n: 1 })`, reWebTCall)
+	if len(got) != 1 || got[0] != "webKey" {
+		t.Fatalf("expected web extractor to catch webKey, got %v", got)
+	}
+	gotSwift := extractStaticI18nKeys(`hub.t("missingKey"); L.t(ok ? "yesKey" : "noKey")`, reSwiftTCall)
+	if len(gotSwift) != 3 {
+		t.Fatalf("expected swift extractor to catch 3 keys, got %v", gotSwift)
+	}
+	gotKt := extractStaticI18nKeys(`store.t("missingKey"); store.t(if (ok) "yesKey" else "noKey")`, reKotlinTCall)
+	if len(gotKt) != 3 {
+		t.Fatalf("expected kotlin extractor to catch 3 keys, got %v", gotKt)
+	}
+}
