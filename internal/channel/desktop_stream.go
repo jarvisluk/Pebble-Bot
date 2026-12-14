@@ -374,6 +374,7 @@ func (s *HTTPServer) handleDesktopTask(w http.ResponseWriter, r *http.Request) {
 		App        string `json:"app"`
 		TimeoutSec int    `json:"timeoutSec"`
 		Async      bool   `json:"async"`
+		Delivery   string `json:"delivery"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&body); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
@@ -391,6 +392,7 @@ func (s *HTTPServer) handleDesktopTask(w http.ResponseWriter, r *http.Request) {
 			App:        body.App,
 			TimeoutSec: body.TimeoutSec,
 			Async:      body.Async,
+			Delivery:   body.Delivery,
 		})
 	})
 	if disconnected {
@@ -421,7 +423,7 @@ func (s *HTTPServer) handleDesktopTask(w http.ResponseWriter, r *http.Request) {
 			status = http.StatusPreconditionFailed
 		case errors.Is(err, context.DeadlineExceeded):
 			status = http.StatusGatewayTimeout
-		case strings.Contains(err.Error(), "goal is required"), strings.Contains(err.Error(), "invalid mode"):
+		case strings.Contains(err.Error(), "goal is required"), strings.Contains(err.Error(), "invalid mode"), strings.Contains(err.Error(), "invalid delivery"):
 			status = http.StatusBadRequest
 		}
 		resp := map[string]any{"error": err.Error()}
@@ -432,7 +434,7 @@ func (s *HTTPServer) handleDesktopTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if res.Async {
-		writeJSON(w, http.StatusAccepted, map[string]any{
+		resp := map[string]any{
 			"ok":      true,
 			"async":   true,
 			"taskId":  res.TaskID,
@@ -440,7 +442,11 @@ func (s *HTTPServer) handleDesktopTask(w http.ResponseWriter, r *http.Request) {
 			"target":  res.Target,
 			"mode":    res.Mode,
 			"message": res.Message,
-		})
+		}
+		if res.Delivery != "" {
+			resp["delivery"] = res.Delivery
+		}
+		writeJSON(w, http.StatusAccepted, resp)
 		return
 	}
 	turn := res.Turn

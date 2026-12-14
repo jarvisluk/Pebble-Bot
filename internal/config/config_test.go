@@ -1005,7 +1005,7 @@ func TestWorkspaceAntiSelfLimitationAndBalancedCoordinatorGuide(t *testing.T) {
 	}
 
 	plat := PlatformInstructionsText()
-	if !strings.Contains(plat, "pebble task spawn --delivery wake") || !strings.Contains(plat, "pebble ripple") || !strings.Contains(plat, "--role reviewer") || !strings.Contains(plat, "isolated worktrees") {
+	if !strings.Contains(plat, "pebble task spawn --delivery wake") || !strings.Contains(plat, "pebble ripple") || !strings.Contains(plat, "--role reviewer") || !strings.Contains(plat, "isolated worktrees") || !strings.Contains(plat, "never forward a passive dead-end conclusion") || !strings.Contains(plat, `defaults to `+"`"+`delivery="wake"`+"`") {
 		t.Fatalf("PlatformInstructionsText missing tiered coordinator guidance:\n%s", plat)
 	}
 }

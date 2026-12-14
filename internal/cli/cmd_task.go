@@ -85,7 +85,7 @@ func runTaskCmd(ctx context.Context, args []string, cwd string, stdout, stderr i
 		model := fs.String("model", "", "optional model override")
 		permMode := fs.String("permission-mode", "", "optional permission mode (auto|ask|plan)")
 		workdir := fs.String("workdir", "", "optional working directory")
-		delivery := fs.String("delivery", "", "delivery mode (wake|receipt|silent)")
+		delivery := fs.String("delivery", "", "delivery mode (wake|receipt|silent; default wake for worker)")
 		var dependsOn multiStringFlag
 		fs.Var(&dependsOn, "depends-on", "parent task ID dependency (repeatable or comma-separated)")
 		parentTask := fs.String("parent-task", "", "optional parent task ID")

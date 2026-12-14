@@ -304,9 +304,12 @@ func TestBotTaskDeliveriesWakeReceiptSilentAndHopGuard(t *testing.T) {
 		t.Fatalf("expected receipt task injected_at marked after main turn")
 	}
 
-	wTask, err := h.SpawnTask(context.Background(), TaskSpawnRequest{BotID: "ops", Title: "Wake Job", Prompt: "wake-job", Delivery: state.TaskDeliveryWake})
+	wTask, err := h.SpawnTask(context.Background(), TaskSpawnRequest{BotID: "ops", Title: "Wake Job", Prompt: "wake-job"})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if wTask.Delivery != state.TaskDeliveryWake {
+		t.Fatalf("expected standalone worker task to default to wake delivery, got %q", wTask.Delivery)
 	}
 	if _, err := h.WaitTask(context.Background(), wTask.ID); err != nil {
 		t.Fatal(err)
@@ -316,7 +319,7 @@ func TestBotTaskDeliveriesWakeReceiptSilentAndHopGuard(t *testing.T) {
 	for time.Now().Before(deadline) {
 		mu.Lock()
 		if len(mainPrompts) >= 2 {
-			woke = strings.Contains(mainPrompts[1], "result:wake-job")
+			woke = strings.Contains(mainPrompts[1], "result:wake-job") && strings.Contains(mainPrompts[1], "[Coordinator action:")
 			mu.Unlock()
 			if woke {
 				break

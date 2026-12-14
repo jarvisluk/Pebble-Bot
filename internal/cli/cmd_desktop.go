@@ -74,6 +74,8 @@ func runDesktopCmd(ctx context.Context, args []string, cwd string, stdout, stder
 		nodeID := fs.String("node", "", "target desktop ('local' or node ID)")
 		app := fs.String("app", "", "optional application name")
 		timeout := fs.Int("timeout", 0, "optional timeout in seconds")
+		async := fs.Bool("async", false, "run desktop worker in background and wake parent session by default")
+		delivery := fs.String("delivery", "", "optional async delivery mode (wake|receipt|silent; default wake)")
 		if err := fs.Parse(rest); err != nil {
 			return err
 		}
@@ -96,6 +98,8 @@ func runDesktopCmd(ctx context.Context, args []string, cwd string, stdout, stder
 			NodeID:     *nodeID,
 			App:        *app,
 			TimeoutSec: *timeout,
+			Async:      *async,
+			Delivery:   *delivery,
 		})
 		if err != nil {
 			return err

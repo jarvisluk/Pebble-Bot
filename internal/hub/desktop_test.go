@@ -841,7 +841,7 @@ func TestRunDesktopTaskAsyncNonBlockingAndCleanup(t *testing.T) {
 	if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
 		t.Fatalf("async desktop_task blocked for %v", elapsed)
 	}
-	if !res.Async || res.TaskID == "" || res.Status == "" || res.Target != "local" || res.Mode != DesktopTaskModeDesktop || res.Message == "" {
+	if !res.Async || res.TaskID == "" || res.Status == "" || res.Target != "local" || res.Mode != DesktopTaskModeDesktop || res.Delivery != state.TaskDeliveryWake || res.Message == "" {
 		t.Fatalf("unexpected async desktop task result: %+v", res)
 	}
 
@@ -902,20 +902,53 @@ func TestRunDesktopTaskAsyncNonBlockingAndCleanup(t *testing.T) {
 		t.Fatalf("expected cuWorkdir %q removed after async completion", cuDir)
 	}
 
-	// Async browser mode must return immediately and close its per-task browser session after completion.
+	wakeDeadline := time.Now().Add(3 * time.Second)
+	wokeParent := false
+	for time.Now().Before(wakeDeadline) {
+		deskH.mu.Lock()
+		for _, c := range deskH.calls {
+			if strings.Contains(c.Prompt, "[Task completed:") &&
+				strings.Contains(c.Prompt, "clicked submit") &&
+				strings.Contains(c.Prompt, "[Coordinator action:") {
+				wokeParent = true
+				break
+			}
+		}
+		deskH.mu.Unlock()
+		if wokeParent {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if !wokeParent {
+		t.Fatalf("expected async desktop_task completion to wake parent bot session")
+	}
+
+	if _, err := h.RunDesktopTaskResult(context.Background(), DesktopTaskRequest{
+		BotID:    "ops",
+		Target:   "local",
+		Mode:     DesktopTaskModeBrowser,
+		Goal:     "bad delivery check",
+		Async:    true,
+		Delivery: "bogus",
+	}); err == nil || !strings.Contains(err.Error(), "invalid delivery") {
+		t.Fatalf("expected invalid delivery error, got %v", err)
+	}
+
 	deskH.mu.Lock()
 	deskH.started = nil
 	deskH.release = nil
 	deskH.mu.Unlock()
 
 	bRes, err := h.RunDesktopTaskResult(context.Background(), DesktopTaskRequest{
-		BotID:  "ops",
-		Target: "local",
-		Mode:   DesktopTaskModeBrowser,
-		Goal:   "background page check",
-		Async:  true,
+		BotID:    "ops",
+		Target:   "local",
+		Mode:     DesktopTaskModeBrowser,
+		Goal:     "background page check",
+		Async:    true,
+		Delivery: state.TaskDeliveryReceipt,
 	})
-	if err != nil || !bRes.Async || bRes.TaskID == "" || bRes.Mode != DesktopTaskModeBrowser {
+	if err != nil || !bRes.Async || bRes.TaskID == "" || bRes.Mode != DesktopTaskModeBrowser || bRes.Delivery != state.TaskDeliveryReceipt {
 		t.Fatalf("async browser task failed: res=%+v err=%v", bRes, err)
 	}
 	if _, err := h.WaitTask(context.Background(), bRes.TaskID); err != nil {

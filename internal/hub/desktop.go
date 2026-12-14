@@ -45,17 +45,19 @@ type DesktopTaskRequest struct {
 	App        string `json:"app,omitempty"`
 	TimeoutSec int    `json:"timeoutSec,omitempty"`
 	Async      bool   `json:"async,omitempty"`
+	Delivery   string `json:"delivery,omitempty"`
 }
 
 type DesktopTaskResult struct {
-	Async   bool                `json:"async,omitempty"`
-	TaskID  string              `json:"taskId,omitempty"`
-	Status  string              `json:"status,omitempty"`
-	Target  string              `json:"target,omitempty"`
-	Mode    string              `json:"mode,omitempty"`
-	Message string              `json:"message,omitempty"`
-	Task    *state.BotTask      `json:"task,omitempty"`
-	Turn    *harness.TurnResult `json:"-"`
+	Async    bool                `json:"async,omitempty"`
+	TaskID   string              `json:"taskId,omitempty"`
+	Status   string              `json:"status,omitempty"`
+	Target   string              `json:"target,omitempty"`
+	Mode     string              `json:"mode,omitempty"`
+	Delivery string              `json:"delivery,omitempty"`
+	Message  string              `json:"message,omitempty"`
+	Task     *state.BotTask      `json:"task,omitempty"`
+	Turn     *harness.TurnResult `json:"-"`
 }
 
 const (
@@ -485,6 +487,27 @@ func (h *Hub) RunDesktopTaskResult(ctx context.Context, req DesktopTaskRequest) 
 	}
 	isBrowserMode := mode == DesktopTaskModeBrowser
 
+	delivery := state.TaskDeliverySilent
+	managedDelivery := true
+	if req.Async {
+		delivery = strings.ToLower(strings.TrimSpace(req.Delivery))
+		if delivery == "" {
+			delivery = state.TaskDeliveryWake
+		}
+		switch delivery {
+		case state.TaskDeliveryWake, state.TaskDeliveryReceipt, state.TaskDeliverySilent:
+		default:
+			return nil, fmt.Errorf("invalid delivery %q (expected wake, receipt, or silent)", req.Delivery)
+		}
+		managedDelivery = false
+	} else if d := strings.ToLower(strings.TrimSpace(req.Delivery)); d != "" {
+		switch d {
+		case state.TaskDeliveryWake, state.TaskDeliveryReceipt, state.TaskDeliverySilent:
+		default:
+			return nil, fmt.Errorf("invalid delivery %q (expected wake, receipt, or silent)", req.Delivery)
+		}
+	}
+
 	deskHarness, deskModel := h.DesktopWorkerSnapshot()
 	if strings.TrimSpace(deskModel) == "" {
 		return nil, ErrDesktopModelNotConfigured
@@ -680,7 +703,7 @@ func (h *Hub) RunDesktopTaskResult(ctx context.Context, req DesktopTaskRequest) 
 			"- Do not lock or disturb the user's visible desktop. If human login/QR/2FA/CAPTCHA/payment takeover is required, report that clearly so the caller can escalate to a visible `desktop` task.",
 			"- For website username/password or OTP codes, call `request_secret(preset='website_login'|'otp', url=..., fields=[...])` (delivery='file' only), read the 0600 temp file without printing its contents, and run `pebble secret revoke <secretId>` when done. If the user returns `takeover_requested`, escalate to `request_takeover`.",
 			"- Never call `desktop_task` recursively. Only `node_exec`, `node_file`, `request_takeover`, and `request_secret` are permitted in this worker.",
-			"- Return a concise factual summary of what was found or done.",
+			"- Your output is returned to the parent Coordinator (not directly to the end user). Return a concise factual summary of what was found or done; if blocked by something outside browser scope (network, TLS, service config, permissions, or a user decision), report exact evidence and actionable next steps for the Coordinator rather than closing with a passive user-facing refusal.",
 			"",
 			"Goal:",
 			goal,
@@ -700,7 +723,7 @@ func (h *Hub) RunDesktopTaskResult(ctx context.Context, req DesktopTaskRequest) 
 			"- Inspect the current UI state before clicking/typing; verify the final state after acting.",
 			"- For website username/password or OTP codes, prefer `request_secret(preset='website_login'|'otp', url=..., fields=[...])` (delivery='file' only), consume the 0600 temp file without printing secrets, and call `pebble secret revoke <secretId>` afterward. If the user chooses 'Remote desktop' (`status='takeover_requested'`) or if QR/CAPTCHA/Passkey/payment confirmation is required, call `request_takeover(reason=...)` and then immediately stop calling tools and end this turn; the task will remain paused and automatically resume once the user clicks 'Done & Resume AI'.",
 			"- Never call `desktop_task` recursively. Only `node_exec`, `node_file`, `request_takeover`, and `request_secret` are permitted in this worker.",
-			"- Return a concise factual summary of what was done and observed.",
+			"- Your output is returned to the parent Coordinator (not directly to the end user). Return a concise factual summary of what was done and observed; if blocked by something outside visible desktop scope (network, TLS, service config, permissions, or a user decision), report exact evidence and actionable next steps for the Coordinator rather than closing with a passive user-facing refusal.",
 			"",
 			"Goal:",
 			goal,
@@ -713,12 +736,8 @@ func (h *Hub) RunDesktopTaskResult(ctx context.Context, req DesktopTaskRequest) 
 	} else if isBrowserMode {
 		title = "Browser: " + title
 	}
-	delivery := state.TaskDeliverySilent
-	managedDelivery := true
 	var onFinished func(state.BotTask)
 	if req.Async {
-		delivery = state.TaskDeliveryReceipt
-		managedDelivery = false
 		onFinished = func(finished state.BotTask) {
 			releaseDesktopResources(finished.ID)
 		}
@@ -774,15 +793,19 @@ func (h *Hub) RunDesktopTaskResult(ctx context.Context, req DesktopTaskRequest) 
 		if !h.GoBackground(watchAsync) {
 			go watchAsync()
 		}
-		msg := fmt.Sprintf("Desktop task started in background (taskId=%s, mode=%s, target=%s).", task.ID, mode, target)
+		msg := fmt.Sprintf("Desktop task started in background (taskId=%s, mode=%s, target=%s, delivery=%s).", task.ID, mode, target, delivery)
+		if delivery == state.TaskDeliveryWake {
+			msg = fmt.Sprintf("Desktop task started in background (taskId=%s, mode=%s, target=%s, delivery=wake). It will automatically wake this session when finished.", task.ID, mode, target)
+		}
 		return &DesktopTaskResult{
-			Async:   true,
-			TaskID:  task.ID,
-			Status:  task.Status,
-			Target:  target,
-			Mode:    mode,
-			Message: msg,
-			Task:    task,
+			Async:    true,
+			TaskID:   task.ID,
+			Status:   task.Status,
+			Target:   target,
+			Mode:     mode,
+			Delivery: delivery,
+			Message:  msg,
+			Task:     task,
 			Turn: &harness.TurnResult{
 				BotID:    botID,
 				Provider: task.Harness,

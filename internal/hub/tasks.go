@@ -396,7 +396,11 @@ func (h *Hub) SpawnTask(ctx context.Context, req TaskSpawnRequest) (*state.BotTa
 
 	delivery := strings.ToLower(strings.TrimSpace(req.Delivery))
 	if delivery == "" {
-		delivery = state.TaskDeliveryReceipt
+		if kind == state.TaskKindWorker && strings.TrimSpace(req.RippleID) == "" && strings.TrimSpace(req.ReplyToBotID) == "" {
+			delivery = state.TaskDeliveryWake
+		} else {
+			delivery = state.TaskDeliveryReceipt
+		}
 	}
 	switch delivery {
 	case state.TaskDeliveryWake, state.TaskDeliveryReceipt, state.TaskDeliverySilent:
@@ -4366,6 +4370,7 @@ func (h *Hub) deliverTaskResult(task state.BotTask, hop int) {
 				summary += "\nOutput:\n" + body
 			}
 		}
+		summary += "\n\n[Coordinator action: review this worker result before replying to the user. If the worker failed or hit a blocker, diagnose and resolve what is within your tools or propose concrete options and ask the user how to proceed — do not simply forward a passive dead-end conclusion.]"
 
 		if hop >= MaxBotHopDepth {
 			log.Printf("[tasks] hop limit reached (%d) waking bot=%s from task=%s; recording receipt instead", MaxBotHopDepth, task.BotID, task.ID)
@@ -4422,7 +4427,7 @@ func subtaskPlatformInstructions(task state.BotTask) string {
 		return strings.Join([]string{
 			"# Pebble Sub-bot Worker Guide",
 			"- You are an isolated sub-bot worker (`PEBBLE_TASK_ID` set) executing a scoped task directly in this workspace.",
-			"- Reply directly in ordinary text (do NOT call `send_message` to message the user directly).",
+			"- Reply directly in ordinary text (do NOT call `send_message` to message the user directly). Your output is returned to the parent Coordinator; if blocked outside your scope, report exact evidence and actionable next steps for the Coordinator rather than a passive user-facing refusal.",
 			"- Stay focused on the assigned task; use `pebble` CLI or available `pebble` MCP tools (`recall_memory`, `read_memory`, `save_memory`, `open_stage`, etc.) when needed.",
 		}, "\n")
 	}
