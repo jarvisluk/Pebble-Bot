@@ -85,12 +85,8 @@ resolve_tool_path() {
   printf '%s' "$src"
 }
 
-AD_SRC="$(resolve_tool_path agent-desktop)"
+AD_SRC=""
 AB_SRC=""
-if [ -z "$AD_SRC" ] && { [ "$MODE" != "ui" ] || [ ! -x "$RES_BIN/agent-desktop" ]; }; then
-  echo "ERROR: agent-desktop not found in PATH; install it before building $APP" >&2
-  exit 1
-fi
 
 BH_ARCH="$ARCH"
 if [ "$BH_ARCH" = "x86_64" ]; then BH_ARCH="x64"; fi
@@ -351,7 +347,7 @@ install_helper() {
   fi
 }
 
-install_helper "agent-desktop" "$AD_REAL" "$AGENT_DESKTOP_VERSION"
+# Native browser (pebble browser) and GUI (pebble gui) are built into the pebble binary.
 if [ -n "$BH_REAL" ]; then
   install_helper "bot-host" "$BH_REAL" ""
 elif [ ! -x "$RES_BIN/bot-host" ]; then
