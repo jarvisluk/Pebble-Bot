@@ -2,6 +2,7 @@ package hub
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -467,4 +468,83 @@ func TestRippleBoardSteerAndCollapsedQueueHydration(t *testing.T) {
 	if collapsed.Queued != 1 || len(collapsed.QueuedItems) != 1 || collapsed.QueuedItems[0].Text != "Board update #8..#14 (3)" {
 		t.Fatalf("expected collapsed ripple board queue item, got queued=%d items=%+v", collapsed.Queued, collapsed.QueuedItems)
 	}
+	if collapsed.QueuedItems[0].Kind != state.QueuedKindRipple || collapsed.QueuedItems[0].Editable {
+		t.Fatalf("expected ripple queued item kind=ripple editable=false, got %+v", collapsed.QueuedItems[0])
+	}
+	if _, _, err := h.UpdateTaskQueueItem(member.ID, collapsed.QueuedItems[0].ID, "hacked"); !errors.Is(err, ErrQueueItemNotEditable) {
+		t.Fatalf("expected ErrQueueItemNotEditable for ripple queue item, got %v", err)
+	}
+}
+
+func TestQueueKindsEditGuardAndSteerBotReadStatus(t *testing.T) {
+	t.Parallel()
+	started := make(chan string, 2)
+	release := make(chan struct{})
+	th := &steerTestHarness{
+		kind:          "readcheck",
+		supportsSteer: true,
+		startedCh:     started,
+		releaseCh:     release,
+	}
+	h, store := newQueueSteerTestHub(t, th, config.RunningSendModeSteer)
+
+	if _, err := h.SendAsyncWithReceipt("alpha", "initial work", SendOptions{Source: "web"}); err != nil {
+		t.Fatalf("initial send: %v", err)
+	}
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for initial turn")
+	}
+
+	taskWakeRec, err := h.SendAsyncWithReceipt("alpha", "[Task completed: Clean queue UI (id=tsk_1, kind=worker)]\nDone.", SendOptions{
+		Source: "task:tsk_1",
+	})
+	if err != nil {
+		t.Fatalf("task wake enqueue: %v", err)
+	}
+	if taskWakeRec.AppliedMode != AppliedDeliveryQueued || taskWakeRec.QueueItemID == 0 {
+		t.Fatalf("expected task wake queued, got %+v", taskWakeRec)
+	}
+
+	statuses, err := h.Status("alpha")
+	if err != nil || len(statuses) != 1 || len(statuses[0].QueuedItems) != 1 {
+		t.Fatalf("unexpected queued items: %+v err=%v", statuses, err)
+	}
+	qItem := statuses[0].QueuedItems[0]
+	if qItem.Kind != state.QueuedKindTask || qItem.Editable {
+		t.Fatalf("expected task item non-editable, got %+v", qItem)
+	}
+	if qItem.Text != "Clean queue UI" {
+		t.Fatalf("expected cleaned task label, got %q", qItem.Text)
+	}
+	if _, err := h.UpdateBotQueueItem("alpha", qItem.ID, "tampered"); !errors.Is(err, ErrQueueItemNotEditable) {
+		t.Fatalf("expected ErrQueueItemNotEditable, got %v", err)
+	}
+
+	steerRec, err := h.SendAsyncWithReceipt("alpha", "pivot right now", SendOptions{
+		Source:       "web",
+		DeliveryMode: DeliveryModeSteer,
+	})
+	if err != nil {
+		t.Fatalf("steer send: %v", err)
+	}
+	if steerRec.AppliedMode != AppliedDeliverySteered || steerRec.MessageID == "" {
+		t.Fatalf("expected steered receipt with messageId, got %+v", steerRec)
+	}
+
+	msgBefore, ok, err := store.GetMessageByUID(steerRec.MessageID)
+	if err != nil || !ok {
+		t.Fatalf("GetMessageByUID before read: ok=%v err=%v", ok, err)
+	}
+	if !msgBefore.Steered || msgBefore.BotReadAt != "" {
+		t.Fatalf("expected steered=true botReadAt='', got %+v", msgBefore)
+	}
+
+	close(release)
+
+	waitCondition(t, 4*time.Second, "steered message marked read after turn completes", func() bool {
+		m, ok, _ := store.GetMessageByUID(steerRec.MessageID)
+		return ok && m.Steered && m.BotReadAt != ""
+	})
 }

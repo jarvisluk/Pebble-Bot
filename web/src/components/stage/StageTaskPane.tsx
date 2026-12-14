@@ -82,6 +82,7 @@ import {
 import { ApprovalCard } from '../ApprovalCard';
 import { BotAvatar } from '../BotAvatar';
 import { ChatComposer } from '../chat/ChatComposer';
+import { QueuedTray } from '../chat/QueuedTray';
 import type { BotRuntimePatch } from '../chat/ChatSettingsPopover';
 import {
   isImageMedia,
@@ -169,6 +170,8 @@ type ChatStreamItem =
       time: string;
       createdAt: string;
       delegated?: boolean;
+      steered?: boolean;
+      botReadAt?: string;
     }
   | {
       kind: 'assistant';
@@ -845,6 +848,8 @@ export const StageTaskPane: React.FC<StageTaskPaneProps> = ({
             media,
             time: formatClockTime(ev.createdAt),
             createdAt: ev.createdAt || '',
+            steered: String(p.intent || '') === 'steer',
+            botReadAt: typeof p.botReadAt === 'string' ? p.botReadAt : '',
           });
         } else {
           hasAssistantMessage = true;
@@ -1650,6 +1655,15 @@ export const StageTaskPane: React.FC<StageTaskPaneProps> = ({
                                         <span className="subchat-prompt-who">
                                           {item.delegated ? t('subBotRoleDelegated') : t('subBotYou')}
                                         </span>
+                                        {item.steered && (
+                                          <span
+                                            className={`msg-steer-status is-inline${item.botReadAt ? ' is-read' : ''}`}
+                                          >
+                                            <span>
+                                              {item.botReadAt ? t('queueSteerRead') : t('queueSteerUnread')}
+                                            </span>
+                                          </span>
+                                        )}
                                         {item.time && <span className="subchat-prompt-time">{item.time}</span>}
                                       </div>
                                       {hasText && (
@@ -1881,6 +1895,35 @@ export const StageTaskPane: React.FC<StageTaskPaneProps> = ({
                   )}
 
                   {showErrorBanner && <div className="task-drawer-err">{task.error}</div>}
+                  <QueuedTray
+                    variant="subbot"
+                    items={task.queuedItems ?? []}
+                    queuedCount={task.queued ?? 0}
+                    queueHeld={Boolean(task.queueHeld)}
+                    running={running}
+                    supportsSteer={Boolean(task.supportsSteer)}
+                    lang={lang}
+                    inDesktopSidebar
+                    onResume={async () => {
+                      const updated = await resumeTaskQueue(task.id);
+                      onTaskUpdated(updated);
+                    }}
+                    onSteerItem={async (itemId) => {
+                      const updated = await steerTaskQueueItem(task.id, itemId);
+                      onTaskUpdated(updated);
+                      if (updated.appliedMode === 'queued_front') {
+                        onToast(t('queueDegradedHint'));
+                      }
+                    }}
+                    onEditItem={async (itemId, text) => {
+                      const res = await updateTaskQueueItem(task.id, itemId, text);
+                      if (res.task) onTaskUpdated(res.task);
+                    }}
+                    onDeleteItem={async (itemId) => {
+                      const updated = await deleteTaskQueueItem(task.id, itemId);
+                      onTaskUpdated(updated);
+                    }}
+                  />
                   <div ref={threadEndRef} />
                 </>
               )}

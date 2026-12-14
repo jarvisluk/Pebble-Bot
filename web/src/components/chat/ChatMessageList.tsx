@@ -7,6 +7,7 @@ import type {
   PendingApproval,
   PendingQuestion,
   PendingSecretRequest,
+  QueuedItem,
   ResolvedLang,
   Ripple,
   SecretRespondPayload,
@@ -34,6 +35,7 @@ import { StageJumpCard } from '../stage/StageJumpCard';
 import { isSubBotLive, taskStatusTone } from '../../lib/tasks';
 import { ChatErrorCard } from './ChatErrorCard';
 import { DepartingInterimVapor, LiveTurnCard, type InterimSnapshot } from './LiveTurnCard';
+import { QueuedTray } from './QueuedTray';
 import { SubBotCard } from './SubBotCard';
 import { useSearchHighlight } from './useSearchHighlight';
 import {
@@ -95,6 +97,13 @@ interface ChatMessageListProps {
   onLoadModels?: (harness: string, force?: boolean) => Promise<string[]>;
   jumpRequest?: { id: string; seq: number } | null;
   searchQuery?: string;
+  queuedItems?: QueuedItem[];
+  queuedCount?: number;
+  queueHeld?: boolean;
+  onResumeQueue?: () => Promise<void>;
+  onSteerQueueItem?: (itemId: number) => Promise<void>;
+  onEditQueueItem?: (itemId: number, text: string) => Promise<void>;
+  onDeleteQueueItem?: (itemId: number) => Promise<void>;
 }
 
 const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
@@ -135,6 +144,13 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
   onLoadModels,
   jumpRequest,
   searchQuery = '',
+  queuedItems = [],
+  queuedCount = 0,
+  queueHeld = false,
+  onResumeQueue,
+  onSteerQueueItem,
+  onEditQueueItem,
+  onDeleteQueueItem,
 }) => {
   const t = (k: string, vars?: Record<string, string | number>) => translate(lang, k, vars);
   const [expandedTurns, setExpandedTurns] = useState<Record<string, boolean>>({});
@@ -324,7 +340,7 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
     (tk) => !tk.rippleId && isSubBotLive(tk.status) && !stageTaskIds.has(tk.id)
   );
   const hasVisibleMessages = messages.some(isMessageVisible) || trailingLiveTasks.length > 0;
-  const queuedCount = activeBot?.queued ?? 0;
+  const effectiveQueuedCount = queuedCount || activeBot?.queued || 0;
   const hasInlineLive = Boolean(liveTurn && !activeBot?.compacting);
   const hasInlineDeparting = Boolean(!hasInlineLive && departingInterim && !activeBot?.compacting);
   const hasInlineFallbackBusy = Boolean(!hasInlineLive && !hasInlineDeparting && !activeBot?.compacting && activeBot?.busy);
@@ -400,7 +416,13 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
               </button>
             </div>
           </div>
-        ) : !hasVisibleMessages && !activeBot.busy && !activeBot.compacting && !liveTurn ? (
+        ) : !hasVisibleMessages &&
+          !activeBot.busy &&
+          !activeBot.compacting &&
+          !liveTurn &&
+          queuedItems.length === 0 &&
+          queuedCount <= 0 &&
+          !queueHeld ? (
           <div className="hello">
             <BotAvatar id={activeBot.id} bots={bots} />
             <div className="hello-title">
@@ -684,6 +706,29 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
                         )}
                       </div>
                     )}
+                    {m.steered && (
+                      <div className={`msg-steer-status${m.botReadAt ? ' is-read' : ''}`}>
+                        <svg
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth="2.1"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          aria-hidden="true"
+                        >
+                          {m.botReadAt ? (
+                            <>
+                              <path d="M1.5 13l4.5 4.5L16 7.5" />
+                              <path d="M8.5 13l4.5 4.5L22.5 7.5" />
+                            </>
+                          ) : (
+                            <path d="M5 13l4.5 4.5L19 8" />
+                          )}
+                        </svg>
+                        <span>{m.botReadAt ? t('queueSteerRead') : t('queueSteerUnread')}</span>
+                      </div>
+                    )}
                   </div>
                 );
               } else if (m.role === 'assistant') {
@@ -965,6 +1010,19 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
                 onRespond={onRespondSecret}
               />
             ))}
+            <QueuedTray
+              items={queuedItems}
+              queuedCount={effectiveQueuedCount}
+              queueHeld={queueHeld}
+              running={Boolean(activeBot.busy || activeBot.compacting)}
+              supportsSteer={Boolean(activeBot.supportsSteer)}
+              lang={lang}
+              inDesktopSidebar={inDesktopSidebar}
+              onResume={onResumeQueue}
+              onSteerItem={onSteerQueueItem}
+              onEditItem={onEditQueueItem}
+              onDeleteItem={onDeleteQueueItem}
+            />
           </>
         )}
       </div>

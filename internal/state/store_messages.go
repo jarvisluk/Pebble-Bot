@@ -12,14 +12,16 @@ const messageSelectColsNoTS = `
   msg_uid, session_id, bot_id, turn, role, sender, recipient,
   text, media_json, stage_json, card_json, tools_json, duration_ms, cost_usd,
   input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
-  context_tokens, first_step_context_tokens, cache_hit_rate, rotation_json, client_msg_id, origin_host
+  context_tokens, first_step_context_tokens, cache_hit_rate, rotation_json, client_msg_id, origin_host,
+  steered, bot_read_at
 `
 
 const messageSelectCols = `
   msg_uid, session_id, bot_id, turn, role, sender, recipient,
   text, media_json, stage_json, card_json, tools_json, duration_ms, cost_usd,
   input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
-  context_tokens, first_step_context_tokens, cache_hit_rate, rotation_json, client_msg_id, origin_host, created_at
+  context_tokens, first_step_context_tokens, cache_hit_rate, rotation_json, client_msg_id, origin_host,
+  steered, bot_read_at, created_at
 `
 
 const messageNormCreatedAtSQL = `CASE
@@ -93,10 +95,14 @@ func (s *Store) AppendMessage(msg ChatMessage) (ChatMessage, error) {
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	steeredInt := 0
+	if msg.Steered {
+		steeredInt = 1
+	}
 	if _, err := tx.Exec(`
-		INSERT INTO messages(msg_uid, session_id, bot_id, turn, role, sender, recipient, text, media_json, stage_json, card_json, tools_json, duration_ms, cost_usd, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, context_tokens, first_step_context_tokens, cache_hit_rate, rotation_json, client_msg_id, origin_host, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, msg.ID, msg.SessionID, msg.BotID, msg.Turn, msg.Role, msg.From, msg.To, msg.Text, mediaJSON, stageJSON, cardJSON, toolsJSON, msg.DurationMs, msg.CostUSD, msg.InputTokens, msg.OutputTokens, msg.CacheReadTokens, msg.CacheWriteTokens, msg.ContextTokens, msg.FirstStepContextTokens, cacheHitRate, rotationJSON, msg.ClientMsgID, msg.OriginHost, msg.CreatedAt); err != nil {
+		INSERT INTO messages(msg_uid, session_id, bot_id, turn, role, sender, recipient, text, media_json, stage_json, card_json, tools_json, duration_ms, cost_usd, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, context_tokens, first_step_context_tokens, cache_hit_rate, rotation_json, client_msg_id, origin_host, steered, bot_read_at, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, msg.ID, msg.SessionID, msg.BotID, msg.Turn, msg.Role, msg.From, msg.To, msg.Text, mediaJSON, stageJSON, cardJSON, toolsJSON, msg.DurationMs, msg.CostUSD, msg.InputTokens, msg.OutputTokens, msg.CacheReadTokens, msg.CacheWriteTokens, msg.ContextTokens, msg.FirstStepContextTokens, cacheHitRate, rotationJSON, msg.ClientMsgID, msg.OriginHost, steeredInt, strings.TrimSpace(msg.BotReadAt), msg.CreatedAt); err != nil {
 		return msg, err
 	}
 
@@ -326,6 +332,38 @@ func (s *Store) UpdateMessageCard(msgUID string, card ChatCard) (ChatMessage, bo
 		return ChatMessage{}, false, err
 	}
 	return msg, true, nil
+}
+
+func (s *Store) MarkMessagesBotRead(msgUIDs []string, readAt string) ([]ChatMessage, error) {
+	if s == nil || s.db == nil || len(msgUIDs) == 0 {
+		return nil, nil
+	}
+	readAt = strings.TrimSpace(readAt)
+	if readAt == "" {
+		readAt = formatFixedUTC(time.Now())
+	} else {
+		readAt = NormalizeTimestampUTC(readAt)
+	}
+	updated := make([]ChatMessage, 0, len(msgUIDs))
+	seen := make(map[string]bool, len(msgUIDs))
+	for _, id := range msgUIDs {
+		id = strings.TrimSpace(id)
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		res, err := s.db.Exec(`UPDATE messages SET bot_read_at = ? WHERE msg_uid = ? AND bot_read_at = ''`, readAt, id)
+		if err != nil {
+			return updated, err
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			row := s.db.QueryRow(`SELECT `+messageSelectCols+` FROM messages WHERE msg_uid = ? LIMIT 1`, id)
+			if m, err := scanMessageRow(row); err == nil {
+				updated = append(updated, m)
+			}
+		}
+	}
+	return updated, nil
 }
 
 func (s *Store) RecentContextMessages(botID string, limit int) ([]ChatMessage, error) {

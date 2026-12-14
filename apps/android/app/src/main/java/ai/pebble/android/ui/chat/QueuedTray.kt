@@ -1,6 +1,5 @@
 package ai.pebble.android.ui.chat
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -19,7 +18,6 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -30,10 +28,18 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import ai.pebble.android.data.PebbleStore
 import ai.pebble.android.data.QueuedItem
@@ -45,6 +51,46 @@ import kotlinx.coroutines.launch
 
 private const val MAX_COLLAPSED_QUEUE = 3
 
+private fun Modifier.dashedBorder(
+    color: Color,
+    cornerRadius: Dp,
+    strokeWidth: Dp = 1.5.dp,
+): Modifier = drawBehind {
+    val sw = strokeWidth.toPx()
+    val half = sw / 2f
+    val cr = cornerRadius.toPx()
+    drawRoundRect(
+        color = color,
+        topLeft = Offset(half, half),
+        size = Size(size.width - sw, size.height - sw),
+        cornerRadius = CornerRadius(cr, cr),
+        style = Stroke(
+            width = sw,
+            pathEffect = PathEffect.dashPathEffect(floatArrayOf(5.dp.toPx(), 4.dp.toPx()), 0f),
+        ),
+    )
+}
+
+private fun queuedSourceLabel(store: PebbleStore, item: QueuedItem): String = when (item.resolvedKind) {
+    "task" -> store.t("queueKindTask")
+    "bot" -> {
+        val rawFrom = item.fromBotId?.trim().orEmpty()
+        val src = item.source?.trim().orEmpty()
+        val botRef = when {
+            rawFrom.isNotEmpty() -> rawFrom
+            src.startsWith("bot:") -> src.removePrefix("bot:")
+            src.startsWith("bot_reply:") -> src.removePrefix("bot_reply:")
+            else -> ""
+        }
+        if (botRef.isNotEmpty()) store.t("queueKindBot", mapOf("bot" to botRef))
+        else store.t("queueKindBotGeneric")
+    }
+    "routine" -> store.t("queueKindRoutine")
+    "ripple" -> store.t("queueKindRipple")
+    "system" -> store.t("queueKindSystem")
+    else -> store.t("subBotYou")
+}
+
 @Composable
 internal fun QueuedTray(
     store: PebbleStore,
@@ -54,6 +100,8 @@ internal fun QueuedTray(
     running: Boolean,
     supportsSteer: Boolean,
     pal: BotAccent,
+    inSidebar: Boolean = false,
+    subBotStyle: Boolean = false,
     onResume: (suspend () -> Unit)?,
     onSteerItem: (suspend (Long) -> Unit)?,
     onEditItem: (suspend (Long, String) -> Unit)?,
@@ -71,60 +119,28 @@ internal fun QueuedTray(
     val count = if (items.isNotEmpty()) items.size else queuedCount
     if (count <= 0 && !queueHeld) return
 
-    if (items.isEmpty()) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Surface(
-                color = p.s1,
-                shape = CircleShape,
-                modifier = Modifier.testTag("chat.composer.queuedPill"),
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(6.dp)
-                            .background(p.busy, CircleShape),
-                    )
-                    Text(
-                        text = store.t("queueCount", mapOf("n" to count)),
-                        color = p.text2,
-                        fontSize = PebbleFont.caption,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
-                    )
-                }
-            }
-        }
-        return
-    }
-
     val visible = if (expanded) items else items.take(MAX_COLLAPSED_QUEUE)
     val hiddenCount = (items.size - visible.size).coerceAtLeast(0)
 
-    Surface(
-        color = p.card,
-        shape = RoundedCornerShape(14.dp),
-        border = BorderStroke(1.dp, if (queueHeld) p.busy.copy(alpha = 0.45f) else p.s2),
+    Column(
         modifier = Modifier
             .fillMaxWidth()
+            .padding(top = 4.dp)
             .testTag("chat.composer.queueTray"),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
+        if (items.isEmpty() || queueHeld || items.size > MAX_COLLAPSED_QUEUE) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(p.card)
+                    .dashedBorder(
+                        color = if (queueHeld) p.busy.copy(alpha = 0.55f) else p.s3,
+                        cornerRadius = 12.dp,
+                        strokeWidth = 1.dp,
+                    )
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
@@ -134,15 +150,15 @@ internal fun QueuedTray(
                         .background(p.busy, CircleShape),
                 )
                 Text(
-                    text = if (queueHeld) store.t("queuePaused") else store.t("queueCount", mapOf("n" to items.size)),
+                    text = if (queueHeld) store.t("queuePaused") else store.t("queueCount", mapOf("n" to count)),
                     color = p.text2,
                     fontSize = PebbleFont.caption,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                 )
-                if (queueHeld && items.isNotEmpty()) {
+                if (queueHeld && count > 0) {
                     Text(
-                        text = "· ${store.t("queueCount", mapOf("n" to items.size))}",
+                        text = "· ${store.t("queueCount", mapOf("n" to count))}",
                         color = p.mute,
                         fontSize = PebbleFont.caption,
                         maxLines = 1,
@@ -153,7 +169,7 @@ internal fun QueuedTray(
                     TextButton(
                         onClick = { expanded = !expanded },
                         contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
-                        modifier = Modifier.heightIn(min = 28.dp),
+                        modifier = Modifier.heightIn(min = 36.dp),
                     ) {
                         Text(
                             text = if (expanded) store.t("queueCollapse") else store.t("queueShowMore", mapOf("n" to hiddenCount)),
@@ -178,157 +194,272 @@ internal fun QueuedTray(
                             containerColor = pal.accent,
                             contentColor = pal.onAccent,
                         ),
-                        modifier = Modifier.heightIn(min = 28.dp),
+                        modifier = Modifier.heightIn(min = 36.dp),
                     ) {
                         Text(store.t("sendResume"), fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold)
                     }
                 }
             }
+        }
 
-            visible.forEach { item ->
-                val isEditing = editingId == item.id
-                val isBusy = busyId == item.id
-                val steerLabel = if (running && !supportsSteer) {
-                    store.t("sendSteerQueuedFront")
-                } else {
-                    store.t("queueSteerNow")
-                }
+        visible.forEach { item ->
+            val isUser = item.isUserItem
+            val editable = item.isEditable
+            val isEditing = editable && editingId == item.id
+            val isBusy = busyId == item.id
+            val steerLabel = if (running && !supportsSteer) {
+                store.t("sendSteerQueuedFront")
+            } else {
+                store.t("queueSteerNow")
+            }
+            val statusLabel = if (item.mode == "queued_front") {
+                store.t("queueFrontBadge")
+            } else {
+                store.t("queueItemQueued")
+            }
+            val displayText = item.text.ifBlank { "[${item.mediaCount.coerceAtLeast(1)}]" }
 
-                if (isEditing) {
-                    Column(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        OutlinedTextField(
-                            value = editDraft,
-                            onValueChange = { editDraft = it },
-                            singleLine = true,
-                            placeholder = { Text(store.t("queueEditing"), fontSize = PebbleFont.secondary) },
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
+            val actionRow: @Composable () -> Unit = {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(0.dp),
+                ) {
+                    if (onSteerItem != null) {
+                        IconButton(
+                            onClick = {
+                                if (isBusy) return@IconButton
+                                busyId = item.id
+                                scope.launch {
+                                    runCatching { onSteerItem(item.id) }
+                                        .onFailure { onError(it.message ?: store.t("sendFailed")) }
+                                    busyId = null
+                                }
+                            },
+                            enabled = !isBusy,
                         ) {
-                            TextButton(
-                                onClick = {
-                                    editingId = null
-                                    editDraft = ""
-                                },
-                                enabled = !isBusy,
-                            ) {
-                                Text(store.t("queueCancelEdit"), fontSize = PebbleFont.caption)
-                            }
-                            Button(
-                                onClick = {
-                                    val trimmed = editDraft.trim()
-                                    if (trimmed.isEmpty() || onEditItem == null || isBusy) return@Button
-                                    busyId = item.id
-                                    scope.launch {
-                                        runCatching { onEditItem(item.id, trimmed) }
-                                            .onSuccess {
-                                                editingId = null
-                                                editDraft = ""
-                                            }
-                                            .onFailure { onError(it.message ?: store.t("sendFailed")) }
-                                        busyId = null
-                                    }
-                                },
-                                enabled = !isBusy && editDraft.trim().isNotEmpty(),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = pal.accent,
-                                    contentColor = pal.onAccent,
-                                ),
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                            ) {
-                                Text(store.t("queueSaveEdit"), fontSize = PebbleFont.caption)
-                            }
+                            Icon(
+                                painter = painterResource(PebbleIcons.ArrowUpward),
+                                contentDescription = steerLabel,
+                                tint = p.text2,
+                                modifier = Modifier.size(16.dp),
+                            )
                         }
                     }
-                } else {
+                    if (editable && onEditItem != null) {
+                        IconButton(
+                            onClick = {
+                                editingId = item.id
+                                editDraft = item.text
+                            },
+                            enabled = !isBusy,
+                        ) {
+                            Icon(
+                                painter = painterResource(PebbleIcons.Tune),
+                                contentDescription = store.t("queueEdit"),
+                                tint = p.text2,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                    }
+                    if (onDeleteItem != null) {
+                        IconButton(
+                            onClick = {
+                                if (isBusy) return@IconButton
+                                busyId = item.id
+                                scope.launch {
+                                    runCatching { onDeleteItem(item.id) }
+                                        .onFailure { onError(it.message ?: store.t("sendFailed")) }
+                                    busyId = null
+                                }
+                            },
+                            enabled = !isBusy,
+                        ) {
+                            Icon(
+                                painter = painterResource(PebbleIcons.Close),
+                                contentDescription = store.t("queueDelete"),
+                                tint = p.text2,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                    }
+                }
+            }
+
+            val editBlock: @Composable () -> Unit = {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    OutlinedTextField(
+                        value = editDraft,
+                        onValueChange = { editDraft = it },
+                        singleLine = true,
+                        placeholder = { Text(store.t("queueEditing"), fontSize = PebbleFont.secondary) },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
+                    ) {
+                        TextButton(
+                            onClick = {
+                                editingId = null
+                                editDraft = ""
+                            },
+                            enabled = !isBusy,
+                        ) {
+                            Text(store.t("queueCancelEdit"), fontSize = PebbleFont.caption)
+                        }
+                        Button(
+                            onClick = {
+                                val trimmed = editDraft.trim()
+                                if (trimmed.isEmpty() || onEditItem == null || isBusy) return@Button
+                                busyId = item.id
+                                scope.launch {
+                                    runCatching { onEditItem(item.id, trimmed) }
+                                        .onSuccess {
+                                            editingId = null
+                                            editDraft = ""
+                                        }
+                                        .onFailure { onError(it.message ?: store.t("sendFailed")) }
+                                    busyId = null
+                                }
+                            },
+                            enabled = !isBusy && editDraft.trim().isNotEmpty(),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = pal.accent,
+                                contentColor = pal.onAccent,
+                            ),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                        ) {
+                            Text(store.t("queueSaveEdit"), fontSize = PebbleFont.caption)
+                        }
+                    }
+                }
+            }
+
+            if (subBotStyle) {
+                val fill = if (isUser) pal.soft.copy(alpha = 0.4f) else p.s1.copy(alpha = 0.55f)
+                val stroke = if (isUser) pal.accent.copy(alpha = 0.55f) else p.s3
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(fill)
+                        .dashedBorder(color = stroke, cornerRadius = 12.dp)
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        if (item.mode == "queued_front") {
-                            Surface(color = p.s2, shape = CircleShape) {
+                        Box(modifier = Modifier.size(6.dp).background(p.busy, CircleShape))
+                        Text(
+                            text = queuedSourceLabel(store, item),
+                            color = p.text2,
+                            fontSize = PebbleFont.caption,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                        )
+                        Text(
+                            text = "· $statusLabel",
+                            color = p.mute,
+                            fontSize = PebbleFont.caption,
+                            maxLines = 1,
+                        )
+                        Spacer(modifier = Modifier.weight(1f))
+                        if (!isEditing) {
+                            actionRow()
+                        }
+                    }
+                    if (isEditing) {
+                        editBlock()
+                    } else {
+                        Text(
+                            text = displayText,
+                            color = p.text,
+                            fontSize = PebbleFont.body,
+                            lineHeight = PebbleFont.body * 1.45f,
+                        )
+                    }
+                }
+            } else {
+                val corner = if (inSidebar) 16.dp else 20.dp
+                val hPad = if (inSidebar) 12.dp else 16.dp
+                val vPad = if (inSidebar) 9.dp else 10.dp
+                val fill = if (isUser) {
+                    (if (inSidebar && p.dark) p.s2 else pal.soft).copy(alpha = 0.55f)
+                } else {
+                    (if (inSidebar) p.s1 else p.card).copy(alpha = 0.65f)
+                }
+                val stroke = if (isUser) pal.accent.copy(alpha = 0.55f) else p.s3
+                val maxWidthFraction = chatBubbleMaxWidthFraction(inSidebar)
+                val maxBubbleWidth = chatBubbleMaxWidthCap(inSidebar)
+
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalAlignment = if (isUser) Alignment.End else Alignment.Start,
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    ChatBubbleRow(
+                        alignEnd = isUser,
+                        maxWidthFraction = maxWidthFraction,
+                        maxBubbleWidth = maxBubbleWidth,
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(corner))
+                                .background(fill)
+                                .dashedBorder(color = stroke, cornerRadius = corner)
+                                .padding(horizontal = hPad, vertical = vPad),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            if (!isUser) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Box(modifier = Modifier.size(6.dp).background(p.busy, CircleShape))
+                                    Text(
+                                        text = queuedSourceLabel(store, item),
+                                        color = p.text2,
+                                        fontSize = PebbleFont.caption,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
+                            if (isEditing) {
+                                editBlock()
+                            } else {
                                 Text(
-                                    text = store.t("queueFrontBadge"),
+                                    text = displayText,
                                     color = p.text,
-                                    fontSize = PebbleFont.caption,
-                                    fontWeight = FontWeight.SemiBold,
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                    fontSize = PebbleFont.body,
+                                    lineHeight = PebbleFont.body * 1.45f,
                                 )
                             }
                         }
-                        Text(
-                            text = item.text.ifEmpty { "[${item.mediaCount.coerceAtLeast(1)}]" },
-                            color = p.text,
-                            fontSize = PebbleFont.secondary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            if (onSteerItem != null) {
-                                IconButton(
-                                    onClick = {
-                                        if (isBusy) return@IconButton
-                                        busyId = item.id
-                                        scope.launch {
-                                            runCatching { onSteerItem(item.id) }
-                                                .onFailure { onError(it.message ?: store.t("sendFailed")) }
-                                            busyId = null
-                                        }
-                                    },
-                                    enabled = !isBusy,
-                                ) {
-                                    Icon(
-                                        painter = painterResource(PebbleIcons.ArrowUpward),
-                                        contentDescription = steerLabel,
-                                        tint = p.text2,
-                                        modifier = Modifier.size(16.dp),
-                                    )
-                                }
+                    }
+
+                    if (!isEditing) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            if (isUser) {
+                                Box(modifier = Modifier.size(6.dp).background(p.busy, CircleShape))
                             }
-                            if (onEditItem != null) {
-                                IconButton(
-                                    onClick = {
-                                        editingId = item.id
-                                        editDraft = item.text
-                                    },
-                                    enabled = !isBusy,
-                                ) {
-                                    Icon(
-                                        painter = painterResource(PebbleIcons.Tune),
-                                        contentDescription = store.t("queueEdit"),
-                                        tint = p.text2,
-                                        modifier = Modifier.size(16.dp),
-                                    )
-                                }
-                            }
-                            if (onDeleteItem != null) {
-                                IconButton(
-                                    onClick = {
-                                        if (isBusy) return@IconButton
-                                        busyId = item.id
-                                        scope.launch {
-                                            runCatching { onDeleteItem(item.id) }
-                                                .onFailure { onError(it.message ?: store.t("sendFailed")) }
-                                            busyId = null
-                                        }
-                                    },
-                                    enabled = !isBusy,
-                                ) {
-                                    Icon(
-                                        painter = painterResource(PebbleIcons.Close),
-                                        contentDescription = store.t("queueDelete"),
-                                        tint = p.text2,
-                                        modifier = Modifier.size(16.dp),
-                                    )
-                                }
-                            }
+                            Text(
+                                text = statusLabel,
+                                color = p.mute,
+                                fontSize = PebbleFont.caption,
+                                maxLines = 1,
+                            )
+                            actionRow()
                         }
                     }
                 }

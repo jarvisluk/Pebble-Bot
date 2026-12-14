@@ -225,6 +225,20 @@ struct MessageBubble: View {
                         }
                     }
                 }
+                if msg.steered == true {
+                    let isRead = !(msg.botReadAt ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    HStack(spacing: 4) {
+                        Image(systemName: isRead ? "checkmark.circle.fill" : "checkmark")
+                            .font(AppFont.font(.caption, weight: .semibold))
+                            .foregroundStyle(isRead ? p.sageInk : p.mute)
+                            .accessibilityHidden(true)
+                        Text(hub.t(isRead ? "queueSteerRead" : "queueSteerUnread"))
+                            .font(AppFont.font(.caption))
+                            .foregroundStyle(isRead ? p.text2 : p.mute)
+                    }
+                    .padding(.trailing, 4)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                }
             }
         case "assistant":
             let clock = formatClockTime(msg.createdAt)

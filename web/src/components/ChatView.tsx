@@ -1066,6 +1066,37 @@ export const ChatView: React.FC<ChatViewProps> = ({
             onLoadModels={onLoadModels}
             jumpRequest={jumpRequest}
             searchQuery={searchOpen ? searchQuery : ''}
+            queuedItems={activeBot?.queuedItems ?? []}
+            queuedCount={activeBot?.queued ?? 0}
+            queueHeld={Boolean(activeBot?.queueHeld)}
+            onResumeQueue={
+              activeBot
+                ? async () => {
+                    await resumeBotQueue(activeBot.id);
+                  }
+                : undefined
+            }
+            onSteerQueueItem={
+              activeBot
+                ? async (itemId) => {
+                    await steerBotQueueItem(activeBot.id, itemId);
+                  }
+                : undefined
+            }
+            onEditQueueItem={
+              activeBot
+                ? async (itemId, text) => {
+                    await updateBotQueueItem(activeBot.id, itemId, text);
+                  }
+                : undefined
+            }
+            onDeleteQueueItem={
+              activeBot
+                ? async (itemId) => {
+                    await deleteBotQueueItem(activeBot.id, itemId);
+                  }
+                : undefined
+            }
           />
 
           {activeBot && (

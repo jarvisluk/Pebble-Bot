@@ -188,14 +188,14 @@ struct StageTaskView: View {
     }
 
     private enum StreamItem: Identifiable {
-        case user(id: String, text: String, media: [MessageMedia], createdAt: String?, delegated: Bool)
+        case user(id: String, text: String, media: [MessageMedia], createdAt: String?, delegated: Bool, steered: Bool, botReadAt: String)
         case assistant(id: String, text: String, media: [MessageMedia], createdAt: String?)
         case steps(id: String, tools: [String], entries: [StepEntry], createdAt: String?)
         case error(id: String, text: String, createdAt: String?)
 
         var id: String {
             switch self {
-            case let .user(id, _, _, _, _): return id
+            case let .user(id, _, _, _, _, _, _): return id
             case let .assistant(id, _, _, _): return id
             case let .steps(id, _, _, _): return id
             case let .error(id, _, _): return id
@@ -204,7 +204,7 @@ struct StageTaskView: View {
 
         var createdAt: String? {
             switch self {
-            case let .user(_, _, _, ts, _): return ts
+            case let .user(_, _, _, ts, _, _, _): return ts
             case let .assistant(_, _, _, ts): return ts
             case let .steps(_, _, _, ts): return ts
             case let .error(_, _, ts): return ts
@@ -237,7 +237,7 @@ struct StageTaskView: View {
         }()
 
         if !trimmedPrompt.isEmpty && !firstIsDupPrompt {
-            items.append(.user(id: "prompt_\(t.id)", text: trimmedPrompt, media: [], createdAt: t.createdAt, delegated: true))
+            items.append(.user(id: "prompt_\(t.id)", text: trimmedPrompt, media: [], createdAt: t.createdAt, delegated: true, steered: false, botReadAt: ""))
         }
 
         for ev in events {
@@ -249,7 +249,9 @@ struct StageTaskView: View {
                 let media = parseEventMedia(ev.payload)
                 guard !txt.isEmpty || !media.isEmpty else { continue }
                 if role == "user" {
-                    items.append(.user(id: "msg_\(ev.seq)", text: txt, media: media, createdAt: ev.createdAt, delegated: false))
+                    let isSteered = (eventField(ev.payload, "intent") ?? "") == "steer"
+                    let readAt = (eventField(ev.payload, "botReadAt") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    items.append(.user(id: "msg_\(ev.seq)", text: txt, media: media, createdAt: ev.createdAt, delegated: false, steered: isSteered, botReadAt: readAt))
                 } else {
                     hasAssistantMsg = true
                     items.append(.assistant(id: "msg_\(ev.seq)", text: txt, media: media, createdAt: ev.createdAt))
@@ -502,7 +504,7 @@ struct StageTaskView: View {
                             }
 
                             switch item {
-                            case let .user(_, text, media, createdAt, delegated):
+                            case let .user(_, text, media, createdAt, delegated, steered, botReadAt):
                                 let userImages = media.filter(\.isImage)
                                 let userFiles = media.filter { !$0.isImage }
                                 let hasText = !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -510,6 +512,7 @@ struct StageTaskView: View {
                                 let linkInk = p.botCollab(botId, max(0, botIndex), custom: bot?.color).ink
                                 let clock = formatShortTime(createdAt)
                                 let who = delegated ? hub.t("subBotRoleDelegated") : hub.t("subBotYou")
+                                let isBotRead = !botReadAt.isEmpty
                                 VStack(alignment: .leading, spacing: 6) {
                                     if !userImages.isEmpty {
                                         UserImageThumbStrip(
@@ -525,6 +528,11 @@ struct StageTaskView: View {
                                                 Text(who)
                                                     .font(AppFont.font(.caption, weight: .semibold))
                                                     .foregroundStyle(p.text2)
+                                                if steered {
+                                                    Text(hub.t(isBotRead ? "queueSteerRead" : "queueSteerUnread"))
+                                                        .font(AppFont.font(.caption))
+                                                        .foregroundStyle(isBotRead ? p.sageInk : p.mute)
+                                                }
                                                 Spacer(minLength: 8)
                                                 if !clock.isEmpty {
                                                     Text(clock)
@@ -721,6 +729,38 @@ struct StageTaskView: View {
                                   !items.contains(where: { if case let .error(_, txt, _) = $0 { return txt == e } else { return false } }) {
                             StatusText(text: e)
                         }
+
+                        QueuedTrayView(
+                            items: t?.queuedItems ?? [],
+                            queuedCount: t?.queued ?? 0,
+                            queueHeld: t?.queueHeld == true,
+                            running: running,
+                            supportsSteer: t?.supportsSteer == true,
+                            accent: subPal.accent,
+                            accentText: subPal.text,
+                            soft: subPal.soft,
+                            inSidebar: inWideStage,
+                            subBotStyle: true,
+                            onResume: {
+                                let updated = try await hub.resumeTaskQueue(taskId)
+                                fallbackTask = updated
+                                await refreshEventsIncremental()
+                            },
+                            onSteerItem: { itemId in
+                                let updated = try await hub.steerTaskQueueItem(taskId, itemId: itemId)
+                                fallbackTask = updated
+                                await refreshEventsIncremental()
+                            },
+                            onEditItem: { itemId, text in
+                                let updated = try await hub.updateTaskQueueItem(taskId, itemId: itemId, text: text)
+                                fallbackTask = updated
+                            },
+                            onDeleteItem: { itemId in
+                                let updated = try await hub.deleteTaskQueueItem(taskId, itemId: itemId)
+                                fallbackTask = updated
+                            },
+                            errText: $err
+                        )
 
                         Color.clear.frame(height: 1).id("__subchat_bottom__")
                     }

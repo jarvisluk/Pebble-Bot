@@ -701,10 +701,18 @@ func (s *HTTPServer) handleBotQueueUpdate(w http.ResponseWriter, r *http.Request
 	item, err := s.hub.UpdateBotQueueItem(botID, itemID, body.Text)
 	if err != nil {
 		status := http.StatusBadRequest
+		code := ""
 		if errors.Is(err, hub.ErrBotNotFound) || errors.Is(err, hub.ErrQueueItemNotFound) {
 			status = http.StatusNotFound
+		} else if errors.Is(err, hub.ErrQueueItemNotEditable) {
+			status = http.StatusForbidden
+			code = "queue_item_not_editable"
 		}
-		writeJSON(w, status, map[string]any{"error": err.Error()})
+		resp := map[string]any{"error": err.Error()}
+		if code != "" {
+			resp["code"] = code
+		}
+		writeJSON(w, status, resp)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"item": item})

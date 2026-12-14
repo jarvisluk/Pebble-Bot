@@ -26,7 +26,6 @@ import {
 import { translate } from '../../lib/i18n';
 import { HarnessIcon } from '../HarnessIcon';
 import { ChatSettingsPopover, type BotRuntimePatch } from './ChatSettingsPopover';
-import { QueuedTray } from './QueuedTray';
 import type { AcContext } from './useChatAutocomplete';
 
 interface ChatComposerProps {
@@ -369,19 +368,6 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
   return (
     <div ref={composerWrapRef} className="composer-wrap">
       {topDock}
-      <QueuedTray
-        items={queuedItems}
-        queuedCount={queuedCount}
-        queueHeld={queueHeld}
-        running={running}
-        supportsSteer={supportsSteer}
-        lang={lang}
-        inDesktopSidebar={inDesktopSidebar}
-        onResume={onResumeQueue}
-        onSteerItem={onSteerQueueItem}
-        onEditItem={onEditQueueItem}
-        onDeleteItem={onDeleteQueueItem}
-      />
       {attachments.length > 0 && (
         <div className="composer-attachments">
           {(() => {

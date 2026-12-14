@@ -31,6 +31,8 @@ func ensureMessagesSyncColumns(db *sql.DB) error {
 	}{
 		{"client_msg_id", "ALTER TABLE messages ADD COLUMN client_msg_id TEXT NOT NULL DEFAULT ''"},
 		{"origin_host", "ALTER TABLE messages ADD COLUMN origin_host TEXT NOT NULL DEFAULT ''"},
+		{"steered", "ALTER TABLE messages ADD COLUMN steered INTEGER NOT NULL DEFAULT 0"},
+		{"bot_read_at", "ALTER TABLE messages ADD COLUMN bot_read_at TEXT NOT NULL DEFAULT ''"},
 	} {
 		var exists int
 		err := db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('messages') WHERE name = ?`, col.name).Scan(&exists)

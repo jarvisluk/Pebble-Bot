@@ -1789,6 +1789,8 @@ def populate_sandbox(
                         else raw_m.get("cache_hit_rate", -1.0)
                     ),
                     "rotation_json": m_rot,
+                    "steered": 1 if raw_m.get("steered") else 0,
+                    "bot_read_at": str(raw_m.get("botReadAt") or raw_m.get("bot_read_at") or ""),
                     "created_at": m_created,
                 }
             )
@@ -1797,11 +1799,45 @@ def populate_sandbox(
             schema.insert(
                 "messages",
                 {
+                    "steered": 0,
+                    "bot_read_at": "",
                     **m,
                     "client_msg_id": "",
                     "origin_host": "",
                 },
             )
+
+        fixture_deliveries = fixture_data.get("deliveries") or []
+        if isinstance(fixture_deliveries, list):
+            for idx, raw_d in enumerate(fixture_deliveries, start=1):
+                if not isinstance(raw_d, dict):
+                    continue
+                d_payload = raw_d.get("payload")
+                d_payload_json = (
+                    json.dumps(d_payload, ensure_ascii=False)
+                    if isinstance(d_payload, dict)
+                    else str(raw_d.get("payloadJson") or raw_d.get("payload_json") or "{}")
+                )
+                schema.insert(
+                    "agent_deliveries",
+                    {
+                        "target_kind": str(raw_d.get("targetKind") or raw_d.get("target_kind") or "bot"),
+                        "target_id": str(raw_d.get("targetId") or raw_d.get("target_id") or "assistant"),
+                        "source": str(raw_d.get("source") or ""),
+                        "board_seq": int(raw_d.get("boardSeq") or raw_d.get("board_seq") or 0),
+                        "payload_json": d_payload_json,
+                        "status": str(raw_d.get("status") or "pending"),
+                        "dispatch_seq": int(raw_d.get("dispatchSeq") or raw_d.get("dispatch_seq") or 0),
+                        "priority": int(raw_d.get("priority") or 20),
+                        "mode": str(raw_d.get("mode") or "queue"),
+                        "created_at": str(
+                            raw_d.get("createdAt")
+                            or raw_d.get("created_at")
+                            or iso_utc(now - timedelta(seconds=30 - idx))
+                        ),
+                        "updated_at": "",
+                    },
+                )
 
         by_bot: dict[str, list[dict[str, Any]]] = {}
         for m in messages:

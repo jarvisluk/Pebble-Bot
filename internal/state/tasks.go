@@ -608,6 +608,66 @@ func (s *Store) AppendBotTaskEvent(taskID, botID, eventType string, payload any)
 	}, nil
 }
 
+func (s *Store) MarkBotTaskEventsBotRead(taskID string, seqs []int64, readAt string) ([]BotTaskEvent, error) {
+	if s == nil || s.db == nil || strings.TrimSpace(taskID) == "" || len(seqs) == 0 {
+		return nil, nil
+	}
+	readAt = strings.TrimSpace(readAt)
+	if readAt == "" {
+		readAt = formatFixedUTC(time.Now())
+	} else {
+		readAt = NormalizeTimestampUTC(readAt)
+	}
+	taskID = strings.TrimSpace(taskID)
+	updated := make([]BotTaskEvent, 0, len(seqs))
+	seen := make(map[int64]bool, len(seqs))
+	for _, seq := range seqs {
+		if seq <= 0 || seen[seq] {
+			continue
+		}
+		seen[seq] = true
+		var (
+			botID       string
+			eventType   string
+			payloadJSON string
+			createdAt   string
+		)
+		err := s.db.QueryRow(`
+			SELECT bot_id, event_type, payload_json, created_at
+			FROM bot_task_events
+			WHERE task_id = ? AND seq = ?
+			LIMIT 1
+		`, taskID, seq).Scan(&botID, &eventType, &payloadJSON, &createdAt)
+		if err != nil {
+			continue
+		}
+		payloadMap := map[string]any{}
+		if strings.TrimSpace(payloadJSON) != "" {
+			_ = json.Unmarshal([]byte(payloadJSON), &payloadMap)
+		}
+		if existing, _ := payloadMap["botReadAt"].(string); strings.TrimSpace(existing) != "" {
+			continue
+		}
+		payloadMap["botReadAt"] = readAt
+		b, err := json.Marshal(payloadMap)
+		if err != nil {
+			continue
+		}
+		if _, err := s.db.Exec(`UPDATE bot_task_events SET payload_json = ? WHERE task_id = ? AND seq = ?`, string(b), taskID, seq); err != nil {
+			return updated, err
+		}
+		updated = append(updated, BotTaskEvent{
+			Seq:       seq,
+			TaskID:    taskID,
+			BotID:     botID,
+			EventType: eventType,
+			Payload:   payloadMap,
+			CreatedAt: createdAt,
+		})
+	}
+	return updated, nil
+}
+
 func (s *Store) ListBotTaskEvents(taskID string, afterSeq int64, limit int) ([]BotTaskEvent, error) {
 	return s.ListBotTaskEventsFiltered(taskID, afterSeq, limit, false)
 }

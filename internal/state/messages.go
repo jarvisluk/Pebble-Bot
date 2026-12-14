@@ -140,6 +140,8 @@ type ChatMessage struct {
 	Rotation         *ContextRotationRecord `json:"rotation,omitempty"`
 	ClientMsgID      string                 `json:"clientMsgId,omitempty"`
 	OriginHost       string                 `json:"originHost,omitempty"`
+	Steered          bool                   `json:"steered,omitempty"`
+	BotReadAt        string                 `json:"botReadAt,omitempty"`
 	CreatedAt        string                 `json:"createdAt"`
 }
 

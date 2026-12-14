@@ -24,6 +24,7 @@ type SendOptions struct {
 
 	autoCompact bool
 	displayText string
+	steered     bool
 }
 
 func isInternalSystemWakeupSource(opts SendOptions) bool {

@@ -765,6 +765,7 @@ fun ChatScreen(
                     highlightAlpha = { flashAlpha.value },
                     bottomContentPadding = bottomPad,
                     onLayoutSettled = { layoutSettledSeq += 1 },
+                    onQueueError = { sendErr = it },
                 )
             }
 
