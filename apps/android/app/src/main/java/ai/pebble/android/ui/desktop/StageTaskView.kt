@@ -37,6 +37,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
@@ -340,11 +342,29 @@ internal fun StageTaskView(
         wasRunning = running
     }
 
-    val scrollState = rememberScrollState()
+    val listState = remember(taskId) {
+        LazyListState(firstVisibleItemIndex = (store.taskEvents[taskId]?.size ?: 0).coerceAtLeast(0))
+    }
     val density = androidx.compose.ui.platform.LocalDensity.current
     var composerHeightPx by remember(taskId) { androidx.compose.runtime.mutableIntStateOf(0) }
-    val showScrollBottom by remember {
-        derivedStateOf { scrollState.maxValue - scrollState.value > 220 }
+    val showScrollBottom by remember(listState) {
+        derivedStateOf {
+            if (!listState.canScrollForward) return@derivedStateOf false
+            val layout = listState.layoutInfo
+            val total = layout.totalItemsCount
+            if (total <= 0) return@derivedStateOf false
+            val lastVis = layout.visibleItemsInfo.lastOrNull() ?: return@derivedStateOf false
+            lastVis.index < total - 2 || (lastVis.offset + lastVis.size) - layout.viewportEndOffset > 220
+        }
+    }
+    val stampsByIndex = remember(streamItems, store.langRevision) {
+        computeSubBotStamps(streamItems)
+    }
+    suspend fun scrollToBottom(animated: Boolean) {
+        val lastIdx = listState.layoutInfo.totalItemsCount - 1
+        if (lastIdx >= 0) {
+            if (animated) listState.animateScrollToItem(lastIdx) else listState.scrollToItem(lastIdx)
+        }
     }
 
     suspend fun refreshEventsIncremental() {
@@ -433,8 +453,12 @@ internal fun StageTaskView(
     }
 
     LaunchedEffect(streamItems.size, liveStream.length, events.size, liveToolSeq, liveTool) {
-        if (!scrollState.isScrollInProgress && scrollState.maxValue - scrollState.value < 280) {
-            scrollState.animateScrollTo(scrollState.maxValue)
+        val layout = listState.layoutInfo
+        val total = layout.totalItemsCount
+        val lastVisIdx = layout.visibleItemsInfo.lastOrNull()?.index ?: 0
+        val nearBottom = total == 0 || !listState.canScrollForward || lastVisIdx >= total - 2
+        if (!listState.isScrollInProgress && nearBottom) {
+            scrollToBottom(animated = total > 0 && lastVisIdx > 0)
         }
     }
 
@@ -516,7 +540,7 @@ internal fun StageTaskView(
                 val updated = store.sendToTask(taskId, msg, readyMediaIds, mode)
                 fallbackTask = updated
                 refreshEventsIncremental()
-                scrollState.animateScrollTo(scrollState.maxValue)
+                scrollToBottom(animated = true)
             } catch (e: Throwable) {
                 if (textFieldState.text.isEmpty()) {
                     textFieldState.setTextAndPlaceCursorAtEnd(raw)
@@ -901,37 +925,6 @@ internal fun StageTaskView(
                         .fillMaxWidth(),
                     contentAlignment = Alignment.TopCenter,
                 ) {
-                    Column(
-                        modifier = Modifier
-                            .widthIn(max = 760.dp)
-                            .fillMaxWidth()
-                            .verticalScroll(scrollState)
-                            .padding(
-                                start = 16.dp,
-                                end = 16.dp,
-                                top = 16.dp,
-                                bottom = if (floatComposer) {
-                                    with(density) { composerHeightPx.toDp() }.coerceAtLeast(112.dp) + 8.dp
-                                } else {
-                                    20.dp
-                                },
-                            ),
-                        verticalArrangement = Arrangement.spacedBy(16.dp),
-                    ) {
-                    if (landConflicts.isNotEmpty()) {
-                        WorktreeLandConflictBanner(
-                            store = store,
-                            errorText = diffErr,
-                            conflicts = landConflicts,
-                            branch = landConflictBranch ?: diff?.branch ?: task?.effectiveWorktreeBranch,
-                        )
-                    } else if (diffErr.isNotEmpty()) {
-                        StatusTextBanner(diffErr)
-                    }
-                    if (landMsg.isNotEmpty()) {
-                        StatusTextBanner(text = landMsg, error = false)
-                    }
-
                     val subBotLiveIdx = if (running) findSubBotLiveInsertIndex(streamItems) else streamItems.size
                     val renderSubBotLive: @Composable () -> Unit = {
                         val liveSteps = remember(events, task?.tools, liveToolSeq) {
@@ -952,287 +945,115 @@ internal fun StageTaskView(
                             expandKey = "task_live_$taskId",
                         )
                     }
-
-                    streamItems.forEachIndexed { idx, item ->
-                        if (running && idx == subBotLiveIdx) {
-                            renderSubBotLive()
+                    val bottomPad = if (floatComposer) {
+                        with(density) { composerHeightPx.toDp() }.coerceAtLeast(112.dp) + 8.dp
+                    } else {
+                        20.dp
+                    }
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier
+                            .widthIn(max = 760.dp)
+                            .fillMaxSize(),
+                        contentPadding = PaddingValues(
+                            start = 16.dp,
+                            end = 16.dp,
+                            top = 16.dp,
+                            bottom = bottomPad,
+                        ),
+                        verticalArrangement = Arrangement.spacedBy(16.dp),
+                    ) {
+                    if (landConflicts.isNotEmpty()) {
+                        item(key = "land_conflicts") {
+                            WorktreeLandConflictBanner(
+                                store = store,
+                                errorText = diffErr,
+                                conflicts = landConflicts,
+                                branch = landConflictBranch ?: diff?.branch ?: task?.effectiveWorktreeBranch,
+                            )
                         }
-                        val stamp = subBotStampText(idx, streamItems)
-                        if (stamp != null) {
-                            Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                                TagPill(text = stamp, bg = stampBg, fg = p.mute)
-                            }
+                    } else if (diffErr.isNotEmpty()) {
+                        item(key = "diff_err") {
+                            StatusTextBanner(diffErr)
                         }
+                    }
+                    if (landMsg.isNotEmpty()) {
+                        item(key = "land_msg") {
+                            StatusTextBanner(text = landMsg, error = false)
+                        }
+                    }
 
-                        when (item) {
-                            is SubBotStreamItem.UserMsg -> {
-                                val userImages = item.media.filter { it.isImage }
-                                val userFiles = item.media.filterNot { it.isImage }
-                                val hasText = item.text.trim().isNotEmpty()
-                                val showBox = hasText || userFiles.isNotEmpty()
-                                val who = store.t(if (item.delegated) "subBotRoleDelegated" else "subBotYou")
-                                val ts = formatShortTime(item.createdAt)
-                                Column(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    if (userImages.isNotEmpty()) {
-                                        UserImageThumbStrip(
-                                            store = store,
-                                            images = userImages,
-                                            alignEnd = false,
-                                            onPreviewMedia = { previewMedia = it },
-                                        )
-                                    }
-                                    if (showBox) {
-                                        Column(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .clip(RoundedCornerShape(12.dp))
-                                                .background(p.s1)
-                                                .padding(12.dp),
-                                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                                        ) {
-                                            Row(
-                                                modifier = Modifier.fillMaxWidth(),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.SpaceBetween,
-                                            ) {
-                                                Row(
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                                ) {
-                                                    Text(
-                                                        text = who,
-                                                        color = p.text2,
-                                                        fontSize = PebbleFont.caption,
-                                                        fontWeight = FontWeight.SemiBold,
-                                                    )
-                                                    if (!item.delegated) {
-                                                        val isRead = item.botReadAt.isNotBlank()
-                                                        val readLabelKey = when {
-                                                            isRead -> "queueSteerRead"
-                                                            item.steered -> "queueSteerUnread"
-                                                            else -> "msgBotUnread"
-                                                        }
-                                                        Row(
-                                                            verticalAlignment = Alignment.CenterVertically,
-                                                            horizontalArrangement = Arrangement.spacedBy(3.dp),
-                                                        ) {
-                                                            if (isRead) {
-                                                                Icon(
-                                                                    painter = painterResource(PebbleIcons.Check),
-                                                                    contentDescription = null,
-                                                                    tint = p.mute,
-                                                                    modifier = Modifier.size(12.dp),
-                                                                )
-                                                            }
-                                                            Text(
-                                                                text = store.t(readLabelKey),
-                                                                color = p.mute,
-                                                                fontSize = PebbleFont.caption,
-                                                            )
-                                                        }
-                                                    }
-                                                }
-                                                if (ts.isNotEmpty()) {
-                                                    Text(text = ts, color = p.mute, fontSize = PebbleFont.caption)
-                                                }
-                                            }
-                                            if (hasText) {
-                                                SelectionContainer {
-                                                    if (userImages.isNotEmpty()) {
-                                                        UserMessageInlineText(
-                                                            store = store,
-                                                            text = item.text,
-                                                            images = userImages,
-                                                            linkColor = subPal.collabInk,
-                                                            onPreviewMedia = { previewMedia = it },
-                                                        )
-                                                    } else {
-                                                        Text(
-                                                            text = item.text,
-                                                            color = p.text,
-                                                            fontSize = PebbleFont.body,
-                                                        )
-                                                    }
-                                                }
-                                            }
-                                            if (userFiles.isNotEmpty()) {
-                                                MediaGrid(
-                                                    store = store,
-                                                    media = userFiles,
-                                                    hideImages = true,
-                                                    onPreviewMedia = { previewMedia = it },
-                                                )
-                                            }
-                                        }
-                                    } else {
-                                        Text(
-                                            text = if (ts.isEmpty()) who else "$who · $ts",
-                                            color = p.mute,
-                                            fontSize = PebbleFont.caption,
-                                        )
-                                    }
+                    items(
+                        count = streamItems.size,
+                        key = { idx -> streamItems[idx].id },
+                        contentType = { idx -> streamItems[idx]::class.simpleName },
+                    ) { idx ->
+                        val item = streamItems[idx]
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(16.dp),
+                        ) {
+                            if (running && idx == subBotLiveIdx) {
+                                renderSubBotLive()
+                            }
+                            val stamp = stampsByIndex.getOrNull(idx)
+                            if (stamp != null) {
+                                Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                                    TagPill(text = stamp, bg = stampBg, fg = p.mute)
                                 }
                             }
-
-                            is SubBotStreamItem.StepsGroup -> {
-                                val open = item.id in expandedSteps
-                                val uniqTools = item.tools.distinct()
-                                val summary = if (uniqTools.isNotEmpty()) {
-                                    store.t(
-                                        "subBotToolsSummary",
-                                        mapOf("n" to item.tools.size, "preview" to uniqTools.take(3).joinToString(", ")),
-                                    )
-                                } else {
-                                    store.t("subBotStepsSummary", mapOf("n" to item.entries.size))
-                                }
-                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    TextButton(
-                                        onClick = {
-                                            expandedSteps = if (open) expandedSteps - item.id else expandedSteps + item.id
-                                        },
-                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
-                                    ) {
-                                        Icon(
-                                            painter = painterResource(if (open) PebbleIcons.ExpandMore else PebbleIcons.ChevronRight),
-                                            contentDescription = null,
-                                            tint = p.mute,
-                                            modifier = Modifier.size(14.dp),
-                                        )
-                                        Spacer(Modifier.size(4.dp))
-                                        Text(
-                                            text = summary,
-                                            color = p.mute,
-                                            fontSize = PebbleFont.caption,
-                                            fontWeight = FontWeight.Medium,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
+                            SubBotStreamItemRow(
+                                store = store,
+                                item = item,
+                                collabInk = subPal.collabInk,
+                                isStepExpanded = item.id in expandedSteps,
+                                isCopied = copiedId == item.id,
+                                onToggleSteps = {
+                                    expandedSteps = if (item.id in expandedSteps) expandedSteps - item.id else expandedSteps + item.id
+                                },
+                                onCopyAssistant = { text ->
+                                    copyToClipboard(context, text)
+                                    copiedId = item.id
+                                    scope.launch {
+                                        delay(1200)
+                                        if (copiedId == item.id) copiedId = null
                                     }
-                                    if (open) {
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .height(IntrinsicSize.Min)
-                                                .padding(start = 6.dp),
-                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                        ) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .width(2.dp)
-                                                    .fillMaxHeight()
-                                                    .background(p.s2),
-                                            )
-                                            Column(
-                                                modifier = Modifier.weight(1f),
-                                                verticalArrangement = Arrangement.spacedBy(4.dp),
-                                            ) {
-                                                item.entries.forEach { entry ->
-                                                    Row(
-                                                        modifier = Modifier.fillMaxWidth(),
-                                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                                    ) {
-                                                        Text(
-                                                            text = entry.text,
-                                                            color = p.text2,
-                                                            fontSize = PebbleFont.caption,
-                                                            modifier = Modifier.weight(1f),
-                                                        )
-                                                        val ts = formatClockTime(entry.createdAt)
-                                                        if (ts.isNotEmpty()) {
-                                                            Text(
-                                                                text = ts,
-                                                                color = p.mute,
-                                                                fontFamily = MonoFont,
-                                                                fontSize = PebbleFont.caption,
-                                                            )
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-
-                            is SubBotStreamItem.AssistantMsg -> {
-                                Column(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalAlignment = Alignment.Start,
-                                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    if (item.text.isNotEmpty()) {
-                                        MarkdownText(text = item.text)
-                                    }
-                                    if (item.media.isNotEmpty()) {
-                                        MediaGrid(
-                                            store = store,
-                                            media = item.media,
-                                            onPreviewMedia = { previewMedia = it },
-                                        )
-                                    }
-                                    val ts = formatShortTime(item.createdAt)
-                                    if (ts.isNotEmpty() || item.text.isNotEmpty()) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        ) {
-                                            if (ts.isNotEmpty()) {
-                                                Text(text = ts, color = p.mute, fontSize = PebbleFont.caption)
-                                            }
-                                            if (item.text.isNotEmpty()) {
-                                                TextButton(
-                                                    onClick = {
-                                                        copyToClipboard(context, item.text)
-                                                        copiedId = item.id
-                                                        scope.launch {
-                                                            delay(1200)
-                                                            if (copiedId == item.id) copiedId = null
-                                                        }
-                                                    },
-                                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                                                ) {
-                                                    Text(
-                                                        text = store.t(if (copiedId == item.id) "copied" else "copy"),
-                                                        color = p.mute,
-                                                        fontSize = PebbleFont.caption,
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-
-                            is SubBotStreamItem.ErrorItem -> {
-                                StatusTextBanner(item.text)
-                            }
+                                },
+                                onPreviewMedia = { previewMedia = it },
+                            )
                         }
                     }
 
                     if (running && subBotLiveIdx >= streamItems.size) {
-                        renderSubBotLive()
+                        item(key = "subbot_live_tail") {
+                            renderSubBotLive()
+                        }
                     }
 
                     if (matchingApproval != null) {
-                        ApprovalCardView(store = store, approval = matchingApproval, pal = parentPal)
+                        item(key = "subbot_approval_${matchingApproval.id}") {
+                            ApprovalCardView(store = store, approval = matchingApproval, pal = parentPal)
+                        }
                     }
 
                     if (matchingQuestion != null) {
-                        QuestionCardView(store = store, question = matchingQuestion, pal = parentPal)
+                        item(key = "subbot_question_${matchingQuestion.id}") {
+                            QuestionCardView(store = store, question = matchingQuestion, pal = parentPal)
+                        }
                     }
 
                     if (matchingSecret != null) {
-                        SecretRequestCardView(
-                            store = store,
-                            request = matchingSecret,
-                            showTaskOrigin = false,
-                        )
+                        item(key = "subbot_secret_${matchingSecret.id}") {
+                            SecretRequestCardView(
+                                store = store,
+                                request = matchingSecret,
+                                showTaskOrigin = false,
+                            )
+                        }
                     }
 
                     if (matchingTakeover != null) {
+                        item(key = "subbot_takeover_${matchingTakeover.id}") {
                         val reasonText = matchingTakeover.reason.orEmpty().trim()
                         val targetText = StageStateOps.resolveTakeoverTarget(matchingTakeover, task)
                         val cardShape = RoundedCornerShape(16.dp)
@@ -1305,9 +1126,11 @@ internal fun StageTaskView(
                                 }
                             }
                         }
+                        }
                     }
 
                     if (task?.status == "paused_quota") {
+                        item(key = "subbot_paused_quota") {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1330,14 +1153,18 @@ internal fun StageTaskView(
                                 Text(store.t("subBotSwitchModelBtn"), fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold)
                             }
                         }
+                        }
                     } else {
                         val errStr = task?.error.orEmpty()
                         if (errStr.isNotEmpty() && streamItems.none { it is SubBotStreamItem.ErrorItem && it.text == errStr }) {
-                            StatusTextBanner(errStr)
+                            item(key = "subbot_task_error") {
+                                StatusTextBanner(errStr)
+                            }
                         }
                     }
 
                     if (task != null) {
+                        item(key = "subbot_queued_tray") {
                         QueuedTray(
                             store = store,
                             items = task.queuedItems.orEmpty(),
@@ -1368,8 +1195,9 @@ internal fun StageTaskView(
                             },
                             onError = { err = it },
                         )
+                        }
                     }
-                }
+                    }
                 val floatJumpBottom = if (floatComposer) {
                     with(density) { composerHeightPx.toDp() }.coerceAtLeast(112.dp) + 6.dp
                 } else {
@@ -1384,7 +1212,7 @@ internal fun StageTaskView(
                         .padding(end = 16.dp, bottom = floatJumpBottom),
                 ) {
                     FilledTonalIconButton(
-                        onClick = { scope.launch { scrollState.animateScrollTo(scrollState.maxValue) } },
+                        onClick = { scope.launch { scrollToBottom(animated = true) } },
                         shape = CircleShape,
                         colors = IconButtonDefaults.filledTonalIconButtonColors(
                             containerColor = p.card,
@@ -2163,24 +1991,272 @@ private fun parseEventMedia(payload: JsonElement?): List<MessageMedia> {
     }
 }
 
-private fun subBotStampText(index: Int, items: List<SubBotStreamItem>): String? {
-    val curIso = items[index].createdAt ?: return null
-    val curInst = parseIsoInstant(curIso) ?: return null
-    if (index == 0) {
-        return formatStamp(curIso).takeIf { it.isNotEmpty() }
-    }
-    var prevInst: java.time.Instant? = null
-    for (i in (index - 1) downTo 0) {
-        val inst = parseIsoInstant(items[i].createdAt)
-        if (inst != null) {
-            prevInst = inst
-            break
+@Composable
+private fun SubBotStreamItemRow(
+    store: PebbleStore,
+    item: SubBotStreamItem,
+    collabInk: androidx.compose.ui.graphics.Color,
+    isStepExpanded: Boolean,
+    isCopied: Boolean,
+    onToggleSteps: () -> Unit,
+    onCopyAssistant: (String) -> Unit,
+    onPreviewMedia: (MessageMedia) -> Unit,
+) {
+    val p = LocalPalette.current
+    when (item) {
+        is SubBotStreamItem.UserMsg -> {
+            val userImages = item.media.filter { it.isImage }
+            val userFiles = item.media.filterNot { it.isImage }
+            val hasText = item.text.trim().isNotEmpty()
+            val showBox = hasText || userFiles.isNotEmpty()
+            val who = store.t(if (item.delegated) "subBotRoleDelegated" else "subBotYou")
+            val ts = formatShortTime(item.createdAt)
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                if (userImages.isNotEmpty()) {
+                    UserImageThumbStrip(
+                        store = store,
+                        images = userImages,
+                        alignEnd = false,
+                        onPreviewMedia = onPreviewMedia,
+                    )
+                }
+                if (showBox) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(p.s1)
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(
+                                    text = who,
+                                    color = p.text2,
+                                    fontSize = PebbleFont.caption,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                if (!item.delegated) {
+                                    val isRead = item.botReadAt.isNotBlank()
+                                    val readLabelKey = when {
+                                        isRead -> "queueSteerRead"
+                                        item.steered -> "queueSteerUnread"
+                                        else -> "msgBotUnread"
+                                    }
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                    ) {
+                                        if (isRead) {
+                                            Icon(
+                                                painter = painterResource(PebbleIcons.Check),
+                                                contentDescription = null,
+                                                tint = p.mute,
+                                                modifier = Modifier.size(12.dp),
+                                            )
+                                        }
+                                        Text(
+                                            text = store.t(readLabelKey),
+                                            color = p.mute,
+                                            fontSize = PebbleFont.caption,
+                                        )
+                                    }
+                                }
+                            }
+                            if (ts.isNotEmpty()) {
+                                Text(text = ts, color = p.mute, fontSize = PebbleFont.caption)
+                            }
+                        }
+                        if (hasText) {
+                            SelectionContainer {
+                                if (userImages.isNotEmpty()) {
+                                    UserMessageInlineText(
+                                        store = store,
+                                        text = item.text,
+                                        images = userImages,
+                                        linkColor = collabInk,
+                                        onPreviewMedia = onPreviewMedia,
+                                    )
+                                } else {
+                                    Text(
+                                        text = item.text,
+                                        color = p.text,
+                                        fontSize = PebbleFont.body,
+                                    )
+                                }
+                            }
+                        }
+                        if (userFiles.isNotEmpty()) {
+                            MediaGrid(
+                                store = store,
+                                media = userFiles,
+                                hideImages = true,
+                                onPreviewMedia = onPreviewMedia,
+                            )
+                        }
+                    }
+                } else {
+                    Text(
+                        text = if (ts.isEmpty()) who else "$who · $ts",
+                        color = p.mute,
+                        fontSize = PebbleFont.caption,
+                    )
+                }
+            }
+        }
+
+        is SubBotStreamItem.StepsGroup -> {
+            val uniqTools = item.tools.distinct()
+            val summary = if (uniqTools.isNotEmpty()) {
+                store.t(
+                    "subBotToolsSummary",
+                    mapOf("n" to item.tools.size, "preview" to uniqTools.take(3).joinToString(", ")),
+                )
+            } else {
+                store.t("subBotStepsSummary", mapOf("n" to item.entries.size))
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                TextButton(
+                    onClick = onToggleSteps,
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
+                ) {
+                    Icon(
+                        painter = painterResource(if (isStepExpanded) PebbleIcons.ExpandMore else PebbleIcons.ChevronRight),
+                        contentDescription = null,
+                        tint = p.mute,
+                        modifier = Modifier.size(14.dp),
+                    )
+                    Spacer(Modifier.size(4.dp))
+                    Text(
+                        text = summary,
+                        color = p.mute,
+                        fontSize = PebbleFont.caption,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (isStepExpanded) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(IntrinsicSize.Min)
+                            .padding(start = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .width(2.dp)
+                                .fillMaxHeight()
+                                .background(p.s2),
+                        )
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            item.entries.forEach { entry ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Text(
+                                        text = entry.text,
+                                        color = p.text2,
+                                        fontSize = PebbleFont.caption,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    val ts = formatClockTime(entry.createdAt)
+                                    if (ts.isNotEmpty()) {
+                                        Text(
+                                            text = ts,
+                                            color = p.mute,
+                                            fontFamily = MonoFont,
+                                            fontSize = PebbleFont.caption,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        is SubBotStreamItem.AssistantMsg -> {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.Start,
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (item.text.isNotEmpty()) {
+                    MarkdownText(text = item.text)
+                }
+                if (item.media.isNotEmpty()) {
+                    MediaGrid(
+                        store = store,
+                        media = item.media,
+                        onPreviewMedia = onPreviewMedia,
+                    )
+                }
+                val ts = formatShortTime(item.createdAt)
+                if (ts.isNotEmpty() || item.text.isNotEmpty()) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (ts.isNotEmpty()) {
+                            Text(text = ts, color = p.mute, fontSize = PebbleFont.caption)
+                        }
+                        if (item.text.isNotEmpty()) {
+                            TextButton(
+                                onClick = { onCopyAssistant(item.text) },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                            ) {
+                                Text(
+                                    text = store.t(if (isCopied) "copied" else "copy"),
+                                    color = p.mute,
+                                    fontSize = PebbleFont.caption,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        is SubBotStreamItem.ErrorItem -> {
+            StatusTextBanner(item.text)
         }
     }
-    if (prevInst != null && (curInst.epochSecond - prevInst.epochSecond) <= 300L) {
-        return null
+}
+
+private fun computeSubBotStamps(items: List<SubBotStreamItem>): List<String?> {
+    if (items.isEmpty()) return emptyList()
+    val out = ArrayList<String?>(items.size)
+    var prevInst: java.time.Instant? = null
+    for (idx in items.indices) {
+        val curIso = items[idx].createdAt
+        val curInst = if (curIso != null) parseIsoInstant(curIso) else null
+        if (curIso == null || curInst == null) {
+            out.add(null)
+            continue
+        }
+        val show = idx == 0 || prevInst == null || (curInst.epochSecond - prevInst.epochSecond) > 300L
+        prevInst = curInst
+        out.add(if (show) formatStamp(curIso).takeIf { it.isNotEmpty() } else null)
     }
-    return formatStamp(curIso).takeIf { it.isNotEmpty() }
+    return out
 }
 
 private fun buildSubBotStream(

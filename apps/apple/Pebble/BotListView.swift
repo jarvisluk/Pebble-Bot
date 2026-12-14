@@ -1070,7 +1070,6 @@ struct BotListView: View {
 
 struct BotRow: View {
     @Environment(HubStore.self) private var hub
-    @Environment(Router.self) private var router
     @Environment(\.palette) private var p
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     var bot: BotStatus
@@ -1171,8 +1170,8 @@ struct BotRow: View {
         }
         .frame(minHeight: platformIsTouch ? platformMinHitTarget : 0)
         .hubHoverEffect()
-        .onChange(of: router.selected) { _, newId in
-            if newId == bot.id { selectBounce += 1 }
+        .onChange(of: selected) { _, isSelected in
+            if isSelected { selectBounce += 1 }
         }
     }
 }

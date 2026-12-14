@@ -278,24 +278,41 @@ struct StageTaskView: View {
         return items
     }
 
-    private func stampText(at index: Int, in items: [StreamItem]) -> String? {
-        guard let curISO = items[index].createdAt, let curDate = parseISO(curISO) else { return nil }
-        if index == 0 {
-            let lbl = formatStamp(curISO)
-            return lbl.isEmpty ? nil : lbl
-        }
-        var prevDate: Date?
-        for i in stride(from: index - 1, through: 0, by: -1) {
-            if let iso = items[i].createdAt, let d = parseISO(iso) {
-                prevDate = d
-                break
+    private func visibleStampTexts(items: [StreamItem], startIdx: Int) -> [String?] {
+        guard startIdx < items.count else { return [] }
+        var prevDate: Date? = nil
+        if startIdx > 0 {
+            for i in stride(from: startIdx - 1, through: 0, by: -1) {
+                if let iso = items[i].createdAt, let d = parseISO(iso) {
+                    prevDate = d
+                    break
+                }
             }
         }
-        if let prevDate, curDate.timeIntervalSince(prevDate) <= 300 {
-            return nil
+        var stamps: [String?] = []
+        stamps.reserveCapacity(items.count - startIdx)
+        for idx in startIdx..<items.count {
+            guard let curISO = items[idx].createdAt, let curDate = parseISO(curISO) else {
+                stamps.append(nil)
+                continue
+            }
+            let show: Bool
+            if idx == 0 || prevDate == nil {
+                show = true
+            } else if let prevDate {
+                show = curDate.timeIntervalSince(prevDate) > 300
+            } else {
+                show = false
+            }
+            prevDate = curDate
+            if show {
+                let lbl = formatStamp(curISO)
+                stamps.append(lbl.isEmpty ? nil : lbl)
+            } else {
+                stamps.append(nil)
+            }
         }
-        let lbl = formatStamp(curISO)
-        return lbl.isEmpty ? nil : lbl
+        return stamps
     }
 
     var body: some View {
@@ -488,6 +505,7 @@ struct StageTaskView: View {
                             )
                             : items.count
 
+                        let visibleStamps = visibleStampTexts(items: items, startIdx: startIdx)
                         ForEach(Array(visibleItems.enumerated()), id: \.element.id) { offset, item in
                             let idx = startIdx + offset
                             if running && idx == subBotLiveIdx {
@@ -498,7 +516,7 @@ struct StageTaskView: View {
                                     liveStream: liveStream
                                 )
                             }
-                            if let stamp = stampText(at: idx, in: items) {
+                            if let stamp = visibleStamps[offset] {
                                 Text(stamp)
                                     .font(AppFont.font(.caption))
                                     .foregroundStyle(p.mute)
