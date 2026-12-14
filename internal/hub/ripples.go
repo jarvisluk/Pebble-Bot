@@ -140,6 +140,99 @@ func validateRippleAlias(alias string) (string, error) {
 	return norm, nil
 }
 
+func stripMarkdownCodeForMentions(s string) string {
+	if !strings.ContainsAny(s, "`~") {
+		return s
+	}
+	var out strings.Builder
+	out.Grow(len(s))
+	n := len(s)
+	i := 0
+	for i < n {
+		if i == 0 || s[i-1] == '\n' {
+			j := i
+			for j < n && j-i < 3 && s[j] == ' ' {
+				j++
+			}
+			if j < n && (s[j] == '`' || s[j] == '~') {
+				ch := s[j]
+				k := j
+				for k < n && s[k] == ch {
+					k++
+				}
+				fenceLen := k - j
+				if fenceLen >= 3 {
+					eol := strings.IndexByte(s[k:], '\n')
+					if eol < 0 {
+						break
+					}
+					pos := k + eol + 1
+					for pos < n {
+						lineEnd := strings.IndexByte(s[pos:], '\n')
+						var line string
+						nextPos := n
+						if lineEnd >= 0 {
+							line = s[pos : pos+lineEnd]
+							nextPos = pos + lineEnd + 1
+						} else {
+							line = s[pos:]
+						}
+						trimmed := strings.TrimLeft(line, " ")
+						if len(line)-len(trimmed) <= 3 && len(trimmed) >= fenceLen {
+							m := 0
+							for m < len(trimmed) && trimmed[m] == ch {
+								m++
+							}
+							if m >= fenceLen && strings.TrimSpace(trimmed[m:]) == "" {
+								pos = nextPos
+								break
+							}
+						}
+						pos = nextPos
+					}
+					out.WriteByte(' ')
+					i = pos
+					continue
+				}
+			}
+		}
+		if s[i] == '`' {
+			j := i
+			for j < n && s[j] == '`' {
+				j++
+			}
+			ticks := j - i
+			closeStart := -1
+			for p := j; p < n; {
+				if s[p] == '`' {
+					q := p
+					for q < n && s[q] == '`' {
+						q++
+					}
+					if q-p == ticks {
+						closeStart = q
+						break
+					}
+					p = q
+					continue
+				}
+				p++
+			}
+			if closeStart >= 0 {
+				out.WriteByte(' ')
+				i = closeStart
+				continue
+			}
+			out.WriteString(s[i:j])
+			i = j
+			continue
+		}
+		out.WriteByte(s[i])
+		i++
+	}
+	return out.String()
+}
+
 func parseRippleMentions(body string, extra []string) []string {
 	seen := make(map[string]bool)
 	var out []string
@@ -154,7 +247,8 @@ func parseRippleMentions(body string, extra []string) []string {
 	for _, e := range extra {
 		add(e)
 	}
-	for _, match := range rippleMentionRe.FindAllStringSubmatch(body, -1) {
+	cleaned := stripMarkdownCodeForMentions(body)
+	for _, match := range rippleMentionRe.FindAllStringSubmatch(cleaned, -1) {
 		if len(match) >= 2 {
 			add(match[1])
 		}
@@ -264,12 +358,14 @@ func (h *Hub) CreateRipple(ctx context.Context, req RippleCreateRequest) (*state
 	setupCmd := strings.TrimSpace(req.SetupCmd)
 	var repoRoot, targetWorktreePath string
 
-	if projectID == "" && workdir == "" && workspaceID == "" && deviceID == "" && strings.TrimSpace(bot.ProjectTarget) != "" {
-		inheritedProj, inheritedNode := config.ParseProjectTarget(bot.ProjectTarget)
-		if inheritedProj != "" && h.ProjectExists(inheritedProj) {
-			projectID = inheritedProj
-			if inheritedNode != "" {
-				deviceID = inheritedNode
+	if projectID == "" && workdir == "" && workspaceID == "" && deviceID == "" {
+		if effTarget := h.EffectiveBotProjectTarget(bot.ID); effTarget != "" {
+			inheritedProj, inheritedNode := config.ParseProjectTarget(effTarget)
+			if inheritedProj != "" && h.ProjectExists(inheritedProj) {
+				projectID = inheritedProj
+				if inheritedNode != "" {
+					deviceID = inheritedNode
+				}
 			}
 		}
 	}
@@ -1232,9 +1328,9 @@ func formatRippleMemberInitialPrompt(r state.Ripple, alias, role, brief, forkCon
 	parts = append(parts, strings.Join([]string{
 		"Collaboration rules:",
 		fmt.Sprintf("- All team communication happens on the shared Ripple board. Post updates, questions, diff summaries, or review results via `pebble ripple post --id %s --body \"...\"` (and read board history via `pebble ripple read --id %s`).", r.ID, r.ID),
-		"- Mention teammates with `@alias` (for example `@verifier` or `@coordinator`) to wake them. Idle members sleep at zero token cost until mentioned.",
+		"- Mention teammates with bare `@alias` (outside code spans) ONLY when you want to wake them; wrap names in backticks (`` `@alias` ``) or omit `@` when merely referencing them. Idle members sleep at zero token cost until mentioned.",
 		"- Stay strictly within your assigned files/scope; do not silently touch another member's ownership.",
-		"- When your step is complete (or blocked), post a concise report on the board mentioning `@verifier` or `@coordinator` and end your turn to wait for follow-up.",
+		"- When your step is complete (or blocked), post a concise report on the board mentioning `@verifier` or `@coordinator` and end your turn to wait for follow-up. If a board wake-up requires no action or reply, output ONLY `NO_REPLY` to return to sleep silently without posting.",
 	}, "\n"))
 	if role == state.TaskRoleVerifier || role == state.TaskRoleReviewer {
 		targetNote := ""
@@ -2352,7 +2448,7 @@ func (h *Hub) notifyRippleWorkerFailed(task state.BotTask, errMsg string) {
 
 func (h *Hub) maybeAutoPostRippleWorkerOutput(task state.BotTask, output string, turnStartedAt time.Time, turnStartBoardSeq int64) {
 	trimmed := strings.TrimSpace(output)
-	if trimmed == "" || h.store == nil {
+	if trimmed == "" || trimmed == "NO_REPLY" || h.store == nil {
 		return
 	}
 	const pageLimit = 200

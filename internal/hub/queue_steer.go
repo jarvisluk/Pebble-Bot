@@ -873,12 +873,40 @@ func (h *Hub) hydrateTaskQueueState(t *state.BotTask) {
 		t.QueuedItems = nil
 		return
 	}
+	type rippleBoardGroup struct {
+		idx      int
+		minSeq   int64
+		maxSeq   int64
+		count    int
+	}
+	rippleGroups := make(map[string]*rippleBoardGroup)
 	items := make([]state.QueuedItem, 0, len(pending))
 	for _, d := range pending {
 		p := decodeTaskDeliveryPayload(d.PayloadJSON)
 		txt := strings.TrimSpace(p.Text)
 		if txt == "" && strings.HasPrefix(d.Source, "ripple:") && d.BoardSeq > 0 {
+			if grp, ok := rippleGroups[d.Source]; ok {
+				if d.BoardSeq < grp.minSeq {
+					grp.minSeq = d.BoardSeq
+				}
+				if d.BoardSeq > grp.maxSeq {
+					grp.maxSeq = d.BoardSeq
+				}
+				grp.count++
+				label := fmt.Sprintf("Board update #%d..#%d (%d)", grp.minSeq, grp.maxSeq, grp.count)
+				items[grp.idx].ID = d.ID
+				items[grp.idx].Text = label
+				items[grp.idx].Preview = label
+				items[grp.idx].CreatedAt = d.CreatedAt
+				continue
+			}
 			txt = fmt.Sprintf("Board update #%d", d.BoardSeq)
+			rippleGroups[d.Source] = &rippleBoardGroup{
+				idx:    len(items),
+				minSeq: d.BoardSeq,
+				maxSeq: d.BoardSeq,
+				count:  1,
+			}
 		}
 		mode := d.Mode
 		if mode == "" {
