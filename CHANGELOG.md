@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.2.89] - 2026-12-14
+
+### Features
+- **ui**: use hairline pinned divider, smooth drag reorder, and bot groups (`3a01e539`)
+- **regress**: add visual regression collages and before/after comparison sheets (`1a38d762`)
+- **debug**: add global hub diagnostic log pipeline and fix desktop target_offline drops (`47e15045`)
+
+### Bug Fixes
+- **apple**: reflow chat and sub-task scroll content when sidebar or inspector opens (`2caeebd2`)
+- **ui**: eliminate cross-platform animation jank, settings probe stall, and Web create-bot/diaglog bugs (`c5ca04bb`)
+- **hub**: remove task timeouts, recover desktop tasks across hub restart, and shorten read labels (`5b8cba00`)
+- **tasks**: allow steering and queueing messages on active desktop tasks and pin stage task errors (`3d800051`)
+- **chat**: promote user-steered internal replies and show bot read receipts on all user messages (`2d5ac33d`)
+- **i18n**: use shared failed key in Web DiagnosticsLogsModal (`1cab3166`)
+- **web**: mount DiagnosticsLogsModal via portal to avoid settings scroll clipping (`8096b205`)
+
+### Refactoring
+- **chat**: remove pill capsule framing from worklog toggles across all clients (`4b02891a`)
+
+### Maintenance
+- **web**: sync embedded web dist for 0.2.89 [skip release] (`89a32e22`)
+
 ## [v0.2.81] - 2026-12-14
 
 ### Features
