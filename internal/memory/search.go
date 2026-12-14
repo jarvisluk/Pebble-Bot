@@ -194,25 +194,40 @@ func (s *Store) retrieveCandidates(ctx context.Context, opts SearchOpts, query s
 		}
 	}
 
-	uniHits := 0
-	if ftsAnd := buildFTSMatchQuery(query, "AND"); ftsAnd != "" {
-		uniHits = s.runFTSSearch(ctx, "memory_fts_uni", ftsAnd, filterClause, baseArgs, 60, upsert)
-	}
-	if uniHits == 0 {
-		if ftsOr := buildFTSMatchQuery(query, "OR"); ftsOr != "" {
-			uniHits = s.runFTSSearch(ctx, "memory_fts_uni", ftsOr, filterClause, baseArgs, 60, upsert)
+	if snap, err := s.getOrLoadSearchCache(ctx); err == nil && snap != nil {
+		matcher := newDocFilterMatcher(opts)
+		uniHits := snap.searchUni(query, true, &matcher, 60, upsert)
+		if uniHits == 0 {
+			uniHits = snap.searchUni(query, false, &matcher, 60, upsert)
 		}
-	}
-
-	triThreshold := max(opts.Limit*2, 20)
-	if queryNeedsTrigram(query) || uniHits < triThreshold {
-		if triQ := buildTrigramMatchQuery(query); triQ != "" {
-			s.runFTSSearch(ctx, "memory_fts_tri", triQ, filterClause, baseArgs, 60, upsert)
+		triThreshold := max(opts.Limit*2, 20)
+		if queryNeedsTrigram(query) || uniHits < triThreshold {
+			snap.searchTri(query, &matcher, 60, upsert)
 		}
-	}
+		if hasShortToken(query) || len(cands) == 0 {
+			snap.searchLike(query, &matcher, 60, upsert)
+		}
+	} else {
+		uniHits := 0
+		if ftsAnd := buildFTSMatchQuery(query, "AND"); ftsAnd != "" {
+			uniHits = s.runFTSSearch(ctx, "memory_fts_uni", ftsAnd, filterClause, baseArgs, 60, upsert)
+		}
+		if uniHits == 0 {
+			if ftsOr := buildFTSMatchQuery(query, "OR"); ftsOr != "" {
+				uniHits = s.runFTSSearch(ctx, "memory_fts_uni", ftsOr, filterClause, baseArgs, 60, upsert)
+			}
+		}
 
-	if hasShortToken(query) || len(cands) == 0 {
-		s.runLikeSearch(ctx, query, filterClause, baseArgs, 60, upsert)
+		triThreshold := max(opts.Limit*2, 20)
+		if queryNeedsTrigram(query) || uniHits < triThreshold {
+			if triQ := buildTrigramMatchQuery(query); triQ != "" {
+				s.runFTSSearch(ctx, "memory_fts_tri", triQ, filterClause, baseArgs, 60, upsert)
+			}
+		}
+
+		if hasShortToken(query) || len(cands) == 0 {
+			s.runLikeSearch(ctx, query, filterClause, baseArgs, 60, upsert)
+		}
 	}
 
 	vecActive := false
@@ -604,8 +619,27 @@ func (s *Store) runVectorScan(
 }
 
 func (s *Store) hydrateRankedCandidates(ctx context.Context, ranked []*searchCandidate) {
+	if len(ranked) == 0 {
+		return
+	}
+	s.vecCacheMu.RLock()
+	snap := s.searchCache
+	s.vecCacheMu.RUnlock()
+	if snap != nil {
+		snap.hydrateCandidates(ranked)
+		allDone := true
+		for _, c := range ranked {
+			if c != nil && c.docID != "" && (!c.hydrated || (c.bestChunkID != "" && c.bestChunk == "")) {
+				allDone = false
+				break
+			}
+		}
+		if allDone {
+			return
+		}
+	}
 	rdb := s.readerDB()
-	if rdb == nil || len(ranked) == 0 {
+	if rdb == nil {
 		return
 	}
 	byDoc := make(map[string]*searchCandidate, len(ranked))

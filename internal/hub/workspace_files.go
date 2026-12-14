@@ -192,7 +192,55 @@ func resolveWorkspacePathForDir(ws, relPath string) (absPath, cleanRel string, i
 	}
 
 	if cleanRel == "" {
+		if wsReal, ok := resolveCachedRootReal(ws); ok {
+			return wsReal, "", false, nil
+		}
 		return evalSymlinksOrClean(ws), "", false, nil
+	}
+
+	if isSharedRel(cleanRel) {
+		sharedDir := filepath.Join(ws, "_shared")
+		if sharedReal, ok := resolveCachedRootReal(sharedDir); ok && sharedReal != "" {
+			subRel := strings.TrimPrefix(cleanRel, "_shared")
+			subRel = strings.TrimPrefix(subRel, "/")
+			if resolved, fastOK, fastErr := resolveRelFast(sharedReal, subRel); fastErr != nil {
+				return "", "", false, fastErr
+			} else if fastOK {
+				return resolved, cleanRel, true, nil
+			}
+			candidate := filepath.Join(ws, filepath.FromSlash(cleanRel))
+			resolved, err := filepath.EvalSymlinks(candidate)
+			if err != nil {
+				if errors.Is(err, os.ErrNotExist) {
+					return "", "", false, ErrWorkspaceNotFound
+				}
+				return "", "", false, ErrWorkspacePathBlocked
+			}
+			if !isWithinRoot(sharedReal, resolved) || isResolvedPathSensitive(sharedReal, resolved) {
+				return "", "", false, ErrWorkspacePathBlocked
+			}
+			return resolved, cleanRel, true, nil
+		}
+	} else {
+		if wsReal, ok := resolveCachedRootReal(ws); ok && wsReal != "" {
+			if resolved, fastOK, fastErr := resolveRelFast(wsReal, cleanRel); fastErr != nil {
+				return "", "", false, fastErr
+			} else if fastOK {
+				return resolved, cleanRel, false, nil
+			}
+			candidate := filepath.Join(ws, filepath.FromSlash(cleanRel))
+			resolved, err := filepath.EvalSymlinks(candidate)
+			if err != nil {
+				if errors.Is(err, os.ErrNotExist) {
+					return "", "", false, ErrWorkspaceNotFound
+				}
+				return "", "", false, ErrWorkspacePathBlocked
+			}
+			if !isWithinRoot(wsReal, resolved) || isResolvedPathSensitive(wsReal, resolved) {
+				return "", "", false, ErrWorkspacePathBlocked
+			}
+			return resolved, cleanRel, false, nil
+		}
 	}
 
 	candidate := filepath.Join(ws, filepath.FromSlash(cleanRel))

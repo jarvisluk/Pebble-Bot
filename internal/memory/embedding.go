@@ -415,6 +415,8 @@ func (s *Store) invalidateVecCache() {
 	s.vecCacheGen++
 	s.vecCache = nil
 	s.metaCache = nil
+	s.searchCache = nil
+	s.searchCacheOverflow = false
 	s.vecCacheMu.Unlock()
 }
 

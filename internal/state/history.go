@@ -80,18 +80,28 @@ func (s *Store) SearchHistory(opts HistorySearchOptions) (*HistorySearchResult, 
 		}
 		baseWhere = append(baseWhere, "m.bot_id NOT IN ("+strings.Join(placeholders, ",")+")")
 	}
-	if sid := strings.TrimSpace(opts.SessionID); sid != "" {
-		if rec, ok := s.GetSessionByID(sid); ok && rec.ID != "" {
-			sid = rec.ID
+	resolvedSessionID := strings.TrimSpace(opts.SessionID)
+	if resolvedSessionID != "" {
+		if rec, ok := s.GetSessionByID(resolvedSessionID); ok && rec.ID != "" {
+			resolvedSessionID = rec.ID
 		}
-		baseWhere = append(baseWhere, "m.session_id = ?")
-		baseArgs = append(baseArgs, sid)
 	}
-	if after := strings.TrimSpace(opts.After); after != "" {
+	after := strings.TrimSpace(opts.After)
+	before := strings.TrimSpace(opts.Before)
+
+	if idx, idxErr := s.getOrLoadHistoryIndex(); idxErr == nil && idx != nil {
+		return s.searchHistoryInMemory(idx, query, botFilter, resolvedSessionID, after, before, opts.ExcludedBotIDs, limit, maxChars), nil
+	}
+
+	if resolvedSessionID != "" {
+		baseWhere = append(baseWhere, "m.session_id = ?")
+		baseArgs = append(baseArgs, resolvedSessionID)
+	}
+	if after != "" {
 		baseWhere = append(baseWhere, "m.created_at >= ?")
 		baseArgs = append(baseArgs, after)
 	}
-	if before := strings.TrimSpace(opts.Before); before != "" {
+	if before != "" {
 		baseWhere = append(baseWhere, "m.created_at < ?")
 		baseArgs = append(baseArgs, before)
 	}
