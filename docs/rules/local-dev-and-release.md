@@ -50,7 +50,9 @@
   - **涉及 Go 后端（`cmd/`、`internal/`）、`web/` 或 macOS 端（`apps/apple`）**：若改了 `web/` 先执行 `make web`，再执行 `make build && make app`，完成本机 `Pebble.app` 的覆盖安装，并使用 `open -g` 平滑重启（不抢焦点）；随后**必须同步更新 Mac mini**（执行 `make deploy-mac-mini`，将已签名的 `bin/Pebble.app` 原子同步至 `mac-mini:/Applications/Pebble.app`，保留 `Apple Development` 签名与 TCC 权限并平滑重启，确认其 sidecar 版本号与本机提交一致）；若涉及 Go 后端或 `web/`，还**必须同步更新 `predator` Linux Host**（执行 `make deploy-predator`，交叉编译静态 `linux/amd64` 二进制并原子替换 `predator:/home/acer/srv/pebble/bin/pebble`（局域网不可达时自动回退 Tailscale 别名 `acer`），重启 `pebble.service` 并校验 `/healthz` 与版本号一致）。
   - **涉及 Android 端（`apps/android`）**：重新构建最新全量 Release APK（`make android-native`，不使用 `android-fast`），并通过 `adb install -r` 覆盖安装到已连接的调试真机。
   - **涉及 iOS / iPadOS 端（`apps/apple`）**：编译真机包并通过 `xcrun devicectl device install app` 覆盖安装到已配对/连接的 iOS 真机。当前有效真机目标为新机 **`iPhone Air`** 与 **`Lu’s iPad`**（`iPad Pro 11-inch (M4)`，`00008132-000244400E99001C`）；**跳过已报废坏屏的旧 `Lu’s iPhone`**（`iPhone 15 Pro`，UDID `00008130-000C58C236F0001C`）。
-- **推送 `origin/main` 并驱动自动发版**：完成合并、版本号递增与受影响端重装验证后，执行 `git push origin main` 保持远端同步；当距上次 `v*` tag 的可发布提交达到自动发版阈值（默认 `10` 次，可在仓库 Variables 通过 `AUTO_RELEASE_THRESHOLD` 调整）时，GitHub Actions 会自动提交 `CHANGELOG.md`、打 `vX.Y.Z` tag 并发布多端 GitHub Release（详见 [版本号管理与发版流程](release-and-versioning.md)）。
+- **推送 `origin/main` 并按阈值追踪 CI / 自动发版**：完成合并、版本号递增与受影响端重装验证后，执行 `git push origin main` 保持远端同步，并运行 `make version-plan`（或 `python3 scripts/version.py plan --auto-release-threshold 10 --json`）确认本次是否达到自动发版阈值（默认累计 `10` 次可发布提交触发 `Auto Release` 提交 `CHANGELOG.md`、打 `vX.Y.Z` tag 并发布多端 GitHub Release，详见 [版本号管理与发版流程](release-and-versioning.md)）：
+  - **命中自动发版阈值（`shouldAutoRelease: true`，即第 10 次）或手动发版推送时**：推送后**必须顺带追踪本次提交触发的 GitHub Actions `CI` 与 `Auto Release` / `Release` 工作流**（`gh run list` / `gh run view`）直到确认通过；若本次或累计变更导致 CI / 发版失败，应及时定位修复后再收尾；若为无关外部原因（如 runner 瞬时故障或他人未落地改动），在回复中明确列出失败 run ID 与报错摘要。
+  - **未达自动发版阈值的常规推送**：无需每次阻塞等待远端 GitHub Actions 跑完，但修改 Go / 桌面宿主机 / 构建脚本时建议推送前顺手跑通 `make version-check` 与对应跨平台编译检查，避免把编译错误带入后续发版。
 
 ## 4. 版本号与对外发版流程
 

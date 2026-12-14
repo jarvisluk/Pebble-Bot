@@ -6,7 +6,7 @@
 
 ## 行事规则
 
-- **默认完成后直合 `main`**：除非用户明确说明「等我验收」「先别合」或仅要求样例/方案预览，否则所有功能实现与缺陷修复在完成对应范围的自测、静态门禁与视觉自审后，**直接合并入主仓库 `main` 分支**，按 `docs/rules/local-dev-and-release.md` 完成版本递增、按受影响端换包重装与远端节点同步，并推送 `origin/main`（累计可发布提交达阈值时由 GitHub Actions 自动发布 GitHub Release，详见 `docs/rules/release-and-versioning.md`）。
+- **默认完成后直合 `main`**：除非用户明确说明「等我验收」「先别合」或仅要求样例/方案预览，否则所有功能实现与缺陷修复在完成对应范围的自测、静态门禁与视觉自审后，**直接合并入主仓库 `main` 分支**，按 `docs/rules/local-dev-and-release.md` 完成版本递增、按受影响端换包重装与远端节点同步，并推送 `origin/main`（累计可发布提交达阈值时由 GitHub Actions 自动发布 GitHub Release，详见 `docs/rules/release-and-versioning.md`；推送前运行 `make version-plan` 检查本次是否达到自动发版阈值，**若命中阈值触发自动发版（默认第 10 次）或手动触发发版，须顺带追踪本次 GitHub `CI` 与 `Auto Release` 直到通过**）。
 - **最简实现**：只解决当前明确提出的问题，不为假想需求增加抽象、配置或额外依赖；外部工具已具备的通用能力直接复用其原生 CLI，不在项目内重复自建。
 - **禁止空壳配置与假状态机**：新增的配置项、协议清单或安全/互斥原语（如 `AutoSync`/`IntervalSec`、`ClusterManifest`、`WaitHumanYield`/`ClaimControl`）必须在同一次改动中接入真实生产执行链路并补齐集成或行为测试，禁止留下未被调用的悬空字段或仅被单测覆盖的空壳状态机。
 - **规范与样例先行**：调整视觉方向前先更新 `DESIGN.md` 再改代码；当需求是「样例 / 方案 / 看看效果」时，仅在临时目录制作独立预览，确认后再修改仓库文件。
@@ -27,7 +27,7 @@
 | **Web 前端 UI / 交互**（`web/`） | `make check-web && make check-i18n && make web && make build`；仅对改动涉及的页面/状态做浅/深色 + 宽/窄屏截图并输出画廊报告（仅改 legacy Wails 壳层时加测 Wails 窗口） | 未改动页面不截屏；不强制启动 Android / iOS 模拟器 | `docs/rules/visual-regression.md`、`docs/rules/local-dev-and-release.md` |
 | **原生客户端非 UI 底层改动**（`apps/apple`、`apps/android` 纯网络/隧道/存储/性能/编译优化，零布局与样式变动） | 仅跑受影响端的编译、单测与对应能力验证 | **不做视觉回归、不截屏、不强绑另一端同步** | `docs/rules/local-dev-and-release.md` |
 | **原生客户端 UI / 布局 / 视觉 / 导航**（`apps/apple`、`apps/android`） | Apple & Android 双端同步更新 + 提交前静态门禁（`make check-ui` 含 `check-native`/`check-web`/`check-i18n`，或跑 `make check-native && make check-i18n`）+ 改动部分实机截图自审并输出画廊报告 | 未改动页面不截屏 | `docs/rules/native-clients.md`、`docs/rules/visual-regression.md`、`docs/rules/local-dev-and-release.md` |
-| **合并入 `main` 分支**（默认交付阶段，除非用户要求先验收） | 在主仓库 `main` 分支按**本次实际受影响的端**重编安装包并覆盖安装/平滑重启本机 `Pebble.app`（`open -g`）；涉及 Go/`web/`/macOS 时同步执行 `make deploy-mac-mini` 更新并重启 Mac mini `/Applications/Pebble.app`；涉及 Go/`web/` 时同步执行 `make deploy-predator` 更新并重启 `predator` `pebble.service`；随后推送 `git push origin main` 同步远端并累计自动发版计数 | 未受影响端不重编；纯文档/规则/CI 脚本改动不重装宿主机与远端应用；明确要求等验收的分支不合入 `main` | `docs/rules/local-dev-and-release.md` |
+| **合并入 `main` 分支**（默认交付阶段，除非用户要求先验收） | 在主仓库 `main` 分支按**本次实际受影响的端**重编安装包并覆盖安装/平滑重启本机 `Pebble.app`（`open -g`）；涉及 Go/`web/`/macOS 时同步执行 `make deploy-mac-mini` 更新并重启 Mac mini `/Applications/Pebble.app`；涉及 Go/`web/` 时同步执行 `make deploy-predator` 更新并重启 `predator` `pebble.service`；随后推送 `git push origin main` 同步远端并运行 `make version-plan` 核对累计发版计数——**若本次达到自动发版阈值（`shouldAutoRelease=true`，默认第 10 次可发布提交），须顺带追踪 GitHub `CI` 与 `Auto Release` 至绿灯（失败则排查修复或明确汇报）** | 未受影响端不重编；纯文档/规则/CI 脚本改动不重装宿主机与远端应用；未命中自动发版阈值的常规推送不强制阻塞等待远端 GitHub CI；明确要求等验收的分支不合入 `main` | `docs/rules/local-dev-and-release.md` |
 
 ## 按需参考文档（Reference）
 
