@@ -96,8 +96,6 @@ fun NetworkSettingsTab(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    var tcQRBytes by remember { mutableStateOf<ByteArray?>(null) }
-    var tcQRVersion by remember { mutableIntStateOf(0) }
     var tcTokenIn by remember { mutableStateOf("") }
     var tcTokenVal by remember { mutableStateOf("") }
     var tcTokenShow by remember { mutableStateOf(false) }
@@ -107,8 +105,6 @@ fun NetworkSettingsTab(
     var meshInviteQR by remember { mutableStateOf<ByteArray?>(null) }
     var meshInviteBusy by remember { mutableStateOf(false) }
 
-    var tsQRBytes by remember { mutableStateOf<ByteArray?>(null) }
-    var tsQRVersion by remember { mutableIntStateOf(0) }
     var tsAdvOpen by remember { mutableStateOf(false) }
     var tsHostnameIn by remember { mutableStateOf("") }
     var tsAuthKeyIn by remember { mutableStateOf("") }
@@ -179,19 +175,22 @@ fun NetworkSettingsTab(
         loadAll()
     }
 
-    LaunchedEffect(store.tailcat?.state, store.tailcat?.link, tcQRVersion, store.isConnected) {
-        tcQRBytes = if (store.isConnected && store.tailcat?.state == "ready") {
-            runCatching { store.fetchTailcatQR() }.getOrNull()
-        } else {
-            null
-        }
-    }
-
-    LaunchedEffect(store.hostTailscale?.state, store.hostTailscale?.link, tsQRVersion, store.isConnected) {
-        tsQRBytes = if (store.isConnected && store.hostTailscale?.state == "running") {
-            runCatching { store.fetchHostTailscaleQR() }.getOrNull()
-        } else {
-            null
+    LaunchedEffect(store.tailcat?.state, store.tailcat?.link, store.isConnected) {
+        val inv = meshInvite
+        if (store.isConnected &&
+            store.tailcat?.state == "ready" &&
+            inv != null &&
+            !inv.uri.contains("&tc=") &&
+            !inv.uri.contains("?tc=") &&
+            !meshInviteBusy
+        ) {
+            meshInviteBusy = true
+            runCatching {
+                val created = store.createMeshInvite()
+                meshInvite = created
+                meshInviteQR = store.fetchMeshInviteQR(created)
+            }
+            meshInviteBusy = false
         }
     }
 
@@ -498,7 +497,6 @@ fun NetworkSettingsTab(
                                     tcTokenVal = issued
                                     tcTokenShow = true
                                 }
-                                tcQRVersion += 1
                                 null
                             }
                         } else {
@@ -509,7 +507,6 @@ fun NetworkSettingsTab(
                                 ) {
                                     runOp("tc:toggle", "opFailed") {
                                         store.setTailcat(mapOf("enabled" to false))
-                                        tcQRBytes = null
                                         null
                                     }
                                 },
@@ -520,7 +517,6 @@ fun NetworkSettingsTab(
             }
 
             if (tcState == "ready") {
-                QrImageCard(bytes = tcQRBytes)
                 store.tailcat?.link?.takeIf { it.isNotEmpty() }?.let { link ->
                     CardDivider()
                     PairingLinkBlock(
@@ -609,8 +605,6 @@ fun NetworkSettingsTab(
                                                     tcTokenVal = ""
                                                     tcTokenShow = false
                                                 }
-                                                tcQRVersion += 1
-                                                tsQRVersion += 1
                                                 store.t("tokenResetToast")
                                             }
                                         },
@@ -700,13 +694,11 @@ fun NetworkSettingsTab(
                                     tcTokenVal = issued
                                     tcTokenShow = true
                                 }
-                                tsQRVersion += 1
                                 null
                             }
                         } else {
                             runOp("ts:toggle", "opFailed") {
                                 store.setHostTailscale(mapOf("enabled" to false))
-                                tsQRBytes = null
                                 null
                             }
                         }
@@ -739,7 +731,6 @@ fun NetworkSettingsTab(
             }
 
             if (tsState == "running") {
-                QrImageCard(bytes = tsQRBytes)
                 val dns = store.hostTailscale?.dnsName.orEmpty()
                 val ip = store.hostTailscale?.ip.orEmpty()
                 val hostDesc = dns.ifEmpty { ip }
@@ -765,7 +756,6 @@ fun NetworkSettingsTab(
                                 ) {
                                     runOp("ts:logout", "opFailed") {
                                         store.setHostTailscale(mapOf("logout" to true))
-                                        tsQRBytes = null
                                         null
                                     }
                                 },

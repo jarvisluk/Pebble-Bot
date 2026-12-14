@@ -61,13 +61,11 @@ export const NetworkTab: React.FC<NetworkTabProps> = ({
   const [localClusterRefresh, setLocalClusterRefresh] = useState(0);
   const [tailcat, setTailcat] = useState<TailcatStatus | null>(null);
   const [tailscale, setTailscale] = useState<TailscaleStatus | null>(null);
-  const [tsQrBust, setTsQrBust] = useState(() => Date.now());
   const [tsHostnameIn, setTsHostnameIn] = useState('');
   const [tsControlUrlIn, setTsControlUrlIn] = useState('');
   const [tsAuthKeyIn, setTsAuthKeyIn] = useState('');
   const [tsBusy, setTsBusy] = useState(false);
   const [tsErr, setTsErr] = useState('');
-  const [qrBust, setQrBust] = useState(() => Date.now());
   const [remoteTokenIn, setRemoteTokenIn] = useState('');
   const [remoteTokenVal, setRemoteTokenVal] = useState('');
   const [remoteTokenShow, setRemoteTokenShow] = useState(false);
@@ -148,7 +146,6 @@ export const NetworkTab: React.FC<NetworkTabProps> = ({
   const applyTailcatState = useCallback(
     (tr: TailcatStatus) => {
       setTailcat(tr);
-      if (tr.state === 'ready') setQrBust(Date.now());
       if (tr.apiToken) setRemoteTokenVal(tr.apiToken);
       else if (!tr.hasToken || tr.tokenEnvRef) setRemoteTokenVal('');
       if (remoteTimerRef.current) window.clearTimeout(remoteTimerRef.current);
@@ -166,7 +163,6 @@ export const NetworkTab: React.FC<NetworkTabProps> = ({
   const applyTailscaleState = useCallback(
     (ts: TailscaleStatus) => {
       setTailscale(ts);
-      if (ts.state === 'running') setTsQrBust(Date.now());
       if (ts.hostname !== undefined) setTsHostnameIn((prev) => prev || ts.hostname || '');
       if (ts.controlUrl !== undefined) setTsControlUrlIn((prev) => prev || ts.controlUrl || '');
       if (ts.apiToken) setRemoteTokenVal(ts.apiToken);
@@ -421,20 +417,15 @@ export const NetworkTab: React.FC<NetworkTabProps> = ({
             );
           })()}
         </div>
-        {tailcat?.state === 'ready' && (
-          <>
-            <img id="remoteQR" alt="" src={`/api/tailcat/qr.png?t=${qrBust}`} className="qr-box" />
-            {tailcat.link &&
-              renderPairingLinkBox({
-                boxId: 'remoteLinkFld',
-                codeId: 'remoteLink',
-                copyBtnId: 'remoteCopy',
-                baseLink: tailcat.link,
-                hasToken: !!tailcat.hasToken,
-                envRef: tailcat.tokenEnvRef || '',
-              })}
-          </>
-        )}
+        {tailcat?.state === 'ready' && tailcat.link &&
+          renderPairingLinkBox({
+            boxId: 'remoteLinkFld',
+            codeId: 'remoteLink',
+            copyBtnId: 'remoteCopy',
+            baseLink: tailcat.link,
+            hasToken: !!tailcat.hasToken,
+            envRef: tailcat.tokenEnvRef || '',
+          })}
         {(tailcat?.state === 'disabled' || tailcat?.state === 'error') && !tailcat.hasToken && (
           <div className="fld" id="remoteTokenFld">
             <label dangerouslySetInnerHTML={{ __html: t('accessTokenOptional') }} />
@@ -515,7 +506,6 @@ export const NetworkTab: React.FC<NetworkTabProps> = ({
                             setRemoteTokenShow(false);
                           }
                           applyTailcatState(r);
-                          setTsQrBust(Date.now());
                           onToast(t('tokenResetToast'));
                         },
                       })
@@ -634,7 +624,6 @@ export const NetworkTab: React.FC<NetworkTabProps> = ({
 
         {tailscale?.state === 'running' && (
           <>
-            <img id="tsQR" alt="" src={`/api/tailscale/qr.png?t=${tsQrBust}`} className="qr-box" />
             <div className="row-between">
               <span className="set-card-desc">
                 {(tailscale.dnsName || tailscale.ip) && (

@@ -14,6 +14,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/tailscale/tailcat"
 )
 
 func newMeshOnboardingTestServer(t *testing.T, apiToken string) (*HTTPServer, *hub.Hub) {
@@ -358,5 +360,34 @@ func TestMeshJoinAcceptsAdminBearerTokenForLegacyMigration(t *testing.T) {
 	}
 	if !resp.OK || resp.Bootstrap.Token != "secret-admin-tok" || resp.Bootstrap.MeshLink == "" {
 		t.Fatalf("unexpected bearer join bootstrap: %+v", resp)
+	}
+}
+
+func TestMeshInviteIncludesTailcatAddrFallbackFromReadyLink(t *testing.T) {
+	srv, _ := newMeshOnboardingTestServer(t, "secret-admin-tok")
+	wantTC := string(tailcat.NewPrivateKey().Public.Addr())
+	srv.tailcat.mu.Lock()
+	srv.tailcat.state = "ready"
+	srv.tailcat.link = "tailcat://connect/" + wantTC + "?port=3789"
+	srv.tailcat.mu.Unlock()
+
+	req := httptest.NewRequest(http.MethodPost, "/api/mesh/invites", strings.NewReader(`{"maxUses":2,"ttlSeconds":300}`))
+	req.Host = "127.0.0.1:3789"
+	req.Header.Set("Authorization", "Bearer secret-admin-tok")
+	rec := httptest.NewRecorder()
+	srv.srv.Handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("create invite status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var inv meshInviteRecord
+	if err := json.Unmarshal(rec.Body.Bytes(), &inv); err != nil {
+		t.Fatalf("decode invite: %v", err)
+	}
+	parsed, err := mesh.ParseInviteURI(inv.URI)
+	if err != nil {
+		t.Fatalf("ParseInviteURI(%q): %v", inv.URI, err)
+	}
+	if parsed.Tailcat != wantTC {
+		t.Fatalf("expected invite URI to include tc=%s, got %q (uri=%q)", wantTC, parsed.Tailcat, inv.URI)
 	}
 }

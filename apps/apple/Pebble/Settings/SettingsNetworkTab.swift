@@ -9,14 +9,10 @@ struct SettingsNetworkTab: View {
     @Binding var saved: String
     @Binding var confirm: ConfirmItem?
 
-    @State private var tcQRData: Data?
-    @State private var tcQRVersion = 0
     @State private var tcTokenIn = ""
     @State private var tcTokenVal = ""
     @State private var tcTokenShow = false
 
-    @State private var tsQRData: Data?
-    @State private var tsQRVersion = 0
     @State private var tsAdvOpen = false
     @State private var tsHostnameIn = ""
     @State private var tsAuthKeyIn = ""
@@ -134,19 +130,14 @@ struct SettingsNetworkTab: View {
                 tcTokenShow = false
                 await loadAll()
             }
-            .task(id: "\(hub.tailcat?.state ?? "")|\(hub.tailcat?.link ?? "")|\(tcQRVersion)") {
-                guard hub.tailcat?.state == "ready" else {
-                    tcQRData = nil
-                    return
+            .task(id: "\(hub.tailcat?.state ?? "")|\(hub.tailcat?.link ?? "")") {
+                if hub.tailcat?.state == "ready",
+                   let inv = meshInvite,
+                   !inv.uri.contains("&tc="),
+                   !inv.uri.contains("?tc="),
+                   !meshInviteBusy {
+                    await generateMeshInvite()
                 }
-                tcQRData = try? await hub.fetchTailcatQR()
-            }
-            .task(id: "\(hub.hostTailscale?.state ?? "")|\(hub.hostTailscale?.link ?? "")|\(tsQRVersion)") {
-                guard hub.hostTailscale?.state == "running" else {
-                    tsQRData = nil
-                    return
-                }
-                tsQRData = try? await hub.fetchHostTailscaleQR()
             }
             .task(id: "poll|\(hub.tailcat?.state ?? "")|\(hub.hostTailscale?.state ?? "")") {
                 let tcBusy = hub.tailcat?.state == "connecting"
@@ -448,14 +439,12 @@ struct SettingsNetworkTab: View {
                                         tcTokenVal = issued
                                         tcTokenShow = true
                                     }
-                                    tcQRVersion += 1
                                     return nil
                                 }
                             } else {
                                 confirm = ConfirmItem(title: hub.t("remoteDisableTitle"), message: hub.t("remoteDisableDesc")) {
                                     run("tc:toggle", "opFailed") {
                                         _ = try await hub.setTailcat(["enabled": false])
-                                        tcQRData = nil
                                         return nil
                                     }
                                 }
@@ -478,7 +467,6 @@ struct SettingsNetworkTab: View {
             }
 
             if state == "ready" {
-                qrCardView(tcQRData)
                 if let link = hub.tailcat?.link, !link.isEmpty {
                     pairingLinkBlock(baseLink: link, hasToken: hasTok, envRef: envRef, busyKey: "tc:copyLink")
                 }
@@ -546,8 +534,6 @@ struct SettingsNetworkTab: View {
                                             tcTokenVal = ""
                                             tcTokenShow = false
                                         }
-                                        tcQRVersion += 1
-                                        tsQRVersion += 1
                                         return hub.t("tokenResetToast")
                                     }
                                 }
@@ -606,13 +592,11 @@ struct SettingsNetworkTab: View {
                                         tcTokenVal = issued
                                         tcTokenShow = true
                                     }
-                                    tsQRVersion += 1
                                     return nil
                                 }
                             } else {
                                 run("ts:toggle", "opFailed") {
                                     _ = try await hub.setHostTailscale(["enabled": false])
-                                    tsQRData = nil
                                     return nil
                                 }
                             }
@@ -653,7 +637,6 @@ struct SettingsNetworkTab: View {
             }
 
             if state == "running" {
-                qrCardView(tsQRData)
                 let hostDesc = hub.hostTailscale?.dnsName?.isEmpty == false ? hub.hostTailscale?.dnsName : hub.hostTailscale?.ip
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 8) {
@@ -669,7 +652,6 @@ struct SettingsNetworkTab: View {
                             confirm = ConfirmItem(title: hub.t("tsLogoutTitle"), message: hub.t("tsLogoutDesc")) {
                                 run("ts:logout", "opFailed") {
                                     _ = try await hub.setHostTailscale(["logout": true])
-                                    tsQRData = nil
                                     return nil
                                 }
                             }
@@ -690,7 +672,6 @@ struct SettingsNetworkTab: View {
                             confirm = ConfirmItem(title: hub.t("tsLogoutTitle"), message: hub.t("tsLogoutDesc")) {
                                 run("ts:logout", "opFailed") {
                                     _ = try await hub.setHostTailscale(["logout": true])
-                                    tsQRData = nil
                                     return nil
                                 }
                             }

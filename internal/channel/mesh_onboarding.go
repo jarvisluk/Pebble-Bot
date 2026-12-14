@@ -276,11 +276,34 @@ func (s *HTTPServer) pruneMeshOnboardingLocked(now time.Time) {
 	}
 }
 
+func (s *HTTPServer) effectiveTailcatMeshAddr(mn *mesh.Node) (string, string) {
+	s.tailcat.mu.Lock()
+	tcState := s.tailcat.state
+	tcLink := strings.TrimSpace(s.tailcat.link)
+	s.tailcat.mu.Unlock()
+
+	tcAddr := ""
+	if mn != nil {
+		tcAddr = strings.TrimSpace(mn.AdvertisedTailcatAddr())
+		if tcAddr == "" && tcState == "ready" {
+			s.attachTailcatMeshUnderlay(mn)
+			tcAddr = strings.TrimSpace(mn.AdvertisedTailcatAddr())
+		}
+	}
+	if tcAddr == "" && tcLink != "" {
+		if parsedAddr, _, err := tunnel.ParseLink(tcLink); err == nil {
+			tcAddr = strings.TrimSpace(string(parsedAddr))
+		}
+	}
+	return tcAddr, tcLink
+}
+
 func (s *HTTPServer) buildMeshBootstrapPayload(role string) meshJoinBootstrap {
 	var inviterPeerID, meshLink string
 	var fallbackLinks []string
 	var peersOut []meshBootstrapPeer
 
+	var tcAddr, tcLink string
 	if s.hub != nil {
 		if mn := s.hub.MeshNode(); mn != nil {
 			inviterPeerID = mn.PeerID().String()
@@ -289,7 +312,7 @@ func (s *HTTPServer) buildMeshBootstrapPayload(role string) meshJoinBootstrap {
 			if cfg := s.hub.Config(); cfg != nil && cfg.Mesh != nil {
 				relay = cfg.Mesh.EffectiveRelayAddr()
 			}
-			tcAddr := mn.AdvertisedTailcatAddr()
+			tcAddr, tcLink = s.effectiveTailcatMeshAddr(mn)
 			if len(addrs) > 0 {
 				meshLink = mesh.FormatPeerLinkWithOptions(mn.PeerID(), addrs[0], mesh.PeerLinkOptions{
 					Relay:       relay,
@@ -307,9 +330,11 @@ func (s *HTTPServer) buildMeshBootstrapPayload(role string) meshJoinBootstrap {
 		}
 	}
 
-	s.tailcat.mu.Lock()
-	tcLink := strings.TrimSpace(s.tailcat.link)
-	s.tailcat.mu.Unlock()
+	if tcLink == "" {
+		s.tailcat.mu.Lock()
+		tcLink = strings.TrimSpace(s.tailcat.link)
+		s.tailcat.mu.Unlock()
+	}
 	if tcLink != "" {
 		fallbackLinks = append(fallbackLinks, tcLink)
 	}
@@ -516,10 +541,7 @@ func (s *HTTPServer) handleMeshInvitesCreate(w http.ResponseWriter, r *http.Requ
 	if cfg := s.hub.Config(); cfg != nil && cfg.Mesh != nil {
 		relay = cfg.Mesh.EffectiveRelayAddr()
 	}
-	tcAddr := mn.AdvertisedTailcatAddr()
-	s.tailcat.mu.Lock()
-	tcLink := strings.TrimSpace(s.tailcat.link)
-	s.tailcat.mu.Unlock()
+	tcAddr, tcLink := s.effectiveTailcatMeshAddr(mn)
 
 	invPayload := mesh.InvitePayload{
 		Version:     1,
