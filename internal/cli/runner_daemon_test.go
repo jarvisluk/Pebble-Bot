@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 )
@@ -16,14 +17,22 @@ func TestRunnerDaemonSubprocessSpawnAndUpgradeDrain(t *testing.T) {
 		t.Skip("skipping subprocess build test in short mode")
 	}
 	tmp := t.TempDir()
-	binName := "pebble-test"
-	if runtime.GOOS == "windows" {
-		binName += ".exe"
+	binPath := strings.TrimSpace(os.Getenv("PEBBLE_TEST_BIN"))
+	if binPath != "" {
+		if info, err := os.Stat(binPath); err != nil || info.IsDir() {
+			binPath = ""
+		}
 	}
-	binPath := filepath.Join(tmp, binName)
-	buildCmd := exec.Command("go", "build", "-o", binPath, "../../cmd/pebble")
-	if out, err := buildCmd.CombinedOutput(); err != nil {
-		t.Fatalf("build pebble binary: %v\n%s", err, string(out))
+	if binPath == "" {
+		binName := "pebble-test"
+		if runtime.GOOS == "windows" {
+			binName += ".exe"
+		}
+		binPath = filepath.Join(tmp, binName)
+		buildCmd := exec.Command("go", "build", "-o", binPath, "../../cmd/pebble")
+		if out, err := buildCmd.CombinedOutput(); err != nil {
+			t.Fatalf("build pebble binary: %v\n%s", err, string(out))
+		}
 	}
 
 	stateDir := filepath.Join(tmp, "state")
