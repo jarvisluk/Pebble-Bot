@@ -136,9 +136,65 @@ type activeTaskRun struct {
 	liveTools        []string
 	req              TaskSpawnRequest
 	finishOnce       sync.Once
-	activePauseGroup *harness.TurnTimeoutPauseGroup
-	pendingTakeover  *desktop.TakeoverHandle
-	steer            activeSteerHandle
+	activePauseGroup      *harness.TurnTimeoutPauseGroup
+	pendingTakeover       *desktop.TakeoverHandle
+	steer                 activeSteerHandle
+	pendingSteerEventSeqs []int64
+}
+
+func (r *activeTaskRun) addPendingSteerEvent(seq int64) {
+	if r == nil || seq <= 0 {
+		return
+	}
+	r.mu.Lock()
+	r.pendingSteerEventSeqs = append(r.pendingSteerEventSeqs, seq)
+	r.mu.Unlock()
+}
+
+func (r *activeTaskRun) takePendingSteerEvents() []int64 {
+	if r == nil {
+		return nil
+	}
+	r.mu.Lock()
+	if len(r.pendingSteerEventSeqs) == 0 {
+		r.mu.Unlock()
+		return nil
+	}
+	out := r.pendingSteerEventSeqs
+	r.pendingSteerEventSeqs = nil
+	r.mu.Unlock()
+	return out
+}
+
+func (r *activeTaskRun) clearPendingSteerEvents() {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	r.pendingSteerEventSeqs = nil
+	r.mu.Unlock()
+}
+
+func (h *Hub) markTaskSteeredRead(task *state.BotTask, run *activeTaskRun) {
+	if h == nil || task == nil || run == nil || h.store == nil {
+		return
+	}
+	seqs := run.takePendingSteerEvents()
+	if len(seqs) == 0 {
+		return
+	}
+	readAt := h.now().UTC().Format(state.FixedWidthUTCFormat)
+	updated, err := h.store.MarkBotTaskEventsBotRead(task.ID, seqs, readAt)
+	if err != nil || len(updated) == 0 {
+		return
+	}
+	for _, ev := range updated {
+		h.broadcast(Event{
+			Type:    "task_event",
+			BotID:   ev.BotID,
+			Payload: ev,
+		})
+	}
 }
 
 func (r *activeTaskRun) setLiveState(text string, tools []string) {
@@ -1062,6 +1118,9 @@ func (h *Hub) SendToTaskWithReceipt(ctx context.Context, taskID, message string,
 					h.tasksMu.Unlock()
 					if steered, _, _, _ := run.steer.trySteer(ctx, message, atts); steered {
 						ev, _ := h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventMessage, userEventPayload("steer"))
+						if ev.Seq > 0 {
+							run.addPendingSteerEvent(ev.Seq)
+						}
 						h.hydrateTaskLiveState(&task)
 						h.broadcast(Event{
 							Type:    "task_event",
@@ -3854,8 +3913,10 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 
 		streamer := h.newTaskLiveStreamer(task, "")
 		var taskSteerCh <-chan harness.SteerRequest
-		if activeRun := h.lookupTaskRun(task.ID); activeRun != nil {
+		activeRun := h.lookupTaskRun(task.ID)
+		if activeRun != nil {
 			steerAllowed := task.Kind == state.TaskKindWorker && !isComputerUse && !isSlashPrompt(prompt) && harness.SupportsSteer(runner)
+			activeRun.clearPendingSteerEvents()
 			taskSteerCh = activeRun.steer.begin(steerAllowed, sessionID, 0)
 			defer activeRun.steer.end()
 		}
@@ -3911,6 +3972,7 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 					SteerCh:             taskSteerCh,
 					OnText: func(chunk string) {
 						if chunk != "" {
+							h.markTaskSteeredRead(task, activeRun)
 							streamer.AppendText(chunk)
 						}
 						if req.OnText != nil {
@@ -3921,6 +3983,7 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 					OnPermission: onPermission,
 					OnToolUse: func(toolName string) {
 						if toolName != "" {
+							h.markTaskSteeredRead(task, activeRun)
 							streamer.RecordTool(toolName)
 						}
 						if req.OnToolUse != nil {
@@ -3956,6 +4019,7 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 						progressTracker.onText(chunk)
 					}
 					if chunk != "" {
+						h.markTaskSteeredRead(task, activeRun)
 						streamer.AppendText(chunk)
 					}
 					if req.OnText != nil {
@@ -3969,6 +4033,7 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 						progressTracker.onTool(toolName)
 					}
 					if toolName != "" {
+						h.markTaskSteeredRead(task, activeRun)
 						streamer.RecordTool(toolName)
 					}
 					if req.OnToolUse != nil {
@@ -3977,8 +4042,13 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 				},
 			})
 		}
-		if activeRun := h.lookupTaskRun(task.ID); activeRun != nil {
+		if activeRun != nil {
 			activeRun.steer.end()
+			if err == nil {
+				h.markTaskSteeredRead(task, activeRun)
+			} else {
+				activeRun.clearPendingSteerEvents()
+			}
 		}
 		tools := streamer.Close()
 		if res != nil && len(res.Tools) == 0 && len(tools) > 0 {

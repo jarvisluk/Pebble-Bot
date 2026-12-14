@@ -131,21 +131,34 @@ export function appendBoundedTaskChunk(
 
 export function mergeTaskEventsBySeq(prev: BotTaskEvent[], more: BotTaskEvent[]): BotTaskEvent[] {
   if (more.length === 0) return prev;
-  const existing = new Set(prev.map((x) => x.seq));
-  let added = false;
+  const indexBySeq = new Map<number, number>();
+  for (let i = 0; i < prev.length; i += 1) {
+    indexBySeq.set(prev[i].seq, i);
+  }
+  let changed = false;
   let needsSort = false;
   let lastSeq = prev.length > 0 ? prev[prev.length - 1].seq : -Infinity;
   const merged = [...prev];
   for (const ev of more) {
-    if (!existing.has(ev.seq)) {
-      existing.add(ev.seq);
+    const existingIdx = indexBySeq.get(ev.seq);
+    if (existingIdx === undefined) {
+      indexBySeq.set(ev.seq, merged.length);
       if (ev.seq < lastSeq) needsSort = true;
       else lastSeq = ev.seq;
       merged.push(ev);
-      added = true;
+      changed = true;
+    } else {
+      const curPayload = merged[existingIdx].payload as Record<string, unknown> | undefined;
+      const nextPayload = ev.payload as Record<string, unknown> | undefined;
+      const curRead = typeof curPayload?.botReadAt === 'string' ? curPayload.botReadAt : '';
+      const nextRead = typeof nextPayload?.botReadAt === 'string' ? nextPayload.botReadAt : '';
+      if (!curRead && nextRead) {
+        merged[existingIdx] = ev;
+        changed = true;
+      }
     }
   }
-  if (!added) return prev;
+  if (!changed) return prev;
   if (needsSort) {
     merged.sort((a, b) => a.seq - b.seq);
   }

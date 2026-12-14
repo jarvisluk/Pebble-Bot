@@ -77,6 +77,9 @@ type botLane struct {
 	queueHeld         atomic.Bool
 	stopRequested     atomic.Bool
 	steer             activeSteerHandle
+	steerReadMu       sync.Mutex
+	hasPendingSteers  atomic.Bool
+	pendingSteerIDs   []string
 	busy              atomic.Bool
 	directUserTurn    atomic.Bool
 	compacting        atomic.Bool
@@ -179,6 +182,65 @@ func (l *botLane) projectsContextDeltaNeeded(sessionID, harnessKind, runtimeSess
 		return false
 	}
 	return l.projCtxDigest != dig
+}
+
+func (l *botLane) addPendingSteerRead(msgID string) {
+	msgID = strings.TrimSpace(msgID)
+	if l == nil || msgID == "" {
+		return
+	}
+	l.steerReadMu.Lock()
+	l.pendingSteerIDs = append(l.pendingSteerIDs, msgID)
+	l.hasPendingSteers.Store(true)
+	l.steerReadMu.Unlock()
+}
+
+func (l *botLane) takePendingSteerReads() []string {
+	if l == nil || !l.hasPendingSteers.Load() {
+		return nil
+	}
+	l.steerReadMu.Lock()
+	defer l.steerReadMu.Unlock()
+	if len(l.pendingSteerIDs) == 0 {
+		l.hasPendingSteers.Store(false)
+		return nil
+	}
+	out := l.pendingSteerIDs
+	l.pendingSteerIDs = nil
+	l.hasPendingSteers.Store(false)
+	return out
+}
+
+func (l *botLane) clearPendingSteerReads() {
+	if l == nil || !l.hasPendingSteers.Load() {
+		return
+	}
+	l.steerReadMu.Lock()
+	l.pendingSteerIDs = nil
+	l.hasPendingSteers.Store(false)
+	l.steerReadMu.Unlock()
+}
+
+func (h *Hub) markLaneSteeredRead(lane *botLane) {
+	if h == nil || lane == nil || !lane.hasPendingSteers.Load() {
+		return
+	}
+	ids := lane.takePendingSteerReads()
+	if len(ids) == 0 || h.store == nil {
+		return
+	}
+	readAt := h.now().UTC().Format(state.FixedWidthUTCFormat)
+	updated, err := h.store.MarkMessagesBotRead(ids, readAt)
+	if err != nil || len(updated) == 0 {
+		return
+	}
+	for _, msg := range updated {
+		h.broadcast(Event{
+			Type:    "message_updated",
+			BotID:   msg.BotID,
+			Payload: msg,
+		})
+	}
 }
 
 func (l *botLane) beginStop(cause error) {
@@ -1914,6 +1976,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 		}
 
 		steerAllowed := !isAutoCompact && !isSlashPrompt(prompt) && harness.SupportsSteer(runner)
+		lane.clearPendingSteerReads()
 		steerCh := lane.steer.begin(steerAllowed, sess.ID, turnNum)
 		turnAttachments, readOnlyPaths := h.MaterializeAttachmentsForBot(bot.ID, attachments)
 
@@ -1951,6 +2014,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			SteerCh:                  steerCh,
 			OnText: func(chunk string) {
 				if chunk != "" {
+					h.markLaneSteeredRead(lane)
 					h.liveAppendText(lane, chunk)
 				}
 				if opts.OnText != nil {
@@ -1962,6 +2026,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			},
 			OnThought: func(chunk string) {
 				if chunk != "" {
+					h.markLaneSteeredRead(lane)
 					h.liveAppendThought(lane, chunk)
 				}
 			},
@@ -1972,6 +2037,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			OnPermission: onPermission,
 			OnToolUse: func(toolName string) {
 				if toolName != "" {
+					h.markLaneSteeredRead(lane)
 					toolMu.Lock()
 					if toolCounts[toolName] == 0 {
 						toolOrder = append(toolOrder, toolName)
@@ -1989,6 +2055,11 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			turnCtx, runID, state.InFlightOwnerBot, bot.ID, attachMode, bot.Harness, runner, runOpts, 0, progressTracker,
 		)
 		lane.steer.end()
+		if err == nil {
+			h.markLaneSteeredRead(lane)
+		} else {
+			lane.clearPendingSteerReads()
+		}
 		clearPauseGroup()
 
 		lane.turnMu.Lock()

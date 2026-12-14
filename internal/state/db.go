@@ -87,6 +87,8 @@ CREATE TABLE IF NOT EXISTS messages (
   context_tokens     INTEGER NOT NULL DEFAULT 0,
   cache_hit_rate     REAL NOT NULL DEFAULT -1,
   rotation_json      TEXT NOT NULL DEFAULT '',
+  steered            INTEGER NOT NULL DEFAULT 0,
+  bot_read_at        TEXT NOT NULL DEFAULT '',
   created_at         TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_messages_session_turn ON messages(session_id, turn, id);
@@ -1775,6 +1777,7 @@ func scanMessageRow(scanner interface{ Scan(...any) error }) (ChatMessage, error
 	var toolsJSON string
 	var cacheHitRate float64
 	var rotationJSON string
+	var steeredInt int
 	err := scanner.Scan(
 		&m.ID,
 		&m.SessionID,
@@ -1799,11 +1802,14 @@ func scanMessageRow(scanner interface{ Scan(...any) error }) (ChatMessage, error
 		&rotationJSON,
 		&m.ClientMsgID,
 		&m.OriginHost,
+		&steeredInt,
+		&m.BotReadAt,
 		&m.CreatedAt,
 	)
 	if err != nil {
 		return ChatMessage{}, err
 	}
+	m.Steered = steeredInt != 0
 	m.Media = decodeMediaJSON(mediaJSON)
 	m.Stage = decodeStageJSON(stageJSON)
 	m.Card = decodeCardJSON(cardJSON)

@@ -403,6 +403,22 @@ private fun PebbleStore.handleEvent(type: String, p: JsonObject, url: String, to
             syncBotActivityNotification(task.botId, preferredCloneTaskId = task.id)
             syncBackgroundService()
         }
+        "task_event" -> {
+            val ev = runCatching { HubJson.decodeFromJsonElement<BotTaskEvent>(p) }.getOrNull() ?: return
+            if (ev.taskId.isBlank()) return
+            val existing = taskEvents[ev.taskId].orEmpty().toMutableList()
+            val idx = existing.indexOfFirst { it.seq == ev.seq }
+            if (idx >= 0) {
+                existing[idx] = ev
+            } else {
+                existing.add(ev)
+                existing.sortBy { it.seq }
+            }
+            taskEvents[ev.taskId] = existing
+            if (ev.seq > (taskFetchedSeq[ev.taskId] ?: 0L)) {
+                taskFetchedSeq[ev.taskId] = ev.seq
+            }
+        }
         "task_completed" -> {
             val task = runCatching { HubJson.decodeFromJsonElement<BotTask>(p) }.getOrNull() ?: return
             upsertBotTask(task)

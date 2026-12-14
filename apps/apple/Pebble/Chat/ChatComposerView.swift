@@ -185,44 +185,6 @@ struct ChatComposerView: View {
         let showMentionAC = activeMentionRange != nil && !mentions.isEmpty
 
         VStack(spacing: 8) {
-            QueuedTrayView(
-                items: effectiveQueuedItems,
-                queuedCount: effectiveQueuedCount,
-                queueHeld: effectiveQueueHeld,
-                running: isBusy,
-                supportsSteer: effectiveSupportsSteer,
-                accent: pal.accent,
-                accentText: pal.text,
-                onResume: {
-                    if let onCustomResumeQueue {
-                        try await onCustomResumeQueue()
-                    } else {
-                        try await hub.resumeBotQueue(botId)
-                    }
-                },
-                onSteerItem: { itemId in
-                    if let onCustomSteerQueueItem {
-                        try await onCustomSteerQueueItem(itemId)
-                    } else {
-                        _ = try await hub.steerBotQueueItem(botId, itemId: itemId)
-                    }
-                },
-                onEditItem: { itemId, text in
-                    if let onCustomEditQueueItem {
-                        try await onCustomEditQueueItem(itemId, text)
-                    } else {
-                        try await hub.updateBotQueueItem(botId, itemId: itemId, text: text)
-                    }
-                },
-                onDeleteItem: { itemId in
-                    if let onCustomDeleteQueueItem {
-                        try await onCustomDeleteQueueItem(itemId)
-                    } else {
-                        try await hub.deleteBotQueueItem(botId, itemId: itemId)
-                    }
-                },
-                errText: $sendErr
-            )
             if showSlashAC || showMentionAC {
                 ScrollView {
                     LazyVStack(spacing: 2) {

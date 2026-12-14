@@ -225,12 +225,18 @@ export interface BotLiveTurn {
 export type RunningSendMode = 'steer' | 'queue';
 export type AppliedDeliveryMode = 'started' | 'steered' | 'queued' | 'queued_front';
 
+export type QueuedItemKind = 'user' | 'task' | 'bot' | 'routine' | 'ripple' | 'system' | string;
+
 export interface QueuedItem {
   id: number;
   text: string;
+  preview?: string;
+  kind?: QueuedItemKind;
+  editable?: boolean;
   mode: 'queue' | 'queued_front' | string;
   priority: number;
   source?: string;
+  fromBotId?: string;
   createdAt?: string;
   mediaCount?: number;
 }
@@ -451,6 +457,8 @@ export interface ChatMessage {
   cacheWriteTokens?: number;
   cacheHitRate?: number;
   rotation?: ContextRotationRecord;
+  steered?: boolean;
+  botReadAt?: string;
 }
 
 export interface HarnessInfo {

@@ -413,35 +413,6 @@ internal fun BoxScope.ChatComposer(
                 topDock?.invoke()
 
                 val effectiveResume: (suspend () -> Unit) = onResumeQueue ?: { store.resumeBotQueue(botId) }
-                val effectiveSteerItem: (suspend (Long) -> Unit) = onSteerQueueItem ?: { itemId ->
-                    store.steerBotQueueItem(botId, itemId)
-                }
-                val effectiveEditItem: (suspend (Long, String) -> Unit) = onEditQueueItem ?: { itemId, text ->
-                    store.updateBotQueueItem(botId, itemId, text)
-                }
-                val effectiveDeleteItem: (suspend (Long) -> Unit) = onDeleteQueueItem ?: { itemId ->
-                    store.deleteBotQueueItem(botId, itemId)
-                }
-                AnimatedVisibility(
-                    visible = queuedItems.isNotEmpty() || queuedCount > 0 || queueHeld,
-                    enter = fadeIn() + expandVertically(expandFrom = Alignment.Bottom),
-                    exit = fadeOut() + shrinkVertically(shrinkTowards = Alignment.Bottom),
-                ) {
-                    QueuedTray(
-                        store = store,
-                        items = queuedItems,
-                        queuedCount = queuedCount,
-                        queueHeld = queueHeld,
-                        running = running,
-                        supportsSteer = supportsSteer,
-                        pal = pal,
-                        onResume = effectiveResume,
-                        onSteerItem = effectiveSteerItem,
-                        onEditItem = effectiveEditItem,
-                        onDeleteItem = effectiveDeleteItem,
-                        onError = onError,
-                    )
-                }
 
                 AnimatedVisibility(
                     visible = pendingAttachments.isNotEmpty(),

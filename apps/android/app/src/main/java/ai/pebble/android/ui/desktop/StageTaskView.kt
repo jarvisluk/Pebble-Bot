@@ -104,6 +104,7 @@ import ai.pebble.android.data.formatStamp
 import ai.pebble.android.data.parseIsoInstant
 import ai.pebble.android.ui.chat.ApprovalCardView
 import ai.pebble.android.ui.chat.ChatComposer
+import ai.pebble.android.ui.chat.QueuedTray
 import ai.pebble.android.ui.chat.ChatDropOverlay
 import ai.pebble.android.ui.chat.LiveTurnCard
 import ai.pebble.android.ui.chat.MarkdownText
@@ -167,6 +168,8 @@ internal sealed interface SubBotStreamItem {
         val media: List<MessageMedia>,
         override val createdAt: String?,
         val delegated: Boolean,
+        val steered: Boolean = false,
+        val botReadAt: String = "",
     ) : SubBotStreamItem
 
     data class AssistantMsg(
@@ -992,12 +995,25 @@ internal fun StageTaskView(
                                                 verticalAlignment = Alignment.CenterVertically,
                                                 horizontalArrangement = Arrangement.SpaceBetween,
                                             ) {
-                                                Text(
-                                                    text = who,
-                                                    color = p.text2,
-                                                    fontSize = PebbleFont.caption,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                )
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                ) {
+                                                    Text(
+                                                        text = who,
+                                                        color = p.text2,
+                                                        fontSize = PebbleFont.caption,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                    )
+                                                    if (item.steered) {
+                                                        val isRead = item.botReadAt.isNotBlank()
+                                                        Text(
+                                                            text = store.t(if (isRead) "queueSteerRead" else "queueSteerUnread"),
+                                                            color = if (isRead) p.sageInk else p.mute,
+                                                            fontSize = PebbleFont.caption,
+                                                        )
+                                                    }
+                                                }
                                                 if (ts.isNotEmpty()) {
                                                     Text(text = ts, color = p.mute, fontSize = PebbleFont.caption)
                                                 }
@@ -1298,6 +1314,39 @@ internal fun StageTaskView(
                         if (errStr.isNotEmpty() && streamItems.none { it is SubBotStreamItem.ErrorItem && it.text == errStr }) {
                             StatusTextBanner(errStr)
                         }
+                    }
+
+                    if (task != null) {
+                        QueuedTray(
+                            store = store,
+                            items = task.queuedItems.orEmpty(),
+                            queuedCount = task.queued ?: 0,
+                            queueHeld = task.queueHeld == true,
+                            running = running,
+                            supportsSteer = task.supportsSteer == true,
+                            pal = subPal,
+                            inSidebar = inWideStage,
+                            subBotStyle = true,
+                            onResume = {
+                                val updated = store.resumeTaskQueue(task.id)
+                                fallbackTask = updated
+                                refreshEventsIncremental()
+                            },
+                            onSteerItem = { itemId ->
+                                val updated = store.steerTaskQueueItem(task.id, itemId)
+                                fallbackTask = updated
+                                refreshEventsIncremental()
+                            },
+                            onEditItem = { itemId, text ->
+                                val updated = store.updateTaskQueueItem(task.id, itemId, text)
+                                fallbackTask = updated
+                            },
+                            onDeleteItem = { itemId ->
+                                val updated = store.deleteTaskQueueItem(task.id, itemId)
+                                fallbackTask = updated
+                            },
+                            onError = { err = it },
+                        )
                     }
                 }
                 val floatJumpBottom = if (floatComposer) {
@@ -2142,7 +2191,19 @@ private fun buildSubBotStream(
             val media = parseEventMedia(ev.payload)
             if (txt.isEmpty() && media.isEmpty()) continue
             if (role == "user") {
-                items.add(SubBotStreamItem.UserMsg("msg_${ev.seq}", txt, media, ev.createdAt, delegated = false))
+                val isSteered = eventField(ev.payload, "intent") == "steer"
+                val botReadAt = eventField(ev.payload, "botReadAt")?.trim().orEmpty()
+                items.add(
+                    SubBotStreamItem.UserMsg(
+                        id = "msg_${ev.seq}",
+                        text = txt,
+                        media = media,
+                        createdAt = ev.createdAt,
+                        delegated = false,
+                        steered = isSteered,
+                        botReadAt = botReadAt,
+                    ),
+                )
             } else {
                 hasAssistantMsg = true
                 items.add(SubBotStreamItem.AssistantMsg("msg_${ev.seq}", txt, media, ev.createdAt))

@@ -613,11 +613,36 @@ struct LiveTurn: Codable, Hashable {
 struct QueuedItem: Codable, Identifiable, Hashable {
     var id: Int64
     var text: String
+    var preview: String?
+    var kind: String?
+    var editable: Bool?
     var mode: String
     var priority: Int
     var source: String?
+    var fromBotId: String?
     var createdAt: String?
     var mediaCount: Int?
+
+    var resolvedKind: String {
+        let explicit = (kind ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if !explicit.isEmpty { return explicit }
+        if !(fromBotId ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return "bot"
+        }
+        let src = (source ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if src.hasPrefix("bot:") || src.hasPrefix("bot_reply:") { return "bot" }
+        if src == "task" || src.hasPrefix("task:") { return "task" }
+        if src == "ripple" || src.hasPrefix("ripple:") { return "ripple" }
+        if src == "routine" || src.hasPrefix("routine:") { return "routine" }
+        if src == "system" || src.hasPrefix("system:") || src == "card" || src.hasPrefix("card:")
+            || src == "terminal" || src.hasPrefix("terminal:") || src == "webhook" || src == "auto_compact" {
+            return "system"
+        }
+        return "user"
+    }
+
+    var isUserItem: Bool { resolvedKind == "user" }
+    var isEditable: Bool { editable ?? isUserItem }
 }
 
 struct BotStatus: Codable, Identifiable, Hashable {
@@ -777,6 +802,8 @@ struct ChatMessage: Codable, Identifiable, Hashable {
     var cacheWriteTokens: Int?
     var cacheHitRate: Double?
     var rotation: ContextRotationRecord?
+    var steered: Bool? = nil
+    var botReadAt: String? = nil
 
     var body: String { text ?? "" }
 }

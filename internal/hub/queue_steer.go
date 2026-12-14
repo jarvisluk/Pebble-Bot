@@ -29,7 +29,8 @@ const (
 )
 
 var (
-	ErrQueueItemNotFound = errors.New("queued item not found")
+	ErrQueueItemNotFound    = errors.New("queued item not found")
+	ErrQueueItemNotEditable = errors.New("queued item cannot be edited")
 )
 
 type SendReceipt struct {
@@ -227,10 +228,14 @@ func (q *queuedBotJob) toQueuedItem() state.QueuedItem {
 	if txt == "" {
 		txt = strings.TrimSpace(q.job.prompt)
 	}
+	kind, editable := state.ClassifyQueuedItem(q.job.opts.Source, q.job.opts.FromBotID)
+	display := state.FormatQueuedDisplayText(kind, txt)
 	return state.QueuedItem{
 		ID:        q.id,
-		Text:      txt,
-		Preview:   firstLineSummary(txt, 140),
+		Text:      display,
+		Preview:   firstLineSummary(display, 140),
+		Kind:      kind,
+		Editable:  editable,
 		Source:    q.job.opts.Source,
 		FromBotID: q.job.opts.FromBotID,
 		Mode:      q.mode,
@@ -416,6 +421,7 @@ func (h *Hub) persistUserMessageForTurn(botID string, bot config.BotConfig, prom
 			To:        to,
 			Text:      persistedText,
 			Media:     media,
+			Steered:   opts.steered,
 		})
 	}
 	if len(opts.MediaIDs) > 0 {
@@ -471,7 +477,12 @@ func (h *Hub) enqueueOrSteerBot(ctx context.Context, botID, prompt string, opts 
 	if wantsSteer && lane.busy.Load() && !lane.compacting.Load() && !lane.stopRequested.Load() {
 		if h.botSupportsSteer(laneBot) {
 			if steered, sessID, turnNum, _ := lane.steer.trySteer(ctx, prompt, atts); steered {
-				userMsg, _, _ := h.persistUserMessageForTurn(botID, laneBot, prompt, media, opts, sessID, turnNum)
+				steeredOpts := opts
+				steeredOpts.steered = true
+				userMsg, _, internalWakeup := h.persistUserMessageForTurn(botID, laneBot, prompt, media, steeredOpts, sessID, turnNum)
+				if !internalWakeup && userMsg.ID != "" {
+					lane.addPendingSteerRead(userMsg.ID)
+				}
 				h.broadcast(Event{
 					Type:  "turn_steered",
 					BotID: botID,
@@ -718,6 +729,10 @@ func (h *Hub) UpdateBotQueueItem(botID string, itemID int64, text string) (state
 		lane.queueMu.Unlock()
 		return state.QueuedItem{}, ErrQueueItemNotFound
 	}
+	if _, editable := state.ClassifyQueuedItem(target.job.opts.Source, target.job.opts.FromBotID); !editable {
+		lane.queueMu.Unlock()
+		return state.QueuedItem{}, ErrQueueItemNotEditable
+	}
 	target.job.prompt = text
 	if strings.TrimSpace(target.job.opts.displayText) != "" {
 		target.job.opts.displayText = text
@@ -810,7 +825,12 @@ func (h *Hub) SteerBotQueueItem(ctx context.Context, botID string, itemID int64)
 		if target.persisted && h.store != nil {
 			_ = h.store.AckDeliveryByID(target.id)
 		}
-		userMsg, _, _ := h.persistUserMessageForTurn(botID, laneBot, target.job.prompt, target.media, target.job.opts, sessID, turnNum)
+		steeredOpts := target.job.opts
+		steeredOpts.steered = true
+		userMsg, _, internalWakeup := h.persistUserMessageForTurn(botID, laneBot, target.job.prompt, target.media, steeredOpts, sessID, turnNum)
+		if !internalWakeup && userMsg.ID != "" {
+			lane.addPendingSteerRead(userMsg.ID)
+		}
 		h.broadcast(Event{
 			Type:  "turn_steered",
 			BotID: botID,
@@ -912,10 +932,14 @@ func (h *Hub) hydrateTaskQueueState(t *state.BotTask) {
 		if mode == "" {
 			mode = state.DeliveryModeQueue
 		}
+		kind, editable := state.ClassifyQueuedItem(d.Source, "")
+		display := state.FormatQueuedDisplayText(kind, txt)
 		items = append(items, state.QueuedItem{
 			ID:        d.ID,
-			Text:      txt,
-			Preview:   firstLineSummary(txt, 140),
+			Text:      display,
+			Preview:   firstLineSummary(display, 140),
+			Kind:      kind,
+			Editable:  editable,
 			Source:    d.Source,
 			Mode:      mode,
 			Priority:  d.Priority,
@@ -1009,6 +1033,10 @@ func (h *Hub) UpdateTaskQueueItem(taskID string, itemID int64, text string) (*st
 	if !found {
 		return nil, state.QueuedItem{}, ErrQueueItemNotFound
 	}
+	kind, editable := state.ClassifyQueuedItem(cur.Source, "")
+	if !editable {
+		return nil, state.QueuedItem{}, ErrQueueItemNotEditable
+	}
 	p := decodeTaskDeliveryPayload(cur.PayloadJSON)
 	p.Text = text
 	updated, ok2, err := h.store.UpdatePendingDeliveryPayload(state.DeliveryTargetTask, taskID, itemID, encodeTaskDeliveryPayload(p))
@@ -1028,6 +1056,8 @@ func (h *Hub) UpdateTaskQueueItem(taskID string, itemID int64, text string) (*st
 		ID:        updated.ID,
 		Text:      text,
 		Preview:   firstLineSummary(text, 140),
+		Kind:      kind,
+		Editable:  editable,
 		Source:    updated.Source,
 		Mode:      updated.Mode,
 		Priority:  updated.Priority,
@@ -1072,6 +1102,9 @@ func (h *Hub) SteerTaskQueueItem(ctx context.Context, taskID string, itemID int6
 				evPayload["media"] = p.Media
 			}
 			ev, _ := h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventMessage, evPayload)
+			if ev.Seq > 0 {
+				run.addPendingSteerEvent(ev.Seq)
+			}
 			h.hydrateTaskLiveState(&task)
 			h.broadcast(Event{
 				Type:    "task_event",

@@ -156,12 +156,38 @@ data class ContextStatsSummary(
 data class QueuedItem(
     val id: Long,
     val text: String = "",
+    val preview: String? = null,
+    val kind: String? = null,
+    val editable: Boolean? = null,
     val mode: String = "queue",
     val priority: Int = 20,
     val source: String? = null,
+    val fromBotId: String? = null,
     val createdAt: String? = null,
     val mediaCount: Int = 0,
-)
+) {
+    val resolvedKind: String
+        get() {
+            val explicit = kind?.trim()?.lowercase().orEmpty()
+            if (explicit.isNotEmpty()) return explicit
+            if (!fromBotId.isNullOrBlank()) return "bot"
+            val src = source?.trim()?.lowercase().orEmpty()
+            return when {
+                src.startsWith("bot:") || src.startsWith("bot_reply:") -> "bot"
+                src == "task" || src.startsWith("task:") -> "task"
+                src == "ripple" || src.startsWith("ripple:") -> "ripple"
+                src == "routine" || src.startsWith("routine:") -> "routine"
+                src == "system" || src.startsWith("system:") ||
+                    src == "card" || src.startsWith("card:") ||
+                    src == "terminal" || src.startsWith("terminal:") ||
+                    src == "webhook" || src == "auto_compact" -> "system"
+                else -> "user"
+            }
+        }
+
+    val isUserItem: Boolean get() = resolvedKind == "user"
+    val isEditable: Boolean get() = editable ?: isUserItem
+}
 
 @Serializable
 data class BotStatus(
@@ -450,6 +476,8 @@ data class ChatMessage(
     val cacheWriteTokens: Int? = null,
     val cacheHitRate: Double? = null,
     val rotation: ContextRotationRecord? = null,
+    val steered: Boolean? = null,
+    val botReadAt: String? = null,
 ) {
     val body: String get() = text ?: ""
 }

@@ -239,6 +239,9 @@ internal fun findLiveTurnInsertIndex(
                         }
                     }
                     "user" -> {
+                        if (msg.steered == true) {
+                            break
+                        }
                         val strictlyFutureTurn = hasTurn && msgTurn > turn!! && sameSessionStrict(msg)
                         val matchesTurnOrNewer = !hasTurn || msgTurn == 0 || msgTurn >= turn!!
                         val queuedByTime = sameSession(msg) && matchesTurnOrNewer && isAfterLiveStart(msg)
@@ -299,6 +302,7 @@ internal fun ChatMessageList(
     highlightAlpha: () -> Float = { 0f },
     bottomContentPadding: androidx.compose.ui.unit.Dp = 112.dp,
     onLayoutSettled: () -> Unit = {},
+    onQueueError: (String) -> Unit = {},
 ) {
     val p = LocalPalette.current
     val stageTaskIds = remember(timelineEntries) {
@@ -315,7 +319,11 @@ internal fun ChatMessageList(
     val trailingLiveTasks = store.tasks[botId].orEmpty().filter { tk ->
         tk.rippleId.isNullOrBlank() && isSubBotLive(tk.status) && tk.id !in stageTaskIds
     }
-    val messagesIsEmpty = isEmptyMessages && trailingLiveTasks.isEmpty()
+    val queuedItems = bot?.queuedItems.orEmpty()
+    val queuedCount = bot?.queued ?: 0
+    val queueHeld = bot?.queueHeld == true
+    val hasQueued = queuedItems.isNotEmpty() || queuedCount > 0 || queueHeld
+    val messagesIsEmpty = isEmptyMessages && trailingLiveTasks.isEmpty() && !hasQueued
     val highlightColor = p.sel
     fun Modifier.searchFlash(entryId: String): Modifier =
         if (entryId != highlightEntryId) this else drawBehind {
@@ -874,6 +882,28 @@ internal fun ChatMessageList(
                         showTaskOrigin = true,
                         inSidebar = inDesktopSidebar,
                         onOpenStageRef = onOpenStageRef,
+                    )
+                }
+            }
+        }
+
+        if (hasQueued) {
+            item(key = "queued_bubbles") {
+                Box(modifier = Modifier.widthIn(max = ChatThreadMaxWidth).fillMaxWidth()) {
+                    QueuedTray(
+                        store = store,
+                        items = queuedItems,
+                        queuedCount = queuedCount,
+                        queueHeld = queueHeld,
+                        running = bot?.isBusy == true || bot?.compacting == true,
+                        supportsSteer = bot?.supportsSteer == true,
+                        pal = pal,
+                        inSidebar = inDesktopSidebar,
+                        onResume = { store.resumeBotQueue(botId) },
+                        onSteerItem = { itemId -> store.steerBotQueueItem(botId, itemId) },
+                        onEditItem = { itemId, text -> store.updateBotQueueItem(botId, itemId, text) },
+                        onDeleteItem = { itemId -> store.deleteBotQueueItem(botId, itemId) },
+                        onError = onQueueError,
                     )
                 }
             }

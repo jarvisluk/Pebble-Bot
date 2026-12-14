@@ -836,6 +836,20 @@ extension HubStore {
                 flushPendingTaskChunks(for: task.id)
                 upsertBotTask(task)
             }
+        case "task_event":
+            if let ev = decodeAny(p, as: BotTaskEvent.self), !ev.taskId.isEmpty {
+                var existing = taskEvents[ev.taskId] ?? []
+                if let idx = existing.firstIndex(where: { $0.seq == ev.seq }) {
+                    existing[idx] = ev
+                } else {
+                    existing.append(ev)
+                    existing.sort { $0.seq < $1.seq }
+                }
+                taskEvents[ev.taskId] = existing
+                if ev.seq > (taskFetchedMaxSeq[ev.taskId] ?? 0) {
+                    taskFetchedMaxSeq[ev.taskId] = ev.seq
+                }
+            }
         case "task_completed":
             if let task = decodeAny(p, as: BotTask.self) {
                 pendingTaskChunks.removeValue(forKey: task.id)

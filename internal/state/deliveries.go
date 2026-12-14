@@ -23,6 +23,13 @@ const (
 
 	DeliveryModeQueue       = "queue"
 	DeliveryModeQueuedFront = "queued_front"
+
+	QueuedKindUser    = "user"
+	QueuedKindTask    = "task"
+	QueuedKindBot     = "bot"
+	QueuedKindRoutine = "routine"
+	QueuedKindRipple  = "ripple"
+	QueuedKindSystem  = "system"
 )
 
 type AgentDelivery struct {
@@ -44,12 +51,106 @@ type QueuedItem struct {
 	ID        int64          `json:"id"`
 	Text      string         `json:"text"`
 	Preview   string         `json:"preview"`
+	Kind      string         `json:"kind,omitempty"`
+	Editable  bool           `json:"editable"`
 	Source    string         `json:"source,omitempty"`
 	FromBotID string         `json:"fromBotId,omitempty"`
 	Mode      string         `json:"mode"`
 	Priority  int            `json:"priority,omitempty"`
 	Media     []MessageMedia `json:"media,omitempty"`
 	CreatedAt string         `json:"createdAt"`
+}
+
+func ClassifyQueuedItem(source, fromBotID string) (string, bool) {
+	if strings.TrimSpace(fromBotID) != "" {
+		return QueuedKindBot, false
+	}
+	src := strings.ToLower(strings.TrimSpace(source))
+	switch {
+	case strings.HasPrefix(src, "bot:") || strings.HasPrefix(src, "bot_reply:"):
+		return QueuedKindBot, false
+	case src == "task" || strings.HasPrefix(src, "task:"):
+		return QueuedKindTask, false
+	case src == "ripple" || strings.HasPrefix(src, "ripple:"):
+		return QueuedKindRipple, false
+	case src == "routine" || strings.HasPrefix(src, "routine:"):
+		return QueuedKindRoutine, false
+	case src == "system" || strings.HasPrefix(src, "system:") ||
+		src == "card" || strings.HasPrefix(src, "card:") ||
+		src == "terminal" || strings.HasPrefix(src, "terminal:") ||
+		src == "webhook" || src == "auto_compact":
+		return QueuedKindSystem, false
+	default:
+		return QueuedKindUser, true
+	}
+}
+
+func parseBracketTaskHeader(line string) (label string, failed bool, ok bool) {
+	line = strings.TrimSpace(line)
+	var rest string
+	switch {
+	case strings.HasPrefix(line, "[Task completed:"):
+		rest = strings.TrimSpace(strings.TrimPrefix(line, "[Task completed:"))
+	case strings.HasPrefix(line, "[Task failed:"):
+		rest = strings.TrimSpace(strings.TrimPrefix(line, "[Task failed:"))
+		failed = true
+	default:
+		return "", false, false
+	}
+	if strings.HasSuffix(rest, "]") {
+		rest = strings.TrimSpace(strings.TrimSuffix(rest, "]"))
+	}
+	if idx := strings.Index(rest, " (id="); idx > 0 {
+		rest = strings.TrimSpace(rest[:idx])
+	}
+	if rest == "" {
+		return "", failed, false
+	}
+	return rest, failed, true
+}
+
+func FormatQueuedDisplayText(kind, raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	switch kind {
+	case QueuedKindTask:
+		lines := strings.Split(raw, "\n")
+		first := strings.TrimSpace(lines[0])
+		if label, failed, ok := parseBracketTaskHeader(first); ok {
+			if failed {
+				return "Failed: " + label
+			}
+			return label
+		}
+		if strings.HasPrefix(first, "[Coalesced task completions") {
+			var labels []string
+			for _, ln := range lines[1:] {
+				if label, failed, ok := parseBracketTaskHeader(ln); ok {
+					if failed {
+						labels = append(labels, "Failed: "+label)
+					} else {
+						labels = append(labels, label)
+					}
+				}
+			}
+			if len(labels) > 0 {
+				return strings.Join(labels, " · ")
+			}
+		}
+		return raw
+	case QueuedKindBot:
+		lines := strings.SplitN(raw, "\n", 2)
+		if len(lines) == 2 && strings.HasPrefix(strings.TrimSpace(lines[0]), "[Message from bot:") {
+			if body := strings.TrimSpace(lines[1]); body != "" {
+				return body
+			}
+		}
+		return raw
+	default:
+		return raw
+	}
 }
 
 const agentDeliverySelectCols = `

@@ -948,6 +948,9 @@ func findLiveTurnInsertIndex(
                 continue
             }
             if m.role == "user" {
+                if m.steered == true {
+                    break
+                }
                 if mTurn > liveTurnNum && matchesSession(m) {
                     idx -= 1
                     if remainingQueued > 0 { remainingQueued -= 1 }

@@ -170,4 +170,15 @@ func TestQueueSteerAndDefaultRunningSendModeHTTPRoutes(t *testing.T) {
 	if resume.Code != http.StatusOK {
 		t.Fatalf("POST queue resume status=%d body=%s", resume.Code, resume.Body.String())
 	}
+
+	taskWake, err := h.SendAsyncWithReceipt("alpha", "[Task completed: Demo task (id=tsk_http, kind=worker)]\nok", hub.SendOptions{
+		Source: "task:tsk_http",
+	})
+	if err != nil {
+		t.Fatalf("enqueue task wake: %v", err)
+	}
+	forbidEdit := doJSON(http.MethodPatch, "/api/bots/alpha/queue/"+strconv.FormatInt(taskWake.QueueItemID, 10), map[string]any{"text": "modified"})
+	if forbidEdit.Code != http.StatusForbidden {
+		t.Fatalf("PATCH non-editable queue item status=%d body=%s, want 403", forbidEdit.Code, forbidEdit.Body.String())
+	}
 }

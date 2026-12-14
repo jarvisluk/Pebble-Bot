@@ -147,6 +147,9 @@ export function findLiveTurnInsertIndex(
     }
 
     if (msg.role === 'user') {
+      if (msg.steered) {
+        break;
+      }
       if (hasTurn && msgTurn > turn! && matchesSession(msg)) {
         idx -= 1;
         if (remainingQueued > 0) remainingQueued -= 1;
