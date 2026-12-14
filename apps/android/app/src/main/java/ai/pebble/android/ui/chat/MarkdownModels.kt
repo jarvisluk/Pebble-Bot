@@ -54,10 +54,27 @@ object MarkdownParser {
     private val footnoteDefRegex = Regex("^\\[\\^([^\\]]+)]:\\s*")
     private val unsafeBlockHtmlRegex = Regex("<(script|style|iframe|object|embed)\\b[^>]*>[\\s\\S]*?</\\1>|<\\/?(?:script|style|iframe|object|embed)\\b[^>]*>", RegexOption.IGNORE_CASE)
 
+    private const val PARSE_CACHE_MAX = 256
+    private val parseCache = object : LinkedHashMap<String, List<MarkdownBlock>>(PARSE_CACHE_MAX, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<MarkdownBlock>>?): Boolean =
+            size > PARSE_CACHE_MAX
+    }
+
     fun sanitizeHtml(src: String): String = unsafeBlockHtmlRegex.replace(src, "")
 
     fun parse(src: String): List<MarkdownBlock> {
+        synchronized(parseCache) {
+            parseCache[src]?.let { return it }
+        }
         val cleaned = sanitizeHtml(src.replace("\r\n", "\n"))
+        val parsed = parseUncached(cleaned)
+        synchronized(parseCache) {
+            parseCache[src] = parsed
+        }
+        return parsed
+    }
+
+    private fun parseUncached(cleaned: String): List<MarkdownBlock> {
         val out = mutableListOf<MarkdownBlock>()
         val lines = cleaned.split('\n')
         var i = 0

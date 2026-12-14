@@ -59,6 +59,7 @@ private fun mergeInterimFields(
     inText: String?,
     inSegments: List<LiveTurnSegment>?,
     inPlan: LiveTurnPlan?,
+    deltaChunk: String = "",
 ): LiveTurn {
     val normKind = inKind?.trim().orEmpty()
     val normText = inText.orEmpty()
@@ -69,7 +70,11 @@ private fun mergeInterimFields(
     if (inSegSeq > existing.segmentSeq) {
         nextSeq = inSegSeq
         if (normKind.isNotEmpty()) nextKind = normKind
-        nextText = normText
+        nextText = when {
+            normText.isNotEmpty() -> normText
+            nextKind == "prose" && deltaChunk.isNotEmpty() -> deltaChunk.trimStart().take(MAX_LIVE_TEXT_CHARS)
+            else -> ""
+        }
     } else if (inSegSeq == existing.segmentSeq && inSegSeq > 0L) {
         if (normKind.isNotEmpty() && nextKind.isNullOrEmpty()) nextKind = normKind
         val curText = existing.interimText.orEmpty()
@@ -77,11 +82,13 @@ private fun mergeInterimFields(
             nextText = normText
         } else if (normKind == "thought" && normText.isNotEmpty() && normText != curText) {
             nextText = normText
+        } else if (nextKind == "prose" && normText.isEmpty() && deltaChunk.isNotEmpty()) {
+            nextText = (curText + deltaChunk).take(MAX_LIVE_TEXT_CHARS)
         }
-    } else if (existing.segmentSeq == 0L && normText.isNotEmpty()) {
+    } else if (existing.segmentSeq == 0L && (normText.isNotEmpty() || deltaChunk.isNotEmpty())) {
         nextSeq = if (inSegSeq > 0L) inSegSeq else 1L
         nextKind = normKind.ifEmpty { "prose" }
-        nextText = normText
+        nextText = normText.ifEmpty { deltaChunk.trimStart().take(MAX_LIVE_TEXT_CHARS) }
     }
 
     val mergedSegments = mergeLiveSegments(existing.segments, inSegments)
@@ -292,7 +299,7 @@ internal fun reduceTurnChunkEvent(
         )
         val effText = if (!hasInterim && chunk.isNotEmpty()) merged.trim().ifEmpty { null } else inText
         val effKind = if (!hasInterim && chunk.isNotEmpty()) "prose" else inKind
-        mergeInterimFields(base, inSegSeq, effKind, effText, inSegments, null)
+        mergeInterimFields(base, inSegSeq, effKind, effText, inSegments, null, deltaChunk = chunk)
     } else {
         val trimmedChunk = chunk.takeLast(MAX_LIVE_TEXT_CHARS)
         val effText = inText ?: trimmedChunk.trim().ifEmpty { null }

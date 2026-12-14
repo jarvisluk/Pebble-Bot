@@ -207,7 +207,8 @@ function mergeInterimFields(
     segments?: LiveTurnFromStatus['segments'];
     plan?: LiveTurnFromStatus['plan'];
   },
-  fallbackTs: number
+  fallbackTs: number,
+  deltaChunk = ''
 ): {
   segmentSeq: number;
   interimKind: '' | 'prose' | 'thought';
@@ -226,19 +227,20 @@ function mergeInterimFields(
   if (inSegSeq > existing.segmentSeq) {
     segmentSeq = inSegSeq;
     interimKind = inKind || interimKind;
-    interimText = inText;
+    interimText = inText || (interimKind === 'prose' && deltaChunk ? trimText(deltaChunk.trimStart()) : '');
   } else if (inSegSeq === existing.segmentSeq && inSegSeq > 0) {
     if (inKind && !interimKind) interimKind = inKind;
     if (inText.length >= existing.interimText.length && inText !== existing.interimText) {
       interimText = inText;
     } else if (inKind === 'thought' && inText && inText !== existing.interimText) {
-      // Thought summaries can be re-distilled as reasoning progresses within the same segment.
       interimText = inText;
+    } else if (interimKind === 'prose' && !inText && deltaChunk) {
+      interimText = trimText(existing.interimText + deltaChunk);
     }
-  } else if (existing.segmentSeq === 0 && inText) {
+  } else if (existing.segmentSeq === 0 && (inText || deltaChunk)) {
     segmentSeq = inSegSeq || 1;
     interimKind = inKind || 'prose';
-    interimText = inText;
+    interimText = inText || trimText(deltaChunk.trimStart());
   }
 
   const incomingSegments = parseSegments(incoming.segments, fallbackTs);
@@ -518,7 +520,7 @@ export function applyTurnChunkEvent(
     const text = chunk ? trimText(existing.text + chunk) : existing.text;
     const startedAt = existing.startedAt > 0 ? existing.startedAt : toEpochMs(p.startedAt, nowMs);
     const fallbackInterim = !hasInterim && chunk ? { interimText: text.trim(), interimKind: 'prose' } : p;
-    const interim = mergeInterimFields(existing, fallbackInterim, startedAt);
+    const interim = mergeInterimFields(existing, fallbackInterim, startedAt, chunk);
     if (
       text === existing.text &&
       existing.turnId === turnId &&

@@ -724,6 +724,27 @@ struct APIClient {
 
 final class EventStream {
     private var task: Task<Void, Never>?
+    private let cursorLock = NSLock()
+    private var storedBase: String = ""
+    private var storedCursor = SSECursorTracker()
+
+    private func initialCursor(for base: String) -> SSECursorTracker {
+        cursorLock.lock()
+        defer { cursorLock.unlock() }
+        if storedBase != base {
+            storedBase = base
+            storedCursor = SSECursorTracker()
+        }
+        return storedCursor
+    }
+
+    private func persistCursor(_ cursor: SSECursorTracker, for base: String) {
+        cursorLock.lock()
+        if storedBase == base {
+            storedCursor = cursor
+        }
+        cursorLock.unlock()
+    }
 
     func start(base: String, token: String,
                onStatus: @escaping @MainActor (Bool) -> Void,
@@ -731,10 +752,11 @@ final class EventStream {
                onResyncNeeded: (@MainActor () -> Void)? = nil,
                onEvent: @escaping @MainActor (String, [String: Any]) -> Void) {
         stop()
-        task = Task.detached {
+        let seedCursor = initialCursor(for: base)
+        task = Task.detached { [weak self] in
             var delay = 1.0
             var openedCount = 0
-            var cursor = SSECursorTracker()
+            var cursor = seedCursor
             while !Task.isCancelled {
                 do {
                     let lastEventId = cursor.lastEventId
@@ -774,7 +796,7 @@ final class EventStream {
                                 delay = 1
                                 openedCount += 1
                                 await onStatus(true)
-                                if openedCount > 1 {
+                                if openedCount > 1 && lastEventId.isEmpty {
                                     await onResyncNeeded?()
                                 }
                             } else if !dataLines.isEmpty,
@@ -790,6 +812,7 @@ final class EventStream {
                                     payloadEpoch: payloadEpoch,
                                     payloadLatestSeq: payloadLatestSeq
                                 )
+                                self?.persistCursor(cursor, for: base)
                                 await onEvent(event, payload)
                                 if needsResync {
                                     await onResyncNeeded?()

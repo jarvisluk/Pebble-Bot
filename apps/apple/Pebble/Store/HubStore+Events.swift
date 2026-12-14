@@ -179,16 +179,24 @@ extension HubStore {
         liveTurns[botId] = fresh
     }
 
-    private func mergeInterimState(into target: inout LiveTurn, from incoming: LiveTurn) {
+    private func mergeInterimState(into target: inout LiveTurn, from incoming: LiveTurn, deltaChunk: String = "") {
         let curSeq = target.segmentSeq ?? 0
         let inSeq = incoming.segmentSeq ?? 0
         let inKind = (incoming.interimKind ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let inInterim = incoming.interimText ?? ""
+        let maxLiveChars = 64 * 1024
 
         if inSeq > curSeq {
             target.segmentSeq = inSeq
             if !inKind.isEmpty { target.interimKind = inKind }
-            target.interimText = inInterim
+            if !inInterim.isEmpty {
+                target.interimText = inInterim
+            } else if (target.interimKind ?? "") == "prose", !deltaChunk.isEmpty {
+                let startTrimmed = String(deltaChunk.drop(while: { $0.isWhitespace }))
+                target.interimText = startTrimmed.count > maxLiveChars ? String(startTrimmed.prefix(maxLiveChars)) : startTrimmed
+            } else {
+                target.interimText = ""
+            }
         } else if inSeq == curSeq, inSeq > 0 {
             if !inKind.isEmpty && (target.interimKind ?? "").isEmpty {
                 target.interimKind = inKind
@@ -198,11 +206,21 @@ extension HubStore {
                 target.interimText = inInterim
             } else if inKind == "thought" && !inInterim.isEmpty && inInterim != curInterim {
                 target.interimText = inInterim
+            } else if (target.interimKind ?? "") == "prose" && inInterim.isEmpty && !deltaChunk.isEmpty {
+                if curInterim.count < maxLiveChars {
+                    let rem = maxLiveChars - curInterim.count
+                    target.interimText = curInterim + (deltaChunk.count > rem ? String(deltaChunk.prefix(rem)) : deltaChunk)
+                }
             }
-        } else if curSeq == 0, !inInterim.isEmpty {
+        } else if curSeq == 0, (!inInterim.isEmpty || !deltaChunk.isEmpty) {
             target.segmentSeq = inSeq > 0 ? inSeq : 1
             target.interimKind = inKind.isEmpty ? "prose" : inKind
-            target.interimText = inInterim
+            if !inInterim.isEmpty {
+                target.interimText = inInterim
+            } else {
+                let startTrimmed = String(deltaChunk.drop(while: { $0.isWhitespace }))
+                target.interimText = startTrimmed.count > maxLiveChars ? String(startTrimmed.prefix(maxLiveChars)) : startTrimmed
+            }
         }
 
         if let inSegments = incoming.segments, !inSegments.isEmpty {
@@ -446,7 +464,8 @@ extension HubStore {
                     interimKind: fallbackKind,
                     interimText: fallbackInterim,
                     segments: segments
-                )
+                ),
+                deltaChunk: chunk
             )
             liveTurns[bid] = cur
         } else {
@@ -477,9 +496,19 @@ extension HubStore {
         }
     }
 
+    private func appendBoundedTaskStream(_ taskId: String, chunk: String) {
+        let maxTaskStreamChars = 64 * 1024
+        let combined = (taskStreamText[taskId] ?? "") + chunk
+        if combined.count > maxTaskStreamChars {
+            taskStreamText[taskId] = String(combined.suffix(maxTaskStreamChars))
+        } else {
+            taskStreamText[taskId] = combined
+        }
+    }
+
     private func flushPendingTaskChunks(for taskId: String) {
         guard let chunk = pendingTaskChunks.removeValue(forKey: taskId), !chunk.isEmpty else { return }
-        taskStreamText[taskId, default: ""] += chunk
+        appendBoundedTaskStream(taskId, chunk: chunk)
         if pendingTaskChunks.isEmpty {
             taskChunkFlushTask?.cancel()
             taskChunkFlushTask = nil
@@ -493,7 +522,7 @@ extension HubStore {
         let pending = pendingTaskChunks
         pendingTaskChunks.removeAll(keepingCapacity: true)
         for (taskId, chunk) in pending where !chunk.isEmpty {
-            taskStreamText[taskId, default: ""] += chunk
+            appendBoundedTaskStream(taskId, chunk: chunk)
         }
     }
 

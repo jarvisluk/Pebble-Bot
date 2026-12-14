@@ -3,6 +3,7 @@ package ai.pebble.android.ui.chat
 import android.provider.Settings
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -48,6 +49,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -76,6 +78,11 @@ import kotlin.math.pow
 import kotlin.math.sin
 
 internal const val VAPORIZE_DURATION_MS = 600
+internal const val VAPORIZE_SWAP_AT = 0.90f
+internal const val VAPORIZE_BREATH_MS = 90L
+internal const val SETTLE_REVEAL_MS = 440
+internal const val SETTLE_STAGGER_MS = 85L
+private val SettleEasing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
 
 internal data class DepartingInterimSnapshot(
     val key: String,
@@ -125,23 +132,14 @@ private class SplitMix64(private var state: Long) {
     }
 }
 
-private fun buildBubbleDustParticles(seed: Long, count: Int = 260): List<DustParticleSpec> {
+private fun buildBubbleDustParticles(seed: Long, count: Int = 200): List<DustParticleSpec> {
     val rng = SplitMix64(if (seed == 0L) 0x517cc1b727220a95L else seed)
-    val textCount = (count * 0.65f).toInt()
     return List(count) { idx ->
-        val isText = idx < textCount
-        val nx: Float
-        val ny: Float
-        if (isText) {
-            val lineSlot = (idx % 3).toFloat()
-            nx = 0.05f + rng.nextUnit() * 0.88f
-            ny = 0.20f + lineSlot * 0.24f + (rng.nextUnit() - 0.5f) * 0.14f
-        } else {
-            nx = 0.02f + rng.nextUnit() * 0.96f
-            ny = 0.05f + rng.nextUnit() * 0.90f
-        }
+        val lineSlot = (idx % 3).toFloat()
+        val nx = 0.03f + rng.nextUnit() * 0.92f
+        val ny = 0.18f + lineSlot * 0.25f + (rng.nextUnit() - 0.5f) * 0.14f
         val delay = (nx * 0.36f + (rng.nextUnit() - 0.5f) * 0.11f + ny * 0.04f).coerceIn(0f, 0.46f)
-        val speed = (if (isText) 42f else 32f) + rng.nextUnit() * (if (isText) 68f else 52f)
+        val speed = 42f + rng.nextUnit() * 68f
         val angle = -0.30f - rng.nextUnit() * 0.70f
         DustParticleSpec(
             nx = nx,
@@ -151,11 +149,11 @@ private fun buildBubbleDustParticles(seed: Long, count: Int = 260): List<DustPar
             curlFreq = 2.2f + rng.nextUnit() * 4.0f,
             curlAmp = 3.5f + rng.nextUnit() * 8.0f,
             curlPhase = (rng.nextUnit() * PI * 2.0).toFloat(),
-            sizePx = (if (isText) 3.2f else 3.6f) + rng.nextUnit() * 2.8f,
+            sizePx = 3.2f + rng.nextUnit() * 2.6f,
             delay = delay,
             life = 0.45f + rng.nextUnit() * 0.24f,
-            alpha0 = if (isText) 0.68f + rng.nextUnit() * 0.26f else 0.38f + rng.nextUnit() * 0.22f,
-            isTextMote = isText,
+            alpha0 = 0.68f + rng.nextUnit() * 0.26f,
+            isTextMote = true,
         )
     }
 }
@@ -220,6 +218,78 @@ private fun InterimShimmerFooter(text: String, color: Color, reducedMotion: Bool
 }
 
 @Composable
+private fun SettleRevealBox(
+    revealToken: Int,
+    delayMs: Long,
+    reducedMotion: Boolean,
+    content: @Composable () -> Unit,
+) {
+    val density = LocalDensity.current
+    val shiftPx = with(density) { 6.dp.toPx() }
+    val progress = remember(revealToken) { Animatable(if (reducedMotion || revealToken <= 0) 1f else 0f) }
+
+    LaunchedEffect(revealToken, reducedMotion) {
+        if (reducedMotion || revealToken <= 0) {
+            progress.snapTo(1f)
+            return@LaunchedEffect
+        }
+        progress.snapTo(0f)
+        if (delayMs > 0L) delay(delayMs)
+        progress.animateTo(
+            targetValue = 1f,
+            animationSpec = tween(durationMillis = SETTLE_REVEAL_MS, easing = SettleEasing),
+        )
+    }
+
+    val v = progress.value
+    Box(
+        modifier = Modifier.graphicsLayer {
+            alpha = v
+            translationY = (1f - v) * shiftPx
+        },
+    ) {
+        content()
+    }
+}
+
+@Composable
+private fun InterimPlanRow(store: PebbleStore, plan: LiveTurnPlan) {
+    val p = LocalPalette.current
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        Icon(
+            painter = painterResource(PebbleIcons.FormatListBulleted),
+            contentDescription = null,
+            tint = p.mute,
+            modifier = Modifier.size(13.dp),
+        )
+        Text(
+            text = store.t(
+                "planProgress",
+                mapOf("done" to plan.done, "total" to plan.total),
+            ),
+            color = p.text2,
+            fontSize = PebbleFont.caption,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            softWrap = false,
+        )
+        val cur = plan.current?.trim().orEmpty()
+        if (cur.isNotEmpty()) {
+            Text(
+                text = "\u00b7 $cur",
+                color = p.mute,
+                fontSize = PebbleFont.caption,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
 private fun InterimBubbleBody(
     store: PebbleStore,
     kind: String,
@@ -228,66 +298,75 @@ private fun InterimBubbleBody(
     shimmer: String,
     inSidebar: Boolean,
     reducedMotion: Boolean,
+    revealToken: Int = 0,
 ) {
     val p = LocalPalette.current
-    val radius = if (inSidebar) 16.dp else 20.dp
-    val hPad = if (inSidebar) 12.dp else 16.dp
-    val vPad = if (inSidebar) 9.dp else 10.dp
-    val fill = if (inSidebar) p.s1 else p.card
+    val cleanText = text.trim()
+    val isProse = kind == "prose" && cleanText.isNotEmpty()
 
-    Surface(
-        color = fill,
-        shape = RoundedCornerShape(radius),
-    ) {
-        Column(
-            modifier = Modifier.padding(horizontal = hPad, vertical = vPad),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            if (plan != null && plan.total > 0) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+    if (isProse) {
+        val radius = if (inSidebar) 16.dp else 20.dp
+        val hPad = if (inSidebar) 12.dp else 16.dp
+        val vPad = if (inSidebar) 9.dp else 10.dp
+        val fill = if (inSidebar) p.s1 else p.card
+
+        SettleRevealBox(revealToken = revealToken, delayMs = 0L, reducedMotion = reducedMotion) {
+            Surface(
+                color = fill,
+                shape = RoundedCornerShape(radius),
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = hPad, vertical = vPad),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Icon(
-                        painter = painterResource(PebbleIcons.FormatListBulleted),
-                        contentDescription = null,
-                        tint = p.mute,
-                        modifier = Modifier.size(13.dp),
-                    )
-                    Text(
-                        text = store.t(
-                            "planProgress",
-                            mapOf("done" to plan.done, "total" to plan.total),
-                        ),
-                        color = p.text2,
-                        fontSize = PebbleFont.caption,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        softWrap = false,
-                    )
-                    val cur = plan.current?.trim().orEmpty()
-                    if (cur.isNotEmpty()) {
-                        Text(
-                            text = "\u00b7 $cur",
-                            color = p.mute,
-                            fontSize = PebbleFont.caption,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                    if (plan != null && plan.total > 0) {
+                        InterimPlanRow(store = store, plan = plan)
                     }
+                    MarkdownText(text = cleanText)
+                    InterimShimmerFooter(text = shimmer, color = p.mute, reducedMotion = reducedMotion)
                 }
             }
-            val cleanText = text.trim()
-            if (cleanText.isNotEmpty()) {
-                Text(
-                    text = cleanText,
-                    color = if (kind == "prose") p.text else p.text2,
-                    fontSize = PebbleFont.body,
-                    maxLines = 3,
-                    overflow = TextOverflow.Ellipsis,
-                )
+        }
+    } else {
+        val lines = remember(cleanText) {
+            if (cleanText.isEmpty()) {
+                emptyList()
+            } else {
+                cleanText.split('\n').map { it.trim() }.filter { it.isNotEmpty() }.take(3)
             }
-            InterimShimmerFooter(text = shimmer, color = p.mute, reducedMotion = reducedMotion)
+        }
+        val baseOffset = if (plan != null && plan.total > 0) 1 else 0
+        Column(
+            modifier = Modifier.padding(vertical = 2.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            if (plan != null && plan.total > 0) {
+                SettleRevealBox(revealToken = revealToken, delayMs = 0L, reducedMotion = reducedMotion) {
+                    InterimPlanRow(store = store, plan = plan)
+                }
+            }
+            lines.forEachIndexed { idx, line ->
+                SettleRevealBox(
+                    revealToken = revealToken,
+                    delayMs = (idx + baseOffset) * SETTLE_STAGGER_MS,
+                    reducedMotion = reducedMotion,
+                ) {
+                    Text(
+                        text = line,
+                        color = p.text2,
+                        fontSize = PebbleFont.body,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            SettleRevealBox(
+                revealToken = revealToken,
+                delayMs = (lines.size + baseOffset) * SETTLE_STAGGER_MS,
+                reducedMotion = reducedMotion,
+            ) {
+                InterimShimmerFooter(text = shimmer, color = p.mute, reducedMotion = reducedMotion)
+            }
         }
     }
 }
@@ -301,14 +380,15 @@ private fun VaporizingInterimBubble(
     content: @Composable () -> Unit,
 ) {
     val p = LocalPalette.current
-    val isDark = p.card.luminance() < 0.5f
     val progress = remember { Animatable(0f) }
     var active by remember { mutableStateOf(false) }
+    var inBreath by remember { mutableStateOf(false) }
     var particles by remember { mutableStateOf<List<DustParticleSpec>>(emptyList()) }
 
     LaunchedEffect(vaporizeToken) {
         if (vaporizeToken <= 0) return@LaunchedEffect
         active = true
+        inBreath = false
         progress.snapTo(0f)
         if (reducedMotion) {
             progress.animateTo(1f, animationSpec = tween(durationMillis = 160, easing = LinearEasing))
@@ -320,12 +400,16 @@ private fun VaporizingInterimBubble(
         }
         particles = buildBubbleDustParticles(vaporizeToken.toLong() * -7046029254386353131L)
         val swapJob = launch {
-            delay((VAPORIZE_DURATION_MS * 0.78f).toLong())
+            delay((VAPORIZE_DURATION_MS * VAPORIZE_SWAP_AT).toLong())
+            inBreath = true
+            delay(VAPORIZE_BREATH_MS)
+            inBreath = false
             onSwap()
         }
         progress.animateTo(1f, animationSpec = tween(durationMillis = VAPORIZE_DURATION_MS, easing = LinearEasing))
         swapJob.join()
         active = false
+        inBreath = false
         progress.snapTo(0f)
         onFinish()
     }
@@ -335,6 +419,8 @@ private fun VaporizingInterimBubble(
         Box(
             modifier = if (!active) {
                 Modifier
+            } else if (inBreath) {
+                Modifier.graphicsLayer { alpha = 0f }
             } else if (reducedMotion) {
                 Modifier.graphicsLayer { alpha = (1f - pr).coerceIn(0f, 1f) }
             } else {
@@ -367,9 +453,8 @@ private fun VaporizingInterimBubble(
             content()
         }
 
-        if (active && !reducedMotion) {
+        if (active && !inBreath && !reducedMotion) {
             val textColor = p.dustMoteText
-            val surfaceColor = p.dustMoteSurface
             Canvas(modifier = Modifier.matchParentSize()) {
                 val w = size.width
                 val h = size.height
@@ -383,9 +468,8 @@ private fun VaporizingInterimBubble(
                     val y = pt.ny * h + pt.vy * ease + swirl * 0.35f
                     val alpha = (pt.alpha0 * (1f - local * local)).coerceIn(0f, 1f)
                     val sz = pt.sizePx * (1f - local * 0.4f)
-                    val base = if (pt.isTextMote) textColor else surfaceColor
                     drawRect(
-                        color = base.copy(alpha = alpha),
+                        color = textColor.copy(alpha = alpha),
                         topLeft = Offset(x, y),
                         size = Size(sz, sz),
                     )
@@ -431,6 +515,7 @@ internal fun LiveTurnCard(
         )
     }
     var vaporizeToken by remember(resolvedKey) { mutableIntStateOf(0) }
+    var revealToken by remember(resolvedKey) { mutableIntStateOf(1) }
     var isVaporizing by remember(resolvedKey) { mutableStateOf(false) }
 
     val incomingInterim = DisplayedInterimState(
@@ -649,6 +734,7 @@ internal fun LiveTurnCard(
                             text = liveTurn.interimText.orEmpty().trim(),
                             plan = liveTurn.plan,
                         )
+                        revealToken += 1
                     },
                     onFinish = {
                         isVaporizing = false
@@ -671,6 +757,7 @@ internal fun LiveTurnCard(
                         shimmer = shimmerLabel,
                         inSidebar = inSidebar,
                         reducedMotion = reducedMotion,
+                        revealToken = revealToken,
                     )
                 }
             }

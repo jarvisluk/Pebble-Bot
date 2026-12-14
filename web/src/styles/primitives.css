@@ -178,6 +178,10 @@ button.mp:hover { background: var(--s2); color: var(--text); }
 .tab-pane.tab-anim { animation: tabEnter .18s var(--ease-out) both; }
 
 @keyframes rise { from { opacity: 0; transform: translateY(6px); } }
+@keyframes lineSettle {
+  0% { opacity: 0; transform: translateY(6px); filter: blur(2.2px); }
+  100% { opacity: 1; transform: translateY(0); filter: blur(0); }
+}
 @keyframes toastRise {
   from { opacity: 0; transform: translate(-50%, 6px); }
   to { opacity: 1; transform: translate(-50%, 0); }
@@ -211,7 +215,12 @@ button.mp:hover { background: var(--s2); color: var(--text); }
   .view-pane[data-view-state],
   .tab-pane.tab-anim,
   .msg.fresh,
+  .msg.settled-enter,
   .msg.hit-flash,
+  .live-prose-bubble.entering,
+  .interim-thought-plain.entering .settle-line,
+  .interim-thought-plain.entering .interim-task,
+  .interim-thought-plain.entering .interim-foot,
   .to-banner,
   .pop.open,
   .toast,

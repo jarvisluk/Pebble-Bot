@@ -15,6 +15,7 @@ import (
 const (
 	liveTextMaxBytes    = 64 << 10
 	liveInterimMaxBytes = 4 << 10
+	liveProseMaxBytes   = 64 << 10
 	liveStepsMax        = 200
 	liveSegmentsMax     = 40
 	liveChunkFlushBytes = 512
@@ -283,7 +284,7 @@ func (l *LiveTurnStatus) archiveCurrentInterimLocked(nowMs int64) {
 	seg := LiveTurnSegment{
 		Seq:       l.SegmentSeq,
 		Kind:      l.InterimKind,
-		Text:      t,
+		Text:      truncateUTF8(t, liveInterimMaxBytes),
 		CreatedAt: nowMs,
 	}
 	if len(l.Segments) >= liveSegmentsMax {
@@ -415,7 +416,7 @@ func (h *Hub) liveAppendText(lane *botLane, chunk string) {
 			lt.textBuf.WriteString(chunk)
 		}
 	}
-	if rem := liveInterimMaxBytes - lt.activeProseBuf.Len(); rem > 0 {
+	if rem := liveProseMaxBytes - lt.activeProseBuf.Len(); rem > 0 {
 		if len(chunk) > rem {
 			lt.activeProseBuf.WriteString(truncateUTF8(chunk, rem))
 		} else {
@@ -573,11 +574,18 @@ func (h *Hub) takeLiveChunkEventLocked(lane *botLane) *Event {
 	if lt.InterimKind != "" {
 		payload["interimKind"] = lt.InterimKind
 	}
-	interimChanged := lt.SegmentSeq != lt.lastSentInterimSeq ||
-		lt.InterimKind != lt.lastSentInterimKind ||
-		lt.InterimText != lt.lastSentInterimText
+	segOrKindChanged := lt.SegmentSeq != lt.lastSentInterimSeq || lt.InterimKind != lt.lastSentInterimKind
+	interimChanged := segOrKindChanged || lt.InterimText != lt.lastSentInterimText
+	includeInterimText := false
 	if lt.InterimText != "" && interimChanged {
+		if lt.InterimKind == "thought" || segOrKindChanged || len(chunk) == 0 {
+			includeInterimText = true
+		}
+	}
+	if includeInterimText {
 		payload["interimText"] = lt.InterimText
+	}
+	if interimChanged {
 		lt.lastSentInterimSeq = lt.SegmentSeq
 		lt.lastSentInterimKind = lt.InterimKind
 		lt.lastSentInterimText = lt.InterimText
@@ -586,7 +594,7 @@ func (h *Hub) takeLiveChunkEventLocked(lane *botLane) *Event {
 		payload["segments"] = append([]LiveTurnSegment(nil), lt.pendingSegments...)
 		lt.pendingSegments = nil
 	}
-	if len(chunk) == 0 && !interimChanged && payload["segments"] == nil {
+	if len(chunk) == 0 && !includeInterimText && payload["segments"] == nil {
 		return nil
 	}
 	return &Event{
@@ -687,7 +695,7 @@ func liveToolUsePayload(botID, tool string, lt *LiveTurnStatus, deltaSegments []
 	if lt.InterimKind != "" {
 		payload["interimKind"] = lt.InterimKind
 	}
-	if lt.InterimText != "" {
+	if lt.InterimText != "" && (lt.InterimKind == "thought" || len(lt.InterimText) <= liveInterimMaxBytes) {
 		payload["interimText"] = lt.InterimText
 	}
 	if len(deltaSegments) > 0 {

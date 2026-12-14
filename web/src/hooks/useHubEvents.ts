@@ -121,6 +121,7 @@ export function useHubEvents(opts: UseHubEventsOpts) {
   const seenEventMsgIdsRef = useRef<Set<string>>(new Set());
   const authProbeInFlightRef = useRef(false);
   const lastAuthProbeAtRef = useRef(0);
+  const lastEventCursorRef = useRef('');
   const reconnectTimerRef = useRef<number | null>(null);
   const reconnectAttemptRef = useRef(0);
   const pendingHiddenReconnectRef = useRef(false);
@@ -257,7 +258,11 @@ export function useHubEvents(opts: UseHubEventsOpts) {
       if (optsRef.current.sseOnlineRef) optsRef.current.sseOnlineRef.current = false;
       if (optsRef.current.sseGenRef) optsRef.current.sseGenRef.current += 1;
       optsRef.current.invalidateSyncedBots?.();
-      const es = new EventSource(withProtocolQuery('/api/events'));
+      const resumeCursor = lastEventCursorRef.current;
+      const eventsPath = resumeCursor
+        ? `/api/events?since=${encodeURIComponent(resumeCursor)}`
+        : '/api/events';
+      const es = new EventSource(withProtocolQuery(eventsPath));
       optsRef.current.esRef.current = es;
       let openedCount = 0;
       let resyncOnFirstReady = Boolean(connectOpts?.resyncOnFirstReady);
@@ -348,8 +353,11 @@ export function useHubEvents(opts: UseHubEventsOpts) {
         pendingHiddenReconnectRef.current = false;
         openedCount += 1;
         if (optsRef.current.sseOnlineRef) optsRef.current.sseOnlineRef.current = true;
-        if (openedCount > 1 || resyncOnFirstReady) {
-          resyncOnFirstReady = false;
+        const shouldFullResync =
+          (openedCount > 1 && !lastEventCursorRef.current) ||
+          (resyncOnFirstReady && !resumeCursor);
+        resyncOnFirstReady = false;
+        if (shouldFullResync) {
           if (optsRef.current.sseGenRef) optsRef.current.sseGenRef.current += 1;
           optsRef.current.invalidateSyncedBots?.();
           void triggerResync();
@@ -359,13 +367,20 @@ export function useHubEvents(opts: UseHubEventsOpts) {
       es.addEventListener('resync_required', (e) => {
         if (optsRef.current.esRef.current !== es) return;
         const me = e as MessageEvent;
+        if (me.lastEventId) {
+          lastEventCursorRef.current = me.lastEventId;
+        }
         try {
           const parsed = JSON.parse(me.data) as {
             payload?: { epoch?: string; latestSeq?: number; reason?: string };
           };
           const latestSeq = parsed?.payload?.latestSeq;
+          const epoch = parsed?.payload?.epoch;
           if (typeof latestSeq === 'number' && Number.isFinite(latestSeq) && latestSeq >= 0) {
             optsRef.current.lastEventIdRef.current = latestSeq;
+            if (epoch) {
+              lastEventCursorRef.current = `${epoch}:${latestSeq}`;
+            }
           }
         } catch {}
         const cur = optsRef.current;
@@ -386,6 +401,9 @@ export function useHubEvents(opts: UseHubEventsOpts) {
         const me = e as MessageEvent;
         try {
           const parsed = JSON.parse(me.data);
+          if (me.lastEventId) {
+            lastEventCursorRef.current = me.lastEventId;
+          }
           const parsedLastId = parseSseEventSeq(me.lastEventId);
           const rawId = Number.isFinite(parsedLastId) && parsedLastId > 0 ? parsedLastId : parsed?.seq;
           const { nextCursor, regressed } = advanceEventSeqCursor(

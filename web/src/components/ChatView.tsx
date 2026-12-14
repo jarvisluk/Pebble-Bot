@@ -537,6 +537,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
     const sc = scrollRef.current;
     if (!sc || typeof ResizeObserver === 'undefined') return;
     const ro = new ResizeObserver(() => {
+      if (stickToBottomRef.current && Date.now() > suppressAutoBottomUntilRef.current && !jumpingToBottomRef.current) {
+        sc.scrollTop = sc.scrollHeight;
+      }
       handleScrollContainer();
     });
     ro.observe(sc);
@@ -849,10 +852,16 @@ export const ChatView: React.FC<ChatViewProps> = ({
     const sendBotId = activeBot.id;
     const sentMediaIds = [...readyMediaIds];
     const sentAttIds = new Set(readyAttachments.map((a) => a.id));
+    const optimisticCleared = activeBotIdRef.current === sendBotId;
     stickToBottomRef.current = true;
     if (awayBaselineRef.current) {
       awayBaselineRef.current = null;
       setAwayFromBottom(false);
+    }
+    if (optimisticCleared) {
+      setDraft('');
+      setCursorPos(0);
+      setAcDismissed(false);
     }
     setSendingByBot((prev) => ({ ...prev, [sendBotId]: (prev[sendBotId] ?? 0) + 1 }));
     let ok = false;
@@ -875,10 +884,13 @@ export const ChatView: React.FC<ChatViewProps> = ({
         });
       }
     }
-    if (!ok || !mountedRef.current || activeBotIdRef.current !== sendBotId) return;
-    setDraft((cur) => (cur === rawDraft ? '' : cur));
-    setCursorPos(0);
-    setAcDismissed(false);
+    if (!mountedRef.current || activeBotIdRef.current !== sendBotId) return;
+    if (!ok) {
+      if (optimisticCleared) {
+        setDraft((cur) => (cur === '' ? rawDraft : cur));
+      }
+      return;
+    }
     setAttachments((prev) => {
       const kept: PendingAttachment[] = [];
       for (const a of prev) {

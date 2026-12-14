@@ -1304,27 +1304,33 @@ struct ChatView: View {
                     break
                 }
             }
-            heldFinalMsgId = matchedFinal?.id
-            let shimmer = prev.lastTool.isEmpty
-                ? hub.t("thinking")
-                : hub.t("callingTool", ["tool": prev.lastTool])
-            let snapId = "\(prev.turnId)-\(UUID().uuidString)"
-            departingInterim = DepartingInterimSnapshot(
-                id: snapId,
-                kind: prev.kind,
-                text: prev.text,
-                plan: prev.plan,
-                shimmer: shimmer,
-                sessionId: prev.sessionId,
-                turn: prev.turn,
-                startedAt: prev.startedAt
-            )
-            scrollCtl.departingFallbackTask?.cancel()
-            scrollCtl.departingFallbackTask = Task { @MainActor in
-                try? await Task.sleep(for: .milliseconds(750))
-                guard !Task.isCancelled, departingInterim?.id == snapId else { return }
+            if prev.kind == "prose", matchedFinal != nil {
                 heldFinalMsgId = nil
                 departingInterim = nil
+                scrollCtl.departingFallbackTask?.cancel()
+            } else {
+                heldFinalMsgId = matchedFinal?.id
+                let shimmer = prev.lastTool.isEmpty
+                    ? hub.t("thinking")
+                    : hub.t("callingTool", ["tool": prev.lastTool])
+                let snapId = "\(prev.turnId)-\(UUID().uuidString)"
+                departingInterim = DepartingInterimSnapshot(
+                    id: snapId,
+                    kind: prev.kind,
+                    text: prev.text,
+                    plan: prev.plan,
+                    shimmer: shimmer,
+                    sessionId: prev.sessionId,
+                    turn: prev.turn,
+                    startedAt: prev.startedAt
+                )
+                scrollCtl.departingFallbackTask?.cancel()
+                scrollCtl.departingFallbackTask = Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(950))
+                    guard !Task.isCancelled, departingInterim?.id == snapId else { return }
+                    heldFinalMsgId = nil
+                    departingInterim = nil
+                }
             }
         }
         liveInterimBox.value = nil
