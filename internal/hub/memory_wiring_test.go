@@ -506,3 +506,49 @@ func TestMemoryDreamAndFlushRequireDreamModelForAutoRuns(t *testing.T) {
 		t.Fatalf("expected forced dream to run in TextOnly mode, got %+v", last)
 	}
 }
+
+func TestHubDreamCrossBotAutoPromotionAndCandidatePromptInjection(t *testing.T) {
+	capH := &memoryCaptureHarness{
+		dreamOut: `{"summary":"capture global pref","operations":[{"action":"ADD","scope":"global","kind":"preference","title":"Short Status Updates","text":"Keep status updates brief and bulleted."}]}`,
+	}
+	h, _ := newMemoryTestHub(t, capH, []config.BotConfig{
+		{ID: "a", Name: "A", Harness: "memcap"},
+		{ID: "b", Name: "B", Harness: "memcap"},
+	})
+
+	if _, err := h.Send(context.Background(), "a", "please keep status short", SendOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	resA, err := h.RunMemoryDream(context.Background(), "a", true)
+	if err != nil || len(resA) != 1 || resA[0].Applied == nil || resA[0].Applied.Added != 1 || resA[0].Applied.Promoted != 0 {
+		t.Fatalf("expected bot a to queue global candidate, got %+v err=%v", resA, err)
+	}
+
+	if _, err := h.Send(context.Background(), "b", "keep updates brief too", SendOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	resB, err := h.RunMemoryDream(context.Background(), "b", true)
+	if err != nil || len(resB) != 1 || resB[0].Applied == nil || resB[0].Applied.Promoted != 1 {
+		t.Fatalf("expected bot b dream to auto-promote global candidate, got %+v err=%v", resB, err)
+	}
+
+	capH.mu.Lock()
+	var botBDreamPrompt string
+	for _, c := range capH.calls {
+		if c.Ephemeral && c.Bot.ID == "b" && strings.Contains(c.Prompt, "Dream memory consolidation engine") {
+			botBDreamPrompt = c.Prompt
+		}
+	}
+	capH.mu.Unlock()
+	if !strings.Contains(botBDreamPrompt, "Existing Candidate Memories") || !strings.Contains(botBDreamPrompt, "Short Status Updates") {
+		t.Fatalf("expected bot b dream prompt to include existing global candidate:\n%s", botBDreamPrompt)
+	}
+
+	list, err := h.MemorySearch(context.Background(), "", memory.SearchOpts{
+		Scope:  memory.ScopeGlobal,
+		Status: memory.StatusActive,
+	})
+	if err != nil || len(list.Items) != 1 || list.Items[0].Title != "Short Status Updates" {
+		t.Fatalf("expected promoted global preference to be active, got %+v err=%v", list, err)
+	}
+}

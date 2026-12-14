@@ -220,10 +220,15 @@ type Item struct {
 	Snippet       string   `json:"snippet,omitempty"`
 	Why           string   `json:"why,omitempty"`
 	Tags          []string `json:"tags,omitempty"`
-	Status        string   `json:"status,omitempty"`
-	Pin           bool     `json:"pin,omitempty"`
-	Confidence    float64  `json:"confidence,omitempty"`
-	ValidFrom     string   `json:"validFrom,omitempty"`
+	Status           string   `json:"status,omitempty"`
+	Pin              bool     `json:"pin,omitempty"`
+	Explicit         bool     `json:"explicit,omitempty"`
+	Confidence       float64  `json:"confidence,omitempty"`
+	EvidenceCount    int      `json:"evidenceCount,omitempty"`
+	EvidenceBots     []string `json:"evidenceBots,omitempty"`
+	EvidenceSessions []string `json:"evidenceSessions,omitempty"`
+	LastConfirmedAt  string   `json:"lastConfirmedAt,omitempty"`
+	ValidFrom        string   `json:"validFrom,omitempty"`
 	ValidUntil    string   `json:"validUntil,omitempty"`
 	SupersededBy  string   `json:"supersededBy,omitempty"`
 	SourceSession string   `json:"sourceSession,omitempty"`
@@ -320,10 +325,16 @@ type SaveReq struct {
 	Text          string   `json:"text"`
 	Why           string   `json:"why,omitempty"`
 	Tags          []string `json:"tags,omitempty"`
-	Status        string   `json:"status,omitempty"`
-	Pin           *bool    `json:"pin,omitempty"`
-	Confidence    *float64 `json:"confidence,omitempty"`
-	ValidFrom     string   `json:"validFrom,omitempty"`
+	Status           string   `json:"status,omitempty"`
+	Pin              *bool    `json:"pin,omitempty"`
+	Explicit         bool     `json:"explicit,omitempty"`
+	Confidence       *float64 `json:"confidence,omitempty"`
+	EvidenceCount    int      `json:"evidenceCount,omitempty"`
+	EvidenceBots     []string `json:"evidenceBots,omitempty"`
+	EvidenceSessions []string `json:"evidenceSessions,omitempty"`
+	EvidenceDates    []string `json:"evidenceDates,omitempty"`
+	LastConfirmedAt  string   `json:"lastConfirmedAt,omitempty"`
+	ValidFrom        string   `json:"validFrom,omitempty"`
 	ValidUntil    string   `json:"validUntil,omitempty"`
 	SourceSession string   `json:"sourceSession,omitempty"`
 	SourceAuthor  string   `json:"sourceAuthor,omitempty"`
