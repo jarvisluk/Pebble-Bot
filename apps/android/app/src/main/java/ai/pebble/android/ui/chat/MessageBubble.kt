@@ -260,17 +260,19 @@ fun MessageBubble(
                     Row(
                         modifier = Modifier.padding(end = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
                     ) {
-                        Icon(
-                            painter = painterResource(if (isRead) PebbleIcons.CheckCircle else PebbleIcons.Check),
-                            contentDescription = null,
-                            tint = if (isRead) p.sageInk else p.mute,
-                            modifier = Modifier.size(13.dp),
-                        )
+                        if (isRead) {
+                            Icon(
+                                painter = painterResource(PebbleIcons.Check),
+                                contentDescription = null,
+                                tint = p.mute,
+                                modifier = Modifier.size(12.dp),
+                            )
+                        }
                         Text(
                             text = store.t(if (isRead) "queueSteerRead" else "queueSteerUnread"),
-                            color = if (isRead) p.text2 else p.mute,
+                            color = p.mute,
                             fontSize = PebbleFont.caption,
                             maxLines = 1,
                         )

@@ -20,7 +20,6 @@ import {
   taskStatusTone,
   tasksForStageLauncher,
   upsertTaskList,
-  visibleSubBotsForSidebar,
 } from './tasks.ts';
 import { translate } from './i18n.ts';
 
@@ -50,7 +49,7 @@ test('blockedTasksForDock surfaces only human-blocked sub-bots in priority order
   assert.equal(isSubBotLive('completed'), false);
 });
 
-test('visibleSubBotsForSidebar excludes terminal and sleeping standalone tasks and marks all-sleeping ripples idle', () => {
+test('isRippleIdle marks all-sleeping ripples idle while keeping active ripples live', () => {
   const ripples = [
     { id: 'r_live', botId: 'b1', title: 'Live Ripple', status: 'active', activeCount: 1, waitingCount: 1, createdAt: '2026-11-26T10:00:00Z' },
     { id: 'r_idle', botId: 'b1', title: 'Idle Ripple', status: 'active', activeCount: 0, waitingCount: 2, createdAt: '2026-11-26T09:00:00Z' },
@@ -59,18 +58,10 @@ test('visibleSubBotsForSidebar excludes terminal and sleeping standalone tasks a
     { id: 't_live', botId: 'b1', kind: 'worker', prompt: 'a', status: 'running', rippleId: 'r_live', deviceId: 'local', delivery: 'receipt', createdAt: '2026-11-26T10:01:00Z' },
     { id: 't_wait_1', botId: 'b1', kind: 'worker', prompt: 'b', status: 'waiting', rippleId: 'r_idle', deviceId: 'local', delivery: 'receipt', createdAt: '2026-11-26T09:01:00Z' },
     { id: 't_wait_2', botId: 'b1', kind: 'worker', prompt: 'c', status: 'waiting', rippleId: 'r_idle', deviceId: 'local', delivery: 'receipt', createdAt: '2026-11-26T09:02:00Z' },
-    { id: 't_solo_run', botId: 'b1', kind: 'worker', prompt: 'd', status: 'running', deviceId: 'local', delivery: 'receipt', createdAt: '2026-11-26T10:02:00Z' },
-    { id: 't_solo_sleep', botId: 'b1', kind: 'worker', prompt: 'e', status: 'waiting', deviceId: 'local', delivery: 'receipt', createdAt: '2026-11-26T10:03:00Z' },
-    { id: 't_solo_done', botId: 'b1', kind: 'worker', prompt: 'f', status: 'completed', deviceId: 'local', delivery: 'receipt', createdAt: '2026-11-26T10:04:00Z' },
   ];
 
   assert.equal(isRippleIdle(ripples[0], tasks), false);
   assert.equal(isRippleIdle(ripples[1], tasks), true);
-
-  const tree = visibleSubBotsForSidebar(tasks, ripples);
-  assert.deepEqual(tree.standalone.map((x) => x.id), ['t_solo_run']);
-  assert.equal(tree.idleRippleIds.has('r_idle'), true);
-  assert.equal(tree.idleRippleIds.has('r_live'), false);
 });
 
 test('tasksForStageLauncher puts active tasks first followed by recent terminal tasks up to limit', () => {

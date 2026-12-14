@@ -1659,6 +1659,19 @@ export const StageTaskPane: React.FC<StageTaskPaneProps> = ({
                                           <span
                                             className={`msg-steer-status is-inline${item.botReadAt ? ' is-read' : ''}`}
                                           >
+                                            {item.botReadAt && (
+                                              <svg
+                                                viewBox="0 0 24 24"
+                                                fill="none"
+                                                stroke="currentColor"
+                                                strokeWidth="2"
+                                                strokeLinecap="round"
+                                                strokeLinejoin="round"
+                                                aria-hidden="true"
+                                              >
+                                                <path d="M5 13l4.5 4.5L19 8" />
+                                              </svg>
+                                            )}
                                             <span>
                                               {item.botReadAt ? t('queueSteerRead') : t('queueSteerUnread')}
                                             </span>

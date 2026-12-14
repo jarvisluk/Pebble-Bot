@@ -529,9 +529,17 @@ struct StageTaskView: View {
                                                     .font(AppFont.font(.caption, weight: .semibold))
                                                     .foregroundStyle(p.text2)
                                                 if steered {
-                                                    Text(hub.t(isBotRead ? "queueSteerRead" : "queueSteerUnread"))
-                                                        .font(AppFont.font(.caption))
-                                                        .foregroundStyle(isBotRead ? p.sageInk : p.mute)
+                                                    HStack(spacing: 3) {
+                                                        if isBotRead {
+                                                            Image(systemName: "checkmark")
+                                                                .font(AppFont.font(.caption, weight: .medium))
+                                                                .foregroundStyle(p.mute)
+                                                                .accessibilityHidden(true)
+                                                        }
+                                                        Text(hub.t(isBotRead ? "queueSteerRead" : "queueSteerUnread"))
+                                                            .font(AppFont.font(.caption))
+                                                            .foregroundStyle(p.mute)
+                                                    }
                                                 }
                                                 Spacer(minLength: 8)
                                                 if !clock.isEmpty {

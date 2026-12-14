@@ -264,51 +264,6 @@ export function subBotLabel(task: BotTask): string {
   return taskDisplayTitle(task);
 }
 
-export function visibleSubBotsForSidebar(
-  tasks: BotTask[],
-  ripples: Ripple[]
-): {
-  activeRipples: Ripple[];
-  idleRippleIds: Set<string>;
-  tasksByRipple: Record<string, BotTask[]>;
-  standalone: BotTask[];
-} {
-  const activeRipples = ripples.filter((r) => isRippleActive(r.status));
-  const activeRippleIds = new Set(activeRipples.map((r) => r.id));
-  const tasksByRipple: Record<string, BotTask[]> = {};
-  const standalone: BotTask[] = [];
-  const rank = (s?: string): number => {
-    if (s === 'waiting_takeover' || s === 'waiting_approval' || s === 'waiting_question') return 0;
-    if (s === 'paused_quota') return 1;
-    if (s === 'running' || s === 'queued') return 2;
-    if (s === 'waiting') return 3;
-    return 4;
-  };
-  const sortTasks = (arr: BotTask[]) =>
-    arr.sort((a, b) => {
-      const ra = rank(a.status);
-      const rb = rank(b.status);
-      if (ra !== rb) return ra - rb;
-      return (Date.parse(b.createdAt) || 0) - (Date.parse(a.createdAt) || 0);
-    });
-
-  for (const tk of tasks) {
-    if (tk.rippleId && activeRippleIds.has(tk.rippleId)) {
-      if (!tasksByRipple[tk.rippleId]) tasksByRipple[tk.rippleId] = [];
-      tasksByRipple[tk.rippleId].push(tk);
-    } else if (isSubBotLive(tk.status)) {
-      standalone.push(tk);
-    }
-  }
-  const idleRippleIds = new Set<string>();
-  for (const rp of activeRipples) {
-    if (tasksByRipple[rp.id]) sortTasks(tasksByRipple[rp.id]);
-    if (isRippleIdle(rp, tasks)) idleRippleIds.add(rp.id);
-  }
-  sortTasks(standalone);
-  return { activeRipples, idleRippleIds, tasksByRipple, standalone };
-}
-
 export function upsertRippleList(list: Ripple[], ripple: Ripple): Ripple[] {
   const idx = list.findIndex((r) => r.id === ripple.id);
   const next = idx >= 0 ? list.map((r, i) => (i === idx ? ripple : r)) : [ripple, ...list];

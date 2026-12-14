@@ -510,7 +510,6 @@ func checkWebTargetSizes(files map[string]string) []string {
 		".chat-search-clear",
 		".cset-search-clear",
 		".stage-tab-close",
-		".tree-toggle",
 		".stage-icon-btn",
 		".stage-tab-add",
 		".btn",

@@ -425,16 +425,12 @@ class PebbleCoreTest {
         assertEquals(1, summary.runningCount)
         assertEquals(2, summary.blockedCount)
         val idleRipple = ai.pebble.android.data.Ripple(id = "r_idle", botId = "b1", title = "Idle", status = "active", activeCount = 0)
-        val tree = ai.pebble.android.ui.chat.visibleSubBotsForSidebar(
-            tasks = listOf(
-                BotTask(id = "t_run", botId = "b1", kind = "worker", prompt = "run", status = "running"),
-                BotTask(id = "t_sleep", botId = "b1", kind = "worker", prompt = "sleep", status = "waiting"),
-                BotTask(id = "t_m1", botId = "b1", kind = "worker", prompt = "m1", status = "waiting", rippleId = "r_idle"),
+        assertTrue(
+            ai.pebble.android.ui.chat.isRippleIdle(
+                idleRipple,
+                listOf(BotTask(id = "t_m1", botId = "b1", kind = "worker", prompt = "m1", status = "waiting", rippleId = "r_idle")),
             ),
-            ripples = listOf(idleRipple),
         )
-        assertEquals(listOf("t_run"), tree.standalone.map { it.id })
-        assertTrue("r_idle" in tree.idleRippleIds)
     }
 
     @Test
