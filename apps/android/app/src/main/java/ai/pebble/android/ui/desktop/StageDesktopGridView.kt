@@ -142,7 +142,7 @@ internal fun StageDesktopGridView(
                             ),
                         ) {
                             Text(
-                                text = store.t("stageGridLayout2x2"),
+                                text = store.t("stageGridLayout"),
                                 fontSize = PebbleFont.caption,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -160,7 +160,7 @@ internal fun StageDesktopGridView(
                             ),
                         ) {
                             Text(
-                                text = store.t("stageGridLayoutSplit"),
+                                text = store.t("stageSplitLayout"),
                                 fontSize = PebbleFont.caption,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -178,7 +178,7 @@ internal fun StageDesktopGridView(
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        text = store.t("stageGridEmpty"),
+                        text = store.t("stageScreenEmpty"),
                         color = p.mute,
                         fontSize = PebbleFont.body,
                     )
@@ -289,7 +289,7 @@ private fun DesktopGridTile(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text(
-                        text = store.t("screenStatusAsleep"),
+                        text = store.t("stageScreenFrozen"),
                         color = p.stageMute,
                         fontSize = PebbleFont.secondary,
                     )
@@ -304,7 +304,7 @@ private fun DesktopGridTile(
                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
                     ) {
                         Text(
-                            text = if (waking) store.t("screenWaking") else store.t("screenWake"),
+                            text = if (waking) store.t("screenWaking") else store.t("stageScreenWake"),
                             fontSize = PebbleFont.caption,
                             fontWeight = FontWeight.SemiBold,
                         )
@@ -387,7 +387,7 @@ private fun DesktopGridTile(
                     .padding(10.dp),
             ) {
                 Text(
-                    text = store.t("screenTakeoverShort"),
+                    text = store.t("stageTakeoverAction"),
                     fontSize = PebbleFont.caption,
                     fontWeight = FontWeight.SemiBold,
                 )

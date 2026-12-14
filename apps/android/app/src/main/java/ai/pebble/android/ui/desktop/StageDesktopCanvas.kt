@@ -1237,7 +1237,7 @@ internal fun StageDesktopCanvas(
                                     }
                                     if (errorCode == DesktopV2Protocol.ERR_TARGET_OFFLINE) {
                                         OutlinedButton(onClick = onWakeTarget) {
-                                            Text(store.t("screenWake"), color = pillText, fontSize = PebbleFont.secondary)
+                                            Text(store.t("stageScreenWake"), color = pillText, fontSize = PebbleFont.secondary)
                                         }
                                     }
                                 }

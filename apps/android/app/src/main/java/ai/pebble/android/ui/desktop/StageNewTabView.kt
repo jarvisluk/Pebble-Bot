@@ -214,7 +214,7 @@ internal fun StageNewTabView(
                                     overflow = TextOverflow.Ellipsis,
                                 )
                                 Text(
-                                    text = if (scr.isSleeping) store.t("screenStatusAsleep") else store.t("online"),
+                                    text = if (scr.isSleeping) store.t("stageScreenFrozen") else store.t("online"),
                                     color = p.text2,
                                     fontSize = PebbleFont.caption,
                                     maxLines = 1,
