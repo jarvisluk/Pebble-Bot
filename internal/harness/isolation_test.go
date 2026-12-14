@@ -18,10 +18,19 @@ func TestResolveHarnessStateRoot(t *testing.T) {
 	if got, want := resolveHarnessStateRoot(&config.HubConfig{ProjectRoot: "/tmp/hub2"}), filepath.Join("/tmp/hub2", "state", "harnesses"); got != want {
 		t.Fatalf("ProjectRoot resolved %q, want %q", got, want)
 	}
-	for _, cfg := range []*config.HubConfig{nil, {}} {
+	for _, cfg := range []*config.HubConfig{
+		nil,
+		{},
+		{ProjectRoot: string(filepath.Separator)},
+		{StateFile: filepath.Join(string(filepath.Separator), "sessions.json")},
+	} {
 		got := resolveHarnessStateRoot(cfg)
 		if !strings.HasSuffix(got, filepath.Join("pebble", "harnesses")) {
 			t.Fatalf("fallback root %q should end with pebble/harnesses", got)
+		}
+		gotOC := resolveOpenCodeDBPath(cfg)
+		if !strings.HasSuffix(gotOC, filepath.Join("pebble", "opencode.db")) {
+			t.Fatalf("fallback opencode db %q should end with pebble/opencode.db", gotOC)
 		}
 	}
 }

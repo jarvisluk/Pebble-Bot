@@ -31,12 +31,23 @@ func (h isolatedDirHandle) cleanup() {
 	}
 }
 
+func isFilesystemRootPath(p string) bool {
+	p = strings.TrimSpace(p)
+	if p == "" {
+		return false
+	}
+	clean := filepath.Clean(p)
+	return filepath.Dir(clean) == clean
+}
+
 func resolveHarnessStateRoot(cfg *config.HubConfig) string {
 	if cfg != nil {
 		if sf := strings.TrimSpace(cfg.StateFile); sf != "" {
-			return filepath.Join(filepath.Dir(sf), "harnesses")
+			if dir := filepath.Dir(sf); !isFilesystemRootPath(dir) {
+				return filepath.Join(dir, "harnesses")
+			}
 		}
-		if root := strings.TrimSpace(cfg.ProjectRoot); root != "" {
+		if root := strings.TrimSpace(cfg.ProjectRoot); root != "" && !isFilesystemRootPath(root) {
 			return filepath.Join(root, "state", "harnesses")
 		}
 	}

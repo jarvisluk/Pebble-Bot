@@ -42,8 +42,12 @@ func spawnDetachedDaemon(binaryPath, stateDir, configPath string) error {
 		args = append(args, "--config", configPath)
 	}
 
+	workDir := resolveDaemonWorkDir(stateDir, configPath)
 	startCmd := func(name string, cmdArgs []string) error {
 		cmd := exec.Command(name, cmdArgs...)
+		if workDir != "" {
+			cmd.Dir = workDir
+		}
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 		cmd.Stdin = nil
 		if logFile != nil {

@@ -5,6 +5,8 @@ import (
 	"bot-hub/internal/harness"
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -440,5 +442,34 @@ func TestHighFrequencyTokenStreamingCoalescing(t *testing.T) {
 	}
 	if textCalls >= tokenCount/4 {
 		t.Fatalf("expected token batching to reduce IPC frames, got %d callbacks for %d tokens", textCalls, tokenCount)
+	}
+}
+
+func TestResolveDaemonWorkDir(t *testing.T) {
+	root := t.TempDir()
+	stateDir := filepath.Join(root, "state")
+	cfgPath := filepath.Join(root, "config", "bots.json")
+	if err := os.MkdirAll(stateDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(cfgPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := resolveDaemonWorkDir(stateDir, cfgPath); got != root {
+		t.Fatalf("resolveDaemonWorkDir(%q, %q) = %q, want %q", stateDir, cfgPath, got, root)
+	}
+	if got := resolveDaemonWorkDir(stateDir, ""); got != root {
+		t.Fatalf("resolveDaemonWorkDir(%q, \"\") = %q, want %q", stateDir, got, root)
+	}
+	custom := filepath.Join(root, "custom")
+	if err := os.MkdirAll(custom, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if got := resolveDaemonWorkDir(custom, ""); got != custom {
+		t.Fatalf("resolveDaemonWorkDir(%q, \"\") = %q, want %q", custom, got, custom)
+	}
+	if got := resolveDaemonWorkDir(string(filepath.Separator), ""); got != "" {
+		t.Fatalf("resolveDaemonWorkDir(root) = %q, want empty", got)
 	}
 }

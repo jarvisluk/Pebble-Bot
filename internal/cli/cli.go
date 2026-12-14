@@ -266,6 +266,7 @@ func runHostDaemon(args []string) {
 	} else if err := os.MkdirAll(dir, 0o700); err != nil {
 		log.Fatal(err)
 	}
+	_ = os.Chdir(dir)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -510,7 +511,105 @@ func load(root, cfgFlag string) (*hub.Hub, string, error) {
 	return loadWithRunner(root, cfgFlag, false)
 }
 
+func isFilesystemRoot(p string) bool {
+	p = strings.TrimSpace(p)
+	if p == "" {
+		return false
+	}
+	clean := filepath.Clean(p)
+	return filepath.Dir(clean) == clean
+}
+
+func resolveAbsFrom(cwd, p string) string {
+	p = strings.TrimSpace(p)
+	if p == "" {
+		return ""
+	}
+	if !filepath.IsAbs(p) && strings.TrimSpace(cwd) != "" {
+		p = filepath.Join(cwd, p)
+	}
+	if abs, err := filepath.Abs(p); err == nil {
+		return abs
+	}
+	return filepath.Clean(p)
+}
+
+func inferConfigProjectRoot(cwd, stateDir, cfgFlag string) string {
+	if cfgAbs := resolveAbsFrom(cwd, cfgFlag); cfgAbs != "" {
+		cfgDir := filepath.Dir(cfgAbs)
+		if strings.EqualFold(filepath.Base(cfgDir), "config") {
+			if parent := filepath.Dir(cfgDir); !isFilesystemRoot(parent) {
+				return parent
+			}
+		}
+	}
+	if stateAbs := resolveAbsFrom(cwd, stateDir); stateAbs != "" {
+		if strings.EqualFold(filepath.Base(stateAbs), "state") {
+			if parent := filepath.Dir(stateAbs); !isFilesystemRoot(parent) {
+				return parent
+			}
+		}
+	}
+	if cfgAbs := resolveAbsFrom(cwd, cfgFlag); cfgAbs != "" {
+		cfgDir := filepath.Dir(cfgAbs)
+		if !isFilesystemRoot(cfgDir) {
+			return cfgDir
+		}
+	}
+	if c := strings.TrimSpace(cwd); c != "" && !isFilesystemRoot(c) {
+		return filepath.Clean(c)
+	}
+	if dir, err := desktophost.DataDir(); err == nil && strings.TrimSpace(dir) != "" {
+		return filepath.Clean(dir)
+	}
+	return strings.TrimSpace(cwd)
+}
+
+func resolveRunnerDaemonConfig(cwd, stateDirFlag, cfgFlag string) (string, *config.HubConfig) {
+	stateDir := resolveAbsFrom(cwd, stateDirFlag)
+	cfgPath := resolveAbsFrom(cwd, cfgFlag)
+	projectRoot := inferConfigProjectRoot(cwd, stateDir, cfgPath)
+
+	var cfg *config.HubConfig
+	if cfgPath != "" {
+		if loaded, _, err := config.Load(projectRoot, cfgPath); err == nil {
+			cfg = loaded
+		}
+	}
+	if cfg == nil && projectRoot != "" && !isFilesystemRoot(projectRoot) {
+		if loaded, _, err := config.Load(projectRoot, ""); err == nil {
+			cfg = loaded
+		}
+	}
+	if cfg == nil {
+		cfg = &config.HubConfig{}
+		if projectRoot != "" && !isFilesystemRoot(projectRoot) {
+			cfg.ProjectRoot = projectRoot
+		}
+	}
+	if stateDir == "" {
+		if sd := config.StateDir(cfg, ""); sd != "" && !isFilesystemRoot(sd) {
+			stateDir = sd
+		} else if dir, err := desktophost.DataDir(); err == nil && dir != "" {
+			stateDir = filepath.Join(dir, "state")
+		}
+	}
+	if stateDir != "" {
+		if strings.TrimSpace(cfg.StateFile) == "" || filepath.Clean(filepath.Dir(cfg.StateFile)) != filepath.Clean(stateDir) {
+			cfg.StateFile = filepath.Join(stateDir, "sessions.json")
+		}
+	}
+	return stateDir, cfg
+}
+
 func loadWithRunner(root, cfgFlag string, enableRunnerDaemon bool) (*hub.Hub, string, error) {
+	if strings.TrimSpace(cfgFlag) != "" {
+		cfgAbs := resolveAbsFrom(root, cfgFlag)
+		if strings.EqualFold(filepath.Base(filepath.Dir(cfgAbs)), "config") || isFilesystemRoot(root) {
+			root = inferConfigProjectRoot(root, "", cfgAbs)
+		}
+		cfgFlag = cfgAbs
+	}
 	if cfgFlag == "" {
 		if _, err := config.ResolvePath(root, ""); err != nil {
 			if path, created, cerr := config.EnsureStarterConfig(root, harness.PreferredInstalledHarness()); cerr == nil && created {
@@ -563,27 +662,7 @@ func runRunnerDaemon(args []string, cwd string, stderr io.Writer) int {
 		return 2
 	}
 	desktophost.ShellEnv()
-	stateDir := strings.TrimSpace(*stateDirFlag)
-	var cfg *config.HubConfig
-	if strings.TrimSpace(*cfgFlag) != "" {
-		if loaded, _, err := config.Load(cwd, *cfgFlag); err == nil {
-			cfg = loaded
-		}
-	}
-	if cfg == nil {
-		if loaded, _, err := config.Load(cwd, ""); err == nil {
-			cfg = loaded
-		} else {
-			cfg = &config.HubConfig{ProjectRoot: cwd}
-		}
-	}
-	if stateDir == "" {
-		if sd := config.StateDir(cfg, ""); sd != "" {
-			stateDir = sd
-		} else if dir, err := desktophost.DataDir(); err == nil && dir != "" {
-			stateDir = filepath.Join(dir, "state")
-		}
-	}
+	stateDir, cfg := resolveRunnerDaemonConfig(cwd, *stateDirFlag, *cfgFlag)
 	if stateDir == "" {
 		fmt.Fprintln(stderr, "runner-daemon: --state-dir is required")
 		return 1
