@@ -5,6 +5,10 @@ import {
   formatContextLen,
   formatInstallByteProgress,
   formatLocalModelSpecs,
+  formatSemanticBadgeLabel,
+  installedDeviceLabelsForModel,
+  isBuiltinModelSelected,
+  isSemanticWaiting,
   localEmbedStageKey,
   resolveMemoryEmbedMode,
 } from './localEmbed.ts';
@@ -77,4 +81,44 @@ test('localEmbedStageKey maps known stages cleanly', () => {
   assert.equal(localEmbedStageKey('verifying'), 'memLocalStage_verifying');
   assert.equal(localEmbedStageKey('indexing'), 'memLocalStage_indexing');
   assert.equal(localEmbedStageKey('unknown'), null);
+});
+
+test('semantic model selection, device labels, and badge status separate cluster vs device layers', () => {
+  const t = (k, vars) => (vars ? `${k}:${JSON.stringify(vars)}` : k);
+  const semPeer = {
+    enabled: true,
+    provider: 'local',
+    model: 'embeddinggemma-300m',
+    modelReady: true,
+    active: true,
+    routePeerId: 'predator',
+    routePeerName: 'Predator',
+    routeIsLocal: false,
+    meshPeers: [
+      { peerId: 'predator', name: 'Predator', isLocal: false, warm: true, models: ['embeddinggemma-300m'] },
+    ],
+  };
+  assert.equal(isSemanticWaiting(semPeer), false);
+  assert.equal(isBuiltinModelSelected(semPeer, 'embeddinggemma-300m'), true);
+  assert.equal(isBuiltinModelSelected(semPeer, 'qwen3-embedding-0.6b'), false);
+  assert.deepEqual(
+    installedDeviceLabelsForModel(semPeer, 'embeddinggemma-300m', false, 'This device'),
+    ['Predator']
+  );
+  assert.deepEqual(
+    installedDeviceLabelsForModel(semPeer, 'embeddinggemma-300m', true, 'This device'),
+    ['This device', 'Predator']
+  );
+  assert.equal(formatSemanticBadgeLabel(semPeer, t), 'memSemanticOnPeer:{"peer":"Predator"}');
+
+  const semWaiting = {
+    enabled: true,
+    provider: 'local',
+    model: 'embeddinggemma-300m',
+    modelReady: false,
+    active: false,
+    meshPeers: [],
+  };
+  assert.equal(isSemanticWaiting(semWaiting), true);
+  assert.equal(formatSemanticBadgeLabel(semWaiting, t), 'memSemanticWaiting');
 });

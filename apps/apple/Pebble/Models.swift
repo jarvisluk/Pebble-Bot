@@ -904,6 +904,10 @@ struct MemorySemanticStatus: Codable, Hashable {
         active == true || (enabled == true && modelReady == true)
     }
 
+    var isWaitingForProvider: Bool {
+        enabled == true && !isEffectiveReady
+    }
+
     var remoteMeshPeers: [MeshEmbedPeerInfo] {
         (meshPeers ?? []).filter { $0.isLocal != true && !($0.models ?? []).isEmpty }
     }
@@ -916,15 +920,26 @@ struct MemorySemanticStatus: Codable, Hashable {
         }
     }
 
-    func isActiveViaMesh(modelId: String, localReady: Bool) -> Bool {
-        guard !localReady,
-              enabled == true,
-              modelReady == true,
-              (provider ?? "").lowercased() == "local",
-              routeIsLocal != true
+    func isBuiltinModelSelected(_ modelId: String) -> Bool {
+        guard enabled == true,
+              (provider ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "local"
         else { return false }
         return (model ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             == modelId.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    func installedDeviceLabels(forModel modelId: String, localReady: Bool, thisDeviceLabel: String) -> [String] {
+        var out: [String] = []
+        if localReady && !thisDeviceLabel.isEmpty {
+            out.append(thisDeviceLabel)
+        }
+        for peer in remotePeers(forModel: modelId) {
+            let label = (peer.name.isEmpty ? peer.peerId : peer.name).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !label.isEmpty && !out.contains(label) {
+                out.append(label)
+            }
+        }
+        return out
     }
 }
 

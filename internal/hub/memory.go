@@ -469,6 +469,7 @@ func (h *Hub) MemoryStatus(ctx context.Context, callerBotID, botID string) (*Mem
 	if h.memory == nil {
 		return nil, errors.New("memory store unavailable")
 	}
+	h.ReconcileMeshEmbeddingPolicy()
 	callerBotID = strings.TrimSpace(callerBotID)
 	botID = strings.TrimSpace(botID)
 	if botID != "" {
@@ -569,7 +570,12 @@ func (h *Hub) StartLocalEmbedInstall(modelID, mirrorURL string, activate bool) (
 		h.lanesMu.RUnlock()
 	}
 	return h.memory.LocalLlama().StartInstall(h.bgCtx, modelID, mirrorURL, func(installedModel string, installErr error) {
-		if installErr != nil || !activate {
+		if installErr != nil {
+			return
+		}
+		if !activate {
+			h.maybeKickMeshBackgroundEmbed()
+			h.broadcast(Event{Type: "settings_changed"})
 			return
 		}
 		enabled := true
@@ -618,10 +624,12 @@ func (h *Hub) UninstallLocalEmbed(modelID string, removeRuntime bool) (memory.Lo
 	normID := strings.ToLower(strings.TrimSpace(modelID))
 	if emb.Enabled && emb.Provider == config.MemoryEmbedProviderLocal &&
 		(removeRuntime || normID == "" || normID == emb.LocalModel || !h.memory.LocalLlama().IsModelInstalled(emb.LocalModel)) {
-		disabled := false
-		_ = h.SetMemoryConfig(MemoryConfigPatch{
-			Embedding: &MemoryEmbedConfigPatch{Enabled: &disabled},
-		})
+		if len(h.MeshEmbedCandidates(context.Background(), emb.LocalModel)) == 0 {
+			disabled := false
+			_ = h.SetMemoryConfig(MemoryConfigPatch{
+				Embedding: &MemoryEmbedConfigPatch{Enabled: &disabled},
+			})
+		}
 		h.broadcast(Event{Type: "settings_changed"})
 	}
 	return h.LocalEmbedStatus(), nil

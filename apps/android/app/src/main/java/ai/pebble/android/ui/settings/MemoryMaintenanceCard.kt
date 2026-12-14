@@ -152,8 +152,8 @@ internal fun MemoryMaintenanceCard(
     onEmbeddingBaseUrlChange: (String) -> Unit,
     onEmbeddingModelChange: (String) -> Unit,
     onEmbeddingApiKeyChange: (String) -> Unit,
-    onInstallLocalModel: (String) -> Unit,
-    onUseLocalModel: (String, Boolean, String) -> Unit,
+    onInstallLocalModel: (String, Boolean) -> Unit,
+    onUseLocalModel: (String, String) -> Unit,
     onCancelLocalInstall: () -> Unit,
     onUninstallLocalModel: (String) -> Unit,
     onStopLocalServer: () -> Unit,
@@ -178,6 +178,17 @@ internal fun MemoryMaintenanceCard(
     }
 
     pendingUninstallModel?.let { target ->
+        val isSelected = semantic?.isBuiltinModelSelected(target.id) == true || target.active
+        val remotePeers = semantic?.remotePeersForModel(target.id).orEmpty()
+        val peerNames = remotePeers.joinToString(", ") { it.name.ifBlank { it.peerId } }
+        val confirmMessage = when {
+            isSelected && remotePeers.isNotEmpty() ->
+                store.t("memEmbedRemoveLocalKeepPeer", mapOf("name" to target.name, "peers" to peerNames))
+            isSelected ->
+                store.t("memEmbedRemoveLocalTurnOff", mapOf("name" to target.name))
+            else ->
+                store.t("memEmbedRemoveLocalUnused", mapOf("name" to target.name))
+        }
         AlertDialog(
             onDismissRequest = { pendingUninstallModel = null },
             containerColor = p.card,
@@ -192,7 +203,7 @@ internal fun MemoryMaintenanceCard(
             },
             text = {
                 Text(
-                    text = store.t("memLocalUninstallConfirm"),
+                    text = confirmMessage,
                     fontSize = PebbleFont.body,
                 )
             },
@@ -206,7 +217,7 @@ internal fun MemoryMaintenanceCard(
                     colors = ButtonDefaults.textButtonColors(contentColor = p.danger),
                 ) {
                     Text(
-                        text = store.t("memLocalUninstall"),
+                        text = store.t("memEmbedRemoveLocal"),
                         fontSize = PebbleFont.body,
                         fontWeight = FontWeight.SemiBold,
                     )
@@ -237,18 +248,28 @@ internal fun MemoryMaintenanceCard(
                     fg = p.sageInk,
                 )
                 val semOn = semantic?.isEffectiveReady == true
+                val semWaiting = semantic?.isWaitingForProvider == true
                 val semLabel = when {
+                    semWaiting -> store.t("memSemanticWaiting")
                     !semOn -> store.t("memFtsOnly")
                     semantic.provider?.lowercase() == "local" && !semantic.routePeerName.isNullOrBlank() && semantic.routeIsLocal != true ->
-                        store.t("memSemanticOnMesh", mapOf("peer" to semantic.routePeerName))
+                        store.t("memSemanticOnPeer", mapOf("peer" to semantic.routePeerName))
                     semantic.provider?.lowercase() == "local" && semantic.routeIsLocal == true ->
                         store.t("memSemanticOnLocal")
                     else -> store.t("memSemanticOn")
                 }
                 TagPill(
                     text = semLabel,
-                    bg = if (semOn) p.sage else p.s1,
-                    fg = if (semOn) p.sageInk else p.text2,
+                    bg = when {
+                        semOn -> p.sage
+                        semWaiting -> p.busy.copy(alpha = 0.16f)
+                        else -> p.s1
+                    },
+                    fg = when {
+                        semOn -> p.sageInk
+                        semWaiting -> p.busyInk
+                        else -> p.text2
+                    },
                 )
             }
             if (status != null) {
@@ -690,15 +711,13 @@ private fun LocalEmbeddingContent(
     busy: String,
     onIdleTimeoutChange: (String) -> Unit,
     onMirrorUrlChange: (String) -> Unit,
-    onInstallModel: (String) -> Unit,
-    onUseModel: (String, Boolean, String) -> Unit,
+    onInstallModel: (String, Boolean) -> Unit,
+    onUseModel: (String, String) -> Unit,
     onCancelInstall: () -> Unit,
     onRequestUninstall: (LocalEmbedModelInfo) -> Unit,
     onStopServer: () -> Unit,
 ) {
     val p = LocalPalette.current
-    val remotePeerNames = semantic?.remoteMeshPeers.orEmpty()
-        .joinToString(", ") { it.name.ifBlank { it.peerId } }
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text(
@@ -714,6 +733,50 @@ private fun LocalEmbeddingContent(
                 fontSize = PebbleFont.secondary,
             )
         } else {
+            val install = localStatus.install
+            val anyInstallActive = install?.active == true
+            localStatus.models.forEach { model ->
+                LocalEmbedModelCard(
+                    store = store,
+                    semantic = semantic,
+                    model = model,
+                    supported = localStatus.supported,
+                    runtimeInstalled = localStatus.runtimeInstalled,
+                    install = install,
+                    anyInstallActive = anyInstallActive,
+                    busy = busy,
+                    onInstall = { activate -> onInstallModel(model.id, activate) },
+                    onUse = { onUseModel(model.id, model.name) },
+                    onCancel = onCancelInstall,
+                    onRequestUninstall = { onRequestUninstall(model) },
+                )
+            }
+
+            val installError = install?.error?.trim().orEmpty()
+            if (installError.isNotEmpty()) {
+                Text(
+                    text = installError,
+                    color = p.danger,
+                    fontSize = PebbleFont.secondary,
+                )
+            }
+
+            CardDivider()
+
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = store.t("memEmbedDeviceSection"),
+                    color = p.text,
+                    fontSize = PebbleFont.secondary,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    text = store.t("memEmbedDeviceHint"),
+                    color = p.mute,
+                    fontSize = PebbleFont.caption,
+                )
+            }
+
             FlowRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -731,14 +794,6 @@ private fun LocalEmbeddingContent(
                     fg = if (localStatus.running) p.sageInk else p.text2,
                     modifier = Modifier.align(Alignment.CenterVertically),
                 )
-                if (remotePeerNames.isNotEmpty()) {
-                    TagPill(
-                        text = store.t("memSemanticMeshReady", mapOf("peers" to remotePeerNames)),
-                        bg = p.sage,
-                        fg = p.sageInk,
-                        modifier = Modifier.align(Alignment.CenterVertically),
-                    )
-                }
                 if (localStatus.running) {
                     OutlinedButton(
                         onClick = onStopServer,
@@ -765,34 +820,6 @@ private fun LocalEmbeddingContent(
                         modifier = Modifier.padding(10.dp),
                     )
                 }
-            }
-
-            val install = localStatus.install
-            val anyInstallActive = install?.active == true
-            localStatus.models.forEach { model ->
-                LocalEmbedModelCard(
-                    store = store,
-                    semantic = semantic,
-                    model = model,
-                    supported = localStatus.supported,
-                    runtimeInstalled = localStatus.runtimeInstalled,
-                    install = install,
-                    anyInstallActive = anyInstallActive,
-                    busy = busy,
-                    onInstall = { onInstallModel(model.id) },
-                    onUse = { viaMesh -> onUseModel(model.id, viaMesh, model.name) },
-                    onCancel = onCancelInstall,
-                    onRequestUninstall = { onRequestUninstall(model) },
-                )
-            }
-
-            val installError = install?.error?.trim().orEmpty()
-            if (installError.isNotEmpty()) {
-                Text(
-                    text = installError,
-                    color = p.danger,
-                    fontSize = PebbleFont.secondary,
-                )
             }
         }
 
@@ -843,8 +870,8 @@ private fun LocalEmbedModelCard(
     install: LocalEmbedInstallState?,
     anyInstallActive: Boolean,
     busy: String,
-    onInstall: () -> Unit,
-    onUse: (Boolean) -> Unit,
+    onInstall: (Boolean) -> Unit,
+    onUse: () -> Unit,
     onCancel: () -> Unit,
     onRequestUninstall: () -> Unit,
 ) {
@@ -852,12 +879,18 @@ private fun LocalEmbedModelCard(
     val activeInstall = install?.takeIf { it.active && it.modelId == model.id }
     val specs = formatLocalEmbedModelSpecs(model)
     val canAct = busy.isEmpty() && !anyInstallActive
-    val isReady = model.installed && runtimeInstalled
-    val meshPeers = semantic?.remotePeersForModel(model.id).orEmpty()
-    val meshPeerNames = meshPeers.joinToString(", ") { it.name.ifBlank { it.peerId } }
-    val isMeshActive = semantic?.isActiveViaMesh(model.id, isReady) == true
-    val activeMeshPeer = semantic?.routePeerName?.takeIf { it.isNotBlank() }
-        ?: meshPeers.firstOrNull()?.let { it.name.ifBlank { it.peerId } }.orEmpty()
+    val isLocalReady = model.installed && runtimeInstalled
+    val remotePeers = semantic?.remotePeersForModel(model.id).orEmpty()
+    val hasAnyProvider = isLocalReady || remotePeers.isNotEmpty()
+    val isSelected = semantic?.isBuiltinModelSelected(model.id) == true || model.active
+    val semanticReady = semantic?.isEffectiveReady == true
+    val routePeer = semantic?.routePeerName?.takeIf { it.isNotBlank() }
+        ?: remotePeers.firstOrNull()?.let { it.name.ifBlank { it.peerId } }.orEmpty()
+    val installedLabels = semantic?.installedDeviceLabels(
+        modelId = model.id,
+        localReady = isLocalReady,
+        thisDeviceLabel = store.t("memEmbedThisDevice"),
+    ) ?: if (isLocalReady) listOf(store.t("memEmbedThisDevice")) else emptyList()
 
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -877,7 +910,7 @@ private fun LocalEmbedModelCard(
                 fontWeight = FontWeight.SemiBold,
             )
 
-            if (model.recommended || model.installed || model.active || isMeshActive || meshPeerNames.isNotEmpty()) {
+            if (model.recommended || isSelected || installedLabels.isNotEmpty()) {
                 FlowRow(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -890,30 +923,29 @@ private fun LocalEmbedModelCard(
                             fg = p.text,
                         )
                     }
-                    if (model.installed) {
-                        TagPill(
-                            text = store.t("memLocalInstalled"),
-                            bg = p.card,
-                            fg = p.text2,
-                        )
+                    if (isSelected) {
+                        if (semanticReady) {
+                            val activeLabel = if (semantic.routeIsLocal != true && routePeer.isNotEmpty()) {
+                                store.t("memEmbedActivePeer", mapOf("peer" to routePeer))
+                            } else {
+                                store.t("memEmbedActiveLocal")
+                            }
+                            TagPill(
+                                text = activeLabel,
+                                bg = p.sage,
+                                fg = p.sageInk,
+                            )
+                        } else {
+                            TagPill(
+                                text = store.t("memEmbedActiveWaiting"),
+                                bg = p.busy.copy(alpha = 0.16f),
+                                fg = p.busyInk,
+                            )
+                        }
                     }
-                    if (model.active) {
+                    if (installedLabels.isNotEmpty()) {
                         TagPill(
-                            text = store.t("memLocalActive"),
-                            bg = p.sage,
-                            fg = p.sageInk,
-                        )
-                    }
-                    if (isMeshActive && activeMeshPeer.isNotEmpty()) {
-                        TagPill(
-                            text = store.t("memMeshActiveOn", mapOf("peer" to activeMeshPeer)),
-                            bg = p.sage,
-                            fg = p.sageInk,
-                        )
-                    }
-                    if (meshPeerNames.isNotEmpty() && !isMeshActive) {
-                        TagPill(
-                            text = store.t("memMeshAvailableOn", mapOf("peers" to meshPeerNames)),
+                            text = store.t("memEmbedInstalledOn", mapOf("devices" to installedLabels.joinToString(", "))),
                             bg = p.card,
                             fg = p.text2,
                         )
@@ -986,52 +1018,37 @@ private fun LocalEmbedModelCard(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    if (!isReady) {
-                        if (meshPeers.isNotEmpty() && !isMeshActive) {
-                            Button(
-                                onClick = { onUse(true) },
-                                enabled = canAct,
-                                colors = ButtonDefaults.buttonColors(containerColor = p.accent, contentColor = p.onAccent),
-                            ) {
-                                LoadingContent(loading = busy == "mem:local:use:${model.id}", color = p.onAccent) {
-                                    Text(store.t("memMeshUseBtn"), fontSize = PebbleFont.secondary)
-                                }
-                            }
-                            OutlinedButton(
-                                onClick = onInstall,
-                                enabled = canAct && (supported || runtimeInstalled),
-                            ) {
-                                LoadingContent(loading = busy == "mem:local:install:${model.id}", color = p.accent) {
-                                    Text(store.t("memLocalInstallOnly"), color = p.text, fontSize = PebbleFont.secondary)
-                                }
-                            }
-                        } else if (meshPeers.isNotEmpty() && isMeshActive) {
-                            OutlinedButton(
-                                onClick = onInstall,
-                                enabled = canAct && (supported || runtimeInstalled),
-                            ) {
-                                LoadingContent(loading = busy == "mem:local:install:${model.id}", color = p.accent) {
-                                    Text(store.t("memLocalInstallOnly"), color = p.text, fontSize = PebbleFont.secondary)
-                                }
-                            }
-                        } else {
-                            Button(
-                                onClick = onInstall,
-                                enabled = canAct && (supported || runtimeInstalled),
-                                colors = ButtonDefaults.buttonColors(containerColor = p.accent, contentColor = p.onAccent),
-                            ) {
-                                LoadingContent(loading = busy == "mem:local:install:${model.id}", color = p.onAccent) {
-                                    Text(store.t("memLocalInstallEnable"), fontSize = PebbleFont.secondary)
-                                }
+                    if (!isSelected && hasAnyProvider) {
+                        Button(
+                            onClick = onUse,
+                            enabled = canAct,
+                            colors = ButtonDefaults.buttonColors(containerColor = p.accent, contentColor = p.onAccent),
+                        ) {
+                            LoadingContent(loading = busy == "mem:local:use:${model.id}", color = p.onAccent) {
+                                Text(store.t("memEmbedEnableBtn"), fontSize = PebbleFont.secondary)
                             }
                         }
-                    } else if (!model.active) {
-                        OutlinedButton(
-                            onClick = { onUse(false) },
-                            enabled = canAct,
+                    }
+                    if (!hasAnyProvider) {
+                        Button(
+                            onClick = { onInstall(true) },
+                            enabled = canAct && (supported || runtimeInstalled),
+                            colors = ButtonDefaults.buttonColors(containerColor = p.accent, contentColor = p.onAccent),
                         ) {
-                            LoadingContent(loading = busy == "mem:local:use:${model.id}", color = p.accent) {
-                                Text(store.t("memLocalUse"), color = p.text, fontSize = PebbleFont.secondary)
+                            LoadingContent(loading = busy == "mem:local:install:${model.id}", color = p.onAccent) {
+                                Text(
+                                    store.t(if (isSelected) "memEmbedDownloadLocal" else "memLocalInstallEnable"),
+                                    fontSize = PebbleFont.secondary,
+                                )
+                            }
+                        }
+                    } else if (!isLocalReady) {
+                        OutlinedButton(
+                            onClick = { onInstall(false) },
+                            enabled = canAct && (supported || runtimeInstalled),
+                        ) {
+                            LoadingContent(loading = busy == "mem:local:install:${model.id}", color = p.accent) {
+                                Text(store.t("memEmbedDownloadLocal"), color = p.text, fontSize = PebbleFont.secondary)
                             }
                         }
                     }
@@ -1042,7 +1059,7 @@ private fun LocalEmbedModelCard(
                             colors = ButtonDefaults.textButtonColors(contentColor = p.danger),
                         ) {
                             LoadingContent(loading = busy == "mem:local:uninstall:${model.id}", color = p.danger) {
-                                Text(store.t("memLocalUninstall"), fontSize = PebbleFont.secondary)
+                                Text(store.t("memEmbedRemoveLocal"), fontSize = PebbleFont.secondary)
                             }
                         }
                     }

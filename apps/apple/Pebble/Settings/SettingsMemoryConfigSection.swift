@@ -2,12 +2,18 @@ import SwiftUI
 
 extension SettingsMemoryTab {
     private var semanticBadgeText: String {
-        guard let sem = effectiveSemantic, sem.isEffectiveReady else {
+        guard let sem = effectiveSemantic else {
+            return hub.t("memSemanticOff")
+        }
+        if sem.isWaitingForProvider {
+            return hub.t("memSemanticWaiting")
+        }
+        guard sem.isEffectiveReady else {
             return hub.t("memSemanticOff")
         }
         if (sem.provider ?? "").lowercased() == "local" {
             if let peer = sem.routePeerName, !peer.isEmpty, sem.routeIsLocal != true {
-                return hub.t("memSemanticOnMesh", ["peer": peer])
+                return hub.t("memSemanticOnPeer", ["peer": peer])
             }
             if sem.routeIsLocal == true {
                 return hub.t("memSemanticOnLocal")
@@ -18,14 +24,15 @@ extension SettingsMemoryTab {
 
     var settingsMaintenanceSection: some View {
         let semActive = effectiveSemantic?.isEffectiveReady == true
+        let semWaiting = effectiveSemantic?.isWaitingForProvider == true
         return Section {
             VStack(alignment: .leading, spacing: 6) {
                 FlowLayout(spacing: 6) {
                     Tag(text: hub.t("memBackendPebble"), bg: p.sage, fg: p.sageInk)
                     Tag(
                         text: semanticBadgeText,
-                        bg: semActive ? p.sage : p.s1,
-                        fg: semActive ? p.sageInk : .secondary
+                        bg: semActive ? p.sage : (semWaiting ? p.busy.opacity(0.16) : p.s1),
+                        fg: semActive ? p.sageInk : (semWaiting ? p.busyInk : .secondary)
                     )
                     if let docs = memStatus?.docCount, let chunks = memStatus?.chunkCount {
                         Tag(
@@ -263,10 +270,39 @@ extension SettingsMemoryTab {
                 .fixedSize(horizontal: false, vertical: true)
 
             if let localStatus = effectiveLocalEmbed {
+                if let models = localStatus.models, !models.isEmpty {
+                    VStack(alignment: .leading, spacing: 8) {
+                        ForEach(models) { model in
+                            localEmbedModelCard(model, status: localStatus)
+                        }
+                    }
+                }
+
+                if let installErr = localStatus.install?.error?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   !installErr.isEmpty {
+                    Text(installErr)
+                        .font(AppFont.font(.caption))
+                        .foregroundStyle(p.danger)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                Rectangle()
+                    .fill(p.s2)
+                    .frame(height: 0.5)
+                    .padding(.vertical, 2)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(hub.t("memEmbedDeviceSection"))
+                        .font(AppFont.font(.secondary, weight: .semibold))
+                        .foregroundStyle(p.text)
+                    Text(hub.t("memEmbedDeviceHint"))
+                        .font(AppFont.font(.caption))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
                 let runtimeReady = localStatus.runtimeInstalled == true
                 let isRunning = localStatus.running == true
-                let remotePeers = effectiveSemantic?.remoteMeshPeers ?? []
-                let remotePeerNames = remotePeers.map { $0.name.isEmpty ? $0.peerId : $0.name }.joined(separator: ", ")
 
                 HStack(alignment: .center, spacing: 8) {
                     FlowLayout(spacing: 6) {
@@ -280,13 +316,6 @@ extension SettingsMemoryTab {
                             bg: isRunning ? p.sage : p.s1,
                             fg: isRunning ? p.sageInk : .secondary
                         )
-                        if !remotePeerNames.isEmpty {
-                            Tag(
-                                text: hub.t("memSemanticMeshReady", ["peers": remotePeerNames]),
-                                bg: p.sage,
-                                fg: p.sageInk
-                            )
-                        }
                     }
                     if isRunning {
                         Spacer(minLength: 4)
@@ -307,22 +336,6 @@ extension SettingsMemoryTab {
                     Text(hub.t("memLocalUnsupported"))
                         .font(AppFont.font(.caption))
                         .foregroundStyle(p.busyInk)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-
-                if let models = localStatus.models, !models.isEmpty {
-                    VStack(alignment: .leading, spacing: 8) {
-                        ForEach(models) { model in
-                            localEmbedModelCard(model, status: localStatus)
-                        }
-                    }
-                }
-
-                if let installErr = localStatus.install?.error?.trimmingCharacters(in: .whitespacesAndNewlines),
-                   !installErr.isEmpty {
-                    Text(installErr)
-                        .font(AppFont.font(.caption))
-                        .foregroundStyle(p.danger)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             } else {
@@ -365,12 +378,17 @@ extension SettingsMemoryTab {
         let isInstallingThis = inst?.active == true && inst?.modelId == model.id
         let anyInstalling = inst?.active == true
         let isInstalled = model.installed == true
-        let isModelReady = isInstalled && status.runtimeInstalled == true
-        let isActive = model.active == true
-        let meshPeers = effectiveSemantic?.remotePeers(forModel: model.id) ?? []
-        let meshPeerNames = meshPeers.map { $0.name.isEmpty ? $0.peerId : $0.name }.joined(separator: ", ")
-        let isMeshActive = effectiveSemantic?.isActiveViaMesh(modelId: model.id, localReady: isModelReady) == true
-        let activeMeshPeer = effectiveSemantic?.routePeerName ?? meshPeers.first?.name ?? ""
+        let isLocalReady = isInstalled && status.runtimeInstalled == true
+        let remotePeers = effectiveSemantic?.remotePeers(forModel: model.id) ?? []
+        let hasAnyProvider = isLocalReady || !remotePeers.isEmpty
+        let isSelected = (effectiveSemantic?.isBuiltinModelSelected(model.id) == true) || (model.active == true)
+        let semanticReady = effectiveSemantic?.isEffectiveReady == true
+        let routePeer = effectiveSemantic?.routePeerName ?? remotePeers.first?.name ?? ""
+        let installedLabels = effectiveSemantic?.installedDeviceLabels(
+            forModel: model.id,
+            localReady: isLocalReady,
+            thisDeviceLabel: hub.t("memEmbedThisDevice")
+        ) ?? (isLocalReady ? [hub.t("memEmbedThisDevice")] : [])
         let canInstall = (status.supported == true) || (status.runtimeInstalled == true)
         let meta = formatModelMeta(model)
         let installKey = "embed:install:\(model.id)"
@@ -384,22 +402,28 @@ extension SettingsMemoryTab {
                     .foregroundStyle(p.text)
                     .fixedSize(horizontal: false, vertical: true)
 
-                if model.recommended == true || isInstalled || isActive || isMeshActive || !meshPeerNames.isEmpty {
+                if model.recommended == true || isSelected || !installedLabels.isEmpty {
                     FlowLayout(spacing: 6) {
                         if model.recommended == true {
                             Tag(text: hub.t("memLocalRecommended"), bg: p.s2, fg: p.text2)
                         }
-                        if isInstalled {
-                            Tag(text: hub.t("memLocalInstalled"), bg: p.s2, fg: p.text2)
+                        if isSelected {
+                            if semanticReady {
+                                if effectiveSemantic?.routeIsLocal != true && !routePeer.isEmpty {
+                                    Tag(text: hub.t("memEmbedActivePeer", ["peer": routePeer]), bg: p.sage, fg: p.sageInk)
+                                } else {
+                                    Tag(text: hub.t("memEmbedActiveLocal"), bg: p.sage, fg: p.sageInk)
+                                }
+                            } else {
+                                Tag(text: hub.t("memEmbedActiveWaiting"), bg: p.busy.opacity(0.16), fg: p.busyInk)
+                            }
                         }
-                        if isActive {
-                            Tag(text: hub.t("memLocalActive"), bg: p.sage, fg: p.sageInk)
-                        }
-                        if isMeshActive && !activeMeshPeer.isEmpty {
-                            Tag(text: hub.t("memMeshActiveOn", ["peer": activeMeshPeer]), bg: p.sage, fg: p.sageInk)
-                        }
-                        if !meshPeerNames.isEmpty && !isMeshActive {
-                            Tag(text: hub.t("memMeshAvailableOn", ["peers": meshPeerNames]), bg: p.s2, fg: p.text2)
+                        if !installedLabels.isEmpty {
+                            Tag(
+                                text: hub.t("memEmbedInstalledOn", ["devices": installedLabels.joined(separator: ", ")]),
+                                bg: p.s2,
+                                fg: p.text2
+                            )
                         }
                     }
                 }
@@ -456,67 +480,45 @@ extension SettingsMemoryTab {
                 let installDisabled = !canInstall || anyInstalling || !busy.isEmpty
                 let useDisabled = anyInstalling || !busy.isEmpty
                 FlowLayout(spacing: 8) {
-                    if !isModelReady {
-                        if !meshPeers.isEmpty && !isMeshActive {
-                            Button {
-                                useLocalEmbed(model.id, viaMesh: true, modelName: model.displayName)
-                            } label: {
-                                HubLoadingLabel(loading: busy == useKey) {
-                                    Text(hub.t("memMeshUseBtn"))
-                                }
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .tint(p.accent)
-                            .hubProminentForeground(disabled: useDisabled)
-                            .controlSize(platformControlSize)
-                            .disabled(useDisabled)
-
-                            Button {
-                                installLocalEmbed(model.id)
-                            } label: {
-                                HubLoadingLabel(loading: busy == installKey) {
-                                    Text(hub.t("memLocalInstallOnly"))
-                                }
-                            }
-                            .buttonStyle(.bordered)
-                            .controlSize(platformControlSize)
-                            .disabled(installDisabled)
-                        } else if !meshPeers.isEmpty && isMeshActive {
-                            Button {
-                                installLocalEmbed(model.id)
-                            } label: {
-                                HubLoadingLabel(loading: busy == installKey) {
-                                    Text(hub.t("memLocalInstallOnly"))
-                                }
-                            }
-                            .buttonStyle(.bordered)
-                            .controlSize(platformControlSize)
-                            .disabled(installDisabled)
-                        } else {
-                            Button {
-                                installLocalEmbed(model.id)
-                            } label: {
-                                HubLoadingLabel(loading: busy == installKey) {
-                                    Text(hub.t("memLocalInstallEnable"))
-                                }
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .tint(p.accent)
-                            .hubProminentForeground(disabled: installDisabled)
-                            .controlSize(platformControlSize)
-                            .disabled(installDisabled)
-                        }
-                    } else if !isActive {
+                    if !isSelected && hasAnyProvider {
                         Button {
-                            useLocalEmbed(model.id, viaMesh: false, modelName: model.displayName)
+                            useLocalEmbed(model.id, modelName: model.displayName)
                         } label: {
                             HubLoadingLabel(loading: busy == useKey) {
-                                Text(hub.t("memLocalUse"))
+                                Text(hub.t("memEmbedEnableBtn"))
+                            }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(p.accent)
+                        .hubProminentForeground(disabled: useDisabled)
+                        .controlSize(platformControlSize)
+                        .disabled(useDisabled)
+                    }
+
+                    if !hasAnyProvider {
+                        Button {
+                            installLocalEmbed(model.id, activate: true)
+                        } label: {
+                            HubLoadingLabel(loading: busy == installKey) {
+                                Text(hub.t(isSelected ? "memEmbedDownloadLocal" : "memLocalInstallEnable"))
+                            }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(p.accent)
+                        .hubProminentForeground(disabled: installDisabled)
+                        .controlSize(platformControlSize)
+                        .disabled(installDisabled)
+                    } else if !isLocalReady {
+                        Button {
+                            installLocalEmbed(model.id, activate: false)
+                        } label: {
+                            HubLoadingLabel(loading: busy == installKey) {
+                                Text(hub.t("memEmbedDownloadLocal"))
                             }
                         }
                         .buttonStyle(.bordered)
                         .controlSize(platformControlSize)
-                        .disabled(useDisabled)
+                        .disabled(installDisabled)
                     }
 
                     if isInstalled {
@@ -524,7 +526,7 @@ extension SettingsMemoryTab {
                             confirmUninstallLocalEmbed(model)
                         } label: {
                             HubLoadingLabel(loading: busy == uninstallKey) {
-                                Text(hub.t("memLocalUninstall"))
+                                Text(hub.t("memEmbedRemoveLocal"))
                             }
                         }
                         .buttonStyle(.bordered)
@@ -582,10 +584,10 @@ extension SettingsMemoryTab {
         return String(format: "%.0f MB", mb)
     }
 
-    private func installLocalEmbed(_ modelId: String) {
+    private func installLocalEmbed(_ modelId: String, activate: Bool) {
         let mirror = cfgEmbedMirrorUrl.trimmingCharacters(in: .whitespacesAndNewlines)
         run("embed:install:\(modelId)", "opFailed") {
-            _ = try await hub.installLocalEmbed(modelId: modelId, mirrorUrl: mirror, activate: true)
+            _ = try await hub.installLocalEmbed(modelId: modelId, mirrorUrl: mirror, activate: activate)
             return nil
         }
     }
@@ -597,7 +599,7 @@ extension SettingsMemoryTab {
         }
     }
 
-    private func useLocalEmbed(_ modelId: String, viaMesh: Bool = false, modelName: String = "") {
+    private func useLocalEmbed(_ modelId: String, modelName: String = "") {
         let idleRaw = cfgEmbedIdleSec.trimmingCharacters(in: .whitespacesAndNewlines)
         let mirror = cfgEmbedMirrorUrl.trimmingCharacters(in: .whitespacesAndNewlines)
         run("embed:use:\(modelId)", "opFailed") {
@@ -617,17 +619,27 @@ extension SettingsMemoryTab {
             cfgEmbedLocalModel = modelId
             await loadStatus()
             syncLocalEmbedPostInstall()
-            if viaMesh {
-                return hub.t("memMeshActivated", ["name": modelName.isEmpty ? modelId : modelName])
-            }
-            return hub.t("memLocalActivated")
+            return hub.t("memEmbedEnabledToast", ["name": modelName.isEmpty ? modelId : modelName])
         }
     }
 
     private func confirmUninstallLocalEmbed(_ model: LocalEmbedModelInfo) {
+        let isSelected = (effectiveSemantic?.isBuiltinModelSelected(model.id) == true) || (model.active == true)
+        let remotePeers = effectiveSemantic?.remotePeers(forModel: model.id) ?? []
+        let peerNames = remotePeers.map { $0.name.isEmpty ? $0.peerId : $0.name }.joined(separator: ", ")
+        let message: String
+        if isSelected {
+            if !remotePeers.isEmpty {
+                message = hub.t("memEmbedRemoveLocalKeepPeer", ["name": model.displayName, "peers": peerNames])
+            } else {
+                message = hub.t("memEmbedRemoveLocalTurnOff", ["name": model.displayName])
+            }
+        } else {
+            message = hub.t("memEmbedRemoveLocalUnused", ["name": model.displayName])
+        }
         confirm = ConfirmItem(
             title: hub.t("memLocalUninstallTitle"),
-            message: hub.t("memLocalUninstallConfirm", ["name": model.displayName])
+            message: message
         ) {
             self.error = ""
             self.saved = ""

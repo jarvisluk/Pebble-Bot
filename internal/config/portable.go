@@ -486,13 +486,12 @@ func exportPortableMemory(m *MemoryConfig) *PortableMemoryConfig {
 	}
 	if m.Embedding != nil {
 		pm.Embedding = &MemoryEmbedConfig{
-			Enabled:        m.Embedding.Enabled,
-			Provider:       strings.TrimSpace(m.Embedding.Provider),
-			LocalModel:     strings.TrimSpace(m.Embedding.LocalModel),
-			IdleTimeoutSec: m.Embedding.IdleTimeoutSec,
-			MirrorURL:      strings.TrimSpace(m.Embedding.MirrorURL),
-			BaseURL:        strings.TrimSpace(m.Embedding.BaseURL),
-			Model:          strings.TrimSpace(m.Embedding.Model),
+			Enabled:    m.Embedding.Enabled,
+			Provider:   strings.TrimSpace(m.Embedding.Provider),
+			LocalModel: strings.TrimSpace(m.Embedding.LocalModel),
+			BaseURL:    strings.TrimSpace(m.Embedding.BaseURL),
+			Model:      strings.TrimSpace(m.Embedding.Model),
+			UpdatedAt:  strings.TrimSpace(m.Embedding.UpdatedAt),
 		}
 	}
 	return pm
@@ -552,34 +551,41 @@ func applyPortableMemory(dst *MemoryConfig, src *PortableMemoryConfig) (*MemoryC
 		next.Dream = &d
 	}
 	if src.Embedding != nil {
-		var existingKey, existingMirror, existingBase, existingModel string
+		var existingKey, existingMirror, existingBase, existingModel, existingUpdatedAt string
+		var existingIdle int
 		if next.Embedding != nil {
 			existingKey = next.Embedding.APIKey
+			existingIdle = next.Embedding.IdleTimeoutSec
 			existingMirror = next.Embedding.MirrorURL
 			existingBase = next.Embedding.BaseURL
 			existingModel = next.Embedding.Model
+			existingUpdatedAt = strings.TrimSpace(next.Embedding.UpdatedAt)
 		}
-		mirrorURL := strings.TrimSpace(src.Embedding.MirrorURL)
-		if ContainsEnvRef(existingMirror) {
-			mirrorURL = existingMirror
-		}
-		baseURL := strings.TrimSpace(src.Embedding.BaseURL)
-		if ContainsEnvRef(existingBase) {
-			baseURL = existingBase
-		}
-		model := strings.TrimSpace(src.Embedding.Model)
-		if ContainsEnvRef(existingModel) {
-			model = existingModel
-		}
-		next.Embedding = &MemoryEmbedConfig{
-			Enabled:        src.Embedding.Enabled,
-			Provider:       strings.TrimSpace(src.Embedding.Provider),
-			LocalModel:     strings.TrimSpace(src.Embedding.LocalModel),
-			IdleTimeoutSec: src.Embedding.IdleTimeoutSec,
-			MirrorURL:      mirrorURL,
-			BaseURL:        baseURL,
-			APIKey:         existingKey,
-			Model:          model,
+		srcUpdatedAt := strings.TrimSpace(src.Embedding.UpdatedAt)
+		if !(existingUpdatedAt != "" && (srcUpdatedAt == "" || isLocalNewerThanRemote(existingUpdatedAt, srcUpdatedAt))) {
+			baseURL := strings.TrimSpace(src.Embedding.BaseURL)
+			if ContainsEnvRef(existingBase) {
+				baseURL = existingBase
+			}
+			model := strings.TrimSpace(src.Embedding.Model)
+			if ContainsEnvRef(existingModel) {
+				model = existingModel
+			}
+			updatedAt := srcUpdatedAt
+			if updatedAt == "" {
+				updatedAt = existingUpdatedAt
+			}
+			next.Embedding = &MemoryEmbedConfig{
+				Enabled:        src.Embedding.Enabled,
+				Provider:       strings.TrimSpace(src.Embedding.Provider),
+				LocalModel:     strings.TrimSpace(src.Embedding.LocalModel),
+				IdleTimeoutSec: existingIdle,
+				MirrorURL:      existingMirror,
+				BaseURL:        baseURL,
+				APIKey:         existingKey,
+				Model:          model,
+				UpdatedAt:      updatedAt,
+			}
 		}
 	}
 	if reflect.DeepEqual(dst, next) {

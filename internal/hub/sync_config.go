@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"sort"
 	"strings"
@@ -579,6 +580,11 @@ func (h *Hub) ApplyPortableBundleWithOptions(bundle config.PortableBundle, opts 
 	}
 	h.order = nextOrder
 
+	memChanged := !reflect.DeepEqual(prevMem, h.cfg.Memory)
+	var nextMemEngineCfg *config.MemoryConfig
+	if memChanged {
+		nextMemEngineCfg = cloneMemoryConfig(h.cfg.Memory)
+	}
 	cfgSnap = &config.HubConfig{
 		ProjectRoot: h.cfg.ProjectRoot,
 		SharedDir:   h.cfg.SharedDir,
@@ -788,6 +794,16 @@ func (h *Hub) ApplyPortableBundleWithOptions(bundle config.PortableBundle, opts 
 		h.broadcast(Event{Type: "bot_status", BotID: st.ID, Payload: st})
 	}
 	if res.Changed {
+		if memChanged {
+			if h.memory != nil {
+				h.memory.UpdateConfig(buildMemoryEngineConfig(nextMemEngineCfg, ""))
+				h.maybeKickMeshBackgroundEmbed()
+			}
+			if nextMemEngineCfg != nil && nextMemEngineCfg.Embedding != nil && nextMemEngineCfg.Embedding.UpdatedAt != "" {
+				h.recordMeshEmbeddingPolicyToEventLog(nextMemEngineCfg.Embedding)
+			}
+			h.broadcast(Event{Type: "settings_changed"})
+		}
 		if bundle.MeshSchedule != nil && cfgSnap != nil {
 			h.recordMeshScheduleToEventLog(h.MeshDeviceScheduleSnapshot())
 		}

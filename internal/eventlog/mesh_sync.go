@@ -66,16 +66,20 @@ func WithSyncErrorHandler(fn func(kind mesh.StreamKind, peer mesh.PeerID, err er
 	}
 }
 
-// MeshSync mounts an eventlog.Log (Negentropy reconciliation on StreamEventSync,
-// CAS blob streaming on StreamBlobCAS) and optional workspace-authorized anonymous
-// Git snapshot streaming (StreamGitPack) onto a QUIC mesh.Node.
+func WithEventSyncHook(fn func(peer mesh.PeerID, stats ReconcileStats)) MeshSyncOption {
+	return func(m *MeshSync) {
+		m.onEventSync = fn
+	}
+}
+
 type MeshSync struct {
-	node    *mesh.Node
-	log     *Log
-	mu      sync.RWMutex
-	gitAuth GitPackAuthorizer
-	onErr   func(kind mesh.StreamKind, peer mesh.PeerID, err error)
-	closed  bool
+	node        *mesh.Node
+	log         *Log
+	mu          sync.RWMutex
+	gitAuth     GitPackAuthorizer
+	onErr       func(kind mesh.StreamKind, peer mesh.PeerID, err error)
+	onEventSync func(peer mesh.PeerID, stats ReconcileStats)
+	closed      bool
 }
 
 // NewMeshSync binds log and optional Git snapshot streaming onto node, registering
@@ -161,12 +165,27 @@ func (m *MeshSync) reportErr(kind mesh.StreamKind, peer mesh.PeerID, err error) 
 	}
 }
 
+func (m *MeshSync) reportEventSync(peer mesh.PeerID, stats ReconcileStats) {
+	if stats.Received <= 0 {
+		return
+	}
+	m.mu.RLock()
+	fn := m.onEventSync
+	m.mu.RUnlock()
+	if fn != nil {
+		fn(peer, stats)
+	}
+}
+
 func (m *MeshSync) handleEventSyncStream(ctx context.Context, peer mesh.PeerID, stream io.ReadWriteCloser) {
 	if m.log == nil {
 		return
 	}
-	_, err := m.log.Reconcile(ctx, stream, [32]byte(peer))
+	stats, err := m.log.Reconcile(ctx, stream, [32]byte(peer))
 	m.reportErr(mesh.StreamEventSync, peer, err)
+	if err == nil {
+		m.reportEventSync(peer, stats)
+	}
 }
 
 func (m *MeshSync) handleBlobCASStream(ctx context.Context, peer mesh.PeerID, stream io.ReadWriteCloser) {
@@ -397,7 +416,11 @@ func (m *MeshSync) SyncEventLog(ctx context.Context, peer mesh.PeerID) (Reconcil
 		return ReconcileStats{}, fmt.Errorf("open event sync stream: %w", err)
 	}
 	defer func() { _ = stream.Close() }()
-	return m.log.Reconcile(ctx, stream, [32]byte(peer))
+	stats, err := m.log.Reconcile(ctx, stream, [32]byte(peer))
+	if err == nil {
+		m.reportEventSync(peer, stats)
+	}
+	return stats, err
 }
 
 // FetchBlob opens a QUIC StreamBlobCAS stream to peer, fetches hash, verifies
