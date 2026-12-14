@@ -49,6 +49,7 @@ internal fun StageJumpCard(
             StageKind.TASK -> store.t("stageTaskTab")
             StageKind.RIPPLE -> store.t("stageRippleTab")
             StageKind.TERMINAL -> store.t("stageTerminalTab")
+            StageKind.BROWSER -> store.t("stageBrowserTab")
             else -> StageStateOps.basename(ref.path).ifEmpty { ref.kind }
         }
     }

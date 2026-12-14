@@ -1,4 +1,5 @@
 import type { StageKind, StageRef, StageTab } from '../types';
+import { parseLoopbackHttpLink } from './workspaceLinks.ts';
 
 export interface BotStageState {
   tabs: StageTab[];
@@ -140,6 +141,69 @@ export function createTerminalTab(
   };
 }
 
+export function normalizeBrowserPath(rawPath?: string): string {
+  const clean = (rawPath || '').trim();
+  if (!clean) return '/';
+  return clean.startsWith('/') ? clean : `/${clean}`;
+}
+
+export function parseBrowserTabPortAndPath(tab: Pick<StageTab, 'url' | 'path' | 'id'>): {
+  port: number;
+  path: string;
+} {
+  const parsed = tab.url ? parseLoopbackHttpLink(tab.url) : null;
+  if (parsed) {
+    return {
+      port: parsed.port,
+      path: tab.path ? normalizeBrowserPath(tab.path) : parsed.path,
+    };
+  }
+  const tailPortMatch = /:(\d{1,5})$/.exec(tab.id || '');
+  const fallbackPort = tailPortMatch ? Number(tailPortMatch[1]) : 0;
+  return {
+    port: Number.isInteger(fallbackPort) && fallbackPort >= 1 && fallbackPort <= 65535 ? fallbackPort : 0,
+    path: normalizeBrowserPath(tab.path),
+  };
+}
+
+export function createBrowserTab(
+  opts: {
+    target?: string;
+    port: number;
+    deviceName?: string;
+    title?: string;
+    path?: string;
+    botId?: string;
+  },
+  t?: TranslateFn
+): StageTab {
+  const resolvedTarget = (opts.target || '').trim() || 'local';
+  const cleanPath = normalizeBrowserPath(opts.path);
+  const scheme = `${'http'}://`;
+  const url = `${scheme}localhost:${opts.port}${cleanPath}`;
+  const explicitTitle = (opts.title || '').trim();
+  const deviceLabel = (opts.deviceName || '').trim();
+  const title =
+    explicitTitle ||
+    (deviceLabel ? `${deviceLabel} :${opts.port}` : t ? `${t('stageBrowserTab')} :${opts.port}` : `:${opts.port}`);
+  const subtitle = deviceLabel
+    ? `${deviceLabel} · :${opts.port}`
+    : resolvedTarget !== 'local'
+      ? `${resolvedTarget} · :${opts.port}`
+      : `:${opts.port}`;
+  return {
+    id: `browser:${resolvedTarget}:${opts.port}`,
+    kind: 'browser',
+    title,
+    subtitle,
+    botId: opts.botId,
+    target: resolvedTarget,
+    url,
+    path: cleanPath,
+    closable: true,
+  };
+}
+
 export function stageTabFromRef(ref: StageRef, t: TranslateFn, botId?: string): StageTab {
   const kind = normalizeStageKind(ref.kind, ref.path);
   if (kind === 'file') {
@@ -233,6 +297,30 @@ export function stageTabFromRef(ref: StageRef, t: TranslateFn, botId?: string): 
       terminalId: terminalId || undefined,
       closable: ref.closable !== false,
     };
+  }
+  if (kind === 'browser') {
+    const parsed = ref.url ? parseLoopbackHttpLink(ref.url) : null;
+    const payloadPort =
+      ref.payload && typeof ref.payload.port === 'number' ? Math.trunc(ref.payload.port) : 0;
+    const port = parsed?.port || (payloadPort >= 1 && payloadPort <= 65535 ? payloadPort : 0);
+    if (port > 0) {
+      const target = (ref.target || '').trim() || 'local';
+      const tab = createBrowserTab(
+        {
+          target,
+          port,
+          title: ref.title,
+          path: ref.path || parsed?.path,
+          botId,
+        },
+        t
+      );
+      return {
+        ...tab,
+        subtitle: (ref.subtitle || '').trim() || tab.subtitle,
+        closable: ref.closable !== false,
+      };
+    }
   }
   const fallbackId = (ref.id || '').trim() || `${kind}:${Date.now()}`;
   return {

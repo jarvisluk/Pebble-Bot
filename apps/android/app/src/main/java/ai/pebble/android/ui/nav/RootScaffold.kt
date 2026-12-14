@@ -1464,5 +1464,67 @@ fun RootScaffold(
                 },
             )
         }
+
+        store.pendingIntranetPick?.let { pick ->
+            AlertDialog(
+                onDismissRequest = { store.pendingIntranetPick = null },
+                containerColor = p.card,
+                titleContentColor = p.text,
+                textContentColor = p.text2,
+                title = {
+                    Text(
+                        text = store.t("intranetPickDeviceTitle", mapOf("port" to pick.port)),
+                        fontSize = PebbleFont.title,
+                        fontWeight = FontWeight.Bold,
+                    )
+                },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        pick.services.forEach { svc ->
+                            val svcTitle = svc.title?.takeIf { it.isNotBlank() }
+                                ?: svc.process?.takeIf { it.isNotBlank() }
+                                ?: ":${svc.port}"
+                            androidx.compose.material3.OutlinedButton(
+                                onClick = {
+                                    store.pendingIntranetPick = null
+                                    val bid = pick.botId.ifEmpty { router.selectedBotId ?: store.bots.firstOrNull()?.id.orEmpty() }
+                                    router.openStage(
+                                        botId = bid.ifEmpty { null },
+                                        tab = StageStateOps.browserTab(
+                                            target = svc.target,
+                                            port = svc.port,
+                                            deviceName = svc.deviceName,
+                                            title = svc.title,
+                                            path = pick.path,
+                                            botId = bid.ifEmpty { null },
+                                            defaultTitle = store.t("stageBrowserTab"),
+                                        ),
+                                        replaceNew = false,
+                                    )
+                                },
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(vertical = 1.dp)
+                                    .then(Modifier.size(width = 320.dp, height = 52.dp)),
+                            ) {
+                                Text(
+                                    text = "${svc.deviceName} · :${svc.port} ($svcTitle)",
+                                    color = p.text,
+                                    fontSize = PebbleFont.secondary,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
+                },
+                confirmButton = {},
+                dismissButton = {
+                    TextButton(onClick = { store.pendingIntranetPick = null }) {
+                        Text(store.t("cancel"), color = p.text2)
+                    }
+                },
+            )
+        }
     }
 }

@@ -98,6 +98,7 @@ function deriveFallbackPeers(status: ClusterStatus): MeshPeerView[] {
       priorityWeight: h.priorityWeight,
       allowPeerView: h.allowPeerView,
       allowPeerControl: h.allowPeerControl,
+      allowPeerIntranet: h.allowPeerIntranet ?? true,
       desktopTarget: h.isSelf ? 'local' : `host:${h.hostId}`,
       sourceKind: 'host',
       canRemove: !h.isSelf,

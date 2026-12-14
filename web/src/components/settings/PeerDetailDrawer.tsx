@@ -179,6 +179,11 @@ export const PeerDetailDrawer: React.FC<PeerDetailDrawerProps> = ({
               <span className={`mp${peer.allowPeerControl ? ' ok' : ''}`}>
                 {t('desktopAllowPeerControl')}: {peer.allowPeerControl ? t('desktopSharingAllowed') : t('desktopSharingBlocked')}
               </span>
+              {peer.scheduleMode !== 'client_only' && (
+                <span className={`mp${peer.allowPeerIntranet !== false ? ' ok' : ''}`}>
+                  {t('intranetAllowPeerAccessShort')}: {peer.allowPeerIntranet !== false ? t('desktopSharingAllowed') : t('desktopSharingBlocked')}
+                </span>
+              )}
             </div>
           </div>
 

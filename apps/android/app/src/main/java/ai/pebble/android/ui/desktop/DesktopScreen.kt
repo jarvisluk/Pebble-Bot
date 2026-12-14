@@ -83,6 +83,7 @@ import ai.pebble.android.data.HubException
 import ai.pebble.android.data.PebbleStore
 import ai.pebble.android.data.StageKind
 import ai.pebble.android.data.errText
+import ai.pebble.android.data.resolveLoopbackBrowserTab
 import ai.pebble.android.ui.chat.ChatScreen
 import ai.pebble.android.ui.chat.LocalMarkdownFileLinkHandler
 import ai.pebble.android.ui.chat.ResolvedWorkspaceLink
@@ -1198,6 +1199,20 @@ fun DesktopScreen(
                                             StageStateOps.rippleTab(ripple),
                                         )
                                     },
+                                    onOpenBrowser = { bTarget, bPort, bDevName, bTitle, bPath ->
+                                        router.replaceNewOrOpenStageTab(
+                                            stageBotKey,
+                                            StageStateOps.browserTab(
+                                                target = bTarget,
+                                                port = bPort,
+                                                deviceName = bDevName,
+                                                title = bTitle,
+                                                path = bPath,
+                                                botId = resolvedBotId,
+                                                defaultTitle = store.t("stageBrowserTab"),
+                                            ),
+                                        )
+                                    },
                                 )
                                 StageKind.DESKTOP_GRID -> StageDesktopGridView(
                                     store = store,
@@ -1458,8 +1473,34 @@ fun DesktopScreen(
                                             null
                                         }
                                     }
+                                    val activeTaskObj = store.tasks[resolvedBotId.orEmpty()].orEmpty()
+                                        .firstOrNull { it.id == activeTaskId }
+                                    val taskExecTarget = activeTaskObj?.placement?.targetDeviceId?.takeIf { it.isNotBlank() }
+                                        ?: activeTaskObj?.deviceId
+                                    val taskLoopbackHandler: (String, ai.pebble.android.ui.chat.MarkdownMessageContext) -> Unit =
+                                        remember(store, router, stageBotKey, resolvedBotId, taskExecTarget, scope) {
+                                            { rawHref, msgCtx ->
+                                                scope.launch {
+                                                    val tab = store.resolveLoopbackBrowserTab(
+                                                        rawHref = rawHref,
+                                                        botId = resolvedBotId,
+                                                        messageRole = msgCtx.role ?: "assistant",
+                                                        messageOriginHost = msgCtx.originHost,
+                                                        taskTarget = taskExecTarget,
+                                                    )
+                                                    if (tab != null) {
+                                                        router.openStage(
+                                                            botId = stageBotKey,
+                                                            tab = tab,
+                                                            replaceNew = false,
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
                                     androidx.compose.runtime.CompositionLocalProvider(
                                         LocalMarkdownFileLinkHandler provides taskFileLinkHandler,
+                                        ai.pebble.android.ui.chat.LocalMarkdownLoopbackLinkHandler provides taskLoopbackHandler,
                                         ai.pebble.android.ui.chat.LocalRunCodeBlock provides taskRunCodeBlockHandler,
                                     ) {
                                         StageTaskView(
@@ -1501,8 +1542,29 @@ fun DesktopScreen(
                                             }
                                         }
                                     }
+                                    val rippleLoopbackHandler: (String, ai.pebble.android.ui.chat.MarkdownMessageContext) -> Unit =
+                                        remember(store, router, stageBotKey, resolvedBotId, scope) {
+                                            { rawHref, msgCtx ->
+                                                scope.launch {
+                                                    val tab = store.resolveLoopbackBrowserTab(
+                                                        rawHref = rawHref,
+                                                        botId = resolvedBotId,
+                                                        messageRole = msgCtx.role,
+                                                        messageOriginHost = msgCtx.originHost,
+                                                    )
+                                                    if (tab != null) {
+                                                        router.openStage(
+                                                            botId = stageBotKey,
+                                                            tab = tab,
+                                                            replaceNew = false,
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
                                     androidx.compose.runtime.CompositionLocalProvider(
                                         LocalMarkdownFileLinkHandler provides rippleFileLinkHandler,
+                                        ai.pebble.android.ui.chat.LocalMarkdownLoopbackLinkHandler provides rippleLoopbackHandler,
                                     ) {
                                         StageRippleView(
                                             store = store,
@@ -1557,7 +1619,36 @@ fun DesktopScreen(
                                         )
                                     }
                                 }
-                                StageKind.BROWSER, StageKind.ARTIFACT, StageKind.MCP_APP -> {
+                                StageKind.BROWSER -> {
+                                    if (activeTab != null) {
+                                        StageBrowserView(
+                                            store = store,
+                                            tab = activeTab,
+                                            isActive = activeKind == StageKind.BROWSER && isStarted,
+                                            onSwitchService = { nextTarget, nextPort, nextDevName, nextTitle, nextPath ->
+                                                val closingId = activeTab.id
+                                                val nextTab = StageStateOps.browserTab(
+                                                    target = nextTarget,
+                                                    port = nextPort,
+                                                    deviceName = nextDevName,
+                                                    title = nextTitle,
+                                                    path = nextPath,
+                                                    botId = resolvedBotId,
+                                                    defaultTitle = store.t("stageBrowserTab"),
+                                                )
+                                                router.openStage(
+                                                    botId = stageBotKey,
+                                                    tab = nextTab,
+                                                    replaceNew = false,
+                                                )
+                                                if (closingId != nextTab.id) {
+                                                    router.closeStageTab(stageBotKey, closingId)
+                                                }
+                                            },
+                                        )
+                                    }
+                                }
+                                StageKind.ARTIFACT, StageKind.MCP_APP -> {
                                     if (activeTab != null) {
                                         StageExtensionPane(
                                             store = store,

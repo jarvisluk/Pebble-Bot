@@ -89,3 +89,29 @@ test('resolveWorkspaceLink resolves relative paths from currentFilePath and flag
     }
   );
 });
+
+test('parseLoopbackHttpLink extracts port and path from loopback URLs', async () => {
+  const { parseLoopbackHttpLink } = await import('./workspaceLinks.ts');
+  const httpScheme = `${'http'}://`;
+  const httpsScheme = `${'https'}://`;
+  assert.deepEqual(parseLoopbackHttpLink(`${httpScheme}localhost:5173/app?tab=2#hero`), {
+    port: 5173,
+    path: '/app?tab=2#hero',
+    hostname: 'localhost',
+    rawUrl: `${httpScheme}localhost:5173/app?tab=2#hero`,
+  });
+  assert.deepEqual(parseLoopbackHttpLink(`${httpScheme}127.0.0.1:3000`), {
+    port: 3000,
+    path: '/',
+    hostname: '127.0.0.1',
+    rawUrl: `${httpScheme}127.0.0.1:3000`,
+  });
+  assert.deepEqual(parseLoopbackHttpLink(`${httpScheme}[::1]:8188/comfy`), {
+    port: 8188,
+    path: '/comfy',
+    hostname: '::1',
+    rawUrl: `${httpScheme}[::1]:8188/comfy`,
+  });
+  assert.equal(parseLoopbackHttpLink(`${httpsScheme}pebble.example:5173/app`), null);
+  assert.equal(parseLoopbackHttpLink(`${httpScheme}localhost/no-port`), null);
+});

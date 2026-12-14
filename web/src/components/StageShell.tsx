@@ -31,6 +31,7 @@ import { translate } from '../lib/i18n';
 import { shallowPropsEqual } from '../lib/reactMemo';
 import {
   type BotStageState,
+  createBrowserTab,
   createDesktopGridTab,
   createDesktopTab,
   createFileTab,
@@ -39,6 +40,7 @@ import {
   createRippleTab,
   createTaskTab,
   ensureNonEmptyStageState,
+  parseBrowserTabPortAndPath,
 } from '../lib/stageTabs';
 import { botColor, contrastText } from '../lib/theme';
 import { api, listTerminalTargets } from '../lib/api';
@@ -61,6 +63,9 @@ const DesktopGridPane = lazy(() =>
 );
 const StageTerminalPane = lazy(() =>
   import('./stage/StageTerminalPane').then((m) => ({ default: m.StageTerminalPane })),
+);
+const StageBrowserPane = lazy(() =>
+  import('./stage/StageBrowserPane').then((m) => ({ default: m.StageBrowserPane })),
 );
 
 interface StageShellProps {
@@ -672,6 +677,12 @@ const StageShellInner: React.FC<StageShellProps> = ({
                     setDeskTarget(target);
                     onOpenStageTab(createDesktopTab(t, target, label), true);
                   }}
+                  onOpenBrowser={(opts) => {
+                    onOpenStageTab(
+                      createBrowserTab({ ...opts, botId: activeBotId || undefined }, t),
+                      true
+                    );
+                  }}
                   onOpenTask={(task) => onOpenStageTab(createTaskTab(task, t), true)}
                   onOpenRipple={(rp) => onOpenStageTab(createRippleTab(rp, t), true)}
                 />
@@ -805,6 +816,38 @@ const StageShellInner: React.FC<StageShellProps> = ({
                 </div>
               ))}
 
+            {stageState.tabs
+              .filter((tab) => tab.kind === 'browser' && parseBrowserTabPortAndPath(tab).port > 0)
+              .map((tab) => (
+                <div
+                  key={tab.id}
+                  className="stage-pane-slot"
+                  hidden={activeTab.id !== tab.id}
+                >
+                  <Suspense fallback={null}>
+                    <StageBrowserPane
+                      tab={tab}
+                      active={deskOpen && activeTab.id === tab.id}
+                      selfHostId={selfHostId}
+                      clientSameHost={clientSameHost}
+                      lang={lang}
+                      onSwitchService={(next) => {
+                        const currentId = tab.id;
+                        const nextTab = createBrowserTab(
+                          { ...next, botId: activeBotId || undefined },
+                          t
+                        );
+                        onOpenStageTab(nextTab, false);
+                        if (nextTab.id !== currentId) {
+                          onCloseStageTab(currentId);
+                        }
+                      }}
+                      onToast={showToast}
+                    />
+                  </Suspense>
+                </div>
+              ))}
+
             {activeTab.kind !== 'new' &&
               activeTab.kind !== 'files' &&
               activeTab.kind !== 'file' &&
@@ -812,7 +855,8 @@ const StageShellInner: React.FC<StageShellProps> = ({
               activeTab.kind !== 'desktop_grid' &&
               activeTab.kind !== 'task' &&
               activeTab.kind !== 'ripple' &&
-              activeTab.kind !== 'terminal' && (
+              activeTab.kind !== 'terminal' &&
+              !(activeTab.kind === 'browser' && parseBrowserTabPortAndPath(activeTab).port > 0) && (
                 <div className="stage-pane-slot">
                   <StageExtensionPane tab={activeTab} lang={lang} />
                 </div>

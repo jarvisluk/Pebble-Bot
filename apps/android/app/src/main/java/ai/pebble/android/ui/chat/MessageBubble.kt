@@ -315,7 +315,14 @@ fun MessageBubble(
                             )
                         }
                         if (msg.body.isNotEmpty()) {
-                            MarkdownText(text = msg.body)
+                            androidx.compose.runtime.CompositionLocalProvider(
+                                LocalMarkdownMessageContext provides MarkdownMessageContext(
+                                    role = msg.role,
+                                    originHost = msg.originHost,
+                                ),
+                            ) {
+                                MarkdownText(text = msg.body)
+                            }
                         }
                         MediaGrid(store = store, media = msg.media.orEmpty(), onPreviewMedia = onPreviewMedia)
                         if (meta.isNotEmpty()) {
@@ -439,7 +446,14 @@ fun MessageBubble(
                             )
                         }
                         if (msg.body.isNotEmpty()) {
-                            MarkdownText(text = msg.body)
+                            androidx.compose.runtime.CompositionLocalProvider(
+                                LocalMarkdownMessageContext provides MarkdownMessageContext(
+                                    role = msg.role,
+                                    originHost = msg.originHost,
+                                ),
+                            ) {
+                                MarkdownText(text = msg.body)
+                            }
                         }
                         MediaGrid(store = store, media = msg.media.orEmpty(), onPreviewMedia = onPreviewMedia)
                     }
@@ -676,7 +690,14 @@ private fun AgentReplyBubble(
                             }
                         }
                         if (msg.body.isNotEmpty()) {
-                            MarkdownText(text = msg.body)
+                            androidx.compose.runtime.CompositionLocalProvider(
+                                LocalMarkdownMessageContext provides MarkdownMessageContext(
+                                    role = msg.role,
+                                    originHost = msg.originHost,
+                                ),
+                            ) {
+                                MarkdownText(text = msg.body)
+                            }
                         }
                         MediaGrid(store = store, media = msg.media.orEmpty(), onPreviewMedia = onPreviewMedia)
                         if (footerMeta.isNotEmpty()) {

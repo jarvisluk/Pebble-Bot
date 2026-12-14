@@ -478,6 +478,7 @@ data class ChatMessage(
     val rotation: ContextRotationRecord? = null,
     val steered: Boolean? = null,
     val botReadAt: String? = null,
+    val originHost: String? = null,
 ) {
     val body: String get() = text ?: ""
 }
@@ -852,6 +853,11 @@ data class DesktopSharingSettings(
 )
 
 @Serializable
+data class IntranetSharingSettings(
+    val allowPeerAccess: Boolean = true,
+)
+
+@Serializable
 data class TrashedBotSummary(
     val id: String,
     val name: String,
@@ -906,6 +912,7 @@ data class SettingsData(
     val desktopModel: String? = null,
     val backgroundModel: BackgroundModelConfig? = null,
     val desktop: DesktopSharingSettings? = null,
+    val intranet: IntranetSharingSettings? = null,
     val defaultHarness: String? = null,
     val defaultPermissionMode: String? = null,
     val defaultRunningSendMode: String? = null,
@@ -1785,6 +1792,7 @@ data class ClusterHostView(
     val lastSyncAt: String? = null,
     val allowPeerView: Boolean = true,
     val allowPeerControl: Boolean = true,
+    val allowPeerIntranet: Boolean = true,
     val priorityTier: String? = null,
     val priorityWeight: Int? = null,
     val activeBots: List<ClusterBotBadge>? = null,
@@ -1870,6 +1878,7 @@ data class MeshPeerItem(
     val rttMs: Int? = null,
     val allowPeerView: Boolean = true,
     val allowPeerControl: Boolean = true,
+    val allowPeerIntranet: Boolean = true,
     val desktopTarget: String? = null,
     val sourceKind: String? = null,
     val canRemove: Boolean = false,
@@ -2203,7 +2212,14 @@ data class StageRef(
                 StageKind.RIPPLE -> "ripple:${rippleId.orEmpty().ifEmpty { "default" }}"
                 StageKind.TERMINAL -> "terminal:${terminalId.orEmpty().ifEmpty { "default" }}"
                 StageKind.NEW -> "new"
-                StageKind.BROWSER -> "browser:${url.orEmpty().ifEmpty { "default" }}"
+                StageKind.BROWSER -> {
+                    val dest = target?.trim().orEmpty().ifEmpty { "local" }
+                    val parsed = parseLoopbackHttpLink(url.orEmpty())
+                    val portFromColon = url?.trim()?.takeIf { it.startsWith(":") }
+                        ?.drop(1)?.takeWhile { it.isDigit() }?.toIntOrNull() ?: 0
+                    val port = parsed?.port ?: portFromColon
+                    if (port > 0) "browser:$dest:$port" else "browser:${url.orEmpty().ifEmpty { "default" }}"
+                }
                 StageKind.ARTIFACT -> "artifact:${path.orEmpty().ifEmpty { title.orEmpty().ifEmpty { "default" } }}"
                 StageKind.MCP_APP -> "mcp_app:${resourceUri.orEmpty().ifEmpty { title.orEmpty().ifEmpty { "default" } }}"
             }
@@ -3095,3 +3111,119 @@ data class VaultItemUpsertResp(
     val ok: Boolean = true,
     val item: VaultItemSummary,
 )
+
+@Serializable
+data class IntranetServiceItem(
+    val id: String = "",
+    val target: String = "local",
+    val deviceName: String = "",
+    val isSelf: Boolean? = null,
+    val port: Int = 0,
+    val title: String? = null,
+    val process: String? = null,
+    val scheme: String? = null,
+    val url: String? = null,
+)
+
+@Serializable
+data class IntranetForwardView(
+    val id: String = "",
+    val name: String? = null,
+    val target: String = "",
+    val deviceName: String? = null,
+    val remotePort: Int = 0,
+    val localPort: Int = 0,
+    val enabled: Boolean = true,
+    val status: String = "listening",
+    val code: String? = null,
+    val error: String? = null,
+    val localUrl: String? = null,
+    val activeConns: Int? = null,
+)
+
+@Serializable
+data class IntranetServicesResponse(
+    val selfHostId: String? = null,
+    val selfDeviceName: String? = null,
+    val allowPeerAccess: Boolean? = null,
+    val hiddenPorts: List<Int>? = null,
+    val services: List<IntranetServiceItem>? = null,
+    val forwards: List<IntranetForwardView>? = null,
+)
+
+@Serializable
+data class IntranetSuggestedPort(
+    val port: Int = 0,
+    val title: String? = null,
+    val process: String? = null,
+    val scheme: String? = null,
+)
+
+@Serializable
+data class IntranetSessionView(
+    val id: String = "",
+    val target: String = "local",
+    val deviceName: String? = null,
+    val remotePort: Int = 0,
+    val localPort: Int = 0,
+    val url: String = "",
+)
+
+@Serializable
+data class IntranetCreateSessionResponse(
+    val session: IntranetSessionView = IntranetSessionView(),
+    val target: String = "local",
+    val deviceName: String? = null,
+    val isSelf: Boolean? = null,
+    val reachable: Boolean = false,
+    val code: String? = null,
+    val suggestedPorts: List<IntranetSuggestedPort>? = null,
+)
+
+@Serializable
+data class IntranetHiddenPortsResponse(
+    val ok: Boolean? = null,
+    val hiddenPorts: List<Int>? = null,
+)
+
+data class ParsedLoopbackLink(
+    val port: Int,
+    val path: String,
+    val url: String,
+)
+
+data class PendingIntranetDevicePick(
+    val botId: String,
+    val port: Int,
+    val path: String,
+    val services: List<IntranetServiceItem>,
+)
+
+fun parseLoopbackHttpLink(rawHref: String): ParsedLoopbackLink? {
+    val trimmed = rawHref.trim()
+    if (trimmed.isEmpty()) return null
+    val httpPrefix = "http" + "://"
+    if (!trimmed.lowercase().startsWith(httpPrefix)) return null
+    val uri = runCatching { java.net.URI(trimmed) }.getOrNull() ?: return null
+    val rawHost = uri.host?.trim()?.lowercase().orEmpty()
+    val cleanHost = rawHost.removeSurrounding("[", "]")
+    val isLoopback = cleanHost == "localhost" ||
+        cleanHost == "127.0.0.1" ||
+        cleanHost == "::1" ||
+        cleanHost == "0.0.0.0"
+    if (!isLoopback) return null
+    val port = if (uri.port > 0) uri.port else 80
+    if (port !in 1..65535) return null
+    val rawPath = uri.rawPath?.takeIf { it.isNotEmpty() } ?: "/"
+    val normalizedPath = buildString {
+        if (!rawPath.startsWith("/")) append("/")
+        append(rawPath)
+        uri.rawQuery?.takeIf { it.isNotEmpty() }?.let { append("?").append(it) }
+        uri.rawFragment?.takeIf { it.isNotEmpty() }?.let { append("#").append(it) }
+    }
+    return ParsedLoopbackLink(
+        port = port,
+        path = normalizedPath,
+        url = trimmed,
+    )
+}

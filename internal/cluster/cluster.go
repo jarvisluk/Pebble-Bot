@@ -240,6 +240,7 @@ type PeerObservation struct {
 	Incompatible        bool      `json:"incompatible,omitempty"`
 	AllowPeerView       *bool     `json:"allowPeerView,omitempty"`
 	AllowPeerControl    *bool     `json:"allowPeerControl,omitempty"`
+	AllowPeerIntranet   *bool     `json:"allowPeerIntranet,omitempty"`
 	PriorityTier        string    `json:"priorityTier,omitempty"`
 	PriorityWeight      int       `json:"priorityWeight,omitempty"`
 	OnBattery           bool      `json:"onBattery,omitempty"`

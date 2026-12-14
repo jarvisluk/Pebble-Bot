@@ -302,6 +302,7 @@ struct MessageBubble: View {
                     }
                     if !msg.body.isEmpty {
                         MarkdownText(text: msg.body)
+                            .environment(\.markdownMessageContext, MarkdownMessageContext(role: msg.role, originHost: msg.originHost))
                     }
                     mediaGrid
                     if !meta.isEmpty {
@@ -395,6 +396,7 @@ struct MessageBubble: View {
                     }
                     if !msg.body.isEmpty {
                         MarkdownText(text: msg.body)
+                            .environment(\.markdownMessageContext, MarkdownMessageContext(role: msg.role, originHost: msg.originHost))
                     }
                     mediaGrid
                 }
@@ -581,6 +583,7 @@ struct AgentReplyBubble: View {
                         }
                         if !msg.body.isEmpty {
                             MarkdownText(text: msg.body)
+                                .environment(\.markdownMessageContext, MarkdownMessageContext(role: msg.role, originHost: msg.originHost))
                         }
                         MessageMediaGrid(media: msg.media, onPreviewMedia: onPreviewMedia)
                         if !footer.isEmpty {

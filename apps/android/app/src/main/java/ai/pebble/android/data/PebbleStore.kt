@@ -199,6 +199,8 @@ class PebbleStore(context: Context) {
         internal set
     var pendingChatInsert by mutableStateOf<PendingChatInsert?>(null)
         internal set
+    var pendingIntranetPick by mutableStateOf<PendingIntranetDevicePick?>(null)
+        internal set
 
     fun supports(cap: String): Boolean =
         Companion.supportsCapability(cap, serverInfo = serverInfo, unsupportedCaps = unsupportedCaps)

@@ -896,6 +896,19 @@ func toolDefinitions() []map[string]any {
 			},
 		},
 		{
+			"name":        "list_intranet_services",
+			"description": "List active local web services discovered across this device and online Mesh peers (each tagged with its owner device target and port), plus explicit local port-forward rules configured on this host (so forwarded ports are never confused with native local processes and can be used for cross-device testing).",
+			"inputSchema": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"force": map[string]any{
+						"type":        "boolean",
+						"description": "If true, bypass the short discovery cache and rescan immediately.",
+					},
+				},
+			},
+		},
+		{
 			"name":        "open_stage",
 			"description": "Submit a Stage side-tab and post a clickable jump card in chat (autoOpen defaults to false; set true only when explicitly asked to jump). Proactively use kind='file' for substantial workspace reports/HTML/artifacts you produce, kind='desktop' when the user asks to view a desktop, or kind='files'|'task'|'ripple'|'terminal'|'browser'|'artifact'.",
 			"inputSchema": map[string]any{
@@ -932,11 +945,11 @@ func toolDefinitions() []map[string]any {
 					},
 					"url": map[string]any{
 						"type":        "string",
-						"description": "Optional URL (for browser/artifact).",
+						"description": "Optional URL (for kind='browser' e.g. 'http://localhost:5173', or 'artifact').",
 					},
 					"target": map[string]any{
 						"type":        "string",
-						"description": "Optional desktop target ID (for kind='desktop', defaults to 'local').",
+						"description": "Optional target device ID (for kind='desktop' or kind='browser', e.g. 'local' or 'host:<id>'; for browser tabs defaults to the bot's execution device).",
 					},
 					"autoOpen": map[string]any{
 						"type":        "boolean",
@@ -1806,6 +1819,17 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 			SessionID: args.SessionID,
 			MaxChars:  args.MaxChars,
 		})
+		if err != nil {
+			return err.Error(), true
+		}
+		return pebbleapi.PrettyJSON(body), false
+
+	case "list_intranet_services":
+		var args struct {
+			Force bool `json:"force"`
+		}
+		_ = json.Unmarshal(rawArgs, &args)
+		body, err := s.client.ListIntranetServices(ctx, args.Force)
 		if err != nil {
 			return err.Error(), true
 		}

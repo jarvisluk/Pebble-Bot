@@ -61,9 +61,12 @@ import ai.pebble.android.data.buildPairingLink
 import ai.pebble.android.data.createMeshInvite
 import ai.pebble.android.data.ensureActiveMeshInvite
 import ai.pebble.android.data.errText
+import ai.pebble.android.data.fetchIntranetServices
 import ai.pebble.android.data.fetchMeshInviteQR
 import ai.pebble.android.data.maskedPairingLink
+import ai.pebble.android.data.setIntranetPortHidden
 import ai.pebble.android.data.stripLinkFragment
+import ai.pebble.android.data.updateIntranetAllowPeerAccess
 import ai.pebble.android.ui.theme.CardDivider
 import ai.pebble.android.ui.theme.ConfirmItem
 import ai.pebble.android.ui.theme.LocalPalette
@@ -90,6 +93,7 @@ fun NetworkSettingsTab(
     store: PebbleStore,
     onOpenConnect: () -> Unit,
     onOpenDesktop: (String, String?) -> Unit,
+    onOpenBrowser: ((ai.pebble.android.data.IntranetServiceItem) -> Unit)? = null,
     onError: (String) -> Unit,
     onSaved: (String) -> Unit,
     onConfirm: (ConfirmItem) -> Unit,
@@ -291,6 +295,12 @@ fun NetworkSettingsTab(
             selectedScope = harnessScope,
             onScopeChange = { harnessScope = it },
             onOpenDesktop = { onOpenDesktop(it, null) },
+            onError = onError,
+            onSaved = onSaved,
+        )
+        IntranetSettingsSection(
+            store = store,
+            onOpenBrowser = onOpenBrowser,
             onError = onError,
             onSaved = onSaved,
         )
@@ -1054,6 +1064,178 @@ private fun PairingLinkBlock(
                 color = p.text2,
                 fontSize = PebbleFont.caption,
             )
+        }
+    }
+}
+
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun IntranetSettingsSection(
+    store: PebbleStore,
+    onOpenBrowser: ((ai.pebble.android.data.IntranetServiceItem) -> Unit)?,
+    onError: (String) -> Unit,
+    onSaved: (String) -> Unit,
+) {
+    val p = LocalPalette.current
+    val scope = rememberCoroutineScope()
+    var services by remember { mutableStateOf<List<ai.pebble.android.data.IntranetServiceItem>>(emptyList()) }
+    var hiddenPorts by remember { mutableStateOf<List<Int>>(emptyList()) }
+    var allowPeerAccess by remember { mutableStateOf(true) }
+    var loading by remember { mutableStateOf(false) }
+    var savingPolicy by remember { mutableStateOf(false) }
+
+    suspend fun reload(force: Boolean) {
+        if (!store.isConnected) return
+        loading = true
+        runCatching { store.fetchIntranetServices(force = force) }.getOrNull()?.let { res ->
+            allowPeerAccess = res.allowPeerAccess ?: store.settings?.intranet?.allowPeerAccess ?: true
+            services = res.services.orEmpty()
+            hiddenPorts = res.hiddenPorts.orEmpty()
+        }
+        loading = false
+    }
+
+    LaunchedEffect(store.isConnected, store.baseURL, store.authToken) {
+        reload(force = false)
+    }
+
+    SectionHeader(
+        title = store.t("stageOnlineWebServices"),
+        trailing = {
+            IconButton(
+                enabled = !loading,
+                onClick = { scope.launch { reload(force = true) } },
+            ) {
+                Icon(
+                    painter = painterResource(PebbleIcons.Refresh),
+                    contentDescription = store.t("refresh"),
+                    tint = p.text2,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+        },
+    )
+    SectionCard {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            if (store.serverInfo?.clientSameHost == true) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = store.t("intranetAllowPeerAccess"),
+                        color = p.text,
+                        fontSize = PebbleFont.body,
+                        modifier = Modifier.weight(1f),
+                    )
+                    PebbleSwitch(
+                        checked = allowPeerAccess,
+                        enabled = !savingPolicy,
+                        onCheckedChange = { next ->
+                            allowPeerAccess = next
+                            savingPolicy = true
+                            onError("")
+                            scope.launch {
+                                runCatching {
+                                    store.updateIntranetAllowPeerAccess(next)
+                                    onSaved(store.t("settingsSaved"))
+                                    reload(force = false)
+                                }.onFailure { err ->
+                                    onError(errText(err, store.t("saveFailed")))
+                                }
+                                savingPolicy = false
+                            }
+                        },
+                    )
+                }
+                CardDivider()
+            }
+
+            if (services.isEmpty()) {
+                Text(
+                    text = store.t("intranetNoServices"),
+                    color = p.mute,
+                    fontSize = PebbleFont.secondary,
+                )
+            } else {
+                services.forEachIndexed { idx, svc ->
+                    if (idx > 0) CardDivider()
+                    val titleText = svc.title?.takeIf { it.isNotBlank() }
+                        ?: svc.process?.takeIf { it.isNotBlank() }
+                        ?: "localhost:${svc.port}"
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text(
+                                text = titleText,
+                                color = p.text,
+                                fontSize = PebbleFont.body,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = "${svc.deviceName} · :${svc.port}",
+                                color = p.mute,
+                                fontSize = PebbleFont.caption,
+                                fontFamily = MonoFont,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        if (onOpenBrowser != null) {
+                            OutlinedButton(
+                                onClick = { onOpenBrowser(svc) },
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            ) {
+                                Text(
+                                    text = store.t("stageOpenAction"),
+                                    color = p.text,
+                                    fontSize = PebbleFont.secondary,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (hiddenPorts.isNotEmpty()) {
+                CardDivider()
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    hiddenPorts.forEach { port ->
+                        OutlinedButton(
+                            onClick = {
+                                scope.launch {
+                                    runCatching { store.setIntranetPortHidden(port, false) }
+                                    reload(force = true)
+                                }
+                            },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        ) {
+                            Text(
+                                text = ":$port ×",
+                                color = p.text2,
+                                fontSize = PebbleFont.caption,
+                                fontFamily = MonoFont,
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 }

@@ -90,6 +90,7 @@ final class MacStatusBarController: NSObject, NSMenuDelegate {
             _ = hub.approvals.count
             _ = hub.questions.count
             _ = hub.secrets.count
+            _ = hub.activeIntranetForwards.count
         } onChange: { [weak self] in
             Task { @MainActor [weak self] in
                 guard let self, self.observing else { return }
@@ -402,6 +403,30 @@ final class MacStatusBarController: NSObject, NSMenuDelegate {
                     NotificationCenter.default.post(name: .hubOpenDesktop, object: nil)
                 }
             })
+        }
+
+        let listeningForwards = hub.activeIntranetForwards.filter { $0.enabled && $0.status == "listening" }
+        if hub.isConnected && !listeningForwards.isEmpty {
+            menu.addItem(.separator())
+            menu.addItem(NSMenuItem.sectionHeader(title: hub.t("intranetForwardsTitle")))
+            let httpPrefix = "http" + "://"
+            for fwd in listeningForwards {
+                let dev = (fwd.deviceName?.isEmpty == false) ? fwd.deviceName! : fwd.target
+                let label = (fwd.name?.isEmpty == false)
+                    ? "\(fwd.name!) (127.0.0.1:\(fwd.localPort))"
+                    : "127.0.0.1:\(fwd.localPort) → \(dev):\(fwd.remotePort)"
+                let urlStr = fwd.localUrl ?? "\(httpPrefix)127.0.0.1:\(fwd.localPort)/"
+                menu.addItem(makeActionItem(
+                    title: label,
+                    image: symbolImage("globe")
+                ) {
+                    if let url = URL(string: urlStr) {
+                        NSWorkspace.shared.open(url)
+                    }
+                })
+            }
+        } else if hub.isConnected {
+            Task { _ = try? await hub.fetchIntranetServices(force: false) }
         }
 
         menu.addItem(.separator())

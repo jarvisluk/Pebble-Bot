@@ -117,6 +117,8 @@ final class HubStore {
     var nodes: [NodeInfo] = []
     var terminalsById: [String: TerminalSession] = [:]
     var terminalTargets: [TerminalTarget] = []
+    var activeIntranetForwards: [IntranetForwardView] = []
+    var pendingIntranetPick: IntranetDevicePickPrompt? = nil
     var projects: [ProjectItem] = []
     var projectStatuses: [String: ProjectStatus] = [:]
     var projectsLoading = false

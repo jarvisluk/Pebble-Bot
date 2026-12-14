@@ -179,6 +179,7 @@ internal fun PeerDetailSheet(
                                     onChangeScheduleMode(peer.id, "auto")
                                 }
                             },
+                            modifier = Modifier.heightIn(min = 48.dp),
                             label = { Text(autoLabel, fontSize = PebbleFont.secondary) },
                             colors = chipColors,
                             border = null,
@@ -191,6 +192,7 @@ internal fun PeerDetailSheet(
                                     onChangeScheduleMode(peer.id, "on_demand")
                                 }
                             },
+                            modifier = Modifier.heightIn(min = 48.dp),
                             label = { Text(store.t("meshScheduleOnDemand"), fontSize = PebbleFont.secondary) },
                             colors = chipColors,
                             border = null,
@@ -297,6 +299,25 @@ internal fun PeerDetailSheet(
                         bg = if (peer.allowPeerControl) p.sage else p.s1,
                         fg = if (peer.allowPeerControl) p.sageInk else p.mute,
                     )
+                }
+                if (peer.scheduleMode != "client_only") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = store.t("intranetAllowPeerAccessShort"),
+                            color = p.text,
+                            fontSize = PebbleFont.body,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TagPill(
+                            text = store.t(if (peer.allowPeerIntranet) "desktopSharingAllowed" else "desktopSharingBlocked"),
+                            bg = if (peer.allowPeerIntranet) p.sage else p.s1,
+                            fg = if (peer.allowPeerIntranet) p.sageInk else p.mute,
+                        )
+                    }
                 }
             }
 

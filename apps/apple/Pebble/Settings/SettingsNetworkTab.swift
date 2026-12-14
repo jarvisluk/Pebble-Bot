@@ -123,6 +123,11 @@ struct SettingsNetworkTab: View {
             saved: $saved,
             error: $error
         )
+        SettingsIntranetSection(
+            peers: meshPeers,
+            saved: $saved,
+            error: $error
+        )
         connectionOrManagedSection
         meshInviteSection
         tailcatPairingSection

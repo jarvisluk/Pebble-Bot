@@ -6,6 +6,7 @@ import (
 	"bot-hub/internal/desktop"
 	"bot-hub/internal/diaglog"
 	"bot-hub/internal/hub"
+	"bot-hub/internal/intranet"
 	"bot-hub/internal/node"
 	"bot-hub/internal/project"
 	"bot-hub/internal/protocol"
@@ -121,6 +122,12 @@ type HTTPServer struct {
 	peerMeshEndpoints map[string]peerMeshEndpoint
 	lastMeshSync      *MeshSyncSnapshot
 	meshOnboard       meshOnboardingState
+
+	intranetOnce     sync.Once
+	intranetScanner  *intranet.Scanner
+	intranetSessions *intranet.SessionManager
+	intranetForwards *intranet.ForwardManager
+	intranetMesh     *intranet.MeshServer
 
 	startedAt         time.Time
 	healthNowFn       func() time.Time
@@ -537,6 +544,17 @@ func NewHTTPServer(h *hub.Hub, cfg config.HTTPConfig) *HTTPServer {
 	mux.HandleFunc("GET /api/git/{rest...}", s.handleGitSmartHTTP)
 	mux.HandleFunc("POST /api/git/{rest...}", s.handleGitSmartHTTP)
 
+	mux.HandleFunc("GET /api/intranet/services", s.handleIntranetServices)
+	mux.HandleFunc("POST /api/intranet/sessions", s.handleCreateIntranetSession)
+	mux.HandleFunc("GET /api/intranet/connect", s.handleIntranetConnectWS)
+	mux.HandleFunc("GET /api/intranet/forwards", s.handleListIntranetForwards)
+	mux.HandleFunc("POST /api/intranet/forwards", s.handleUpsertIntranetForward)
+	mux.HandleFunc("PATCH /api/intranet/forwards/{id}", s.handleUpsertIntranetForward)
+	mux.HandleFunc("DELETE /api/intranet/forwards/{id}", s.handleDeleteIntranetForward)
+	mux.HandleFunc("POST /api/intranet/hidden-ports", s.handleSetIntranetHiddenPort)
+	mux.HandleFunc("GET /api/peer/intranet/services", s.handlePeerIntranetServices)
+	mux.HandleFunc("GET /api/peer/intranet/connect", s.handlePeerIntranetConnectWS)
+
 	mux.HandleFunc("GET /api/cluster/status", s.handleClusterStatus)
 	mux.HandleFunc("GET /api/cluster/manifest", s.handleClusterManifest)
 	mux.HandleFunc("POST /api/cluster/join/preview", s.handleClusterJoinPreview)
@@ -577,10 +595,12 @@ func NewHTTPServer(h *hub.Hub, cfg config.HTTPConfig) *HTTPServer {
 		h.SyncPortableMetaSnapshot()
 		h.SetMeshRevocationChecker(s.isMeshPeerRevoked)
 		h.OnMeshReady(s.attachDesktopMeshBridge)
+		h.OnMeshReady(s.attachIntranetMeshServer)
 		h.OnMeshReady(s.attachMeshHTTPServer)
 		h.OnMeshReady(s.attachTailcatMeshUnderlay)
 		h.OnMeshReady(s.attachLANDiscoveryAdvertiser)
 	}
+	s.initIntranet()
 	return s
 }
 
@@ -720,6 +740,7 @@ func (s *HTTPServer) closeAllSSE(permanent bool) {
 func (s *HTTPServer) Shutdown(ctx context.Context) error {
 	s.stopLANDiscoveryAdvertiser()
 	s.closeDesktopMeshBridge()
+	s.closeIntranet()
 	s.closeAllSSE(true)
 	s.cancelBaseContext()
 

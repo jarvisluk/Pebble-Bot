@@ -265,14 +265,38 @@ enum WorkspaceLinkResolver {
     }
 }
 
+struct MarkdownMessageContext: Equatable {
+    var role: String? = nil
+    var originHost: String? = nil
+    var taskId: String? = nil
+}
+
 private struct MarkdownFileLinkHandlerKey: EnvironmentKey {
     static let defaultValue: ((String) -> Void)? = nil
+}
+
+private struct MarkdownLoopbackLinkHandlerKey: EnvironmentKey {
+    static let defaultValue: ((ParsedLoopbackLink, MarkdownMessageContext) -> Void)? = nil
+}
+
+private struct MarkdownMessageContextKey: EnvironmentKey {
+    static let defaultValue = MarkdownMessageContext()
 }
 
 extension EnvironmentValues {
     var markdownFileLinkHandler: ((String) -> Void)? {
         get { self[MarkdownFileLinkHandlerKey.self] }
         set { self[MarkdownFileLinkHandlerKey.self] = newValue }
+    }
+
+    var markdownLoopbackLinkHandler: ((ParsedLoopbackLink, MarkdownMessageContext) -> Void)? {
+        get { self[MarkdownLoopbackLinkHandlerKey.self] }
+        set { self[MarkdownLoopbackLinkHandlerKey.self] = newValue }
+    }
+
+    var markdownMessageContext: MarkdownMessageContext {
+        get { self[MarkdownMessageContextKey.self] }
+        set { self[MarkdownMessageContextKey.self] = newValue }
     }
 }
 
@@ -282,32 +306,79 @@ private struct HubMarkdownFileLinksModifier: ViewModifier {
     var botId: String
     var currentFilePath: String? = nil
 
+    private var showDevicePicker: Binding<Bool> {
+        Binding(
+            get: { hub.pendingIntranetPick != nil },
+            set: { if !$0 { hub.pendingIntranetPick = nil } }
+        )
+    }
+
     func body(content: Content) -> some View {
-        content.environment(\.markdownFileLinkHandler) { rawHref in
-            let targetBotId = botId.isEmpty ? (router.selected ?? "") : botId
-            let botWorkspace = hub.bots.first(where: { $0.id == targetBotId })?.workspace
-            guard let resolved = WorkspaceLinkResolver.resolve(
-                rawHref,
-                botId: targetBotId,
-                botWorkspace: botWorkspace,
-                currentFilePath: currentFilePath
-            ) else { return }
-            switch resolved {
-            case let .file(relPath):
-                guard !targetBotId.isEmpty else { return }
-                let tab = StageStateOps.fileTab(path: relPath)
-                router.openStage(botId: targetBotId, tab: tab, replaceNew: false)
-            case let .files(relPath):
-                guard !targetBotId.isEmpty else { return }
-                let base = StageStateOps.basename(of: relPath)
-                let title = base.isEmpty ? hub.t("stageFilesTab") : base
-                let tab = StageStateOps.filesTab(title: title, path: relPath)
-                router.openStage(botId: targetBotId, tab: tab, replaceNew: false)
-            case let .unmappedFile(path):
-                copyToClipboard(path)
-                hub.showToast(hub.t("filePathCopied"))
+        let prompt = hub.pendingIntranetPick
+        content
+            .environment(\.markdownFileLinkHandler) { rawHref in
+                let targetBotId = botId.isEmpty ? (router.selected ?? "") : botId
+                let botWorkspace = hub.bots.first(where: { $0.id == targetBotId })?.workspace
+                guard let resolved = WorkspaceLinkResolver.resolve(
+                    rawHref,
+                    botId: targetBotId,
+                    botWorkspace: botWorkspace,
+                    currentFilePath: currentFilePath
+                ) else { return }
+                switch resolved {
+                case let .file(relPath):
+                    guard !targetBotId.isEmpty else { return }
+                    let tab = StageStateOps.fileTab(path: relPath)
+                    router.openStage(botId: targetBotId, tab: tab, replaceNew: false)
+                case let .files(relPath):
+                    guard !targetBotId.isEmpty else { return }
+                    let base = StageStateOps.basename(of: relPath)
+                    let title = base.isEmpty ? hub.t("stageFilesTab") : base
+                    let tab = StageStateOps.filesTab(title: title, path: relPath)
+                    router.openStage(botId: targetBotId, tab: tab, replaceNew: false)
+                case let .unmappedFile(path):
+                    copyToClipboard(path)
+                    hub.showToast(hub.t("filePathCopied"))
+                }
             }
-        }
+            .environment(\.markdownLoopbackLinkHandler) { loopback, ctx in
+                let targetBotId = botId.isEmpty ? (router.selected ?? "") : botId
+                hub.routeLoopbackLink(
+                    loopback,
+                    botId: targetBotId,
+                    taskId: ctx.taskId,
+                    messageRole: ctx.role,
+                    originHost: ctx.originHost,
+                    router: router
+                )
+            }
+            .confirmationDialog(
+                hub.t("intranetPickDeviceTitle", ["port": "\(prompt?.port ?? 0)"]),
+                isPresented: showDevicePicker,
+                titleVisibility: .visible
+            ) {
+                if let prompt {
+                    ForEach(prompt.candidates) { svc in
+                        let suffix = (svc.title?.isEmpty == false) ? " · \(svc.title!)" : ""
+                        Button("\(svc.deviceName) (:\(svc.port))\(suffix)") {
+                            let tab = StageStateOps.browserTab(
+                                target: svc.target,
+                                port: svc.port,
+                                deviceName: svc.deviceName,
+                                title: svc.title,
+                                path: prompt.path,
+                                botId: prompt.botId,
+                                defaultTitle: hub.t("stageBrowserTab")
+                            )
+                            hub.pendingIntranetPick = nil
+                            router.openStage(botId: prompt.botId, tab: tab, replaceNew: false)
+                        }
+                    }
+                }
+                Button(hub.t("cancel"), role: .cancel) {
+                    hub.pendingIntranetPick = nil
+                }
+            }
     }
 }
 

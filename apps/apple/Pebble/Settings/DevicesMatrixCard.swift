@@ -532,6 +532,7 @@ struct DevicesMatrixCard: View {
                 priorityWeight: h.priorityWeight,
                 allowPeerView: h.allowPeerView,
                 allowPeerControl: h.allowPeerControl,
+                allowPeerIntranet: h.allowPeerIntranet,
                 desktopTarget: h.isSelf ? "local" : "host:\(h.hostId)",
                 sourceKind: "host",
                 canRemove: !h.isSelf,

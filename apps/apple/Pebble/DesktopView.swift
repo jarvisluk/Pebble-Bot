@@ -580,6 +580,28 @@ struct DesktopView: View {
                 }
             }
 
+            ForEach(stageState.tabs.filter { $0.kind == .browser }) { browserTab in
+                StageBrowserView(
+                    tab: browserTab,
+                    isActive: activeTab.id == browserTab.id,
+                    onSwitchService: { nextTarget, nextPort, devName, svcTitle, nextPath in
+                        let nextTab = StageStateOps.browserTab(
+                            target: nextTarget,
+                            port: nextPort,
+                            deviceName: devName,
+                            title: svcTitle,
+                            path: nextPath,
+                            botId: resolvedBotId,
+                            defaultTitle: hub.t("stageBrowserTab")
+                        )
+                        router.openStage(botId: resolvedBotId, tab: nextTab, replaceNew: false)
+                    }
+                )
+                .opacity(activeTab.id == browserTab.id ? 1 : 0)
+                .allowsHitTesting(activeTab.id == browserTab.id)
+                .accessibilityHidden(activeTab.id != browserTab.id)
+            }
+
             if activeTab.kind == .desktopGrid {
                 StageDesktopGridView(
                     isActive: activeTab.kind == .desktopGrid,
@@ -624,6 +646,18 @@ struct DesktopView: View {
                             ?? (hub.activeDesktopTarget.target.isEmpty ? "local" : hub.activeDesktopTarget.target)
                         target = dest
                         let tab = StageStateOps.desktopTab(target: dest, title: label ?? hub.t("stageDesktopTab"))
+                        router.openStage(botId: resolvedBotId, tab: tab, replaceNew: true)
+                    },
+                    onOpenBrowser: { nextTarget, nextPort, devName, svcTitle, nextPath in
+                        let tab = StageStateOps.browserTab(
+                            target: nextTarget,
+                            port: nextPort,
+                            deviceName: devName,
+                            title: svcTitle,
+                            path: nextPath,
+                            botId: resolvedBotId,
+                            defaultTitle: hub.t("stageBrowserTab")
+                        )
                         router.openStage(botId: resolvedBotId, tab: tab, replaceNew: true)
                     },
                     onOpenTask: { task in
@@ -686,7 +720,7 @@ struct DesktopView: View {
                 )
                 .hubMarkdownFileLinks(botId: resolvedBotId)
                 .id("ripple:\(resolvedBotId):\(rid)")
-            } else if activeTab.kind != .desktop && activeTab.kind != .terminal {
+            } else if activeTab.kind != .desktop && activeTab.kind != .terminal && activeTab.kind != .browser {
                 ContentUnavailableView(
                     activeTab.title,
                     systemImage: StageStateOps.symbolName(for: activeTab.kind, rawKind: activeTab.rawKind),

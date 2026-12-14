@@ -20,6 +20,7 @@ import { isMacShell, postMacShellLocalNode } from '../../lib/macShell';
 import { buildPairingLink, maskedPairingLink, stripLinkFragment } from '../../lib/pairing';
 import { DeviceHarnessesCard } from './DeviceHarnessesCard';
 import { DevicesMatrixCard } from './DevicesMatrixCard';
+import { IntranetForwardsCard } from './IntranetForwardsCard';
 import { MeshInviteCard } from './MeshInviteCard';
 
 interface NetworkTabProps {
@@ -366,6 +367,15 @@ export const NetworkTab: React.FC<NetworkTabProps> = ({
         }}
         lang={lang}
         onToast={onToast}
+      />
+      <IntranetForwardsCard
+        active={active}
+        peers={meshPeers}
+        settings={settings ?? null}
+        clientSameHost={clientSameHost}
+        lang={lang}
+        onToast={onToast}
+        onSettingsUpdated={onSettingsUpdated}
       />
       <DeviceHarnessesCard
         active={active}

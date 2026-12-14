@@ -193,6 +193,71 @@ enum StageStateOps {
         )
     }
 
+    static func normalizeBrowserPath(_ rawPath: String?) -> String {
+        let trimmed = (rawPath ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return "/" }
+        return trimmed.hasPrefix("/") ? trimmed : "/\(trimmed)"
+    }
+
+    static func parseBrowserPortAndPath(_ tab: StageTab) -> (port: Int, path: String) {
+        if let rawURL = tab.url?.trimmingCharacters(in: .whitespacesAndNewlines), !rawURL.isEmpty {
+            if let loopback = parseLoopbackHttpLink(rawURL) {
+                return (loopback.port, loopback.path)
+            }
+            if let url = URL(string: rawURL),
+               let comps = URLComponents(url: url, resolvingAgainstBaseURL: false),
+               let p = comps.port, (1...65535).contains(p) {
+                var path = comps.percentEncodedPath.isEmpty ? "/" : comps.percentEncodedPath
+                if !path.hasPrefix("/") { path = "/" + path }
+                if let q = comps.percentEncodedQuery, !q.isEmpty { path += "?" + q }
+                if let f = comps.percentEncodedFragment, !f.isEmpty { path += "#" + f }
+                return (p, path)
+            }
+        }
+        let parts = tab.id.split(separator: ":")
+        if parts.count >= 2, let lastPart = parts.last, let p = Int(lastPart), (1...65535).contains(p) {
+            return (p, normalizeBrowserPath(tab.path))
+        }
+        return (0, normalizeBrowserPath(tab.path))
+    }
+
+    static func browserTab(
+        target: String,
+        port: Int,
+        deviceName: String? = nil,
+        title: String? = nil,
+        path: String? = nil,
+        botId: String? = nil,
+        defaultTitle: String
+    ) -> StageTab {
+        let trimmedTarget = target.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedTarget = trimmedTarget.isEmpty ? "local" : trimmedTarget
+        let cleanPath = normalizeBrowserPath(path)
+        let cleanTitle = (title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanDevice = (deviceName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let displayTitle: String = {
+            if !cleanTitle.isEmpty { return cleanTitle }
+            if !cleanDevice.isEmpty { return "\(cleanDevice) :\(port)" }
+            return port > 0 ? ":\(port)" : defaultTitle
+        }()
+        let subtitle = !cleanDevice.isEmpty
+            ? "\(cleanDevice) · localhost:\(port)"
+            : (resolvedTarget == "local" ? "localhost:\(port)" : "\(resolvedTarget) · :\(port)")
+        let httpPrefix = "http" + "://"
+        return StageTab(
+            id: "browser:\(resolvedTarget):\(port)",
+            kind: .browser,
+            rawKind: StageKind.browser.rawValue,
+            title: displayTitle,
+            subtitle: subtitle,
+            botId: botId,
+            path: cleanPath,
+            url: "\(httpPrefix)localhost:\(port)\(cleanPath)",
+            target: resolvedTarget,
+            closable: true
+        )
+    }
+
     static func tab(from ref: StageRef, botId: String? = nil, filesTitle: String, desktopTitle: String, newTabTitle: String) -> StageTab {
         let kind = ref.resolvedKind
         switch kind {
@@ -306,7 +371,39 @@ enum StageStateOps {
                 terminalId: resolvedTermId.isEmpty ? nil : resolvedTermId,
                 closable: ref.closable ?? true
             )
-        case .browser, .artifact, .mcpApp:
+        case .browser:
+            if let rawURL = ref.url?.trimmingCharacters(in: .whitespacesAndNewlines),
+               let loopback = parseLoopbackHttpLink(rawURL) {
+                let resolvedTarget = (ref.target ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let rawTitle = (ref.title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                var built = browserTab(
+                    target: resolvedTarget.isEmpty ? "local" : resolvedTarget,
+                    port: loopback.port,
+                    title: rawTitle.isEmpty ? nil : rawTitle,
+                    path: loopback.path,
+                    botId: botId,
+                    defaultTitle: L.t("stageBrowserTab")
+                )
+                built.closable = ref.closable ?? true
+                return built
+            }
+            let rawTitle = (ref.title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let rawSub = (ref.subtitle ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let fallbackSub = ref.url ?? ref.resourceUri
+            return StageTab(
+                id: ref.resolvedId,
+                kind: kind,
+                rawKind: ref.kind,
+                title: rawTitle.isEmpty ? L.t("stageBrowserTab") : rawTitle,
+                subtitle: rawSub.isEmpty ? fallbackSub : rawSub,
+                botId: botId,
+                path: ref.path,
+                url: ref.url,
+                resourceUri: ref.resourceUri,
+                target: ref.target,
+                closable: ref.closable ?? true
+            )
+        case .artifact, .mcpApp:
             let rawTitle = (ref.title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let rawSub = (ref.subtitle ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let fallbackSub = ref.url ?? ref.resourceUri

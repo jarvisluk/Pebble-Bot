@@ -381,7 +381,7 @@ const MessageRowInner: React.FC<MessageRowProps> = ({
     return (
       <>
         {stampEl}
-        <div className={`msg me${freshClass}`} data-mid={m.id}>
+        <div className={`msg me${freshClass}`} data-mid={m.id} data-msg-role={m.role}>
           {via}
           <UserImageThumbs media={m.media} lang={lang} align="end" onPreviewImage={onPreviewImage} />
           {showBubble && (
@@ -451,7 +451,7 @@ const MessageRowInner: React.FC<MessageRowProps> = ({
     return (
       <>
         {stampEl}
-        <div className={`msg bot${freshClass}`} data-mid={m.id}>
+        <div className={`msg bot${freshClass}`} data-mid={m.id} data-msg-role={m.role} data-origin-host={m.originHost || undefined}>
           {rt}
           <div className="bubble">
             {m.text ? <div dangerouslySetInnerHTML={{ __html: renderedHtml }} /> : null}
@@ -517,7 +517,7 @@ const MessageRowInner: React.FC<MessageRowProps> = ({
     return (
       <>
         {stampEl}
-        <div className={`msg bot agent-reply-row${freshClass}`} data-mid={m.id}>
+        <div className={`msg bot agent-reply-row${freshClass}`} data-mid={m.id} data-msg-role={m.role} data-origin-host={m.originHost || undefined}>
           <details className="agent-reply-card" open={isReplyOpen}>
             <summary
               className="agent-reply-summary"

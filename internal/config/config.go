@@ -406,6 +406,55 @@ func (h HTTPConfig) BaseURL() string {
 	return fmt.Sprintf("http://%s:%d", host, port)
 }
 
+type PortForwardConfig struct {
+	ID         string `json:"id"`
+	Name       string `json:"name,omitempty"`
+	Target     string `json:"target"`
+	RemotePort int    `json:"remotePort"`
+	LocalPort  int    `json:"localPort"`
+	Enabled    *bool  `json:"enabled,omitempty"`
+}
+
+func (p PortForwardConfig) IsEnabled() bool {
+	return p.Enabled == nil || *p.Enabled
+}
+
+type IntranetConfig struct {
+	AllowPeerAccess *bool               `json:"allowPeerAccess,omitempty"`
+	HiddenPorts     []int               `json:"hiddenPorts,omitempty"`
+	Forwards        []PortForwardConfig `json:"forwards,omitempty"`
+}
+
+func (c *IntranetConfig) ShouldAllowPeerAccess() bool {
+	return c == nil || c.AllowPeerAccess == nil || *c.AllowPeerAccess
+}
+
+func CloneIntranetConfig(c *IntranetConfig) *IntranetConfig {
+	if c == nil {
+		return nil
+	}
+	cp := IntranetConfig{}
+	if c.AllowPeerAccess != nil {
+		v := *c.AllowPeerAccess
+		cp.AllowPeerAccess = &v
+	}
+	if len(c.HiddenPorts) > 0 {
+		cp.HiddenPorts = append([]int(nil), c.HiddenPorts...)
+	}
+	if len(c.Forwards) > 0 {
+		cp.Forwards = make([]PortForwardConfig, len(c.Forwards))
+		for i, f := range c.Forwards {
+			fc := f
+			if f.Enabled != nil {
+				v := *f.Enabled
+				fc.Enabled = &v
+			}
+			cp.Forwards[i] = fc
+		}
+	}
+	return &cp
+}
+
 type DesktopConfig struct {
 	Mode                  string `json:"mode,omitempty"`
 	AutoInstall           bool   `json:"autoInstall,omitempty"`
@@ -1120,6 +1169,7 @@ type HubConfig struct {
 	DesktopHarness        string                  `json:"desktopHarness,omitempty"`
 	DesktopModel          string                  `json:"desktopModel,omitempty"`
 	Desktop               DesktopConfig           `json:"desktop,omitempty"`
+	Intranet              *IntranetConfig         `json:"intranet,omitempty"`
 	BackgroundModel       *BackgroundModelConfig  `json:"backgroundModel,omitempty"`
 	OpenCodeServerURL     string                  `json:"opencodeServerUrl,omitempty"`
 	SharedDir             string                  `json:"sharedDir,omitempty"`

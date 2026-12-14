@@ -664,6 +664,7 @@ struct StageTaskView: View {
                                 VStack(alignment: .leading, spacing: 8) {
                                     if !text.isEmpty {
                                         MarkdownText(text: text)
+                                            .environment(\.markdownMessageContext, MarkdownMessageContext(role: "assistant", taskId: taskId))
                                             .frame(maxWidth: .infinity, alignment: .leading)
                                             .environment(\.runCodeBlock, hub.supports("stage.terminal") ? RunCodeBlockHandler(id: "task:\(botId):\(taskId)") { code in
                                                 Task {
@@ -1718,6 +1719,7 @@ private struct SubBotLiveStatusView: View {
             }
             if !liveStream.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 MarkdownText(text: liveStream, isStreaming: true)
+                    .environment(\.markdownMessageContext, MarkdownMessageContext(role: "assistant", taskId: taskId))
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
         }

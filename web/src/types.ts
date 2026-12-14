@@ -457,6 +457,8 @@ export interface ChatMessage {
   cacheWriteTokens?: number;
   cacheHitRate?: number;
   rotation?: ContextRotationRecord;
+  clientMsgId?: string;
+  originHost?: string;
   steered?: boolean;
   botReadAt?: string;
 }
@@ -545,6 +547,75 @@ export interface MeshStatus {
 export interface DesktopSharingSettings {
   allowPeerView: boolean;
   allowPeerControl: boolean;
+}
+
+export interface IntranetSettings {
+  allowPeerAccess: boolean;
+  hiddenPorts?: number[];
+}
+
+export interface IntranetServiceItem {
+  id: string;
+  target: string;
+  deviceName: string;
+  isSelf: boolean;
+  port: number;
+  title?: string;
+  process?: string;
+  scheme: string;
+  url: string;
+}
+
+export type IntranetForwardStatus = 'listening' | 'disabled' | 'port_in_use' | 'error' | string;
+
+export interface IntranetForwardView {
+  id: string;
+  name?: string;
+  target: string;
+  deviceName?: string;
+  remotePort: number;
+  localPort: number;
+  enabled: boolean;
+  status: IntranetForwardStatus;
+  code?: string;
+  error?: string;
+  localUrl?: string;
+  activeConns?: number;
+}
+
+export interface IntranetBrowserSession {
+  id: string;
+  target: string;
+  deviceName?: string;
+  remotePort: number;
+  localPort: number;
+  url: string;
+}
+
+export interface IntranetSuggestedPort {
+  port: number;
+  title?: string;
+  process?: string;
+  scheme?: string;
+}
+
+export interface IntranetServicesResponse {
+  selfHostId: string;
+  selfDeviceName: string;
+  allowPeerAccess: boolean;
+  hiddenPorts: number[];
+  services: IntranetServiceItem[];
+  forwards: IntranetForwardView[];
+}
+
+export interface IntranetCreateSessionResponse {
+  session: IntranetBrowserSession;
+  target: string;
+  deviceName: string;
+  isSelf: boolean;
+  reachable: boolean;
+  code?: string;
+  suggestedPorts: IntranetSuggestedPort[];
 }
 
 export type BackgroundModelProvider = 'harness' | 'openai';
@@ -666,6 +737,7 @@ export interface SettingsData {
   canResetDesktopMode?: boolean;
   node?: NodeSettings;
   desktop?: DesktopSharingSettings;
+  intranet?: IntranetSettings;
   mesh?: MeshStatus;
   harnesses: HarnessInfo[];
 }
@@ -1665,6 +1737,7 @@ export interface ClusterHostView {
   lastSyncAt?: string;
   allowPeerView: boolean;
   allowPeerControl: boolean;
+  allowPeerIntranet?: boolean;
   priorityTier?: PriorityTier | string;
   priorityWeight?: number;
   activeBots?: ClusterBotBadge[];
@@ -1750,6 +1823,7 @@ export interface MeshPeerView {
   rttMs?: number;
   allowPeerView: boolean;
   allowPeerControl: boolean;
+  allowPeerIntranet?: boolean;
   desktopTarget?: string;
   sourceKind?: 'host' | 'node' | 'mesh' | string;
   canRemove?: boolean;

@@ -889,6 +889,7 @@ private fun resolveMeshPeers(cluster: ClusterStatus?, store: PebbleStore): List<
             priorityWeight = h.priorityWeight,
             allowPeerView = h.allowPeerView,
             allowPeerControl = h.allowPeerControl,
+            allowPeerIntranet = h.allowPeerIntranet,
             desktopTarget = if (h.isSelf) "local" else "host:$cleanId",
             sourceKind = "host",
             canRemove = !h.isSelf,

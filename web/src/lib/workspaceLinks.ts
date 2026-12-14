@@ -10,6 +10,39 @@ export type ResolvedWorkspaceLink =
   | { kind: 'file' | 'files'; relPath: string }
   | { kind: 'unmapped_file'; path: string };
 
+export interface ParsedLoopbackLink {
+  port: number;
+  path: string;
+  hostname: string;
+  rawUrl: string;
+}
+
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '0.0.0.0', '::1', '[::1]']);
+
+export function parseLoopbackHttpLink(rawHref: string): ParsedLoopbackLink | null {
+  const trimmed = String(rawHref || '').trim();
+  if (!trimmed) return null;
+  const lower = trimmed.toLowerCase();
+  if (!lower.startsWith('http://') && !lower.startsWith('https://')) return null;
+  try {
+    const u = new URL(trimmed);
+    const host = u.hostname.toLowerCase();
+    if (!LOOPBACK_HOSTS.has(host)) return null;
+    if (!u.port) return null;
+    const port = Number(u.port);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
+    const path = `${u.pathname || '/'}${u.search || ''}${u.hash || ''}`;
+    return {
+      port,
+      path: path.startsWith('/') ? path : `/${path}`,
+      hostname: host.replace(/^\[|\]$/g, ''),
+      rawUrl: trimmed,
+    };
+  } catch {
+    return null;
+  }
+}
+
 export function classifyMarkdownHref(rawUrl: string, allowMailto = true): MarkdownHrefKind {
   const trimmed = String(rawUrl || '').trim();
   if (!trimmed) return 'unsafe';

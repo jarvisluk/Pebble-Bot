@@ -2,7 +2,6 @@ package ai.pebble.android.ui.chat
 
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.ui.text.style.TextDecoration
-import androidx.compose.ui.unit.sp
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -50,9 +49,9 @@ import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
+import ai.pebble.android.data.parseLoopbackHttpLink
 import ai.pebble.android.i18n.L
 import ai.pebble.android.ui.theme.LocalPalette
 import ai.pebble.android.ui.theme.MonoFont
@@ -75,11 +74,17 @@ fun MarkdownText(
     val blocks = remember(text, L.lang, useCache) { MarkdownParser.parse(text, useCache = useCache) }
     val parentUriHandler = LocalUriHandler.current
     val fileLinkHandler = LocalMarkdownFileLinkHandler.current
-    val interceptingUriHandler = remember(parentUriHandler, fileLinkHandler) {
+    val loopbackLinkHandler = LocalMarkdownLoopbackLinkHandler.current
+    val msgCtx = LocalMarkdownMessageContext.current
+    val interceptingUriHandler = remember(parentUriHandler, fileLinkHandler, loopbackLinkHandler, msgCtx) {
         object : UriHandler {
             override fun openUri(uri: String) {
                 if (WorkspaceLinkResolver.classifyHref(uri, allowMailto = true) == MarkdownHrefKind.FILE) {
                     fileLinkHandler?.invoke(uri)
+                    return
+                }
+                if (loopbackLinkHandler != null && parseLoopbackHttpLink(uri) != null) {
+                    loopbackLinkHandler.invoke(uri, msgCtx)
                     return
                 }
                 runCatching { parentUriHandler.openUri(uri) }
@@ -266,6 +271,7 @@ private fun DetailsBlockView(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .heightIn(min = 48.dp)
                 .clickable { expanded = !expanded },
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -445,16 +451,21 @@ private fun MarkdownImageView(alt: String, url: String) {
                 }
             },
             error = {
-                Text(
-                    text = label,
-                    color = p.accent,
-                    fontSize = PebbleFont.secondary,
+                Box(
                     modifier = Modifier
+                        .heightIn(min = 48.dp)
                         .clip(RoundedCornerShape(8.dp))
                         .background(p.s1)
                         .clickable { runCatching { uriHandler.openUri(url) } }
                         .padding(horizontal = 10.dp, vertical = 5.dp),
-                )
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = label,
+                        color = p.accent,
+                        fontSize = PebbleFont.secondary,
+                    )
+                }
             },
         )
     } else {
@@ -509,7 +520,7 @@ fun CodeCard(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 8.dp),
+                .padding(horizontal = 12.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
@@ -521,34 +532,44 @@ fun CodeCard(
             )
             val haptic = LocalHapticFeedback.current
             if (onRun != null && isRunnableShellLang(lang)) {
-                Text(
-                    text = L.t("terminalRun"),
-                    color = p.text2,
-                    fontSize = PebbleFont.secondary,
-                    fontWeight = FontWeight.SemiBold,
+                Box(
                     modifier = Modifier
+                        .heightIn(min = 48.dp)
                         .clip(RoundedCornerShape(6.dp))
                         .clickable {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             onRun(code)
                         }
-                        .padding(horizontal = 6.dp, vertical = 2.dp),
-                )
+                        .padding(horizontal = 8.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = L.t("terminalRun"),
+                        color = p.text2,
+                        fontSize = PebbleFont.secondary,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
             }
-            Text(
-                text = if (copied) L.t("copied") else L.t("copy"),
-                color = p.text2,
-                fontSize = PebbleFont.secondary,
-                fontWeight = FontWeight.SemiBold,
+            Box(
                 modifier = Modifier
+                    .heightIn(min = 48.dp)
                     .clip(RoundedCornerShape(6.dp))
                     .clickable {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         copyToClipboard(context, code)
                         copied = true
                     }
-                    .padding(horizontal = 6.dp, vertical = 2.dp),
-            )
+                    .padding(horizontal = 8.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = if (copied) L.t("copied") else L.t("copy"),
+                    color = p.text2,
+                    fontSize = PebbleFont.secondary,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
         }
         Box(
             modifier = Modifier

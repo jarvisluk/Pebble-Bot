@@ -78,6 +78,7 @@ import ai.pebble.android.data.PendingAttachment
 import ai.pebble.android.data.SlashCommandItem
 import ai.pebble.android.data.StageRef
 import ai.pebble.android.data.errText
+import ai.pebble.android.data.resolveLoopbackBrowserTab
 import ai.pebble.android.ui.nav.ChatScrollRequest
 import ai.pebble.android.ui.theme.LocalIsLifecycleStarted
 import ai.pebble.android.ui.theme.LocalPalette
@@ -691,7 +692,37 @@ fun ChatScreen(
         }
     }
 
-    CompositionLocalProvider(LocalMarkdownFileLinkHandler provides markdownFileLinkHandler) {
+    val markdownLoopbackLinkHandler: (String, MarkdownMessageContext) -> Unit = remember(store, botId, onOpenStageRef, scope) {
+        { rawHref, msgCtx ->
+            scope.launch {
+                val tab = store.resolveLoopbackBrowserTab(
+                    rawHref = rawHref,
+                    botId = botId,
+                    messageRole = msgCtx.role,
+                    messageOriginHost = msgCtx.originHost,
+                )
+                if (tab != null) {
+                    onOpenStageRef(
+                        botId,
+                        StageRef(
+                            id = tab.id,
+                            kind = "browser",
+                            title = tab.title,
+                            subtitle = tab.subtitle,
+                            path = tab.path,
+                            url = tab.url,
+                            target = tab.target,
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    CompositionLocalProvider(
+        LocalMarkdownFileLinkHandler provides markdownFileLinkHandler,
+        LocalMarkdownLoopbackLinkHandler provides markdownLoopbackLinkHandler,
+    ) {
     collabPeerId?.let { peerId ->
         val collabSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ModalBottomSheet(

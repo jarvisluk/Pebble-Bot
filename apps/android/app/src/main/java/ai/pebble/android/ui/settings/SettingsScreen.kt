@@ -516,6 +516,22 @@ fun SettingsDetailScreen(
                             store = store,
                             onOpenConnect = onOpenConnect,
                             onOpenDesktop = onOpenDesktop,
+                            onOpenBrowser = { svc ->
+                                val bid = router.selectedBotId ?: store.bots.firstOrNull()?.id
+                                router.openStage(
+                                    botId = bid,
+                                    tab = ai.pebble.android.ui.desktop.StageStateOps.browserTab(
+                                        target = svc.target,
+                                        port = svc.port,
+                                        deviceName = svc.deviceName,
+                                        title = svc.title,
+                                        path = "/",
+                                        botId = bid,
+                                        defaultTitle = store.t("stageBrowserTab"),
+                                    ),
+                                    replaceNew = false,
+                                )
+                            },
                             onError = { error = it },
                             onSaved = { saved = it },
                             onConfirm = { confirm = it },

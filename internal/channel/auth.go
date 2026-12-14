@@ -385,7 +385,7 @@ func splitBotRoute(reqPath string) (botID string, rest []string, ok bool) {
 func isMCPRoute(method, reqPath string) bool {
 	p := cleanAPIPath(reqPath)
 
-	if p == "/api/bots" {
+	if p == "/api/bots" || p == "/api/intranet/services" {
 		return method == http.MethodGet
 	}
 	if botID, rest, ok := splitBotRoute(p); ok {

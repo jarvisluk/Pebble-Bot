@@ -52,6 +52,7 @@ type clusterHostView struct {
 	LastSyncAt          string            `json:"lastSyncAt,omitempty"`
 	AllowPeerView       bool              `json:"allowPeerView"`
 	AllowPeerControl    bool              `json:"allowPeerControl"`
+	AllowPeerIntranet   bool              `json:"allowPeerIntranet"`
 	PriorityTier        string            `json:"priorityTier,omitempty"`
 	PriorityWeight      int               `json:"priorityWeight,omitempty"`
 	OnBattery           bool              `json:"onBattery,omitempty"`
@@ -153,6 +154,7 @@ type peerProbeResult struct {
 	meshLink            string
 	allowPeerView       *bool
 	allowPeerControl    *bool
+	allowPeerIntranet   *bool
 	priorityTier        string
 	priorityWeight      int
 	onBattery           bool
@@ -207,6 +209,7 @@ func (s *HTTPServer) probePeerClusterStatus(ctx context.Context, p config.SyncPe
 			Online              bool     `json:"online"`
 			AllowPeerView       *bool    `json:"allowPeerView"`
 			AllowPeerControl    *bool    `json:"allowPeerControl"`
+			AllowPeerIntranet   *bool    `json:"allowPeerIntranet"`
 			PriorityTier        string   `json:"priorityTier"`
 			PriorityWeight      int      `json:"priorityWeight"`
 			OnBattery           bool     `json:"onBattery"`
@@ -218,6 +221,7 @@ func (s *HTTPServer) probePeerClusterStatus(ctx context.Context, p config.SyncPe
 			IsSelf           bool     `json:"isSelf"`
 			AllowPeerView    *bool    `json:"allowPeerView"`
 			AllowPeerControl *bool    `json:"allowPeerControl"`
+			AllowPeerIntranet *bool   `json:"allowPeerIntranet"`
 			PriorityTier     string   `json:"priorityTier"`
 			PriorityWeight   int      `json:"priorityWeight"`
 			OnBattery        bool     `json:"onBattery"`
@@ -285,6 +289,10 @@ func (s *HTTPServer) probePeerClusterStatus(ctx context.Context, p config.SyncPe
 				c := *h.AllowPeerControl
 				res.allowPeerControl = &c
 			}
+			if h.AllowPeerIntranet != nil {
+				in := *h.AllowPeerIntranet
+				res.allowPeerIntranet = &in
+			}
 			if h.PriorityTier != "" {
 				res.priorityTier = strings.TrimSpace(h.PriorityTier)
 			}
@@ -310,6 +318,10 @@ func (s *HTTPServer) probePeerClusterStatus(ctx context.Context, p config.SyncPe
 		if res.allowPeerControl == nil && peer.AllowPeerControl != nil {
 			c := *peer.AllowPeerControl
 			res.allowPeerControl = &c
+		}
+		if res.allowPeerIntranet == nil && peer.AllowPeerIntranet != nil {
+			in := *peer.AllowPeerIntranet
+			res.allowPeerIntranet = &in
 		}
 		if res.priorityTier == "" && peer.PriorityTier != "" {
 			res.priorityTier = strings.TrimSpace(peer.PriorityTier)
@@ -399,6 +411,7 @@ func (s *HTTPServer) evaluateFleetOwnership(ctx context.Context) {
 			SelfBundleSupported: pr.selfBundleSupported,
 			AllowPeerView:       pr.allowPeerView,
 			AllowPeerControl:    pr.allowPeerControl,
+			AllowPeerIntranet:   pr.allowPeerIntranet,
 			PriorityTier:        pr.priorityTier,
 			PriorityWeight:      pr.priorityWeight,
 			OnBattery:           pr.onBattery,
@@ -426,6 +439,7 @@ func (s *HTTPServer) evaluateFleetOwnership(ctx context.Context) {
 			obs.Incompatible = prev.Incompatible
 			obs.AllowPeerView = prev.AllowPeerView
 			obs.AllowPeerControl = prev.AllowPeerControl
+			obs.AllowPeerIntranet = prev.AllowPeerIntranet
 			obs.PriorityTier = prev.PriorityTier
 			obs.PriorityWeight = prev.PriorityWeight
 			obs.Harnesses = append([]string(nil), prev.Harnesses...)
@@ -600,6 +614,7 @@ func (s *HTTPServer) handleClusterStatus(w http.ResponseWriter, r *http.Request)
 			LastSyncAt:          lastSyncAt,
 			AllowPeerView:       s.peerDesktopViewAllowed(),
 			AllowPeerControl:    s.peerDesktopControlAllowed(),
+			AllowPeerIntranet:   s.peerIntranetAllowed(),
 			PriorityTier:        selfNodeSettings.PriorityTier,
 			PriorityWeight:      selfNodeSettings.PriorityWeight,
 			OnBattery:           localCap.OnBattery,
@@ -639,6 +654,10 @@ func (s *HTTPServer) handleClusterStatus(w http.ResponseWriter, r *http.Request)
 		if obs.AllowPeerControl != nil {
 			peerAllowControl = *obs.AllowPeerControl
 		}
+		peerAllowIntranet := true
+		if obs.AllowPeerIntranet != nil {
+			peerAllowIntranet = *obs.AllowPeerIntranet
+		}
 		hosts = append(hosts, clusterHostView{
 			HostID:              p.ID,
 			Name:                label,
@@ -660,6 +679,7 @@ func (s *HTTPServer) handleClusterStatus(w http.ResponseWriter, r *http.Request)
 			LastSyncAt:          lastSyncAt,
 			AllowPeerView:       peerAllowView,
 			AllowPeerControl:    peerAllowControl,
+			AllowPeerIntranet:   peerAllowIntranet,
 			PriorityTier:        obs.PriorityTier,
 			PriorityWeight:      obs.PriorityWeight,
 			OnBattery:           obs.OnBattery,

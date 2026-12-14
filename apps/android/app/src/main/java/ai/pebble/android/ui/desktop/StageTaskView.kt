@@ -2353,7 +2353,13 @@ private fun SubBotStreamItemRow(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 if (item.text.isNotEmpty()) {
-                    MarkdownText(text = item.text)
+                    androidx.compose.runtime.CompositionLocalProvider(
+                        ai.pebble.android.ui.chat.LocalMarkdownMessageContext provides ai.pebble.android.ui.chat.MarkdownMessageContext(
+                            role = "assistant",
+                        ),
+                    ) {
+                        MarkdownText(text = item.text)
+                    }
                 }
                 if (item.media.isNotEmpty()) {
                     MediaGrid(

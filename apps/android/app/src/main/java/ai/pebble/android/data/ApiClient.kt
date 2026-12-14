@@ -1031,6 +1031,52 @@ class ApiClient(
         return "$wsBase/api/terminals/${encodeURIComponent(termId)}/ws?proto=${CLIENT_PROTOCOL}"
     }
 
+    suspend fun fetchIntranetServices(force: Boolean = false): IntranetServicesResponse {
+        val qs = if (force) "?force=1" else ""
+        return call("/api/intranet/services$qs")
+    }
+
+    suspend fun createIntranetSession(
+        target: String,
+        port: Int,
+        path: String = "/",
+        url: String? = null,
+    ): IntranetCreateSessionResponse {
+        val body = buildMap<String, Any?> {
+            put("target", target.trim().ifEmpty { "local" })
+            put("port", port)
+            if (path.isNotBlank()) put("path", path)
+            if (!url.isNullOrBlank()) put("url", url)
+        }
+        return call("/api/intranet/sessions", method = "POST", body = body)
+    }
+
+    suspend fun setIntranetPortHidden(port: Int, hidden: Boolean): IntranetHiddenPortsResponse =
+        call(
+            "/api/intranet/hidden-ports",
+            method = "POST",
+            body = mapOf("port" to port, "hidden" to hidden),
+        )
+
+    suspend fun updateIntranetAllowPeerAccess(allowPeerAccess: Boolean): SettingsData =
+        call(
+            "/api/settings",
+            method = "PUT",
+            body = mapOf("intranet" to mapOf("allowPeerAccess" to allowPeerAccess)),
+        )
+
+    fun intranetConnectWsRequest(target: String, port: Int): Request {
+        val cleanTarget = target.trim().ifEmpty { "local" }
+        val resolved = resolveRequestTarget(
+            "/api/intranet/connect?target=${encodeURIComponent(cleanTarget)}&port=$port",
+            requireSameOrigin = true,
+        )
+        val builder = attachClientHeaders(Request.Builder().url(resolved.url))
+        if (token.isNotEmpty() && resolved.attachAuth) {
+            builder.header("Authorization", "Bearer $token")
+        }
+        return builder.get().build()
+    }
 }
 
 internal fun coalesceChunkBatch(batch: List<Pair<String, JsonObject>>): List<Pair<String, JsonObject>> {

@@ -798,6 +798,60 @@ struct APIClient {
 
     func exportVaultItems(_ req: VaultExportRequest) async throws -> VaultExportResult {
         try await callEncodable("/api/vault/export", method: "POST", body: req, timeout: 60)
+}
+
+    func fetchIntranetServices(force: Bool = false) async throws -> IntranetServicesResponse {
+        let qs = force ? "?force=1" : ""
+        return try await call("/api/intranet/services\(qs)")
+    }
+
+    func createIntranetSession(
+        target: String,
+        port: Int,
+        url: String? = nil,
+        path: String? = nil
+    ) async throws -> IntranetCreateSessionResponse {
+        var body: [String: Any] = ["target": target, "port": port]
+        if let url, !url.isEmpty { body["url"] = url }
+        if let path, !path.isEmpty { body["path"] = path }
+        return try await call("/api/intranet/sessions", method: "POST", body: body)
+    }
+
+    func upsertIntranetForward(
+        id: String? = nil,
+        name: String? = nil,
+        target: String,
+        remotePort: Int,
+        localPort: Int,
+        enabled: Bool = true
+    ) async throws -> IntranetForwardMutationResponse {
+        var body: [String: Any] = [
+            "target": target,
+            "remotePort": remotePort,
+            "localPort": localPort,
+            "enabled": enabled,
+        ]
+        if let id, !id.isEmpty { body["id"] = id }
+        if let name { body["name"] = name }
+        return try await call("/api/intranet/forwards", method: "POST", body: body)
+    }
+
+    func deleteIntranetForward(id: String) async throws -> IntranetDeleteForwardResponse {
+        try await call("/api/intranet/forwards/\(enc(id))", method: "DELETE")
+    }
+
+    func setIntranetPortHidden(port: Int, hidden: Bool) async throws -> IntranetHiddenPortsResponse {
+        try await call("/api/intranet/hidden-ports", method: "POST", body: ["port": port, "hidden": hidden])
+    }
+
+    func intranetConnectWSRequest(target: String, port: Int) throws -> URLRequest {
+        var req = try buildRequest("/api/intranet/connect?target=\(enc(target))&port=\(port)")
+        if let url = req.url, var comps = URLComponents(url: url, resolvingAgainstBaseURL: false) {
+            if comps.scheme == "https" { comps.scheme = "wss" }
+            else if comps.scheme == "http" { comps.scheme = "ws" }
+            if let wsURL = comps.url { req.url = wsURL }
+        }
+        return req
     }
 }
 

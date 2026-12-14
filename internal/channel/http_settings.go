@@ -45,6 +45,10 @@ type settingsDesktopPatch struct {
 	AllowPeerControl *bool `json:"allowPeerControl,omitempty"`
 }
 
+type settingsIntranetPatch struct {
+	AllowPeerAccess *bool `json:"allowPeerAccess,omitempty"`
+}
+
 type settingsBody struct {
 	PrimaryBotID           *string                      `json:"primaryBotId,omitempty"`
 	DefaultHarness         *string                      `json:"defaultHarness,omitempty"`
@@ -64,6 +68,7 @@ type settingsBody struct {
 	ShowContextStats      *bool                        `json:"showContextStats,omitempty"`
 	Node                  *settingsNodePatch           `json:"node,omitempty"`
 	Desktop               *settingsDesktopPatch        `json:"desktop,omitempty"`
+	Intranet              *settingsIntranetPatch       `json:"intranet,omitempty"`
 }
 
 var DesktopResetFunc func()
@@ -154,6 +159,9 @@ func (s *HTTPServer) handleSettings(w http.ResponseWriter, r *http.Request) {
 		"showContextStats":      sessionCtx.ShouldShowContextStats(),
 		"node":                  nodeSnap,
 		"desktop":               s.hub.DesktopSharingSnapshot(),
+		"intranet": map[string]any{
+			"allowPeerAccess": s.peerIntranetAllowed(),
+		},
 		"mesh":                  s.meshStatus(),
 		"harnesses":             harnesses,
 		"canResetDesktopMode":   DesktopResetFunc != nil,
@@ -519,6 +527,16 @@ func (s *HTTPServer) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		if _, err := s.hub.SetDesktopSharing(body.Desktop.AllowPeerView, body.Desktop.AllowPeerControl); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return
+		}
+	}
+	if body.Intranet != nil {
+		snap, err := s.hub.SetIntranetAllowPeerAccess(body.Intranet.AllowPeerAccess)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		if !snap.AllowPeerAccess && s.intranetMesh != nil {
+			s.intranetMesh.DisconnectAllPeers()
 		}
 	}
 	s.handleSettings(w, r)

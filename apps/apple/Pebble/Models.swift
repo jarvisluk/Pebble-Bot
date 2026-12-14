@@ -888,6 +888,7 @@ struct ChatMessage: Codable, Identifiable, Hashable {
     var rotation: ContextRotationRecord?
     var steered: Bool? = nil
     var botReadAt: String? = nil
+    var originHost: String? = nil
 
     var body: String { text ?? "" }
 }
@@ -1445,6 +1446,7 @@ struct SettingsData: Codable {
     var sessionContext: SessionContextConfig?
     var node: NodeSettingsSnapshot? = nil
     var desktop: DesktopSharingSettings? = nil
+    var intranet: IntranetSettingsSnapshot? = nil
     var mesh: MeshStatus? = nil
 }
 
@@ -2448,6 +2450,7 @@ struct ClusterHostView: Decodable, Identifiable, Hashable {
     var lastSyncAt: String?
     var allowPeerView: Bool?
     var allowPeerControl: Bool?
+    var allowPeerIntranet: Bool? = nil
     var priorityTier: String? = nil
     var priorityWeight: Int? = nil
     var activeBots: [ClusterBotBadge]?
@@ -2536,6 +2539,7 @@ struct MeshPeerItem: Decodable, Identifiable, Hashable {
     var rttMs: Int? = nil
     var allowPeerView: Bool? = nil
     var allowPeerControl: Bool? = nil
+    var allowPeerIntranet: Bool? = nil
     var desktopTarget: String? = nil
     var sourceKind: String? = nil
     var canRemove: Bool? = nil
@@ -3906,4 +3910,115 @@ struct VaultItemsListResponse: Decodable {
 struct VaultItemUpsertResponse: Decodable {
     var ok: Bool?
     var item: VaultItemSummary
+}
+
+struct IntranetSettingsSnapshot: Codable, Equatable, Hashable {
+    var allowPeerAccess: Bool
+}
+
+struct IntranetServiceItem: Codable, Identifiable, Equatable, Hashable {
+    var id: String
+    var target: String
+    var deviceName: String
+    var isSelf: Bool? = nil
+    var port: Int
+    var title: String? = nil
+    var process: String? = nil
+    var scheme: String? = nil
+    var url: String? = nil
+}
+
+struct IntranetForwardView: Codable, Identifiable, Equatable, Hashable {
+    var id: String
+    var name: String? = nil
+    var target: String
+    var deviceName: String? = nil
+    var remotePort: Int
+    var localPort: Int
+    var enabled: Bool
+    var status: String
+    var code: String? = nil
+    var error: String? = nil
+    var localUrl: String? = nil
+    var activeConns: Int? = nil
+}
+
+struct IntranetBrowserSession: Codable, Equatable, Hashable {
+    var id: String
+    var target: String
+    var deviceName: String? = nil
+    var remotePort: Int
+    var localPort: Int
+    var url: String
+}
+
+struct IntranetSuggestedPort: Codable, Equatable, Hashable {
+    var port: Int
+    var title: String? = nil
+    var process: String? = nil
+    var scheme: String? = nil
+}
+
+struct IntranetServicesResponse: Decodable, Equatable {
+    var selfHostId: String? = nil
+    var selfDeviceName: String? = nil
+    var allowPeerAccess: Bool? = nil
+    var hiddenPorts: [Int]? = nil
+    var services: [IntranetServiceItem]? = nil
+    var forwards: [IntranetForwardView]? = nil
+}
+
+struct IntranetCreateSessionResponse: Decodable, Equatable {
+    var session: IntranetBrowserSession
+    var target: String
+    var deviceName: String? = nil
+    var isSelf: Bool? = nil
+    var reachable: Bool
+    var code: String? = nil
+    var suggestedPorts: [IntranetSuggestedPort]? = nil
+}
+
+struct IntranetForwardMutationResponse: Decodable, Equatable {
+    var forward: IntranetForwardView? = nil
+    var forwards: [IntranetForwardView]? = nil
+}
+
+struct IntranetDeleteForwardResponse: Decodable, Equatable {
+    var deleted: Bool? = nil
+    var forwards: [IntranetForwardView]? = nil
+}
+
+struct IntranetHiddenPortsResponse: Decodable, Equatable {
+    var ok: Bool? = nil
+    var hiddenPorts: [Int]? = nil
+}
+
+struct ParsedLoopbackLink: Equatable, Hashable {
+    var port: Int
+    var path: String
+    var url: String
+}
+
+func parseLoopbackHttpLink(_ rawHref: String) -> ParsedLoopbackLink? {
+    let trimmed = rawHref.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty,
+          let url = URL(string: trimmed),
+          let comps = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
+        return nil
+    }
+    let scheme = (comps.scheme ?? "").lowercased()
+    guard scheme == "http" || scheme == "https" else { return nil }
+    let host = (comps.host ?? "").lowercased()
+    guard host == "localhost" || host == "127.0.0.1" || host == "::1" else { return nil }
+    guard let port = comps.port, (1...65535).contains(port) else { return nil }
+    var path = comps.percentEncodedPath.isEmpty ? "/" : comps.percentEncodedPath
+    if !path.hasPrefix("/") { path = "/" + path }
+    if let q = comps.percentEncodedQuery, !q.isEmpty {
+        path += "?" + q
+    }
+    if let f = comps.percentEncodedFragment, !f.isEmpty {
+        path += "#" + f
+    }
+    let httpPrefix = "http" + "://"
+    return ParsedLoopbackLink(port: port, path: path, url: "\(httpPrefix)localhost:\(port)\(path)")
 }

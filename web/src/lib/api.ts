@@ -15,6 +15,9 @@ import type {
   ContextStatsSummary,
   CreateBotRequest,
   CreateProjectRequest,
+  IntranetCreateSessionResponse,
+  IntranetForwardView,
+  IntranetServicesResponse,
   MentionCandidate,
   MeshStatus,
   MessageMedia,
@@ -829,6 +832,70 @@ export async function updateDesktopSharing(patch: {
   return api<SettingsData>('/api/settings', {
     method: 'PUT',
     body: { desktop: patch },
+  });
+}
+
+export async function updateIntranetSettings(patch: {
+  allowPeerAccess: boolean;
+}): Promise<SettingsData> {
+  return api<SettingsData>('/api/settings', {
+    method: 'PUT',
+    body: { intranet: patch },
+  });
+}
+
+export async function fetchIntranetServices(force = false): Promise<IntranetServicesResponse> {
+  return api<IntranetServicesResponse>(`/api/intranet/services${force ? '?force=1' : ''}`);
+}
+
+export async function createIntranetSession(req: {
+  target: string;
+  port: number;
+  url?: string;
+  path?: string;
+}): Promise<IntranetCreateSessionResponse> {
+  return api<IntranetCreateSessionResponse>('/api/intranet/sessions', {
+    method: 'POST',
+    body: req,
+  });
+}
+
+export async function upsertIntranetForward(req: {
+  id?: string;
+  name?: string;
+  target: string;
+  remotePort: number;
+  localPort: number;
+  enabled?: boolean;
+}): Promise<{ forward?: IntranetForwardView; forwards: IntranetForwardView[] }> {
+  if (req.id) {
+    return api<{ forward?: IntranetForwardView; forwards: IntranetForwardView[] }>(
+      `/api/intranet/forwards/${encodeURIComponent(req.id)}`,
+      { method: 'PATCH', body: req }
+    );
+  }
+  return api<{ forward?: IntranetForwardView; forwards: IntranetForwardView[] }>(
+    '/api/intranet/forwards',
+    { method: 'POST', body: req }
+  );
+}
+
+export async function deleteIntranetForward(
+  id: string
+): Promise<{ ok: boolean; forwards: IntranetForwardView[] }> {
+  return api<{ ok: boolean; forwards: IntranetForwardView[] }>(
+    `/api/intranet/forwards/${encodeURIComponent(id)}`,
+    { method: 'DELETE' }
+  );
+}
+
+export async function setIntranetPortHidden(
+  port: number,
+  hidden: boolean
+): Promise<{ ok: boolean; hiddenPorts: number[] }> {
+  return api<{ ok: boolean; hiddenPorts: number[] }>('/api/intranet/hidden-ports', {
+    method: 'POST',
+    body: { port, hidden },
   });
 }
 

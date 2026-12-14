@@ -145,6 +145,7 @@ struct PeerDetailSheet: View {
                 Section {
                     let allowView = peer.allowPeerView ?? true
                     let allowCtrl = peer.allowPeerControl ?? allowView
+                    let allowIntranet = peer.allowPeerIntranet ?? true
                     LabeledContent(hub.t("desktopAllowPeerView")) {
                         Tag(
                             text: allowView ? hub.t("desktopSharingAllowed") : hub.t("desktopSharingBlocked"),
@@ -157,6 +158,13 @@ struct PeerDetailSheet: View {
                             text: allowCtrl ? hub.t("desktopSharingAllowed") : hub.t("desktopSharingBlocked"),
                             bg: allowCtrl ? p.sage : p.s1,
                             fg: allowCtrl ? p.sageInk : p.mute
+                        )
+                    }
+                    LabeledContent(hub.t("intranetAllowPeerAccessShort")) {
+                        Tag(
+                            text: allowIntranet ? hub.t("desktopSharingAllowed") : hub.t("desktopSharingBlocked"),
+                            bg: allowIntranet ? p.sage : p.s1,
+                            fg: allowIntranet ? p.sageInk : p.mute
                         )
                     }
                 } header: {

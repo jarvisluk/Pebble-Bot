@@ -40,6 +40,7 @@ type meshPeerView struct {
 	RTTMs               int               `json:"rttMs,omitempty"`
 	AllowPeerView       bool              `json:"allowPeerView"`
 	AllowPeerControl    bool              `json:"allowPeerControl"`
+	AllowPeerIntranet   bool              `json:"allowPeerIntranet"`
 	DesktopTarget       string            `json:"desktopTarget,omitempty"`
 	SourceKind          string            `json:"sourceKind,omitempty"`
 	CanRemove           bool              `json:"canRemove,omitempty"`
@@ -175,6 +176,7 @@ func (s *HTTPServer) buildMeshPeersView(
 			ActiveTaskCount:     h.ActiveTaskCount,
 			AllowPeerView:       h.AllowPeerView,
 			AllowPeerControl:    h.AllowPeerControl,
+			AllowPeerIntranet:   h.AllowPeerIntranet,
 			SourceKind:          "host",
 			CanRemove:           !h.IsSelf,
 			Harnesses:           append([]string(nil), h.Harnesses...),
@@ -259,6 +261,7 @@ func (s *HTTPServer) buildMeshPeersView(
 			RTTMs:             n.RTTMs,
 			AllowPeerView:     hasDesk,
 			AllowPeerControl:  hasDesk,
+			AllowPeerIntranet: true,
 			DesktopTarget:     id,
 			SourceKind:        "node",
 			CanRemove:         false,
@@ -294,6 +297,7 @@ func (s *HTTPServer) buildMeshPeersView(
 			RTTMs:            c.RTTMs,
 			AllowPeerView:    c.HasDesktop,
 			AllowPeerControl: c.HasDesktop,
+			AllowPeerIntranet: true,
 			DesktopTarget:    id,
 			SourceKind:       "mesh",
 			CanRemove:        false,

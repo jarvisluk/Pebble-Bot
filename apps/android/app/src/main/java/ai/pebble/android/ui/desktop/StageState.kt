@@ -7,6 +7,7 @@ import ai.pebble.android.data.StageOpenEvent
 import ai.pebble.android.data.StageRef
 import ai.pebble.android.data.StageTab
 import ai.pebble.android.data.TakeoverRequest
+import ai.pebble.android.data.parseLoopbackHttpLink
 import ai.pebble.android.ui.theme.PebbleIcons
 import java.util.UUID
 
@@ -186,6 +187,73 @@ object StageStateOps {
         )
     }
 
+    fun normalizeBrowserPath(raw: String?): String {
+        val trimmed = raw?.trim().orEmpty()
+        if (trimmed.isEmpty()) return "/"
+        return if (trimmed.startsWith("/")) trimmed else "/$trimmed"
+    }
+
+    fun parseBrowserPortAndPath(tab: StageTab): Pair<Int, String> {
+        val rawUrl = tab.url?.trim().orEmpty()
+        val parsed = parseLoopbackHttpLink(rawUrl)
+        if (parsed != null) {
+            return parsed.port to normalizeBrowserPath(parsed.path)
+        }
+        if (rawUrl.startsWith(":")) {
+            val digits = rawUrl.drop(1).takeWhile { it.isDigit() }
+            val p = digits.toIntOrNull() ?: 0
+            val rest = rawUrl.drop(1 + digits.length)
+            if (p in 1..65535) {
+                return p to normalizeBrowserPath(if (rest.isEmpty()) tab.path else rest)
+            }
+        }
+        val idPort = tab.id.split(':').lastOrNull()?.toIntOrNull() ?: 0
+        if (idPort in 1..65535) {
+            return idPort to normalizeBrowserPath(tab.path)
+        }
+        return 0 to normalizeBrowserPath(tab.path)
+    }
+
+    fun browserTab(
+        target: String = "local",
+        port: Int,
+        deviceName: String? = null,
+        title: String? = null,
+        path: String = "/",
+        botId: String? = null,
+        defaultTitle: String = "Browser",
+    ): StageTab {
+        val cleanTarget = target.trim().ifEmpty { "local" }
+        val cleanPath = normalizeBrowserPath(path)
+        val cleanTitle = title?.trim().orEmpty()
+        val cleanDev = deviceName?.trim().orEmpty()
+        val resolvedTitle = when {
+            cleanTitle.isNotEmpty() -> cleanTitle
+            port > 0 -> ":$port"
+            else -> defaultTitle
+        }
+        val resolvedSub = when {
+            cleanDev.isNotEmpty() && port > 0 -> "$cleanDev · :$port"
+            cleanDev.isNotEmpty() -> cleanDev
+            port > 0 -> "$cleanTarget · :$port"
+            else -> cleanTarget
+        }
+        val httpPrefix = "http" + "://"
+        val canonicalUrl = if (port > 0) "${httpPrefix}localhost:$port$cleanPath" else cleanPath
+        return StageTab(
+            id = "browser:$cleanTarget:$port",
+            kind = StageKind.BROWSER,
+            rawKind = StageKind.BROWSER.raw,
+            title = resolvedTitle,
+            subtitle = resolvedSub,
+            botId = botId,
+            path = cleanPath,
+            url = canonicalUrl,
+            target = cleanTarget,
+            closable = true,
+        )
+    }
+
     fun tabFromRef(
         ref: StageRef,
         botId: String? = null,
@@ -292,7 +360,42 @@ object StageStateOps {
                     closable = ref.closable ?: true,
                 )
             }
-            StageKind.BROWSER, StageKind.ARTIFACT, StageKind.MCP_APP -> {
+            StageKind.BROWSER -> {
+                val dest = ref.target?.trim().orEmpty().ifEmpty { "local" }
+                val parsed = parseLoopbackHttpLink(ref.url.orEmpty())
+                val colonPort = ref.url?.trim()?.takeIf { it.startsWith(":") }
+                    ?.drop(1)?.takeWhile { it.isDigit() }?.toIntOrNull() ?: 0
+                val port = parsed?.port ?: colonPort
+                if (port > 0) {
+                    val pth = parsed?.path ?: normalizeBrowserPath(ref.path)
+                    browserTab(
+                        target = dest,
+                        port = port,
+                        deviceName = rawSub.takeIf { it.isNotEmpty() },
+                        title = rawTitle.takeIf { it.isNotEmpty() },
+                        path = pth,
+                        botId = botId,
+                        defaultTitle = "Browser",
+                    ).copy(
+                        id = ref.id?.takeIf { it.isNotBlank() } ?: "browser:$dest:$port",
+                        closable = ref.closable ?: true,
+                    )
+                } else {
+                    StageTab(
+                        id = ref.resolvedId,
+                        kind = StageKind.BROWSER,
+                        rawKind = ref.kind,
+                        title = rawTitle.ifEmpty { "Browser" },
+                        subtitle = rawSub.ifEmpty { ref.url },
+                        botId = botId,
+                        path = ref.path,
+                        url = ref.url,
+                        target = dest,
+                        closable = ref.closable ?: true,
+                    )
+                }
+            }
+            StageKind.ARTIFACT, StageKind.MCP_APP -> {
                 val fallbackSub = ref.url ?: ref.resourceUri
                 StageTab(
                     id = ref.resolvedId,

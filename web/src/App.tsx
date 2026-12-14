@@ -39,6 +39,7 @@ import {
   CLIENT_PROTOCOL,
   createBotTerminal,
   deleteTerminal,
+  fetchIntranetServices,
   fetchUpdateStatus,
   isUnsupportedCapabilityError,
   listBotTerminals,
@@ -67,6 +68,7 @@ import { useHubEvents } from './hooks/useHubEvents';
 import {
   type BotStageState,
   closeTab,
+  createBrowserTab,
   createDesktopTab,
   createFileTab,
   createFilesTab,
@@ -81,7 +83,7 @@ import {
   upsertTab,
 } from './lib/stageTabs';
 import { resolveTakeoverTarget, upsertRippleList, upsertTaskList } from './lib/tasks';
-import { resolveWorkspaceLink } from './lib/workspaceLinks';
+import { parseLoopbackHttpLink, resolveWorkspaceLink } from './lib/workspaceLinks';
 import { Sidebar } from './components/Sidebar';
 import { ChatView } from './components/ChatView';
 import { AppOverlays } from './components/AppOverlays';
@@ -90,6 +92,10 @@ import type { StandaloneDesktopState } from './components/StandaloneDesktopShell
 import { isSelfControlDesktopTarget } from './components/desktop/desktopV2Protocol';
 import { SettingsView } from './components/settings/SettingsView';
 import { LanJoinApprovalModal } from './components/LanJoinApprovalModal';
+import {
+  type IntranetDevicePickRequest,
+  IntranetDevicePickerModal,
+} from './components/IntranetDevicePickerModal';
 
 const StandaloneDesktopShell = lazy(() =>
   import('./components/StandaloneDesktopShell').then((m) => ({ default: m.StandaloneDesktopShell })),
@@ -225,6 +231,7 @@ export default function App() {
   const [routineRefreshSeq, setRoutineRefreshSeq] = useState(0);
   const [clusterRefreshSeq, setClusterRefreshSeq] = useState(0);
   const [lanJoinRequests, setLanJoinRequests] = useState<import('./types').LANJoinRequestView[]>([]);
+  const [intranetPickReq, setIntranetPickReq] = useState<IntranetDevicePickRequest | null>(null);
   const [projectRefreshSeq, setProjectRefreshSeq] = useState(0);
   const [vaultRefreshSeq, setVaultRefreshSeq] = useState(0);
 
@@ -252,6 +259,7 @@ export default function App() {
   const msgsMapRef = useRef(msgsMap);
   const lastMapRef = useRef(lastMap);
   const tasksMapRef = useRef(tasksMap);
+  const serverInfoRef = useRef(serverInfo);
   const viewRef = useRef(view);
   const deskOpenRef = useRef(deskOpen);
   const deskTargetRef = useRef(deskTarget);
@@ -276,6 +284,7 @@ export default function App() {
   msgsMapRef.current = msgsMap;
   lastMapRef.current = lastMap;
   tasksMapRef.current = tasksMap;
+  serverInfoRef.current = serverInfo;
   viewRef.current = view;
   deskOpenRef.current = deskOpen;
   deskTargetRef.current = deskTarget;
@@ -438,8 +447,133 @@ export default function App() {
       setCompatDismissedProto(0);
       setLoginOpen(true);
     });
+    const normalizeDeviceTargetForIntranet = (raw?: string, selfHostId?: string): string => {
+      const trimmed = (raw || '').trim().replace(/:virtual(?::[^:]*)?$/i, '');
+      if (!trimmed) return '';
+      if (trimmed.toLowerCase() === 'local') {
+        return selfHostId ? `host:${selfHostId}` : 'local';
+      }
+      if (trimmed.toLowerCase().startsWith('host:')) {
+        return `host:${trimmed.slice(5)}`;
+      }
+      return `host:${trimmed}`;
+    };
+
     const onDocCopyClick = (e: MouseEvent) => {
       const target = e.target as HTMLElement | null;
+      const extAnchor = target?.closest<HTMLAnchorElement>('.md a[href]');
+      if (extAnchor && !extAnchor.hasAttribute('data-md-href') && extAnchor.dataset.externalOpen !== '1') {
+        const rawHref = extAnchor.getAttribute('href') || '';
+        const loopback = parseLoopbackHttpLink(rawHref);
+        const isSelfHubOrigin =
+          loopback !== null &&
+          String(loopback.port) === window.location.port &&
+          loopback.hostname === window.location.hostname.toLowerCase();
+        if (loopback && !isSelfHubOrigin) {
+          const botId = activeBotIdRef.current;
+          if (botId) {
+            e.preventDefault();
+            const tNow = (k: string, vars?: Record<string, string | number>) =>
+              translate(langRef.current, k, vars);
+            const bot = botsRef.current.find((b) => b.id === botId);
+            const selfHostId = serverInfoRef.current?.hostId || '';
+            const taskEl = extAnchor.closest<HTMLElement>('[data-task-id]');
+            const msgEl = extAnchor.closest<HTMLElement>('[data-mid]');
+            let attributedTarget = '';
+
+            if (taskEl?.dataset.taskId) {
+              const tid = taskEl.dataset.taskId;
+              const task =
+                (tasksMapRef.current[botId] || []).find((tk) => tk.id === tid) ||
+                Object.values(tasksMapRef.current)
+                  .flat()
+                  .find((tk) => tk.id === tid);
+              const rawTaskDev = task?.placement?.targetDeviceId || task?.deviceId;
+              attributedTarget = normalizeDeviceTargetForIntranet(rawTaskDev, selfHostId);
+            } else {
+              const msgRole = msgEl?.dataset.msgRole || '';
+              const originHost = msgEl?.dataset.originHost || '';
+              const boundTarget = bot?.projectTarget || bot?.desktopTarget || '';
+              if (msgRole && msgRole !== 'user') {
+                attributedTarget = normalizeDeviceTargetForIntranet(
+                  boundTarget || originHost,
+                  selfHostId
+                );
+              } else if (boundTarget) {
+                attributedTarget = normalizeDeviceTargetForIntranet(boundTarget, selfHostId);
+              }
+            }
+
+            if (attributedTarget) {
+              setDeskChatOpen(window.innerWidth > 820);
+              openStageWithTabRef.current(
+                botId,
+                createBrowserTab(
+                  {
+                    target: attributedTarget,
+                    port: loopback.port,
+                    path: loopback.path,
+                    botId,
+                  },
+                  tNow
+                ),
+                false
+              );
+              return;
+            }
+
+            void fetchIntranetServices(false)
+              .then((res) => {
+                const matches = (res.services || []).filter((s) => s.port === loopback.port);
+                if (matches.length > 1) {
+                  setIntranetPickReq({
+                    botId,
+                    port: loopback.port,
+                    path: loopback.path,
+                    candidates: matches,
+                  });
+                  return;
+                }
+                const chosen = matches[0];
+                const fallbackTarget = res.selfHostId ? `host:${res.selfHostId}` : 'local';
+                setDeskChatOpen(window.innerWidth > 820);
+                openStageWithTabRef.current(
+                  botId,
+                  createBrowserTab(
+                    {
+                      target: chosen ? chosen.target : fallbackTarget,
+                      port: loopback.port,
+                      deviceName: chosen?.deviceName || res.selfDeviceName,
+                      title: chosen?.title,
+                      path: loopback.path,
+                      botId,
+                    },
+                    tNow
+                  ),
+                  false
+                );
+              })
+              .catch(() => {
+                const fallbackTarget = selfHostId ? `host:${selfHostId}` : 'local';
+                setDeskChatOpen(window.innerWidth > 820);
+                openStageWithTabRef.current(
+                  botId,
+                  createBrowserTab(
+                    {
+                      target: fallbackTarget,
+                      port: loopback.port,
+                      path: loopback.path,
+                      botId,
+                    },
+                    tNow
+                  ),
+                  false
+                );
+              });
+            return;
+          }
+        }
+      }
       const mdLink = target?.closest<HTMLElement>('a[data-md-href]');
       if (mdLink) {
         e.preventDefault();
@@ -2135,6 +2269,30 @@ export default function App() {
         lang={lang}
         onResolved={(id) => setLanJoinRequests((prev) => prev.filter((r) => r.id !== id))}
         onToast={showToast}
+      />
+      <IntranetDevicePickerModal
+        request={intranetPickReq}
+        lang={lang}
+        onClose={() => setIntranetPickReq(null)}
+        onSelect={(svc, req) => {
+          setIntranetPickReq(null);
+          setDeskChatOpen(window.innerWidth > 820);
+          openStageWithTab(
+            req.botId,
+            createBrowserTab(
+              {
+                target: svc.target,
+                port: req.port,
+                deviceName: svc.deviceName,
+                title: svc.title,
+                path: req.path,
+                botId: req.botId,
+              },
+              t
+            ),
+            false
+          );
+        }}
       />
     </>
   );
