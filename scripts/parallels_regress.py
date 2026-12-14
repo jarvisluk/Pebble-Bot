@@ -1314,7 +1314,41 @@ def run_linux_target(
     return report
 
 
-def render_gallery_markdown(reports: list[TargetReport], *, commit: str, generated_at: str) -> str:
+def _try_build_parallels_collage(
+    rep: TargetReport,
+    artifacts: list[tuple[str, str]],
+    collage_dir: Path,
+    commit: str,
+) -> str | None:
+    valid_paths = [(lbl, Path(pth)) for lbl, pth in artifacts if Path(pth).is_file()]
+    if len(valid_paths) < 2:
+        return None
+    try:
+        scripts_dir = str(Path(__file__).resolve().parent)
+        if scripts_dir not in sys.path:
+            sys.path.insert(0, scripts_dir)
+        import regression_collage as rc
+
+        items = [rc.GridItem(label=lbl, path=p) for lbl, p in valid_paths]
+        out_png = collage_dir / f"sheet_parallels_{rc.sanitize_slug(rep.target)}.png"
+        res = rc.render_grid_collage(
+            items,
+            out_png,
+            title=f"{rep.target.title()} ({rep.vm_name})",
+            subtitle=f"{rep.arch} · commit {commit}" if commit else rep.arch,
+        )
+        return str(res["path"])
+    except Exception:
+        return None
+
+
+def render_gallery_markdown(
+    reports: list[TargetReport],
+    *,
+    commit: str,
+    generated_at: str,
+    collage_dir: Path | None = None,
+) -> str:
     lines = [
         "# Parallels Desktop Cross-Platform Regression Report (Windows & Linux)",
         "",
@@ -1333,12 +1367,29 @@ def render_gallery_markdown(reports: list[TargetReport], *, commit: str, generat
         )
     lines.append("")
 
+    raw_index: list[tuple[str, str]] = []
     for rep in reports:
         lines.append(f"## {rep.target.title()} (`{rep.vm_name}` / `{rep.arch}`)")
         lines.append("")
         if rep.error:
             lines.append(f"> [!WARNING]\n> Target error: `{rep.error}`")
             lines.append("")
+
+        target_artifacts = [
+            (label, img_path)
+            for chk in rep.checks
+            for label, img_path in chk.artifacts
+        ]
+        collage_path = (
+            _try_build_parallels_collage(rep, target_artifacts, collage_dir, commit)
+            if collage_dir is not None
+            else None
+        )
+        if collage_path:
+            lines.append(f"![{rep.target.title()} ({rep.vm_name}) 拼图]({collage_path})")
+            lines.append("")
+            raw_index.extend(target_artifacts)
+
         for chk in rep.checks:
             lines.append(f"### Check: `{chk.name}` (`{chk.status}`)")
             lines.append("")
@@ -1350,9 +1401,20 @@ def render_gallery_markdown(reports: list[TargetReport], *, commit: str, generat
                 lines.append(snippet)
                 lines.append("```")
                 lines.append("")
-            for label, img_path in chk.artifacts:
-                lines.append(f"![{label}]({img_path})")
-                lines.append("")
+            if not collage_path:
+                for label, img_path in chk.artifacts:
+                    lines.append(f"![{label}]({img_path})")
+                    lines.append("")
+
+    if raw_index:
+        lines.append("<details>")
+        lines.append(f"<summary>原始单图索引（共 {len(raw_index)} 张）</summary>")
+        lines.append("")
+        for lbl, pth in raw_index:
+            lines.append(f"- **{lbl}**：`{pth}`")
+        lines.append("")
+        lines.append("</details>")
+        lines.append("")
     return "\n".join(lines).rstrip() + "\n"
 
 
@@ -1514,7 +1576,12 @@ def main(argv: list[str] | None = None, runner: PrlRunner | None = None) -> int:
         gallery_path = Path(args.gallery).resolve()
         gallery_path.parent.mkdir(parents=True, exist_ok=True)
         gallery_path.write_text(
-            render_gallery_markdown(reports, commit=commit, generated_at=generated_at),
+            render_gallery_markdown(
+                reports,
+                commit=commit,
+                generated_at=generated_at,
+                collage_dir=out_dir / "collages",
+            ),
             encoding="utf-8",
         )
         print(f"Gallery report: {gallery_path}")

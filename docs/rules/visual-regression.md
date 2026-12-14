@@ -6,7 +6,10 @@
 
 ## 1. 总原则：只截改动部分，先单端定稿、再并行扫全端
 
-发生 UI 改动时，在**隔离测试环境**下基于当前最新构建产物，**仅对本次改动直接涉及的页面、组件状态及受影响的主题/视口做实机截图**，批量自审修复缺陷后，向用户交付一份图文画廊报告 Artifact（参考 `macos_swift_client_planning` 分支的画廊报告做法）。
+发生 UI 改动时，在**隔离测试环境**下基于当前最新构建产物，**仅对本次改动直接涉及的页面、组件状态及受影响的主题/视口做实机截图**，优先合成为**拼图或改前/改后对比图**（避免零散多图刷屏），批量自审修复缺陷后，向用户交付一份图文画廊报告 Artifact（并在回复中仅内嵌精简后的拼图）。
+
+- **改前基线 + 改后对比拼图（修改现有界面推荐）**：修改已有页面、组件、样式或布局时，优先在改代码前先截取受影响页面的基线（`--out <Artifact>/scratch/before` 或手工留存 `before_*.png`），改完后以 `--baseline <Artifact>/scratch/before` 运行回归或用 [`scripts/regression_collage.py`](../../scripts/regression_collage.py) `compare` 拼成左右并排的 **改前 Before | 改后 After** 对比图（附像素变化率标注），一眼核对真实变化与副作用。
+- **默认去重拼图，最小化视觉 Token 消耗**：多张截图（深/浅双色、宽/窄屏、多路由或多端）统一经 `ui-regress.sh`（默认开启拼图）或 `regression_collage.py` 合成紧凑拼图（默认贴合模型分辨率甜点、零重复归属：每张原图只进 1 张拼图，总数 ≤6 时合为 1 张总览拼图；有基线时默认只出 `Before | After` 对比板，可加 `--only-changed` 跳过 0% 无变化页），通常可减少 **65%–85%** 的图片 Token 与工具调用上下文消耗。原始单图保留在 `<Artifact>/scratch/` 并收进画廊文末折叠索引，仅在只有 1 张独立截图时直接展示原图。
 
 - **先单端定稿、再一次性扫全端**：多端 UI 迭代时，先在单一最快端（如 Web + `PEBBLE_WEB_DIST_DIR`，或 macOS `make app-ui`）把布局与样式一次调稳，再用 [`scripts/ui-regress.sh`](../../scripts/ui-regress.sh) 对所有受影响端一次性并行收口截屏（Web / macOS / iOS / iPadOS / Android 并行执行），避免每修一个小像素就重跑全端编译与截屏。
 - **按改动范围裁剪**：单页、单组件或局部交互改动，只需截取该页面及对应的关键状态（如展开/收起、弹窗、浅/深色或受影响的宽/窄屏边界），**不要顺手截取未改动页面**。
@@ -41,10 +44,54 @@
 ```
 
 常用扩展选项：
+- `--baseline <dir-or-meta>`：传入改前基线输出目录（`ui-regress.sh` 每次均会在 `--out` 下持久化 `run_meta.json`，可直接作为基线；也支持普通散图目录按文件名自动配对）或 `run_meta.json` 路径，自动生成左 `Before` 右 `After` 前后对比拼图与像素变化率摘要表（默认不再重复生成独立跨端图以省 Token）。
+- `--only-changed`：与 `--baseline` 配合使用时，仅将存在像素/尺寸变化或新增/缺失的组渲染进对比拼图，`0.00%` 无变化项只保留在文字摘要表，进一步节省图片 Token。
+- `--with-cross`：与 `--baseline` 配合使用时，额外输出独立的跨端并排拼图。
+- `--diff-panel`：与 `--baseline` 配合使用时，额外增加第 3 栏像素差异高亮图（默认简洁 2 栏 `Before | After`）。
+- `--collage-bg <auto|dark|light>`：拼图画布背景主题（默认 `auto`，按图片平均亮度自动选择中性深/浅底板）。
+- `--no-collage`：禁用自动拼图，回退为在画廊中逐张嵌入原始单图。
 - `--build`：运行前仅对本次 `--targets` 指定的端执行增量构建与安装（`web` 自动执行 `make web` 并默认设 `--web-dir=internal/web/dist`；`macos` 执行 `make app-ui`；`ios`/`ipad` 执行 `make ios-sim` 并向已启动模拟器 `simctl install`；`android` 执行 `make android-fast` 并向在线设备 `adb install -r`），同时在 `run_meta.json` 与报告元数据中记录当前 git commit 及产物 mtime。
 - `--fixture <json>` / `--seed-script <script>`：启用 `--auto-sandbox` 时透传给 `scripts/regression-sandbox.sh start`，用于声明式追加测试数据或在沙盒就绪后运行自定义初始化脚本。
 - `--after-route <script>`：每条路由导航稳定后、截屏前调用的钩子脚本，通过环境变量传入 `PEBBLE_REGRESS_TARGET`、`PEBBLE_REGRESS_ROUTE`、`PEBBLE_REGRESS_THEME`、`PEBBLE_REGRESS_URL`、`PEBBLE_REGRESS_TOKEN`、`PEBBLE_REGRESS_BROWSER_SESSION`（Web）、`PEBBLE_REGRESS_DEVICE_BIN`（使用 `agent-device` 时）。
 - `--ios-agent-device <bin>` / `--ipad-agent-device <bin>` / `--android-agent-device <bin>`（对应环境变量 `PEBBLE_IOS_AGENT_DEVICE` / `PEBBLE_IPAD_AGENT_DEVICE` / `PEBBLE_ANDROID_AGENT_DEVICE`）：可选移动端设备驱动（兼容 T3 Code `agent-device`）；省略时自动回退至 `xcrun simctl` 与 `adb`。
+
+#### 改前 / 改后对比工作流与独立拼图工具
+
+1. **自动化双步对比（推荐）**：
+   ```bash
+   # 1) 改代码前截取基线（自动产出 run_meta.json）
+   ./scripts/ui-regress.sh --auto-sandbox \
+     --out <Artifact>/scratch/before \
+     --targets web,macos,ipad --routes bot/assistant --themes dark,light
+
+   # 2) 改代码并增量构建后，直接与基线生成前后对比拼图与画廊
+   ./scripts/ui-regress.sh --auto-sandbox --build \
+     --baseline <Artifact>/scratch/before \
+     --out <Artifact>/scratch/after \
+     --gallery <Artifact>/ui_regression_gallery.md \
+     --targets web,macos,ipad --routes bot/assistant --themes dark,light
+   ```
+2. **手工 / 局部截屏直接拼图**（[`scripts/regression_collage.py`](../../scripts/regression_collage.py) 或 `make regress-collage`）：
+   ```bash
+   # 单对或批量改前/改后左右对比（支持 --diff-panel 附加差异高亮栏）
+   python3 scripts/regression_collage.py compare \
+     --pair "macOS · 对话页（深色）=before_mac_dark.png|after_mac_dark.png" \
+     --pair "macOS · 对话页（浅色）=before_mac_light.png|after_mac_light.png" \
+     --out <Artifact>/scratch/compare_chat.png
+
+   # 按目录自动配对（支持 run_meta.json 或同名/去 before_ after_ 前缀的 PNG）
+   python3 scripts/regression_collage.py compare \
+     --before-dir <Artifact>/scratch/before \
+     --after-dir <Artifact>/scratch/after \
+     --out-dir <Artifact>/scratch/collages
+
+   # 多图网格拼图（如 Web 宽/窄屏 × 深/浅色，或多端同页并排）
+   python3 scripts/regression_collage.py grid \
+     --title "Web · 设置页（宽窄屏 × 深浅色）" \
+     --out <Artifact>/scratch/web_settings_grid.png \
+     "宽屏 · 深色=web_wide_dark.png" "宽屏 · 浅色=web_wide_light.png" \
+     "窄屏 · 深色=web_narrow_dark.png" "窄屏 · 浅色=web_narrow_light.png"
+   ```
 
 各端共享统一回归路由词表（均支持可选 `theme=dark|light|system` 与 `lang=zh-CN|en|system` 参数）：
 
@@ -98,23 +145,26 @@
 - 本机 Android SDK 路径为 `/opt/homebrew/share/android-commandlinetools`（`ANDROID_HOME`），通过 `adb devices`、`adb install -r`、`adb reverse tcp:<port> tcp:<port>`（收尾务必 `adb reverse --remove`）、`pebble://connect?...&ephemeral=1`（仅内存连接不覆写真实配对）、`adb shell am start -a android.intent.action.VIEW -d "pebble://..." ai.pebble.android/.MainActivity` 与 `adb exec-out screencap -p` 驱动蓝叠与已连调试真机；也可通过 `--android-agent-device` 切换至 `agent-device` 驱动。
 - 按改动影响范围覆盖**蓝叠手机竖屏浮窗（`364×640 dp`）**与/或**蓝叠平板宽屏（`1280×676 dp`）**的对应浅色/深色模式，并检查系统状态栏、导航栏与安全区表现。
 
-## 4. 截图画廊报告格式与强制自审流程
+## 4. 拼图画廊报告格式与强制自审流程
 
 ### 产物存放与结构
 
-1. 所有截图文件统一保存到当前会话的 Artifact 目录（如 `<Artifact Directory Path>/scratch/`），**严禁写入仓库目录**；并在 Artifact 目录创建面向用户的画廊报告（如 `ui_regression_gallery.md`）。
-2. 报告顶部写明：隔离测试服务端口、对应端字号档位、本次改动覆盖的页面/状态范围及清理状态。
-3. 按端分节（macOS / iPadOS / iOS / Android / Web / Wails），使用标准 Markdown 图片语法直接嵌入本地绝对路径截图（**禁止使用 `carousel` 代码块**，以免部分客户端不可见）：
+1. 所有原始截图、拼图（`collages/`）与 `run_meta.json` 统一保存到当前会话的 Artifact 目录（如 `<Artifact Directory Path>/scratch/`），**严禁写入仓库目录**；并在 Artifact 目录创建面向用户的画廊报告（如 `ui_regression_gallery.md`）。
+2. 报告顶部写明：隔离测试服务端口、对应端字号档位、交付形式（原图→拼图收敛数或前后对比变动汇总）、基线来源（如有）、本次改动覆盖的页面/状态范围及清理状态。
+3. **默认展示拼图而非零散原图**（禁止使用 `carousel` 代码块，以免部分客户端不可见）：
+   - **前后效果对比**（有 `--baseline` 或手工改前图时置顶）：展示像素变化率汇总表 + `Before | After` 并排对比拼图（每张最多 4 行自动分页，避免纵图过长）；
+   - **跨端并排对比**（同路由同主题覆盖 ≥2 端，如 macOS vs iPadOS 或多端同页）：横向拼成单张对比图，水平齐平核对边距、圆角、顶栏与字号；
+   - **各端多态拼图**（无基线时）：单端 2 张及以上自动拼为带标签的网格图（如深/浅色、宽/窄屏 2×2）；单端仅 1 张图时直接嵌入；
+   - **原始单图索引**：画廊文末以 `<details>` 折叠块列出所有原始单图路径，不在正文或聊天回复中逐张刷屏上传原图。
    ```markdown
-   ![页面说明（深色）](/abs/path/to/dark.png)
-   ![页面说明（浅色）](/abs/path/to/light.png)
+   ![改前 vs 改后 视觉对比](/abs/path/to/collages/compare_overview.png)
+   ![跨端并排对比：bot/assistant（深色）](/abs/path/to/collages/cross_bot_assistant_dark.png)
    ```
-4. 跨端对比页面（如 macOS vs iPadOS 同页同主题）按顺序紧邻排布，方便直观对比。
-5. 若本次改动范围内的某项因客观环境限制未能截取，**必须在报告中显式列出未覆盖项与原因**，不得静默省略。
+4. 若本次改动范围内的某项因客观环境限制未能截取，**必须在报告中显式列出未覆盖项与原因**，不得静默省略。
 
-### 先批量自审、再交付（强制）
+### 先审拼图、按需查原图（强制）
 
-生成画廊报告并交给用户前，Agent 必须在**单轮内并行调用 `read_file` 批量打开并审阅本次全部截图**（避免逐张串行轮询拖慢节奏），对照 `DESIGN.md` 检查与本次改动相关的条目，发现问题立即修复并重截，绝不带病交付：
+生成画廊报告并交给用户前，Agent 必须在**单轮内并行调用 `read_file` 仅打开本次拼图进行自审**（不再把全部原始单图逐张读入上下文消耗 Token）；仅当拼图中某格发现疑似文字截断、重叠或细微对齐问题时，再针对对应原始单图定向 `read_file` 放大复核。对照 `DESIGN.md` 检查与本次改动相关的条目，发现问题立即修复并重截，绝不带病交付：
 
 - 浅/深色背景与卡片层次、`--page` / `--card` / 中性灰边界是否正确，无全局误染彩色；
 - 6 档字号是否与端别一致，无异常过大/过小或混用；

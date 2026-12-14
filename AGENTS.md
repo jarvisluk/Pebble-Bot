@@ -34,6 +34,6 @@
 - [编排、Harness 契约与上下文隔离规范](docs/rules/orchestration-and-context.md)：**仅修改 `internal/hub/`、`internal/harness/`、`internal/mcp/`、`internal/config/`、`internal/pebbleapi/`、`internal/project/` 时阅读**（Harness 能力契约、Bot 身份隔离与反自我设限、跨 Agent 交接 Token 预算与游标安全、本体与分身边界及 IM 纯净性、多项目与权限最小化、`make check-arch` 门禁）。
 - [跨机同步、远程桌面与包体依赖规范](docs/rules/distributed-and-desktop.md)：**仅修改 `internal/syncer/`、`internal/cluster/`、`internal/state/`、`internal/tunnel/`、`internal/desktop/`、`internal/node/` 时阅读**（跨机消息时序与媒体单源路径、配置/实体合并 tombstone 与 `OriginHost`、远程桌面非侵入优先级与租约强制校验、内网依赖与移动端包体纪律、`make check-arch` 门禁）。
 - [原生客户端开发规范与静态门禁](docs/rules/native-clients.md)：**仅修改 `apps/apple` 或 `apps/android` 时阅读**（双端同步范围、6 档字号、优先原生写法、Apple 三端单源与原语白名单、提交前 `make check-native` 静态门禁）。
-- [UI 改动截图报告与多端视觉回归手册](docs/rules/visual-regression.md)：**仅涉及 `web/` 或原生客户端 UI/布局/视觉/交互改动时阅读**（按改动范围截屏原则、常见页面核对参考、macOS/iOS/iPadOS/Android/Web 驱动命令、Artifact 画廊报告格式与先逐张 `read_file` 自审要求）。
+- [UI 改动截图报告与多端视觉回归手册](docs/rules/visual-regression.md)：**仅涉及 `web/` 或原生客户端 UI/布局/视觉/交互改动时阅读**（按改动范围截屏原则、常见页面核对参考、macOS/iOS/iPadOS/Android/Web 驱动命令、默认拼图与改前/改后对比拼图画廊规范及先 `read_file` 自审要求）。
 - [构建入口、隔离联调与合入 main 换包规范](docs/rules/local-dev-and-release.md)：**构建特定端、启动隔离服务或合并 `main` 换包重装时阅读**。
 - [版本号管理与发版流程](docs/rules/release-and-versioning.md)：**调整版本号、校验多端版本一致性或执行 Release 打包发布时阅读**。

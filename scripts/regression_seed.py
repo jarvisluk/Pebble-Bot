@@ -3068,7 +3068,129 @@ def _theme_label(theme: str) -> str:
     return {"dark": "深色", "light": "浅色", "system": "跟随系统"}.get(theme, theme)
 
 
-def generate_gallery_markdown(meta: dict[str, Any]) -> str:
+def _append_collage_sections(
+    lines: list[str],
+    meta: dict[str, Any],
+    collage_manifest: dict[str, Any],
+    requested_targets: list[str],
+    results_by_target: dict[str, dict[str, Any]],
+) -> list[str]:
+    skipped_notes: list[str] = []
+    compare_sheets = list(collage_manifest.get("compareSheets") or [])
+    cross_sheets = list(collage_manifest.get("crossSheets") or [])
+    platform_sheets: dict[str, list[dict[str, Any]]] = dict(
+        collage_manifest.get("platformSheets") or {}
+    )
+
+    all_compare_rows = list(collage_manifest.get("compareRows") or [])
+    if not all_compare_rows:
+        all_compare_rows = [
+            row
+            for sheet in compare_sheets
+            for row in (sheet.get("rows") or [])
+        ]
+
+    if compare_sheets or all_compare_rows:
+        lines.extend(["## 前后效果对比（Before vs After）", ""])
+        if all_compare_rows:
+            lines.extend(
+                [
+                    "| 端 | 路由 | 主题 / 视口 | 变化率 | 状态 |",
+                    "|---|---|---|---|---|",
+                ]
+            )
+            for row in all_compare_rows:
+                t_key = str(row.get("target", ""))
+                t_lbl = PLATFORM_LABELS.get(t_key, t_key or "-")
+                route = str(row.get("route", "") or row.get("label", ""))
+                th = str(row.get("theme", ""))
+                vp = str(row.get("viewport", ""))
+                tv_parts = [p for p in (_theme_label(th) if th else "", vp) if p]
+                tv_text = " · ".join(tv_parts) if tv_parts else "-"
+                st = str(row.get("status", "matched"))
+                if st == "added":
+                    diff_str, st_zh = "-", "新增"
+                elif st == "removed":
+                    diff_str, st_zh = "-", "改后缺失"
+                else:
+                    dp = row.get("diffPercent")
+                    diff_str = f"{float(dp):.2f}%" if dp is not None else "-"
+                    if row.get("sizeChanged"):
+                        diff_str += f" ({row.get('beforeSize', '')} → {row.get('afterSize', '')})"
+                    st_zh = "有变动" if row.get("changed") else "无变化"
+                lines.append(f"| {t_lbl} | `{route}` | {tv_text} | `{diff_str}` | {st_zh} |")
+            lines.append("")
+
+        if compare_sheets:
+            for sheet in compare_sheets:
+                title = str(sheet.get("title") or "改前 vs 改后 视觉对比")
+                lines.append(f"![{title}]({sheet['path']})")
+            lines.append("")
+        else:
+            lines.append("> 所有匹配项均无像素变动（已按 `--only-changed` 跳过对比拼图渲染）。")
+            lines.append("")
+
+    if cross_sheets:
+        only_mac_ipad = all(
+            set(s.get("targets") or []) == {"macos", "ipad"} for s in cross_sheets
+        )
+        heading = (
+            "## 跨端并排对比（macOS vs iPadOS）"
+            if only_mac_ipad
+            else "## 跨端并排对比"
+        )
+        lines.extend([heading, ""])
+        for sheet in cross_sheets:
+            title = str(sheet.get("title") or "跨端并排对比")
+            lines.append(f"![{title}]({sheet['path']})")
+        lines.append("")
+
+    for target in requested_targets:
+        res = results_by_target[target]
+        label = PLATFORM_LABELS.get(target, target)
+        status = str(res.get("status", "skipped"))
+        reason = str(res.get("reason", "")).strip()
+        captures = list(res.get("captures") or [])
+        valid_caps = [c for c in captures if c.get("valid")]
+        invalid_caps = [c for c in captures if not c.get("valid")]
+
+        t_sheets = list(platform_sheets.get(target) or [])
+        if t_sheets:
+            lines.append(f"## {label}")
+            lines.append("")
+            for sheet in t_sheets:
+                title = str(sheet.get("title") or label)
+                lines.append(f"![{title}]({sheet['path']})")
+            lines.append("")
+        elif not valid_caps:
+            skip_msg = reason or "未产出有效截图"
+            if not compare_sheets:
+                lines.append(f"## {label}")
+                lines.append("")
+                lines.append(f"> 已跳过：{skip_msg}")
+                lines.append("")
+            skipped_notes.append(f"- **{label}**：{skip_msg}")
+            continue
+
+        if status != "ok" and reason:
+            skipped_notes.append(f"- **{label}**：{reason}")
+        for bad in invalid_caps:
+            b_route = bad.get("route", "")
+            b_theme = bad.get("theme", "")
+            b_vp = bad.get("viewport", "")
+            b_err = bad.get("error", "invalid PNG")
+            vp_note = f" / {b_vp}" if b_vp else ""
+            skipped_notes.append(
+                f"- **{label}**（`{b_route}` / `{b_theme}`{vp_note}）：{b_err}"
+            )
+
+    return skipped_notes
+
+
+def generate_gallery_markdown(
+    meta: dict[str, Any],
+    collage_manifest: dict[str, Any] | None = None,
+) -> str:
     sandbox_url = str(meta.get("url", ""))
     parsed = urllib.parse.urlparse(sandbox_url)
     port_str = str(parsed.port or meta.get("port") or "unknown")
@@ -3091,6 +3213,19 @@ def generate_gallery_markdown(meta: dict[str, Any]) -> str:
         PLATFORM_FONT_TIERS[t] for t in requested_targets if t in PLATFORM_FONT_TIERS
     ]
 
+    if collage_manifest is None and isinstance(meta.get("collageManifest"), dict):
+        collage_manifest = meta["collageManifest"]
+
+    use_collages = bool(
+        collage_manifest
+        and (
+            collage_manifest.get("compareSheets")
+            or collage_manifest.get("compareRows")
+            or collage_manifest.get("crossSheets")
+            or collage_manifest.get("platformSheets")
+        )
+    )
+
     lines: list[str] = [
         "# UI 视觉回归截图画廊报告",
         "",
@@ -3101,86 +3236,119 @@ def generate_gallery_markdown(meta: dict[str, Any]) -> str:
         f"- **字号档位**：{'；'.join(font_tiers) if font_tiers else '按各端规范'}",
         f"- **覆盖路由**：{', '.join(f'`{r}`' for r in routes) if routes else '未指定'}",
         f"- **覆盖主题 / 语言**：{', '.join(f'`{th}`' for th in themes)} / `{lang}`",
-        f"- **清理状态**：{cleanup_status}",
-        "",
     ]
-
-    macos_res = results_by_target.get("macos")
-    ipad_res = results_by_target.get("ipad")
-    if macos_res and ipad_res:
-        mac_valid = {
-            (c.get("route", ""), c.get("theme", "")): c
-            for c in (macos_res.get("captures") or [])
-            if c.get("valid")
-        }
-        ipad_valid = {
-            (c.get("route", ""), c.get("theme", "")): c
-            for c in (ipad_res.get("captures") or [])
-            if c.get("valid")
-        }
-        shared_pairs = [
-            (r, th)
-            for r in routes
-            for th in themes
-            if (r, th) in mac_valid and (r, th) in ipad_valid
-        ]
-        for key in mac_valid:
-            if key in ipad_valid and key not in shared_pairs:
-                shared_pairs.append(key)
-
-        if shared_pairs:
-            lines.extend(["## 跨端并排对比（macOS vs iPadOS）", ""])
-            for route, theme in shared_pairs:
-                mc = mac_valid[(route, theme)]
-                ic = ipad_valid[(route, theme)]
-                th_zh = _theme_label(theme)
-                lines.append(f"### `{route}`（{th_zh}）")
-                lines.append("")
-                lines.append(f"![macOS — {route}（{th_zh}）]({mc['path']})")
-                lines.append(f"![iPadOS — {route}（{th_zh}）]({ic['path']})")
-                lines.append("")
-
-    skipped_notes: list[str] = []
-
-    for target in requested_targets:
-        res = results_by_target[target]
-        label = PLATFORM_LABELS.get(target, target)
-        status = str(res.get("status", "skipped"))
-        reason = str(res.get("reason", "")).strip()
-        captures = list(res.get("captures") or [])
-        valid_caps = [c for c in captures if c.get("valid")]
-        invalid_caps = [c for c in captures if not c.get("valid")]
-
-        lines.append(f"## {label}")
-        lines.append("")
-        if not valid_caps:
-            skip_msg = reason or "未产出有效截图"
-            lines.append(f"> 已跳过：{skip_msg}")
-            lines.append("")
-            skipped_notes.append(f"- **{label}**：{skip_msg}")
-            continue
-
-        for cap in valid_caps:
-            route = str(cap.get("route", ""))
-            theme = str(cap.get("theme", ""))
-            viewport = str(cap.get("viewport", "")).strip()
-            th_zh = _theme_label(theme)
-            vp_suffix = f" · {viewport}" if viewport else ""
-            caption = f"{label} — {route}（{th_zh}{vp_suffix}）"
-            lines.append(f"![{caption}]({cap['path']})")
-        lines.append("")
-
-        if status != "ok" and reason:
-            skipped_notes.append(f"- **{label}**：{reason}")
-        for bad in invalid_caps:
-            b_route = bad.get("route", "")
-            b_theme = bad.get("theme", "")
-            b_vp = bad.get("viewport", "")
-            b_err = bad.get("error", "invalid PNG")
-            vp_note = f" / {b_vp}" if b_vp else ""
-            skipped_notes.append(
-                f"- **{label}**（`{b_route}` / `{b_theme}`{vp_note}）：{b_err}"
+    if use_collages and collage_manifest is not None:
+        raw_cnt = int(collage_manifest.get("rawCount") or 0)
+        col_cnt = int(collage_manifest.get("collageCount") or 0)
+        tok = collage_manifest.get("tokenEstimate") or {}
+        tok_suffix = ""
+        if tok.get("rawEstTokens"):
+            tok_suffix = (
+                f"；图片 Token 估算 `{tok['rawEstTokens']}` → `{tok['collageEstTokens']}`"
+                f"（节省 `{tok.get('savedPercent', 0)}%`）"
             )
+        base_info = collage_manifest.get("baseline")
+        if isinstance(base_info, dict):
+            lines.append(
+                f"- **交付形式**：前后对比拼图（共 `{base_info.get('totalPairs', 0)}` 组，变动 `{base_info.get('changedCount', 0)}` 组，无变化 `{base_info.get('unchangedCount', 0)}` 组；输出 `{col_cnt}` 张拼图{tok_suffix}）"
+            )
+            base_src = str(base_info.get("sourcePath") or "")
+            base_commit = str(base_info.get("gitCommit") or "")
+            commit_note = f"（commit `{base_commit}`）" if base_commit else ""
+            if base_src:
+                lines.append(f"- **对比基线**：`{base_src}`{commit_note}")
+        else:
+            lines.append(
+                f"- **交付形式**：拼图画廊（`{raw_cnt}` 张原图 → `{col_cnt}` 张拼图{tok_suffix}）"
+            )
+    lines.extend(
+        [
+            f"- **清理状态**：{cleanup_status}",
+            "",
+        ]
+    )
+
+    if use_collages and collage_manifest is not None:
+        skipped_notes = _append_collage_sections(
+            lines, meta, collage_manifest, requested_targets, results_by_target
+        )
+    else:
+        macos_res = results_by_target.get("macos")
+        ipad_res = results_by_target.get("ipad")
+        if macos_res and ipad_res:
+            mac_valid = {
+                (c.get("route", ""), c.get("theme", "")): c
+                for c in (macos_res.get("captures") or [])
+                if c.get("valid")
+            }
+            ipad_valid = {
+                (c.get("route", ""), c.get("theme", "")): c
+                for c in (ipad_res.get("captures") or [])
+                if c.get("valid")
+            }
+            shared_pairs = [
+                (r, th)
+                for r in routes
+                for th in themes
+                if (r, th) in mac_valid and (r, th) in ipad_valid
+            ]
+            for key in mac_valid:
+                if key in ipad_valid and key not in shared_pairs:
+                    shared_pairs.append(key)
+
+            if shared_pairs:
+                lines.extend(["## 跨端并排对比（macOS vs iPadOS）", ""])
+                for route, theme in shared_pairs:
+                    mc = mac_valid[(route, theme)]
+                    ic = ipad_valid[(route, theme)]
+                    th_zh = _theme_label(theme)
+                    lines.append(f"### `{route}`（{th_zh}）")
+                    lines.append("")
+                    lines.append(f"![macOS — {route}（{th_zh}）]({mc['path']})")
+                    lines.append(f"![iPadOS — {route}（{th_zh}）]({ic['path']})")
+                    lines.append("")
+
+        skipped_notes = []
+
+        for target in requested_targets:
+            res = results_by_target[target]
+            label = PLATFORM_LABELS.get(target, target)
+            status = str(res.get("status", "skipped"))
+            reason = str(res.get("reason", "")).strip()
+            captures = list(res.get("captures") or [])
+            valid_caps = [c for c in captures if c.get("valid")]
+            invalid_caps = [c for c in captures if not c.get("valid")]
+
+            lines.append(f"## {label}")
+            lines.append("")
+            if not valid_caps:
+                skip_msg = reason or "未产出有效截图"
+                lines.append(f"> 已跳过：{skip_msg}")
+                lines.append("")
+                skipped_notes.append(f"- **{label}**：{skip_msg}")
+                continue
+
+            for cap in valid_caps:
+                route = str(cap.get("route", ""))
+                theme = str(cap.get("theme", ""))
+                viewport = str(cap.get("viewport", "")).strip()
+                th_zh = _theme_label(theme)
+                vp_suffix = f" · {viewport}" if viewport else ""
+                caption = f"{label} — {route}（{th_zh}{vp_suffix}）"
+                lines.append(f"![{caption}]({cap['path']})")
+            lines.append("")
+
+            if status != "ok" and reason:
+                skipped_notes.append(f"- **{label}**：{reason}")
+            for bad in invalid_caps:
+                b_route = bad.get("route", "")
+                b_theme = bad.get("theme", "")
+                b_vp = bad.get("viewport", "")
+                b_err = bad.get("error", "invalid PNG")
+                vp_note = f" / {b_vp}" if b_vp else ""
+                skipped_notes.append(
+                    f"- **{label}**（`{b_route}` / `{b_theme}`{vp_note}）：{b_err}"
+                )
 
     lines.append("## 未覆盖 / 跳过项")
     lines.append("")
@@ -3189,6 +3357,18 @@ def generate_gallery_markdown(meta: dict[str, Any]) -> str:
     else:
         lines.append("- 无（本次请求的全部目标端与状态均已生成有效截图）。")
     lines.append("")
+
+    if use_collages and collage_manifest is not None:
+        raw_caps = list(collage_manifest.get("rawCaptures") or [])
+        if raw_caps:
+            lines.append("<details>")
+            lines.append(f"<summary>原始单图索引（共 {len(raw_caps)} 张，按需展开查看原图）</summary>")
+            lines.append("")
+            for rc in raw_caps:
+                lines.append(f"- **{rc.get('label', '')}**：`{rc.get('path', '')}`")
+            lines.append("")
+            lines.append("</details>")
+            lines.append("")
 
     return "\n".join(lines)
 
@@ -3286,6 +3466,7 @@ def main(argv: list[str] | None = None) -> int:
     p_gal = sub.add_parser("generate-gallery", help="Generate Markdown gallery report from run JSON")
     p_gal.add_argument("--meta", required=True)
     p_gal.add_argument("--out", required=True)
+    p_gal.add_argument("--collage-manifest", default="")
 
     args = parser.parse_args(argv)
 
@@ -3366,7 +3547,12 @@ def main(argv: list[str] | None = None) -> int:
         return 0 if ok else 1
     if args.cmd == "generate-gallery":
         meta_data = json.loads(Path(args.meta).read_text(encoding="utf-8"))
-        md = generate_gallery_markdown(meta_data)
+        manifest_data = None
+        if args.collage_manifest:
+            mp = Path(args.collage_manifest)
+            if mp.is_file():
+                manifest_data = json.loads(mp.read_text(encoding="utf-8"))
+        md = generate_gallery_markdown(meta_data, collage_manifest=manifest_data)
         out_path = Path(args.out)
         out_path.parent.mkdir(parents=True, exist_ok=True)
         out_path.write_text(md, encoding="utf-8")
