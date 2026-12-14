@@ -168,7 +168,7 @@ app-wails: desktop
 	ln -sf ../../MacOS/bot-hub-desktop "$(RES_BIN)/pebble"
 	ln -sf pebble "$(RES_BIN)/bot-hub"
 	@set -e; \
-	for tool in agent-desktop agent-browser; do \
+	for tool in agent-desktop; do \
 		src=$$(command -v "$$tool" 2>/dev/null || true); \
 		if [ -z "$$src" ]; then \
 			for cand in "/opt/homebrew/bin/$$tool" "/usr/local/bin/$$tool" "$$HOME/.nvm/versions/node"/*/bin/"$$tool"; do \

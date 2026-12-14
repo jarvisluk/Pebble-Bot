@@ -25,7 +25,7 @@ Inside bot turns, Pebble injects a hub-issued bot-scoped token (`pbl_s_...`):
 ## 2. Core MCP Tools & CLI Discovery Map
 
 - **Core MCP (`pebble`, exact schemas via `tools/list`)**: `send_message`, `message_bot`, `recall_memory`, `read_memory`, `save_memory`, `search_history`, `recall_session`, `list_attachments`, `materialize_attachment`, `open_stage`, `send_card`, `desktop_task`, `request_takeover`, `request_secret` (plus `ripple_post`/`ripple_read` inside Ripples; full legacy list via `PEBBLE_MCP_TOOLSET=full`).
-- **CLI Groups (`pebble <group> --help`)**: `pebble bot`, `pebble stage`, `pebble terminal`, `pebble card`, `pebble secret`, `pebble vault`, `pebble settings`, `pebble session`, `pebble cache`, `pebble routine`, `pebble task`, `pebble ripple`, `pebble worktree`, `pebble memory`, `pebble node`, `pebble project`, `pebble desktop`, `pebble health`, `pebble update`, plus operator mesh/shell tools `pebble mesh` and `pebble ssh`.
+- **CLI Groups (`pebble <group> --help`)**: `pebble bot`, `pebble stage`, `pebble terminal`, `pebble card`, `pebble secret`, `pebble vault`, `pebble settings`, `pebble session`, `pebble cache`, `pebble routine`, `pebble task`, `pebble ripple`, `pebble worktree`, `pebble memory`, `pebble node`, `pebble project`, `pebble browser`, `pebble desktop`, `pebble health`, `pebble update`, plus operator mesh/shell tools `pebble mesh` and `pebble ssh`.
 
 ## 3. Configuration & Model-Switch Guardrails
 
@@ -56,7 +56,7 @@ Inside bot turns, Pebble injects a hub-issued bot-scoped token (`pbl_s_...`):
 
 - **Routines (`pebble routine`)**: Prefer zero-token `--watch-command` probes (e.g. `pebble health --only-issues`; repeated failures back off). Supports `--run-at` + `--timezone`, `--every-minutes`, `--daily-at`, `--cron`, webhooks, and per-routine `--harness`/`--model`.
 - **Stage Terminals & Mid-Turn Steer**: Unread terminal output syncs incrementally (`pebble terminal list|read`, `open_stage(kind="terminal")`). Mid-turn steering is supported on `agy`, `claude`, `codex`, and `pi` (other harnesses fall back to queue-front via `defaults.runningSendMode`); adapt immediately when steered.
-- **Desktop & Browser**: Prefer `desktop_task(goal, mode="browser"|"desktop")` (respects host HID leases). Use `pebble desktop focus` and `pebble node list` (propose priority via `send_card`). Direct `agent-desktop`/`agent-browser` only for trivial one-shot checks (`--session <bot-id>` in shared-server harnesses).
+- **Desktop & Browser**: Prefer `desktop_task(goal, mode="browser"|"desktop")` (respects host HID leases). Use `pebble desktop focus` and `pebble node list` (propose priority via `send_card`). Direct `agent-desktop`/`pebble browser` only for trivial one-shot checks (`--session <bot-id>` in shared-server harnesses).
 - **Private Secrets (`request_secret` / `pebble secret`)**: Writes `0600` temp files (never chat/LLM context; `website_login` includes autofill + `takeover_requested`); consume via stdin or `pebble secret exec --env NAME="$file" --revoke <id> -- <cmd>`, and always `revoke` afterward.
 - **Self-Update (`pebble update`, Admin-Only)**: Build to staging and apply via `pebble update apply --from <staging-path> --when-idle 30s` — never overwrite a running binary in place.
 - **External Memory Boundary**: Pebble Memory (`_shared/memory/`, `_shared/projects/<id>/memory/`, `<bot>/memory/`) is single source of truth; treat external harness memory as read-only (`privateSessions=true` never writes outside Pebble).

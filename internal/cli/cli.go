@@ -98,6 +98,11 @@ func runMain(args []string, cwd string, stdin io.Reader, stdout, stderr io.Write
 		defer stop()
 		return runSSHMain(ctx, args[1:], cwd, stdin, stdout, stderr)
 	}
+	if sub == "browser" {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		return runBrowserMain(ctx, args[1:], stdout, stderr)
+	}
 	switch sub {
 	case "bot", "stage", "terminal", "card", "secret", "vault", "settings", "session", "cache", "routine", "task", "ripple", "memory", "node", "project", "desktop", "health", "update":
 		return runCommand(context.Background(), args, cwd, stdout, stderr)
@@ -193,7 +198,8 @@ func usageText() string {
   pebble memory   <search|list|get|save|forget|status|dream|reindex|import-magpie|embed> [flags] Manage native Pebble memories
   pebble node     <list|exec|file> [flags]                       List or invoke remote computer nodes
   pebble project  <list|get|create|update|delete|attach|checkout|sync|status|log|diff|context> [flags] Manage and inspect cross-node synced Git projects & context
-  pebble desktop  <task|takeover|setup|power|targets|focus> [flags] Delegate desktop GUI tasks, inspect viewer focus/targets, setup, or power
+  pebble browser  <open|snapshot|click|fill|type|press|scroll|get|eval|screenshot|wait|tab|close|sessions> [flags] Native pure-Go CDP browser automation
+  pebble desktop  <task|takeover|setup|power|targets|focus|window> [flags] Delegate desktop GUI tasks, borrow virtual display windows, setup, or power
   pebble health   [--only-issues] [--json] [--stuck-sec N] [--no-harnesses] Check fleet health (harnesses, stuck lanes/tasks, routine/watch errors)
   pebble update   [check|apply|cancel|status|auto|peer|channel|proxy] [flags] Check, apply (graceful drain + restart), and configure updates
   pebble version  [--json]                                       Print Pebble version and build metadata`
