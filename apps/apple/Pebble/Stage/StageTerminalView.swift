@@ -59,6 +59,8 @@ struct StageTerminalView: View {
                     .buttonStyle(.bordered)
                     .controlSize(platformControlSize)
                     .disabled(handingBack)
+                    .accessibilityLabel(hub.t("terminalHandbackHint"))
+                    .help(hub.t("terminalHandbackHint"))
 
                     Button {
                         controller.clear()
@@ -80,38 +82,67 @@ struct StageTerminalView: View {
 
             Rectangle().fill(p.s2).frame(height: 0.5)
 
-            TerminalSurfaceView(controller: controller)
+            TerminalSurfaceView(controller: controller, isActive: isActive)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(p.stage)
 
             if platformIsTouch {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
-                        touchKeyButton("Ctrl+C", seq: "\u{03}")
-                        touchKeyButton("Tab", seq: "\t")
-                        touchKeyButton("Esc", seq: "\u{1B}")
-                        touchKeyButton("↑", seq: "\u{1B}[A")
-                        touchKeyButton("↓", seq: "\u{1B}[B")
+                HStack(spacing: 4) {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            touchKeyButton("Ctrl+C", seq: "\u{03}")
+                            touchKeyButton("Tab", seq: "\t")
+                            touchKeyButton("Esc", seq: "\u{1B}")
+                            touchKeyButton("↑", seq: "\u{1B}[A")
+                            touchKeyButton("↓", seq: "\u{1B}[B")
+                        }
+                        .padding(.leading, 10)
+                        .padding(.trailing, 4)
+                        .padding(.vertical, 6)
                     }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
+
+                    Button {
+                        controller.blur()
+                        hubDismissKeyboard()
+                    } label: {
+                        Image(systemName: "keyboard.chevron.compact.down")
+                            .font(AppFont.font(.secondary, weight: .semibold))
+                            .foregroundStyle(p.stageText)
+                            .frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget)
+                            .background(p.stageText.opacity(0.14), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.trailing, 10)
+                    .accessibilityLabel(hub.t("terminalHideKeyboard"))
+                    .help(hub.t("terminalHideKeyboard"))
                 }
-                .background(p.stagePill)
+                .background(p.stagePill.ignoresSafeArea(edges: .bottom))
             }
         }
-        .background(p.stage)
+        .background(p.stage.ignoresSafeArea(edges: .bottom))
+        .hubIgnoreUndockedKeyboard()
         .onAppear {
             if let req = try? hub.terminalWSRequest(termId: terminalId) {
                 controller.connect(request: req)
             }
+            controller.setActive(isActive)
         }
         .onChange(of: isActive) { _, nowActive in
+            controller.setActive(nowActive)
             if nowActive {
                 controller.fit()
-                controller.focus()
+                if !platformIsTouch {
+                    controller.focus()
+                }
+            } else {
+                controller.blur()
+                hubDismissKeyboard()
             }
         }
         .onDisappear {
+            controller.setActive(false)
+            controller.blur()
             controller.disconnect()
         }
     }

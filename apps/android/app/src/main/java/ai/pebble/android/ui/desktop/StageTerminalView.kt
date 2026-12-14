@@ -40,6 +40,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -80,6 +81,7 @@ internal fun StageTerminalView(
     val p = LocalPalette.current
     val scope = rememberCoroutineScope()
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
+    val keyboardController = LocalSoftwareKeyboardController.current
     val session = store.terminalsById[terminalId]
 
     var connected by remember(terminalId) { mutableStateOf(false) }
@@ -168,7 +170,11 @@ internal fun StageTerminalView(
 
     LaunchedEffect(isActive) {
         if (isActive) {
-            webViewRef?.evaluateJavascript("window.__pebbleTerm && (window.__pebbleTerm.fit(), window.__pebbleTerm.focus());", null)
+            webViewRef?.evaluateJavascript("window.__pebbleTerm && (window.__pebbleTerm.setActive(true), window.__pebbleTerm.fit());", null)
+        } else {
+            webViewRef?.evaluateJavascript("window.__pebbleTerm && window.__pebbleTerm.setActive(false);", null)
+            webViewRef?.clearFocus()
+            keyboardController?.hide()
         }
     }
 
@@ -358,33 +364,53 @@ internal fun StageTerminalView(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(p.stagePill)
-                .horizontalScroll(rememberScrollState())
                 .padding(horizontal = 8.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            listOf(
-                "Ctrl+C" to "\u0003",
-                "Tab" to "\t",
-                "Esc" to "\u001B",
-                "↑" to "\u001B[A",
-                "↓" to "\u001B[B",
-            ).forEach { (label, seq) ->
-                TextButton(
-                    onClick = { sendInput(seq) },
-                    modifier = Modifier
-                        .widthIn(min = 48.dp)
-                        .heightIn(min = 48.dp)
-                        .clip(RoundedCornerShape(8.dp)),
-                ) {
-                    Text(
-                        text = label,
-                        color = p.stageText,
-                        fontFamily = MonoFont,
-                        fontSize = PebbleFont.caption,
-                        fontWeight = FontWeight.SemiBold,
-                    )
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                listOf(
+                    "Ctrl+C" to "\u0003",
+                    "Tab" to "\t",
+                    "Esc" to "\u001B",
+                    "↑" to "\u001B[A",
+                    "↓" to "\u001B[B",
+                ).forEach { (label, seq) ->
+                    TextButton(
+                        onClick = { sendInput(seq) },
+                        modifier = Modifier
+                            .widthIn(min = 48.dp)
+                            .heightIn(min = 48.dp)
+                            .clip(RoundedCornerShape(8.dp)),
+                    ) {
+                        Text(
+                            text = label,
+                            color = p.stageText,
+                            fontFamily = MonoFont,
+                            fontSize = PebbleFont.caption,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
                 }
+            }
+            IconButton(
+                onClick = {
+                    webViewRef?.evaluateJavascript("window.__pebbleTerm && window.__pebbleTerm.blur();", null)
+                    webViewRef?.clearFocus()
+                    keyboardController?.hide()
+                },
+            ) {
+                Icon(
+                    painter = painterResource(PebbleIcons.KeyboardArrowDown),
+                    contentDescription = store.t("terminalHideKeyboard"),
+                    tint = p.stageText,
+                    modifier = Modifier.size(20.dp),
+                )
             }
         }
     }

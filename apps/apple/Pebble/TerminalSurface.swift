@@ -14,6 +14,7 @@ final class TerminalSurfaceController: NSObject, WKScriptMessageHandler {
     @ObservationIgnored private var wsDelegate: HubWebSocketTaskDelegate?
     @ObservationIgnored private var receiveLoop: Task<Void, Never>?
     @ObservationIgnored private var isWebReady = false
+    @ObservationIgnored private var desiredActive = true
     @ObservationIgnored private var pendingChunks: [String] = []
     @ObservationIgnored private var lastCols = 80
     @ObservationIgnored private var lastRows = 24
@@ -88,6 +89,28 @@ final class TerminalSurfaceController: NSObject, WKScriptMessageHandler {
         evalJS("window.__pebbleTerm && window.__pebbleTerm.focus();")
     }
 
+    func blur() {
+        evalJS("window.__pebbleTerm && window.__pebbleTerm.blur();")
+        #if os(iOS) // nativecheck:allow
+        webView?.endEditing(true)
+        webView?.window?.endEditing(true)
+        webView?.resignFirstResponder()
+        #endif
+    }
+
+    func setActive(_ active: Bool) {
+        desiredActive = active
+        evalJS("window.__pebbleTerm && window.__pebbleTerm.setActive(\(active ? "true" : "false"));")
+        #if os(iOS) // nativecheck:allow
+        webView?.isUserInteractionEnabled = active
+        if !active {
+            webView?.endEditing(true)
+            webView?.window?.endEditing(true)
+            webView?.resignFirstResponder()
+        }
+        #endif
+    }
+
     func fit() {
         evalJS("window.__pebbleTerm && window.__pebbleTerm.fit();")
     }
@@ -109,6 +132,7 @@ final class TerminalSurfaceController: NSObject, WKScriptMessageHandler {
             switch type {
             case "ready":
                 self.isWebReady = true
+                self.setActive(self.desiredActive)
                 if cols > 0 && rows > 0 {
                     self.lastCols = cols
                     self.lastRows = rows
@@ -218,6 +242,7 @@ private func makeTerminalWebView(controller: TerminalSurfaceController) -> WKWeb
 #if os(macOS) // nativecheck:allow
 struct TerminalSurfaceView: NSViewRepresentable {
     var controller: TerminalSurfaceController
+    var isActive: Bool = true
 
     func makeNSView(context: Context) -> WKWebView {
         makeTerminalWebView(controller: controller)
@@ -228,15 +253,25 @@ struct TerminalSurfaceView: NSViewRepresentable {
 #else
 struct TerminalSurfaceView: UIViewRepresentable {
     var controller: TerminalSurfaceController
+    var isActive: Bool = true
 
     func makeUIView(context: Context) -> WKWebView {
         let view = makeTerminalWebView(controller: controller)
         view.isOpaque = false
         view.backgroundColor = .clear
         view.scrollView.isScrollEnabled = false
+        view.scrollView.contentInsetAdjustmentBehavior = .never
+        view.isUserInteractionEnabled = isActive
         return view
     }
 
-    func updateUIView(_ uiView: WKWebView, context: Context) {}
+    func updateUIView(_ uiView: WKWebView, context: Context) {
+        if uiView.isUserInteractionEnabled != isActive {
+            uiView.isUserInteractionEnabled = isActive
+        }
+        if !isActive {
+            uiView.endEditing(true)
+        }
+    }
 }
 #endif

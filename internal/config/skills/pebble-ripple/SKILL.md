@@ -22,7 +22,8 @@ In Pebble, the **main bot session is always the Coordinator**. Instead of blocki
 ## 3. Shared Board Protocol
 
 - All assignments, questions, diff summaries, and review verdicts go onto the public board via `ripple_post` (or `pebble ripple post --id <rippleId> --body "..."`).
-- Mention recipients with `@alias`, `@group`, or `@coordinator`. Idle members sleep at `waiting` with **zero token cost** and wake automatically when mentioned.
+- Mention recipients with bare `@alias`, `@group`, or `@coordinator` (outside Markdown code spans) ONLY when you want to wake them; wrap names in backticks (`` `@alias` ``) when passively referencing them. Idle members sleep at `waiting` with **zero token cost** and wake automatically when mentioned; directed mentions on steerable harnesses (`agy`, `claude`, `codex`, `pi`) steer running members at the next tool boundary.
+- If a board wake-up requires no action or reply, output **ONLY `NO_REPLY`** so you return to sleep silently without auto-posting to the board.
 - Only the Coordinator or the user may use `@all`.
 - Sub-bot members (`PEBBLE_TASK_ID` set) cannot invoke coordinator-only mutations (`ripple start|add|model|land|retire|close`, `task land|rollback|cancel|update`, `worktree prune|remove`) and always post under their own verified member alias.
 - If a member hits a model quota/rate limit (`paused_quota`), it pauses without blind retries and alerts `@coordinator`. Move it onto another model or harness via `pebble ripple model --id <id> --alias <alias> --harness <h> --model <m>` to resume cleanly.
@@ -30,7 +31,7 @@ In Pebble, the **main bot session is always the Coordinator**. Instead of blocki
 ## 4. External & Remote Project Coordinator Workflow
 
 Whenever working on an external or remote codebase (outside the bot's own workspace):
-- **Read project conventions first**: If the project's `[Project Context]` was not already injected into your session (via `/project <projectId>[@<nodeId>]`), call `pebble project context --id <projectId> [--node <nodeId>]` (or `--node <nodeId> --path <dir>`) before scoping slices so you follow its `AGENTS.md`, `CLAUDE.md`, rules, skills, and architecture docs.
+- **Autonomously load & focus project conventions first**: Before scoping slices, check `pebble project list` (register/attach via `pebble project add|attach` if needed). If the project's `[Project Context]` is not already in your session, choose autonomously between `pebble project context --id <projectId> [--node <nodeId>]` (one-off read), `pebble project focus --id <projectId> [--node <nodeId>]` (session-scoped focus — returns `[Project Context]` immediately, auto-inherits to Ripple workers, expires on session rotation), or `--persist` for a dedicated single-project bot.
 - **Target the right host and repo**: Pass `--workdir <project-path>` for local projects, or `--project <projectId> [--device <nodeId>]` (or `--device <nodeId> --workspace-id <wsId>`) for remote/synced projects when calling `pebble ripple start` (a bot with a focused `projectTarget` inherits it automatically). On both local and remote Git repositories, `pebble ripple start` automatically creates a readable `pebble/<slug>-<id>` integration branch and target worktree (override with `--target-branch <branch>`, or opt into direct main-checkout landing with `--land-to-main`), so verified worker changes land as clean commits without touching the user's active working tree. Pass `--setup-cmd "<cmd>"` when fresh worktrees need dependency/bootstrap setup (e.g. `npm ci`, `go mod download`, symlinked `.env`). Both local and remote workers automatically receive supplemental cross-harness project context without mutating the target repo.
 
 ```sh

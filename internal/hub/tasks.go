@@ -390,15 +390,16 @@ func (h *Hub) SpawnTask(ctx context.Context, req TaskSpawnRequest) (*state.BotTa
 		rawWorkspaceID == "" &&
 		rawDeviceID == "" &&
 		strings.TrimSpace(req.RippleID) == "" &&
-		strings.TrimSpace(req.ReplyToBotID) == "" &&
-		strings.TrimSpace(bot.ProjectTarget) != "" {
-		inheritedProj, inheritedNode := config.ParseProjectTarget(bot.ProjectTarget)
-		if inheritedProj != "" && h.ProjectExists(inheritedProj) {
-			rawProjectID = inheritedProj
-			req.ProjectID = inheritedProj
-			if inheritedNode != "" {
-				rawDeviceID = inheritedNode
-				req.DeviceID = inheritedNode
+		strings.TrimSpace(req.ReplyToBotID) == "" {
+		if effTarget := h.EffectiveBotProjectTarget(bot.ID); effTarget != "" {
+			inheritedProj, inheritedNode := config.ParseProjectTarget(effTarget)
+			if inheritedProj != "" && h.ProjectExists(inheritedProj) {
+				rawProjectID = inheritedProj
+				req.ProjectID = inheritedProj
+				if inheritedNode != "" {
+					rawDeviceID = inheritedNode
+					req.DeviceID = inheritedNode
+				}
 			}
 		}
 	}
@@ -1282,6 +1283,7 @@ func (h *Hub) enqueueRippleTaskDeliveryAndWake(ctx context.Context, taskID, ripp
 		return nil
 	}
 
+	triedSteer := false
 	for {
 		h.tasksMu.Lock()
 		if waitOp, busy := h.taskOpDone[taskID]; busy {
@@ -1301,6 +1303,47 @@ func (h *Hub) enqueueRippleTaskDeliveryAndWake(ctx context.Context, taskID, ripp
 				return nil
 			}
 			if !run.finishing {
+				if !triedSteer {
+					run.mu.Unlock()
+					h.tasksMu.Unlock()
+					triedSteer = true
+					if task, ok, _ := h.store.GetBotTask(taskID); ok && h.taskSupportsSteer(task) {
+						if r, rok, _ := h.store.GetRipple(rippleID); rok {
+							afterSeq := task.LastReadSeq
+							if boardSeq > 0 && afterSeq >= boardSeq {
+								afterSeq = boardSeq - 1
+							}
+							digest, deliveredSeq := h.buildRippleUnreadDigestForMember(r, afterSeq, boardSeq, task.ID)
+							if strings.TrimSpace(digest) != "" {
+								if steered, _, _, _ := run.steer.trySteer(ctx, digest, nil); steered {
+									if deliveredSeq > task.LastReadSeq {
+										_ = h.store.UpdateBotTaskLastReadSeq(task.ID, deliveredSeq)
+										task.LastReadSeq = deliveredSeq
+									}
+									h.hydrateTaskLiveState(&task)
+									h.broadcast(Event{
+										Type:  "turn_steered",
+										BotID: task.BotID,
+										Payload: map[string]any{
+											"botId":    task.BotID,
+											"taskId":   task.ID,
+											"rippleId": rippleID,
+											"boardSeq": boardSeq,
+											"text":     fmt.Sprintf("Board update #%d", boardSeq),
+										},
+									})
+									h.broadcast(Event{
+										Type:    "task_updated",
+										BotID:   task.BotID,
+										Payload: task,
+									})
+									return nil
+								}
+							}
+						}
+					}
+					continue
+				}
 				err := enqueueOnce(taskID)
 				run.mu.Unlock()
 				h.tasksMu.Unlock()

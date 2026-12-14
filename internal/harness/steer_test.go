@@ -25,8 +25,8 @@ func TestSupportsSteerCapabilities(t *testing.T) {
 	if SupportsSteer(NewDshHarness()) {
 		t.Fatal("dsh should not advertise native mid-turn steering")
 	}
-	if SupportsSteer(NewAgyHarness()) {
-		t.Fatal("agy should not advertise native mid-turn steering")
+	if !SupportsSteer(NewAgyHarness()) {
+		t.Fatal("agy should support mid-turn steering")
 	}
 }
 
@@ -306,5 +306,135 @@ done
 	raw, _ := os.ReadFile(stdinLog)
 	if !strings.Contains(string(raw), `"use green instead"`) {
 		t.Fatalf("expected steered prompt in claude stdin log, got:\n%s", string(raw))
+	}
+}
+
+func TestAgyHarnessMidTurnSteer(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	stdinLog := filepath.Join(dir, "agy-stdin.log")
+	bin := filepath.Join(dir, "fake-agy")
+	script := `#!/bin/sh
+if [ "$2" = "--help" ] || [ "$1" = "--help" ]; then
+  echo "Usage: agy acp"
+  exit 0
+fi
+prompt_count=0
+first_id=""
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "` + stdinLog + `"
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  if printf '%s' "$line" | grep -q '"method":"initialize"'; then
+    printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1}}\n' "$id"
+  elif printf '%s' "$line" | grep -q '"method":"session/new"'; then
+    printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"agy-s1","modes":{"currentModeId":"auto","availableModes":[{"id":"auto"}]},"models":{"currentModelId":"gemini-4-neon-high"}}}\n' "$id"
+  elif printf '%s' "$line" | grep -q '"method":"session/prompt"'; then
+    prompt_count=$((prompt_count + 1))
+    if [ "$prompt_count" -eq 1 ]; then
+      first_id="$id"
+      printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"agy-s1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"pre-steer interim"}}}}\n'
+      printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"agy-s1","update":{"sessionUpdate":"tool_call","toolCallId":"tc-1","status":"in_progress","title":"sleep 4"}}}\n'
+    elif [ "$prompt_count" -eq 2 ]; then
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn","usage":{"inputTokens":1000,"outputTokens":20,"totalTokens":1020}}}\n' "$first_id"
+      printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"agy-s1","update":{"sessionUpdate":"tool_call_update","toolCallId":"tc-1","status":"completed","title":"sleep 4"}}}\n'
+      printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"agy-s1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"agy steered ok"}}}}\n'
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn","usage":{"inputTokens":200,"outputTokens":30,"cachedReadTokens":900,"totalTokens":1130}}}\n' "$id"
+    else
+      printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"agy-s1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"follow-up reused pool"}}}}\n'
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn","usage":{"inputTokens":50,"outputTokens":10,"totalTokens":60}}}\n' "$id"
+    fi
+  fi
+done
+`
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	h := NewAgyHarnessWithStateDir(filepath.Join(dir, "state"))
+	h.binary = bin
+	defer h.Close()
+
+	toolStarted := make(chan struct{}, 1)
+	steerCh := make(chan SteerRequest, 1)
+	doneCh := make(chan struct{})
+
+	var (
+		res *TurnResult
+		err error
+	)
+	go func() {
+		defer close(doneCh)
+		res, err = h.RunTurn(context.Background(), RunOptions{
+			Bot: config.BotConfig{
+				ID:             "agy-steer",
+				Workspace:      dir,
+				Harness:        "agy",
+				Model:          "gemini-4-neon-high",
+				PermissionMode: config.PermissionModeAuto,
+			},
+			Prompt:  "start agy work",
+			SteerCh: steerCh,
+			OnToolUse: func(string) {
+				select {
+				case toolStarted <- struct{}{}:
+				default:
+				}
+			},
+		})
+	}()
+
+	select {
+	case <-toolStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for agy tool start")
+	}
+
+	resCh := make(chan error, 1)
+	steerCh <- SteerRequest{Prompt: "pivot agy direction", ResultCh: resCh}
+
+	select {
+	case sErr := <-resCh:
+		if sErr != nil {
+			t.Fatalf("expected agy steer accepted, got %v", sErr)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for agy steer response")
+	}
+
+	select {
+	case <-doneCh:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for agy turn completion")
+	}
+	if err != nil {
+		t.Fatalf("RunTurn failed: %v", err)
+	}
+	if res == nil || res.Text != "agy steered ok" {
+		t.Fatalf("unexpected steered result: %+v", res)
+	}
+	if res.Usage.InputTokens != 1200 || res.Usage.OutputTokens != 50 || res.Usage.CacheReadTokens != 900 {
+		t.Fatalf("expected accumulated usage across superseded+steered prompts, got %+v", res.Usage)
+	}
+	raw, _ := os.ReadFile(stdinLog)
+	if !strings.Contains(string(raw), `"pivot agy direction"`) {
+		t.Fatalf("expected steered prompt in agy stdin log, got:\n%s", string(raw))
+	}
+
+	res2, err2 := h.RunTurn(context.Background(), RunOptions{
+		Bot: config.BotConfig{
+			ID:             "agy-steer",
+			Workspace:      dir,
+			Harness:        "agy",
+			Model:          "gemini-4-neon-high",
+			PermissionMode: config.PermissionModeAuto,
+		},
+		SessionID: res.SessionID,
+		Prompt:    "second turn",
+	})
+	if err2 != nil {
+		t.Fatalf("follow-up RunTurn failed: %v", err2)
+	}
+	if res2 == nil || res2.Text != "follow-up reused pool" {
+		t.Fatalf("unexpected follow-up result: %+v", res2)
 	}
 }

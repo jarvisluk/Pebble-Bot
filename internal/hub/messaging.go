@@ -504,9 +504,12 @@ func (h *Hub) handleInstantInput(botID, input string, opts SendOptions) (*harnes
 		}
 		rec, _ := h.store.Get(botID)
 		if arg == "" {
-			cur := bot.ProjectTarget
+			focus, _ := h.GetBotProjectFocus(botID)
+			cur := focus.EffectiveTarget
 			if cur == "" {
 				cur = "(none)"
+			} else if focus.ActiveScope != "" {
+				cur = fmt.Sprintf("%s (%s)", cur, focus.ActiveScope)
 			}
 			var lines []string
 			lines = append(lines, fmt.Sprintf("Focused project: %s", cur))
@@ -531,67 +534,57 @@ func (h *Hub) handleInstantInput(botID, input string, opts SendOptions) (*harnes
 					}
 				}
 			}
-			lines = append(lines, "Usage: /project <projectId>[@<nodeId>] | /project off")
+			lines = append(lines, "Usage: /project [--session] <projectId>[@<nodeId>] | /project off")
 			return &harness.TurnResult{
 				BotID:     botID,
 				SessionID: rec.SessionID,
 				Text:      strings.Join(lines, "\n"),
 			}, true, nil
 		}
+		includeCtx := false
 		if strings.EqualFold(arg, "off") || strings.EqualFold(arg, "clear") || strings.EqualFold(arg, "none") {
-			empty := ""
-			st, err := h.UpdateBot(botID, BotUpdate{ProjectTarget: &empty})
-			if err != nil {
+			if _, err := h.SetBotProjectFocus(context.Background(), botID, SetBotProjectFocusRequest{
+				Scope:          ProjectFocusScopeAll,
+				IncludeContext: &includeCtx,
+			}); err != nil {
 				return nil, true, err
 			}
 			return &harness.TurnResult{
 				BotID:     botID,
 				SessionID: rec.SessionID,
-				Text:      fmt.Sprintf("Cleared focused project for %s.", st.Name),
+				Text:      fmt.Sprintf("Cleared focused project for %s.", bot.Name),
 			}, true, nil
 		}
 		fields := strings.Fields(arg)
-		targetExpr := arg
-		if len(fields) == 2 && !strings.Contains(fields[0], "@") {
+		scope := ProjectFocusScopePersistent
+		if len(fields) > 0 && (fields[0] == "--session" || fields[0] == "-s") {
+			scope = ProjectFocusScopeSession
+			fields = fields[1:]
+		}
+		var targetExpr string
+		if len(fields) == 1 {
+			targetExpr = fields[0]
+		} else if len(fields) == 2 && !strings.Contains(fields[0], "@") {
 			targetExpr = fields[0] + "@" + fields[1]
-		} else if len(fields) > 2 {
-			return nil, true, errors.New("usage: /project <projectId>[@<nodeId>] | /project off")
+		} else {
+			return nil, true, errors.New("usage: /project [--session] <projectId>[@<nodeId>] | /project off")
 		}
-		norm, err := config.NormalizeProjectTarget(targetExpr)
+		focus, err := h.SetBotProjectFocus(context.Background(), botID, SetBotProjectFocusRequest{
+			Target:         targetExpr,
+			Scope:          scope,
+			IncludeContext: &includeCtx,
+		})
 		if err != nil {
 			return nil, true, err
 		}
-		projID, nodeID := config.ParseProjectTarget(norm)
-		if !h.ProjectExists(projID) {
-			cfgs := h.snapshotProjectConfigs()
-			if len(cfgs) == 0 {
-				return nil, true, fmt.Errorf("project %q not found (no projects registered)", projID)
-			}
-			ids := make([]string, 0, len(cfgs))
-			for _, c := range cfgs {
-				ids = append(ids, c.ID)
-			}
-			return nil, true, fmt.Errorf("project %q not found (available: %s)", projID, strings.Join(ids, ", "))
-		}
-		if nodeID != "" && !h.isLocalNodeTarget(nodeID) {
-			knownNode := false
-			if h.nodes != nil {
-				if _, found := h.nodes.Get(nodeID); found {
-					knownNode = true
-				}
-			}
-			if !knownNode && !h.knownProjectNodes(projID)[nodeID] {
-				return nil, true, fmt.Errorf("node %q is not known for project %q", nodeID, projID)
-			}
-		}
-		st, err := h.UpdateBot(botID, BotUpdate{ProjectTarget: &norm})
-		if err != nil {
-			return nil, true, err
+		scopeNote := ""
+		if scope == ProjectFocusScopeSession {
+			scopeNote = " (current session only)"
 		}
 		return &harness.TurnResult{
 			BotID:     botID,
 			SessionID: rec.SessionID,
-			Text:      fmt.Sprintf("Focused %s on project %s. Project rules and context will be injected on the next turn.", st.Name, st.ProjectTarget),
+			Text:      fmt.Sprintf("Focused %s on project %s%s. Project rules and context will be injected on the next turn.", bot.Name, focus.EffectiveTarget, scopeNote),
 		}, true, nil
 	}
 

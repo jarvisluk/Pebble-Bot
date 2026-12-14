@@ -109,6 +109,31 @@ html, body {{
     }},
     clear: function() {{ term.clear(); }},
     focus: function() {{ term.focus(); }},
+    blur: function() {{
+      term.blur();
+      var ta = term.textarea || host.querySelector('textarea');
+      if (ta) {{
+        ta.blur();
+      }}
+      if (document.activeElement && typeof document.activeElement.blur === 'function') {{
+        document.activeElement.blur();
+      }}
+    }},
+    setActive: function(active) {{
+      var ta = term.textarea || host.querySelector('textarea');
+      if (!active) {{
+        term.blur();
+        if (ta) {{
+          ta.blur();
+          ta.disabled = true;
+        }}
+        if (document.activeElement && typeof document.activeElement.blur === 'function') {{
+          document.activeElement.blur();
+        }}
+      }} else if (ta) {{
+        ta.disabled = false;
+      }}
+    }},
     fit: function() {{ syncSize(); }},
     getSelection: function() {{ return term.getSelection() || ''; }},
     setTheme: function(bg, fg, cursor, selection) {{

@@ -450,3 +450,38 @@ func (c *Client) GetProjectContext(ctx context.Context, req ProjectContextReques
 	}
 	return c.DoJSON(ctx, http.MethodGet, apiPath, nil)
 }
+
+type SetBotProjectFocusRequest struct {
+	Target         string `json:"target,omitempty"`
+	Scope          string `json:"scope,omitempty"`
+	IncludeContext *bool  `json:"includeContext,omitempty"`
+	MaxChars       int    `json:"maxChars,omitempty"`
+}
+
+func (c *Client) GetBotProjectFocus(ctx context.Context, botID string) ([]byte, error) {
+	if err := c.Check(CapProjectRead, "project focus"); err != nil {
+		return nil, err
+	}
+	id := strings.TrimSpace(botID)
+	if id == "" {
+		id = strings.TrimSpace(c.SelfBotID())
+	}
+	if id == "" {
+		return nil, errors.New("bot ID is required")
+	}
+	return c.DoJSON(ctx, http.MethodGet, "/api/bots/"+url.PathEscape(id)+"/project-focus", nil)
+}
+
+func (c *Client) SetBotProjectFocus(ctx context.Context, botID string, req SetBotProjectFocusRequest) ([]byte, error) {
+	if err := c.Check(CapProjectFocus, "project focus"); err != nil {
+		return nil, err
+	}
+	id := strings.TrimSpace(botID)
+	if id == "" {
+		id = strings.TrimSpace(c.SelfBotID())
+	}
+	if id == "" {
+		return nil, errors.New("bot ID is required")
+	}
+	return c.DoJSON(ctx, http.MethodPost, "/api/bots/"+url.PathEscape(id)+"/project-focus", req)
+}

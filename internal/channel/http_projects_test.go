@@ -988,4 +988,45 @@ func TestHTTPProjectsBotRegistrationSecurityAndDeduplication(t *testing.T) {
 			t.Fatalf("%s: expected 403, got %d (%s)", tc.label, r.StatusCode, string(b))
 		}
 	}
+
+	r, b := doProjectReq(t, ts, http.MethodPost, "/api/bots/coder/project-focus", restrictedTok, map[string]any{
+		"target": "repo-beta",
+		"scope":  "session",
+	})
+	if r.StatusCode != http.StatusOK || !strings.Contains(string(b), `"effectiveTarget":"repo-beta"`) {
+		t.Fatalf("coordinator self session focus failed: %d (%s)", r.StatusCode, string(b))
+	}
+
+	r, b = doProjectReq(t, ts, http.MethodGet, "/api/bots/coder/project-focus", restrictedTok, nil)
+	if r.StatusCode != http.StatusOK || !strings.Contains(string(b), `"activeScope":"session"`) {
+		t.Fatalf("coordinator self get focus failed: %d (%s)", r.StatusCode, string(b))
+	}
+
+	r, b = doProjectReq(t, ts, http.MethodPost, "/api/bots/coder/project-focus", restrictedTok, map[string]any{
+		"target": "repo-alpha",
+		"scope":  "session",
+	})
+	if r.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 focusing disallowed project, got %d (%s)", r.StatusCode, string(b))
+	}
+
+	r, b = doProjectReq(t, ts, http.MethodPost, "/api/bots/other-bot/project-focus", coordTok, map[string]any{
+		"target": "repo-alpha",
+		"scope":  "session",
+	})
+	if r.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 focusing another bot, got %d (%s)", r.StatusCode, string(b))
+	}
+
+	subBotTok := h.IssueScopedToken(hub.ScopedTokenClaims{
+		BotID:  "coder",
+		TaskID: "tsk_sub_1",
+	})
+	r, b = doProjectReq(t, ts, http.MethodPost, "/api/bots/coder/project-focus", subBotTok, map[string]any{
+		"target": "repo-alpha",
+		"scope":  "session",
+	})
+	if r.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for sub-bot mutating project-focus, got %d (%s)", r.StatusCode, string(b))
+	}
 }

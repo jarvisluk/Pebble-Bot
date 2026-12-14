@@ -16,7 +16,7 @@ import (
 
 func runProjectCmd(ctx context.Context, args []string, cwd string, stdout, stderr io.Writer) error {
 	if len(args) == 0 {
-		return errors.New("usage: pebble project <list|get|create|add|init|update|delete|remove|attach|checkout|sync|status|log|diff|context> [flags]")
+		return errors.New("usage: pebble project <list|get|create|add|init|update|delete|remove|attach|checkout|sync|status|log|diff|context|focus> [flags]")
 	}
 	action := args[0]
 	rest := args[1:]
@@ -612,8 +612,80 @@ func runProjectCmd(ctx context.Context, args []string, cwd string, stdout, stder
 		_, err = fmt.Fprintln(stdout, md)
 		return err
 
+	case "focus":
+		fs := newSubFlagSet("project focus", stderr, &co)
+		botID := fs.String("bot", "", "target bot ID (defaults to current bot context)")
+		id := fs.String("id", "", "project ID or <projectId>@<nodeId> target")
+		nodeID := fs.String("node", "", "optional target node ID")
+		persist := fs.Bool("persist", false, "persist focus across sessions (sets bot.projectTarget; default is current session only)")
+		scope := fs.String("scope", "", "focus scope (session|persistent|all)")
+		off := fs.Bool("off", false, "clear focused project")
+		noContext := fs.Bool("no-context", false, "skip returning project context markdown")
+		maxChars := fs.Int("max-chars", 0, "optional max instruction characters budget")
+		if err := fs.Parse(rest); err != nil {
+			return err
+		}
+		c := resolveClient(co, cwd)
+		targetBot := strings.TrimSpace(*botID)
+		if targetBot == "" {
+			targetBot = strings.TrimSpace(c.SelfBotID())
+		}
+		if *id == "" && fs.NArg() > 0 {
+			*id = fs.Arg(0)
+		}
+		rawTarget := strings.TrimSpace(*id)
+		if strings.EqualFold(rawTarget, "off") || strings.EqualFold(rawTarget, "clear") || strings.EqualFold(rawTarget, "none") {
+			*off = true
+			rawTarget = ""
+		}
+		if !*off && rawTarget == "" {
+			if err := c.Check(pebbleapi.CapProjectRead, "project focus"); err != nil {
+				return err
+			}
+			body, err := c.GetBotProjectFocus(ctx, targetBot)
+			if err != nil {
+				return err
+			}
+			return writeJSONOut(stdout, body)
+		}
+		if err := c.Check(pebbleapi.CapProjectFocus, "project focus"); err != nil {
+			return err
+		}
+		if *maxChars < 0 {
+			return errors.New("--max-chars must be >= 0")
+		}
+		effScope := strings.ToLower(strings.TrimSpace(*scope))
+		if effScope == "" {
+			if *persist {
+				effScope = "persistent"
+			} else {
+				effScope = "session"
+			}
+		} else if *persist && effScope == "session" {
+			return errors.New("--persist conflicts with --scope session")
+		}
+		if !*off {
+			nID := strings.TrimSpace(*nodeID)
+			if nID != "" && !strings.Contains(rawTarget, "@") {
+				rawTarget = rawTarget + "@" + nID
+			}
+		} else {
+			rawTarget = ""
+		}
+		includeCtx := !*noContext && !*off
+		body, err := c.SetBotProjectFocus(ctx, targetBot, pebbleapi.SetBotProjectFocusRequest{
+			Target:         rawTarget,
+			Scope:          effScope,
+			IncludeContext: &includeCtx,
+			MaxChars:       *maxChars,
+		})
+		if err != nil {
+			return err
+		}
+		return writeJSONOut(stdout, body)
+
 	default:
-		return fmt.Errorf("unknown project action %q (expected list|get|create|add|init|update|delete|remove|attach|checkout|sync|status|log|diff|context)", action)
+		return fmt.Errorf("unknown project action %q (expected list|get|create|add|init|update|delete|remove|attach|checkout|sync|status|log|diff|context|focus)", action)
 	}
 }
 

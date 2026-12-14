@@ -351,7 +351,7 @@ struct StageDesktopCanvas: View {
     var isActive: Bool
     var resolvedBotId: String?
     var inWideStage: Bool
-    var captureShortcuts: Bool = false
+    @Binding var captureShortcuts: Bool
     var isSelfControl: Bool = false
     var otherTargets: [DesktopTarget] = []
     var onSelectTarget: ((String) -> Void)? = nil
@@ -630,7 +630,8 @@ struct StageDesktopCanvas: View {
                     .padding(.bottom, 8 + (draftFocused ? 0 : fullscreenSafeInsets.bottom))
             }
         }
-        .background(p.stage)
+        .background(p.stage.ignoresSafeArea(edges: fullscreenMode != .none ? .all : .bottom))
+        .hubIgnoreUndockedKeyboard()
         .sensoryFeedback(.selection, trigger: feedbackCount)
         .onChange(of: hub.activeDesktopTarget.target) { _, newTarget in
             guard !hasBoundTarget else { return }
@@ -997,15 +998,9 @@ struct StageDesktopCanvas: View {
                 .padding(.leading, 10 + fullscreenSafeInsets.leading)
             }
             .overlay(alignment: .bottomTrailing) {
-                if fullscreenMode != .none {
-                    fullscreenFloatingBar
-                        .padding(.trailing, 16 + fullscreenSafeInsets.trailing)
-                        .padding(.bottom, (state == .reconnecting ? 72 : 16) + (showText ? 0 : fullscreenSafeInsets.bottom))
-                } else if platformIsTouch && !inWideStage && !inputReadOnly && !showText && !showCenterOverlay {
-                    compactTouchFloatingBar
-                        .padding(.horizontal, 14)
-                        .padding(.bottom, state == .reconnecting ? 72 : 14)
-                }
+                desktopFloatingBar
+                    .padding(.trailing, 14 + fullscreenSafeInsets.trailing)
+                    .padding(.bottom, (state == .reconnecting ? 72 : 14) + (showText ? 0 : fullscreenSafeInsets.bottom))
             }
         }
     }
@@ -1206,48 +1201,7 @@ struct StageDesktopCanvas: View {
     }
 
     @ViewBuilder
-    private var compactTouchFloatingBar: some View {
-        HStack(spacing: 6) {
-            stagePillButton(
-                systemImage: pointerMode == .trackpad ? "rectangle.and.hand.point.up.left.filled" : "hand.tap",
-                label: pointerMode == .trackpad ? hub.t("deskInputTrackpad") : hub.t("deskInputDirectTouch"),
-                active: pointerMode == .trackpad
-            ) {
-                platformTriggerDesktopHaptic(.selection)
-                let next = pointerMode.toggled
-                pointerMode = next
-                next.persist()
-            }
-
-            stagePillButton(
-                systemImage: "keyboard",
-                label: hub.t("aaInput"),
-                active: false
-            ) {
-                platformTriggerDesktopHaptic(.selection)
-                showText = true
-                draftFocused = true
-            }
-
-            stagePillButton(
-                systemImage: "arrow.up.left.and.arrow.down.right",
-                label: hub.t("fullscreen"),
-                active: false
-            ) {
-                platformTriggerDesktopHaptic(.selection)
-                onTogglePageFullscreen?()
-            }
-        }
-        .padding(4)
-        .hubStageFloatingBarBackground(fallbackFill: p.stagePill)
-        .glassRowContainer(spacing: 6)
-        .shadow(color: Color.black.opacity(0.35), radius: 12, x: 0, y: 4)
-        .environment(\.colorScheme, .dark)
-        .environment(\.palette, Palette(dark: true))
-    }
-
-    @ViewBuilder
-    private var fullscreenFloatingBar: some View {
+    private var desktopFloatingBar: some View {
         HStack(spacing: 6) {
             stagePillButton(
                 systemImage: streaming ? "pause.fill" : "play.fill",
@@ -1266,37 +1220,92 @@ struct StageDesktopCanvas: View {
                         active: pointerMode == .trackpad
                     ) {
                         feedbackCount += 1
+                        platformTriggerDesktopHaptic(.selection)
                         let next = pointerMode.toggled
                         pointerMode = next
                         next.persist()
                     }
-                }
 
-                stagePillButton(
-                    systemImage: "keyboard",
-                    label: hub.t("aaInput"),
-                    active: showText
-                ) {
-                    feedbackCount += 1
-                    showText.toggle()
-                    draftFocused = showText
+                    stagePillButton(
+                        systemImage: showText ? "keyboard.chevron.compact.down" : "keyboard",
+                        label: hub.t("aaInput"),
+                        active: showText
+                    ) {
+                        feedbackCount += 1
+                        platformTriggerDesktopHaptic(.selection)
+                        showText.toggle()
+                        draftFocused = showText
+                    }
+                } else {
+                    Menu {
+                        Toggle(isOn: Binding(
+                            get: { showText },
+                            set: { v in
+                                showText = v
+                                draftFocused = v
+                            }
+                        )) {
+                            Label(hub.t("aaInput"), systemImage: "keyboard")
+                        }
+                        if platformSupportsCaptureShortcuts {
+                            Toggle(isOn: $captureShortcuts) {
+                                Label(hub.t("deskCaptureShortcuts"), systemImage: "command")
+                            }
+                        }
+                        Divider()
+                        Button(hub.t("keyEnter")) { send(["kind": "key", "key": "Return", "code": "Enter"]) }
+                        Button(hub.t("keyBackspace")) { send(["kind": "key", "key": "Backspace", "code": "Backspace"]) }
+                        Button("Delete") { send(["kind": "key", "key": "Delete", "code": "Delete"]) }
+                        Button("Esc") { send(["kind": "key", "key": "Escape", "code": "Escape"]) }
+                        Button("Tab") { send(["kind": "key", "key": "Tab", "code": "Tab"]) }
+                        Divider()
+                        Button(hub.t("keyScrollUp")) { send(["kind": "wheel", "dx": 0, "dy": 8]) }
+                        Button(hub.t("keyScrollDown")) { send(["kind": "wheel", "dx": 0, "dy": -8]) }
+                    } label: {
+                        Image(systemName: "keyboard")
+                            .font(AppFont.font(.secondary, weight: .semibold))
+                            .dynamicTypeSize(...DynamicTypeSize.xLarge)
+                            .foregroundStyle(showText ? p.stage : p.stageMute)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 6)
+                            .background(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .fill(showText ? p.stageText : Color.clear)
+                            )
+                            .frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.borderless)
+                    .hubBorderlessMenu()
+                    .menuIndicator(.hidden)
+                    .accessibilityLabel(hub.t("aaInput"))
+                    .help(hub.t("aaInput"))
                 }
             }
 
-            if standalone && allTargets.count > 1 {
+            if allTargets.count > 1 || (standalone && onOpenAllScreens != nil) {
                 Menu {
+                    if effectiveSelfControl {
+                        Section {
+                            Text(hub.t("deskSelfControlTag"))
+                        }
+                    }
                     ForEach(allTargets) { tr in
                         let base = hub.desktopTargetDisplayName(tr)
                         let lbl = hub.isSelfControlDesktopTarget(tr.id)
                             ? "\(base) (\(hub.t("deskSelfControlTag")))"
                             : base
                         Button {
-                            onSelectTarget?(tr.id)
+                            if let onSelectTarget {
+                                onSelectTarget(tr.id)
+                            } else {
+                                target = tr.id
+                            }
                         } label: {
                             Label(lbl, systemImage: tr.id == target ? "checkmark" : "display")
                         }
                     }
-                    if let onOpenAllScreens {
+                    if standalone, let onOpenAllScreens {
                         Divider()
                         Button {
                             onOpenAllScreens()
@@ -1307,16 +1316,17 @@ struct StageDesktopCanvas: View {
                 } label: {
                     Image(systemName: "display")
                         .font(AppFont.font(.secondary, weight: .semibold))
-                        .foregroundStyle(p.stageText)
+                        .dynamicTypeSize(...DynamicTypeSize.xLarge)
+                        .foregroundStyle(p.stageMute)
                         .frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget)
-                        .contentShape(Circle())
+                        .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.borderless)
                 .hubBorderlessMenu()
                 .menuIndicator(.hidden)
                 .accessibilityLabel(hub.t("botDesktopTarget"))
                 .help(hub.t("botDesktopTarget"))
-                .accessibilityIdentifier("standalone.desktop.targets")
+                .accessibilityIdentifier(standalone ? "standalone.desktop.targets" : "stage.desktop.targets")
             }
 
             if standalone {
@@ -1366,12 +1376,14 @@ struct StageDesktopCanvas: View {
                     onToggleDisplayFullscreen?()
                 }
             } else {
+                let isFs = fullscreenMode != .none
                 stagePillButton(
-                    systemImage: "arrow.down.right.and.arrow.up.left",
-                    label: hub.t("deskExitFullscreen"),
-                    active: true
+                    systemImage: isFs ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
+                    label: isFs ? hub.t("deskExitFullscreen") : hub.t("fullscreen"),
+                    active: isFs
                 ) {
                     feedbackCount += 1
+                    platformTriggerDesktopHaptic(.selection)
                     onTogglePageFullscreen?()
                 }
             }

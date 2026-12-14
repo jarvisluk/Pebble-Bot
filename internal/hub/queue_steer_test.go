@@ -350,3 +350,121 @@ func TestTaskDeliveryWakeCoalescesBurst(t *testing.T) {
 		}
 	}
 }
+
+func TestParseRippleMentionsIgnoresMarkdownCodeSpans(t *testing.T) {
+	t.Parallel()
+	body := strings.Join([]string{
+		"@verifier ready for review; waiting on `@unread-badge` and `@notif-reply`.",
+		"Also removed `@ScaledMetric` in SwiftUI:",
+		"```swift",
+		"@MainActor @coordinator @all",
+		"```",
+		"Ping @coordinator once verified.",
+	}, "\n")
+	got := parseRippleMentions(body, nil)
+	if len(got) != 2 || got[0] != "verifier" || got[1] != "coordinator" {
+		t.Fatalf("parseRippleMentions = %v, want [verifier coordinator]", got)
+	}
+}
+
+func TestRippleBoardSteerAndCollapsedQueueHydration(t *testing.T) {
+	t.Parallel()
+	started := make(chan string, 2)
+	release := make(chan struct{})
+	th := &steerTestHarness{
+		kind:          "ripplesteer",
+		supportsSteer: true,
+		startedCh:     started,
+		releaseCh:     release,
+	}
+	h, store := newQueueSteerTestHub(t, th, config.RunningSendModeSteer)
+
+	r, err := h.CreateRipple(context.Background(), RippleCreateRequest{
+		BotID: "alpha",
+		Title: "Steer Board",
+		Goal:  "Verify board steer",
+	})
+	if err != nil {
+		t.Fatalf("StartRipple: %v", err)
+	}
+	members, err := h.AddRippleMembers(context.Background(), r.ID, RippleAddMembersRequest{
+		Alias: "worker",
+		Role:  state.TaskRoleWorker,
+		Brief: "do work",
+	})
+	if err != nil || len(members) != 1 {
+		t.Fatalf("AddRippleMembers: %v %+v", err, members)
+	}
+	member := members[0]
+
+	select {
+	case <-started:
+	case <-time.After(4 * time.Second):
+		t.Fatal("timed out waiting for ripple member to start")
+	}
+
+	post, err := h.PostRippleBoard(context.Background(), r.ID, RipplePostRequest{
+		AuthorKind:  state.RippleAuthorCoordinator,
+		AuthorID:    "coordinator",
+		AuthorAlias: "coordinator",
+		Body:        "@worker stop and adjust scope immediately",
+	})
+	if err != nil {
+		t.Fatalf("PostRippleBoard: %v", err)
+	}
+
+	waitCondition(t, 4*time.Second, "board update steered into running worker", func() bool {
+		th.mu.Lock()
+		defer th.mu.Unlock()
+		return len(th.steered) >= 1
+	})
+
+	th.mu.Lock()
+	steeredCopy := append([]string(nil), th.steered...)
+	th.mu.Unlock()
+	if !strings.Contains(steeredCopy[0], "stop and adjust scope immediately") {
+		t.Fatalf("expected board digest in steered prompt, got %q", steeredCopy[0])
+	}
+	gotTask, err := h.GetTask(member.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotTask.Queued != 0 {
+		t.Fatalf("expected steered board update not queued, got queued=%d items=%+v", gotTask.Queued, gotTask.QueuedItems)
+	}
+	if gotTask.LastReadSeq < post.Seq {
+		t.Fatalf("expected LastReadSeq >= %d after board steer, got %d", post.Seq, gotTask.LastReadSeq)
+	}
+
+	close(release)
+	waitCondition(t, 4*time.Second, "worker settled", func() bool {
+		tNow, _ := h.GetTask(member.ID)
+		return tNow.Status == state.TaskStatusWaiting || tNow.Status == state.TaskStatusCompleted
+	})
+
+	postsBefore, _ := store.ListRipplePosts(r.ID, state.RipplePostFilter{})
+	h.maybeAutoPostRippleWorkerOutput(member, "NO_REPLY", time.Now().UTC(), post.Seq)
+	postsAfter, _ := store.ListRipplePosts(r.ID, state.RipplePostFilter{})
+	if len(postsAfter) != len(postsBefore) {
+		t.Fatalf("NO_REPLY must not auto-post to ripple board: before=%d after=%d", len(postsBefore), len(postsAfter))
+	}
+
+	for _, seq := range []int64{8, 9, 14} {
+		if _, err := store.EnqueueAgentDelivery(state.AgentDelivery{
+			TargetKind:  state.DeliveryTargetTask,
+			TargetID:    member.ID,
+			Source:      "ripple:" + r.ID,
+			BoardSeq:    seq,
+			PayloadJSON: "{}",
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	collapsed, err := h.GetTask(member.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if collapsed.Queued != 1 || len(collapsed.QueuedItems) != 1 || collapsed.QueuedItems[0].Text != "Board update #8..#14 (3)" {
+		t.Fatalf("expected collapsed ripple board queue item, got queued=%d items=%+v", collapsed.Queued, collapsed.QueuedItems)
+	}
+}

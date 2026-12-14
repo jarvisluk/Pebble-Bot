@@ -261,7 +261,12 @@ func (h *AgyHarness) runACPTurn(ctx context.Context, bin string, opts RunOptions
 			h.commands.set(bot.ID, cmds)
 		},
 	}
-	promptOut, err := p.runPrompt(ctx, acpPromptBlocksWithCaps(opts, h.MediaCapabilities()), acc)
+	steerCh := opts.SteerCh
+	if opts.isTextOnly() || IsCompactCommand(opts.Prompt) {
+		steerCh = nil
+	}
+	caps := h.MediaCapabilities()
+	promptOut, err := p.runPromptWithSteer(ctx, acpPromptBlocksWithCaps(opts, caps), acc, steerCh, caps)
 	if err != nil {
 		partial := acc.partialResult(bot.ID, p.sessionID)
 		dropProc()

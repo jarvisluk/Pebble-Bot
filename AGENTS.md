@@ -16,7 +16,7 @@
 - **文案克制与双语同步**：界面与提示文案简短直接，不加问候语和装饰性 emoji；保持简体中文与英文双语一致，新增或修改用户可见文案时同步维护双语资源。Go 后端（`cmd/`、`internal/`）禁止硬编码面向用户的中文文案，统一使用英文规范文案并通过结构化错误 `code`（如 `screen_recording_denied`）交给各端映射本地化文案；客户端（`web/`、`apps/apple/`、`apps/android/`）所有中文文案必须集中维护在各自双语词典中，业务代码与英文资源文件禁止硬编码中文（极少数语言自称如 `"简体中文"` 或历史迁移解析器需显式标注 `i18n:allow-cjk`）。`make test` 内置 `internal/i18ncheck` 门禁（可单独运行 `make check-i18n`），自动拦截后端/客户端代码中文泄露、英文资源混入中文以及三端双语 key 漂移。
 - **安全与数据边界**：不削弱 `README.md`「安全」章节声明的鉴权、来源校验与白名单约束；严禁在代码、日志或接口返回中暴露明文密钥；除非任务明确要求，不读写或改动 `config/`、`state/`、`workspaces/` 下的真实运行数据。
 - **并发协作纪律**：可能存在多会话并行开发。只修改与当前任务直接相关的文件；遇到非本任务引入的构建或测试失败先报告，不顺手修改；重启本项目的常驻服务或应用包时只操作本项目自身实例，不误伤宿主机其他进程。
-- **模拟器单机上限**：本机任意时刻**最多 1 台 iOS/iPadOS 模拟器在线**（固定机型 `iPhone Air` / `iPad Pro 11-inch (M5)`，可用 `PEBBLE_IOS_SIM_NAME` / `PEBBLE_IPAD_SIM_NAME` 覆盖）；iOS 与 iPadOS 两端都要测，但**串行执行、按需启停、用完即关**（空闲时 0 台开机，单台省 4–5 GiB 内存）。`scripts/ui-regress.sh` 已内置串行与本机锁；直接调用 T3 `device_open` 的会话收尾必须 `device_close(shutdown=true)`，严禁同时开机多台不同型号。
+- **模拟器并发与常驻策略**：允许多台模拟器同时在线以支持跨端并行与多会话并发开发；**每个平台最多保留 1 台常驻标准机型**（iPhone `iPhone Air`、iPad `iPad Pro 11-inch (M5)`，可用 `PEBBLE_IOS_SIM_NAME` / `PEBBLE_IPAD_SIM_NAME` 覆盖，Android 1 台）。优先复用对应平台的常驻标准机型；若标准机型被其他并发会话占用（如 `DEVICE_IN_USE`），允许从 `device_list` 新开同平台备用机型并发跑任务。**收尾规则**：凡本次任务或并发新开的模拟器（包括所有备用机型）用完必须立即关闭（T3 `device_close(shutdown=true)` 或 `xcrun simctl shutdown`），原本已在运行的常驻标准机型不误关，确保空闲时每平台最多 1 台常驻（或全关）。`scripts/ui-regress.sh` 支持各平台并行运行并自动关闭本运行新拉起的模拟器。
 
 ## 改动范围与验证矩阵
 

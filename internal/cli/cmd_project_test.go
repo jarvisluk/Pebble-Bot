@@ -297,6 +297,8 @@ func TestCLIProjectComputerUseDeniedAndValidationErrors(t *testing.T) {
 		{"project", "status", "--id", "p"},
 		{"project", "log", "--id", "p", "--ref", "refs/heads/main"},
 		{"project", "diff", "--id", "p", "--from", "a", "--to", "b"},
+		{"project", "focus"},
+		{"project", "focus", "--id", "p"},
 	}
 	for _, args := range cuCases {
 		var out, errBuf bytes.Buffer
@@ -333,5 +335,61 @@ func TestCLIProjectComputerUseDeniedAndValidationErrors(t *testing.T) {
 
 	if got := hits.Load(); got != 0 {
 		t.Fatalf("expected 0 HTTP requests for denied/invalid CLI invocations, got %d", got)
+	}
+}
+
+func TestCLIProjectFocusCommands(t *testing.T) {
+	var (
+		gotGet  bool
+		gotSets []map[string]any
+	)
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/bots/forge/project-focus":
+			gotGet = true
+			_, _ = w.Write([]byte(`{"botId":"forge","effectiveTarget":"pebble","activeScope":"session"}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/api/bots/forge/project-focus":
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			gotSets = append(gotSets, body)
+			_, _ = w.Write([]byte(`{"botId":"forge","effectiveTarget":"pebble","activeScope":"session","contextMarkdown":"# Rules"}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer api.Close()
+
+	cwd := t.TempDir()
+	t.Setenv("PEBBLE_URL", api.URL)
+	t.Setenv("PEBBLE_API_TOKEN", "pbl_s_forge")
+	t.Setenv("PEBBLE_BOT_ID", "forge")
+
+	run := func(args ...string) string {
+		var out, errBuf bytes.Buffer
+		code := runCommand(context.Background(), args, cwd, &out, &errBuf)
+		if code != 0 {
+			t.Fatalf("args %v failed: code=%d stderr=%q", args, code, errBuf.String())
+		}
+		return out.String()
+	}
+
+	if out := run("project", "focus"); !gotGet || !strings.Contains(out, `"effectiveTarget": "pebble"`) {
+		t.Fatalf("project focus get failed: gotGet=%v out=%s", gotGet, out)
+	}
+	run("project", "focus", "--node", "macbook", "pebble")
+	run("project", "focus", "--id", "pebble", "--persist", "--no-context")
+	run("project", "focus", "--off", "--scope", "all")
+
+	if len(gotSets) != 3 {
+		t.Fatalf("expected 3 focus POSTs, got %d: %#v", len(gotSets), gotSets)
+	}
+	if gotSets[0]["target"] != "pebble@macbook" || gotSets[0]["scope"] != "session" || gotSets[0]["includeContext"] != true {
+		t.Fatalf("unexpected focus[0]: %#v", gotSets[0])
+	}
+	if gotSets[1]["target"] != "pebble" || gotSets[1]["scope"] != "persistent" || gotSets[1]["includeContext"] != false {
+		t.Fatalf("unexpected focus[1]: %#v", gotSets[1])
+	}
+	if gotSets[2]["scope"] != "all" || gotSets[2]["includeContext"] != false {
+		t.Fatalf("unexpected focus[2]: %#v", gotSets[2])
 	}
 }

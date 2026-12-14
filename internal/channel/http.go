@@ -348,6 +348,8 @@ func NewHTTPServer(h *hub.Hub, cfg config.HTTPConfig) *HTTPServer {
 	mux.HandleFunc("PATCH /api/bots/{id}/queue/{itemId}", s.handleBotQueueUpdate)
 	mux.HandleFunc("POST /api/bots/{id}/queue/{itemId}/steer", s.handleBotQueueSteer)
 	mux.HandleFunc("POST /api/bots/{id}/queue/resume", s.handleBotQueueResume)
+	mux.HandleFunc("GET /api/bots/{id}/project-focus", s.handleGetBotProjectFocus)
+	mux.HandleFunc("POST /api/bots/{id}/project-focus", s.handleSetBotProjectFocus)
 	mux.HandleFunc("GET /api/questions", s.handleQuestions)
 	mux.HandleFunc("POST /api/questions/{id}/reply", s.handleQuestionReply)
 	mux.HandleFunc("GET /api/approvals", s.handleApprovals)
@@ -1226,7 +1228,7 @@ func writeHubErr(w http.ResponseWriter, err error) {
 		}
 	case errors.Is(err, hub.ErrBotNotFound), errors.Is(err, hub.ErrRoutineNotFound), errors.Is(err, state.ErrTaskNotFound), errors.Is(err, state.ErrRippleNotFound), errors.Is(err, hub.ErrWorktreeNotFound), errors.Is(err, project.ErrMirrorNotFound):
 		status = http.StatusNotFound
-	case errors.Is(err, hub.ErrForbidden), errors.Is(err, project.ErrRefForbidden), errors.Is(err, project.ErrWriteForbidden):
+	case errors.Is(err, hub.ErrForbidden), errors.Is(err, hub.ErrProjectForbidden), errors.Is(err, project.ErrRefForbidden), errors.Is(err, project.ErrWriteForbidden):
 		status = http.StatusForbidden
 	case errors.Is(err, scheduler.ErrRoutineAlreadyRunning), errors.Is(err, hub.ErrLandConflict), errors.Is(err, hub.ErrUnlandedWorktreeChanges), errors.Is(err, project.ErrRootCommitMismatch), errors.Is(err, project.ErrRepoBusy), errors.Is(err, project.ErrMountConflict), errors.Is(err, project.ErrNodeAlreadyMounted):
 		status = http.StatusConflict

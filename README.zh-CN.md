@@ -328,6 +328,7 @@ macOS 桌面端采用「系统 `PATH` 优先、App 内置 `Contents/Resources/bi
 - `GET  /api/bots/{id}`：查看 Bot 详情与 `AGENTS.md` 全文
 - `PATCH /api/bots/{id}`：在线修改 Bot 名称、简介、Harness、模型、权限模式、可选原生工作区沙箱（`workspaceSandbox`，支持 `codex` / `claude`）、绑定屏幕或焦点项目（`projectTarget`）
 - `GET  /api/projects/{id}/context`、`GET /api/project-context`：从本地挂载、远端节点或 Hub 裸仓库镜像读取项目的 `AGENTS.md`/`CLAUDE.md`、规则、技能、子代理与关键文档索引
+- `GET  /api/bots/{id}/project-focus`、`POST /api/bots/{id}/project-focus`：查看或设置 Bot 的会话级 / 持久化项目聚焦（聚焦时即时返回 `[Project Context]`；主协调者可通过 Bot scoped token 自主切换，受 `AllowedProjects` 约束）
 - `GET  /api/bots/{id}/messages`：获取持久化聊天记录（支持 `?limit=`）
 - `POST /api/bots/{id}/message`：发送消息（支持 `fromBotId` / `hop` 跨 Bot 调用）
 - `POST /api/bots/{id}/interrupt`：中断该 Bot 正在执行的轮次

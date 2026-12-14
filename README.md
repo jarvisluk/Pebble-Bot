@@ -328,6 +328,7 @@ To reach a `pebble` hub running at home or in the office from your laptop:
 - `GET  /api/bots/{id}` — Bot details and full `AGENTS.md` content
 - `PATCH /api/bots/{id}` — Update a bot's name, description, harness, model, permission mode, opt-in native `workspaceSandbox` (`codex`, `claude`), desktop target, or focused `projectTarget`
 - `GET  /api/projects/{id}/context`, `GET /api/project-context` — Read a project's `AGENTS.md`/`CLAUDE.md`, rules, skills, subagents, and key doc index from local mount, remote node, or Hub bare Git mirror
+- `GET  /api/bots/{id}/project-focus`, `POST /api/bots/{id}/project-focus` — Inspect or set a bot's session-scoped or persistent project focus (returns `[Project Context]` immediately when focused; coordinator self-service under bot token with `AllowedProjects` enforcement)
 - `GET  /api/bots/{id}/messages` — Persisted chat history (`?limit=`)
 - `POST /api/bots/{id}/message` — Send a message (supports `fromBotId` / `hop` for cross-bot calls)
 - `POST /api/bots/{id}/interrupt` — Interrupt the bot's in-flight turn
