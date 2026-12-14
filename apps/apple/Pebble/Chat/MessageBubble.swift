@@ -485,7 +485,6 @@ struct AgentReplyBubble: View {
     }
 
     var body: some View {
-        let surface = inSidebar ? p.s2 : p.s1
         let label = pillLabel
         let meta = pillMeta
         let accessibilityTitle = meta.isEmpty ? label : "\(label), \(meta)"
@@ -524,10 +523,7 @@ struct AgentReplyBubble: View {
                                 .fixedSize()
                         }
                     }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .frame(minHeight: 34)
-                    .background(surface, in: Capsule())
+                    .padding(.vertical, 4)
                     .hubCompactPillHitTarget()
                 }
                 .buttonStyle(PressStyle())
