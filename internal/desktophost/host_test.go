@@ -211,6 +211,18 @@ func TestStartJoinMeshAndLANJoinLifecycle(t *testing.T) {
 
 func TestLegacyMigrationSkipsLocalUnboxWizard(t *testing.T) {
 	dir := t.TempDir()
+	if err := EnsureConfig(dir); err != nil {
+		t.Fatal(err)
+	}
+	initCfg, _, err := config.Load(dir, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = config.UpdateRaw(initCfg, func(raw *config.HubConfig) error {
+		raw.HTTP.Host = "127.0.0.1"
+		raw.HTTP.Port = 18791
+		return nil
+	})
 	h := New(dir, Hooks{
 		ServeLocal: startDummyLocalHTTP(t, dir),
 	})

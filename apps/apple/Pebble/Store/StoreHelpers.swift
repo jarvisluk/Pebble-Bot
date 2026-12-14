@@ -39,10 +39,15 @@ func shouldShowMacSetup(
     return lastConfiguredMode.isEmpty
 }
 
-func resolveDefaultModel(_ g: String, _ h: String) -> String {
+func resolveDefaultModel(_ g: String, _ h: String, defaultHarness: String = "") -> String {
     if g.isEmpty { return "" }
-    if !g.contains("/") { return g }
-    return h.isEmpty || h == "opencode" || h == "pi" ? g : ""
+    let hh = h.trimmingCharacters(in: .whitespacesAndNewlines)
+    if g.contains("/") {
+        return hh.isEmpty || hh == "opencode" || hh == "pi" ? g : ""
+    }
+    let dh = defaultHarness.trimmingCharacters(in: .whitespacesAndNewlines)
+    if !dh.isEmpty && !hh.isEmpty && dh != hh { return "" }
+    return g
 }
 
 private let compactModelDateRegex = try? NSRegularExpression(pattern: "-\\d{8}$")
@@ -55,7 +60,8 @@ func resolveHarnessDefaultModel(_ harnessId: String, settings: SettingsData?) ->
     }
     let globalResolved = resolveDefaultModel(
         (settings?.defaultModel ?? "").trimmingCharacters(in: .whitespacesAndNewlines),
-        harness
+        harness,
+        defaultHarness: (settings?.defaultHarness ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
     )
     if !globalResolved.isEmpty { return globalResolved }
     if !harness.isEmpty,

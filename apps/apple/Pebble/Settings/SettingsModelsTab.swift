@@ -224,7 +224,7 @@ struct SettingsModelsTab: View {
                 ForEach(Array(hub.bots.enumerated()), id: \.element.id) { i, b in
                     let d = drafts[b.id] ?? BotDraft(harness: b.harness ?? "", model: origModel(b))
                     let per = (hub.settings?.defaultModels?[d.harness] ?? "").trimmingCharacters(in: .whitespaces)
-                    let ph = per.isEmpty ? resolveDefaultModel(defaultModel.trimmingCharacters(in: .whitespaces), d.harness) : per
+                    let ph = per.isEmpty ? resolveDefaultModel(defaultModel.trimmingCharacters(in: .whitespaces), d.harness, defaultHarness: defaultHarness) : per
                     VStack(alignment: .leading, spacing: 8) {
                         let identity = HStack(spacing: 10) {
                             BotAvatar(id: b.id, size: 28, index: i, avatar: b.avatar, color: b.color)

@@ -36,7 +36,7 @@ struct CreateBotView: View {
 
     var body: some View {
         let per = (hub.settings?.defaultModels?[harness] ?? "").trimmingCharacters(in: .whitespaces)
-        let ph = per.isEmpty ? resolveDefaultModel(hub.settings?.defaultModel ?? "", harness) : per
+        let ph = per.isEmpty ? resolveDefaultModel(hub.settings?.defaultModel ?? "", harness, defaultHarness: hub.settings?.defaultHarness ?? "") : per
         let form = Form {
             if !err.isEmpty { Section { StatusText(text: err) } }
             Section {

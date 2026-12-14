@@ -402,7 +402,7 @@ fun ModelsSettingsTab(
                     if (idx > 0) CardDivider()
                     val d = drafts[b.id] ?: BotModelDraft(b.harness.orEmpty(), origModel(b))
                     val per = store.settings?.defaultModels?.get(d.harness).orEmpty().trim()
-                    val ph = per.ifEmpty { resolveDefaultModel(defaultModel.trim(), d.harness) }
+                    val ph = per.ifEmpty { resolveDefaultModel(defaultModel.trim(), d.harness, defaultHarness) }
                     var botHarnessMenu by remember { mutableStateOf(false) }
 
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {

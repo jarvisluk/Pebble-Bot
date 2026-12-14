@@ -12,10 +12,15 @@ import kotlin.math.roundToInt
 enum class ConnState { IDLE, CONNECTING, CONNECTED, UNAUTHORIZED, ERROR }
 enum class BotSortMode(val raw: String) { RECENT("recent"), MANUAL("manual") }
 
-fun resolveDefaultModel(g: String, h: String): String {
+fun resolveDefaultModel(g: String, h: String, defaultHarness: String = ""): String {
     if (g.isEmpty()) return ""
-    if (!g.contains("/")) return g
-    return if (h.isEmpty() || h == "opencode" || h == "pi") g else ""
+    val hh = h.trim()
+    if (g.contains("/")) {
+        return if (hh.isEmpty() || hh == "opencode" || hh == "pi") g else ""
+    }
+    val dh = defaultHarness.trim()
+    if (dh.isNotEmpty() && hh.isNotEmpty() && dh != hh) return ""
+    return g
 }
 
 private val modelDateSuffixRegex = Regex("-\\d{8}$")
@@ -24,7 +29,11 @@ fun resolveHarnessDefaultModel(harness: String, settings: SettingsData?): String
     val h = harness.trim()
     val perHarness = if (h.isNotEmpty()) settings?.defaultModels?.get(h).orEmpty().trim() else ""
     if (perHarness.isNotEmpty()) return perHarness
-    val global = resolveDefaultModel(settings?.defaultModel.orEmpty().trim(), h)
+    val global = resolveDefaultModel(
+        settings?.defaultModel.orEmpty().trim(),
+        h,
+        settings?.defaultHarness.orEmpty().trim(),
+    )
     if (global.isNotEmpty()) return global
     val harnessInfo = if (h.isNotEmpty()) settings?.harnesses?.firstOrNull { it.id == h } else null
     return harnessInfo?.defaultModel.orEmpty().trim()

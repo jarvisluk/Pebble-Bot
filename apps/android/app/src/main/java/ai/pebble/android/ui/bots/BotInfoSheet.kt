@@ -167,7 +167,7 @@ fun BotInfoSheet(
 
     val effectiveDefaultRawModel = remember(editHarness, store.settings) {
         val per = store.settings?.defaultModels?.get(editHarness).orEmpty().trim()
-        per.ifEmpty { resolveDefaultModel(store.settings?.defaultModel.orEmpty().trim(), editHarness) }
+        per.ifEmpty { resolveDefaultModel(store.settings?.defaultModel.orEmpty().trim(), editHarness, store.settings?.defaultHarness.orEmpty()) }
     }
 
     val recentMessagesPlaceholder = remember(store.settings, store.langRevision) {

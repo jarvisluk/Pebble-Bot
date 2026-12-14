@@ -47,7 +47,7 @@ struct BotInfoSheet: View {
     private var effectiveDefaultRawModel: String {
         let per = (hub.settings?.defaultModels?[editHarness] ?? "").trimmingCharacters(in: .whitespaces)
         return per.isEmpty
-            ? resolveDefaultModel((hub.settings?.defaultModel ?? "").trimmingCharacters(in: .whitespaces), editHarness)
+            ? resolveDefaultModel((hub.settings?.defaultModel ?? "").trimmingCharacters(in: .whitespaces), editHarness, defaultHarness: hub.settings?.defaultHarness ?? "")
             : per
     }
 

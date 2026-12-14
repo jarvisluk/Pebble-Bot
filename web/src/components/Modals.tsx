@@ -116,7 +116,7 @@ export const CreateBotModal: React.FC<CreateBotModalProps> = ({
   const selectedHarness = installed.find((h) => h.id === harness);
   const defModel =
     settings?.defaultModels?.[harness]?.trim() ||
-    resolveDefaultModel((settings?.defaultModel || '').trim(), harness) ||
+    resolveDefaultModel((settings?.defaultModel || '').trim(), harness, settings?.defaultHarness || '') ||
     selectedHarness?.defaultModel ||
     '';
   const supportedModes = resolveHarnessPermissionModes(harness, installed);
