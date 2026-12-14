@@ -58,9 +58,9 @@ make version-check
 # 仅同步 version.json 到各端文件
 make version-sync
 
-# 根据 Conventional Commits 预览下一次应升的版本号（不修改文件）
+# 根据 Conventional Commits 预览下一次应升的版本号与自动发版进度（不修改文件）
 make version-plan
-python3 scripts/version.py plan --json
+python3 scripts/version.py plan --auto-release-threshold 10 --json
 
 # 本地开发单调递增版本号（默认 patch，同步全端 version 文件；可选 BUMP=minor 或 BUMP_ARGS="--raise-compat"）
 make bump
@@ -70,7 +70,7 @@ make bump BUMP=minor BUMP_ARGS="--raise-compat"
 ./scripts/release/prepare.sh minor --dry-run
 ```
 
-## 4. 自动发版规则与流程（单调本地 Bump + Release PR + Draft-First）
+## 4. 自动发版规则与流程（单调本地 Bump + 阈值自动发版 + 滚动 Release PR + Draft-First）
 
 ### 4.0 本地开发与 Agent 合入 `main` 的单调版本号递增
 
@@ -81,20 +81,23 @@ make bump BUMP=minor BUMP_ARGS="--raise-compat"
   - 异构节点（如 Linux Acer 面对未发布到 GitHub 的本地 macOS `patch` 版本）在自动回退 GitHub 遇到 `asset_not_found` 时会静默跳过并按版本熔断，不报红错，等正式发布 GitHub Release 后再自动追平；
   - 后续由 CI 自动发版或人工发版时，`version.py plan` 会检测到 `version.json` 已经高于上一个 `v*` tag，自动返回 `bump: "current"`（`reason: "already_bumped"`），**绝不二次递增版本号**。
 
-### 4.1 自动 Release PR 流程
+### 4.1 阈值自动发版与滚动 Release PR 流程
 
-日常向 `main` 推送时，[`.github/workflows/release-pr.yml`](../../.github/workflows/release-pr.yml) 会自动根据上次 `v*` tag 至 `HEAD` 的 Conventional Commits 计算最高升级级别（若 `version.json` 已在本地单调递增，则沿用当前版本不重复跳号），并在存在可发布改动时自动维护唯一一个滚动 PR（分支 `release-pr/main`，标题 `chore(release): vX.Y.Z`）：
+日常向 `main` 推送时，[`.github/workflows/release-pr.yml`](../../.github/workflows/release-pr.yml) 会根据上次 `v*` tag 至 `HEAD` 的 Conventional Commits 计算最高升级级别（若 `version.json` 已在本地单调递增，则沿用当前版本不重复跳号）与**累计可发布提交数**（`releasableCount = breaking + feat + fix`，含 `perf` / `revert`；不含 `docs`/`chore`/`refactor`/`test`/`ci`/`build`/`[skip release]` 与本地版本 bump 提交）：
 
-| 提交类型 / 标记 | `0.x.y` 早期阶段 | `1.0.0+` 稳定期 | 说明 |
-|---|---|---|---|
-| `feat!:` / `fix!:` / `BREAKING CHANGE:` | **Minor**（不自动跳 `1.0.0`） | **Major** | `1.0.0` 仅由人工决定发版 |
-| `feat:` / `feat(scope):` | **Minor** | **Minor** | 新功能、UI 变更、对外能力 |
-| `fix:` / `perf:` / `revert:` | **Patch** | **Patch** | 缺陷修复、性能优化、回滚 |
-| `docs:` / `chore:` / `refactor:` / `style:` / `test:` / `ci:` / `build:` | **不触发** | **不触发** | 静默跳过，不更新 Release PR |
-| 提交含 `[skip release]` / `[no-release]` | **跳过该提交** | **跳过该提交** | 显式排除触发发版 |
+| 提交类型 / 标记 | `0.x.y` 早期阶段 | `1.0.0+` 稳定期 | 计入自动发版次数 | 说明 |
+|---|---|---|---|---|
+| `feat!:` / `fix!:` / `BREAKING CHANGE:` | **Minor**（不自动跳 `1.0.0`） | **Major** | **是** | `1.0.0` 仅由人工决定发版 |
+| `feat:` / `feat(scope):` | **Minor** | **Minor** | **是** | 新功能、UI 变更、对外能力 |
+| `fix:` / `perf:` / `revert:` | **Patch** | **Patch** | **是** | 缺陷修复、性能优化、回滚 |
+| `docs:` / `chore:` / `refactor:` / `style:` / `test:` / `ci:` / `build:` | **不触发** | **不触发** | **否** | 静默跳过，不计入自动发版次数 |
+| 提交含 `[skip release]` / `[no-release]` | **跳过该提交** | **跳过该提交** | **否** | 显式排除触发发版与计数 |
 
-- **合并即发版**：合并 `chore(release): vX.Y.Z` PR 进入 `main` 后，工作流自动识别未打 tag 的发布提交，创建并推送 `vX.Y.Z` 附注 tag，再通过 `workflow_call` 直接调用 [`.github/workflows/release.yml`](../../.github/workflows/release.yml) 完成全端打包、GitHub Release 与 `update-manifest` 推送（同时支持 Merge / Squash / Rebase 合并方式，且兼容 `GITHUB_TOKEN` 无需额外 PAT）。
-- **前置仓库开关（一次性配置）**：需在 GitHub 仓库 `Settings → Actions → General → Workflow permissions` 勾选 **Allow GitHub Actions to create and approve pull requests**，否则工作流无法自动创建 Release PR。
+- **达阈值自动发版（默认 `10` 次）**：
+  - 当 `releasableCount >= AUTO_RELEASE_THRESHOLD`（默认 `10`，可在 GitHub 仓库 `Settings → Secrets and variables → Actions → Variables` 新建 `AUTO_RELEASE_THRESHOLD` 覆盖；设为 `0` 可关闭自动发版、仅保留人工合并 Release PR）时，工作流自动在 `main` 上同步版本号与 `CHANGELOG.md`、提交 `chore(release): vX.Y.Z`、先推送 `main` 再推送附注 tag `vX.Y.Z`（若检测到并发推送则让位给队列中最新 run，绝不推孤儿 tag；若受分支保护拒绝直推则自动回退到 Release PR），自动关闭旧的 `release-pr/main` PR，并直接通过 `workflow_call` 调用 [`.github/workflows/release.yml`](../../.github/workflows/release.yml) 完成全端签名打包、GitHub Release 发布与 `update-manifest` 更新。
+- **未达阈值维护滚动 Release PR（支持提前手动合并）**：
+  - 当 `releasableCount < AUTO_RELEASE_THRESHOLD` 时，工作流维护唯一滚动 PR（分支 `release-pr/main`，标题 `chore(release): vX.Y.Z`），在 PR 描述中展示当前累计进度（如 `6 / 10 releasable commits`）；如需提前发版，直接合并该 PR（或在 GitHub Actions 手动运行 `Auto Release` 并勾选 `auto_release: true`）即可立即打 tag 并触发全端发布。
+- **前置仓库开关（一次性配置）**：需在 GitHub 仓库 `Settings → Actions → General → Workflow permissions` 勾选 **Allow GitHub Actions to create and approve pull requests**，否则工作流无法在未达阈值时创建 Release PR。
 - **日常开发构建识别**：Go 后端通过 `-ldflags` 注入 `BuildCommit`（暴露于 `ServerInfo.commit`），Apple / Android 客户端在「设置 → 关于」中展示应用版本号、构建号与短 Commit SHA（例如 `0.2.0 (2 · 0c8a702c)`），Web 端同步展示客户端版本与含短 Commit SHA 的服务端版本，无需为了区分本地真机包而频繁切正式版。
 
 ### 4.2 手动在 `main` 分支准备发布提交与 Tag（兜底 / 指定版本）
@@ -157,15 +160,16 @@ git push origin main v0.2.0
   ./scripts/release/archive-ios.sh --upload   # 直接上传 App Store Connect
   ```
 
-## 5. GitHub Secrets 正式签名配置（未配置时优雅降级）
+## 5. GitHub Secrets 与 Variables 配置
 
-未配置以下 Secrets 时，Release 工作流仍会完整产出所有安装包（macOS 回退为 ad-hoc 签名、Android 回退为 debug 签名），并在日志中明确提示；配置后即自动启用正式签名与 Apple 公证：
+非草稿（正式）GitHub Release 强制要求完成 macOS Developer ID 签名公证与 Android Release 签名（拒绝静默降级为未签名包）；仅在手动触发 `workflow_dispatch` 且同时勾选 `draft=true` 与 `allow_unsigned=true` 时允许回退为 ad-hoc / debug 签名：
 
-| Secret 名称 | 用途 |
-|---|---|
-| `APPLE_DEVELOPER_ID_CERT_P12` | Base64 编码的 `Developer ID Application` `.p12` 证书 |
-| `APPLE_DEVELOPER_ID_CERT_PASSWORD` | `.p12` 证书导出密码 |
-| `APPLE_NOTARY_KEY_BASE64` / `APPLE_NOTARY_KEY_ID` / `APPLE_NOTARY_ISSUER_ID` | App Store Connect API Key（推荐用于 macOS 公证） |
-| `APPLE_NOTARY_APPLE_ID` / `APPLE_NOTARY_TEAM_ID` / `APPLE_NOTARY_PASSWORD` | Apple ID App 专用密码方式公证（备选） |
-| `ANDROID_KEYSTORE_BASE64` | Base64 编码的 Android Release `.jks` / `.keystore` |
-| `ANDROID_KEYSTORE_PASSWORD` / `ANDROID_KEY_ALIAS` / `ANDROID_KEY_PASSWORD` | Android Keystore 密码与密钥别名 |
+| 名称 | 类型 | 用途 |
+|---|---|---|
+| `AUTO_RELEASE_THRESHOLD` | Repository Variable（可选，默认 `10`） | 距上次 `v*` tag 累计多少次可发布提交后自动发布 GitHub Release；设为 `0` 可关闭自动发版、仅保留 Release PR |
+| `APPLE_DEVELOPER_ID_CERT_P12` | Secret | Base64 编码的 `Developer ID Application` `.p12` 证书 |
+| `APPLE_DEVELOPER_ID_CERT_PASSWORD` | Secret | `.p12` 证书导出密码 |
+| `APPLE_NOTARY_KEY_BASE64` / `APPLE_NOTARY_KEY_ID` / `APPLE_NOTARY_ISSUER_ID` | Secret | App Store Connect API Key（推荐用于 macOS 公证） |
+| `APPLE_NOTARY_APPLE_ID` / `APPLE_NOTARY_TEAM_ID` / `APPLE_NOTARY_PASSWORD` | Secret | Apple ID App 专用密码方式公证（备选） |
+| `ANDROID_KEYSTORE_BASE64` | Secret | Base64 编码的 Android Release `.jks` / `.keystore` |
+| `ANDROID_KEYSTORE_PASSWORD` / `ANDROID_KEY_ALIAS` / `ANDROID_KEY_PASSWORD` | Secret | Android Keystore 密码与密钥别名 |

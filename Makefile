@@ -21,6 +21,7 @@ AGENT_BROWSER_VERSION ?= 0.41.0
 VERIFY_HELPER_VERSIONS ?= 0
 FORCE_REBUILD ?= 0
 PEBBLE_GO_JOBS ?= 6
+AUTO_RELEASE_THRESHOLD ?= 10
 
 worktree-bootstrap:
 	./scripts/worktree-bootstrap.sh $(BOOTSTRAP_ARGS)
@@ -305,7 +306,7 @@ version-sync:
 	python3 scripts/version.py sync
 
 version-plan:
-	python3 scripts/version.py plan
+	python3 scripts/version.py plan --auto-release-threshold "$(AUTO_RELEASE_THRESHOLD)"
 
 bump:
 	python3 scripts/version.py bump "$(or $(BUMP),patch)" $(BUMP_ARGS)

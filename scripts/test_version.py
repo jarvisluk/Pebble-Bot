@@ -137,6 +137,8 @@ class VersionManagerTests(unittest.TestCase):
             commit("feat(cli): add version subcommand", "a.txt")
             commit("fix(android): send X-Pebble-Version header", "b.txt")
             commit("feat(api)!: drop legacy v0 endpoint", "c.txt")
+            commit("chore(release): bump version to v0.1.0", "b1.txt")
+            commit("chore(version): bump to v0.1.0 (build 2)", "b2.txt")
             commit("chore(release): v0.1.0", "d.txt")
 
             notes = vm.render_release_notes(root, version="0.1.0", date_str="2026-11-26")
@@ -145,6 +147,8 @@ class VersionManagerTests(unittest.TestCase):
             self.assertIn("### Features", notes)
             self.assertIn("### Bug Fixes", notes)
             self.assertNotIn("chore(release)", notes)
+            self.assertNotIn("bump version", notes)
+            self.assertNotIn("bump to v0.1.0", notes)
 
             cl = root / "CHANGELOG.md"
             vm.update_changelog_file(cl, notes, "0.1.0")
@@ -234,6 +238,53 @@ class VersionManagerTests(unittest.TestCase):
             self.assertEqual(plan_v2["bump"], "major")
             self.assertEqual(plan_v2["nextVersion"], "2.0.0")
             self.assertEqual(plan_v2["nextBuild"], 11)
+
+    def test_auto_release_threshold_logic(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            self._make_repo_fixture(root, ver="0.2.0", build=1)
+            subprocess.run(["git", "init"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.name", "Tester"], cwd=root, check=True)
+            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=root, check=True)
+
+            def commit(msg: str, filename: str) -> None:
+                (root / filename).write_text(msg, encoding="utf-8")
+                subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True)
+                subprocess.run(["git", "commit", "-m", msg], cwd=root, check=True, capture_output=True)
+
+            commit("chore(release): v0.2.0", "init.txt")
+            subprocess.run(["git", "tag", "-a", "v0.2.0", "-m", "Release v0.2.0"], cwd=root, check=True)
+
+            commit("fix(a): first fix", "f1.txt")
+            commit("perf(b): second change", "f2.txt")
+            commit("docs(c): readme tweak", "d1.txt")
+            commit("fix(d): ignored [skip release]", "s1.txt")
+            vm.save_version(root, "0.2.1", 2)
+            vm.sync_all(root, vm.load_version(root))
+            commit("chore(release): bump version to v0.2.1", "bump1.txt")
+
+            det = vm.detect_release_commit(root)
+            self.assertFalse(det["isReleaseCommit"])
+
+            below = vm.plan_release(root, auto_release_threshold=3)
+            self.assertTrue(below["shouldRelease"])
+            self.assertEqual(below["bump"], "current")
+            self.assertEqual(below["releasableCount"], 2)
+            self.assertEqual(below["autoReleaseThreshold"], 3)
+            self.assertFalse(below["shouldAutoRelease"])
+
+            disabled = vm.plan_release(root, auto_release_threshold=0)
+            self.assertFalse(disabled["shouldAutoRelease"])
+
+            commit("feat(e): third releasable change", "f3.txt")
+            reached = vm.plan_release(root, auto_release_threshold=3)
+            self.assertTrue(reached["shouldRelease"])
+            self.assertEqual(reached["releasableCount"], 3)
+            self.assertTrue(reached["shouldAutoRelease"])
+            self.assertEqual(reached["nextTag"], "v0.2.1")
+
+            exceeded = vm.plan_release(root, auto_release_threshold=2)
+            self.assertTrue(exceeded["shouldAutoRelease"])
 
     def test_compat_sync_check_and_validation(self) -> None:
         with tempfile.TemporaryDirectory() as td:

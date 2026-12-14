@@ -28,6 +28,10 @@ CONVENTIONAL_HEADER_RE = re.compile(
 RELEASE_COMMIT_RE = re.compile(
     r"^chore\(release\):\s*(?P<tag>v\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?)(?:\s|\(|$)"
 )
+LOCAL_BUMP_COMMIT_RE = re.compile(
+    r"^chore\((?:release|version)\):\s*bump\b",
+    re.IGNORECASE,
+)
 SKIP_RELEASE_RE = re.compile(r"\[(?:skip release|no-release)\]", re.IGNORECASE)
 PATCH_TYPES = {"fix", "perf", "revert"}
 
@@ -584,7 +588,7 @@ def parse_commits(raw_log: str) -> dict[str, list[str]]:
         sha = parts[0].strip()
         subject = parts[1].strip()
         body = parts[2].strip() if len(parts) > 2 else ""
-        if not subject or RELEASE_COMMIT_RE.match(subject):
+        if not subject or RELEASE_COMMIT_RE.match(subject) or LOCAL_BUMP_COMMIT_RE.match(subject):
             continue
 
         m = CONVENTIONAL_HEADER_RE.match(subject)
@@ -710,7 +714,7 @@ def analyze_commits(raw_log: str) -> dict[str, int]:
             continue
         subject = parts[1].strip()
         body = parts[2].strip() if len(parts) > 2 else ""
-        if not subject or RELEASE_COMMIT_RE.match(subject):
+        if not subject or RELEASE_COMMIT_RE.match(subject) or LOCAL_BUMP_COMMIT_RE.match(subject):
             continue
         if SKIP_RELEASE_RE.search(subject) or SKIP_RELEASE_RE.search(body):
             counts["skipped"] += 1
@@ -742,6 +746,7 @@ def plan_release(
     from_ref: str | None = None,
     to_ref: str = "HEAD",
     force_bump: str | None = None,
+    auto_release_threshold: int = 0,
 ) -> dict[str, object]:
     state = load_version(root)
     if from_ref is None:
@@ -752,28 +757,40 @@ def plan_release(
         raise RuntimeError(f"git log failed for {rev_range}: {res.stderr.strip()}")
 
     counts = analyze_commits(res.stdout)
+    releasable_count = counts["breaking"] + counts["feat"] + counts["fix"]
+    threshold = max(0, int(auto_release_threshold))
     forced = (force_bump or "").strip()
     if forced.lower() == "none":
         forced = ""
+
+    def _with_auto_meta(payload: dict[str, object]) -> dict[str, object]:
+        should_rel = bool(payload.get("shouldRelease"))
+        should_auto = bool(should_rel and threshold > 0 and releasable_count >= threshold)
+        payload["releasableCount"] = releasable_count
+        payload["autoReleaseThreshold"] = threshold
+        payload["shouldAutoRelease"] = should_auto
+        return payload
 
     if not forced and from_ref:
         try:
             tag_maj, tag_min, tag_pat, tag_pre = parse_semver(from_ref)
             tag_ver = format_semver(tag_maj, tag_min, tag_pat, tag_pre)
             if compare_semver_str(state.version, tag_ver) > 0:
-                return {
-                    "shouldRelease": True,
-                    "bump": "current",
-                    "reason": "already_bumped",
-                    "currentVersion": state.version,
-                    "currentBuild": state.build,
-                    "nextVersion": state.version,
-                    "nextBuild": state.build,
-                    "nextTag": state.tag,
-                    "fromRef": from_ref,
-                    "toRef": to_ref,
-                    "counts": counts,
-                }
+                return _with_auto_meta(
+                    {
+                        "shouldRelease": True,
+                        "bump": "current",
+                        "reason": "already_bumped",
+                        "currentVersion": state.version,
+                        "currentBuild": state.build,
+                        "nextVersion": state.version,
+                        "nextBuild": state.build,
+                        "nextTag": state.tag,
+                        "fromRef": from_ref,
+                        "toRef": to_ref,
+                        "counts": counts,
+                    }
+                )
         except ValueError:
             pass
 
@@ -794,34 +811,38 @@ def plan_release(
         bump = "patch"
         reason = "fix"
     else:
-        return {
-            "shouldRelease": False,
-            "bump": "none",
-            "reason": "no_releasable_commits",
+        return _with_auto_meta(
+            {
+                "shouldRelease": False,
+                "bump": "none",
+                "reason": "no_releasable_commits",
+                "currentVersion": state.version,
+                "currentBuild": state.build,
+                "nextVersion": state.version,
+                "nextBuild": state.build,
+                "nextTag": state.tag,
+                "fromRef": from_ref,
+                "toRef": to_ref,
+                "counts": counts,
+            }
+        )
+
+    next_ver, next_build = compute_bump(state, bump)
+    return _with_auto_meta(
+        {
+            "shouldRelease": True,
+            "bump": bump,
+            "reason": reason,
             "currentVersion": state.version,
             "currentBuild": state.build,
-            "nextVersion": state.version,
-            "nextBuild": state.build,
-            "nextTag": state.tag,
+            "nextVersion": next_ver,
+            "nextBuild": next_build,
+            "nextTag": f"v{next_ver}",
             "fromRef": from_ref,
             "toRef": to_ref,
             "counts": counts,
         }
-
-    next_ver, next_build = compute_bump(state, bump)
-    return {
-        "shouldRelease": True,
-        "bump": bump,
-        "reason": reason,
-        "currentVersion": state.version,
-        "currentBuild": state.build,
-        "nextVersion": next_ver,
-        "nextBuild": next_build,
-        "nextTag": f"v{next_ver}",
-        "fromRef": from_ref,
-        "toRef": to_ref,
-        "counts": counts,
-    }
+    )
 
 
 def update_changelog_file(changelog_path: Path, section_md: str, version: str) -> None:
@@ -917,6 +938,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_plan.add_argument("--from", dest="from_ref", help="Start git ref (exclusive)")
     p_plan.add_argument("--to", dest="to_ref", default="HEAD", help="End git ref (inclusive)")
     p_plan.add_argument("--force", dest="force_bump", help="Explicit bump override (patch|minor|major|rc|build|X.Y.Z)")
+    p_plan.add_argument(
+        "--auto-release-threshold",
+        type=int,
+        default=0,
+        help="Releasable commit count threshold to trigger automatic release (0 disables)",
+    )
     p_plan.add_argument("--json", action="store_true", help="Output JSON")
 
     p_det = sub.add_parser("detect-release", help="Detect whether ref is an untagged release commit")
@@ -1035,14 +1062,22 @@ def main(argv: list[str] | None = None) -> int:
                 from_ref=args.from_ref,
                 to_ref=args.to_ref,
                 force_bump=args.force_bump,
+                auto_release_threshold=args.auto_release_threshold,
             )
             if args.json:
                 print(json.dumps(plan, indent=2))
             elif plan["shouldRelease"]:
+                extra = ""
+                if plan["autoReleaseThreshold"]:
+                    status = "auto-release" if plan["shouldAutoRelease"] else "pending"
+                    extra = (
+                        f", releasable={plan['releasableCount']}/{plan['autoReleaseThreshold']}"
+                        f" ({status})"
+                    )
                 print(
                     f"{plan['currentVersion']} (build {plan['currentBuild']}) -> "
                     f"{plan['nextVersion']} (build {plan['nextBuild']}) "
-                    f"[{plan['bump']}: {plan['reason']}]"
+                    f"[{plan['bump']}: {plan['reason']}{extra}]"
                 )
             else:
                 print(
