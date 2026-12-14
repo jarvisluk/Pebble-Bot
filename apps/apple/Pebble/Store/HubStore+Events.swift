@@ -756,6 +756,10 @@ extension HubStore {
             lanJoinRequests.append(req)
         case let .meshJoinRequestResolved(id):
             lanJoinRequests.removeAll { $0.id == id }
+        case let .meshInviteUsed(ev):
+            lastMeshInviteUsed = ev
+            let name = ev.deviceName.trimmingCharacters(in: .whitespacesAndNewlines)
+            showToast(t("meshInviteJoinedToast", ["name": name.isEmpty ? "Pebble" : name]))
         case let .projectChanged(projectId, action):
             let seq = connSeq
             Task { [weak self] in

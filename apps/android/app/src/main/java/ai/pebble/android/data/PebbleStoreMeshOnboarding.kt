@@ -2,8 +2,10 @@ package ai.pebble.android.data
 
 import android.net.Uri
 import android.os.Build
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.Serializable
 import java.security.SecureRandom
+import java.time.Instant
 import java.util.UUID
 
 @Serializable
@@ -21,6 +23,41 @@ data class MeshInviteRecord(
     val maxUses: Int = 1,
     val usedCount: Int = 0,
     val revoked: Boolean = false,
+    val channels: List<String> = emptyList(),
+) {
+    val effectiveChannels: List<String>
+        get() {
+            if (channels.isNotEmpty()) return channels
+            val out = mutableListOf<String>()
+            if (uri.contains("&a=") || uri.contains("?a=")) out.add("lan")
+            if (uri.contains("&tc=") || uri.contains("?tc=")) out.add("tailcat")
+            if (uri.contains("&r=") || uri.contains("?r=")) out.add("relay")
+            return out
+        }
+
+    val remainingUses: Int
+        get() = maxOf(0, maxUses - usedCount)
+
+    val expiresAtEpochMs: Long?
+        get() = runCatching { Instant.parse(expiresAt).toEpochMilli() }.getOrNull()
+}
+
+@Serializable
+data class MeshInviteUsedEvent(
+    val inviteId: String = "",
+    val deviceName: String = "",
+    val os: String = "",
+    val role: String = "",
+    val usedCount: Int = 0,
+    val maxUses: Int = 1,
+    val remainingUses: Int = 0,
+    val exhausted: Boolean = false,
+    val joinedAt: String = "",
+)
+
+@Serializable
+private data class MeshInvitesListResp(
+    val invites: List<MeshInviteRecord> = emptyList(),
 )
 
 @Serializable
@@ -176,6 +213,27 @@ private fun mobileClientDeviceName(): String {
     return model
 }
 
+suspend fun PebbleStore.listMeshInvites(): List<MeshInviteRecord> {
+    val resp = runCatching { api.call<MeshInvitesListResp>("/api/mesh/invites") }.getOrNull()
+    return resp?.invites.orEmpty()
+}
+
+suspend fun PebbleStore.ensureActiveMeshInvite(requireTailcat: Boolean = false, forceNew: Boolean = false): MeshInviteRecord {
+    if (!forceNew) {
+        val nowMs = System.currentTimeMillis()
+        val existing = listMeshInvites()
+        val reusable = existing.firstOrNull { inv ->
+            if (inv.revoked || inv.remainingUses <= 0) return@firstOrNull false
+            val expMs = inv.expiresAtEpochMs
+            if (expMs != null && expMs - nowMs < 60_000L) return@firstOrNull false
+            if (requireTailcat && !inv.effectiveChannels.contains("tailcat")) return@firstOrNull false
+            true
+        }
+        if (reusable != null) return reusable
+    }
+    return createMeshInvite()
+}
+
 suspend fun PebbleStore.createMeshInvite(ttlSeconds: Int = 600, maxUses: Int = 3): MeshInviteRecord {
     return api.call<MeshInviteRecord>(
         "/api/mesh/invites",
@@ -232,13 +290,30 @@ suspend fun PebbleStore.joinMeshViaInvite(rawInvite: String, label: String = "")
     )
 
     var lastErr: Throwable = HubException(t("connFailed"))
-    for (cand in candidates) {
+    for ((idx, cand) in candidates.withIndex()) {
+        val hasMoreCandidates = idx < candidates.lastIndex
+        val lowerCand = cand.lowercase()
+        val isLanMesh = lowerCand.startsWith("mesh://") && lowerCand.contains("@")
+        val timeoutMs: Long? = when {
+            !hasMoreCandidates -> null
+            isLanMesh -> 2_500L
+            lowerCand.startsWith("mesh://") -> 6_000L
+            else -> null
+        }
         try {
-            val tun = PebbleTunnel.start(cand, "")
-            val joinClient = ApiClient(tun.url, "")
-            val resp = joinClient.call<MeshJoinResp>("/api/mesh/join", method = "POST", body = body)
+            val resp = if (timeoutMs != null) {
+                withTimeout(timeoutMs) {
+                    val tun = PebbleTunnel.start(cand, "")
+                    val joinClient = ApiClient(tun.url, "")
+                    joinClient.call<MeshJoinResp>("/api/mesh/join", method = "POST", body = body)
+                }
+            } else {
+                val tun = PebbleTunnel.start(cand, "")
+                val joinClient = ApiClient(tun.url, "")
+                joinClient.call<MeshJoinResp>("/api/mesh/join", method = "POST", body = body)
+            }
             val rawBs = resp.bootstrap ?: throw HubException(t("connFailed"))
-            val usedTailcatFallback = cand.lowercase().startsWith("tailcat://")
+            val usedTailcatFallback = lowerCand.startsWith("tailcat://")
             val primaryAddr: String
             val bs: MeshJoinBootstrap
             if (usedTailcatFallback) {
@@ -264,6 +339,10 @@ suspend fun PebbleStore.joinMeshViaInvite(rawInvite: String, label: String = "")
             )
             return
         } catch (e: Throwable) {
+            val msg = e.message.orEmpty().lowercase()
+            if ((e is HubException && e.status == 401) || msg.contains("invalid_or_expired_invite")) {
+                throw HubException(t("meshInviteInvalidOrExpired"))
+            }
             lastErr = e
         }
     }

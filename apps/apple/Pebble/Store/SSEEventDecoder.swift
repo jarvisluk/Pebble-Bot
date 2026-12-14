@@ -242,6 +242,7 @@ enum DecodedSSEEvent {
     case nodesChanged([NodeInfo])
     case meshJoinRequest(LANJoinRequestView)
     case meshJoinRequestResolved(String)
+    case meshInviteUsed(MeshInviteUsedEvent)
     case projectChanged(projectId: String, action: String)
     case desktopTarget(ActiveDesktopTarget)
     case stageOpen(StageOpenEvent)
@@ -339,6 +340,9 @@ enum SSEEventDecoder {
                 return DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .meshJoinRequestResolved(id))
             }
             return DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .ignored)
+        case "mesh_invite_used":
+            guard let env = try? decoder.decode(SSEEnvelope<MeshInviteUsedEvent>.self, from: rawData) else { return nil }
+            return DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .meshInviteUsed(env.payload))
         case "projects_changed", "project_updated", "project_synced":
             guard let env = try? decoder.decode(SSEEnvelope<SSEProjectEventPayload>.self, from: rawData) else { return nil }
             let pid = env.payload.projectId ?? env.payload.id ?? ""

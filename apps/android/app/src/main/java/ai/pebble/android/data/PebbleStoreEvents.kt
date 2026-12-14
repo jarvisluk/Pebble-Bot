@@ -526,6 +526,14 @@ private fun PebbleStore.handleEvent(type: String, p: JsonObject, url: String, to
                 lanJoinRequests = lanJoinRequests.filterNot { it.id == id }
             }
         }
+        "mesh_invite_used" -> {
+            val ev = runCatching { HubJson.decodeFromJsonElement<MeshInviteUsedEvent>(p) }.getOrNull() ?: return
+            if (ev.inviteId.isNotEmpty()) {
+                lastMeshInviteUsed = ev
+                val displayName = ev.deviceName.trim().ifEmpty { "Device" }
+                showToast(L.t("meshInviteJoinedToast", mapOf("name" to displayName)))
+            }
+        }
         "resync_required" -> {
             requestResyncSnapshot(url, tok, seq)
         }

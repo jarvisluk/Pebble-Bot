@@ -390,4 +390,58 @@ func TestMeshInviteIncludesTailcatAddrFallbackFromReadyLink(t *testing.T) {
 	if parsed.Tailcat != wantTC {
 		t.Fatalf("expected invite URI to include tc=%s, got %q (uri=%q)", wantTC, parsed.Tailcat, inv.URI)
 	}
+	hasTailcat := false
+	for _, ch := range inv.Channels {
+		if ch == "tailcat" {
+			hasTailcat = true
+		}
+	}
+	if !hasTailcat {
+		t.Fatalf("expected invite channels to include tailcat, got %v", inv.Channels)
+	}
+
+	// Subscribe to SSE hub events and verify mesh_invite_used fires even without peerId (e.g. mobile tailcat join)
+	subID, evCh := srv.hub.Subscribe()
+	defer srv.hub.Unsubscribe(subID)
+
+	joinBody := `{"enrollToken":"` + parsed.EnrollToken + `","name":"iPhone 16 Pro","os":"ios","role":"client_only"}`
+	joinReq := httptest.NewRequest(http.MethodPost, "/api/mesh/join", strings.NewReader(joinBody))
+	joinReq.Host = "127.0.0.1:3789"
+	joinRec := httptest.NewRecorder()
+	srv.srv.Handler.ServeHTTP(joinRec, joinReq)
+	if joinRec.Code != http.StatusOK {
+		t.Fatalf("join via invite status=%d body=%s", joinRec.Code, joinRec.Body.String())
+	}
+
+	gotInviteUsed := false
+	deadline := time.After(500 * time.Millisecond)
+	for !gotInviteUsed {
+		select {
+		case ev := <-evCh:
+			if ev.Type == "mesh_invite_used" {
+				gotInviteUsed = true
+			}
+		case <-deadline:
+			t.Fatalf("expected mesh_invite_used SSE event after join")
+		}
+	}
+
+	// Verify list returns the invite with updated usedCount=1
+	listReq := httptest.NewRequest(http.MethodGet, "/api/mesh/invites", nil)
+	listReq.Host = "127.0.0.1:3789"
+	listReq.Header.Set("Authorization", "Bearer secret-admin-tok")
+	listRec := httptest.NewRecorder()
+	srv.srv.Handler.ServeHTTP(listRec, listReq)
+	if listRec.Code != http.StatusOK {
+		t.Fatalf("list invites status=%d", listRec.Code)
+	}
+	var listResp struct {
+		Invites []meshInviteRecord `json:"invites"`
+	}
+	if err := json.Unmarshal(listRec.Body.Bytes(), &listResp); err != nil {
+		t.Fatalf("decode list invites: %v", err)
+	}
+	if len(listResp.Invites) != 1 || listResp.Invites[0].UsedCount != 1 || listResp.Invites[0].MaxUses != 2 {
+		t.Fatalf("unexpected listed invites after join: %+v", listResp.Invites)
+	}
 }
