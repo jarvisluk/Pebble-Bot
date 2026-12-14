@@ -825,8 +825,48 @@ func (h *Hub) SpawnTask(ctx context.Context, req TaskSpawnRequest) (*state.BotTa
 		Payload: task,
 	})
 
+	if shouldEmitTaskStageCard(task, req.ManagedDelivery) {
+		h.appendTaskStageCard(task)
+	}
+
 	go h.runBotTask(run, task, prompt, req, false, false, 0)
 	return &task, nil
+}
+
+func shouldEmitTaskStageCard(task state.BotTask, managedDelivery bool) bool {
+	if strings.TrimSpace(task.ID) == "" || strings.TrimSpace(task.BotID) == "" {
+		return false
+	}
+	if managedDelivery {
+		return false
+	}
+	if strings.TrimSpace(task.RippleID) != "" || strings.TrimSpace(task.ReplyToBotID) != "" {
+		return false
+	}
+	if task.Kind != state.TaskKindWorker && task.Kind != state.TaskKindDesktop {
+		return false
+	}
+	if task.Delivery == state.TaskDeliverySilent {
+		return false
+	}
+	return true
+}
+
+func (h *Hub) appendTaskStageCard(task state.BotTask) {
+	ref := TaskStageRef(task)
+	if ref == nil {
+		return
+	}
+	sessID, turn := h.currentMessageTurnContext(task.BotID)
+	h.appendMessage(state.ChatMessage{
+		BotID:     task.BotID,
+		SessionID: sessID,
+		Turn:      turn,
+		Role:      "stage",
+		From:      "stage",
+		Text:      ref.Title,
+		Stage:     ref,
+	})
 }
 
 func (h *Hub) AcquireTaskOp(taskID, op string, requireNotRunning bool) (func(), error) {

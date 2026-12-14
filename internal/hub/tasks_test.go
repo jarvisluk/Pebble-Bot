@@ -278,11 +278,14 @@ func TestBotTaskDeliveriesWakeReceiptSilentAndHopGuard(t *testing.T) {
 		t.Fatal(err)
 	}
 	msgs, _ := h.Messages("ops", 20)
-	if len(msgs) != 1 || !strings.HasPrefix(msgs[0].From, "task:") || msgs[0].Text != "result:receipt-job" {
+	if len(msgs) != 2 || msgs[0].Role != "stage" || msgs[0].Stage == nil || msgs[0].Stage.Kind != "task" || msgs[0].Stage.TaskID != rTask.ID || msgs[0].Stage.Title != "Disk Audit" {
+		t.Fatalf("expected stage anchor before receipt on timeline, got %+v", msgs)
+	}
+	if !strings.HasPrefix(msgs[1].From, "task:") || msgs[1].Text != "result:receipt-job" {
 		t.Fatalf("expected receipt message on timeline, got %+v", msgs)
 	}
-	if msgs[0].Stage == nil || msgs[0].Stage.Kind != "task" || msgs[0].Stage.TaskID != rTask.ID || msgs[0].Stage.Title != "Disk Audit" {
-		t.Fatalf("expected receipt message to carry task stage ref, got %+v", msgs[0].Stage)
+	if msgs[1].Stage == nil || msgs[1].Stage.Kind != "task" || msgs[1].Stage.TaskID != rTask.ID || msgs[1].Stage.Title != "Disk Audit" {
+		t.Fatalf("expected receipt message to carry task stage ref, got %+v", msgs[1].Stage)
 	}
 	if _, ok := store.Get("ops"); ok {
 		t.Fatal("receipt delivery must not wake main session")
@@ -806,4 +809,155 @@ func TestExecuteBotTaskTurnTransientRetryAndSafetyGuards(t *testing.T) {
 			t.Fatalf("expected 1 attempt before cancel during backoff, got %d", got)
 		}
 	})
+}
+
+func TestBotTaskStageAnchorOnSpawnAndActiveTurn(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	th := &taskTestHarness{
+		kind: "stageanchorfake",
+		fn: func(_ context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+			return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "s_task", Text: "ok:" + opts.Prompt}, nil
+		},
+	}
+	h, store := newTaskTestHub(t, th, nil)
+
+	h.lanesMu.RLock()
+	lane := h.lanes["ops"]
+	h.lanesMu.RUnlock()
+	lane.turnMu.Lock()
+	lane.activeSessionID = "sess_active"
+	lane.activeTurn = 7
+	lane.turnMu.Unlock()
+
+	workerTk, err := h.SpawnTask(ctx, TaskSpawnRequest{
+		BotID:    "ops",
+		Title:    "Refactor timeline",
+		Prompt:   "work",
+		Delivery: state.TaskDeliveryWake,
+	})
+	if err != nil {
+		t.Fatalf("SpawnTask worker: %v", err)
+	}
+	deskTk, err := h.SpawnTask(ctx, TaskSpawnRequest{
+		BotID:    "ops",
+		Kind:     state.TaskKindDesktop,
+		Title:    "Async desktop check",
+		Prompt:   "desktop",
+		Delivery: state.TaskDeliveryReceipt,
+	})
+	if err != nil {
+		t.Fatalf("SpawnTask desktop: %v", err)
+	}
+
+	routineTk, err := h.SpawnTask(ctx, TaskSpawnRequest{
+		BotID:    "ops",
+		Kind:     state.TaskKindRoutine,
+		Title:    "Hourly check",
+		Prompt:   "routine",
+		Delivery: state.TaskDeliveryReceipt,
+	})
+	if err != nil {
+		t.Fatalf("SpawnTask routine: %v", err)
+	}
+	managedDeskTk, err := h.SpawnTask(ctx, TaskSpawnRequest{
+		BotID:           "ops",
+		Kind:            state.TaskKindDesktop,
+		Title:           "Sync desktop",
+		Prompt:          "sync-desktop",
+		Delivery:        state.TaskDeliveryReceipt,
+		ManagedDelivery: true,
+	})
+	if err != nil {
+		t.Fatalf("SpawnTask managed desktop: %v", err)
+	}
+	silentTk, err := h.SpawnTask(ctx, TaskSpawnRequest{
+		BotID:    "ops",
+		Title:    "Quiet job",
+		Prompt:   "silent",
+		Delivery: state.TaskDeliverySilent,
+	})
+	if err != nil {
+		t.Fatalf("SpawnTask silent: %v", err)
+	}
+	replyTk, err := h.SpawnTask(ctx, TaskSpawnRequest{
+		BotID:         "ops",
+		Title:         "Collab reply",
+		Prompt:        "collab",
+		Delivery:      state.TaskDeliveryReceipt,
+		ReplyToBotID:  "other",
+		ReplyDelivery: state.TaskReplyDeliveryRecord,
+	})
+	if err != nil {
+		t.Fatalf("SpawnTask replyToBot: %v", err)
+	}
+
+	rp, err := store.CreateRipple(state.Ripple{
+		ID:        "rip_anchor_1",
+		BotID:     "ops",
+		Title:     "Ripple",
+		Goal:      "goal",
+		Status:    state.RippleStatusActive,
+		CreatedAt: time.Now().UTC().Format(time.RFC3339Nano),
+	})
+	if err != nil {
+		t.Fatalf("CreateRipple: %v", err)
+	}
+	rippleMemberTk, err := h.SpawnTask(ctx, TaskSpawnRequest{
+		BotID:    "ops",
+		Title:    "Ripple worker",
+		Prompt:   "member",
+		RippleID: rp.ID,
+		Delivery: state.TaskDeliveryWake,
+	})
+	if err != nil {
+		t.Fatalf("SpawnTask ripple member: %v", err)
+	}
+
+	for _, id := range []string{workerTk.ID, deskTk.ID, routineTk.ID, managedDeskTk.ID, silentTk.ID, replyTk.ID, rippleMemberTk.ID} {
+		if _, err := h.WaitTask(ctx, id); err != nil {
+			t.Fatalf("WaitTask(%s): %v", id, err)
+		}
+	}
+
+	if got := h.getBotLatestStage("ops"); got != nil {
+		t.Fatalf("SpawnTask stage anchor must not overwrite LatestStage, got %+v", got)
+	}
+
+	msgs, err := h.Messages("ops", 50)
+	if err != nil {
+		t.Fatalf("Messages: %v", err)
+	}
+	stageByTask := map[string]state.ChatMessage{}
+	for _, m := range msgs {
+		if m.Role == "stage" && m.Stage != nil && m.Stage.Kind == "task" {
+			stageByTask[m.Stage.TaskID] = m
+		}
+	}
+	if len(stageByTask) != 2 {
+		t.Fatalf("expected exactly 2 task stage anchors (worker + async desktop), got %d: %+v", len(stageByTask), stageByTask)
+	}
+	for _, want := range []struct {
+		id    string
+		title string
+	}{
+		{workerTk.ID, "Refactor timeline"},
+		{deskTk.ID, "Async desktop check"},
+	} {
+		m, ok := stageByTask[want.id]
+		if !ok {
+			t.Fatalf("missing stage anchor for %s", want.id)
+		}
+		if m.SessionID != "sess_active" || m.Turn != 7 {
+			t.Fatalf("stage anchor for %s expected session=sess_active turn=7, got session=%q turn=%d", want.id, m.SessionID, m.Turn)
+		}
+		if m.Stage.Title != want.title || m.Stage.Subtitle != state.TaskStatusQueued {
+			t.Fatalf("unexpected stage ref for %s: %+v", want.id, m.Stage)
+		}
+	}
+	for _, excluded := range []string{routineTk.ID, managedDeskTk.ID, silentTk.ID, replyTk.ID, rippleMemberTk.ID} {
+		if _, found := stageByTask[excluded]; found {
+			t.Fatalf("did not expect stage anchor for %s", excluded)
+		}
+	}
 }

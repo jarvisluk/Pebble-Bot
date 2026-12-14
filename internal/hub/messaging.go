@@ -207,6 +207,29 @@ func (h *Hub) leaveSyncCall(fromBotID, toBotID string) {
 	h.hopsMu.Unlock()
 }
 
+func (h *Hub) currentMessageTurnContext(botID string) (string, int) {
+	var (
+		sessID string
+		turn   int
+	)
+	h.lanesMu.RLock()
+	lane := h.lanes[botID]
+	h.lanesMu.RUnlock()
+	if lane != nil {
+		lane.turnMu.Lock()
+		sessID = lane.activeSessionID
+		turn = lane.activeTurn
+		lane.turnMu.Unlock()
+	}
+	if sessID == "" && h.store != nil {
+		if rec, ok := h.store.Get(botID); ok {
+			sessID = rec.ID
+			turn = rec.TurnCount
+		}
+	}
+	return sessID, turn
+}
+
 func (h *Hub) appendMessage(msg state.ChatMessage) state.ChatMessage {
 	if strings.TrimSpace(msg.OriginHost) == "" {
 		msg.OriginHost = h.HostID()

@@ -267,6 +267,11 @@ func TestOpenBotStageTask(t *testing.T) {
 		t.Fatalf("expected error opening another bot's task on stage")
 	}
 
+	h.lanes["helper"].turnMu.Lock()
+	h.lanes["helper"].activeSessionID = "sess_stage"
+	h.lanes["helper"].activeTurn = 4
+	h.lanes["helper"].turnMu.Unlock()
+
 	out, err := h.OpenBotStage("helper", StageOpenPayload{
 		Kind:   "task",
 		TaskID: "tsk_alpha",
@@ -292,5 +297,8 @@ func TestOpenBotStageTask(t *testing.T) {
 	msgs, err := store.ListMessages("helper", 10)
 	if err != nil || len(msgs) != 1 || msgs[0].Stage == nil || msgs[0].Stage.TaskID != "tsk_alpha" {
 		t.Fatalf("expected stage jump card message with taskId, got %+v err=%v", msgs, err)
+	}
+	if msgs[0].SessionID != "sess_stage" || msgs[0].Turn != 4 {
+		t.Fatalf("expected stage message to inherit active session/turn, got session=%q turn=%d", msgs[0].SessionID, msgs[0].Turn)
 	}
 }

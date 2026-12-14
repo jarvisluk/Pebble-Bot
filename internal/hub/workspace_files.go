@@ -750,8 +750,11 @@ func (h *Hub) OpenBotStage(botID string, req StageOpenPayload) (*StageOpenPayloa
 		if fallbackText == "" {
 			fallbackText = out.Kind
 		}
+		sessID, turn := h.currentMessageTurnContext(botID)
 		h.appendMessage(state.ChatMessage{
 			BotID:     botID,
+			SessionID: sessID,
+			Turn:      turn,
 			Role:      "stage",
 			From:      "stage",
 			Text:      fallbackText,
