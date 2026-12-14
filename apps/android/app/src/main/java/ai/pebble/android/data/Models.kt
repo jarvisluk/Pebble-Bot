@@ -755,6 +755,14 @@ data class HarnessInstallInfo(
 )
 
 @Serializable
+data class HarnessPeerRef(
+    val id: String,
+    val name: String,
+    val isSelf: Boolean = false,
+    val online: Boolean = false,
+)
+
+@Serializable
 data class HarnessInfo(
     val id: String,
     val label: String? = null,
@@ -771,13 +779,40 @@ data class HarnessInfo(
     val install: HarnessInstallInfo? = null,
     val permissions: PermissionCapabilities? = null,
     val permissionCapabilities: PermissionCapabilities? = null,
+    val meshReadyPeers: List<HarnessPeerRef>? = null,
+    val meshInstalledPeers: List<HarnessPeerRef>? = null,
 ) {
     val title: String get() = if (label.isNullOrEmpty()) id else label
+    val isAvailableInMesh: Boolean
+        get() = installed == true || !meshInstalledPeers.isNullOrEmpty()
     val supportedModes: List<String>
         get() = normalizeSupportedPermissionModes(permissions?.modes ?: permissionCapabilities?.modes)
     val supportsNativeSandbox: Boolean
         get() = permissions?.supportsNativeSandbox == true || permissionCapabilities?.supportsNativeSandbox == true
 }
+
+@Serializable
+data class PeerHarnessesResponse(
+    val peerId: String = "",
+    val harnesses: List<HarnessInfo> = emptyList(),
+)
+
+@Serializable
+data class PeerHarnessInstallResult(
+    val peerId: String,
+    val peerName: String,
+    val isSelf: Boolean = false,
+    val online: Boolean = false,
+    val state: String,
+    val error: String? = null,
+    val logs: List<String>? = null,
+)
+
+@Serializable
+data class BatchHarnessInstallStatus(
+    val target: String,
+    val results: List<PeerHarnessInstallResult> = emptyList(),
+)
 
 @Serializable
 data class SetupTaskStatus(

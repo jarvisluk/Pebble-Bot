@@ -1669,6 +1669,11 @@ export default function App() {
             onReloadBots={loadBots}
             onLoadModels={loadModels}
             onResetModels={resetModels}
+            onSelectTab={(nextTab) => {
+              confirmLeaveSettingsThen(() => {
+                setSettingsTab(nextTab);
+              }, true);
+            }}
             onOpenDesktopTarget={(target) => {
               const resolved = target || 'local';
               setView('chat');

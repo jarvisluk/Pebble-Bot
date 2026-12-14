@@ -240,17 +240,55 @@ internal suspend fun PebbleStore.saveSharedUserMdImpl(content: String) {
     settings = api.call("/api/settings", method = "PUT", body = mapOf("sharedUserMd" to content))
 }
 
-internal suspend fun PebbleStore.startHarnessInstallImpl(harness: String): SetupTaskStatus =
-    api.call("/api/harnesses/${encodeURIComponent(harness)}/install", method = "POST", body = emptyMap())
+internal suspend fun PebbleStore.loadPeerHarnessesImpl(
+    peerId: String? = null,
+    fresh: Boolean = false,
+): PeerHarnessesResponse {
+    val parts = buildList {
+        if (!peerId.isNullOrBlank()) add("peerId=${encodeURIComponent(peerId)}")
+        if (fresh) add("fresh=1")
+    }
+    val q = if (parts.isEmpty()) "" else "?" + parts.joinToString("&")
+    return api.call("/api/harnesses$q")
+}
 
-internal suspend fun PebbleStore.getHarnessInstallStatusImpl(harness: String): SetupTaskStatus =
-    api.call("/api/harnesses/${encodeURIComponent(harness)}/install")
+internal suspend fun PebbleStore.startHarnessInstallImpl(
+    harness: String,
+    peerId: String? = null,
+): SetupTaskStatus {
+    val q = if (!peerId.isNullOrBlank()) "?peerId=${encodeURIComponent(peerId)}" else ""
+    return api.call("/api/harnesses/${encodeURIComponent(harness)}/install$q", method = "POST", body = emptyMap())
+}
 
-internal suspend fun PebbleStore.startHarnessLoginImpl(harness: String): SetupTaskStatus =
-    api.call("/api/harnesses/${encodeURIComponent(harness)}/login", method = "POST", body = emptyMap())
+internal suspend fun PebbleStore.getHarnessInstallStatusImpl(
+    harness: String,
+    peerId: String? = null,
+): SetupTaskStatus {
+    val q = if (!peerId.isNullOrBlank()) "?peerId=${encodeURIComponent(peerId)}" else ""
+    return api.call("/api/harnesses/${encodeURIComponent(harness)}/install$q")
+}
 
-internal suspend fun PebbleStore.getHarnessLoginStatusImpl(harness: String): SetupTaskStatus =
-    api.call("/api/harnesses/${encodeURIComponent(harness)}/login")
+internal suspend fun PebbleStore.startHarnessInstallAllImpl(harness: String): BatchHarnessInstallStatus =
+    api.call("/api/harnesses/${encodeURIComponent(harness)}/install-all", method = "POST", body = emptyMap())
+
+internal suspend fun PebbleStore.getHarnessInstallAllStatusImpl(harness: String): BatchHarnessInstallStatus =
+    api.call("/api/harnesses/${encodeURIComponent(harness)}/install-all")
+
+internal suspend fun PebbleStore.startHarnessLoginImpl(
+    harness: String,
+    peerId: String? = null,
+): SetupTaskStatus {
+    val q = if (!peerId.isNullOrBlank()) "?peerId=${encodeURIComponent(peerId)}" else ""
+    return api.call("/api/harnesses/${encodeURIComponent(harness)}/login$q", method = "POST", body = emptyMap())
+}
+
+internal suspend fun PebbleStore.getHarnessLoginStatusImpl(
+    harness: String,
+    peerId: String? = null,
+): SetupTaskStatus {
+    val q = if (!peerId.isNullOrBlank()) "?peerId=${encodeURIComponent(peerId)}" else ""
+    return api.call("/api/harnesses/${encodeURIComponent(harness)}/login$q")
+}
 
 internal suspend fun PebbleStore.setDesktopWorkerImpl(harness: String, model: String) {
     settings = api.call(

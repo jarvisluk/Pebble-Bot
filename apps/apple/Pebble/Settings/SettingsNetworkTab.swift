@@ -24,6 +24,8 @@ struct SettingsNetworkTab: View {
     @State private var busy = ""
     @State private var copyFeedbackSeq = 0
     @State private var selectionFeedbackSeq = 0
+    @State private var meshPeers: [MeshPeerItem] = []
+    @State private var harnessScope = "all"
     @ScaledMetric(relativeTo: .caption) private var dotSize: CGFloat = 8
 
     private var hostColor: Color {
@@ -104,7 +106,22 @@ struct SettingsNetworkTab: View {
     }
 
     var body: some View {
-        DevicesMatrixCard(saved: $saved, error: $error)
+        DevicesMatrixCard(
+            saved: $saved,
+            error: $error,
+            onPeersUpdated: { peers in
+                meshPeers = peers
+            },
+            onManageHarnesses: { peerId in
+                harnessScope = peerId
+            }
+        )
+        DeviceHarnessesSection(
+            peers: meshPeers,
+            selectedScope: $harnessScope,
+            saved: $saved,
+            error: $error
+        )
         connectionOrManagedSection
         tailcatPairingSection
         hostTailscaleSection

@@ -24,21 +24,11 @@ struct SettingsModelsTab: View {
     @State private var drafts: [String: BotDraft] = [:]
     @State private var touchedBots: Set<String> = []
 
-    @State var moreEnginesOpen = false
-    @State var expandedInstall: Set<String> = []
-    @State var installTasks: [String: SetupTaskStatus] = [:]
-    @State var loginTasks: [String: SetupTaskStatus] = [:]
-    @State var pollTasks: [String: Task<Void, Never>] = [:]
-    @State var copiedKey = ""
-    @State var busy = ""
-    @State var copyFeedbackSeq = 0
     @State private var saveFeedbackSeq = 0
     @State private var selectionFeedbackSeq = 0
-    @ScaledMetric(relativeTo: .caption) var engineDotSize: CGFloat = 7
 
     var harnesses: [HarnessInfo] { settingsHarnessList(from: hub) }
     var installedHarnesses: [HarnessInfo] { installedHarnessList(from: hub) }
-    var uninstalledHarnesses: [HarnessInfo] { harnesses.filter { $0.installed != true } }
 
     private var baseDefaultHarness: String {
         if let dh = hub.settings?.defaultHarness, !dh.isEmpty { return dh }
@@ -84,7 +74,7 @@ struct SettingsModelsTab: View {
     var body: some View {
         defaultsSection
         botModelsSection
-        enginesSection
+        enginesOverviewSection
             .task(id: hub.isConnected) {
                 guard hub.isConnected else { return }
                 _ = try? await hub.loadSettings()
@@ -100,8 +90,6 @@ struct SettingsModelsTab: View {
                 registerHandlers()
             }
             .onDisappear {
-                for (_, t) in pollTasks { t.cancel() }
-                pollTasks.removeAll()
                 router.clearSettingsHandlers(for: .models)
             }
             .onChange(of: dirty) { _, v in
@@ -117,9 +105,33 @@ struct SettingsModelsTab: View {
             .onChange(of: hub.settings?.defaultModels) { _, _ in sync() }
             .onChange(of: hub.settings?.harnesses) { _, _ in sync() }
             .onChange(of: botSnapshotKeys) { _, _ in syncDrafts() }
-            .sensoryFeedback(.success, trigger: copyFeedbackSeq)
             .sensoryFeedback(.success, trigger: saveFeedbackSeq)
             .sensoryFeedback(.selection, trigger: selectionFeedbackSeq)
+    }
+
+    private var enginesOverviewSection: some View {
+        Section {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(
+                    installedHarnesses.isEmpty
+                        ? hub.t("engineNoInstalled")
+                        : installedHarnesses.map(\.title).joined(separator: " · ")
+                )
+                .font(AppFont.font(.body, weight: .semibold))
+                Text(hub.t("engineMeshOverviewIntro"))
+                    .font(AppFont.font(.caption))
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.vertical, 2)
+
+            Button {
+                router.selectSettingsTab(.remote)
+            } label: {
+                Label(hub.t("engineManageInDevices"), systemImage: "server.rack")
+            }
+        } header: {
+            Text(hub.t("enginesTitle"))
+        }
     }
 
     private var defaultsSection: some View {
@@ -375,20 +387,6 @@ struct SettingsModelsTab: View {
                     _ = try? await hub.loadModels(id, force: force)
                 }
             }
-        }
-    }
-
-    func run(_ key: String, _ fail: String, _ op: @escaping () async throws -> String?) {
-        error = ""
-        saved = ""
-        busy = key
-        Task {
-            do {
-                if let msg = try await op() { saved = msg }
-            } catch {
-                self.error = errText(error, hub.t(fail))
-            }
-            busy = ""
         }
     }
 }

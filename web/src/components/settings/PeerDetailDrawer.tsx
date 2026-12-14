@@ -18,6 +18,7 @@ interface PeerDetailDrawerProps {
   onMoveAutoPeer: (peerId: string, dir: -1 | 1) => void;
   onChangeScheduleMode: (peerId: string, mode: 'auto' | 'on_demand') => void;
   onOpenDesktopTarget: (target: string) => void;
+  onManageHarnesses?: (peerId: string) => void;
   onPullUpdate: (peer: MeshPeerView) => void;
   onRemovePeer: (peer: MeshPeerView) => void;
   isNewerVersion: (candidate?: string, current?: string) => boolean;
@@ -48,6 +49,7 @@ export const PeerDetailDrawer: React.FC<PeerDetailDrawerProps> = ({
   onMoveAutoPeer,
   onChangeScheduleMode,
   onOpenDesktopTarget,
+  onManageHarnesses,
   onPullUpdate,
   onRemovePeer,
   isNewerVersion,
@@ -234,6 +236,19 @@ export const PeerDetailDrawer: React.FC<PeerDetailDrawerProps> = ({
           )}
 
           <div className="dev-drawer-acts">
+            {peer.scheduleMode !== 'client_only' && onManageHarnesses && (
+              <button
+                type="button"
+                className="btn"
+                onClick={() => {
+                  const pid = peer.id;
+                  onClose();
+                  onManageHarnesses(pid);
+                }}
+              >
+                {t('engineManageThisDevice')}
+              </button>
+            )}
             {canOpenDesktop && peer.desktopTarget && (
               <button
                 type="button"

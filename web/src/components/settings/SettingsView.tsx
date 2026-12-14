@@ -13,6 +13,7 @@ import type {
   UpdateStatus,
 } from '../../types';
 import { api } from '../../lib/api';
+import { isHarnessAvailableInMesh } from '../../lib/harnesses';
 import { translate } from '../../lib/i18n';
 import type { ViewDir, ViewState } from '../../lib/useViewTransition';
 import { ContextTab, type ContextSubTab } from './ContextTab';
@@ -65,6 +66,7 @@ interface SettingsViewProps {
   onLoadModels: (harness: string, force?: boolean) => Promise<string[]>;
   onResetModels: () => void;
   onOpenDesktopTarget: (target: string) => void;
+  onSelectTab?: (tab: SettingsTab) => void;
   onInspectTask?: (botId: string, taskId: string) => void;
   onClusterJoined?: () => Promise<void> | void;
   onReopenUnbox: () => void;
@@ -113,6 +115,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onLoadModels,
   onResetModels,
   onOpenDesktopTarget,
+  onSelectTab,
   onInspectTask,
   onClusterJoined,
   onReopenUnbox,
@@ -181,7 +184,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const preloadAllModels = useCallback(
     (list: SettingsData['harnesses'] | undefined, force = false) => {
       for (const h of list || []) {
-        if (h.installed === true) void onLoadModels(h.id, force);
+        if (isHarnessAvailableInMesh(h)) void onLoadModels(h.id, force);
       }
     },
     [onLoadModels]
@@ -312,7 +315,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               onSettingsUpdated={onSettingsUpdated}
               onReloadBots={onReloadBots}
               onLoadModels={onLoadModels}
-              onResetModels={onResetModels}
+              onOpenDevicesTab={onSelectTab ? () => onSelectTab('remote') : undefined}
               onDirtyChange={setModelsDirty}
               onSavingChange={setModelsSaving}
               saveRef={modelsSaveRef}
@@ -403,6 +406,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               onToast={onToast}
               onConfirm={onConfirm}
               onSettingsUpdated={onSettingsUpdated}
+              onResetModels={onResetModels}
               onOpenDesktopTarget={onOpenDesktopTarget}
               onClusterJoined={onClusterJoined}
             />

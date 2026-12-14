@@ -310,7 +310,15 @@ func GetInstallStatus(target string) SetupTask {
 	return SetupTask{Target: target, Kind: "install", State: "idle"}
 }
 
+type LoginOptions struct {
+	NoOpenBrowser bool
+}
+
 func StartLogin(kind string) (SetupTask, error) {
+	return StartLoginWithOptions(kind, LoginOptions{})
+}
+
+func StartLoginWithOptions(kind string, opts LoginOptions) (SetupTask, error) {
 	argv, err := loginCommandForTarget(kind)
 	if err != nil {
 		return SetupTask{}, err
@@ -385,7 +393,7 @@ func StartLogin(kind string) (SetupTask, error) {
 							cur.task.LoginURL = u
 							cur.task.UpdatedAt = time.Now().UnixMilli()
 						}
-						shouldOpen = true
+						shouldOpen = !opts.NoOpenBrowser
 					}
 					setupMu.Unlock()
 					if shouldOpen {

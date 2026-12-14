@@ -905,10 +905,20 @@ class PebbleStore(context: Context) {
     suspend fun cancelCacheProbe(profileKey: String): Boolean = cancelCacheProbeImpl(profileKey)
     suspend fun deleteCacheProfile(profileKey: String): Boolean = deleteCacheProfileImpl(profileKey)
     suspend fun saveSharedUserMd(content: String) = saveSharedUserMdImpl(content)
-    suspend fun startHarnessInstall(harness: String) : SetupTaskStatus = startHarnessInstallImpl(harness)
-    suspend fun getHarnessInstallStatus(harness: String) : SetupTaskStatus = getHarnessInstallStatusImpl(harness)
-    suspend fun startHarnessLogin(harness: String) : SetupTaskStatus = startHarnessLoginImpl(harness)
-    suspend fun getHarnessLoginStatus(harness: String) : SetupTaskStatus = getHarnessLoginStatusImpl(harness)
+    suspend fun loadPeerHarnesses(peerId: String? = null, fresh: Boolean = false): PeerHarnessesResponse =
+        loadPeerHarnessesImpl(peerId, fresh)
+    suspend fun startHarnessInstall(harness: String, peerId: String? = null): SetupTaskStatus =
+        startHarnessInstallImpl(harness, peerId)
+    suspend fun getHarnessInstallStatus(harness: String, peerId: String? = null): SetupTaskStatus =
+        getHarnessInstallStatusImpl(harness, peerId)
+    suspend fun startHarnessInstallAll(harness: String): BatchHarnessInstallStatus =
+        startHarnessInstallAllImpl(harness)
+    suspend fun getHarnessInstallAllStatus(harness: String): BatchHarnessInstallStatus =
+        getHarnessInstallAllStatusImpl(harness)
+    suspend fun startHarnessLogin(harness: String, peerId: String? = null): SetupTaskStatus =
+        startHarnessLoginImpl(harness, peerId)
+    suspend fun getHarnessLoginStatus(harness: String, peerId: String? = null): SetupTaskStatus =
+        getHarnessLoginStatusImpl(harness, peerId)
     suspend fun setDesktopWorker(harness: String, model: String) = setDesktopWorkerImpl(harness, model)
     suspend fun updateDesktopSharing(
         allowPeerView: Boolean? = null,

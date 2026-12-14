@@ -262,3 +262,76 @@ echo "Visit https://auth.openai.com/device?code=LONGOK"
 		t.Fatal("StartLogin deadlocked on >128 KiB line before URL")
 	}
 }
+
+func TestStartLoginHeadlessDoesNotOpenBrowser(t *testing.T) {
+	fakeHome := t.TempDir()
+	t.Setenv("HOME", fakeHome)
+	t.Setenv("OPENAI_API_KEY", "")
+
+	origLookPath := lookPathFunc
+	origOpen := openBrowserFunc
+	origAuthCheck := runAuthCheckFunc
+	key := taskKey("codex", "login")
+	t.Cleanup(func() {
+		setupMu.Lock()
+		ent := setupTasks[key]
+		var (
+			cancel context.CancelFunc
+			done   <-chan struct{}
+		)
+		if ent != nil {
+			cancel = ent.cancel
+			done = ent.done
+		}
+		setupMu.Unlock()
+		if cancel != nil {
+			cancel()
+		}
+		if done != nil {
+			<-done
+		}
+		setupMu.Lock()
+		delete(setupTasks, key)
+		setupMu.Unlock()
+		lookPathFunc = origLookPath
+		openBrowserFunc = origOpen
+		runAuthCheckFunc = origAuthCheck
+	})
+
+	mockCodex := filepath.Join(fakeHome, "codex-headless")
+	script := "#!/bin/sh\necho 'Open https://auth.openai.com/device?code=HEADLESS'\n"
+	if err := os.WriteFile(mockCodex, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	lookPathFunc = func(bin string) (string, error) {
+		if bin == "codex" {
+			return mockCodex, nil
+		}
+		return "", os.ErrNotExist
+	}
+	runAuthCheckFunc = func(context.Context, string, ...string) (int, string, error) {
+		return 1, "not logged in", os.ErrNotExist
+	}
+	browserOpened := false
+	openBrowserFunc = func(u string) error {
+		browserOpened = true
+		return nil
+	}
+
+	if _, err := StartLoginWithOptions("codex", LoginOptions{NoOpenBrowser: true}); err != nil {
+		t.Fatalf("StartLoginWithOptions failed: %v", err)
+	}
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		st := GetLoginStatus(context.Background(), "codex")
+		if st.LoginURL == "https://auth.openai.com/device?code=HEADLESS" && st.State != "running" {
+			if browserOpened {
+				t.Fatal("expected browser not to open when NoOpenBrowser is true")
+			}
+			return
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	t.Fatal("expected LoginURL to be captured in headless mode")
+}

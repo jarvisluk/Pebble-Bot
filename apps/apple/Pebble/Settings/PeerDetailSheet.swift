@@ -17,6 +17,7 @@ struct PeerDetailSheet: View {
     let onMoveAutoPeer: (String, Int) -> Void
     let onChangeScheduleMode: (String, String) -> Void
     let onOpenDesktopTarget: (String) -> Void
+    let onManageHarnesses: ((String) -> Void)?
     let onPullUpdate: (MeshPeerItem) -> Void
     let onRemovePeer: (MeshPeerItem) -> Void
 
@@ -203,10 +204,20 @@ struct PeerDetailSheet: View {
                 }
 
                 if canOpenDesktop
+                    || (peer.scheduleMode != "client_only" && onManageHarnesses != nil)
                     || (!peer.isSelf && peer.online && selfCanUpdate && !selfVersion.isEmpty && (peer.version?.isEmpty == false) && isSemVerNewer(peer.version!, than: selfVersion))
                     || (peer.canRemove == true)
                 {
                     Section {
+                        if peer.scheduleMode != "client_only", let onManageHarnesses {
+                            Button {
+                                onClose()
+                                onManageHarnesses(peer.id)
+                            } label: {
+                                Label(hub.t("engineManageThisDevice"), systemImage: "cpu")
+                            }
+                        }
+
                         if canOpenDesktop, let target = peer.desktopTarget {
                             Button {
                                 onClose()

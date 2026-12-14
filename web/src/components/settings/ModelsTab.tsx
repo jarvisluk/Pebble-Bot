@@ -1,18 +1,19 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import type {
   BotStatus,
-  HarnessInfo,
   PermissionMode,
   ResolvedLang,
   SettingsData,
-  SetupTaskStatus,
 } from '../../types';
 import { api } from '../../lib/api';
 import { ALL_PERMISSION_MODES, clampPermissionMode, resolveDefaultModel } from '../../lib/composerModel';
-import { harnessSelectionLabel, installedHarnesses as getInstalledHarnesses } from '../../lib/harnesses';
+import {
+  harnessSelectionLabel,
+  installedHarnesses as getInstalledHarnesses,
+  isHarnessAvailableInMesh,
+} from '../../lib/harnesses';
 import { translate } from '../../lib/i18n';
 import { BotAvatar } from '../BotAvatar';
-import { HarnessIcon } from '../HarnessIcon';
 import { ModelPickerField } from '../ModelPickerField';
 
 interface ModelsTabProps {
@@ -26,7 +27,7 @@ interface ModelsTabProps {
   onSettingsUpdated: (s: SettingsData) => void;
   onReloadBots: () => Promise<void>;
   onLoadModels: (harness: string, force?: boolean) => Promise<string[]>;
-  onResetModels: () => void;
+  onOpenDevicesTab?: () => void;
   onDirtyChange: (dirty: boolean) => void;
   onSavingChange: (saving: boolean) => void;
   saveRef: React.MutableRefObject<(() => Promise<boolean>) | null>;
@@ -44,7 +45,7 @@ export const ModelsTab: React.FC<ModelsTabProps> = ({
   onSettingsUpdated,
   onReloadBots,
   onLoadModels,
-  onResetModels,
+  onOpenDevicesTab,
   onDirtyChange,
   onSavingChange,
   saveRef,
@@ -64,31 +65,10 @@ export const ModelsTab: React.FC<ModelsTabProps> = ({
   const [touchedBots, setTouchedBots] = useState<Set<string>>(() => new Set());
   const [err, setErr] = useState('');
 
-  const [moreEnginesOpen, setMoreEnginesOpen] = useState(false);
-  const [expandedInstall, setExpandedInstall] = useState<Set<string>>(() => new Set());
-  const [installTasks, setInstallTasks] = useState<Record<string, SetupTaskStatus>>({});
-  const [loginTasks, setLoginTasks] = useState<Record<string, SetupTaskStatus>>({});
-  const [rechecking, setRechecking] = useState(false);
-  const [copiedKey, setCopiedKey] = useState('');
-
-  const pollTimersRef = useRef<Record<string, number>>({});
-  const mountedRef = useRef(true);
-
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-      for (const tid of Object.values(pollTimersRef.current)) {
-        window.clearTimeout(tid);
-      }
-      pollTimersRef.current = {};
-    };
-  }, []);
-
   const preloadAllModels = useCallback(
     (list: SettingsData['harnesses'] | undefined, force = false) => {
       for (const h of list || []) {
-        if (h.installed === true) void onLoadModels(h.id, force);
+        if (isHarnessAvailableInMesh(h)) void onLoadModels(h.id, force);
       }
     },
     [onLoadModels]
@@ -294,267 +274,7 @@ export const ModelsTab: React.FC<ModelsTabProps> = ({
     };
   }, [saveRef, resetRef, saveAll, resetDrafts]);
 
-  const recheckEnvironment = async () => {
-    setRechecking(true);
-    setErr('');
-    try {
-      const fresh = await api<SettingsData>('/api/settings?fresh=1');
-      onSettingsUpdated(fresh);
-      onResetModels();
-      preloadAllModels(fresh.harnesses, true);
-      onToast(t('ubRecheckDone'));
-    } catch (e) {
-      if (e instanceof Error && e.message !== 'unauthorized') setErr(e.message);
-    } finally {
-      setRechecking(false);
-    }
-  };
-
-  const pollHarnessLogin = async (id: string) => {
-    try {
-      const st = await api<SetupTaskStatus>(`/api/harnesses/${encodeURIComponent(id)}/login`);
-      if (!mountedRef.current) return;
-      setLoginTasks((prev) => ({ ...prev, [id]: st }));
-      if (st.authStatus === 'ready' || st.state === 'done') {
-        onResetModels();
-        const fresh = await api<SettingsData>('/api/settings?fresh=1');
-        onSettingsUpdated(fresh);
-        preloadAllModels(fresh.harnesses, true);
-        onToast(t('engineLoginConfirmed'));
-        return;
-      }
-      if (st.state === 'running') {
-        pollTimersRef.current[`login:${id}`] = window.setTimeout(() => void pollHarnessLogin(id), 1500);
-      } else if (st.state === 'error' && st.error) {
-        setErr(st.error);
-      }
-    } catch (e) {
-      if (e instanceof Error && e.message !== 'unauthorized') setErr(e.message);
-    }
-  };
-
-  const startHarnessLogin = async (id: string) => {
-    setErr('');
-    try {
-      const st = await api<SetupTaskStatus>(`/api/harnesses/${encodeURIComponent(id)}/login`, {
-        method: 'POST',
-      });
-      if (!mountedRef.current) return;
-      setLoginTasks((prev) => ({ ...prev, [id]: st }));
-      if (st.state === 'done' || st.authStatus === 'ready') {
-        onResetModels();
-        const fresh = await api<SettingsData>('/api/settings?fresh=1');
-        onSettingsUpdated(fresh);
-        onToast(t('engineLoginConfirmed'));
-        return;
-      }
-      if (st.state === 'running') {
-        if (pollTimersRef.current[`login:${id}`]) window.clearTimeout(pollTimersRef.current[`login:${id}`]);
-        pollTimersRef.current[`login:${id}`] = window.setTimeout(() => void pollHarnessLogin(id), 1200);
-      }
-    } catch (e) {
-      if (e instanceof Error && e.message !== 'unauthorized') setErr(e.message);
-    }
-  };
-
-  const pollHarnessInstall = async (id: string) => {
-    try {
-      const st = await api<SetupTaskStatus>(`/api/harnesses/${encodeURIComponent(id)}/install`);
-      if (!mountedRef.current) return;
-      setInstallTasks((prev) => ({ ...prev, [id]: st }));
-      if (st.state === 'running') {
-        pollTimersRef.current[`install:${id}`] = window.setTimeout(() => void pollHarnessInstall(id), 1200);
-        return;
-      }
-      if (st.state === 'done') {
-        onResetModels();
-        const fresh = await api<SettingsData>('/api/settings?fresh=1');
-        onSettingsUpdated(fresh);
-        preloadAllModels(fresh.harnesses, true);
-        const h = fresh.harnesses?.find((item) => item.id === id);
-        onToast(t('engineInstallDone', { label: h?.label || id }));
-        if (h?.requiresLogin && h.authStatus === 'needs_login') {
-          void startHarnessLogin(id);
-        }
-      } else if (st.state === 'error' && st.error) {
-        setExpandedInstall((prev) => new Set(prev).add(id));
-      }
-    } catch (e) {
-      if (e instanceof Error && e.message !== 'unauthorized') setErr(e.message);
-    }
-  };
-
-  const startHarnessInstall = async (id: string) => {
-    setErr('');
-    try {
-      const st = await api<SetupTaskStatus>(`/api/harnesses/${encodeURIComponent(id)}/install`, {
-        method: 'POST',
-      });
-      if (!mountedRef.current) return;
-      setInstallTasks((prev) => ({ ...prev, [id]: st }));
-      if (st.state === 'running') {
-        if (pollTimersRef.current[`install:${id}`]) window.clearTimeout(pollTimersRef.current[`install:${id}`]);
-        pollTimersRef.current[`install:${id}`] = window.setTimeout(() => void pollHarnessInstall(id), 1200);
-      } else if (st.state === 'done') {
-        onResetModels();
-        const fresh = await api<SettingsData>('/api/settings?fresh=1');
-        onSettingsUpdated(fresh);
-        const h = fresh.harnesses?.find((item) => item.id === id);
-        onToast(t('engineInstallDone', { label: h?.label || id }));
-        if (h?.requiresLogin && h.authStatus === 'needs_login') {
-          void startHarnessLogin(id);
-        }
-      } else if (st.state === 'error') {
-        setExpandedInstall((prev) => new Set(prev).add(id));
-      }
-    } catch (e) {
-      setExpandedInstall((prev) => new Set(prev).add(id));
-      if (e instanceof Error && e.message !== 'unauthorized') {
-        setInstallTasks((prev) => ({
-          ...prev,
-          [id]: { target: id, kind: 'install', state: 'error', error: e.message },
-        }));
-      }
-    }
-  };
-
-  const copyText = (text: string, key: string) => {
-    navigator.clipboard?.writeText(text).then(() => {
-      setCopiedKey(key);
-      setTimeout(() => setCopiedKey((cur) => (cur === key ? '' : cur)), 1200);
-    });
-  };
-
-  const harnesses = settings?.harnesses || [];
-  const installedHarnesses = harnesses.filter((h) => h.installed === true);
-  const uninstalledHarnesses = harnesses.filter((h) => h.installed !== true);
-
-  const renderInstalledEngine = (h: HarnessInfo) => {
-    const loginTask = loginTasks[h.id];
-    const loggingIn = loginTask?.state === 'running';
-    const needsLogin = h.authStatus === 'needs_login';
-    const authReady = h.authStatus === 'ready';
-    const loginErr = loginTask?.state === 'error' ? loginTask.error || '' : '';
-
-    return (
-      <div key={h.id} className="mp-native-item">
-        <div className="mp-hrow">
-          <div className="mp-hname-row">
-            <HarnessIcon id={h.id} />
-            <div className="mp-hname-meta">
-              <div className="mp-hname-badges">
-                <span className={`harness-dot${authReady ? ' ok' : needsLogin ? ' bad' : ''}`} />
-                <span className="nm">{h.label}</span>
-                {needsLogin && <span className="mp bad">{t('engineNeedsLogin')}</span>}
-              </div>
-              <small>{authReady ? t('engineReady') : h.id}</small>
-            </div>
-          </div>
-
-          {needsLogin && (
-            <div className="mp-hacts">
-              <button
-                type="button"
-                className="mp go"
-                disabled={loggingIn}
-                onClick={() => void startHarnessLogin(h.id)}
-              >
-                {loggingIn ? t('engineLoggingIn') : t('engineLoginBtn')}
-              </button>
-            </div>
-          )}
-        </div>
-
-        {needsLogin && (loggingIn || loginTask?.loginUrl || loginErr) && (
-          <div className="unbox-install">
-            {loginErr && <div className="msg-err">{loginErr}</div>}
-            <div className="row-inline row-wrap">
-              {loginTask?.loginUrl && (
-                <a href={loginTask.loginUrl} target="_blank" rel="noopener noreferrer" className="mp go">
-                  {t('engineOpenLogin')}
-                </a>
-              )}
-              <button type="button" className="mp" onClick={() => void pollHarnessLogin(h.id)}>
-                {t('engineCheckLogin')}
-              </button>
-            </div>
-          </div>
-        )}
-      </div>
-    );
-  };
-
-  const renderUninstalledEngine = (h: HarnessInfo) => {
-    const expanded = expandedInstall.has(h.id);
-    const instTask = installTasks[h.id];
-    const installing = instTask?.state === 'running';
-    const installErr = instTask?.state === 'error' ? instTask.error || t('ubInstallFailed') : '';
-    const lastLog = installing ? instTask?.logs?.[instTask.logs.length - 1] || t('engineInstalling') : '';
-    const rawCmd = (h.install?.command || '').trim();
-    const url = h.install?.url || '';
-    const isShellCmd = Boolean(rawCmd);
-    const cmdText = isShellCmd ? rawCmd : url ? t('engineManualHint', { name: h.label }) : '';
-    const descKey = `ubDesc_${h.id}`;
-    const descVal = t(descKey);
-    const sub = lastLog || (descVal !== descKey ? descVal : t('ubNotInstalled'));
-
-    const toggleExpand = () => {
-      setExpandedInstall((prev) => {
-        const next = new Set(prev);
-        if (next.has(h.id)) next.delete(h.id);
-        else next.add(h.id);
-        return next;
-      });
-    };
-
-    return (
-      <div key={h.id} className="engine-uninstalled-row">
-        <div className="engine-uninstalled-hd">
-          <div className="engine-uninstalled-main">
-            <HarnessIcon id={h.id} />
-            <div className="mp-hname-meta">
-              <span className="nm">{h.label}</span>
-              <small>{sub}</small>
-            </div>
-          </div>
-          {h.canAutoInstall ? (
-            <button
-              type="button"
-              className="mp go"
-              disabled={installing}
-              onClick={() => void startHarnessInstall(h.id)}
-            >
-              {installing ? t('engineInstalling') : t('engineInstallBtn')}
-            </button>
-          ) : (
-            <button type="button" className="mp" onClick={toggleExpand}>
-              {expanded ? t('collapse') : t('engineManualInstall')}
-            </button>
-          )}
-        </div>
-        {(expanded || installErr) && (
-          <div className="unbox-install">
-            {installErr && <div className="msg-err">{installErr}</div>}
-            {cmdText && (
-              <div className="cmd">
-                <code>{cmdText}</code>
-                {isShellCmd && (
-                  <button type="button" onClick={() => copyText(rawCmd, `eng-inst-${h.id}`)}>
-                    {copiedKey === `eng-inst-${h.id}` ? t('copied') : t('copy')}
-                  </button>
-                )}
-              </div>
-            )}
-            {url && (
-              <a href={url} target="_blank" rel="noopener noreferrer">
-                {t('engineViewDocs')}
-              </a>
-            )}
-          </div>
-        )}
-      </div>
-    );
-  };
+  const installedHarnesses = getInstalledHarnesses(settings);
 
   return (
     <div id="sTabModels" className="tab-pane tab-anim">
@@ -737,47 +457,29 @@ export const ModelsTab: React.FC<ModelsTabProps> = ({
       <div className="set-group">
         <div className="set-group-hd">
           <h2>{t('enginesTitle')}</h2>
-          <button
-            type="button"
-            id="sEnginesRecheck"
-            className="mp"
-            disabled={rechecking}
-            onClick={() => void recheckEnvironment()}
-          >
-            {rechecking ? t('loading') : t('enginesRecheck')}
-          </button>
         </div>
-        <section id="sEnginesCard" className="set-card">
-          <div id="sEnginesInstalled">
-            {installedHarnesses.length === 0 ? (
-              <div className="set-card-desc">{t('engineNoInstalled')}</div>
-            ) : (
-              <div className="harness-group-list">
-                {installedHarnesses.map(renderInstalledEngine)}
+        <section className="set-card">
+          <div className="models-engines-summary">
+            <div className="models-engines-copy">
+              <div className="nm">
+                {installedHarnesses.length > 0
+                  ? installedHarnesses.map((h) => h.label).join(' · ')
+                  : t('engineNoInstalled')}
               </div>
-            )}
-          </div>
-          {uninstalledHarnesses.length > 0 && (
-            <>
+              <p className="set-card-desc">{t('engineMeshOverviewIntro')}</p>
+            </div>
+            {onOpenDevicesTab && (
               <button
                 type="button"
-                id="sEnginesMoreToggle"
-                className="link-btn engine-more-btn"
-                onClick={() => setMoreEnginesOpen((v) => !v)}
+                id="sOpenDeviceHarnesses"
+                className="mp"
+                onClick={onOpenDevicesTab}
               >
-                {moreEnginesOpen
-                  ? t('collapse')
-                  : t('enginesMoreAvailable', { n: uninstalledHarnesses.length })}
+                {t('engineManageInDevices')}
               </button>
-              {moreEnginesOpen && (
-                <div id="sEnginesAvailable" className="stack6">
-                  {uninstalledHarnesses.map(renderUninstalledEngine)}
-                </div>
-              )}
-            </>
-          )}
+            )}
+          </div>
         </section>
-        <p className="set-group-ft">{t('enginesIntro')}</p>
       </div>
 
       {err && (

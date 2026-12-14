@@ -461,6 +461,13 @@ export interface ChatMessage {
   botReadAt?: string;
 }
 
+export interface HarnessPeerRef {
+  id: string;
+  name: string;
+  isSelf?: boolean;
+  online: boolean;
+}
+
 export interface HarnessInfo {
   id: string;
   label: string;
@@ -480,6 +487,28 @@ export interface HarnessInfo {
     command?: string;
     url?: string;
   };
+  meshReadyPeers?: HarnessPeerRef[];
+  meshInstalledPeers?: HarnessPeerRef[];
+}
+
+export interface PeerHarnessesResponse {
+  peerId: string;
+  harnesses: HarnessInfo[];
+}
+
+export interface PeerHarnessInstallResult {
+  peerId: string;
+  peerName: string;
+  isSelf?: boolean;
+  online: boolean;
+  state: 'running' | 'done' | 'already_installed' | 'error' | 'offline' | 'unsupported' | 'idle' | string;
+  error?: string;
+  logs?: string[];
+}
+
+export interface BatchHarnessInstallStatus {
+  target: string;
+  results: PeerHarnessInstallResult[];
 }
 
 export interface SetupTaskStatus {
