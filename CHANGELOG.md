@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.2.62] - 2026-12-14
+
+### Features
+- **memory**: enable daily Dream consolidation by default (`2ff649aa`)
+- **macos**: redesign menu bar as native bot launcher with visibility toggle and safe failover state (`b99009f0`)
+- **ui**: simplify Ripple stage view to single-page overview across Web, Apple, and Android (`b711b760`)
+- **hub**: add detached runner-daemon reattach and crash auto-recovery (`a606bffa`)
+
+### Bug Fixes
+- **hub**: anchor standalone sub-bot stage cards in chat timeline (`e4c87626`)
+- **harness**: guard per-step usage and warm cache hit evaluation across harnesses (`66add683`)
+- **context**: capture ACP per-step usage and measure cold start from first step (`aa041c36`)
+- **hub**: recover prior prose when trailing NO_REPLY follows async wakeup (`8a8bc0ce`)
+- **chat**: prevent horizontal scroll overflow and high-frequency streaming lag on Apple and Web (`68281904`)
+
+### Performance
+- **apple**: eliminate iOS/macOS attachment picker drops, lag, and main-thread stalls (`b6c5bbd8`)
+
+### Refactoring
+- **ripple**: shift to coordinator-driven one-shot workers and on-demand review (`4d205df1`)
+
 ## [v0.2.52] - 2026-12-14
 
 ### Features
