@@ -844,8 +844,7 @@ final class Router {
 
     func openQuickDesktop(hub: HubStore) {
         if let firstTakeover = hub.takeovers.first {
-            let rawTarget = (firstTakeover.target ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            openStandaloneDesktop(target: rawTarget.isEmpty ? "local" : rawTarget)
+            openStandaloneDesktop(target: StageStateOps.resolveTakeoverTarget(takeover: firstTakeover))
             return
         }
         let targets = hub.desktopTargets

@@ -1213,7 +1213,7 @@ internal fun StageTaskView(
 
                     if (matchingTakeover != null) {
                         val reasonText = matchingTakeover.reason.orEmpty().trim()
-                        val targetText = matchingTakeover.target.orEmpty().trim()
+                        val targetText = StageStateOps.resolveTakeoverTarget(matchingTakeover, task)
                         val cardShape = RoundedCornerShape(16.dp)
                         Column(
                             modifier = Modifier
@@ -1263,7 +1263,7 @@ internal fun StageTaskView(
                             )
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 OutlinedButton(
-                                    onClick = { onOpenDesktop(matchingTakeover.target ?: task?.deviceId ?: "local") },
+                                    onClick = { onOpenDesktop(StageStateOps.resolveTakeoverTarget(matchingTakeover, task)) },
                                 ) {
                                     Text(store.t("taskOpenTakeover"), color = p.text, fontSize = PebbleFont.secondary)
                                 }

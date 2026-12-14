@@ -6,6 +6,7 @@ import ai.pebble.android.data.StageKind
 import ai.pebble.android.data.StageOpenEvent
 import ai.pebble.android.data.StageRef
 import ai.pebble.android.data.StageTab
+import ai.pebble.android.data.TakeoverRequest
 import ai.pebble.android.ui.theme.PebbleIcons
 import java.util.UUID
 
@@ -95,6 +96,20 @@ object StageStateOps {
             target = dest,
             closable = true,
         )
+    }
+
+    fun resolveTakeoverTarget(takeover: TakeoverRequest?, task: BotTask? = null): String {
+        val candidates = listOf(
+            takeover?.target,
+            takeover?.deviceId,
+            task?.placement?.targetDeviceId,
+            task?.deviceId,
+        )
+        for (raw in candidates) {
+            val trimmed = raw.orEmpty().trim()
+            if (trimmed.isNotEmpty()) return trimmed
+        }
+        return "local"
     }
 
     fun taskTab(task: BotTask): StageTab {

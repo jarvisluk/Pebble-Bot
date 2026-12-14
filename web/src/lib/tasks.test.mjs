@@ -13,6 +13,7 @@ import {
   isTaskTerminal,
   isTaskWaiting,
   resolveRemoteDeviceName,
+  resolveTakeoverTarget,
   subBotHeaderSummary,
   taskDisplayTitle,
   taskElapsedMs,
@@ -347,4 +348,29 @@ test('upsertTaskList preserves existing placement when subsequent update omits p
   assert.equal(updated[0].status, 'completed');
   assert.equal(updated[0].placement?.mode, 'split_git_sync');
   assert.equal(updated[0].placement?.agentHostName, 'Mac Studio');
+});
+
+test('resolveTakeoverTarget prefers takeover target/deviceId and split placement targetDeviceId over brain deviceId', () => {
+  const splitTask = {
+    deviceId: 'predator-a0c1',
+    placement: {
+      mode: 'split_remote_tools',
+      agentHostId: 'predator-a0c1',
+      targetDeviceId: 'luks-macbook-pro',
+    },
+  };
+  assert.equal(
+    resolveTakeoverTarget({ target: 'luks-macbook-pro', deviceId: 'predator-a0c1' }, splitTask),
+    'luks-macbook-pro'
+  );
+  assert.equal(
+    resolveTakeoverTarget({ target: '  ', deviceId: 'luks-macbook-pro' }, splitTask),
+    'luks-macbook-pro'
+  );
+  assert.equal(
+    resolveTakeoverTarget({ target: '', deviceId: undefined }, splitTask),
+    'luks-macbook-pro'
+  );
+  assert.equal(resolveTakeoverTarget(null, splitTask), 'luks-macbook-pro');
+  assert.equal(resolveTakeoverTarget(null, null), 'local');
 });

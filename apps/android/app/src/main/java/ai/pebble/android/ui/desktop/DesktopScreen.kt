@@ -295,9 +295,13 @@ fun DesktopScreen(
         runCatching { store.refreshDesktopTargets() }
     }
 
+    var lastObservedActiveDesktopTarget by remember { mutableStateOf(store.activeDesktopTarget.target) }
     LaunchedEffect(standalone, store.activeDesktopTarget.target, hasBoundTarget) {
-        if (standalone || hasBoundTarget) return@LaunchedEffect
-        val next = store.activeDesktopTarget.target.ifEmpty { "local" }
+        val observed = store.activeDesktopTarget.target
+        if (observed == lastObservedActiveDesktopTarget) return@LaunchedEffect
+        lastObservedActiveDesktopTarget = observed
+        if (standalone || hasBoundTarget || activeTakeover != null) return@LaunchedEffect
+        val next = observed.ifEmpty { "local" }
         if (target != next) target = next
     }
 

@@ -77,7 +77,7 @@ import {
   stageTabFromRef,
   upsertTab,
 } from './lib/stageTabs';
-import { upsertRippleList, upsertTaskList } from './lib/tasks';
+import { resolveTakeoverTarget, upsertRippleList, upsertTaskList } from './lib/tasks';
 import { resolveWorkspaceLink } from './lib/workspaceLinks';
 import { Sidebar } from './components/Sidebar';
 import { ChatView } from './components/ChatView';
@@ -919,7 +919,7 @@ export default function App() {
   const openQuickDesktop = useCallback(() => {
     const firstTakeover = takeovers[0];
     if (firstTakeover) {
-      openStandaloneDesktopView({ mode: 'single', target: firstTakeover.target || 'local' });
+      openStandaloneDesktopView({ mode: 'single', target: resolveTakeoverTarget(firstTakeover) });
       return;
     }
     if (desktopTargets.length > 1) {

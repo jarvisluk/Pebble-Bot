@@ -629,7 +629,7 @@ struct ChatView: View {
                 .help(reason.isEmpty ? title : reason)
 
                 HStack(spacing: 6) {
-                    Button(hub.t("handleAction")) { router.openDesktop(to.target ?? "local", botId: to.botId) }
+                    Button(hub.t("handleAction")) { router.openDesktop(StageStateOps.resolveTakeoverTarget(takeover: to), botId: to.botId) }
                         .buttonStyle(.bordered)
                     Button(hub.t("resumeShort")) { Task { try? await hub.resolveTakeover(to.id) } }
                         .buttonStyle(.borderedProminent)

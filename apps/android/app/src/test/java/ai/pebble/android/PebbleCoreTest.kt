@@ -34,6 +34,7 @@ import ai.pebble.android.data.StageKind
 import ai.pebble.android.data.StageOpenEvent
 import ai.pebble.android.data.StageRef
 import ai.pebble.android.data.TakeoverRequest
+import ai.pebble.android.data.TaskPlacementView
 import ai.pebble.android.data.TaskDiffResult
 import ai.pebble.android.data.applyBotSessionContextPatch
 import ai.pebble.android.data.buildPairingLink
@@ -393,6 +394,32 @@ class PebbleCoreTest {
 
         val taskRef = StageRef(id = "task:tsk_1", kind = "task", taskId = "tsk_1", title = "Audit")
         assertEquals(StageKind.TASK, taskRef.resolvedKind)
+
+        val splitTask = BotTask(
+            id = "tsk_split",
+            botId = "ops",
+            kind = "desktop",
+            status = "waiting_takeover",
+            deviceId = "predator-a0c1",
+            placement = TaskPlacementView(
+                mode = "split_remote_tools",
+                agentHostId = "predator-a0c1",
+                targetDeviceId = "luks-macbook-pro",
+            ),
+        )
+        assertEquals(
+            "luks-macbook-pro",
+            StageStateOps.resolveTakeoverTarget(TakeoverRequest(id = "to1", target = "luks-macbook-pro", deviceId = "predator-a0c1"), splitTask),
+        )
+        assertEquals(
+            "luks-macbook-pro",
+            StageStateOps.resolveTakeoverTarget(TakeoverRequest(id = "to2", target = " ", deviceId = "luks-macbook-pro"), splitTask),
+        )
+        assertEquals(
+            "luks-macbook-pro",
+            StageStateOps.resolveTakeoverTarget(TakeoverRequest(id = "to3", target = "", deviceId = null), splitTask),
+        )
+        assertEquals("local", StageStateOps.resolveTakeoverTarget(null, null))
         val taskTab = StageStateOps.tabFromRef(
             ref = taskRef,
             botId = "b1",

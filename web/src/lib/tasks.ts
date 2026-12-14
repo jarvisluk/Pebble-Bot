@@ -1,4 +1,4 @@
-import type { BotTask, NodeInfo, Ripple } from '../types';
+import type { BotTask, NodeInfo, Ripple, TakeoverRequest } from '../types';
 
 export function isTaskTerminal(status?: string): boolean {
   return status === 'completed' || status === 'failed' || status === 'cancelled';
@@ -307,6 +307,23 @@ export function visibleSubBotsForSidebar(
   }
   sortTasks(standalone);
   return { activeRipples, idleRippleIds, tasksByRipple, standalone };
+}
+
+export function resolveTakeoverTarget(
+  takeover?: Pick<TakeoverRequest, 'target' | 'deviceId'> | null,
+  task?: Pick<BotTask, 'deviceId' | 'placement'> | null
+): string {
+  const candidates = [
+    takeover?.target,
+    takeover?.deviceId,
+    task?.placement?.targetDeviceId,
+    task?.deviceId,
+  ];
+  for (const raw of candidates) {
+    const trimmed = (raw || '').trim();
+    if (trimmed) return trimmed;
+  }
+  return 'local';
 }
 
 export function upsertRippleList(list: Ripple[], ripple: Ripple): Ripple[] {

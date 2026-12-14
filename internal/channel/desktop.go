@@ -71,11 +71,26 @@ func desktopClientIDFromRequest(r *http.Request, bodyClientID string) string {
 
 func (s *HTTPServer) normalizeCoordTarget(target string) string {
 	spec := desktop.ParseTarget(target)
-	if spec.IsLocalFor(s.selfHostID()) {
+	selfID := s.selfHostID()
+	if spec.IsLocalFor(selfID) || (spec.Kind == desktop.TargetKindNode && selfID != "" && spec.NodeID == selfID) {
 		if spec.IsVirtualSlot() {
 			return "virtual:" + spec.VirtualSlot
 		}
 		return "local"
+	}
+	if spec.Kind == desktop.TargetKindNode && spec.NodeID != "" {
+		for _, peer := range s.configuredPeerHosts() {
+			if peer.ID != "" && peer.ID == spec.NodeID {
+				if spec.IsVirtualSlot() {
+					return "host:" + peer.ID + ":virtual:" + spec.VirtualSlot
+				}
+				return "host:" + peer.ID
+			}
+		}
+		if spec.IsVirtualSlot() {
+			return spec.NodeID + ":virtual:" + spec.VirtualSlot
+		}
+		return spec.NodeID
 	}
 	return spec.Raw
 }

@@ -658,7 +658,7 @@ internal fun resolveQuickDesktopDestination(
 ): QuickDesktopDestination {
     val firstTakeover = takeovers.firstOrNull()
     if (firstTakeover != null) {
-        val takeoverTarget = firstTakeover.target?.trim().orEmpty().ifEmpty { "local" }
+        val takeoverTarget = StageStateOps.resolveTakeoverTarget(firstTakeover)
         return QuickDesktopDestination(target = takeoverTarget, gridMode = false)
     }
     if (targets.size > 1) {
