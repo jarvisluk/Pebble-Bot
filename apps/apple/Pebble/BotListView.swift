@@ -1,9 +1,5 @@
 import SwiftUI
-
-enum BotSortMode: String, CaseIterable {
-    case recent
-    case manual
-}
+import UniformTypeIdentifiers
 
 struct BotListView: View {
     @Environment(HubStore.self) private var hub
@@ -14,45 +10,35 @@ struct BotListView: View {
 
     @State private var query = ""
     @AppStorage("bothub_bot_sort_mode") private var sortModeRaw = BotSortMode.recent.rawValue
-    @State private var pinnedIds: [String] = UserDefaults.standard.stringArray(forKey: "bothub_pinned_bots") ?? []
-    @State private var manualOrder: [String] = UserDefaults.standard.stringArray(forKey: "bothub_manual_order") ?? []
+    @State private var layout = BotListLayoutState.load()
+    @StateObject private var dragCoordinator = BotDragCoordinator()
     @State private var confirm: ConfirmItem?
     @State private var hapticSelectionSeq = 0
+    @State private var showCreateGroupAlert = false
+    @State private var createGroupForBotId: String?
+    @State private var renameGroupId: String?
+    @State private var groupNameDraft = ""
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     private var sortMode: BotSortMode {
         BotSortMode(rawValue: sortModeRaw) ?? .recent
     }
 
-    private var orderedBots: [(Int, BotStatus)] {
-        let q = query.trimmingCharacters(in: .whitespaces).lowercased()
-        let indexed = hub.bots.enumerated().filter { _, b in
-            q.isEmpty || b.displayName.lowercased().contains(q) || b.trimmedTag.lowercased().contains(q) || b.id.lowercased().contains(q)
-                || (b.description ?? "").lowercased().contains(q)
+    private var lastTimestamps: [String: String] {
+        var out: [String: String] = [:]
+        out.reserveCapacity(hub.last.count)
+        for (k, v) in hub.last {
+            out[k] = v.createdAt
         }
-        let sorted = indexed.sorted { a, b in
-            let aPinned = pinnedIds.firstIndex(of: a.element.id)
-            let bPinned = pinnedIds.firstIndex(of: b.element.id)
-            if let ap = aPinned, let bp = bPinned { return ap < bp }
-            if aPinned != nil { return true }
-            if bPinned != nil { return false }
+        return out
+    }
 
-            switch sortMode {
-            case .recent:
-                let ta = hub.last[a.element.id]?.createdAt ?? ""
-                let tb = hub.last[b.element.id]?.createdAt ?? ""
-                if ta != tb { return ta > tb }
-                return a.offset < b.offset
-            case .manual:
-                let ma = manualOrder.firstIndex(of: a.element.id)
-                let mb = manualOrder.firstIndex(of: b.element.id)
-                if let ia = ma, let ib = mb { return ia < ib }
-                if ma != nil { return true }
-                if mb != nil { return false }
-                return a.offset < b.offset
-            }
-        }
-        return sorted.map { ($0.offset, $0.element) }
+    private var resolved: ResolvedBotList {
+        layout.resolve(bots: hub.bots, lastTimestamps: lastTimestamps, sortMode: sortMode, query: query)
+    }
+
+    private var allBotIds: [String] {
+        hub.bots.map(\.id)
     }
 
     private func go(_ route: SheetRoute) {
@@ -81,19 +67,82 @@ struct BotListView: View {
         return hub.t("noBotsYet")
     }
 
-    private func togglePin(_ id: String) {
-        if let idx = pinnedIds.firstIndex(of: id) {
-            pinnedIds.remove(at: idx)
-        } else {
-            pinnedIds.insert(id, at: 0)
+    private func mutateLayout(_ work: (inout BotListLayoutState) -> Bool) {
+        var next = layout
+        guard work(&next) else { return }
+        withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) {
+            layout = next
         }
-        UserDefaults.standard.set(pinnedIds, forKey: "bothub_pinned_bots")
+        layout.save()
         hapticSelectionSeq += 1
+    }
+
+    private func togglePin(_ id: String) {
+        mutateLayout { state in
+            state.togglePin(id)
+            return true
+        }
     }
 
     private func toggleUnread(_ id: String) {
         hub.toggleUnread(id)
         hapticSelectionSeq += 1
+    }
+
+    private func promptCreateGroup(forBotId: String? = nil) {
+        createGroupForBotId = forBotId
+        groupNameDraft = ""
+        showCreateGroupAlert = true
+    }
+
+    private func commitCreateGroup() {
+        let name = groupNameDraft
+        let initialBot = createGroupForBotId
+        createGroupForBotId = nil
+        groupNameDraft = ""
+        mutateLayout { state in
+            state.createGroup(name: name, initialBotId: initialBot, allBotIds: allBotIds) != nil
+        }
+        if sortMode != .manual {
+            withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) {
+                sortModeRaw = BotSortMode.manual.rawValue
+            }
+        }
+    }
+
+    private func promptRenameGroup(_ group: BotGroup) {
+        renameGroupId = group.id
+        groupNameDraft = group.name
+    }
+
+    private func commitRenameGroup() {
+        guard let gid = renameGroupId else { return }
+        let name = groupNameDraft
+        renameGroupId = nil
+        groupNameDraft = ""
+        mutateLayout { $0.renameGroup(id: gid, name: name) }
+    }
+
+    private func moveBotToGroup(_ botId: String, groupId: String?) {
+        mutateLayout { $0.moveBotToGroup(botId: botId, groupId: groupId, allBotIds: allBotIds) }
+        if groupId != nil && sortMode != .manual {
+            withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) {
+                sortModeRaw = BotSortMode.manual.rawValue
+            }
+        }
+    }
+
+    private func groupHasAttention(_ members: [ResolvedBotItem]) -> Bool {
+        let ids = Set(members.map(\.id))
+        if hub.takeovers.contains(where: { ids.contains($0.botId ?? "") }) { return true }
+        if hub.secrets.contains(where: { ids.contains($0.botId) }) { return true }
+        if hub.approvals.contains(where: { ids.contains($0.botId) }) { return true }
+        if hub.questions.contains(where: { ids.contains($0.botId) }) { return true }
+        return members.contains(where: { $0.bot.isBusy || $0.bot.isCompacting })
+    }
+
+    private func groupHasUnread(_ members: [ResolvedBotItem]) -> Bool {
+        members.contains { (hub.unread[$0.id] ?? 0) > 0 }
     }
 
     private func promptDelete(_ bot: BotStatus) {
@@ -103,66 +152,70 @@ struct BotListView: View {
         }
     }
 
-    private func moveBot(id: String, before targetId: String) {
-        guard id != targetId else { return }
-        var ids = orderedBots.map(\.1.id)
-        guard let fromIdx = ids.firstIndex(of: id), let toIdx = ids.firstIndex(of: targetId) else { return }
-        ids.remove(at: fromIdx)
-        let dest = fromIdx < toIdx ? max(0, toIdx - 1) : toIdx
-        ids.insert(id, at: dest)
-        manualOrder = ids
-        UserDefaults.standard.set(manualOrder, forKey: "bothub_manual_order")
-    }
-
-    private func moveBots(from source: IndexSet, to destination: Int) {
-        var ids = orderedBots.map(\.1.id)
-        ids.move(fromOffsets: source, toOffset: destination)
-        manualOrder = ids
-        UserDefaults.standard.set(manualOrder, forKey: "bothub_manual_order")
-    }
-
     var body: some View {
-        if compact {
-            List {
-                compactRows
-            }
-            .hubPlainCompactList(page: p.page)
-            .refreshable {
-                if hub.isConnected { try? await hub.refreshBots() } else { await hub.reconnect() }
-            }
-            .navigationTitle("")
-            .inlineNavTitle()
-            .toolbar { compactToolbar }
-            .navigationDestination(isPresented: Binding(
-                get: { compact && router.inSettings },
-                set: { if !$0 { router.leaveSettings() } }
-            )) {
-                SettingsSidebarView(compact: true)
-            }
-            .confirmAlert($confirm)
-            .sensoryFeedback(.selection, trigger: hapticSelectionSeq)
-        } else {
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 4) {
-                    botRows
+        Group {
+            if compact {
+                List {
+                    compactRows
                 }
-                .padding(.horizontal, 12)
-                .padding(.top, 4)
-                .padding(.bottom, 8)
+                .hubPlainCompactList(page: p.page)
+                .refreshable {
+                    if hub.isConnected { try? await hub.refreshBots() } else { await hub.reconnect() }
+                }
+                .navigationTitle("")
+                .inlineNavTitle()
+                .toolbar { compactToolbar }
+                .navigationDestination(isPresented: Binding(
+                    get: { compact && router.inSettings },
+                    set: { if !$0 { router.leaveSettings() } }
+                )) {
+                    SettingsSidebarView(compact: true)
+                }
+            } else {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 4) {
+                        botRows
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.top, 4)
+                    .padding(.bottom, 8)
+                }
+                .scrollDismissesKeyboard(.interactively)
+                .hubDismissKeyboardOnTap()
+                .refreshable {
+                    if hub.isConnected { try? await hub.refreshBots() } else { await hub.reconnect() }
+                }
+                .hubSafeAreaBar(edge: .top) { sidebarSearchSortBar }
+                .hubSafeAreaBar(edge: .bottom) { sidebarFooterBar }
+                .frame(minWidth: 0, maxWidth: .infinity)
+                .navigationTitle("")
+                .inlineNavTitle()
+                .toolbar { sidebarToolbar }
             }
-            .scrollDismissesKeyboard(.interactively)
-            .hubDismissKeyboardOnTap()
-            .refreshable {
-                if hub.isConnected { try? await hub.refreshBots() } else { await hub.reconnect() }
+        }
+        .confirmAlert($confirm)
+        .sensoryFeedback(.selection, trigger: hapticSelectionSeq)
+        .alert(hub.t("botGroupNew"), isPresented: $showCreateGroupAlert) {
+            TextField(hub.t("botGroupNamePh"), text: $groupNameDraft)
+            Button(hub.t("cancel"), role: .cancel) {
+                createGroupForBotId = nil
+                groupNameDraft = ""
             }
-            .hubSafeAreaBar(edge: .top) { sidebarSearchSortBar }
-            .hubSafeAreaBar(edge: .bottom) { sidebarFooterBar }
-            .frame(minWidth: 0, maxWidth: .infinity)
-            .navigationTitle("")
-            .inlineNavTitle()
-            .toolbar { sidebarToolbar }
-            .confirmAlert($confirm)
-            .sensoryFeedback(.selection, trigger: hapticSelectionSeq)
+            Button(hub.t("create")) { commitCreateGroup() }
+        }
+        .alert(
+            hub.t("botGroupRename"),
+            isPresented: Binding(
+                get: { renameGroupId != nil },
+                set: { if !$0 { renameGroupId = nil; groupNameDraft = "" } }
+            )
+        ) {
+            TextField(hub.t("botGroupNamePh"), text: $groupNameDraft)
+            Button(hub.t("cancel"), role: .cancel) {
+                renameGroupId = nil
+                groupNameDraft = ""
+            }
+            Button(hub.t("save")) { commitRenameGroup() }
         }
     }
 
@@ -344,42 +397,68 @@ struct BotListView: View {
                 .listRowSeparator(.hidden)
         }
 
-        ForEach(orderedBots, id: \.1.id) { idx, bot in
-            let pinned = pinnedIds.contains(bot.id)
-            let isUnread = (hub.unread[bot.id] ?? 0) > 0
-
-            botRowItem(idx: idx, bot: bot, pinned: pinned, active: false)
-                .listRowInsets(EdgeInsets(top: 2, leading: 12, bottom: 2, trailing: 12))
-                .listRowBackground(Color.clear)
-                .listRowSeparator(.hidden)
-                .swipeActions(edge: .leading, allowsFullSwipe: true) {
-                    Button {
-                        togglePin(bot.id)
-                    } label: {
-                        Label(hub.t(pinned ? "unpinBot" : "pinBot"), systemImage: pinned ? "pin.slash" : "pin")
-                    }
-                    .tint(p.swipePinTint)
-
-                    Button {
-                        toggleUnread(bot.id)
-                    } label: {
-                        Label(hub.t(isUnread ? "markRead" : "markUnread"), systemImage: isUnread ? "envelope.open" : "envelope.badge")
-                    }
-                    .tint(p.danger)
+        let res = resolved
+        if res.isSearching {
+            ForEach(res.searchResults) { item in
+                compactBotRow(item, pinned: layout.pinnedIds.contains(item.id), draggablePayload: nil, dropTarget: nil)
+            }
+        } else {
+            let canReorderPinned = res.pinned.count > 1
+            ForEach(res.pinned) { item in
+                compactBotRow(
+                    item,
+                    pinned: true,
+                    draggablePayload: canReorderPinned ? .pinned(item.id) : nil,
+                    dropTarget: canReorderPinned ? .pinned(item.id) : nil
+                )
+            }
+            if res.showPinnedDivider {
+                BotListPinnedDivider()
+                    .listRowInsets(EdgeInsets(top: 0, leading: 12, bottom: 0, trailing: 12))
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+            }
+            if sortMode == .recent {
+                ForEach(res.recentUnpinned) { item in
+                    compactBotRow(item, pinned: false, draggablePayload: nil, dropTarget: nil)
                 }
-                .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                    if hub.bots.count > 1 && !bot.isPrimaryBot {
-                        Button(role: .destructive) {
-                            promptDelete(bot)
-                        } label: {
-                            Label(hub.t("delete"), systemImage: "trash")
+            } else {
+                ForEach(res.manualItems) { entry in
+                    switch entry {
+                    case .bot(let item):
+                        compactBotRow(item, pinned: false, draggablePayload: .bot(item.id), dropTarget: .bot(item.id))
+                    case .group(let group, let members):
+                        compactGroupHeader(group, members: members)
+                        if !group.collapsed {
+                            if members.isEmpty {
+                                BotGroupEmptyDropRow(
+                                    hint: hub.t("botGroupEmptyHint"),
+                                    isDropTarget: dragCoordinator.dropTargetGroupId == group.id
+                                )
+                                .onDrop(
+                                    of: [UTType.text],
+                                    delegate: BotListDropDelegate(
+                                        target: .emptyGroup(group.id),
+                                        coordinator: dragCoordinator,
+                                        allBotIds: { allBotIds },
+                                        onMutate: mutateLayout
+                                    )
+                                )
+                                .listRowInsets(EdgeInsets(top: 2, leading: 12, bottom: 2, trailing: 12))
+                                .listRowBackground(Color.clear)
+                                .listRowSeparator(.hidden)
+                            } else {
+                                ForEach(members) { member in
+                                    compactBotRow(member, pinned: false, draggablePayload: .bot(member.id), dropTarget: .bot(member.id))
+                                }
+                            }
                         }
                     }
                 }
+            }
         }
-        .onMove(perform: sortMode == .manual && query.isEmpty ? moveBots : nil)
 
-        if orderedBots.isEmpty && (!query.isEmpty || !showConnectionBanner) {
+        if res.isEmpty && (!query.isEmpty || !showConnectionBanner) {
             ContentUnavailableView(
                 emptyListHint,
                 systemImage: query.isEmpty ? "bubble.left.and.bubble.right" : "magnifyingglass"
@@ -392,11 +471,129 @@ struct BotListView: View {
     }
 
     @ViewBuilder
+    private func compactBotRow(
+        _ item: ResolvedBotItem,
+        pinned: Bool,
+        draggablePayload: BotDragPayload?,
+        dropTarget: BotDropTargetKind?
+    ) -> some View {
+        let bot = item.bot
+        let isUnread = (hub.unread[bot.id] ?? 0) > 0
+        draggableRow(
+            botRowItem(idx: item.rawIndex, bot: bot, pinned: pinned, active: false),
+            payload: draggablePayload,
+            dropTarget: dropTarget
+        )
+        .listRowInsets(EdgeInsets(top: 2, leading: 12, bottom: 2, trailing: 12))
+        .listRowBackground(Color.clear)
+        .listRowSeparator(.hidden)
+        .swipeActions(edge: .leading, allowsFullSwipe: true) {
+            Button {
+                togglePin(bot.id)
+            } label: {
+                Label(hub.t(pinned ? "unpinBot" : "pinBot"), systemImage: pinned ? "pin.slash" : "pin")
+            }
+            .tint(p.swipePinTint)
+
+            Button {
+                toggleUnread(bot.id)
+            } label: {
+                Label(hub.t(isUnread ? "markRead" : "markUnread"), systemImage: isUnread ? "envelope.open" : "envelope.badge")
+            }
+            .tint(p.danger)
+        }
+        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            if hub.bots.count > 1 && !bot.isPrimaryBot {
+                Button(role: .destructive) {
+                    promptDelete(bot)
+                } label: {
+                    Label(hub.t("delete"), systemImage: "trash")
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func compactGroupHeader(_ group: BotGroup, members: [ResolvedBotItem]) -> some View {
+        groupHeaderView(group, members: members)
+            .listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 2, trailing: 12))
+            .listRowBackground(Color.clear)
+            .listRowSeparator(.hidden)
+    }
+
+    @ViewBuilder
+    private func groupHeaderView(_ group: BotGroup, members: [ResolvedBotItem]) -> some View {
+        let payload = BotDragPayload.group(group.id)
+        BotGroupHeaderRow(
+            group: group,
+            memberCount: members.count,
+            hasAttention: groupHasAttention(members),
+            hasUnread: groupHasUnread(members),
+            isDropTarget: dragCoordinator.dropTargetGroupId == group.id,
+            isDragging: dragCoordinator.draggingItem == payload,
+            toggleAccessibilityLabel: hub.t(group.collapsed ? "botGroupExpand" : "botGroupCollapse"),
+            onToggle: {
+                mutateLayout { $0.toggleGroupCollapsed(id: group.id) }
+            }
+        )
+        .contextMenu { groupContextMenu(group) }
+        .onDrag {
+            dragCoordinator.beginDrag(payload)
+            return NSItemProvider(object: payload.encoded as NSString)
+        }
+        .onDrop(
+            of: [UTType.text],
+            delegate: BotListDropDelegate(
+                target: .groupHeader(group.id),
+                coordinator: dragCoordinator,
+                allBotIds: { allBotIds },
+                onMutate: mutateLayout
+            )
+        )
+    }
+
+    @ViewBuilder
+    private func draggableRow<Content: View>(
+        _ content: Content,
+        payload: BotDragPayload?,
+        dropTarget: BotDropTargetKind?
+    ) -> some View {
+        let isDragging = payload != nil && dragCoordinator.draggingItem == payload
+        if let payload, let dropTarget {
+            content
+                .opacity(isDragging ? 0.38 : 1)
+                .scaleEffect(isDragging ? 0.985 : 1)
+                .animation(.spring(response: 0.24, dampingFraction: 0.86), value: isDragging)
+                .onDrag {
+                    dragCoordinator.beginDrag(payload)
+                    return NSItemProvider(object: payload.encoded as NSString)
+                }
+                .onDrop(
+                    of: [UTType.text],
+                    delegate: BotListDropDelegate(
+                        target: dropTarget,
+                        coordinator: dragCoordinator,
+                        allBotIds: { allBotIds },
+                        onMutate: mutateLayout
+                    )
+                )
+        } else {
+            content
+        }
+    }
+
+    @ViewBuilder
     private var sortMenuButton: some View {
         Menu {
             Picker(hub.t("sortBots"), selection: $sortModeRaw) {
                 Text(hub.t("sortByRecent")).tag(BotSortMode.recent.rawValue)
                 Text(hub.t("sortManual")).tag(BotSortMode.manual.rawValue)
+            }
+            Divider()
+            Button {
+                promptCreateGroup()
+            } label: {
+                Label(hub.t("botGroupNew"), systemImage: "folder.badge.plus")
             }
         } label: {
             Label(hub.t("sortBots"), systemImage: "arrow.up.arrow.down")
@@ -519,7 +716,6 @@ struct BotListView: View {
             BotRow(
                 bot: bot,
                 index: idx,
-                pinned: pinned,
                 selected: active
             )
             .padding(.horizontal, 10)
@@ -532,7 +728,7 @@ struct BotListView: View {
 
     @ViewBuilder
     private var botRows: some View {
-        let canReorder = sortMode == .manual && query.isEmpty
+        let res = resolved
         if showConnectionBanner {
             connectionBanner
                 .padding(10)
@@ -567,24 +763,74 @@ struct BotListView: View {
                 .background(p.pink, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                 .padding(.bottom, 4)
         }
-        ForEach(orderedBots, id: \.1.id) { idx, bot in
-            let pinned = pinnedIds.contains(bot.id)
-            let active = !compact && router.selected == bot.id
-            let row = botRowItem(idx: idx, bot: bot, pinned: pinned, active: active)
-
-            if canReorder {
-                row
-                    .draggable(bot.id)
-                    .dropDestination(for: String.self) { items, _ in
-                        guard let dragged = items.first else { return false }
-                        moveBot(id: dragged, before: bot.id)
-                        return true
-                    }
+        if res.isSearching {
+            ForEach(res.searchResults) { item in
+                let pinned = layout.pinnedIds.contains(item.id)
+                let active = !compact && router.selected == item.id
+                botRowItem(idx: item.rawIndex, bot: item.bot, pinned: pinned, active: active)
+            }
+        } else {
+            let canReorderPinned = res.pinned.count > 1
+            ForEach(res.pinned) { item in
+                let active = !compact && router.selected == item.id
+                draggableRow(
+                    botRowItem(idx: item.rawIndex, bot: item.bot, pinned: true, active: active),
+                    payload: canReorderPinned ? .pinned(item.id) : nil,
+                    dropTarget: canReorderPinned ? .pinned(item.id) : nil
+                )
+            }
+            if res.showPinnedDivider {
+                BotListPinnedDivider()
+            }
+            if sortMode == .recent {
+                ForEach(res.recentUnpinned) { item in
+                    let active = !compact && router.selected == item.id
+                    botRowItem(idx: item.rawIndex, bot: item.bot, pinned: false, active: active)
+                }
             } else {
-                row
+                ForEach(res.manualItems) { entry in
+                    switch entry {
+                    case .bot(let item):
+                        let active = !compact && router.selected == item.id
+                        draggableRow(
+                            botRowItem(idx: item.rawIndex, bot: item.bot, pinned: false, active: active),
+                            payload: .bot(item.id),
+                            dropTarget: .bot(item.id)
+                        )
+                    case .group(let group, let members):
+                        groupHeaderView(group, members: members)
+                            .padding(.top, 4)
+                        if !group.collapsed {
+                            if members.isEmpty {
+                                BotGroupEmptyDropRow(
+                                    hint: hub.t("botGroupEmptyHint"),
+                                    isDropTarget: dragCoordinator.dropTargetGroupId == group.id
+                                )
+                                .onDrop(
+                                    of: [UTType.text],
+                                    delegate: BotListDropDelegate(
+                                        target: .emptyGroup(group.id),
+                                        coordinator: dragCoordinator,
+                                        allBotIds: { allBotIds },
+                                        onMutate: mutateLayout
+                                    )
+                                )
+                            } else {
+                                ForEach(members) { member in
+                                    let active = !compact && router.selected == member.id
+                                    draggableRow(
+                                        botRowItem(idx: member.rawIndex, bot: member.bot, pinned: false, active: active),
+                                        payload: .bot(member.id),
+                                        dropTarget: .bot(member.id)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
-        if orderedBots.isEmpty && (!query.isEmpty || !showConnectionBanner) {
+        if res.isEmpty && (!query.isEmpty || !showConnectionBanner) {
             ContentUnavailableView(
                 emptyListHint,
                 systemImage: query.isEmpty ? "bubble.left.and.bubble.right" : "magnifyingglass"
@@ -596,6 +842,7 @@ struct BotListView: View {
     @ViewBuilder
     private func botContextMenu(_ bot: BotStatus, pinned: Bool) -> some View {
         let isUnread = (hub.unread[bot.id] ?? 0) > 0
+        let currentGroupId = layout.groupId(for: bot.id)
         Button {
             togglePin(bot.id)
         } label: {
@@ -606,6 +853,35 @@ struct BotListView: View {
         } label: {
             Label(hub.t(isUnread ? "markRead" : "markUnread"), systemImage: isUnread ? "envelope.open" : "envelope.badge")
         }
+        Menu {
+            ForEach(layout.groups) { group in
+                Button {
+                    moveBotToGroup(bot.id, groupId: group.id)
+                } label: {
+                    if currentGroupId == group.id && !pinned {
+                        Label(group.name, systemImage: "checkmark")
+                    } else {
+                        Text(group.name)
+                    }
+                }
+            }
+            if currentGroupId != nil {
+                if !layout.groups.isEmpty { Divider() }
+                Button {
+                    moveBotToGroup(bot.id, groupId: nil)
+                } label: {
+                    Label(hub.t("botGroupRemoveFrom"), systemImage: "folder.badge.minus")
+                }
+            }
+            if !layout.groups.isEmpty || currentGroupId != nil { Divider() }
+            Button {
+                promptCreateGroup(forBotId: bot.id)
+            } label: {
+                Label(hub.t("botGroupNew"), systemImage: "folder.badge.plus")
+            }
+        } label: {
+            Label(hub.t("botGroupMoveTo"), systemImage: "folder")
+        }
         if hub.bots.count > 1 && !bot.isPrimaryBot {
             Divider()
             Button(role: .destructive) {
@@ -613,6 +889,20 @@ struct BotListView: View {
             } label: {
                 Label(hub.t("delete"), systemImage: "trash")
             }
+        }
+    }
+
+    @ViewBuilder
+    private func groupContextMenu(_ group: BotGroup) -> some View {
+        Button {
+            promptRenameGroup(group)
+        } label: {
+            Label(hub.t("botGroupRename"), systemImage: "pencil")
+        }
+        Button {
+            mutateLayout { $0.dissolveGroup(id: group.id) }
+        } label: {
+            Label(hub.t("botGroupDissolve"), systemImage: "folder.badge.minus")
         }
     }
 
@@ -785,7 +1075,6 @@ struct BotRow: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     var bot: BotStatus
     var index: Int
-    var pinned = false
     var selected = false
     @State private var selectBounce = 0
 
@@ -852,11 +1141,6 @@ struct BotRow: View {
             BotAvatar(id: bot.id, size: 40, index: index, avatar: bot.avatar, color: bot.color, busy: bot.isBusy, bounceTrigger: selectBounce)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(alignment: .firstTextBaseline, spacing: 5) {
-                    if pinned {
-                        Image(systemName: "pin.fill")
-                            .font(AppFont.font(.caption))
-                            .foregroundStyle(.secondary)
-                    }
                     Text(bot.displayName).font(AppFont.font(.body, weight: .semibold)).foregroundStyle(p.text).lineLimit(1)
                     if !bot.trimmedTag.isEmpty {
                         BotTagBadge(tag: bot.trimmedTag, onSelected: selected)

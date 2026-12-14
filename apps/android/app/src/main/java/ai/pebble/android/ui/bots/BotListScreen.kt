@@ -1,5 +1,7 @@
 package ai.pebble.android.ui.bots
 
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
@@ -26,7 +28,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
-import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import ai.pebble.android.ui.theme.ScrollEdgeDivider
 import ai.pebble.android.ui.theme.pebbleFieldColors
@@ -58,6 +60,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -77,15 +80,22 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
+import ai.pebble.android.data.BotGroup
+import ai.pebble.android.data.BotManualEntry
 import ai.pebble.android.data.BotSortMode
 import ai.pebble.android.data.BotStatus
 import ai.pebble.android.data.ConnState
 import ai.pebble.android.data.PebbleStore
+import ai.pebble.android.data.ResolvedBotItem
+import ai.pebble.android.data.ResolvedManualItem
 import ai.pebble.android.data.totalRoutineErrors
 import ai.pebble.android.data.formatLastMessagePreview
 import ai.pebble.android.data.formatShortTime
@@ -126,63 +136,182 @@ fun BotListScreen(
     var sortMenuOpen by remember { mutableStateOf(false) }
     var desktopMenuOpen by remember { mutableStateOf(false) }
     var confirm by remember { mutableStateOf<ConfirmItem?>(null) }
+    var createGroupOpen by remember { mutableStateOf(false) }
+    var createGroupForBotId by remember { mutableStateOf<String?>(null) }
+    var renameGroupTarget by remember { mutableStateOf<BotGroup?>(null) }
+    var moveBotToGroupId by remember { mutableStateOf<String?>(null) }
+    var draggingKey by remember { mutableStateOf<String?>(null) }
+    var dragOffsetY by remember { mutableFloatStateOf(0f) }
+    var dropTargetGroupId by remember { mutableStateOf<String?>(null) }
 
-    val orderedBots by remember(store) {
+    val resolved by remember(store) {
         derivedStateOf {
-            val q = query.trim().lowercase()
-            val pinnedIndex = HashMap<String, Int>(store.pinnedIds.size * 2).apply {
-                store.pinnedIds.forEachIndexed { idx, id -> put(id, idx) }
-            }
-            val manualIndex = HashMap<String, Int>(store.manualOrder.size * 2).apply {
-                store.manualOrder.forEachIndexed { idx, id -> put(id, idx) }
-            }
-            val indexed = store.bots.mapIndexed { idx, bot -> idx to bot }.filter { (_, b) ->
-                q.isEmpty() || b.displayName.lowercase().contains(q) || b.trimmedTag.lowercase().contains(q) || b.id.lowercase().contains(q) ||
-                    b.description.orEmpty().lowercase().contains(q)
-            }
-            indexed.sortedWith { a, b ->
-                val aPinned = pinnedIndex[a.second.id]
-                val bPinned = pinnedIndex[b.second.id]
-                if (aPinned != null && bPinned != null) return@sortedWith aPinned.compareTo(bPinned)
-                if (aPinned != null) return@sortedWith -1
-                if (bPinned != null) return@sortedWith 1
-                when (store.sortMode) {
-                    BotSortMode.RECENT -> {
-                        val ta = store.last[a.second.id]?.createdAt.orEmpty()
-                        val tb = store.last[b.second.id]?.createdAt.orEmpty()
-                        if (ta != tb) return@sortedWith tb.compareTo(ta)
-                        a.first.compareTo(b.first)
-                    }
-                    BotSortMode.MANUAL -> {
-                        val ma = manualIndex[a.second.id]
-                        val mb = manualIndex[b.second.id]
-                        if (ma != null && mb != null) return@sortedWith ma.compareTo(mb)
-                        if (ma != null) return@sortedWith -1
-                        if (mb != null) return@sortedWith 1
-                        a.first.compareTo(b.first)
-                    }
-                }
-            }
+            val timestamps = store.last.mapValues { it.value.createdAt.orEmpty() }
+            store.botListLayout.resolve(
+                bots = store.bots,
+                lastTimestamps = timestamps,
+                sortMode = store.sortMode,
+                query = query,
+            )
         }
     }
 
-    fun moveBot(botId: String, delta: Int) {
-        val ids = orderedBots.map { it.second.id }.toMutableList()
-        val idx = ids.indexOf(botId)
-        val target = idx + delta
-        if (idx < 0 || target !in ids.indices) return
-        ids.removeAt(idx)
-        ids.add(target, botId)
-        store.moveManualOrder(ids)
+    ConfirmAlertDialog(item = confirm, onDismiss = { confirm = null })
+
+    if (createGroupOpen) {
+        BotGroupNameDialog(
+            title = store.t("botGroupNew"),
+            placeholder = store.t("botGroupNamePh"),
+            initialValue = "",
+            confirmLabel = store.t("create"),
+            cancelLabel = store.t("cancel"),
+            onDismiss = {
+                createGroupOpen = false
+                createGroupForBotId = null
+            },
+            onConfirm = { name ->
+                store.createBotGroup(name, createGroupForBotId)
+                createGroupOpen = false
+                createGroupForBotId = null
+            },
+        )
     }
 
-    ConfirmAlertDialog(item = confirm, onDismiss = { confirm = null })
+    renameGroupTarget?.let { group ->
+        BotGroupNameDialog(
+            title = store.t("botGroupRename"),
+            placeholder = store.t("botGroupNamePh"),
+            initialValue = group.name,
+            confirmLabel = store.t("save"),
+            cancelLabel = store.t("cancel"),
+            onDismiss = { renameGroupTarget = null },
+            onConfirm = { name ->
+                store.renameBotGroup(group.id, name)
+                renameGroupTarget = null
+            },
+        )
+    }
+
+    moveBotToGroupId?.let { targetBotId ->
+        val pinned = targetBotId in store.botListLayout.pinnedIds
+        val currentGroupId = if (pinned) null else store.botListLayout.groupIdFor(targetBotId)
+        BotMoveToGroupDialog(
+            store = store,
+            groups = store.botListLayout.groups,
+            currentGroupId = currentGroupId,
+            onDismiss = { moveBotToGroupId = null },
+            onSelectGroup = { gid ->
+                store.moveBotToGroup(targetBotId, gid)
+                moveBotToGroupId = null
+            },
+            onCreateNewGroup = {
+                moveBotToGroupId = null
+                createGroupForBotId = targetBotId
+                createGroupOpen = true
+            },
+        )
+    }
 
     val listState = rememberLazyListState()
     val scrolledTop by remember { derivedStateOf { listState.canScrollBackward } }
     val scrolledBottom by remember { derivedStateOf { listState.canScrollForward } }
     val keyboardController = LocalSoftwareKeyboardController.current
     val haptic = LocalHapticFeedback.current
+
+    fun handleDragStart(key: String) {
+        draggingKey = key
+        dragOffsetY = 0f
+        dropTargetGroupId = null
+        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+    }
+
+    fun handleDragDelta(key: String, deltaY: Float) {
+        if (draggingKey != key) return
+        dragOffsetY += deltaY
+        val visible = listState.layoutInfo.visibleItemsInfo
+        val current = visible.firstOrNull { it.key == key } ?: return
+        val centerY = current.offset + current.size / 2f + dragOffsetY
+        val hovered = visible.firstOrNull { info ->
+            info.key != key && centerY >= info.offset && centerY <= info.offset + info.size
+        } ?: run {
+            dropTargetGroupId = null
+            return
+        }
+        val targetKey = hovered.key as? String ?: return
+        val offsetDiff = (hovered.offset - current.offset).toFloat()
+
+        when {
+            key.startsWith("pinned_") && targetKey.startsWith("pinned_") -> {
+                dropTargetGroupId = null
+                val draggedId = key.removePrefix("pinned_")
+                val targetId = targetKey.removePrefix("pinned_")
+                store.reorderPinned(draggedId, targetId)
+                dragOffsetY -= offsetDiff
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            }
+            key.startsWith("bot_") && targetKey.startsWith("bot_") -> {
+                dropTargetGroupId = null
+                val draggedId = key.removePrefix("bot_")
+                val targetId = targetKey.removePrefix("bot_")
+                store.reorderManualBot(draggedId, targetId)
+                dragOffsetY -= offsetDiff
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            }
+            key.startsWith("bot_") && (targetKey.startsWith("group_") || targetKey.startsWith("group_empty_")) -> {
+                val gid = if (targetKey.startsWith("group_empty_")) {
+                    targetKey.removePrefix("group_empty_")
+                } else {
+                    targetKey.removePrefix("group_")
+                }
+                dropTargetGroupId = gid
+            }
+            key.startsWith("group_") && targetKey.startsWith("group_") && !targetKey.startsWith("group_empty_") -> {
+                dropTargetGroupId = null
+                val draggedGid = key.removePrefix("group_")
+                val targetGid = targetKey.removePrefix("group_")
+                store.reorderManualGroup(draggedGid, BotManualEntry.group(targetGid))
+                dragOffsetY -= offsetDiff
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            }
+            key.startsWith("group_") && targetKey.startsWith("bot_") -> {
+                dropTargetGroupId = null
+                val draggedGid = key.removePrefix("group_")
+                val targetBotId = targetKey.removePrefix("bot_")
+                val ownerGid = store.botListLayout.groupIdFor(targetBotId)
+                val targetEntry = if (ownerGid != null) BotManualEntry.group(ownerGid) else BotManualEntry.bot(targetBotId)
+                store.reorderManualGroup(draggedGid, targetEntry)
+                dragOffsetY -= offsetDiff
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            }
+            else -> {
+                dropTargetGroupId = null
+            }
+        }
+    }
+
+    fun handleDragEnd() {
+        val activeKey = draggingKey
+        val targetGid = dropTargetGroupId
+        if (activeKey != null && activeKey.startsWith("bot_") && targetGid != null) {
+            store.moveBotToGroup(activeKey.removePrefix("bot_"), targetGid)
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        }
+        draggingKey = null
+        dragOffsetY = 0f
+        dropTargetGroupId = null
+    }
+
+    fun groupHasAttention(members: List<ResolvedBotItem>): Boolean {
+        val ids = members.map { it.id }.toSet()
+        if (store.takeovers.any { it.botId in ids }) return true
+        if (store.secrets.any { it.botId in ids }) return true
+        if (store.approvals.any { it.botId in ids }) return true
+        if (store.questions.any { it.botId in ids }) return true
+        return members.any { it.bot.isBusy || it.bot.compacting }
+    }
+
+    fun groupHasUnread(members: List<ResolvedBotItem>): Boolean =
+        members.any { (store.unread[it.id] ?: 0) > 0 }
     val dismissKeyboardOnScroll = remember(keyboardController) {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
@@ -400,6 +529,18 @@ fun BotListScreen(
                     onClick = {
                         store.updateSortMode(BotSortMode.MANUAL)
                         sortMenuOpen = false
+                    },
+                )
+                HorizontalDivider(color = p.s2)
+                DropdownMenuItem(
+                    text = { Text(store.t("botGroupNew"), color = p.text) },
+                    leadingIcon = {
+                        Icon(painterResource(PebbleIcons.Folder), contentDescription = null, tint = p.text2, modifier = Modifier.size(scaledIconDp(18.dp)))
+                    },
+                    onClick = {
+                        sortMenuOpen = false
+                        createGroupForBotId = null
+                        createGroupOpen = true
                     },
                 )
             }
@@ -685,7 +826,74 @@ fun BotListScreen(
         }
 
         val showConnBanner = store.connState == ConnState.CONNECTING || store.connState == ConnState.ERROR
-        if (orderedBots.isEmpty()) {
+        val placementSpring = spring<IntOffset>(
+            dampingRatio = 0.85f,
+            stiffness = Spring.StiffnessMediumLow,
+        )
+
+        fun LazyListScope.emitBotRow(
+            itemKey: String,
+            entry: ResolvedBotItem,
+            pinned: Boolean,
+            draggable: Boolean,
+        ) {
+            item(key = itemKey) {
+                val bot = entry.bot
+                val isUnread = (store.unread[bot.id] ?: 0) > 0
+                val parentSelected = !compact && selectedBotId == bot.id
+                val isDragging = draggingKey == itemKey
+                BotListRow(
+                    store = store,
+                    bot = bot,
+                    index = entry.rawIndex,
+                    selected = parentSelected,
+                    pinned = pinned,
+                    isUnread = isUnread,
+                    showDragHandle = draggable,
+                    onDragStart = { handleDragStart(itemKey) },
+                    onDragDelta = { delta -> handleDragDelta(itemKey, delta) },
+                    onDragEnd = { handleDragEnd() },
+                    onClick = { onSelectBot(bot.id) },
+                    onTogglePin = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        store.togglePin(bot.id)
+                    },
+                    onToggleUnread = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        store.toggleUnread(bot.id)
+                    },
+                    onMoveToGroup = { moveBotToGroupId = bot.id },
+                    onDelete = if (store.bots.size > 1 && !bot.isPrimary) {
+                        {
+                            confirm = ConfirmItem(
+                                title = store.t("deleteBotTitle", mapOf("name" to bot.displayName)),
+                                message = store.t("deleteBotDesc"),
+                            ) {
+                                scope.launch {
+                                    runCatching {
+                                        store.deleteBot(bot.id)
+                                        onDeletedBot(bot.id)
+                                    }
+                                }
+                            }
+                        }
+                    } else null,
+                    modifier = Modifier
+                        .animateItem(placementSpec = placementSpring)
+                        .zIndex(if (isDragging) 2f else 0f)
+                        .graphicsLayer {
+                            if (isDragging) {
+                                translationY = dragOffsetY
+                                scaleX = 1.02f
+                                scaleY = 1.02f
+                                shadowElevation = 10f
+                            }
+                        },
+                )
+            }
+        }
+
+        if (resolved.isEmpty) {
             if (query.isNotEmpty() || !showConnBanner) {
                 item(key = "empty") {
                     val emptyText = when {
@@ -715,49 +923,113 @@ fun BotListScreen(
                     }
                 }
             }
+        } else if (resolved.isSearching) {
+            resolved.searchResults.forEach { entry ->
+                emitBotRow(
+                    itemKey = "search_${entry.id}",
+                    entry = entry,
+                    pinned = entry.id in store.botListLayout.pinnedIds,
+                    draggable = false,
+                )
+            }
         } else {
-            itemsIndexed(orderedBots, key = { _, (_, b) -> "bot_${b.id}" }) { pos, (rawIdx, bot) ->
-                val pinned = bot.id in store.pinnedIds
-                val isUnread = (store.unread[bot.id] ?: 0) > 0
-                val showMove = store.sortMode == BotSortMode.MANUAL && query.isEmpty() && !pinned && orderedBots.size > 1
-                val parentSelected = !compact && selectedBotId == bot.id
-                BotListRow(
-                    store = store,
-                    bot = bot,
-                    index = rawIdx,
-                    selected = parentSelected,
-                    pinned = pinned,
-                    isUnread = isUnread,
-                    showMoveControls = showMove,
-                    canMoveUp = pos > 0 && orderedBots[pos - 1].second.id !in store.pinnedIds,
-                    canMoveDown = pos < orderedBots.lastIndex,
-                    onMoveUp = { moveBot(bot.id, -1) },
-                    onMoveDown = { moveBot(bot.id, 1) },
-                    onClick = { onSelectBot(bot.id) },
-                    onTogglePin = {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        store.togglePin(bot.id)
-                    },
-                    onToggleUnread = {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        store.toggleUnread(bot.id)
-                    },
-                    onDelete = if (store.bots.size > 1 && !bot.isPrimary) {
-                        {
-                            confirm = ConfirmItem(
-                                title = store.t("deleteBotTitle", mapOf("name" to bot.displayName)),
-                                message = store.t("deleteBotDesc"),
-                            ) {
-                                scope.launch {
-                                    runCatching {
-                                        store.deleteBot(bot.id)
-                                        onDeletedBot(bot.id)
+            val canReorderPinned = resolved.pinned.size > 1
+            resolved.pinned.forEach { entry ->
+                emitBotRow(
+                    itemKey = "pinned_${entry.id}",
+                    entry = entry,
+                    pinned = true,
+                    draggable = canReorderPinned,
+                )
+            }
+            if (resolved.showPinnedDivider) {
+                item(key = "pinned_divider") {
+                    BotListPinnedDivider(modifier = Modifier.animateItem(placementSpec = placementSpring))
+                }
+            }
+            if (store.sortMode == BotSortMode.RECENT) {
+                resolved.recentUnpinned.forEach { entry ->
+                    emitBotRow(
+                        itemKey = "recent_${entry.id}",
+                        entry = entry,
+                        pinned = false,
+                        draggable = false,
+                    )
+                }
+            } else {
+                resolved.manualItems.forEach { manualItem ->
+                    when (manualItem) {
+                        is ResolvedManualItem.BotEntry -> {
+                            emitBotRow(
+                                itemKey = "bot_${manualItem.item.id}",
+                                entry = manualItem.item,
+                                pinned = false,
+                                draggable = true,
+                            )
+                        }
+                        is ResolvedManualItem.GroupEntry -> {
+                            val group = manualItem.group
+                            val members = manualItem.members
+                            val headerKey = "group_${group.id}"
+                            item(key = headerKey) {
+                                val isDragging = draggingKey == headerKey
+                                BotGroupHeaderRow(
+                                    store = store,
+                                    group = group,
+                                    memberCount = members.size,
+                                    hasAttention = groupHasAttention(members),
+                                    hasUnread = groupHasUnread(members),
+                                    isDropTarget = dropTargetGroupId == group.id,
+                                    showDragHandle = true,
+                                    onToggle = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        store.toggleBotGroupCollapsed(group.id)
+                                    },
+                                    onRename = { renameGroupTarget = group },
+                                    onDissolve = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        store.dissolveBotGroup(group.id)
+                                    },
+                                    onDragStart = { handleDragStart(headerKey) },
+                                    onDragDelta = { delta -> handleDragDelta(headerKey, delta) },
+                                    onDragEnd = { handleDragEnd() },
+                                    modifier = Modifier
+                                        .padding(top = 4.dp)
+                                        .animateItem(placementSpec = placementSpring)
+                                        .zIndex(if (isDragging) 2f else 0f)
+                                        .graphicsLayer {
+                                            if (isDragging) {
+                                                translationY = dragOffsetY
+                                                scaleX = 1.02f
+                                                scaleY = 1.02f
+                                                shadowElevation = 8f
+                                            }
+                                        },
+                                )
+                            }
+                            if (!group.collapsed) {
+                                if (members.isEmpty()) {
+                                    item(key = "group_empty_${group.id}") {
+                                        BotGroupEmptyDropRow(
+                                            hint = store.t("botGroupEmptyHint"),
+                                            isDropTarget = dropTargetGroupId == group.id,
+                                            modifier = Modifier.animateItem(placementSpec = placementSpring),
+                                        )
+                                    }
+                                } else {
+                                    members.forEach { member ->
+                                        emitBotRow(
+                                            itemKey = "bot_${member.id}",
+                                            entry = member,
+                                            pinned = false,
+                                            draggable = true,
+                                        )
                                     }
                                 }
                             }
                         }
-                    } else null,
-                )
+                    }
+                }
             }
         }
     }
@@ -1004,15 +1276,16 @@ private fun BotListRow(
     selected: Boolean,
     pinned: Boolean,
     isUnread: Boolean,
-    showMoveControls: Boolean,
-    canMoveUp: Boolean,
-    canMoveDown: Boolean,
-    onMoveUp: () -> Unit,
-    onMoveDown: () -> Unit,
+    showDragHandle: Boolean,
+    onDragStart: () -> Unit,
+    onDragDelta: (Float) -> Unit,
+    onDragEnd: () -> Unit,
     onClick: () -> Unit,
     onTogglePin: () -> Unit,
     onToggleUnread: () -> Unit,
+    onMoveToGroup: () -> Unit,
     onDelete: (() -> Unit)?,
+    modifier: Modifier = Modifier,
 ) {
     val p = LocalPalette.current
     var menuOpen by remember { mutableStateOf(false) }
@@ -1047,7 +1320,7 @@ private fun BotListRow(
         else -> bot.description.orEmpty()
     }
 
-    Box {
+    Box(modifier = modifier) {
         val largeFont = LocalDensity.current.fontScale >= 1.3f
         Row(
             modifier = Modifier
@@ -1060,7 +1333,7 @@ private fun BotListRow(
                     onClick = onClick,
                     onLongClick = { menuOpen = true },
                 )
-                .padding(horizontal = 10.dp, vertical = 10.dp),
+                .padding(start = 10.dp, end = if (showDragHandle) 0.dp else 10.dp, top = 10.dp, bottom = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -1087,14 +1360,6 @@ private fun BotListRow(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        if (pinned) {
-                            Icon(
-                                painter = painterResource(PebbleIcons.PushPin),
-                                contentDescription = null,
-                                tint = p.mute,
-                                modifier = Modifier.size(scaledIconDp(13.dp)),
-                            )
-                        }
                         Text(
                             text = bot.displayName,
                             color = p.text,
@@ -1144,29 +1409,13 @@ private fun BotListRow(
                 }
             }
 
-            if (showMoveControls) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(
-                        onClick = onMoveUp,
-                        enabled = canMoveUp,
-                    ) {
-                        Icon(painterResource( PebbleIcons.ArrowUpward),
-                            contentDescription = store.t("moveUp"),
-                            tint = if (canMoveUp) p.text2 else p.mute.copy(alpha = 0.35f),
-                            modifier = Modifier.size(16.dp),
-                        )
-                    }
-                    IconButton(
-                        onClick = onMoveDown,
-                        enabled = canMoveDown,
-                    ) {
-                        Icon(painterResource( PebbleIcons.ArrowDownward),
-                            contentDescription = store.t("moveDown"),
-                            tint = if (canMoveDown) p.text2 else p.mute.copy(alpha = 0.35f),
-                            modifier = Modifier.size(16.dp),
-                        )
-                    }
-                }
+            if (showDragHandle) {
+                BotDragHandle(
+                    contentDescription = store.t("sortManual"),
+                    onDragStart = onDragStart,
+                    onDragDelta = onDragDelta,
+                    onDragEnd = onDragEnd,
+                )
             }
         }
 
@@ -1195,6 +1444,16 @@ private fun BotListRow(
                 onClick = {
                     menuOpen = false
                     onToggleUnread()
+                },
+            )
+            DropdownMenuItem(
+                text = { Text(store.t("botGroupMoveTo"), color = p.text) },
+                leadingIcon = {
+                    Icon(painterResource(PebbleIcons.Folder), contentDescription = null, tint = p.text2, modifier = Modifier.size(18.dp))
+                },
+                onClick = {
+                    menuOpen = false
+                    onMoveToGroup()
                 },
             )
             if (onDelete != null) {
