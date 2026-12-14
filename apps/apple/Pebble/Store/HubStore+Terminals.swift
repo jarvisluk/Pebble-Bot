@@ -1,8 +1,14 @@
 import Foundation
 
 extension HubStore {
-    func createTerminalSession(botId: String, taskId: String? = nil) async throws -> TerminalSession {
-        let term = try await api.createTerminal(botId: botId, taskId: taskId)
+    func refreshTerminalTargets() async {
+        if let list = try? await api.listTerminalTargets() {
+            terminalTargets = list
+        }
+    }
+
+    func createTerminalSession(botId: String, taskId: String? = nil, target: String? = nil) async throws -> TerminalSession {
+        let term = try await api.createTerminal(botId: botId, taskId: taskId, target: target)
         terminalsById[term.id] = term
         return term
     }

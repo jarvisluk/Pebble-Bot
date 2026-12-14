@@ -270,6 +270,7 @@ func NewHTTPServer(h *hub.Hub, cfg config.HTTPConfig) *HTTPServer {
 			_, err := s.nodes().SetPriority(nodeID, tier, weight)
 			return err
 		})
+		h.SetRemoteTerminalHook(s.openPeerTerminal)
 	}
 	mux := http.NewServeMux()
 
@@ -310,6 +311,7 @@ func NewHTTPServer(h *hub.Hub, cfg config.HTTPConfig) *HTTPServer {
 	mux.HandleFunc("GET /api/bots/{id}/terminals", s.handleListBotTerminals)
 	mux.HandleFunc("POST /api/bots/{id}/terminals", s.handleCreateBotTerminal)
 	mux.HandleFunc("POST /api/bots/{id}/terminals/run", s.handleRunBotTerminal)
+	mux.HandleFunc("GET /api/terminals/targets", s.handleTerminalTargets)
 	mux.HandleFunc("POST /api/terminals/{termId}/exec", s.handleTerminalExec)
 	mux.HandleFunc("POST /api/terminals/{termId}/handback", s.handleTerminalHandback)
 	mux.HandleFunc("GET /api/terminals/{termId}/output", s.handleTerminalOutput)

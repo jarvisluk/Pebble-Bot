@@ -1,6 +1,7 @@
 package terminal
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
@@ -33,12 +34,74 @@ var (
 	ErrManagerClosed   = errors.New("terminal manager is closed")
 )
 
+type Backend interface {
+	Read(p []byte) (int, error)
+	Write(p []byte) (int, error)
+	Resize(cols, rows uint16) error
+	Wait() (int, error)
+	Close() error
+}
+
+type OpenResult struct {
+	Backend    Backend
+	Target     string
+	TargetName string
+	Cwd        string
+	Shell      string
+	Title      string
+}
+
+type RemoteOpener func(ctx context.Context, opts CreateOptions) (*OpenResult, error)
+
+type localPTYBackend struct {
+	cmd       *exec.Cmd
+	ptmx      *os.File
+	closeOnce sync.Once
+}
+
+func (b *localPTYBackend) Read(p []byte) (int, error) {
+	return b.ptmx.Read(p)
+}
+
+func (b *localPTYBackend) Write(p []byte) (int, error) {
+	return b.ptmx.Write(p)
+}
+
+func (b *localPTYBackend) Resize(cols, rows uint16) error {
+	return resizeShellPTY(b.ptmx, cols, rows)
+}
+
+func (b *localPTYBackend) Wait() (int, error) {
+	err := b.cmd.Wait()
+	code := 0
+	if err != nil {
+		code = 1
+		var ee *exec.ExitError
+		if errors.As(err, &ee) {
+			code = ee.ExitCode()
+		}
+	}
+	return code, err
+}
+
+func (b *localPTYBackend) Close() error {
+	var err error
+	b.closeOnce.Do(func() {
+		if b.ptmx != nil {
+			err = b.ptmx.Close()
+		}
+		terminateProcessTree(b.cmd)
+	})
+	return err
+}
+
 type SessionInfo struct {
 	ID             string `json:"id"`
 	BotID          string `json:"botId"`
 	TaskID         string `json:"taskId,omitempty"`
 	Title          string `json:"title"`
 	Target         string `json:"target"`
+	TargetName     string `json:"targetName,omitempty"`
 	Cwd            string `json:"cwd"`
 	Shell          string `json:"shell"`
 	Status         string `json:"status"`
@@ -54,11 +117,13 @@ type CreateOptions struct {
 	TaskID         string
 	Title          string
 	Target         string
+	TargetName     string
 	Cwd            string
 	Shell          string
 	Cols           uint16
 	Rows           uint16
 	InitialCommand string
+	RemoteOpener   RemoteOpener
 }
 
 type EventCallback func(eventType, botID string, info SessionInfo)
@@ -137,21 +202,7 @@ func (m *Manager) Create(opts CreateOptions) (*Session, error) {
 	if target == "" {
 		target = "local"
 	}
-	cwd := strings.TrimSpace(opts.Cwd)
-	if cwd != "" {
-		if st, err := os.Stat(cwd); err != nil || !st.IsDir() {
-			cwd = ""
-		}
-	}
-	if cwd == "" {
-		if home, err := os.UserHomeDir(); err == nil {
-			cwd = home
-		}
-	}
-	shellPath := strings.TrimSpace(opts.Shell)
-	if shellPath == "" {
-		shellPath = defaultShellBinary()
-	}
+	targetName := strings.TrimSpace(opts.TargetName)
 	cols := opts.Cols
 	if cols == 0 {
 		cols = 80
@@ -174,19 +225,74 @@ func (m *Manager) Create(opts CreateOptions) (*Session, error) {
 		m.emit("terminal_closed", info.BotID, info)
 	}
 
-	env := buildShellEnv(botID, opts.TaskID)
-	cmd, ptmx, err := startShellPTY(shellPath, cwd, env, cols, rows)
-	if err != nil {
-		return nil, err
+	var (
+		backend   Backend
+		cwd       string
+		shellPath string
+		title     = strings.TrimSpace(opts.Title)
+	)
+	if opts.RemoteOpener != nil {
+		openOpts := opts
+		openOpts.BotID = botID
+		openOpts.Target = target
+		openOpts.TargetName = targetName
+		openOpts.Cols = cols
+		openOpts.Rows = rows
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		res, err := opts.RemoteOpener(ctx, openOpts)
+		cancel()
+		if err != nil {
+			return nil, err
+		}
+		if res == nil || res.Backend == nil {
+			return nil, errors.New("remote terminal opener returned nil backend")
+		}
+		backend = res.Backend
+		if t := strings.TrimSpace(res.Target); t != "" {
+			target = t
+		}
+		if tn := strings.TrimSpace(res.TargetName); tn != "" {
+			targetName = tn
+		}
+		cwd = strings.TrimSpace(res.Cwd)
+		shellPath = strings.TrimSpace(res.Shell)
+		if title == "" {
+			title = strings.TrimSpace(res.Title)
+		}
+	} else {
+		cwd = strings.TrimSpace(opts.Cwd)
+		if cwd != "" {
+			if st, err := os.Stat(cwd); err != nil || !st.IsDir() {
+				cwd = ""
+			}
+		}
+		if cwd == "" {
+			if home, err := os.UserHomeDir(); err == nil {
+				cwd = home
+			}
+		}
+		shellPath = strings.TrimSpace(opts.Shell)
+		if shellPath == "" {
+			shellPath = defaultShellBinary()
+		}
+		env := buildShellEnv(botID, opts.TaskID)
+		cmd, ptmx, err := startShellPTY(shellPath, cwd, env, cols, rows)
+		if err != nil {
+			return nil, err
+		}
+		backend = &localPTYBackend{cmd: cmd, ptmx: ptmx}
 	}
 
 	now := time.Now().UTC()
 	id := newTerminalID()
-	title := strings.TrimSpace(opts.Title)
 	if title == "" {
 		base := filepath.Base(cwd)
-		if base == "" || base == "." || base == "/" {
-			title = target
+		if cwd == "" || base == "" || base == "." || base == "/" {
+			if targetName != "" {
+				title = targetName
+			} else {
+				title = target
+			}
 		} else {
 			title = base
 		}
@@ -198,6 +304,7 @@ func (m *Manager) Create(opts CreateOptions) (*Session, error) {
 		taskID:         strings.TrimSpace(opts.TaskID),
 		title:          title,
 		target:         target,
+		targetName:     targetName,
 		cwd:            cwd,
 		shell:          shellPath,
 		status:         StatusRunning,
@@ -205,8 +312,7 @@ func (m *Manager) Create(opts CreateOptions) (*Session, error) {
 		rows:           rows,
 		createdAt:      now,
 		lastActivityAt: now,
-		cmd:            cmd,
-		ptmx:           ptmx,
+		backend:        backend,
 		subs:           make(map[uint64]chan []byte),
 		doneCh:         make(chan struct{}),
 		onExit: func(s *Session) {
@@ -224,8 +330,8 @@ func (m *Manager) Create(opts CreateOptions) (*Session, error) {
 	m.sessions[id] = sess
 	m.mu.Unlock()
 
-	go sess.readLoop(ptmx)
-	go sess.waitLoop()
+	go sess.readLoop(backend)
+	go sess.waitLoop(backend)
 
 	if initCmd := normalizeExecCommand(opts.InitialCommand); initCmd != "" {
 		go func() {
@@ -424,16 +530,16 @@ func (m *Manager) CommitDeltas(cursors map[string]int64) {
 }
 
 type Session struct {
-	id        string
-	botID     string
-	taskID    string
-	target    string
-	cwd       string
-	shell     string
-	createdAt time.Time
+	id         string
+	botID      string
+	taskID     string
+	target     string
+	targetName string
+	cwd        string
+	shell      string
+	createdAt  time.Time
 
-	cmd  *exec.Cmd
-	ptmx *os.File
+	backend Backend
 
 	mu             sync.Mutex
 	title          string
@@ -495,6 +601,7 @@ func (s *Session) Info() SessionInfo {
 		TaskID:         s.taskID,
 		Title:          s.title,
 		Target:         s.target,
+		TargetName:     s.targetName,
 		Cwd:            s.cwd,
 		Shell:          s.shell,
 		Status:         s.status,
@@ -511,14 +618,14 @@ func (s *Session) WriteInput(data []byte) error {
 		return nil
 	}
 	s.mu.Lock()
-	if s.closed || s.status != StatusRunning || s.ptmx == nil {
+	if s.closed || s.status != StatusRunning || s.backend == nil {
 		s.mu.Unlock()
 		return ErrSessionClosed
 	}
-	f := s.ptmx
+	b := s.backend
 	s.lastActivityAt = time.Now().UTC()
 	s.mu.Unlock()
-	_, err := f.Write(data)
+	_, err := b.Write(data)
 	return err
 }
 
@@ -535,15 +642,15 @@ func (s *Session) Resize(cols, rows uint16) error {
 		return nil
 	}
 	s.mu.Lock()
-	if s.closed || s.ptmx == nil {
+	if s.closed || s.backend == nil {
 		s.mu.Unlock()
 		return ErrSessionClosed
 	}
 	s.cols = cols
 	s.rows = rows
-	f := s.ptmx
+	b := s.backend
 	s.mu.Unlock()
-	return resizeShellPTY(f, cols, rows)
+	return b.Resize(cols, rows)
 }
 
 func (s *Session) ClearDisplay() {
@@ -659,10 +766,10 @@ func (s *Session) ConsumeHandback(selection string, maxLines, maxBytes int) (str
 	return tail, countLines(tail), tailTrunc
 }
 
-func (s *Session) readLoop(ptmx *os.File) {
+func (s *Session) readLoop(b Backend) {
 	buf := make([]byte, 8192)
 	for {
-		n, err := ptmx.Read(buf)
+		n, err := b.Read(buf)
 		if n > 0 {
 			chunk := make([]byte, n)
 			copy(chunk, buf[:n])
@@ -722,25 +829,18 @@ func (s *Session) appendOutput(chunk []byte) {
 	s.mu.Unlock()
 }
 
-func (s *Session) waitLoop() {
-	err := s.cmd.Wait()
-	code := 0
-	if err != nil {
-		code = 1
-		var ee *exec.ExitError
-		if errors.As(err, &ee) {
-			code = ee.ExitCode()
-		}
-	}
+func (s *Session) waitLoop(b Backend) {
+	code, _ := b.Wait()
 	s.mu.Lock()
 	s.status = StatusExited
 	s.exitCode = &code
 	s.lastActivityAt = time.Now().UTC()
-	if s.ptmx != nil {
-		_ = s.ptmx.Close()
-		s.ptmx = nil
-	}
+	cur := s.backend
+	s.backend = nil
 	s.mu.Unlock()
+	if cur != nil {
+		_ = cur.Close()
+	}
 	s.doneOnce.Do(func() { close(s.doneCh) })
 	if s.onExit != nil {
 		s.onExit(s)
@@ -754,18 +854,17 @@ func (s *Session) Close() {
 		return
 	}
 	s.closed = true
-	f := s.ptmx
-	s.ptmx = nil
+	b := s.backend
+	s.backend = nil
 	for id, ch := range s.subs {
 		delete(s.subs, id)
 		close(ch)
 	}
 	s.mu.Unlock()
 
-	if f != nil {
-		_ = f.Close()
+	if b != nil {
+		_ = b.Close()
 	}
-	terminateProcessTree(s.cmd)
 	s.doneOnce.Do(func() { close(s.doneCh) })
 }
 

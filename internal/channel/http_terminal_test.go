@@ -240,3 +240,155 @@ func TestTerminalRunWSPassiveSyncHandbackAndAuth(t *testing.T) {
 	}
 	delResp.Body.Close()
 }
+
+func TestTerminalTargetsAndPeerRemoteTerminal(t *testing.T) {
+	peerTmp := t.TempDir()
+	peerStore, err := state.NewStore(filepath.Join(peerTmp, "sessions.json"))
+	if err != nil {
+		t.Fatalf("peer NewStore: %v", err)
+	}
+	peerWS := filepath.Join(peerTmp, "ws-peer")
+	if err := os.MkdirAll(peerWS, 0o755); err != nil {
+		t.Fatalf("mkdir peer ws: %v", err)
+	}
+	peerCfg := &config.HubConfig{
+		Bots: []config.BotConfig{
+			{ID: "slate", Name: "Slate", Harness: "fake", Workspace: peerWS},
+		},
+		Node: &config.NodeConfig{ID: "mac-mini"},
+	}
+	peerHub := hub.New(peerCfg, peerStore, nil, harness.NewRegistry())
+	defer peerHub.Close()
+	peerSrv := NewHTTPServer(peerHub, config.HTTPConfig{Host: "127.0.0.1", APIToken: "peer-secret"})
+	defer peerSrv.Shutdown(t.Context())
+	peerTS := httptest.NewServer(peerSrv.srv.Handler)
+	defer peerTS.Close()
+
+	localTmp := t.TempDir()
+	localStore, err := state.NewStore(filepath.Join(localTmp, "sessions.json"))
+	if err != nil {
+		t.Fatalf("local NewStore: %v", err)
+	}
+	localWS := filepath.Join(localTmp, "ws-local")
+	if err := os.MkdirAll(localWS, 0o755); err != nil {
+		t.Fatalf("mkdir local ws: %v", err)
+	}
+	localCfg := &config.HubConfig{
+		Bots: []config.BotConfig{
+			{ID: "slate", Name: "Slate", Harness: "fake", Workspace: localWS},
+		},
+		Node: &config.NodeConfig{ID: "macbook-pro"},
+		Sync: &config.SyncConfig{
+			Peers: []config.SyncPeerConfig{
+				{ID: "mac-mini", Label: "Mac mini", URL: peerTS.URL, Token: "peer-secret"},
+			},
+		},
+	}
+	localHub := hub.New(localCfg, localStore, nil, harness.NewRegistry())
+	defer localHub.Close()
+	localSrv := NewHTTPServer(localHub, config.HTTPConfig{Host: "127.0.0.1", APIToken: "local-secret"})
+	defer localSrv.Shutdown(t.Context())
+	localTS := httptest.NewServer(localSrv.srv.Handler)
+	defer localTS.Close()
+
+	doReq := func(method, path, body string) *http.Response {
+		t.Helper()
+		req, err := http.NewRequest(method, localTS.URL+path, strings.NewReader(body))
+		if err != nil {
+			t.Fatalf("new req: %v", err)
+		}
+		req.Header.Set("Authorization", "Bearer local-secret")
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("do req %s %s: %v", method, path, err)
+		}
+		return resp
+	}
+
+	targetsResp := doReq(http.MethodGet, "/api/terminals/targets", "")
+	if targetsResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/terminals/targets = %d", targetsResp.StatusCode)
+	}
+	var targetsPayload struct {
+		Targets []TerminalTarget `json:"targets"`
+	}
+	if err := json.NewDecoder(targetsResp.Body).Decode(&targetsPayload); err != nil {
+		t.Fatalf("decode targets: %v", err)
+	}
+	targetsResp.Body.Close()
+	if len(targetsPayload.Targets) < 2 {
+		t.Fatalf("expected at least 2 terminal targets, got %+v", targetsPayload.Targets)
+	}
+	if targetsPayload.Targets[0].ID != "local" || !targetsPayload.Targets[0].Local {
+		t.Fatalf("expected first target to be local, got %+v", targetsPayload.Targets[0])
+	}
+	if targetsPayload.Targets[1].ID != "host:mac-mini" || targetsPayload.Targets[1].Name != "Mac mini" {
+		t.Fatalf("expected second target host:mac-mini, got %+v", targetsPayload.Targets[1])
+	}
+
+	createResp := doReq(http.MethodPost, "/api/bots/slate/terminals", `{"target":"host:mac-mini","command":"echo REMOTE_PEER_TERM_OK"}`)
+	if createResp.StatusCode != http.StatusOK {
+		t.Fatalf("POST remote terminal status = %d", createResp.StatusCode)
+	}
+	var created struct {
+		Terminal struct {
+			ID         string `json:"id"`
+			Target     string `json:"target"`
+			TargetName string `json:"targetName"`
+			Cwd        string `json:"cwd"`
+		} `json:"terminal"`
+	}
+	if err := json.NewDecoder(createResp.Body).Decode(&created); err != nil {
+		t.Fatalf("decode create: %v", err)
+	}
+	createResp.Body.Close()
+	if created.Terminal.ID == "" {
+		t.Fatal("expected non-empty remote terminal ID")
+	}
+	if created.Terminal.Target != "host:mac-mini" {
+		t.Fatalf("terminal.target = %q, want host:mac-mini", created.Terminal.Target)
+	}
+	if created.Terminal.TargetName != "Mac mini" {
+		t.Fatalf("terminal.targetName = %q, want Mac mini", created.Terminal.TargetName)
+	}
+	if created.Terminal.Cwd != peerWS {
+		t.Fatalf("terminal.cwd = %q, want peer workspace %q", created.Terminal.Cwd, peerWS)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	wsURL := "ws" + strings.TrimPrefix(localTS.URL, "http") + "/api/terminals/" + created.Terminal.ID + "/ws"
+	wsConn, _, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
+		HTTPHeader: http.Header{"Authorization": []string{"Bearer local-secret"}},
+	})
+	if err != nil {
+		t.Fatalf("dial local proxy ws: %v", err)
+	}
+	defer wsConn.Close(websocket.StatusNormalClosure, "")
+
+	var acc strings.Builder
+	for !strings.Contains(acc.String(), "REMOTE_PEER_TERM_OK") {
+		_, data, err := wsConn.Read(ctx)
+		if err != nil {
+			t.Fatalf("ws read failed before REMOTE_PEER_TERM_OK (got %q): %v", acc.String(), err)
+		}
+		var msg terminalWSServerMsg
+		if err := json.Unmarshal(data, &msg); err != nil {
+			continue
+		}
+		if msg.Type == "output" && msg.Data != "" {
+			if raw, err := base64.StdEncoding.DecodeString(msg.Data); err == nil {
+				acc.Write(raw)
+			}
+		}
+	}
+
+	delResp := doReq(http.MethodDelete, "/api/terminals/"+created.Terminal.ID, "")
+	if delResp.StatusCode != http.StatusOK {
+		t.Fatalf("delete remote terminal status = %d", delResp.StatusCode)
+	}
+	delResp.Body.Close()
+}

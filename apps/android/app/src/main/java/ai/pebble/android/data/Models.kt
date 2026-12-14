@@ -2235,6 +2235,7 @@ data class TerminalSession(
     val taskId: String? = null,
     val title: String = "",
     val target: String = "local",
+    val targetName: String? = null,
     val cwd: String = "",
     val shell: String = "",
     val status: String = "running",
@@ -2243,6 +2244,24 @@ data class TerminalSession(
     val rows: Int = 24,
     val createdAt: String = "",
     val lastActivityAt: String = "",
+)
+
+@Serializable
+data class TerminalTarget(
+    val id: String = "",
+    val name: String = "",
+    val local: Boolean = false,
+    val kind: String = "",
+    val os: String? = null,
+    val arch: String? = null,
+    val online: Boolean = true,
+) {
+    val displayName: String get() = name.takeIf { it.isNotBlank() } ?: id
+}
+
+@Serializable
+data class TerminalTargetsResponse(
+    val targets: List<TerminalTarget>? = null,
 )
 
 @Serializable

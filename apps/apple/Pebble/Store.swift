@@ -116,6 +116,7 @@ final class HubStore {
     var modelsGeneration = 0
     var nodes: [NodeInfo] = []
     var terminalsById: [String: TerminalSession] = [:]
+    var terminalTargets: [TerminalTarget] = []
     var projects: [ProjectItem] = []
     var projectStatuses: [String: ProjectStatus] = [:]
     var projectsLoading = false

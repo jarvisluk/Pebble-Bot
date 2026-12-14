@@ -42,6 +42,7 @@ struct DesktopView: View {
     @State private var stageSafeSize: CGSize = .zero
     @State private var stageSafeInsets: EdgeInsets = EdgeInsets()
     @State private var detailPaneWidth: CGFloat = 0
+    @State private var switchingTerminalTabId: String? = nil
 
     private var streamCtrl: H264StreamController {
         hub.desktopStream.controller
@@ -541,7 +542,38 @@ struct DesktopView: View {
 
             ForEach(stageState.tabs.filter { $0.kind == .terminal }) { termTab in
                 if let termId = termTab.terminalId ?? (termTab.id.hasPrefix("terminal:") ? String(termTab.id.dropFirst(9)) : nil), !termId.isEmpty {
-                    StageTerminalView(terminalId: termId, isActive: activeTab.id == termTab.id)
+                    StageTerminalView(
+                        terminalId: termId,
+                        isActive: activeTab.id == termTab.id,
+                        switchingTarget: switchingTerminalTabId == termTab.id,
+                        onSelectTarget: { nextTarget in
+                            guard switchingTerminalTabId == nil else { return }
+                            switchingTerminalTabId = termTab.id
+                            let taskId = hub.terminalsById[termId]?.taskId
+                            Task {
+                                defer {
+                                    if switchingTerminalTabId == termTab.id {
+                                        switchingTerminalTabId = nil
+                                    }
+                                }
+                                do {
+                                    let term = try await hub.createTerminalSession(
+                                        botId: resolvedBotId,
+                                        taskId: taskId,
+                                        target: nextTarget
+                                    )
+                                    let nextTab = StageStateOps.terminalTab(
+                                        session: term,
+                                        defaultTitle: hub.t("stageTerminalTab")
+                                    )
+                                    router.replaceStageTab(botId: resolvedBotId, oldTabId: termTab.id, with: nextTab)
+                                    hub.deleteTerminalSession(termId: termId)
+                                } catch {
+                                    hub.showToast(errText(error, hub.t("terminalCreateFailed")))
+                                }
+                            }
+                        }
+                    )
                         .opacity(activeTab.id == termTab.id ? 1 : 0)
                         .allowsHitTesting(activeTab.id == termTab.id)
                         .accessibilityHidden(activeTab.id != termTab.id)

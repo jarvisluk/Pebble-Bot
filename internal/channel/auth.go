@@ -729,6 +729,7 @@ func scopedTokenAllowsRequest(p authPrincipal, method, reqPath string) bool {
 	}
 	switch cp {
 	case "/api/desktop/viewer", "/api/desktop/targets", "/api/desktop/state", "/api/desktop/windows",
+		"/api/terminals/targets",
 		"/api/questions", "/api/secrets", "/api/models", "/api/cache-windows", "/api/context-stats",
 		"/api/meta", "/api/status", "/api/health", "/api/mesh/status":
 		return method == http.MethodGet

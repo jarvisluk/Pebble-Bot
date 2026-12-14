@@ -929,15 +929,26 @@ class ApiClient(
             body = mapOf("scheduleMode" to scheduleMode),
         )
 
+    suspend fun listTerminalTargets(): List<TerminalTarget> {
+        val resp: TerminalTargetsResponse = call("/api/terminals/targets")
+        return resp.targets.orEmpty()
+    }
+
     suspend fun listTerminals(botId: String): List<TerminalSession> {
         val resp: TerminalListResponse = call("/api/bots/${encodeURIComponent(botId)}/terminals")
         return resp.terminals.orEmpty()
     }
 
-    suspend fun createTerminal(botId: String, taskId: String? = null, command: String? = null): TerminalSession {
+    suspend fun createTerminal(
+        botId: String,
+        taskId: String? = null,
+        command: String? = null,
+        target: String? = null,
+    ): TerminalSession {
         val body = buildMap<String, Any?> {
             if (!taskId.isNullOrBlank()) put("taskId", taskId)
             if (!command.isNullOrBlank()) put("command", command)
+            if (!target.isNullOrBlank()) put("target", target)
         }
         val resp: TerminalSessionEnvelope = call("/api/bots/${encodeURIComponent(botId)}/terminals", method = "POST", body = body)
         return resp.terminal

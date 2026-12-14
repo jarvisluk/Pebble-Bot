@@ -2,13 +2,16 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import '@xterm/xterm/css/xterm.css';
-import type { ResolvedLang, TerminalSession } from '../../types';
+import type { ResolvedLang, TerminalSession, TerminalTarget } from '../../types';
 import { handbackTerminal, terminalWSUrl } from '../../lib/api';
 import { translate } from '../../lib/i18n';
 
 interface StageTerminalPaneProps {
   terminalId: string;
   session?: TerminalSession;
+  targets?: TerminalTarget[];
+  switchingTarget?: boolean;
+  onSelectTarget?: (nextTarget: string) => void;
   active: boolean;
   lang: ResolvedLang;
   onToast: (msg: string) => void;
@@ -40,6 +43,9 @@ function readTerminalTheme() {
 export const StageTerminalPane: React.FC<StageTerminalPaneProps> = ({
   terminalId,
   session,
+  targets = [],
+  switchingTarget = false,
+  onSelectTarget,
   active,
   lang,
   onToast,
@@ -202,7 +208,26 @@ export const StageTerminalPane: React.FC<StageTerminalPaneProps> = ({
     termRef.current?.focus();
   };
 
-  const subtitle = [session?.target || 'local', session?.cwd || ''].filter(Boolean).join(' · ');
+  const currentTarget = session?.target || 'local';
+  const targetOptions: TerminalTarget[] = (() => {
+    const base =
+      targets.length > 0
+        ? targets
+        : [{ id: 'local', name: session?.targetName || t('terminalTargetLocal'), local: true, online: true }];
+    if (base.some((item) => item.id === currentTarget)) {
+      return base;
+    }
+    return [
+      ...base,
+      {
+        id: currentTarget,
+        name: session?.targetName || currentTarget,
+        local: currentTarget === 'local',
+        online: true,
+      },
+    ];
+  })();
+  const cwdText = session?.cwd || '';
   const isRunning = exitCode === null && connState !== 'closed';
 
   return (
@@ -210,9 +235,34 @@ export const StageTerminalPane: React.FC<StageTerminalPaneProps> = ({
       <div className="stage-term-bar">
         <div className="stage-term-meta">
           <span className={`stage-term-dot${isRunning ? ' live' : ''}`} aria-hidden="true" />
-          <span className="stage-term-cwd" title={subtitle}>
-            {subtitle || t('stageTerminalTab')}
-          </span>
+          <select
+            className="stage-term-target"
+            aria-label={t('terminalTargetLabel')}
+            title={t('terminalTargetLabel')}
+            value={currentTarget}
+            disabled={switchingTarget || !onSelectTarget || targetOptions.length <= 1}
+            onChange={(e) => {
+              const next = e.target.value;
+              if (next && next !== currentTarget) {
+                onSelectTarget?.(next);
+              }
+            }}
+          >
+            {targetOptions.map((item) => (
+              <option key={item.id} value={item.id}>
+                {item.local ? `${item.name} (${t('terminalTargetLocal')})` : item.name}
+              </option>
+            ))}
+          </select>
+          {switchingTarget ? (
+            <span className="stage-term-cwd">{t('terminalSwitchingTarget')}</span>
+          ) : (
+            cwdText && (
+              <span className="stage-term-cwd" title={cwdText}>
+                {cwdText}
+              </span>
+            )
+          )}
           {exitCode !== null && (
             <span className="stage-term-exit">{t('terminalExited', { code: exitCode })}</span>
           )}

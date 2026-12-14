@@ -2,10 +2,16 @@ package hub
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
+	"sync"
+	"time"
 
+	"golang.org/x/crypto/ssh"
+
+	"bot-hub/internal/mesh"
 	"bot-hub/internal/state"
 	"bot-hub/internal/terminal"
 )
@@ -87,20 +93,200 @@ func (h *Hub) resolveTerminalCwd(botID, taskID, requested string) (string, error
 	return "", nil
 }
 
-func (h *Hub) CreateTerminal(botID string, req CreateTerminalRequest) (terminal.SessionInfo, error) {
-	cwd, err := h.resolveTerminalCwd(botID, req.TaskID, req.Cwd)
-	if err != nil {
-		return terminal.SessionInfo{}, err
+func (h *Hub) SetRemoteTerminalHook(fn func(ctx context.Context, botID string, req CreateTerminalRequest) (*terminal.OpenResult, error)) {
+	if h == nil {
+		return
 	}
+	h.remoteTerminalMu.Lock()
+	h.remoteTerminalHook = fn
+	h.remoteTerminalMu.Unlock()
+}
+
+func (h *Hub) isLocalTerminalTarget(raw string) bool {
+	t := strings.TrimSpace(raw)
+	if t == "" || strings.EqualFold(t, "local") {
+		return true
+	}
+	selfID := strings.TrimSpace(h.HostID())
+	if selfID != "" {
+		if strings.EqualFold(t, selfID) || strings.EqualFold(t, "host:"+selfID) {
+			return true
+		}
+	}
+	if mn := h.MeshNode(); mn != nil {
+		if parsed, err := mesh.ParsePeerID(t); err == nil && parsed == mn.PeerID() {
+			return true
+		}
+	}
+	return false
+}
+
+func (h *Hub) localTerminalHostName() string {
+	if hn, err := os.Hostname(); err == nil && strings.TrimSpace(hn) != "" {
+		return strings.TrimSpace(hn)
+	}
+	if id := strings.TrimSpace(h.HostID()); id != "" && id != "pebble" {
+		return id
+	}
+	return "local"
+}
+
+type meshSSHBackend struct {
+	client    *mesh.SSHClient
+	shell     *mesh.ShellSession
+	closeOnce sync.Once
+}
+
+func (b *meshSSHBackend) Read(p []byte) (int, error) {
+	return b.shell.Stdout().Read(p)
+}
+
+func (b *meshSSHBackend) Write(p []byte) (int, error) {
+	return b.shell.Stdin().Write(p)
+}
+
+func (b *meshSSHBackend) Resize(cols, rows uint16) error {
+	return b.shell.Resize(int(cols), int(rows))
+}
+
+func (b *meshSSHBackend) Wait() (int, error) {
+	err := b.shell.Wait()
+	if err == nil {
+		return 0, nil
+	}
+	var exitErr *ssh.ExitError
+	if errors.As(err, &exitErr) {
+		return exitErr.ExitStatus(), err
+	}
+	return 1, err
+}
+
+func (b *meshSSHBackend) Close() error {
+	var err error
+	b.closeOnce.Do(func() {
+		if b.shell != nil {
+			err = b.shell.Close()
+		}
+		if b.client != nil {
+			if cerr := b.client.Close(); err == nil {
+				err = cerr
+			}
+		}
+	})
+	return err
+}
+
+func (h *Hub) openMeshSSHTerminal(ctx context.Context, target string, opts terminal.CreateOptions) (*terminal.OpenResult, error) {
+	mn := h.MeshNode()
+	if mn == nil {
+		return nil, fmt.Errorf("terminal target %q is not reachable: mesh is not running", target)
+	}
+	peerID, ok := h.ResolveDeviceMeshPeer(target)
+	if !ok || peerID.IsZero() {
+		return nil, fmt.Errorf("terminal target %q is not available", target)
+	}
+	if h.isMeshPeerRevoked(peerID) {
+		return nil, fmt.Errorf("terminal target %q is revoked", target)
+	}
+	client, err := mesh.DialSSH(ctx, mn, peerID, mesh.SSHDialOptions{
+		User:      "pebble",
+		Workspace: strings.TrimSpace(opts.Cwd),
+		Timeout:   15 * time.Second,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("connect terminal to %s: %w", target, err)
+	}
+	shell, err := client.OpenShell(ctx, mesh.ShellOptions{
+		Term:   "xterm-256color",
+		Width:  int(opts.Cols),
+		Height: int(opts.Rows),
+		PTY:    true,
+	})
+	if err != nil {
+		_ = client.Close()
+		return nil, fmt.Errorf("open remote shell on %s: %w", target, err)
+	}
+	targetName := target
+	cleanID := strings.TrimPrefix(strings.TrimPrefix(target, "host:"), "node:")
+	if h.nodes != nil {
+		if info, found := h.nodes.Get(cleanID); found && strings.TrimSpace(info.Name) != "" {
+			targetName = strings.TrimSpace(info.Name)
+		}
+	}
+	return &terminal.OpenResult{
+		Backend:    &meshSSHBackend{client: client, shell: shell},
+		Target:     target,
+		TargetName: targetName,
+		Cwd:        strings.TrimSpace(opts.Cwd),
+		Shell:      "mesh-ssh",
+		Title:      targetName,
+	}, nil
+}
+
+func (h *Hub) CreateTerminal(botID string, req CreateTerminalRequest) (terminal.SessionInfo, error) {
+	target := strings.TrimSpace(req.Target)
+	if h.isLocalTerminalTarget(target) {
+		cwd, err := h.resolveTerminalCwd(botID, req.TaskID, req.Cwd)
+		if err != nil {
+			return terminal.SessionInfo{}, err
+		}
+		sess, err := h.Terminals().Create(terminal.CreateOptions{
+			BotID:          botID,
+			TaskID:         strings.TrimSpace(req.TaskID),
+			Title:          strings.TrimSpace(req.Title),
+			Target:         "local",
+			TargetName:     h.localTerminalHostName(),
+			Cwd:            cwd,
+			Cols:           req.Cols,
+			Rows:           req.Rows,
+			InitialCommand: req.InitialCommand,
+		})
+		if err != nil {
+			return terminal.SessionInfo{}, err
+		}
+		return sess.Info(), nil
+	}
+
+	if _, ok := h.GetBot(botID); !ok {
+		return terminal.SessionInfo{}, ErrBotNotFound
+	}
+	h.remoteTerminalMu.RLock()
+	hook := h.remoteTerminalHook
+	h.remoteTerminalMu.RUnlock()
+
 	sess, err := h.Terminals().Create(terminal.CreateOptions{
 		BotID:          botID,
 		TaskID:         strings.TrimSpace(req.TaskID),
 		Title:          strings.TrimSpace(req.Title),
-		Target:         strings.TrimSpace(req.Target),
-		Cwd:            cwd,
+		Target:         target,
+		Cwd:            strings.TrimSpace(req.Cwd),
 		Cols:           req.Cols,
 		Rows:           req.Rows,
 		InitialCommand: req.InitialCommand,
+		RemoteOpener: func(ctx context.Context, opts terminal.CreateOptions) (*terminal.OpenResult, error) {
+			var hookErr error
+			if hook != nil {
+				res, err := hook(ctx, botID, req)
+				if err == nil && res != nil && res.Backend != nil {
+					return res, nil
+				}
+				hookErr = err
+			}
+			if h.HasRemoteMeshPeer(target) {
+				res, err := h.openMeshSSHTerminal(ctx, target, opts)
+				if err == nil {
+					return res, nil
+				}
+				if hookErr != nil {
+					return nil, hookErr
+				}
+				return nil, err
+			}
+			if hookErr != nil {
+				return nil, hookErr
+			}
+			return nil, fmt.Errorf("terminal target %q is not available", target)
+		},
 	})
 	if err != nil {
 		return terminal.SessionInfo{}, err

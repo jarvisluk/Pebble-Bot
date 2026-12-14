@@ -353,6 +353,12 @@ class PebbleRouter {
         botStages = botStages + (botId to next)
     }
 
+    fun replaceStageTab(botId: String, oldTabId: String, tab: StageTab) {
+        val cur = botStages[botId] ?: BotStageState()
+        val next = StageStateOps.replaceTab(cur, oldTabId, tab).copy(unreadLatestStageId = null)
+        botStages = botStages + (botId to next)
+    }
+
     fun stripFileTabs() {
         val updated = mutableMapOf<String, BotStageState>()
         botStages.forEach { (bid, st) ->

@@ -21,6 +21,7 @@ import type {
   StageTab,
   TakeoverRequest,
   TerminalSession,
+  TerminalTarget,
 } from '../types';
 import { DEFAULT_CONTEXT_WINDOW_TOKENS } from '../lib/contextStats';
 import type { DesktopFullscreenMode } from '../lib/desktopFullscreen';
@@ -40,7 +41,7 @@ import {
   ensureNonEmptyStageState,
 } from '../lib/stageTabs';
 import { botColor, contrastText } from '../lib/theme';
-import { api } from '../lib/api';
+import { api, listTerminalTargets } from '../lib/api';
 import { ChatView } from './ChatView';
 import type { BotRuntimePatch } from './chat/ChatSettingsPopover';
 import type { GridLayoutMode } from './desktop/DesktopGridPane';
@@ -121,7 +122,8 @@ interface StageShellProps {
   onCloseStageTab: (tabId: string) => void;
   onOpenStageTab: (tab: StageTab, replaceNew?: boolean, botId?: string) => void;
   onOpenStageRef: (ref: StageRef) => void;
-  onOpenTerminal?: (replaceNew?: boolean) => void;
+  onOpenTerminal?: (replaceNew?: boolean, target?: string) => void;
+  onSwitchTerminalTarget?: (tabId: string, oldTermId: string, nextTarget: string) => Promise<void>;
   setCollabPeerId: React.Dispatch<React.SetStateAction<string | null>>;
   setCreateOpen: React.Dispatch<React.SetStateAction<boolean>>;
   setStageInsert: React.Dispatch<React.SetStateAction<{ seq: number; botId: string; text: string } | null>>;
@@ -230,6 +232,7 @@ const StageShellInner: React.FC<StageShellProps> = ({
   onOpenStageTab,
   onOpenStageRef,
   onOpenTerminal,
+  onSwitchTerminalTarget,
   setCollabPeerId,
   setCreateOpen,
   setStageInsert,
@@ -259,6 +262,21 @@ const StageShellInner: React.FC<StageShellProps> = ({
 }) => {
   const t = (k: string, vars?: Record<string, string | number>) => translate(lang, k, vars);
   const [gridLayout, setGridLayout] = useState<GridLayoutMode>('grid');
+  const [terminalTargets, setTerminalTargets] = useState<TerminalTarget[]>([]);
+  const [switchingTerminalTabId, setSwitchingTerminalTabId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!deskOpen || !canUseTerminal || !authenticated) return;
+    let alive = true;
+    void listTerminalTargets()
+      .then((list) => {
+        if (alive) setTerminalTargets(list);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [deskOpen, canUseTerminal, authenticated, nodes]);
   const [deskFullscreenMode, setDeskFullscreenMode] = useState<DesktopFullscreenMode>('none');
   const viewerClientIdRef = useRef(`web-${Math.random().toString(36).slice(2, 10)}`);
   const stageBodyRef = useRef<HTMLDivElement>(null);
@@ -766,6 +784,19 @@ const StageShellInner: React.FC<StageShellProps> = ({
                     <StageTerminalPane
                       terminalId={tab.terminalId!}
                       session={terminalsMap[tab.terminalId!]}
+                      targets={terminalTargets}
+                      switchingTarget={switchingTerminalTabId === tab.id}
+                      onSelectTarget={
+                        onSwitchTerminalTarget
+                          ? (nextTarget) => {
+                              if (switchingTerminalTabId) return;
+                              setSwitchingTerminalTabId(tab.id);
+                              void onSwitchTerminalTarget(tab.id, tab.terminalId!, nextTarget).finally(() => {
+                                setSwitchingTerminalTabId((cur) => (cur === tab.id ? null : cur));
+                              });
+                            }
+                          : undefined
+                      }
                       active={deskOpen && activeTab.id === tab.id}
                       lang={lang}
                       onToast={showToast}

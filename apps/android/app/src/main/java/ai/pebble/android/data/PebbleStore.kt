@@ -127,6 +127,8 @@ class PebbleStore(context: Context) {
     var nodes by mutableStateOf<List<NodeInfo>>(emptyList())
         internal set
     val terminalsById = mutableStateMapOf<String, TerminalSession>()
+    var terminalTargets by mutableStateOf<List<TerminalTarget>>(emptyList())
+        internal set
     var projects by mutableStateOf<List<ProjectView>>(emptyList())
         internal set
     val projectStatuses = mutableStateMapOf<String, ProjectStatus>()
@@ -1084,6 +1086,11 @@ class PebbleStore(context: Context) {
     suspend fun bindTailscale(authKey: String = "", controlUrl: String = "") = bindTailscaleImpl(authKey, controlUrl)
     suspend fun logoutTailscale() = logoutTailscaleImpl()
     suspend fun refreshDesktopTargets() : List<DesktopTarget> = refreshDesktopTargetsImpl()
+    suspend fun refreshTerminalTargets(): List<TerminalTarget> {
+        val items = api.listTerminalTargets()
+        terminalTargets = items
+        return items
+    }
     suspend fun fetchDesktopDirectory(): TargetsResp = fetchDesktopDirectoryImpl()
     suspend fun wakeDesktopTarget(target: String) = wakeDesktopTargetImpl(target)
     suspend fun reportViewerFocus(
