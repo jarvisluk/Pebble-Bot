@@ -152,15 +152,64 @@ func TestAppendAttachmentContextWithCapsStructured(t *testing.T) {
 	}
 }
 
-func TestPoolEnvDigestTracksReadOnlyPaths(t *testing.T) {
+func TestPoolEnvDigestIgnoresReadOnlyPaths(t *testing.T) {
 	t.Parallel()
 	base := RunOptions{Bot: config.BotConfig{ID: "b1"}}
 	withRO := RunOptions{Bot: config.BotConfig{ID: "b1"}, ReadOnlyPaths: []string{"/tmp/run-att/b1"}}
 	withRODup := RunOptions{Bot: config.BotConfig{ID: "b1"}, ReadOnlyPaths: []string{"/tmp/run-att/b1", "/tmp/run-att/b1"}}
-	if poolEnvDigest(base) == poolEnvDigest(withRO) {
-		t.Fatal("expected poolEnvDigest to differ when ReadOnlyPaths is set")
+	if poolEnvDigest(base) != poolEnvDigest(withRO) {
+		t.Fatal("expected poolEnvDigest to ignore ReadOnlyPaths so attachment turns do not thrash pooled processes")
 	}
 	if poolEnvDigest(withRO) != poolEnvDigest(withRODup) {
 		t.Fatal("expected deduplicated ReadOnlyPaths to produce identical digest")
+	}
+}
+
+func TestClaudeProcCoversReadOnlyPaths(t *testing.T) {
+	t.Parallel()
+	p := &claudeProc{
+		readOnlyPaths: map[string]struct{}{
+			"/tmp/run-att/b1": {},
+			"/tmp/run-att/b2": {},
+		},
+	}
+	if !p.coversReadOnlyPaths(nil) {
+		t.Fatal("expected empty ReadOnlyPaths to reuse existing claudeProc")
+	}
+	if !p.coversReadOnlyPaths([]string{" /tmp/run-att/b1 ", ""}) {
+		t.Fatal("expected subset ReadOnlyPaths to reuse existing claudeProc")
+	}
+	if p.coversReadOnlyPaths([]string{"/tmp/run-att/b1", "/tmp/run-att/b3"}) {
+		t.Fatal("expected ungranted ReadOnlyPath to require respawn")
+	}
+}
+
+func TestACPMCPServersDeterministicEnvOrder(t *testing.T) {
+	t.Parallel()
+	opts := RunOptions{
+		MCPCommand: []string{"pebble-mcp", "--stdio"},
+		MCPEnv: map[string]string{
+			"Z_KEY": "3",
+			"A_KEY": "1",
+			"M_KEY": "2",
+		},
+	}
+	servers := acpMCPServers(opts)
+	if len(servers) != 1 {
+		t.Fatalf("servers len = %d, want 1", len(servers))
+	}
+	srv, ok := servers[0].(map[string]any)
+	if !ok {
+		t.Fatalf("unexpected server entry type: %T", servers[0])
+	}
+	env, ok := srv["env"].([]map[string]string)
+	if !ok || len(env) != 3 {
+		t.Fatalf("unexpected env slice: %#v", srv["env"])
+	}
+	want := []string{"A_KEY", "M_KEY", "Z_KEY"}
+	for i, key := range want {
+		if env[i]["name"] != key {
+			t.Fatalf("env[%d].name = %q, want %q (full=%v)", i, env[i]["name"], key, env)
+		}
 	}
 }

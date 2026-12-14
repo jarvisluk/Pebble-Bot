@@ -6,6 +6,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/hex"
+	"math"
 	"net"
 	"os"
 	"path/filepath"
@@ -469,4 +470,163 @@ func missEventHLC(t *testing.T, ctx context.Context, l *eventlog.Log) eventlog.H
 		t.Fatal("missing test event")
 	}
 	return evs[0].HLC
+}
+
+func TestEventLogBridgeSyncPreservesCacheTelemetry(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	storeA, err := NewStore(filepath.Join(t.TempDir(), "hubA.db"))
+	if err != nil {
+		t.Fatalf("NewStore A: %v", err)
+	}
+	defer storeA.Close()
+
+	storeB, err := NewStore(filepath.Join(t.TempDir(), "hubB.db"))
+	if err != nil {
+		t.Fatalf("NewStore B: %v", err)
+	}
+	defer storeB.Close()
+
+	bridgeA, err := storeA.OpenEventLog(WithEventLogOriginHost("predator"))
+	if err != nil {
+		t.Fatalf("OpenEventLog A: %v", err)
+	}
+	defer bridgeA.Close()
+
+	bridgeB, err := storeB.OpenEventLog(WithEventLogOriginHost("macbook"))
+	if err != nil {
+		t.Fatalf("OpenEventLog B: %v", err)
+	}
+	defer bridgeB.Close()
+
+	t1 := time.Now().UTC().Add(-2 * time.Second).Format(FixedWidthUTCFormat)
+	t2 := time.Now().UTC().Format(FixedWidthUTCFormat)
+	hitRate := 0.9417
+
+	if _, _, err := bridgeA.AppendAndRecordMessage(ctx, ChatMessage{
+		ID:        "msg_cache_user_1",
+		SessionID: "ses_cache_1",
+		BotID:     "assistant",
+		Turn:      2,
+		Role:      "user",
+		Text:      "follow-up question",
+		CreatedAt: t1,
+	}); err != nil {
+		t.Fatalf("AppendAndRecordMessage user: %v", err)
+	}
+
+	if _, _, err := bridgeA.AppendAndRecordMessage(ctx, ChatMessage{
+		ID:                     "msg_cache_asst_1",
+		SessionID:              "ses_cache_1",
+		BotID:                  "assistant",
+		Turn:                   2,
+		Role:                   "assistant",
+		Text:                   "cached reply",
+		InputTokens:            11621,
+		OutputTokens:           820,
+		CacheReadTokens:        187758,
+		CacheWriteTokens:       1200,
+		ContextTokens:          68141,
+		FirstStepContextTokens: 63825,
+		CacheHitRate:           &hitRate,
+		Rotation: &ContextRotationRecord{
+			ID:      "rot_1",
+			BotID:   "assistant",
+			Reason:  "idle_ttl",
+			IdleSec: 900,
+		},
+		CreatedAt: t2,
+	}); err != nil {
+		t.Fatalf("AppendAndRecordMessage assistant: %v", err)
+	}
+
+	cA, cB := net.Pipe()
+	var wg sync.WaitGroup
+	var errA, errB error
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		defer cA.Close()
+		_, errA = bridgeA.Log().Reconcile(ctx, cA, bridgeB.Log().PeerID())
+	}()
+	go func() {
+		defer wg.Done()
+		defer cB.Close()
+		_, errB = bridgeB.Log().Reconcile(ctx, cB, bridgeA.Log().PeerID())
+	}()
+	wg.Wait()
+	if errA != nil || errB != nil {
+		t.Fatalf("Reconcile failed: errA=%v errB=%v", errA, errB)
+	}
+
+	res, err := bridgeB.ReplayMessages(ctx, "assistant", eventlog.HLC{}, 0)
+	if err != nil {
+		t.Fatalf("ReplayMessages B: %v", err)
+	}
+	if res.Imported != 2 {
+		t.Fatalf("expected 2 imported messages, got %+v", res)
+	}
+
+	msgsB, err := storeB.ListMessages("assistant", 10)
+	if err != nil {
+		t.Fatalf("ListMessages B: %v", err)
+	}
+	if len(msgsB) != 2 {
+		t.Fatalf("expected 2 messages on B, got %d", len(msgsB))
+	}
+
+	userMsg := msgsB[0]
+	if userMsg.ID != "msg_cache_user_1" {
+		t.Fatalf("unexpected first message: %+v", userMsg)
+	}
+	if userMsg.CacheHitRate != nil {
+		t.Fatalf("expected user message CacheHitRate to be nil (unmeasurable), got %v", *userMsg.CacheHitRate)
+	}
+
+	asstMsg := msgsB[1]
+	if asstMsg.ID != "msg_cache_asst_1" {
+		t.Fatalf("unexpected second message: %+v", asstMsg)
+	}
+	if asstMsg.CacheReadTokens != 187758 || asstMsg.CacheWriteTokens != 1200 ||
+		asstMsg.ContextTokens != 68141 || asstMsg.FirstStepContextTokens != 63825 {
+		t.Fatalf("cache token telemetry lost across sync: %+v", asstMsg)
+	}
+	if asstMsg.CacheHitRate == nil || math.Abs(*asstMsg.CacheHitRate-hitRate) > 1e-6 {
+		t.Fatalf("expected synced CacheHitRate=%.4f, got %v", hitRate, asstMsg.CacheHitRate)
+	}
+	if asstMsg.Rotation == nil || asstMsg.Rotation.Reason != "idle_ttl" || asstMsg.Rotation.IdleSec != 900 {
+		t.Fatalf("expected Rotation preserved across sync, got %+v", asstMsg.Rotation)
+	}
+
+	// Defensively verify legacy peer rows with zero-valued CacheHitRate on non-model roles normalize to -1.
+	n, err := storeB.ImportMessages([]SyncMessageRow{{
+		MsgUID:    "msg_legacy_user_zero",
+		SessionID: "ses_cache_1",
+		BotID:     "assistant",
+		Turn:      3,
+		Role:      "user",
+		Text:      "legacy row",
+		CreatedAt: t2,
+	}})
+	if err != nil || n != 1 {
+		t.Fatalf("ImportMessages legacy row: n=%d err=%v", n, err)
+	}
+	msgsB2, err := storeB.ListMessages("assistant", 10)
+	if err != nil {
+		t.Fatalf("ListMessages B2: %v", err)
+	}
+	var foundLegacy *ChatMessage
+	for i := range msgsB2 {
+		if msgsB2[i].ID == "msg_legacy_user_zero" {
+			foundLegacy = &msgsB2[i]
+			break
+		}
+	}
+	if foundLegacy == nil {
+		t.Fatal("legacy user message not found")
+	}
+	if foundLegacy.CacheHitRate != nil {
+		t.Fatalf("expected legacy user message CacheHitRate to normalize to nil, got %v", *foundLegacy.CacheHitRate)
+	}
 }

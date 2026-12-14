@@ -269,11 +269,16 @@ func (s *Store) ImportMessages(rows []SyncMessageRow) (int, error) {
 		if toolsJSON == "" {
 			toolsJSON = "[]"
 		}
+		cacheHitRate := r.CacheHitRate
+		if cacheHitRate == 0 && r.InputTokens == 0 && r.CacheReadTokens == 0 && r.CacheWriteTokens == 0 && r.ContextTokens == 0 &&
+			r.Role != "assistant" && r.Role != "internal" && r.Role != "bot_out" {
+			cacheHitRate = -1
+		}
 		res, err := stmt.Exec(
 			uid, r.SessionID, r.BotID, r.Turn, r.Role, r.Sender, r.Recipient,
 			r.Text, mediaJSON, r.StageJSON, r.CardJSON, toolsJSON, r.DurationMs, r.CostUSD,
 			r.InputTokens, r.OutputTokens, r.CacheReadTokens, r.CacheWriteTokens,
-			r.ContextTokens, r.FirstStepContextTokens, r.CacheHitRate, r.RotationJSON, r.ClientMsgID, r.OriginHost, NormalizeTimestampUTC(r.CreatedAt),
+			r.ContextTokens, r.FirstStepContextTokens, cacheHitRate, r.RotationJSON, r.ClientMsgID, r.OriginHost, NormalizeTimestampUTC(r.CreatedAt),
 		)
 		if err != nil {
 			return 0, err

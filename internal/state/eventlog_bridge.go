@@ -431,26 +431,42 @@ func chatMessageToSyncRow(msg ChatMessage) SyncMessageRow {
 			toolsJSON = string(raw)
 		}
 	}
+	rotationJSON := ""
+	if msg.Rotation != nil {
+		if raw, err := json.Marshal(msg.Rotation); err == nil {
+			rotationJSON = string(raw)
+		}
+	}
+	cacheHitRate := -1.0
+	if msg.CacheHitRate != nil {
+		cacheHitRate = *msg.CacheHitRate
+	}
 	return SyncMessageRow{
-		MsgUID:       msg.ID,
-		SessionID:    msg.SessionID,
-		BotID:        msg.BotID,
-		Turn:         msg.Turn,
-		Role:         msg.Role,
-		Sender:       msg.From,
-		Recipient:    msg.To,
-		Text:         msg.Text,
-		MediaJSON:    mediaJSON,
-		StageJSON:    stageJSON,
-		CardJSON:     cardJSON,
-		ToolsJSON:    toolsJSON,
-		DurationMs:   msg.DurationMs,
-		CostUSD:      msg.CostUSD,
-		InputTokens:  msg.InputTokens,
-		OutputTokens: msg.OutputTokens,
-		ClientMsgID:  msg.ClientMsgID,
-		OriginHost:   msg.OriginHost,
-		CreatedAt:    NormalizeTimestampUTC(msg.CreatedAt),
+		MsgUID:                 msg.ID,
+		SessionID:              msg.SessionID,
+		BotID:                  msg.BotID,
+		Turn:                   msg.Turn,
+		Role:                   msg.Role,
+		Sender:                 msg.From,
+		Recipient:              msg.To,
+		Text:                   msg.Text,
+		MediaJSON:              mediaJSON,
+		StageJSON:              stageJSON,
+		CardJSON:               cardJSON,
+		ToolsJSON:              toolsJSON,
+		DurationMs:             msg.DurationMs,
+		CostUSD:                msg.CostUSD,
+		InputTokens:            msg.InputTokens,
+		OutputTokens:           msg.OutputTokens,
+		CacheReadTokens:        msg.CacheReadTokens,
+		CacheWriteTokens:       msg.CacheWriteTokens,
+		ContextTokens:          msg.ContextTokens,
+		FirstStepContextTokens: msg.FirstStepContextTokens,
+		CacheHitRate:           cacheHitRate,
+		RotationJSON:           rotationJSON,
+		ClientMsgID:            msg.ClientMsgID,
+		OriginHost:             msg.OriginHost,
+		CreatedAt:              NormalizeTimestampUTC(msg.CreatedAt),
 	}
 }
 

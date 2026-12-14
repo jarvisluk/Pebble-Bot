@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -206,9 +207,14 @@ func acpMCPServers(opts RunOptions) []any {
 	if opts.isTextOnly() || len(opts.MCPCommand) == 0 {
 		return []any{}
 	}
-	env := []map[string]string{}
-	for k, v := range opts.MCPEnv {
-		env = append(env, map[string]string{"name": k, "value": v})
+	keys := make([]string, 0, len(opts.MCPEnv))
+	for k := range opts.MCPEnv {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	env := make([]map[string]string, 0, len(keys))
+	for _, k := range keys {
+		env = append(env, map[string]string{"name": k, "value": opts.MCPEnv[k]})
 	}
 	return []any{map[string]any{
 		"name":    config.MCPServerName,

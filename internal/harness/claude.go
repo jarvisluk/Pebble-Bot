@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -33,6 +34,7 @@ type claudeProc struct {
 	hasPromptTool    bool
 	workspaceSandbox bool
 	envDigest        string
+	readOnlyPaths    map[string]struct{}
 }
 
 type claudeUsage struct {
@@ -320,6 +322,40 @@ func (h *ClaudeHarness) effectiveBinary() string {
 	return envOr("CLAUDE_BIN", "claude")
 }
 
+func normalizedReadOnlyPaths(paths []string) []string {
+	if len(paths) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(paths))
+	out := make([]string, 0, len(paths))
+	for _, dir := range paths {
+		dir = strings.TrimSpace(dir)
+		if dir == "" {
+			continue
+		}
+		if _, ok := seen[dir]; ok {
+			continue
+		}
+		seen[dir] = struct{}{}
+		out = append(out, dir)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func (p *claudeProc) coversReadOnlyPaths(paths []string) bool {
+	for _, dir := range paths {
+		dir = strings.TrimSpace(dir)
+		if dir == "" {
+			continue
+		}
+		if _, ok := p.readOnlyPaths[dir]; !ok {
+			return false
+		}
+	}
+	return true
+}
+
 func (h *ClaudeHarness) proc(opts RunOptions) (*claudeProc, func(), error) {
 	bot := opts.Bot
 	bin := h.effectiveBinary()
@@ -337,7 +373,8 @@ func (h *ClaudeHarness) proc(opts RunOptions) (*claudeProc, func(), error) {
 				p.permissionMode == mode &&
 				p.hasPromptTool == needPromptTool &&
 				p.workspaceSandbox == opts.WorkspaceSandbox &&
-				p.envDigest == envDigest
+				p.envDigest == envDigest &&
+				p.coversReadOnlyPaths(opts.ReadOnlyPaths)
 		},
 		func() (*claudeProc, error) {
 			return h.startProc(bin, opts, false)
@@ -421,17 +458,12 @@ func (h *ClaudeHarness) startProc(bin string, opts RunOptions, ephemeral bool) (
 	}
 	args = append(args, "--settings", `{"disableAllHooks":true}`)
 	args = applyClaudeWorkspaceSandboxArgs(args, opts.WorkspaceSandbox)
-	if len(opts.ReadOnlyPaths) > 0 {
-		seenDirs := make(map[string]struct{}, len(opts.ReadOnlyPaths))
-		for _, dir := range opts.ReadOnlyPaths {
-			dir = strings.TrimSpace(dir)
-			if dir == "" {
-				continue
-			}
-			if _, ok := seenDirs[dir]; ok {
-				continue
-			}
-			seenDirs[dir] = struct{}{}
+	roDirs := normalizedReadOnlyPaths(opts.ReadOnlyPaths)
+	var readOnlySet map[string]struct{}
+	if len(roDirs) > 0 {
+		readOnlySet = make(map[string]struct{}, len(roDirs))
+		for _, dir := range roDirs {
+			readOnlySet[dir] = struct{}{}
 			args = append(args, "--add-dir", dir)
 		}
 	}
@@ -473,6 +505,7 @@ func (h *ClaudeHarness) startProc(bin string, opts RunOptions, ephemeral bool) (
 		hasPromptTool:    needPromptTool,
 		workspaceSandbox: opts.WorkspaceSandbox,
 		envDigest:        poolEnvDigest(opts),
+		readOnlyPaths:    readOnlySet,
 	}, nil
 }
 

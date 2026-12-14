@@ -157,29 +157,10 @@ func poolEnvDigest(opts RunOptions) string {
 	} else {
 		_, _ = io.WriteString(h, "0\x00")
 	}
-	_, _ = io.WriteString(h, "readonly_paths\x00")
-	if len(opts.ReadOnlyPaths) > 0 {
-		uniq := make([]string, 0, len(opts.ReadOnlyPaths))
-		seen := make(map[string]struct{}, len(opts.ReadOnlyPaths))
-		for _, p := range opts.ReadOnlyPaths {
-			p = strings.TrimSpace(p)
-			if p == "" {
-				continue
-			}
-			if _, ok := seen[p]; ok {
-				continue
-			}
-			seen[p] = struct{}{}
-			uniq = append(uniq, p)
-		}
-		sort.Strings(uniq)
-		for _, p := range uniq {
-			_, _ = io.WriteString(h, strconv.Itoa(len(p)))
-			_, _ = io.WriteString(h, ":")
-			_, _ = io.WriteString(h, p)
-			_, _ = io.WriteString(h, "\x00")
-		}
-	}
+	// ReadOnlyPaths is intentionally excluded from the shared pool digest:
+	// only ClaudeHarness consumes it (via --add-dir), and ClaudeHarness tracks
+	// granted directories per process with subset reuse so attachment turns do
+	// not thrash pooled processes across harnesses.
 	return hex.EncodeToString(h.Sum(nil))
 }
 
