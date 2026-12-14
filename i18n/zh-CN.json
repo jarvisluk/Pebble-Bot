@@ -1205,6 +1205,7 @@
     "subBotChangesCount": "变更 ({n})",
     "subBotCollapse": "收起子 Bot",
     "subBotComposerPh": "给 {name} 补充指令…",
+    "subBotComposerPhDefault": "给子 Bot 补充指令…",
     "subBotCountBadge": "{n} 个子 Bot",
     "subBotDetailsBtn": "详情",
     "subBotDetailsTitle": "子 Bot 详情",

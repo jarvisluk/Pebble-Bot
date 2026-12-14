@@ -130,6 +130,21 @@ func subBotLabel(_ task: BotTask) -> String {
     return task.displayTitle
 }
 
+func subBotComposerTargetName(_ task: BotTask?, fallback: String) -> String {
+    if let alias = task?.alias?.trimmingCharacters(in: .whitespacesAndNewlines), !alias.isEmpty {
+        return "@\(alias)"
+    }
+    return fallback
+}
+
+@MainActor
+func subBotComposerPlaceholder(_ task: BotTask?, hub: HubStore) -> String {
+    if let alias = task?.alias?.trimmingCharacters(in: .whitespacesAndNewlines), !alias.isEmpty {
+        return hub.t("subBotComposerPh", ["name": "@\(alias)"])
+    }
+    return hub.t("subBotComposerPhDefault")
+}
+
 func isSubBotRunning(_ status: String) -> Bool {
     status == "running" || status == "queued"
 }

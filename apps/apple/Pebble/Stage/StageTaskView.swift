@@ -915,7 +915,7 @@ struct StageTaskView: View {
                     if t?.status != "cancelled" {
                         ChatComposerView(
                             botId: botId,
-                            name: displayName,
+                            name: subBotComposerTargetName(t, fallback: hub.t("stageTaskTab")),
                             isBusy: running,
                             inDesktopSidebar: inWideStage,
                             pal: subPal,
@@ -924,7 +924,7 @@ struct StageTaskView: View {
                             sendErr: $err,
                             runtimeOverride: runtimeOverride,
                             draftKeyOverride: HubStore.taskDraftKey(taskId),
-                            placeholderOverride: hub.t("subBotComposerPh", ["name": displayName]),
+                            placeholderOverride: subBotComposerPlaceholder(t, hub: hub),
                             openSettingsTrigger: openSettingsTrigger,
                             supportsSteerOverride: t?.supportsSteer == true,
                             queuedCountOverride: t?.queued ?? 0,

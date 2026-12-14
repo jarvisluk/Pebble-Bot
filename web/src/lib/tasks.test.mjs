@@ -14,6 +14,7 @@ import {
   isTaskWaiting,
   resolveRemoteDeviceName,
   resolveTakeoverTarget,
+  subBotComposerPlaceholder,
   subBotHeaderSummary,
   taskDisplayTitle,
   taskElapsedMs,
@@ -202,6 +203,30 @@ test('formatCloneAttributionLabel prefers taskAlias, falls back to taskTitle the
     'Sub-bot: tsk_42'
   );
   assert.equal(formatCloneAttributionLabel({}, tEn), null);
+});
+
+test('subBotComposerPlaceholder uses @alias when named and avoids leaking long task prompts', () => {
+  const tEn = (k, vars) => translate('en', k, vars);
+  const tZh = (k, vars) => translate('zh-CN', k, vars);
+
+  assert.equal(
+    subBotComposerPlaceholder({ alias: 'worker-1' }, tEn),
+    'Message @worker-1…'
+  );
+  assert.equal(
+    subBotComposerPlaceholder({ alias: ' worker-1 ' }, tZh),
+    '给 @worker-1 补充指令…'
+  );
+  assert.equal(
+    subBotComposerPlaceholder({ alias: '' }, tEn),
+    'Message sub-bot…'
+  );
+  assert.equal(
+    subBotComposerPlaceholder({ alias: '   ' }, tZh),
+    '给子 Bot 补充指令…'
+  );
+  assert.equal(subBotComposerPlaceholder(null, tEn), 'Message sub-bot…');
+  assert.equal(subBotComposerPlaceholder(undefined, tZh), '给子 Bot 补充指令…');
 });
 
 test('formatTaskPlacement formats same-peer and split routing modes in EN and zh-CN', () => {
