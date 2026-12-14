@@ -1329,7 +1329,9 @@ func (h *Hub) enqueueRippleTaskDeliveryAndWake(ctx context.Context, taskID, ripp
 			h.tasksMu.Unlock()
 			return gerr
 		}
-		if !found || latest.Kind != state.TaskKindWorker || state.IsTaskTerminalStatus(latest.Status) {
+		if !found || latest.Kind != state.TaskKindWorker ||
+			latest.Status == state.TaskStatusCancelled ||
+			latest.Status == state.TaskStatusFailed {
 			h.tasksMu.Unlock()
 			return nil
 		}
@@ -4127,8 +4129,8 @@ func subtaskPlatformInstructions(task state.BotTask) string {
 		return strings.Join([]string{
 			"# Pebble Ripple Member Guide",
 			"- You are an assigned Ripple member (`PEBBLE_RIPPLE_ID` set) operating directly in this workspace/worktree.",
-			"- Reply directly in ordinary text (do NOT call `send_message` to message the user directly).",
-			"- Post status updates, diff summaries, and review verdicts on the shared Ripple board via `ripple_post` / `ripple_read` (or `pebble ripple post` / `pebble ripple read`), mentioning `@coordinator` or teammates (`@alias`), then end your turn cleanly.",
+			"- Reply directly in ordinary text with a clear, evidence-backed summary (changed files, checks/tests, risks). Your final output is automatically recorded and reported to @coordinator (do NOT call `send_message` to message the user directly).",
+			"- Only call `pebble ripple post` / `ripple_post` if you need to coordinate mid-run or explicitly ping a teammate.",
 			"- Use `pebble task diff` / `pebble` CLI or available `pebble` MCP tools when needed.",
 		}, "\n")
 	default:

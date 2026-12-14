@@ -250,10 +250,10 @@ func TestDeleteBotCleansRipplesTargetWorktreeAndCleanWorktrees(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	waitCondition(t, 4*time.Second, "workers waiting", func() bool {
+	waitCondition(t, 4*time.Second, "workers completed", func() bool {
 		t1, _ := h.GetTask(cleanM[0].ID)
 		t2, _ := h.GetTask(dirtyM[0].ID)
-		return t1 != nil && t2 != nil && t1.Status == state.TaskStatusWaiting && t2.Status == state.TaskStatusWaiting
+		return t1 != nil && t2 != nil && t1.Status == state.TaskStatusCompleted && t2.Status == state.TaskStatusCompleted
 	})
 	cleanTaskBefore, _ := h.GetTask(cleanM[0].ID)
 	dirtyTaskBefore, _ := h.GetTask(dirtyM[0].ID)
@@ -276,8 +276,8 @@ func TestDeleteBotCleansRipplesTargetWorktreeAndCleanWorktrees(t *testing.T) {
 
 	cleanAfter, _ := h.GetTask(cleanM[0].ID)
 	dirtyAfter, _ := h.GetTask(dirtyM[0].ID)
-	if cleanAfter.Status != state.TaskStatusCancelled || dirtyAfter.Status != state.TaskStatusCancelled {
-		t.Fatalf("expected waiting tasks cancelled on DeleteBot, got clean=%s dirty=%s", cleanAfter.Status, dirtyAfter.Status)
+	if !state.IsTaskTerminalStatus(cleanAfter.Status) || !state.IsTaskTerminalStatus(dirtyAfter.Status) {
+		t.Fatalf("expected tasks terminal after DeleteBot, got clean=%s dirty=%s", cleanAfter.Status, dirtyAfter.Status)
 	}
 	if _, err := os.Stat(cleanTaskBefore.WorktreePath); !os.IsNotExist(err) {
 		t.Fatalf("expected clean worktree pruned on DeleteBot, err=%v", err)

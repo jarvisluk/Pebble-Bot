@@ -200,7 +200,7 @@ func TestTaskFollowUpsPreservedAcrossFailureQuotaPauseAndCancelDeadLetter(t *tes
 	waitCondition(t, 4*time.Second, "backup consumed preserved follow-ups", func() bool {
 		tk, gerr := h.GetTask(members[0].ID)
 		pendNow, _ := store.ListPendingDeliveries(state.DeliveryTargetTask, members[0].ID, 10)
-		return gerr == nil && tk.Status == state.TaskStatusWaiting && len(pendNow) == 0
+		return gerr == nil && tk.Status == state.TaskStatusCompleted && len(pendNow) == 0
 	})
 
 	backupMu.Lock()
@@ -475,7 +475,7 @@ func TestHubStartupWakesActiveRippleWaitingMemberSkipsPausedRipple(t *testing.T)
 	waitCondition(t, 4*time.Second, "active ripple member woken on startup", func() bool {
 		tk, gErr := h.GetTask(activeMember.ID)
 		pend, _ := st.ListPendingDeliveries(state.DeliveryTargetTask, activeMember.ID, 10)
-		return gErr == nil && tk.Status == state.TaskStatusWaiting && tk.LastReadSeq == activePost.Seq && len(pend) == 0
+		return gErr == nil && tk.Status == state.TaskStatusCompleted && tk.LastReadSeq == activePost.Seq && len(pend) == 0
 	})
 	time.Sleep(50 * time.Millisecond)
 

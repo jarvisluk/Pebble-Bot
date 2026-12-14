@@ -117,7 +117,7 @@ func TestHTTPWorktreesAndStructured409Conflicts(t *testing.T) {
 	deadline := time.Now().Add(4 * time.Second)
 	for time.Now().Before(deadline) {
 		tk, _ := h.GetTask(mDoc.Members[0].ID)
-		if tk != nil && tk.Status == state.TaskStatusWaiting {
+		if tk != nil && tk.Status == state.TaskStatusCompleted {
 			break
 		}
 		time.Sleep(15 * time.Millisecond)

@@ -1361,7 +1361,17 @@ func (h *Hub) classifyTaskWorktreeState(t state.BotTask, dirtyFiles int) string 
 	switch t.Status {
 	case state.TaskStatusWaiting, state.TaskStatusPausedQuota:
 		return WorktreeStateWaiting
-	case state.TaskStatusCompleted, state.TaskStatusFailed, state.TaskStatusCancelled:
+	case state.TaskStatusCompleted:
+		if strings.TrimSpace(t.RippleID) != "" && h.store != nil {
+			if r, ok, err := h.store.GetRipple(t.RippleID); err == nil && ok && !state.IsRippleTerminalStatus(r.Status) {
+				return WorktreeStateWaiting
+			}
+		}
+		if dirtyFiles > 0 {
+			return WorktreeStateTerminalDirty
+		}
+		return WorktreeStateTerminalClean
+	case state.TaskStatusFailed, state.TaskStatusCancelled:
 		if dirtyFiles > 0 {
 			return WorktreeStateTerminalDirty
 		}

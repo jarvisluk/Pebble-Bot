@@ -1005,7 +1005,7 @@ func TestWorkspaceAntiSelfLimitationAndBalancedCoordinatorGuide(t *testing.T) {
 	}
 
 	plat := PlatformInstructionsText()
-	if !strings.Contains(plat, "small single-file edits directly") || !strings.Contains(plat, "multi-file edits") || !strings.Contains(plat, "worktree isolation") {
-		t.Fatalf("PlatformInstructionsText missing balanced coordinator guidance:\n%s", plat)
+	if !strings.Contains(plat, "pebble task spawn --delivery wake") || !strings.Contains(plat, "pebble ripple") || !strings.Contains(plat, "--role reviewer") || !strings.Contains(plat, "isolated worktrees") {
+		t.Fatalf("PlatformInstructionsText missing tiered coordinator guidance:\n%s", plat)
 	}
 }
