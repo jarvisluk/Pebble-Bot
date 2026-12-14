@@ -160,6 +160,10 @@ android {
     }
 }
 
+composeCompiler {
+    stabilityConfigurationFiles.add(layout.projectDirectory.file("compose-stability.conf"))
+}
+
 val repoRootDirPath = rootProject.projectDir.parentFile.parentFile.absolutePath
 androidComponents {
     onVariants { variant ->

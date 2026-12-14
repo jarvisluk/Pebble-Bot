@@ -300,7 +300,7 @@ func (s *Store) SessionContextMessagesAfterSeq(sessionID string, afterSeq int64,
 	)
 	if beforeMsgUID != "" {
 		_ = s.reader().QueryRow(
-			`SELECT id, `+messageNormCreatedAtSQL+` FROM messages WHERE msg_uid = ? LIMIT 1`,
+			`SELECT id, created_at FROM messages WHERE msg_uid = ? LIMIT 1`,
 			beforeMsgUID,
 		).Scan(&beforeRowID, &beforeCreatedAt)
 	}
@@ -312,32 +312,26 @@ func (s *Store) SessionContextMessagesAfterSeq(sessionID string, afterSeq int64,
 	if beforeRowID > 0 {
 		rows, err = s.reader().Query(`
 			SELECT `+messageSelectCols+`
-			FROM (
-				SELECT id, `+messageSelectColsNoTS+`, `+messageNormCreatedAtSQL+` AS created_at
-				FROM messages
-				WHERE session_id = ?
-				  AND id > ?
-				  AND msg_uid != ?
-				  AND role IN ('user', 'assistant', 'agent_reply', 'bot_in', 'bot_out')
-				  AND sender NOT LIKE 'routine:%'
-				  AND TRIM(text) != ''
-			) norm
-			WHERE created_at < ? OR (created_at = ? AND id < ?) OR role IN ('assistant', 'agent_reply', 'bot_out')
+			FROM messages
+			WHERE session_id = ?
+			  AND id > ?
+			  AND msg_uid != ?
+			  AND role IN ('user', 'assistant', 'agent_reply', 'bot_in', 'bot_out')
+			  AND sender NOT LIKE 'routine:%'
+			  AND TRIM(text) != ''
+			  AND (created_at < ? OR (created_at = ? AND id < ?) OR role IN ('assistant', 'agent_reply', 'bot_out'))
 			ORDER BY created_at ASC, id ASC
 		`, sessionID, afterSeq, beforeMsgUID, beforeCreatedAt, beforeCreatedAt, beforeRowID)
 	} else {
 		rows, err = s.reader().Query(`
 			SELECT `+messageSelectCols+`
-			FROM (
-				SELECT id, `+messageSelectColsNoTS+`, `+messageNormCreatedAtSQL+` AS created_at
-				FROM messages
-				WHERE session_id = ?
-				  AND id > ?
-				  AND msg_uid != ?
-				  AND role IN ('user', 'assistant', 'agent_reply', 'bot_in', 'bot_out')
-				  AND sender NOT LIKE 'routine:%'
-				  AND TRIM(text) != ''
-			) norm
+			FROM messages
+			WHERE session_id = ?
+			  AND id > ?
+			  AND msg_uid != ?
+			  AND role IN ('user', 'assistant', 'agent_reply', 'bot_in', 'bot_out')
+			  AND sender NOT LIKE 'routine:%'
+			  AND TRIM(text) != ''
 			ORDER BY created_at ASC, id ASC
 		`, sessionID, afterSeq, beforeMsgUID)
 	}
@@ -372,7 +366,7 @@ func (s *Store) RecentSessionContextMessagesBefore(sessionID string, limit int, 
 	)
 	if beforeMsgUID != "" {
 		_ = s.reader().QueryRow(
-			`SELECT id, `+messageNormCreatedAtSQL+` FROM messages WHERE msg_uid = ? LIMIT 1`,
+			`SELECT id, created_at FROM messages WHERE msg_uid = ? LIMIT 1`,
 			beforeMsgUID,
 		).Scan(&beforeRowID, &beforeCreatedAt)
 	}
@@ -384,41 +378,27 @@ func (s *Store) RecentSessionContextMessagesBefore(sessionID string, limit int, 
 	if beforeRowID > 0 {
 		rows, err = s.reader().Query(`
 			SELECT `+messageSelectCols+`
-			FROM (
-				SELECT `+messageSelectCols+`, id AS _row_id
-				FROM (
-					SELECT id, `+messageSelectColsNoTS+`, `+messageNormCreatedAtSQL+` AS created_at
-					FROM messages
-					WHERE session_id = ?
-					  AND msg_uid != ?
-					  AND role IN ('user', 'assistant', 'agent_reply', 'bot_in', 'bot_out')
-					  AND sender NOT LIKE 'routine:%'
-					  AND TRIM(text) != ''
-				) norm
-				WHERE created_at < ? OR (created_at = ? AND id < ?) OR role IN ('assistant', 'agent_reply', 'bot_out')
-				ORDER BY created_at DESC, id DESC
-				LIMIT ?
-			) sub
-			ORDER BY created_at ASC, _row_id ASC
+			FROM messages
+			WHERE session_id = ?
+			  AND msg_uid != ?
+			  AND role IN ('user', 'assistant', 'agent_reply', 'bot_in', 'bot_out')
+			  AND sender NOT LIKE 'routine:%'
+			  AND TRIM(text) != ''
+			  AND (created_at < ? OR (created_at = ? AND id < ?) OR role IN ('assistant', 'agent_reply', 'bot_out'))
+			ORDER BY created_at DESC, id DESC
+			LIMIT ?
 		`, sessionID, beforeMsgUID, beforeCreatedAt, beforeCreatedAt, beforeRowID, limit)
 	} else {
 		rows, err = s.reader().Query(`
 			SELECT `+messageSelectCols+`
-			FROM (
-				SELECT `+messageSelectCols+`, id AS _row_id
-				FROM (
-					SELECT id, `+messageSelectColsNoTS+`, `+messageNormCreatedAtSQL+` AS created_at
-					FROM messages
-					WHERE session_id = ?
-					  AND msg_uid != ?
-					  AND role IN ('user', 'assistant', 'agent_reply', 'bot_in', 'bot_out')
-					  AND sender NOT LIKE 'routine:%'
-					  AND TRIM(text) != ''
-				) norm
-				ORDER BY created_at DESC, id DESC
-				LIMIT ?
-			) sub
-			ORDER BY created_at ASC, _row_id ASC
+			FROM messages
+			WHERE session_id = ?
+			  AND msg_uid != ?
+			  AND role IN ('user', 'assistant', 'agent_reply', 'bot_in', 'bot_out')
+			  AND sender NOT LIKE 'routine:%'
+			  AND TRIM(text) != ''
+			ORDER BY created_at DESC, id DESC
+			LIMIT ?
 		`, sessionID, beforeMsgUID, limit)
 	}
 	if err != nil {
@@ -434,7 +414,11 @@ func (s *Store) RecentSessionContextMessagesBefore(sessionID string, limit int, 
 		}
 		out = append(out, m)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	reverseChatMessages(out)
+	return out, nil
 }
 
 func (s *Store) FirstSessionUserMessage(sessionID, beforeMsgUID string) (ChatMessage, bool, error) {
@@ -452,7 +436,7 @@ func (s *Store) FirstSessionUserMessage(sessionID, beforeMsgUID string) (ChatMes
 	)
 	if beforeMsgUID != "" {
 		_ = s.reader().QueryRow(
-			`SELECT id, `+messageNormCreatedAtSQL+` FROM messages WHERE msg_uid = ? LIMIT 1`,
+			`SELECT id, created_at FROM messages WHERE msg_uid = ? LIMIT 1`,
 			beforeMsgUID,
 		).Scan(&beforeRowID, &beforeCreatedAt)
 	}
@@ -460,31 +444,25 @@ func (s *Store) FirstSessionUserMessage(sessionID, beforeMsgUID string) (ChatMes
 	if beforeRowID > 0 {
 		row = s.reader().QueryRow(`
 			SELECT `+messageSelectCols+`
-			FROM (
-				SELECT id, `+messageSelectColsNoTS+`, `+messageNormCreatedAtSQL+` AS created_at
-				FROM messages
-				WHERE session_id = ?
-				  AND msg_uid != ?
-				  AND role IN ('user', 'bot_in')
-				  AND sender NOT LIKE 'routine:%'
-				  AND TRIM(text) != ''
-			) norm
-			WHERE created_at < ? OR (created_at = ? AND id < ?)
+			FROM messages
+			WHERE session_id = ?
+			  AND msg_uid != ?
+			  AND role IN ('user', 'bot_in')
+			  AND sender NOT LIKE 'routine:%'
+			  AND TRIM(text) != ''
+			  AND (created_at < ? OR (created_at = ? AND id < ?))
 			ORDER BY created_at ASC, id ASC
 			LIMIT 1
 		`, sessionID, beforeMsgUID, beforeCreatedAt, beforeCreatedAt, beforeRowID)
 	} else {
 		row = s.reader().QueryRow(`
 			SELECT `+messageSelectCols+`
-			FROM (
-				SELECT id, `+messageSelectColsNoTS+`, `+messageNormCreatedAtSQL+` AS created_at
-				FROM messages
-				WHERE session_id = ?
-				  AND msg_uid != ?
-				  AND role IN ('user', 'bot_in')
-				  AND sender NOT LIKE 'routine:%'
-				  AND TRIM(text) != ''
-			) norm
+			FROM messages
+			WHERE session_id = ?
+			  AND msg_uid != ?
+			  AND role IN ('user', 'bot_in')
+			  AND sender NOT LIKE 'routine:%'
+			  AND TRIM(text) != ''
 			ORDER BY created_at ASC, id ASC
 			LIMIT 1
 		`, sessionID, beforeMsgUID)
@@ -514,7 +492,7 @@ func (s *Store) CountSessionContextMessagesBefore(sessionID, beforeMsgUID string
 	)
 	if beforeMsgUID != "" {
 		_ = s.reader().QueryRow(
-			`SELECT id, `+messageNormCreatedAtSQL+` FROM messages WHERE msg_uid = ? LIMIT 1`,
+			`SELECT id, created_at FROM messages WHERE msg_uid = ? LIMIT 1`,
 			beforeMsgUID,
 		).Scan(&beforeRowID, &beforeCreatedAt)
 	}
@@ -523,16 +501,13 @@ func (s *Store) CountSessionContextMessagesBefore(sessionID, beforeMsgUID string
 	if beforeRowID > 0 {
 		err = s.reader().QueryRow(`
 			SELECT COUNT(*)
-			FROM (
-				SELECT id, role, `+messageNormCreatedAtSQL+` AS created_at
-				FROM messages
-				WHERE session_id = ?
-				  AND msg_uid != ?
-				  AND role IN ('user', 'assistant', 'agent_reply', 'bot_in', 'bot_out')
-				  AND sender NOT LIKE 'routine:%'
-				  AND TRIM(text) != ''
-			) norm
-			WHERE created_at < ? OR (created_at = ? AND id < ?) OR role IN ('assistant', 'agent_reply', 'bot_out')
+			FROM messages
+			WHERE session_id = ?
+			  AND msg_uid != ?
+			  AND role IN ('user', 'assistant', 'agent_reply', 'bot_in', 'bot_out')
+			  AND sender NOT LIKE 'routine:%'
+			  AND TRIM(text) != ''
+			  AND (created_at < ? OR (created_at = ? AND id < ?) OR role IN ('assistant', 'agent_reply', 'bot_out'))
 		`, sessionID, beforeMsgUID, beforeCreatedAt, beforeCreatedAt, beforeRowID).Scan(&count)
 	} else {
 		err = s.reader().QueryRow(`

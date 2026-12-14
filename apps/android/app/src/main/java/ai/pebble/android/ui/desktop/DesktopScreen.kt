@@ -1370,96 +1370,112 @@ fun DesktopScreen(
                                         }
                                     },
                                 )
-                                StageKind.TASK -> androidx.compose.runtime.CompositionLocalProvider(
-                                    LocalMarkdownFileLinkHandler provides { rawHref ->
-                                        val bid = resolvedBotId.orEmpty()
-                                        val ws = currentBot?.workspace
-                                        when (val resolved = WorkspaceLinkResolver.resolve(rawHref, bid, ws)) {
-                                            is ResolvedWorkspaceLink.File -> router.openStage(
-                                                botId = stageBotKey,
-                                                tab = StageStateOps.fileTab(path = resolved.relPath),
-                                                replaceNew = false,
-                                            )
-                                            is ResolvedWorkspaceLink.Files -> router.openStage(
-                                                botId = stageBotKey,
-                                                tab = StageStateOps.filesTab(title = store.t("stageFilesTab"), path = resolved.relPath),
-                                                replaceNew = false,
-                                            )
-                                            is ResolvedWorkspaceLink.UnmappedFile -> {
-                                                copyToClipboard(hostView.context, resolved.path)
-                                                store.showToast(store.t("filePathCopied"))
-                                            }
-                                            null -> Unit
-                                        }
-                                    },
-                                    ai.pebble.android.ui.chat.LocalRunCodeBlock provides if (store.supports("stage.terminal")) {
-                                        { code ->
+                                StageKind.TASK -> {
+                                    val taskWorkspace = currentBot?.workspace
+                                    val activeTaskId = activeTab?.taskId.orEmpty().ifEmpty { activeTab?.id?.removePrefix("task:").orEmpty() }
+                                    val canUseTerminal = store.supports("stage.terminal")
+                                    val taskFileLinkHandler: (String) -> Unit = remember(store, router, stageBotKey, resolvedBotId, taskWorkspace, hostView) {
+                                        { rawHref ->
                                             val bid = resolvedBotId.orEmpty()
-                                            val tid = activeTab?.taskId.orEmpty().ifEmpty { activeTab?.id?.removePrefix("task:").orEmpty() }
-                                            if (bid.isNotBlank()) {
-                                                scope.launch {
-                                                    try {
-                                                        val term = store.api.runTerminalCommand(bid, code, taskId = tid.ifBlank { null })
-                                                        store.terminalsById[term.id] = term
-                                                        router.openStage(
-                                                            botId = stageBotKey,
-                                                            tab = StageStateOps.terminalTab(term, store.t("stageTerminalTab")),
-                                                            replaceNew = false,
-                                                        )
-                                                    } catch (e: Exception) {
-                                                        store.showToast(errText(e, store.t("terminalCreateFailed")))
+                                            when (val resolved = WorkspaceLinkResolver.resolve(rawHref, bid, taskWorkspace)) {
+                                                is ResolvedWorkspaceLink.File -> router.openStage(
+                                                    botId = stageBotKey,
+                                                    tab = StageStateOps.fileTab(path = resolved.relPath),
+                                                    replaceNew = false,
+                                                )
+                                                is ResolvedWorkspaceLink.Files -> router.openStage(
+                                                    botId = stageBotKey,
+                                                    tab = StageStateOps.filesTab(title = store.t("stageFilesTab"), path = resolved.relPath),
+                                                    replaceNew = false,
+                                                )
+                                                is ResolvedWorkspaceLink.UnmappedFile -> {
+                                                    copyToClipboard(hostView.context, resolved.path)
+                                                    store.showToast(store.t("filePathCopied"))
+                                                }
+                                                null -> Unit
+                                            }
+                                        }
+                                    }
+                                    val taskRunCodeBlockHandler: ((String) -> Unit)? = remember(store, router, stageBotKey, resolvedBotId, activeTaskId, canUseTerminal, scope) {
+                                        if (canUseTerminal) {
+                                            { code ->
+                                                val bid = resolvedBotId.orEmpty()
+                                                if (bid.isNotBlank()) {
+                                                    scope.launch {
+                                                        try {
+                                                            val term = store.api.runTerminalCommand(bid, code, taskId = activeTaskId.ifBlank { null })
+                                                            store.terminalsById[term.id] = term
+                                                            router.openStage(
+                                                                botId = stageBotKey,
+                                                                tab = StageStateOps.terminalTab(term, store.t("stageTerminalTab")),
+                                                                replaceNew = false,
+                                                            )
+                                                        } catch (e: Exception) {
+                                                            store.showToast(errText(e, store.t("terminalCreateFailed")))
+                                                        }
                                                     }
                                                 }
                                             }
+                                        } else {
+                                            null
                                         }
-                                    } else null
-                                ) {
-                                    StageTaskView(
-                                        store = store,
-                                        botId = resolvedBotId.orEmpty(),
-                                        taskId = activeTab?.taskId.orEmpty().ifEmpty { activeTab?.id?.removePrefix("task:").orEmpty() },
-                                        inWideStage = false,
-                                        onOpenDesktop = { dest ->
-                                            target = dest
-                                            router.openDesktop(dest, botId = resolvedBotId)
-                                        },
-                                        onOpenRipple = { rid ->
-                                            router.openRippleById(resolvedBotId.orEmpty(), rid)
-                                        },
-                                    )
+                                    }
+                                    androidx.compose.runtime.CompositionLocalProvider(
+                                        LocalMarkdownFileLinkHandler provides taskFileLinkHandler,
+                                        ai.pebble.android.ui.chat.LocalRunCodeBlock provides taskRunCodeBlockHandler,
+                                    ) {
+                                        StageTaskView(
+                                            store = store,
+                                            botId = resolvedBotId.orEmpty(),
+                                            taskId = activeTaskId,
+                                            inWideStage = false,
+                                            onOpenDesktop = { dest ->
+                                                target = dest
+                                                router.openDesktop(dest, botId = resolvedBotId)
+                                            },
+                                            onOpenRipple = { rid ->
+                                                router.openRippleById(resolvedBotId.orEmpty(), rid)
+                                            },
+                                        )
+                                    }
                                 }
-                                StageKind.RIPPLE -> androidx.compose.runtime.CompositionLocalProvider(
-                                    LocalMarkdownFileLinkHandler provides { rawHref ->
-                                        val bid = resolvedBotId.orEmpty()
-                                        val ws = currentBot?.workspace
-                                        when (val resolved = WorkspaceLinkResolver.resolve(rawHref, bid, ws)) {
-                                            is ResolvedWorkspaceLink.File -> router.openStage(
-                                                botId = stageBotKey,
-                                                tab = StageStateOps.fileTab(path = resolved.relPath),
-                                                replaceNew = false,
-                                            )
-                                            is ResolvedWorkspaceLink.Files -> router.openStage(
-                                                botId = stageBotKey,
-                                                tab = StageStateOps.filesTab(title = store.t("stageFilesTab"), path = resolved.relPath),
-                                                replaceNew = false,
-                                            )
-                                            is ResolvedWorkspaceLink.UnmappedFile -> {
-                                                copyToClipboard(hostView.context, resolved.path)
-                                                store.showToast(store.t("filePathCopied"))
+                                StageKind.RIPPLE -> {
+                                    val rippleWorkspace = currentBot?.workspace
+                                    val rippleFileLinkHandler: (String) -> Unit = remember(store, router, stageBotKey, resolvedBotId, rippleWorkspace, hostView) {
+                                        { rawHref ->
+                                            val bid = resolvedBotId.orEmpty()
+                                            when (val resolved = WorkspaceLinkResolver.resolve(rawHref, bid, rippleWorkspace)) {
+                                                is ResolvedWorkspaceLink.File -> router.openStage(
+                                                    botId = stageBotKey,
+                                                    tab = StageStateOps.fileTab(path = resolved.relPath),
+                                                    replaceNew = false,
+                                                )
+                                                is ResolvedWorkspaceLink.Files -> router.openStage(
+                                                    botId = stageBotKey,
+                                                    tab = StageStateOps.filesTab(title = store.t("stageFilesTab"), path = resolved.relPath),
+                                                    replaceNew = false,
+                                                )
+                                                is ResolvedWorkspaceLink.UnmappedFile -> {
+                                                    copyToClipboard(hostView.context, resolved.path)
+                                                    store.showToast(store.t("filePathCopied"))
+                                                }
+                                                null -> Unit
                                             }
-                                            null -> Unit
                                         }
-                                    },
-                                ) {
-                                    StageRippleView(
-                                        store = store,
-                                        botId = resolvedBotId.orEmpty(),
-                                        rippleId = activeTab?.rippleId.orEmpty().ifEmpty { activeTab?.id?.removePrefix("ripple:").orEmpty() },
-                                        inWideStage = false,
-                                        onOpenTask = { task ->
-                                            router.openTask(botId = resolvedBotId.orEmpty(), task = task, replaceNew = false)
-                                        },
-                                    )
+                                    }
+                                    androidx.compose.runtime.CompositionLocalProvider(
+                                        LocalMarkdownFileLinkHandler provides rippleFileLinkHandler,
+                                    ) {
+                                        StageRippleView(
+                                            store = store,
+                                            botId = resolvedBotId.orEmpty(),
+                                            rippleId = activeTab?.rippleId.orEmpty().ifEmpty { activeTab?.id?.removePrefix("ripple:").orEmpty() },
+                                            inWideStage = false,
+                                            onOpenTask = { task ->
+                                                router.openTask(botId = resolvedBotId.orEmpty(), task = task, replaceNew = false)
+                                            },
+                                        )
+                                    }
                                 }
                                 StageKind.TERMINAL -> {
                                     val termId = activeTab?.terminalId.orEmpty().ifEmpty { activeTab?.id?.removePrefix("terminal:").orEmpty() }

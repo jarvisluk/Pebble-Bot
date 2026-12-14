@@ -40,12 +40,19 @@ extension HubStore {
         chatDraftPersistTask = nil
         chatDraftAttachments = [:]
 
-        guard !ephemeralPrefs,
-              let dict = UserDefaults.standard.dictionary(forKey: draftStorageKey) as? [String: String] else {
+        if !ephemeralPrefs,
+           let dict = UserDefaults.standard.dictionary(forKey: draftStorageKey) as? [String: String] {
+            chatDrafts = dict.filter { !$0.key.isEmpty && !$0.value.isEmpty }
+        } else {
             chatDrafts = [:]
-            return
         }
-        chatDrafts = dict.filter { !$0.key.isEmpty && !$0.value.isEmpty }
+        for (key, ch) in draftChannels {
+            let next = chatDrafts[key] ?? ""
+            if ch.rippleText != next {
+                ch.rippleText = next
+            }
+            ch.externalRevision += 1
+        }
     }
 
     func chatDraft(for key: String) -> String {
@@ -54,7 +61,7 @@ extension HubStore {
         return chatDrafts[key] ?? ""
     }
 
-    func setChatDraft(_ text: String, for key: String) {
+    func setChatDraft(_ text: String, for key: String, external: Bool = false) {
         guard !key.isEmpty else { return }
         ensureChatDraftsLoaded()
         let prev = chatDrafts[key] ?? ""
@@ -64,12 +71,23 @@ extension HubStore {
         } else {
             chatDrafts[key] = text
         }
+        if let ch = draftChannels[key] {
+            if key.hasPrefix("ripple:"), ch.rippleText != text {
+                ch.rippleText = text
+            }
+            if external {
+                ch.externalRevision += 1
+            }
+        }
         scheduleChatDraftPersist()
     }
 
     func chatDraftBinding(for key: String) -> Binding<String> {
         Binding(
-            get: { self.chatDraft(for: key) },
+            get: {
+                guard !key.isEmpty else { return "" }
+                return self.draftChannel(key).rippleText
+            },
             set: { self.setChatDraft($0, for: key) }
         )
     }
@@ -95,6 +113,12 @@ extension HubStore {
         ensureChatDraftsLoaded()
         let removedText = chatDrafts.removeValue(forKey: key) != nil
         chatDraftAttachments.removeValue(forKey: key)
+        if let ch = draftChannels[key] {
+            if !ch.rippleText.isEmpty {
+                ch.rippleText = ""
+            }
+            ch.externalRevision += 1
+        }
         if removedText {
             scheduleChatDraftPersist()
         }

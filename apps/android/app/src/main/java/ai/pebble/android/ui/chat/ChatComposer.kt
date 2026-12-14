@@ -53,6 +53,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -195,10 +196,15 @@ internal fun BoxScope.ChatComposer(
         }
     }
 
-    val input = textFieldState.text.toString()
     val showSlashAC = slashQuery != null && filteredCommands.isNotEmpty()
     val showMentionAC = activeMentionRange != null && mentions.isNotEmpty()
-    val hasContent = input.trim().isNotEmpty() || pendingAttachments.isNotEmpty()
+    val hasText by remember(textFieldState) {
+        derivedStateOf { textFieldState.text.isNotBlank() }
+    }
+    val isSlashDraft by remember(textFieldState) {
+        derivedStateOf { textFieldState.text.trimStart().startsWith("/") }
+    }
+    val hasContent = hasText || pendingAttachments.isNotEmpty()
     val hasUploading = pendingAttachments.any { it.uploading }
 
     val effectiveHarness = bot?.harness.orEmpty().trim()
@@ -210,12 +216,14 @@ internal fun BoxScope.ChatComposer(
         ?: store.t("defaultModelLabel")
     val activeCatalog = store.models[effectiveHarness]
     val activeModelNames = store.modelNames[effectiveHarness]
-    val compactDisplay = splitCompactModelDisplay(
-        rawEffectiveModel,
-        activeCatalog,
-        fallbackModelLabel,
-        activeModelNames,
-    )
+    val compactDisplay = remember(rawEffectiveModel, activeCatalog, fallbackModelLabel, activeModelNames) {
+        splitCompactModelDisplay(
+            rawEffectiveModel,
+            activeCatalog,
+            fallbackModelLabel,
+            activeModelNames,
+        )
+    }
 
     LaunchedEffect(effectiveHarness, rawEffectiveModel, store.isConnected, store.modelsGeneration) {
         if (effectiveHarness.isNotEmpty() &&
@@ -345,7 +353,7 @@ internal fun BoxScope.ChatComposer(
                                     .clip(RoundedCornerShape(10.dp))
                                     .clickable {
                                         onDismissAutocomplete()
-                                        val before = input.substring(0, range.first)
+                                        val before = textFieldState.text.toString().substring(0, range.first)
                                         onUpdateInput("$before@${item.value} ")
                                     }
                                     .padding(horizontal = 12.dp, vertical = 8.dp),
@@ -606,7 +614,6 @@ internal fun BoxScope.ChatComposer(
                 }
 
             val defaultRunningMode = if (store.settings?.defaultRunningSendMode == "queue") "queue" else "steer"
-            val isSlashDraft = input.trimStart().startsWith("/")
             val runningWithContent = running && hasContent
             val effectiveRunningMode = if (isSlashDraft) "queue" else defaultRunningMode
             val canFlipMode = runningWithContent && !isSlashDraft
@@ -728,39 +735,41 @@ internal fun BoxScope.ChatComposer(
                                     modifier = Modifier.size(scaledIconDp(20.dp)),
                                 )
                             }
-                            DropdownMenu(
-                                expanded = attachMenuOpen,
-                                onDismissRequest = { attachMenuOpen = false },
-                                containerColor = p.card,
-                            ) {
-                                DropdownMenuItem(
-                                    text = { Text(store.t("photoLibrary"), color = p.text, fontSize = PebbleFont.body) },
-                                    leadingIcon = { Icon(painterResource(PebbleIcons.PhotoLibrary), contentDescription = null, tint = p.text2) },
-                                    onClick = {
-                                        attachMenuOpen = false
-                                        onPickPhotos()
-                                    },
-                                )
-                                DropdownMenuItem(
-                                    text = { Text(store.t("chooseFile"), color = p.text, fontSize = PebbleFont.body) },
-                                    leadingIcon = { Icon(painterResource(PebbleIcons.Description), contentDescription = null, tint = p.text2) },
-                                    onClick = {
-                                        attachMenuOpen = false
-                                        onPickFiles()
-                                    },
-                                )
-                                if (canPasteClipboard && onPasteUris != null) {
+                            if (attachMenuOpen) {
+                                DropdownMenu(
+                                    expanded = true,
+                                    onDismissRequest = { attachMenuOpen = false },
+                                    containerColor = p.card,
+                                ) {
                                     DropdownMenuItem(
-                                        text = { Text(store.t("pasteClipboard"), color = p.text, fontSize = PebbleFont.body) },
-                                        leadingIcon = { Icon(painterResource(PebbleIcons.ContentPaste), contentDescription = null, tint = p.text2) },
+                                        text = { Text(store.t("photoLibrary"), color = p.text, fontSize = PebbleFont.body) },
+                                        leadingIcon = { Icon(painterResource(PebbleIcons.PhotoLibrary), contentDescription = null, tint = p.text2) },
                                         onClick = {
                                             attachMenuOpen = false
-                                            val uris = readClipboardUris(context)
-                                            if (uris.isNotEmpty()) {
-                                                onPasteUris(uris)
-                                            }
+                                            onPickPhotos()
                                         },
                                     )
+                                    DropdownMenuItem(
+                                        text = { Text(store.t("chooseFile"), color = p.text, fontSize = PebbleFont.body) },
+                                        leadingIcon = { Icon(painterResource(PebbleIcons.Description), contentDescription = null, tint = p.text2) },
+                                        onClick = {
+                                            attachMenuOpen = false
+                                            onPickFiles()
+                                        },
+                                    )
+                                    if (canPasteClipboard && onPasteUris != null) {
+                                        DropdownMenuItem(
+                                            text = { Text(store.t("pasteClipboard"), color = p.text, fontSize = PebbleFont.body) },
+                                            leadingIcon = { Icon(painterResource(PebbleIcons.ContentPaste), contentDescription = null, tint = p.text2) },
+                                            onClick = {
+                                                attachMenuOpen = false
+                                                val uris = readClipboardUris(context)
+                                                if (uris.isNotEmpty()) {
+                                                    onPasteUris(uris)
+                                                }
+                                            },
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -923,37 +932,39 @@ internal fun BoxScope.ChatComposer(
                                     modifier = Modifier.size(scaledIconDp(if (showStop) 16.dp else 20.dp)),
                                 )
                             }
-                            DropdownMenu(
-                                expanded = sendModeMenuOpen && canFlipMode,
-                                onDismissRequest = { sendModeMenuOpen = false },
-                                containerColor = p.card,
-                            ) {
-                                DropdownMenuItem(
-                                    text = {
-                                        Text(
-                                            store.t(if (supportsSteer) "sendSteer" else "sendSteerQueuedFront"),
-                                            color = p.text,
-                                            fontSize = PebbleFont.body,
-                                        )
-                                    },
-                                    leadingIcon = {
-                                        Icon(painterResource(PebbleIcons.ArrowUpward), contentDescription = null, tint = p.text2)
-                                    },
-                                    onClick = {
-                                        sendModeMenuOpen = false
-                                        onSubmit("steer")
-                                    },
-                                )
-                                DropdownMenuItem(
-                                    text = { Text(store.t("sendQueue"), color = p.text, fontSize = PebbleFont.body) },
-                                    leadingIcon = {
-                                        Icon(painterResource(PebbleIcons.Schedule), contentDescription = null, tint = p.text2)
-                                    },
-                                    onClick = {
-                                        sendModeMenuOpen = false
-                                        onSubmit("queue")
-                                    },
-                                )
+                            if (sendModeMenuOpen && canFlipMode) {
+                                DropdownMenu(
+                                    expanded = true,
+                                    onDismissRequest = { sendModeMenuOpen = false },
+                                    containerColor = p.card,
+                                ) {
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                store.t(if (supportsSteer) "sendSteer" else "sendSteerQueuedFront"),
+                                                color = p.text,
+                                                fontSize = PebbleFont.body,
+                                            )
+                                        },
+                                        leadingIcon = {
+                                            Icon(painterResource(PebbleIcons.ArrowUpward), contentDescription = null, tint = p.text2)
+                                        },
+                                        onClick = {
+                                            sendModeMenuOpen = false
+                                            onSubmit("steer")
+                                        },
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text(store.t("sendQueue"), color = p.text, fontSize = PebbleFont.body) },
+                                        leadingIcon = {
+                                            Icon(painterResource(PebbleIcons.Schedule), contentDescription = null, tint = p.text2)
+                                        },
+                                        onClick = {
+                                            sendModeMenuOpen = false
+                                            onSubmit("queue")
+                                        },
+                                    )
+                                }
                             }
                         }
                     }
@@ -1030,19 +1041,21 @@ internal fun ComposerContextRing(
                 }
             }
         }
-        DropdownMenu(
-            expanded = menuOpen,
-            onDismissRequest = { menuOpen = false },
-            containerColor = p.card,
-        ) {
-            ContextUsageDetailBlock(
-                store = store,
-                fill = fill,
-                thermal = thermal,
-                modifier = Modifier
-                    .widthIn(min = 220.dp, max = 260.dp)
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
-            )
+        if (menuOpen) {
+            DropdownMenu(
+                expanded = true,
+                onDismissRequest = { menuOpen = false },
+                containerColor = p.card,
+            ) {
+                ContextUsageDetailBlock(
+                    store = store,
+                    fill = fill,
+                    thermal = thermal,
+                    modifier = Modifier
+                        .widthIn(min = 220.dp, max = 260.dp)
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                )
+            }
         }
     }
 }

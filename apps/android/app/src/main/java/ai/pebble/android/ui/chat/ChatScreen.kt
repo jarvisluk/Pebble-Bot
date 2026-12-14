@@ -23,6 +23,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import ai.pebble.android.data.HistoryHit
 import ai.pebble.android.data.botDraftKey
+import ai.pebble.android.data.chatDraftSyncToken
 import ai.pebble.android.data.getChatDraft
 import ai.pebble.android.data.getChatDraftAttachments
 import ai.pebble.android.data.setChatDraft
@@ -78,6 +79,7 @@ import ai.pebble.android.data.SlashCommandItem
 import ai.pebble.android.data.StageRef
 import ai.pebble.android.data.errText
 import ai.pebble.android.ui.nav.ChatScrollRequest
+import ai.pebble.android.ui.theme.LocalIsLifecycleStarted
 import ai.pebble.android.ui.theme.LocalPalette
 import ai.pebble.android.ui.theme.copyToClipboard
 import kotlinx.coroutines.delay
@@ -145,8 +147,9 @@ fun ChatScreen(
         snapshotFlow { textFieldState.text.toString() }
             .collect { store.setChatDraft(draftKey, it) }
     }
-    val storedDraft = store.chatDrafts[draftKey].orEmpty()
-    LaunchedEffect(draftKey, textFieldState, storedDraft) {
+    val draftSyncToken = store.chatDraftSyncToken(draftKey)
+    LaunchedEffect(draftKey, textFieldState, draftSyncToken) {
+        val storedDraft = store.getChatDraft(draftKey)
         if (textFieldState.text.toString() != storedDraft) {
             textFieldState.setTextAndPlaceCursorAtEnd(storedDraft)
         }
@@ -170,24 +173,8 @@ fun ChatScreen(
     val showStop = (bot?.isBusy == true) && isInputBlank && pendingAttachments.isEmpty()
 
     val showContextStats = store.showContextStatsInChatFor(botId, bot?.sessionContext)
-    val timelineEntries = remember(messages, showContextStats) {
-        val entries = mutableListOf<TimelineEntry>()
-        for (m in orderMessagesForDisplay(messages)) {
-            if (m.role == "context_rotation" && !showContextStats && m.rotation?.reason != "auto_compact") continue
-            if (m.role == "bot_out" || m.role == "bot_in") {
-                val rawPeer = if (m.role == "bot_out") m.to.orEmpty() else m.from.orEmpty()
-                val peerId = rawPeer.removePrefix("bot:")
-                val lastEntry = entries.lastOrNull()
-                if (lastEntry is TimelineEntry.Collab && lastEntry.peerId == peerId) {
-                    entries[entries.lastIndex] = lastEntry.copy(items = lastEntry.items + m)
-                } else {
-                    entries.add(TimelineEntry.Collab("collab_${m.id}", peerId, listOf(m), m.createdAt))
-                }
-            } else {
-                entries.add(TimelineEntry.Message(m))
-            }
-        }
-        entries
+    val timelineEntries = remember(messages, showContextStats, store.langRevision) {
+        buildTimelineEntries(messages, showContextStats)
     }
 
     val haptic = LocalHapticFeedback.current
@@ -316,7 +303,6 @@ fun ChatScreen(
         }
     }
 
-    val liveTurn = store.liveTurns[botId]
     fun isNearBottom(): Boolean {
         val itemCount = listState.layoutInfo.totalItemsCount
         if (itemCount == 0) return true
@@ -370,7 +356,7 @@ fun ChatScreen(
         userSendSeq,
     ) {
         val req = scrollRequest?.takeIf { it.botId == botId }
-        val hasContent = timelineEntries.isNotEmpty() || botApprovals.isNotEmpty() || botQuestions.isNotEmpty() || botSecrets.isNotEmpty() || liveTurn != null
+        val hasContent = timelineEntries.isNotEmpty() || botApprovals.isNotEmpty() || botQuestions.isNotEmpty() || botSecrets.isNotEmpty() || store.liveTurns[botId] != null
         val syncUpdated = messageSyncSeq != lastHandledSyncSeq
         if (syncUpdated) {
             lastHandledSyncSeq = messageSyncSeq
@@ -437,25 +423,25 @@ fun ChatScreen(
         }
     }
 
-    LaunchedEffect(
-        botId,
-        liveTurn?.toolCount,
-        liveTurn?.text?.length,
-        liveTurn?.interimText?.length,
-        liveTurn?.segmentSeq,
-        liveTurn?.steps?.size,
-        layoutSettledSeq,
-        composerHeightPx,
-    ) {
-        if (!didInitialScroll || listState.isScrollInProgress || isJumpingToLatest) return@LaunchedEffect
-        val itemCount = listState.layoutInfo.totalItemsCount
-        if (itemCount <= 0) return@LaunchedEffect
-        if (isPinnedToBottom || isNearBottom()) {
-            isProgrammaticScroll = true
-            try {
-                runCatching { listState.scrollToItem(itemCount - 1) }
-            } finally {
-                isProgrammaticScroll = false
+    LaunchedEffect(botId, listState) {
+        snapshotFlow {
+            val lt = store.liveTurns[botId]
+            Triple(
+                lt?.toolCount ?: 0,
+                (lt?.text?.length ?: 0) + (lt?.interimText?.length ?: 0),
+                (lt?.segmentSeq ?: 0L) * 31L + (lt?.steps?.size ?: 0) + layoutSettledSeq * 1009L + composerHeightPx * 9176L,
+            )
+        }.collect {
+            if (!didInitialScroll || listState.isScrollInProgress || isJumpingToLatest) return@collect
+            val itemCount = listState.layoutInfo.totalItemsCount
+            if (itemCount <= 0) return@collect
+            if (isPinnedToBottom || isNearBottom()) {
+                isProgrammaticScroll = true
+                try {
+                    runCatching { listState.scrollToItem(itemCount - 1) }
+                } finally {
+                    isProgrammaticScroll = false
+                }
             }
         }
     }
@@ -665,7 +651,8 @@ fun ChatScreen(
         }
     }
 
-    BackHandler(enabled = searchActive) { closeSearch() }
+    val isLayerActive = LocalIsLifecycleStarted.current
+    BackHandler(enabled = searchActive && isLayerActive) { closeSearch() }
 
     previewMedia?.let { media ->
         MediaPreviewDialog(store = store, media = media, onDismiss = { previewMedia = null })
@@ -834,8 +821,9 @@ fun ChatScreen(
             } else {
                 112.dp
             }
-            androidx.compose.runtime.CompositionLocalProvider(
-                LocalRunCodeBlock provides if (store.supports("stage.terminal")) {
+            val canUseTerminal = store.supports("stage.terminal")
+            val runCodeBlockHandler: ((String) -> Unit)? = remember(store, botId, canUseTerminal, onOpenStageRef, scope) {
+                if (canUseTerminal) {
                     { code ->
                         scope.launch {
                             try {
@@ -856,7 +844,12 @@ fun ChatScreen(
                             }
                         }
                     }
-                } else null
+                } else {
+                    null
+                }
+            }
+            androidx.compose.runtime.CompositionLocalProvider(
+                LocalRunCodeBlock provides runCodeBlockHandler
             ) {
                 ChatMessageList(
                     store = store,

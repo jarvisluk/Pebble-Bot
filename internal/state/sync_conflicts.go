@@ -394,5 +394,10 @@ func (s *Store) ReassignBotData(oldBotID, newBotID string) error {
 	if _, err := tx.Exec(`DELETE FROM sync_files WHERE path LIKE ?`, "workspaces/"+oldBotID+"/%"); err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.bumpBotMessageVersion(oldBotID)
+	s.bumpBotMessageVersion(newBotID)
+	return nil
 }

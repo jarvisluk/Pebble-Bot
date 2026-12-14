@@ -384,24 +384,18 @@ func (h *Hub) RecommendedPriorityTier(hasOtherPrimary bool, onBattery bool) stri
 }
 
 func (h *Hub) HasAnyConversation() bool {
+	if h.store != nil {
+		return h.store.HasAnyConversation()
+	}
+	if h.messages == nil {
+		return false
+	}
 	h.lanesMu.RLock()
 	ids := append([]string(nil), h.order...)
 	h.lanesMu.RUnlock()
 	for _, id := range ids {
-		if h.store != nil {
-			if rec, ok := h.store.Get(id); ok && rec.TurnCount > 0 {
-				return true
-			}
-			if h.store.ArchivedCount(id) > 0 {
-				return true
-			}
-			if msgs, err := h.store.ListMessages(id, 1); err == nil && len(msgs) > 0 {
-				return true
-			}
-		} else if h.messages != nil {
-			if msgs, err := h.messages.List(id, 1); err == nil && len(msgs) > 0 {
-				return true
-			}
+		if msgs, err := h.messages.List(id, 1); err == nil && len(msgs) > 0 {
+			return true
 		}
 	}
 	return false

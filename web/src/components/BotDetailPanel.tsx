@@ -29,6 +29,7 @@ import {
   pickLatestSession,
 } from '../lib/contextStats';
 import { translate } from '../lib/i18n';
+import { shallowPropsEqual } from '../lib/reactMemo';
 import { botColor, contrastText } from '../lib/theme';
 import { BotAppearancePicker } from './BotAppearancePicker';
 import { BotAvatar } from './BotAvatar';
@@ -70,7 +71,9 @@ interface BotDetailPanelProps {
   onOpenFiles?: (botId: string) => void;
 }
 
-export const BotDetailPanel: React.FC<BotDetailPanelProps> = ({
+const EMPTY_MODEL_NAMES: Record<string, Record<string, string>> = {};
+
+const BotDetailPanelInner: React.FC<BotDetailPanelProps> = ({
   open,
   detail,
   bots,
@@ -78,7 +81,7 @@ export const BotDetailPanel: React.FC<BotDetailPanelProps> = ({
   nodes,
   settings,
   models,
-  modelNames = {},
+  modelNames = EMPTY_MODEL_NAMES,
   routineRefreshSeq,
   lang,
   canBindDesktop = true,
@@ -672,3 +675,9 @@ export const BotDetailPanel: React.FC<BotDetailPanelProps> = ({
     </aside>
   );
 };
+
+export const BotDetailPanel = React.memo(BotDetailPanelInner, (prev, next) => {
+  if (!prev.open && !next.open) return true;
+  if (prev.open !== next.open) return false;
+  return shallowPropsEqual(prev, next);
+});

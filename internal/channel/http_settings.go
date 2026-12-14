@@ -117,7 +117,10 @@ func (s *HTTPServer) handleSettings(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	completed := s.hub.OnboardingCompleted()
-	hasConversation := s.hub.HasAnyConversation()
+	hasConversation := completed
+	if !completed {
+		hasConversation = s.hub.HasAnyConversation()
+	}
 	localSetupCompleted := s.hub.LocalSetupCompleted()
 	hasSyncPeers := false
 	if cfg := s.hub.Config(); cfg != nil && cfg.Sync != nil && len(cfg.Sync.Peers) > 0 {

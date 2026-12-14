@@ -47,12 +47,13 @@ export interface UseHubActionsOpts {
   setMsgsMap: React.Dispatch<React.SetStateAction<Record<string, ChatMessage[]>>>;
 }
 
+const EMPTY_BOTS: BotStatus[] = [];
+
 export function useHubActions(opts: UseHubActionsOpts) {
   const {
     t,
     showToast,
-    activeBotId,
-    bots = [],
+    bots = EMPTY_BOTS,
     activeBotIdRef,
     deskOpenRef,
     viewRef,
@@ -84,83 +85,110 @@ export function useHubActions(opts: UseHubActionsOpts) {
 
   const panelLoadSeqRef = useRef(0);
   const localMsgSeqRef = useRef(0);
+  const botsRef = useRef(bots);
+  botsRef.current = bots;
 
-  const selectBot = async (id: string) => {
-    const go = async () => {
-      setActiveBotId(id);
-      setUnreadMap((prev) => ({ ...prev, [id]: 0 }));
+  const selectBot = useCallback(
+    async (id: string) => {
+      const go = async () => {
+        setActiveBotId(id);
+        setUnreadMap((prev) => (prev[id] ? { ...prev, [id]: 0 } : prev));
+        try {
+          localStorage.setItem('bothub.active', id);
+        } catch {}
+        closeAllOverlays();
+        if (viewRef.current === 'settings') setView('chat');
+        await Promise.all([loadMessages(id, true), loadBotTasks(id), loadBotRipples(id)]);
+        if (!deskOpenRef.current && activeBotIdRef.current === id && matchMedia('(min-width: 821px)').matches) {
+          inputRef.current?.focus();
+        }
+      };
+      if (viewRef.current === 'settings' && settingsDirtyRef.current) {
+        confirmLeaveSettingsThen(() => void go(), false);
+        return;
+      }
+      await go();
+    },
+    [
+      activeBotIdRef,
+      closeAllOverlays,
+      confirmLeaveSettingsThen,
+      deskOpenRef,
+      inputRef,
+      loadBotRipples,
+      loadBotTasks,
+      loadMessages,
+      setActiveBotId,
+      setUnreadMap,
+      setView,
+      settingsDirtyRef,
+      viewRef,
+    ]
+  );
+
+  const openPanel = useCallback(
+    async (botId?: string) => {
+      const targetId = botId || activeBotIdRef.current;
+      if (!targetId) return;
+      const seq = ++panelLoadSeqRef.current;
+      if (panelDetailRef.current?.id !== targetId) {
+        const cached = botsRef.current.find((b) => b.id === targetId);
+        if (cached) {
+          setPanelDetail({ ...cached, instructions: '' } as BotDetail);
+        }
+      }
+      setPanelOpen(true);
       try {
-        localStorage.setItem('bothub.active', id);
-      } catch {}
-      closeAllOverlays();
-      if (viewRef.current === 'settings') setView('chat');
-      await Promise.all([loadMessages(id, true), loadBotTasks(id), loadBotRipples(id)]);
-      if (!deskOpenRef.current && activeBotIdRef.current === id && matchMedia('(min-width: 821px)').matches) {
-        inputRef.current?.focus();
+        const d = await api<BotDetail>(`/api/bots/${encodeURIComponent(targetId)}`);
+        if (panelLoadSeqRef.current !== seq) return;
+        setPanelDetail(d);
+      } catch (e) {
+        if (panelLoadSeqRef.current !== seq) return;
+        if (e instanceof Error && e.message !== 'unauthorized') showToast(e.message);
       }
-    };
-    if (viewRef.current === 'settings' && settingsDirtyRef.current) {
-      confirmLeaveSettingsThen(() => void go(), false);
-      return;
-    }
-    await go();
-  };
+    },
+    [activeBotIdRef, panelDetailRef, setPanelDetail, setPanelOpen, showToast]
+  );
 
-  const openPanel = async (botId?: string) => {
-    const targetId = botId || activeBotId;
-    if (!targetId) return;
-    const seq = ++panelLoadSeqRef.current;
-    // Open panel immediately from cached BotStatus so slide-in has zero network stall.
-    if (panelDetailRef.current?.id !== targetId) {
-      const cached = bots.find((b) => b.id === targetId);
-      if (cached) {
-        setPanelDetail({ ...cached, instructions: '' } as BotDetail);
+  const handleResolveTakeover = useCallback(
+    async (to: TakeoverRequest) => {
+      try {
+        const res = await api<{ items?: TakeoverRequest[] }>('/api/desktop/takeover/resolve', {
+          method: 'POST',
+          body: { id: to.id, note: t('takeoverDoneNote') },
+        });
+        setTakeovers(res.items || []);
+        showToast(t('resumedAI'));
+      } catch (e) {
+        if (e instanceof Error && e.message !== 'unauthorized') showToast(e.message);
       }
-    }
-    setPanelOpen(true);
-    try {
-      const d = await api<BotDetail>(`/api/bots/${encodeURIComponent(targetId)}`);
-      if (panelLoadSeqRef.current !== seq) return;
-      setPanelDetail(d);
-    } catch (e) {
-      if (panelLoadSeqRef.current !== seq) return;
-      if (e instanceof Error && e.message !== 'unauthorized') showToast(e.message);
-    }
-  };
+    },
+    [setTakeovers, showToast, t]
+  );
 
-  const handleResolveTakeover = async (to: TakeoverRequest) => {
-    try {
-      const res = await api<{ items?: TakeoverRequest[] }>('/api/desktop/takeover/resolve', {
-        method: 'POST',
-        body: { id: to.id, note: t('takeoverDoneNote') },
-      });
-      setTakeovers(res.items || []);
-      showToast(t('resumedAI'));
-    } catch (e) {
-      if (e instanceof Error && e.message !== 'unauthorized') showToast(e.message);
-    }
-  };
-
-  const handleReplyApproval = async (
-    id: string,
-    decision: 'allow_once' | 'allow_always' | 'reject',
-    optionId?: string,
-    reason?: string
-  ) => {
-    try {
-      const res = await api<{ items?: PendingApproval[] }>(`/api/approvals/${encodeURIComponent(id)}/reply`, {
-        method: 'POST',
-        body: { decision, optionId, reason },
-      });
-      setApprovals(res.items || []);
-    } catch (e) {
-      await refreshApprovals();
-      if (e instanceof Error && e.message !== 'unauthorized') {
-        showToast(e.message);
-        throw e;
+  const handleReplyApproval = useCallback(
+    async (
+      id: string,
+      decision: 'allow_once' | 'allow_always' | 'reject',
+      optionId?: string,
+      reason?: string
+    ) => {
+      try {
+        const res = await api<{ items?: PendingApproval[] }>(`/api/approvals/${encodeURIComponent(id)}/reply`, {
+          method: 'POST',
+          body: { decision, optionId, reason },
+        });
+        setApprovals(res.items || []);
+      } catch (e) {
+        await refreshApprovals();
+        if (e instanceof Error && e.message !== 'unauthorized') {
+          showToast(e.message);
+          throw e;
+        }
       }
-    }
-  };
+    },
+    [refreshApprovals, setApprovals, showToast]
+  );
 
   const handleRespondCard = useCallback(
     async (
@@ -200,78 +228,91 @@ export function useHubActions(opts: UseHubActionsOpts) {
     [loadBots, loadSettings, setMsgsMap, showToast]
   );
 
-  const handleUpdateBotRuntime = async (
-    botId: string,
-    patch: {
-      harness?: string;
-      model?: string;
-      permissionMode?: PermissionMode;
-      workspaceSandbox?: boolean;
-    }
-  ): Promise<boolean> => {
-    try {
-      const st = await api<BotStatus>(`/api/bots/${encodeURIComponent(botId)}`, {
-        method: 'PATCH',
-        body: patch,
-      });
-      setBots((prev) => prev.map((b) => (b.id === st.id ? { ...b, ...st } : b)));
-      if (panelDetailRef.current?.id === st.id) {
-        setPanelDetail((prev) => (prev ? { ...prev, ...st } : prev));
+  const handleUpdateBotRuntime = useCallback(
+    async (
+      botId: string,
+      patch: {
+        harness?: string;
+        model?: string;
+        permissionMode?: PermissionMode;
+        workspaceSandbox?: boolean;
       }
-      return true;
-    } catch (e) {
-      if (e instanceof Error && e.message !== 'unauthorized') showToast(e.message);
-      return false;
-    }
-  };
-
-  const handleChangePermissionMode = async (botId: string, mode: PermissionMode) => {
-    await handleUpdateBotRuntime(botId, { permissionMode: mode });
-  };
-
-  const handleReplyQuestion = async (id: string, answers: Record<string, unknown>, cancelled: boolean) => {
-    try {
-      const res = await api<{ items?: PendingQuestion[] }>(`/api/questions/${encodeURIComponent(id)}/reply`, {
-        method: 'POST',
-        body: { answers, cancelled },
-      });
-      setQuestions(res.items || []);
-    } catch (e) {
-      if (e instanceof Error && e.message !== 'unauthorized') showToast(e.message);
-      await refreshQuestions();
-    }
-  };
-
-  const handleRespondSecret = async (id: string, payload: SecretRespondPayload) => {
-    try {
-      const res = await api<{ items?: PendingSecretRequest[] }>(
-        `/api/secrets/${encodeURIComponent(id)}/respond`,
-        {
-          method: 'POST',
-          body: payload,
+    ): Promise<boolean> => {
+      try {
+        const st = await api<BotStatus>(`/api/bots/${encodeURIComponent(botId)}`, {
+          method: 'PATCH',
+          body: patch,
+        });
+        setBots((prev) => prev.map((b) => (b.id === st.id ? { ...b, ...st } : b)));
+        if (panelDetailRef.current?.id === st.id) {
+          setPanelDetail((prev) => (prev ? { ...prev, ...st } : prev));
         }
-      );
-      setSecrets(res.items || []);
-    } catch (e) {
-      await refreshSecrets();
-      throw e;
-    }
-  };
+        return true;
+      } catch (e) {
+        if (e instanceof Error && e.message !== 'unauthorized') showToast(e.message);
+        return false;
+      }
+    },
+    [panelDetailRef, setBots, setPanelDetail, showToast]
+  );
+
+  const handleChangePermissionMode = useCallback(
+    async (botId: string, mode: PermissionMode) => {
+      await handleUpdateBotRuntime(botId, { permissionMode: mode });
+    },
+    [handleUpdateBotRuntime]
+  );
+
+  const handleReplyQuestion = useCallback(
+    async (id: string, answers: Record<string, unknown>, cancelled: boolean) => {
+      try {
+        const res = await api<{ items?: PendingQuestion[] }>(`/api/questions/${encodeURIComponent(id)}/reply`, {
+          method: 'POST',
+          body: { answers, cancelled },
+        });
+        setQuestions(res.items || []);
+      } catch (e) {
+        if (e instanceof Error && e.message !== 'unauthorized') showToast(e.message);
+        await refreshQuestions();
+      }
+    },
+    [refreshQuestions, setQuestions, showToast]
+  );
+
+  const handleRespondSecret = useCallback(
+    async (id: string, payload: SecretRespondPayload) => {
+      try {
+        const res = await api<{ items?: PendingSecretRequest[] }>(
+          `/api/secrets/${encodeURIComponent(id)}/respond`,
+          {
+            method: 'POST',
+            body: payload,
+          }
+        );
+        setSecrets(res.items || []);
+      } catch (e) {
+        await refreshSecrets();
+        throw e;
+      }
+    },
+    [refreshSecrets, setSecrets]
+  );
 
   const handleSendMessage = useCallback(
     async (text: string, mediaIds?: string[], mode?: 'steer' | 'queue'): Promise<boolean> => {
-      if (!activeBotId) return false;
+      const targetBotId = activeBotIdRef.current;
+      if (!targetBotId) return false;
       const pushLocal = (from: string, msgText: string) => {
         const seq = ++localMsgSeqRef.current;
         const msg: ChatMessage = {
           id: `${from}_${Date.now()}_${seq}`,
-          botId: activeBotId,
+          botId: targetBotId,
           role: 'system',
           from,
           text: msgText,
           createdAt: new Date().toISOString(),
         };
-        setMsgsMap((prev) => ({ ...prev, [activeBotId]: [...(prev[activeBotId] || []), msg] }));
+        setMsgsMap((prev) => ({ ...prev, [targetBotId]: [...(prev[targetBotId] || []), msg] }));
       };
       try {
         const body: Record<string, unknown> = { message: text, source: 'web', async: true };
@@ -282,7 +323,7 @@ export function useHubActions(opts: UseHubActionsOpts) {
           body.mode = mode;
         }
         const data = await api<{ text?: string; appliedMode?: string }>(
-          `/api/bots/${encodeURIComponent(activeBotId)}/message`,
+          `/api/bots/${encodeURIComponent(targetBotId)}/message`,
           { method: 'POST', body }
         );
         if (data.appliedMode === 'queued_front') {
@@ -315,21 +356,22 @@ export function useHubActions(opts: UseHubActionsOpts) {
         return false;
       }
     },
-    [activeBotId, loadBots, showToast, t]
+    [activeBotIdRef, loadBots, setMsgsMap, showToast, t]
   );
 
   const handleInterrupt = useCallback(async () => {
-    if (!activeBotId) return;
+    const targetBotId = activeBotIdRef.current;
+    if (!targetBotId) return;
     try {
       const r = await api<{ interrupted?: boolean }>(
-        `/api/bots/${encodeURIComponent(activeBotId)}/interrupt`,
+        `/api/bots/${encodeURIComponent(targetBotId)}/interrupt`,
         { method: 'POST' }
       );
       if (!r.interrupted) showToast(t('notRunning'));
     } catch (e) {
       if (e instanceof Error && e.message !== 'unauthorized') showToast(e.message);
     }
-  }, [activeBotId, showToast, t]);
+  }, [activeBotIdRef, showToast, t]);
 
   return {
     selectBot,

@@ -87,7 +87,42 @@ extension HubStore {
         modelLoadTasks.removeAll()
         models = [:]
         modelNames = [:]
+        groupedModelsCache.removeAll(keepingCapacity: true)
+        compactModelDisplayCache.removeAll(keepingCapacity: true)
         modelsGeneration += 1
+    }
+
+    func cachedCompactModelDisplay(rawModel: String, harnessId: String, fallback: String) -> (label: String, thinkingLevel: String?) {
+        let catalog = models[harnessId]
+        let names = modelNames[harnessId]
+        let cacheKey = "\(harnessId)|\(rawModel)|\(fallback)"
+        if let cached = compactModelDisplayCache[cacheKey] {
+            return cached
+        }
+        let groups: [GroupedModel]?
+        if let catalog, !catalog.isEmpty {
+            if let existing = groupedModelsCache[harnessId] {
+                groups = existing
+            } else {
+                let computed = groupModelVariants(catalog)
+                groupedModelsCache[harnessId] = computed
+                groups = computed
+            }
+        } else {
+            groups = nil
+        }
+        let result = splitCompactModelDisplay(
+            rawModel,
+            catalogModels: catalog,
+            displayNames: names,
+            fallback: fallback,
+            precomputedGroups: groups
+        )
+        if compactModelDisplayCache.count >= 128 {
+            compactModelDisplayCache.removeAll(keepingCapacity: true)
+        }
+        compactModelDisplayCache[cacheKey] = result
+        return result
     }
 
     func saveModelsSettings(

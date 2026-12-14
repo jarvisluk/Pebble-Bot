@@ -2,17 +2,25 @@ package ai.pebble.android.data
 
 import ai.pebble.android.BuildConfig
 import ai.pebble.android.i18n.L
+import androidx.compose.runtime.snapshots.Snapshot
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.channels.ChannelResult
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.selects.onTimeout
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.jsonObject
 import okhttp3.Call
@@ -506,8 +514,9 @@ class ApiClient(
         body: Map<String, Any?>? = null,
         longTimeout: Boolean = false,
         framePollTimeout: Boolean = false,
-    ): String =
+    ): String = withContext(Dispatchers.IO) {
         String(rawBytes(path, method, body, longTimeout = longTimeout, framePollTimeout = framePollTimeout), Charsets.UTF_8)
+    }
 
     suspend inline fun <reified T> call(
         path: String,
@@ -515,9 +524,9 @@ class ApiClient(
         body: Map<String, Any?>? = null,
         longTimeout: Boolean = false,
         framePollTimeout: Boolean = false,
-    ): T {
+    ): T = withContext(Dispatchers.IO) {
         val text = rawText(path, method, body, longTimeout = longTimeout, framePollTimeout = framePollTimeout).ifBlank { "{}" }
-        return HubJson.decodeFromString(text)
+        HubJson.decodeFromString(text)
     }
 
     sealed class MessagesFetchResult {
@@ -791,14 +800,14 @@ class ApiClient(
     suspend fun createProject(req: CreateProjectRequest): ProjectView =
         call("/api/projects", method = "POST", body = req.toBodyMap(), longTimeout = true)
 
-    suspend fun updateProject(id: String, req: UpdateProjectRequest): ProjectView {
+    suspend fun updateProject(id: String, req: UpdateProjectRequest): ProjectView = withContext(Dispatchers.IO) {
         val text = rawText(
             "/api/projects/${encodeURIComponent(id)}",
             method = "PATCH",
             body = req.toBodyMap(),
         ).ifBlank { "{}" }
         val obj = HubJson.parseToJsonElement(text).jsonObject
-        return if (obj["config"] is JsonObject) {
+        if (obj["config"] is JsonObject) {
             HubJson.decodeFromJsonElement(obj)
         } else {
             ProjectView(config = HubJson.decodeFromJsonElement(obj))
@@ -834,11 +843,11 @@ class ApiClient(
             longTimeout = true,
         )
 
-    suspend fun getProjectStatus(id: String): ProjectStatus {
+    suspend fun getProjectStatus(id: String): ProjectStatus = withContext(Dispatchers.IO) {
         val text = rawText("/api/projects/${encodeURIComponent(id)}/status").ifBlank { "{}" }
         val obj = HubJson.parseToJsonElement(text).jsonObject
         val target = (obj["mirror"] as? JsonObject) ?: obj
-        return HubJson.decodeFromJsonElement(target)
+        HubJson.decodeFromJsonElement(target)
     }
 
     suspend fun getProjectLog(id: String, ref: String, limit: Int = 20): ProjectLogResp {
@@ -966,6 +975,84 @@ class ApiClient(
 
 }
 
+internal fun coalesceChunkBatch(batch: List<Pair<String, JsonObject>>): List<Pair<String, JsonObject>> {
+    if (batch.size <= 1) return batch
+    val out = ArrayList<Pair<String, JsonObject>>(batch.size)
+    val lastTurnIdxByBot = HashMap<String, Int>()
+    val lastTaskIdxById = HashMap<String, Int>()
+
+    for ((ev, obj) in batch) {
+        if (ev == "task_chunk") {
+            val taskId = obj.strField("taskId")
+            val prevIdx = if (taskId.isNotEmpty()) lastTaskIdxById[taskId] else null
+            if (prevIdx != null) {
+                val prevObj = out[prevIdx].second
+                val mergedChunk = (prevObj.strField("chunk") + obj.strField("chunk")).takeLast(MAX_LIVE_TEXT_CHARS)
+                val fields = LinkedHashMap<String, JsonElement>(prevObj.size + obj.size)
+                fields.putAll(prevObj)
+                fields.putAll(obj)
+                fields["chunk"] = JsonPrimitive(mergedChunk)
+                out[prevIdx] = ev to JsonObject(fields)
+            } else {
+                if (taskId.isNotEmpty()) lastTaskIdxById[taskId] = out.size
+                out.add(ev to obj)
+            }
+        } else if (ev == "turn_chunk") {
+            val botId = obj.strField("botId")
+            val turnId = obj.strField("turnId")
+            val segSeq = obj.numField("segmentSeq", 0L)
+            val prevIdx = if (botId.isNotEmpty() && turnId.isNotEmpty()) lastTurnIdxByBot[botId] else null
+            val prevObj = if (prevIdx != null) out[prevIdx].second else null
+            if (prevIdx != null && prevObj != null &&
+                prevObj.strField("turnId") == turnId &&
+                prevObj.numField("segmentSeq", 0L) == segSeq
+            ) {
+                val prevChunk = prevObj.strField("chunk")
+                val curChunk = obj.strField("chunk")
+                val mergedChunk = (prevChunk + curChunk).takeLast(MAX_LIVE_TEXT_CHARS)
+                val prevKind = prevObj.strField("interimKind")
+                val curKind = obj.strField("interimKind")
+                val mergedKind = curKind.ifEmpty { prevKind }
+                val prevInterim = prevObj.strField("interimText")
+                val curInterim = obj.strField("interimText")
+                val mergedInterim = when {
+                    curInterim.isNotEmpty() -> curInterim
+                    prevInterim.isNotEmpty() && mergedKind == "prose" && curChunk.isNotEmpty() ->
+                        (prevInterim + curChunk).take(MAX_LIVE_TEXT_CHARS)
+                    else -> prevInterim
+                }
+                val fields = LinkedHashMap<String, JsonElement>(prevObj.size + obj.size)
+                fields.putAll(prevObj)
+                for ((k, v) in obj) {
+                    if (k == "sessionId" || k == "interimKind" || k == "interimText" || k == "chunk") continue
+                    fields[k] = v
+                }
+                val sessionId = obj.strField("sessionId").ifEmpty { prevObj.strField("sessionId") }
+                if (sessionId.isNotEmpty()) fields["sessionId"] = JsonPrimitive(sessionId)
+                if (mergedChunk.isNotEmpty()) fields["chunk"] = JsonPrimitive(mergedChunk)
+                if (mergedKind.isNotEmpty()) fields["interimKind"] = JsonPrimitive(mergedKind)
+                if (mergedInterim.isNotEmpty()) fields["interimText"] = JsonPrimitive(mergedInterim)
+                val prevSegs = prevObj["segments"] as? JsonArray
+                val curSegs = obj["segments"] as? JsonArray
+                if (prevSegs != null && curSegs != null) {
+                    fields["segments"] = JsonArray(prevSegs + curSegs)
+                } else if (curSegs != null) {
+                    fields["segments"] = curSegs
+                } else if (prevSegs != null) {
+                    fields["segments"] = prevSegs
+                }
+                out[prevIdx] = ev to JsonObject(fields)
+            } else {
+                if (botId.isNotEmpty() && turnId.isNotEmpty()) lastTurnIdxByBot[botId] = out.size
+                out.add(ev to obj)
+            }
+        } else {
+            out.add(ev to obj)
+        }
+    }
+    return out
+}
+
 class EventStream {
     private val lock = Any()
     private var job: Job? = null
@@ -983,6 +1070,7 @@ class EventStream {
         storedCursor
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     fun start(
         scope: CoroutineScope,
         base: String,
@@ -998,44 +1086,77 @@ class EventStream {
         val cursor = cursorForBase(base)
         val newJob = scope.launch(Dispatchers.IO) {
             val eventQueue = Channel<Pair<String, JsonObject>>(capacity = 512)
-            val dispatchJob = launch(Dispatchers.Main) {
+            val dispatchJob = launch(Dispatchers.Default) {
                 val pendingChunks = ArrayList<Pair<String, JsonObject>>()
-                var flushJob: Job? = null
+                var flushDeadlineNs = 0L
 
-                fun flushPendingChunks() {
-                    flushJob?.cancel()
-                    flushJob = null
+                suspend fun flushPendingChunks() {
                     if (pendingChunks.isEmpty()) return
-                    val batch = pendingChunks.toList()
+                    val coalesced = coalesceChunkBatch(pendingChunks)
                     pendingChunks.clear()
-                    if (streamGen != myGen) return
-                    for ((ev, obj) in batch) {
-                        onEvent(ev, obj)
-                    }
-                }
-
-                try {
-                    for ((ev, obj) in eventQueue) {
-                        if (streamGen != myGen) break
-                        if (ev == "turn_chunk" || ev == "task_chunk") {
-                            pendingChunks.add(ev to obj)
-                            if (pendingChunks.size >= 24) {
-                                flushPendingChunks()
-                            } else if (flushJob == null) {
-                                flushJob = launch {
-                                    delay(50L)
-                                    flushPendingChunks()
-                                }
+                    flushDeadlineNs = 0L
+                    if (streamGen != myGen || coalesced.isEmpty()) return
+                    withContext(Dispatchers.Main) {
+                        if (streamGen != myGen) return@withContext
+                        Snapshot.withMutableSnapshot {
+                            for ((ev, obj) in coalesced) {
+                                onEvent(ev, obj)
                             }
-                        } else {
-                            flushPendingChunks()
-                            onEvent(ev, obj)
                         }
                     }
-                    flushPendingChunks()
-                } finally {
-                    flushJob?.cancel()
                 }
+
+                while (isActive && streamGen == myGen) {
+                    val next = if (pendingChunks.isEmpty()) {
+                        eventQueue.receiveCatching().getOrNull() ?: break
+                    } else {
+                        val remainingMs = ((flushDeadlineNs - System.nanoTime()) / 1_000_000L).coerceAtLeast(1L)
+                        var timedOut = false
+                        val received = select<ChannelResult<Pair<String, JsonObject>>?> {
+                            eventQueue.onReceiveCatching { it }
+                            onTimeout(remainingMs) {
+                                timedOut = true
+                                null
+                            }
+                        }
+                        if (timedOut) {
+                            flushPendingChunks()
+                            continue
+                        }
+                        received?.getOrNull() ?: break
+                    }
+                    val (ev, obj) = next
+                    if (streamGen != myGen) break
+                    if (ev == "turn_chunk" || ev == "task_chunk") {
+                        if (pendingChunks.isEmpty()) {
+                            flushDeadlineNs = System.nanoTime() + 50_000_000L
+                        }
+                        pendingChunks.add(ev to obj)
+                        if (pendingChunks.size >= 24) {
+                            flushPendingChunks()
+                        }
+                    } else {
+                        val coalesced = if (pendingChunks.isNotEmpty()) {
+                            coalesceChunkBatch(pendingChunks).also {
+                                pendingChunks.clear()
+                                flushDeadlineNs = 0L
+                            }
+                        } else {
+                            emptyList()
+                        }
+                        if (streamGen != myGen) break
+                        withContext(Dispatchers.Main) {
+                            if (streamGen != myGen) return@withContext
+                            Snapshot.withMutableSnapshot {
+                                for ((cev, cobj) in coalesced) {
+                                    onEvent(cev, cobj)
+                                }
+                                onEvent(ev, obj)
+                            }
+                        }
+                    }
+                }
+                flushPendingChunks()
             }
 
             try {

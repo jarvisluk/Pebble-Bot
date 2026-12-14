@@ -758,13 +758,14 @@ final class EventStream {
                onStatus: @escaping @MainActor (Bool) -> Void,
                onUnauthorized: @escaping @MainActor () -> Void,
                onResyncNeeded: (@MainActor () -> Void)? = nil,
-               onEvent: @escaping @MainActor (String, [String: Any]) -> Void) {
+               onEvent: @escaping @MainActor (DecodedSSEEvent) -> Void) {
         stop()
         let seedCursor = initialCursor(for: base)
         task = Task.detached { [weak self] in
             var delay = 1.0
             var openedCount = 0
             var cursor = seedCursor
+            let decoder = JSONDecoder()
             while !Task.isCancelled {
                 do {
                     let lastEventId = cursor.lastEventId
@@ -807,23 +808,24 @@ final class EventStream {
                                 if openedCount > 1 && lastEventId.isEmpty {
                                     await onResyncNeeded?()
                                 }
-                            } else if !dataLines.isEmpty,
-                                      let obj = try? JSONSerialization.jsonObject(with: Data(dataLines.joined(separator: "\n").utf8)) as? [String: Any] {
-                                let payload = (obj["payload"] as? [String: Any]) ?? obj
-                                let payloadSeq = (obj["seq"] as? NSNumber)?.uint64Value
-                                let payloadEpoch = event == "resync_required" ? (payload["epoch"] as? String) : nil
-                                let payloadLatestSeq = event == "resync_required" ? (payload["latestSeq"] as? NSNumber)?.uint64Value : nil
-                                let needsResync = cursor.observe(
-                                    event: event,
-                                    eventId: eventId,
-                                    payloadSeq: payloadSeq,
-                                    payloadEpoch: payloadEpoch,
-                                    payloadLatestSeq: payloadLatestSeq
-                                )
-                                self?.persistCursor(cursor, for: base)
-                                await onEvent(event, payload)
-                                if needsResync {
-                                    await onResyncNeeded?()
+                            } else if !dataLines.isEmpty {
+                                let rawData = Data(dataLines.joined(separator: "\n").utf8)
+                                if let frame = SSEEventDecoder.decode(event: event, rawData: rawData, decoder: decoder) {
+                                    let needsResync = cursor.observe(
+                                        event: event,
+                                        eventId: eventId,
+                                        payloadSeq: frame.seq,
+                                        payloadEpoch: frame.epoch,
+                                        payloadLatestSeq: frame.latestSeq
+                                    )
+                                    self?.persistCursor(cursor, for: base)
+                                    if case .ignored = frame.event {
+                                    } else {
+                                        await onEvent(frame.event)
+                                    }
+                                    if needsResync {
+                                        await onResyncNeeded?()
+                                    }
                                 }
                             }
                             event = "message"

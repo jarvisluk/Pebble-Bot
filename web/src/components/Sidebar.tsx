@@ -60,7 +60,9 @@ interface SidebarProps {
   onSwitchSettingsTab: (tab: SettingsTab) => void;
 }
 
-export const Sidebar: React.FC<SidebarProps> = ({
+const EMPTY_DESKTOP_TARGETS: DesktopTarget[] = [];
+
+const SidebarInner: React.FC<SidebarProps> = ({
   open,
   view,
   chatViewState,
@@ -80,7 +82,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   filter,
   lang,
   deskOpen = false,
-  desktopTargets = [],
+  desktopTargets = EMPTY_DESKTOP_TARGETS,
   selfHostId = '',
   clientSameHost,
   connecting = false,
@@ -150,73 +152,88 @@ export const Sidebar: React.FC<SidebarProps> = ({
     });
   }, [clientSameHost, desktopTargets, selfHostId, takeoverTargetSet]);
 
-  const listBanners = (
-    <>
-      {(connecting || connError) && (
-        <div className={`note compat-note${connError ? ' compat-note-warn' : ''}`} data-testid="connection-banner">
-          <div className="compat-note-row">
-            <span>
-              {connError
-                ? connError === 'failed'
-                  ? t('offline')
-                  : connError
-                : t('desktopSetupStarting')}
-            </span>
-            {connError && onRetryConnect && (
-              <button type="button" className="mp" onClick={onRetryConnect}>
-                {t('retryConnect')}
-              </button>
-            )}
-          </div>
-        </div>
-      )}
-      {compatNotice && (
-        <div className={`note compat-note${compatNotice.required ? ' compat-note-warn' : ''}`}>
-          <div className="compat-note-row">
-            <span>{compatNotice.text}</span>
-            {!compatNotice.required && onDismissCompatNotice && (
-              <button type="button" className="mp" onClick={onDismissCompatNotice}>
-                {t('dismiss')}
-              </button>
-            )}
-          </div>
-        </div>
-      )}
-      {updateNotice && (
-        <div className="note compat-note">
-          <div className="compat-note-row">
-            <span>{updateNotice.text}</span>
-            <div className="row-inline-sm">
-              {safeUpdateUrl && (
-                <a
-                  className="mp go"
-                  href={safeUpdateUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                >
-                  {t('updateBannerView')}
-                </a>
-              )}
-              {onDismissUpdateNotice && (
-                <button type="button" className="mp" onClick={onDismissUpdateNotice}>
-                  {t('dismiss')}
+  const listBanners = useMemo(
+    () => (
+      <>
+        {(connecting || connError) && (
+          <div className={`note compat-note${connError ? ' compat-note-warn' : ''}`} data-testid="connection-banner">
+            <div className="compat-note-row">
+              <span>
+                {connError
+                  ? connError === 'failed'
+                    ? translate(lang, 'offline')
+                    : connError
+                  : translate(lang, 'desktopSetupStarting')}
+              </span>
+              {connError && onRetryConnect && (
+                <button type="button" className="mp" onClick={onRetryConnect}>
+                  {translate(lang, 'retryConnect')}
                 </button>
               )}
             </div>
           </div>
-        </div>
-      )}
-      {totalRoutineErrors > 0 && (
-        <div className="note compat-note compat-note-warn" data-testid="routine-errors-banner">
-          <div className="compat-note-row">
-            <span>{t('rtBannerErrors', { n: totalRoutineErrors })}</span>
-            <button type="button" className="mp" onClick={onOpenRoutines}>
-              {t('updateBannerView')}
-            </button>
+        )}
+        {compatNotice && (
+          <div className={`note compat-note${compatNotice.required ? ' compat-note-warn' : ''}`}>
+            <div className="compat-note-row">
+              <span>{compatNotice.text}</span>
+              {!compatNotice.required && onDismissCompatNotice && (
+                <button type="button" className="mp" onClick={onDismissCompatNotice}>
+                  {translate(lang, 'dismiss')}
+                </button>
+              )}
+            </div>
           </div>
-        </div>
-      )}
-    </>
+        )}
+        {updateNotice && (
+          <div className="note compat-note">
+            <div className="compat-note-row">
+              <span>{updateNotice.text}</span>
+              <div className="row-inline-sm">
+                {safeUpdateUrl && (
+                  <a
+                    className="mp go"
+                    href={safeUpdateUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
+                    {translate(lang, 'updateBannerView')}
+                  </a>
+                )}
+                {onDismissUpdateNotice && (
+                  <button type="button" className="mp" onClick={onDismissUpdateNotice}>
+                    {translate(lang, 'dismiss')}
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+        {totalRoutineErrors > 0 && (
+          <div className="note compat-note compat-note-warn" data-testid="routine-errors-banner">
+            <div className="compat-note-row">
+              <span>{translate(lang, 'rtBannerErrors', { n: totalRoutineErrors })}</span>
+              <button type="button" className="mp" onClick={onOpenRoutines}>
+                {translate(lang, 'updateBannerView')}
+              </button>
+            </div>
+          </div>
+        )}
+      </>
+    ),
+    [
+      connecting,
+      connError,
+      lang,
+      onRetryConnect,
+      compatNotice,
+      onDismissCompatNotice,
+      updateNotice,
+      safeUpdateUrl,
+      onDismissUpdateNotice,
+      totalRoutineErrors,
+      onOpenRoutines,
+    ]
   );
 
   return (
@@ -622,3 +639,5 @@ export const Sidebar: React.FC<SidebarProps> = ({
     </aside>
   );
 };
+
+export const Sidebar = React.memo(SidebarInner);

@@ -6,7 +6,6 @@ import android.graphics.Color as AndroidColor
 import android.graphics.Paint as AndroidPaint
 import android.graphics.Path as AndroidPath
 import android.graphics.RectF
-import android.provider.Settings
 import android.util.LruCache
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -14,6 +13,7 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -21,7 +21,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableDoubleStateOf
@@ -32,6 +31,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -47,12 +48,9 @@ import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.delay
 import kotlin.math.PI
 import kotlin.math.abs
@@ -310,25 +308,55 @@ fun BotAvatar(
     subBot: Boolean = false,
     interactive: Boolean = false,
 ) {
-    val p = LocalPalette.current
-    val context = LocalContext.current
-    val lifecycleOwner = LocalLifecycleOwner.current
-    var isStarted by remember(lifecycleOwner) {
-        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
-    }
-    DisposableEffect(lifecycleOwner) {
-        val obs = LifecycleEventObserver { _, _ ->
-            isStarted = lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+    if (!busy && !interactive && !subBot) {
+        val sizePx = with(LocalDensity.current) { size.roundToPx().coerceIn(24, 256) }
+        val bitmap = remember(id, index, avatar, color, sizePx) {
+            renderBotAvatarImageBitmap(
+                id = id,
+                index = index,
+                avatar = avatar,
+                colorHex = color,
+                sizePx = sizePx,
+            )
         }
-        lifecycleOwner.lifecycle.addObserver(obs)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
+        Image(
+            bitmap = bitmap,
+            contentDescription = null,
+            modifier = modifier.size(size),
+        )
+        return
     }
 
-    val reduceMotion = remember(context) {
-        runCatching {
-            Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
-        }.getOrDefault(false)
-    }
+    AnimatedBotAvatar(
+        id = id,
+        size = size,
+        modifier = modifier,
+        index = index,
+        avatar = avatar,
+        color = color,
+        busy = busy,
+        showBusyDot = showBusyDot,
+        subBot = subBot,
+        interactive = interactive,
+    )
+}
+
+@Composable
+private fun AnimatedBotAvatar(
+    id: String,
+    size: Dp,
+    modifier: Modifier,
+    index: Int,
+    avatar: String?,
+    color: String?,
+    busy: Boolean,
+    showBusyDot: Boolean,
+    subBot: Boolean,
+    interactive: Boolean,
+) {
+    val p = LocalPalette.current
+    val isStarted = LocalIsLifecycleStarted.current
+    val reduceMotion = LocalReduceMotion.current
 
     val blobColor = remember(id, index, color) { colorFromHex(botColorHex(id, index, color)) }
     val seed = remember(id, avatar) { resolvePebbleSeed(id, avatar) }
@@ -451,6 +479,29 @@ fun BotAvatar(
 }
 
 private val botAvatarBitmapCache = LruCache<String, Bitmap>(64)
+private val botAvatarImageBitmapCache = LruCache<String, ImageBitmap>(64)
+
+private fun renderBotAvatarImageBitmap(
+    id: String,
+    index: Int = -1,
+    avatar: String? = null,
+    colorHex: String? = null,
+    sizePx: Int = 128,
+): ImageBitmap {
+    val resolvedHex = botColorHex(id, index, colorHex)
+    val seed = resolvePebbleSeed(id, avatar)
+    val key = "$seed|$resolvedHex|$sizePx"
+    botAvatarImageBitmapCache.get(key)?.let { return it }
+    val img = renderBotAvatarBitmap(
+        id = id,
+        index = index,
+        avatar = avatar,
+        colorHex = colorHex,
+        sizePx = sizePx,
+    ).asImageBitmap()
+    botAvatarImageBitmapCache.put(key, img)
+    return img
+}
 
 internal fun renderBotAvatarBitmap(
     id: String,

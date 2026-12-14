@@ -1,13 +1,29 @@
 import { classifyMarkdownHref } from './workspaceLinks.ts';
 
+const ESC_HTML_RE = /[&<>"']/g;
+const ESC_MAP: Record<string, string> = {
+  '&': '&amp;',
+  '<': '&lt;',
+  '>': '&gt;',
+  '"': '&quot;',
+  "'": '&#39;',
+};
+
 export function escHtml(s: unknown): string {
-  return String(s ?? '').replace(/[&<>"']/g, (c) => ({
-    '&': '&amp;',
-    '<': '&lt;',
-    '>': '&gt;',
-    '"': '&quot;',
-    "'": '&#39;',
-  }[c] || c));
+  const str = String(s ?? '');
+  return str.replace(ESC_HTML_RE, (c) => ESC_MAP[c]);
+}
+
+const WORD_CHAR_RE = /[\p{L}\p{N}_]/u;
+const SPACE_CHAR_RE = /\s/;
+const DIGIT_RE = /\d/;
+const NUMERIC_MATH_RE = /^\d+(?:[.,]\d+)?$/;
+const ESCAPABLE_PUNCT_RE = /[\\`*_{}[\]()#+\-.!|>~$]/;
+const URL_PREV_RE = /[\s([:：，。、；！？（「『【《]/; // i18n:allow-cjk
+const TRAILING_PUNCT_CHARS = '.,;:!?。，；：！？、）】」』》"\''; // i18n:allow-cjk
+
+function isAsciiLetterCode(code: number): boolean {
+  return (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
 }
 
 function isSafeUrl(url: string, allowMailto: boolean): boolean {
@@ -19,7 +35,7 @@ function isSafeUrl(url: string, allowMailto: boolean): boolean {
 
 function isWordChar(ch: string | undefined): boolean {
   if (!ch) return false;
-  return /[\p{L}\p{N}_]/u.test(ch);
+  return WORD_CHAR_RE.test(ch);
 }
 
 const LATEX_SYMBOLS: Record<string, string> = {
@@ -72,7 +88,7 @@ function readLatexArg(src: string, pos: number): { arg: string; next: number } {
   if (src[p] !== '{') {
     if (src[p] === '\\') {
       let end = p + 1;
-      while (end < src.length && /[a-zA-Z]/.test(src[end])) end++;
+      while (end < src.length && isAsciiLetterCode(src.charCodeAt(end))) end++;
       if (end === p + 1 && end < src.length) end++;
       return { arg: src.slice(p, end), next: end };
     }
@@ -99,6 +115,7 @@ function renderMathHtml(expr: string, displayMode: boolean, depth = 0): string {
   if (depth > 8) return escHtml(expr);
 
   let out = '';
+  let plainStart = 0;
   let i = 0;
   const n = expr.length;
 
@@ -106,23 +123,27 @@ function renderMathHtml(expr: string, displayMode: boolean, depth = 0): string {
     const ch = expr[i];
 
     if (ch === '\\') {
+      if (i > plainStart) out += escHtml(expr.slice(plainStart, i));
       if (i + 1 < n && expr[i + 1] === '\\') {
         out += displayMode ? '<br>' : ' ';
         i += 2;
+        plainStart = i;
         continue;
       }
-      if (i + 1 < n && !/[a-zA-Z]/.test(expr[i + 1])) {
+      if (i + 1 < n && !isAsciiLetterCode(expr.charCodeAt(i + 1))) {
         const sym = expr[i + 1];
         out += escHtml(Object.hasOwn(LATEX_SYMBOLS, sym) ? LATEX_SYMBOLS[sym] : sym);
         i += 2;
+        plainStart = i;
         continue;
       }
       let end = i + 1;
-      while (end < n && /[a-zA-Z]/.test(expr[end])) end++;
+      while (end < n && isAsciiLetterCode(expr.charCodeAt(end))) end++;
       const cmd = expr.slice(i + 1, end);
       i = end;
 
       if (cmd === 'left' || cmd === 'right' || cmd === 'big' || cmd === 'Big' || cmd === 'bigg' || cmd === 'Bigg') {
+        plainStart = i;
         continue;
       }
       if (cmd === 'frac' || cmd === 'dfrac' || cmd === 'tfrac') {
@@ -130,6 +151,7 @@ function renderMathHtml(expr: string, displayMode: boolean, depth = 0): string {
         const r2 = readLatexArg(expr, r1.next);
         i = r2.next;
         out += `<span class="md-frac"><span class="md-frac-num">${renderMathHtml(r1.arg, false, depth + 1)}</span><span class="md-frac-den">${renderMathHtml(r2.arg, false, depth + 1)}</span></span>`;
+        plainStart = i;
         continue;
       }
       if (cmd === 'sqrt') {
@@ -140,30 +162,35 @@ function renderMathHtml(expr: string, displayMode: boolean, depth = 0): string {
             const r1 = readLatexArg(expr, closeIdx + 1);
             i = r1.next;
             out += `<sup class="md-math-deg">${renderMathHtml(deg, false, depth + 1)}</sup><span class="md-sqrt">√<span class="md-sqrt-rad">${renderMathHtml(r1.arg, false, depth + 1)}</span></span>`;
+            plainStart = i;
             continue;
           }
         }
         const r1 = readLatexArg(expr, i);
         i = r1.next;
         out += `<span class="md-sqrt">√<span class="md-sqrt-rad">${renderMathHtml(r1.arg, false, depth + 1)}</span></span>`;
+        plainStart = i;
         continue;
       }
       if (cmd === 'text' || cmd === 'mathrm' || cmd === 'operatorname' || cmd === 'textrm') {
         const r1 = readLatexArg(expr, i);
         i = r1.next;
         out += `<span class="md-math-rm">${escHtml(r1.arg)}</span>`;
+        plainStart = i;
         continue;
       }
       if (cmd === 'mathbf' || cmd === 'boldsymbol' || cmd === 'textbf') {
         const r1 = readLatexArg(expr, i);
         i = r1.next;
         out += `<strong>${renderMathHtml(r1.arg, false, depth + 1)}</strong>`;
+        plainStart = i;
         continue;
       }
       if (cmd === 'mathbb' || cmd === 'mathcal') {
         const r1 = readLatexArg(expr, i);
         i = r1.next;
         out += `<span class="md-math-rm">${escHtml(r1.arg)}</span>`;
+        plainStart = i;
         continue;
       }
       if (Object.hasOwn(LATEX_ACCENTS, cmd)) {
@@ -171,6 +198,7 @@ function renderMathHtml(expr: string, displayMode: boolean, depth = 0): string {
         i = r1.next;
         const inner = renderMathHtml(r1.arg, false, depth + 1);
         out += `${inner}${LATEX_ACCENTS[cmd]}`;
+        plainStart = i;
         continue;
       }
       if (cmd === 'binom') {
@@ -178,12 +206,14 @@ function renderMathHtml(expr: string, displayMode: boolean, depth = 0): string {
         const r2 = readLatexArg(expr, r1.next);
         i = r2.next;
         out += `(${renderMathHtml(r1.arg, false, depth + 1)} ; ${renderMathHtml(r2.arg, false, depth + 1)})`;
+        plainStart = i;
         continue;
       }
       if (cmd === 'sin' || cmd === 'cos' || cmd === 'tan' || cmd === 'cot' || cmd === 'sec' || cmd === 'csc' ||
           cmd === 'log' || cmd === 'ln' || cmd === 'exp' || cmd === 'lim' || cmd === 'max' || cmd === 'min' ||
           cmd === 'sup' || cmd === 'inf' || cmd === 'arg' || cmd === 'det' || cmd === 'dim' || cmd === 'mod') {
         out += `<span class="md-math-rm">${escHtml(cmd)}</span>`;
+        plainStart = i;
         continue;
       }
       if (Object.hasOwn(LATEX_SYMBOLS, cmd)) {
@@ -191,47 +221,60 @@ function renderMathHtml(expr: string, displayMode: boolean, depth = 0): string {
       } else {
         out += `<span class="md-math-rm">${escHtml(cmd)}</span>`;
       }
+      plainStart = i;
       continue;
     }
 
     if (ch === '^' || ch === '_') {
+      if (i > plainStart) out += escHtml(expr.slice(plainStart, i));
       const r1 = readLatexArg(expr, i + 1);
       i = r1.next;
       const tag = ch === '^' ? 'sup' : 'sub';
       out += `<${tag}>${renderMathHtml(r1.arg, false, depth + 1)}</${tag}>`;
+      plainStart = i;
       continue;
     }
 
     if (ch === '{') {
+      if (i > plainStart) out += escHtml(expr.slice(plainStart, i));
       const r1 = readLatexArg(expr, i);
       i = r1.next;
       out += renderMathHtml(r1.arg, false, depth + 1);
+      plainStart = i;
       continue;
     }
     if (ch === '}') {
+      if (i > plainStart) out += escHtml(expr.slice(plainStart, i));
       i++;
+      plainStart = i;
       continue;
     }
     if (ch === '\n') {
+      if (i > plainStart) out += escHtml(expr.slice(plainStart, i));
       out += displayMode ? '<br>' : ' ';
       i++;
+      plainStart = i;
       continue;
     }
 
-    out += escHtml(ch);
     i++;
   }
+  if (plainStart === 0) return escHtml(expr);
+  if (plainStart < n) out += escHtml(expr.slice(plainStart));
   return out;
 }
 
 function findClosingDelimiter(src: string, from: number, delim: string, checkWordBoundary: boolean): number {
+  const firstCh = delim[0];
+  const maxIdx = src.length - delim.length;
   let i = from;
-  while (i <= src.length - delim.length) {
-    if (src[i] === '\\' && i + 1 < src.length) {
+  while (i <= maxIdx) {
+    const ch = src[i];
+    if (ch === '\\' && i + 1 < src.length) {
       i += 2;
       continue;
     }
-    if (src[i] === '`') {
+    if (ch === '`') {
       let ticks = 0;
       while (i + ticks < src.length && src[i + ticks] === '`') ticks++;
       const end = src.indexOf('`'.repeat(ticks), i + ticks);
@@ -240,9 +283,9 @@ function findClosingDelimiter(src: string, from: number, delim: string, checkWor
         continue;
       }
     }
-    if (src.startsWith(delim, i)) {
+    if (ch === firstCh && (delim.length === 1 || src.startsWith(delim, i))) {
       const prev = i > 0 ? src[i - 1] : undefined;
-      if (prev && !/\s/.test(prev)) {
+      if (prev && !SPACE_CHAR_RE.test(prev)) {
         if (!checkWordBoundary || !isWordChar(src[i + delim.length])) {
           return i;
         }
@@ -307,7 +350,7 @@ function splitTrailingPunct(url: string): { url: string; trailing: string } {
   let trailing = '';
   while (u.length > 0) {
     const last = u[u.length - 1];
-    if ('.,;:!?。，；：！？、）】」』》"\''.includes(last)) { // i18n:allow-cjk
+    if (TRAILING_PUNCT_CHARS.includes(last)) {
       trailing = last + trailing;
       u = u.slice(0, -1);
     } else if (last === ')') {
@@ -326,8 +369,12 @@ function splitTrailingPunct(url: string): { url: string; trailing: string } {
   return { url: u, trailing };
 }
 
-const SAFE_INLINE_TAG_RE = /^<(sup|sub|u|s|del|b|strong|i|em|code|kbd|mark)>([\s\S]*?)<\/\1>/i;
-const SAFE_ANCHOR_TAG_RE = /^<a\s+[^>]*href\s*=\s*(?:"([^">]+)"|'([^'>]+)')[^>]*>([\s\S]*?)<\/a>/i;
+const BR_TAG_Y_RE = /<br\s*\/?>/iy;
+const SAFE_INLINE_TAG_Y_RE = /<(sup|sub|u|s|del|b|strong|i|em|code|kbd|mark)>([\s\S]*?)<\/\1>/iy;
+const SAFE_ANCHOR_TAG_Y_RE = /<a\s+[^>]*href\s*=\s*(?:"([^">]+)"|'([^'>]+)')[^>]*>([\s\S]*?)<\/a>/iy;
+const AUTO_LINK_Y_RE = /<((?:https?:\/\/|mailto:|file:\/\/)[^>\s]+)>/iy;
+const FOOTNOTE_REF_Y_RE = /\[\^([^\]]+)\](?!:)/y;
+const BARE_URL_Y_RE = /https?:\/\/[^\s<]+/y;
 
 const RUNNABLE_SHELL_LANGS = new Set([
   'bash',
@@ -357,69 +404,94 @@ function inlineMd(src: string, depth = 0, imageLabel = 'Image'): string {
   if (depth > 8) return escHtml(src);
 
   let out = '';
+  let plainStart = 0;
   let i = 0;
   const n = src.length;
 
   while (i < n) {
     const ch = src[i];
 
-    if (ch === '\\' && i + 1 < n && /[\\`*_{}[\]()#+\-.!|>~$]/.test(src[i + 1])) {
+    if (ch === '\\' && i + 1 < n && ESCAPABLE_PUNCT_RE.test(src[i + 1])) {
+      if (i > plainStart) out += escHtml(src.slice(plainStart, i));
       out += escHtml(src[i + 1]);
       i += 2;
+      plainStart = i;
       continue;
     }
 
     if (ch === '`') {
       let ticks = 0;
       while (i + ticks < n && src[i + ticks] === '`') ticks++;
-      const marker = '`'.repeat(ticks);
+      const marker = ticks === 1 ? '`' : '`'.repeat(ticks);
       const end = src.indexOf(marker, i + ticks);
       if (end !== -1) {
+        if (i > plainStart) out += escHtml(src.slice(plainStart, i));
         let content = src.slice(i + ticks, end);
         if (ticks >= 2 && content.startsWith(' ') && content.endsWith(' ') && content.trim().length > 0) {
           content = content.slice(1, -1);
         }
         out += `<code>${escHtml(content)}</code>`;
         i = end + ticks;
+        plainStart = i;
         continue;
       }
     }
 
-    if (ch === '<') {
-      const slice = src.slice(i);
-      const brMatch = slice.match(/^<br\s*\/?>/i);
-      if (brMatch) {
-        out += '<br>';
-        i += brMatch[0].length;
-        continue;
+    if (ch === '<' && i + 2 < n && isAsciiLetterCode(src.charCodeAt(i + 1))) {
+      const c1 = src.charCodeAt(i + 1) | 32;
+      if (c1 === 98) {
+        BR_TAG_Y_RE.lastIndex = i;
+        const brMatch = BR_TAG_Y_RE.exec(src);
+        if (brMatch) {
+          if (i > plainStart) out += escHtml(src.slice(plainStart, i));
+          out += '<br>';
+          i += brMatch[0].length;
+          plainStart = i;
+          continue;
+        }
       }
-      const safeTagMatch = slice.match(SAFE_INLINE_TAG_RE);
+      SAFE_INLINE_TAG_Y_RE.lastIndex = i;
+      const safeTagMatch = SAFE_INLINE_TAG_Y_RE.exec(src);
       if (safeTagMatch) {
+        if (i > plainStart) out += escHtml(src.slice(plainStart, i));
         const tag = safeTagMatch[1].toLowerCase();
         const inner = safeTagMatch[2];
+        const matchLen = safeTagMatch[0].length;
         const renderedInner = (tag === 'code' || tag === 'kbd') ? escHtml(inner) : inlineMd(inner, depth + 1, imageLabel);
         out += `<${tag}>${renderedInner}</${tag}>`;
-        i += safeTagMatch[0].length;
+        i += matchLen;
+        plainStart = i;
         continue;
       }
-      const anchorMatch = slice.match(SAFE_ANCHOR_TAG_RE);
-      if (anchorMatch) {
-        const href = (anchorMatch[1] ?? anchorMatch[2] ?? '').trim();
-        const inner = anchorMatch[3] ?? '';
-        const renderedInner = inlineMd(inner, depth + 1, imageLabel);
-        const anchorHtml = renderAnchorHtml(href, renderedInner);
-        out += anchorHtml ?? renderedInner;
-        i += anchorMatch[0].length;
-        continue;
-      }
-      const autoMatch = slice.match(/^<((?:https?:\/\/|mailto:|file:\/\/)[^>\s]+)>/i);
-      if (autoMatch) {
-        const url = autoMatch[1];
-        const anchorHtml = renderAnchorHtml(url, escHtml(url));
-        if (anchorHtml) {
-          out += anchorHtml;
-          i += autoMatch[0].length;
+      if (c1 === 97) {
+        SAFE_ANCHOR_TAG_Y_RE.lastIndex = i;
+        const anchorMatch = SAFE_ANCHOR_TAG_Y_RE.exec(src);
+        if (anchorMatch) {
+          if (i > plainStart) out += escHtml(src.slice(plainStart, i));
+          const href = (anchorMatch[1] ?? anchorMatch[2] ?? '').trim();
+          const inner = anchorMatch[3] ?? '';
+          const matchLen = anchorMatch[0].length;
+          const renderedInner = inlineMd(inner, depth + 1, imageLabel);
+          const anchorHtml = renderAnchorHtml(href, renderedInner);
+          out += anchorHtml ?? renderedInner;
+          i += matchLen;
+          plainStart = i;
           continue;
+        }
+      }
+      if (c1 === 104 || c1 === 109 || c1 === 102) {
+        AUTO_LINK_Y_RE.lastIndex = i;
+        const autoMatch = AUTO_LINK_Y_RE.exec(src);
+        if (autoMatch) {
+          const url = autoMatch[1];
+          const anchorHtml = renderAnchorHtml(url, escHtml(url));
+          if (anchorHtml) {
+            if (i > plainStart) out += escHtml(src.slice(plainStart, i));
+            out += anchorHtml;
+            i += autoMatch[0].length;
+            plainStart = i;
+            continue;
+          }
         }
       }
     }
@@ -429,6 +501,7 @@ function inlineMd(src: string, depth = 0, imageLabel = 'Image'): string {
       if (closeBracket !== -1 && closeBracket + 1 < n && src[closeBracket + 1] === '(') {
         const closeParen = findMatchingParen(src, closeBracket + 1);
         if (closeParen !== -1) {
+          if (i > plainStart) out += escHtml(src.slice(plainStart, i));
           const alt = src.slice(i + 2, closeBracket).trim();
           const url = parseLinkTarget(src.slice(closeBracket + 2, closeParen));
           if (isSafeUrl(url, false)) {
@@ -439,21 +512,24 @@ function inlineMd(src: string, depth = 0, imageLabel = 'Image'): string {
             out += `<span class="md-img-fallback">${escHtml(alt ? `[${imageLabel}: ${alt}]` : `[${imageLabel}]`)}</span>`;
           }
           i = closeParen + 1;
+          plainStart = i;
           continue;
         }
       }
     }
 
-    if (ch === '[' && i + 1 < n && src[i + 1] === '^') {
-      const fnMatch = src.slice(i).match(/^\[\^([^\]]+)\](?!:)/);
-      if (fnMatch) {
-        out += `<sup class="md-fn-ref">${escHtml(fnMatch[1])}</sup>`;
-        i += fnMatch[0].length;
-        continue;
-      }
-    }
-
     if (ch === '[') {
+      if (i + 1 < n && src[i + 1] === '^') {
+        FOOTNOTE_REF_Y_RE.lastIndex = i;
+        const fnMatch = FOOTNOTE_REF_Y_RE.exec(src);
+        if (fnMatch) {
+          if (i > plainStart) out += escHtml(src.slice(plainStart, i));
+          out += `<sup class="md-fn-ref">${escHtml(fnMatch[1])}</sup>`;
+          i += fnMatch[0].length;
+          plainStart = i;
+          continue;
+        }
+      }
       const closeBracket = src.indexOf(']', i + 1);
       if (closeBracket !== -1 && closeBracket + 1 < n && src[closeBracket + 1] === '(') {
         const closeParen = findMatchingParen(src, closeBracket + 1);
@@ -462,15 +538,17 @@ function inlineMd(src: string, depth = 0, imageLabel = 'Image'): string {
           const url = parseLinkTarget(src.slice(closeBracket + 2, closeParen));
           const anchorHtml = renderAnchorHtml(url, inlineMd(label, depth + 1, imageLabel));
           if (anchorHtml) {
+            if (i > plainStart) out += escHtml(src.slice(plainStart, i));
             out += anchorHtml;
             i = closeParen + 1;
+            plainStart = i;
             continue;
           }
         }
       }
     }
 
-    if (ch === '$' && (i === 0 || src[i - 1] !== '$') && i + 1 < n && src[i + 1] !== '$' && !/\s/.test(src[i + 1])) {
+    if (ch === '$' && (i === 0 || src[i - 1] !== '$') && i + 1 < n && src[i + 1] !== '$' && !SPACE_CHAR_RE.test(src[i + 1])) {
       let end = -1;
       for (let j = i + 1; j < n; j++) {
         if (src[j] === '\\' && j + 1 < n) {
@@ -479,7 +557,7 @@ function inlineMd(src: string, depth = 0, imageLabel = 'Image'): string {
         }
         if (src[j] === '\n') break;
         if (src[j] === '$') {
-          if (j > i + 1 && !/\s/.test(src[j - 1]) && !(j + 1 < n && /\d/.test(src[j + 1]))) {
+          if (j > i + 1 && !SPACE_CHAR_RE.test(src[j - 1]) && !(j + 1 < n && DIGIT_RE.test(src[j + 1]))) {
             end = j;
           }
           break;
@@ -487,81 +565,94 @@ function inlineMd(src: string, depth = 0, imageLabel = 'Image'): string {
       }
       if (end !== -1) {
         const expr = src.slice(i + 1, end);
-        if (!/^\d+(?:[.,]\d+)?$/.test(expr)) {
+        if (!NUMERIC_MATH_RE.test(expr)) {
+          if (i > plainStart) out += escHtml(src.slice(plainStart, i));
           out += `<span class="md-math-inline">${renderMathHtml(expr, false)}</span>`;
           i = end + 1;
+          plainStart = i;
           continue;
         }
       }
     }
 
-    if ((src.startsWith('***', i) || src.startsWith('___', i)) && i + 3 < n && !/\s/.test(src[i + 3])) {
-      const delim = src.slice(i, i + 3);
-      const isUnder = delim === '___';
-      if (!isUnder || !isWordChar(i > 0 ? src[i - 1] : undefined)) {
-        const end = findClosingDelimiter(src, i + 3, delim, isUnder);
-        if (end !== -1) {
-          out += `<strong><em>${inlineMd(src.slice(i + 3, end), depth + 1, imageLabel)}</em></strong>`;
-          i = end + 3;
-          continue;
+    if (ch === '*' || ch === '_') {
+      const isUnder = ch === '_';
+      if (i + 3 < n && src[i + 1] === ch && src[i + 2] === ch && !SPACE_CHAR_RE.test(src[i + 3])) {
+        const delim = isUnder ? '___' : '***';
+        if (!isUnder || !isWordChar(i > 0 ? src[i - 1] : undefined)) {
+          const end = findClosingDelimiter(src, i + 3, delim, isUnder);
+          if (end !== -1) {
+            if (i > plainStart) out += escHtml(src.slice(plainStart, i));
+            out += `<strong><em>${inlineMd(src.slice(i + 3, end), depth + 1, imageLabel)}</em></strong>`;
+            i = end + 3;
+            plainStart = i;
+            continue;
+          }
+        }
+      }
+      if (i + 2 < n && src[i + 1] === ch && !SPACE_CHAR_RE.test(src[i + 2])) {
+        const delim = isUnder ? '__' : '**';
+        if (!isUnder || !isWordChar(i > 0 ? src[i - 1] : undefined)) {
+          const end = findClosingDelimiter(src, i + 2, delim, isUnder);
+          if (end !== -1) {
+            if (i > plainStart) out += escHtml(src.slice(plainStart, i));
+            out += `<strong>${inlineMd(src.slice(i + 2, end), depth + 1, imageLabel)}</strong>`;
+            i = end + 2;
+            plainStart = i;
+            continue;
+          }
+        }
+      }
+      if (i + 1 < n && !SPACE_CHAR_RE.test(src[i + 1]) && src[i + 1] !== ch) {
+        if (!isUnder || !isWordChar(i > 0 ? src[i - 1] : undefined)) {
+          const end = findClosingDelimiter(src, i + 1, ch, isUnder);
+          if (end !== -1) {
+            if (i > plainStart) out += escHtml(src.slice(plainStart, i));
+            out += `<em>${inlineMd(src.slice(i + 1, end), depth + 1, imageLabel)}</em>`;
+            i = end + 1;
+            plainStart = i;
+            continue;
+          }
         }
       }
     }
 
-    if ((src.startsWith('**', i) || src.startsWith('__', i)) && i + 2 < n && !/\s/.test(src[i + 2])) {
-      const delim = src.slice(i, i + 2);
-      const isUnder = delim === '__';
-      if (!isUnder || !isWordChar(i > 0 ? src[i - 1] : undefined)) {
-        const end = findClosingDelimiter(src, i + 2, delim, isUnder);
-        if (end !== -1) {
-          out += `<strong>${inlineMd(src.slice(i + 2, end), depth + 1, imageLabel)}</strong>`;
-          i = end + 2;
-          continue;
-        }
-      }
-    }
-
-    if (src.startsWith('~~', i) && i + 2 < n && !/\s/.test(src[i + 2])) {
+    if (ch === '~' && i + 2 < n && src[i + 1] === '~' && !SPACE_CHAR_RE.test(src[i + 2])) {
       const end = findClosingDelimiter(src, i + 2, '~~', false);
       if (end !== -1) {
+        if (i > plainStart) out += escHtml(src.slice(plainStart, i));
         out += `<del>${inlineMd(src.slice(i + 2, end), depth + 1, imageLabel)}</del>`;
         i = end + 2;
+        plainStart = i;
         continue;
       }
     }
 
-    if ((ch === '*' || ch === '_') && i + 1 < n && !/\s/.test(src[i + 1]) && src[i + 1] !== ch) {
-      const isUnder = ch === '_';
-      if (!isUnder || !isWordChar(i > 0 ? src[i - 1] : undefined)) {
-        const end = findClosingDelimiter(src, i + 1, ch, isUnder);
-        if (end !== -1) {
-          out += `<em>${inlineMd(src.slice(i + 1, end), depth + 1, imageLabel)}</em>`;
-          i = end + 1;
-          continue;
-        }
-      }
-    }
-
     if (
+      ch === 'h' &&
       (src.startsWith('https://', i) || src.startsWith('http://', i)) &&
-      (i === 0 || /[\s([:：，。、；！？（「『【《]/.test(src[i - 1])) // i18n:allow-cjk
+      (i === 0 || URL_PREV_RE.test(src[i - 1]))
     ) {
-      const urlMatch = src.slice(i).match(/^https?:\/\/[^\s<]+/);
+      BARE_URL_Y_RE.lastIndex = i;
+      const urlMatch = BARE_URL_Y_RE.exec(src);
       if (urlMatch) {
         const { url, trailing } = splitTrailingPunct(urlMatch[0]);
         if (url.length > 8) {
+          if (i > plainStart) out += escHtml(src.slice(plainStart, i));
           const safe = escHtml(url);
           out += `<a href="${safe}" target="_blank" rel="noopener noreferrer">${safe}</a>${escHtml(trailing)}`;
           i += urlMatch[0].length;
+          plainStart = i;
           continue;
         }
       }
     }
 
-    out += escHtml(ch);
     i++;
   }
 
+  if (plainStart === 0) return escHtml(src);
+  if (plainStart < n) out += escHtml(src.slice(plainStart));
   return out;
 }
 
@@ -639,6 +730,14 @@ function parseListLine(line: string): ListItem | null {
   return { ordered, marker, task, checked, indent, text };
 }
 
+function isClosingFence(trimmed: string, fenceChar: string, fenceLen: number): boolean {
+  if (trimmed.length < fenceLen) return false;
+  for (let k = 0; k < trimmed.length; k++) {
+    if (trimmed[k] !== fenceChar) return false;
+  }
+  return true;
+}
+
 function renderBlocks(lines: string[], copyLabel: string, labels: Required<MarkdownLabels>): string[] {
   const { details: detailsLabel, image: imageLabel, run: runLabel } = labels;
   const out: string[] = [];
@@ -690,8 +789,7 @@ function renderBlocks(lines: string[], copyLabel: string, labels: Required<Markd
       i++;
       while (i < lines.length) {
         const closeTrim = lines[i].trim();
-        const closeRe = new RegExp(`^${fenceChar}{${fenceLen},}\\s*$`);
-        if (closeRe.test(closeTrim)) {
+        if (isClosingFence(closeTrim, fenceChar, fenceLen)) {
           i++;
           break;
         }
@@ -878,15 +976,14 @@ export function renderMarkdownHtml(
   labels?: MarkdownLabels,
   opts?: { uncached?: boolean }
 ): string {
-  const normalized = String(text || '').replace(/\r\n/g, '\n');
+  const raw = String(text || '');
   const detailsLabel = labels?.details || 'Details';
   const imageLabel = labels?.image || 'Image';
   const runLabel = labels?.run || '';
   const uncached = Boolean(opts?.uncached);
-  const cacheKey = uncached
-    ? ''
-    : `${copyLabel}\u0000${detailsLabel}\u0000${imageLabel}\u0000${runLabel}\u0000${normalized}`;
+  let cacheKey = '';
   if (!uncached) {
+    cacheKey = `${copyLabel}\u0000${detailsLabel}\u0000${imageLabel}\u0000${runLabel}\u0000${raw}`;
     const hit = mdCache.get(cacheKey);
     if (hit !== undefined) {
       mdCache.delete(cacheKey);
@@ -894,6 +991,7 @@ export function renderMarkdownHtml(
       return hit;
     }
   }
+  const normalized = raw.includes('\r') ? raw.replace(/\r\n/g, '\n') : raw;
   const resolved: Required<MarkdownLabels> = {
     details: detailsLabel,
     image: imageLabel,

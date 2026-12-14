@@ -167,25 +167,27 @@ internal fun BotGroupHeaderRow(
             }
         }
 
-        DropdownMenu(
-            expanded = menuOpen,
-            onDismissRequest = { menuOpen = false },
-            containerColor = p.card,
-        ) {
-            DropdownMenuItem(
-                text = { Text(store.t("botGroupRename"), color = p.text) },
-                onClick = {
-                    menuOpen = false
-                    onRename()
-                },
-            )
-            DropdownMenuItem(
-                text = { Text(store.t("botGroupDissolve"), color = p.text) },
-                onClick = {
-                    menuOpen = false
-                    onDissolve()
-                },
-            )
+        if (menuOpen) {
+            DropdownMenu(
+                expanded = true,
+                onDismissRequest = { menuOpen = false },
+                containerColor = p.card,
+            ) {
+                DropdownMenuItem(
+                    text = { Text(store.t("botGroupRename"), color = p.text) },
+                    onClick = {
+                        menuOpen = false
+                        onRename()
+                    },
+                )
+                DropdownMenuItem(
+                    text = { Text(store.t("botGroupDissolve"), color = p.text) },
+                    onClick = {
+                        menuOpen = false
+                        onDissolve()
+                    },
+                )
+            }
         }
     }
 }

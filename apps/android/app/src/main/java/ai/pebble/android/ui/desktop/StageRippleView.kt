@@ -64,6 +64,7 @@ import ai.pebble.android.data.HubException
 import ai.pebble.android.data.PebbleStore
 import ai.pebble.android.data.Ripple
 import ai.pebble.android.data.RipplePost
+import ai.pebble.android.data.chatDraftSyncToken
 import ai.pebble.android.data.errText
 import ai.pebble.android.data.formatShortTime
 import ai.pebble.android.data.getChatDraft
@@ -101,11 +102,15 @@ private fun canLandMember(m: BotTask): Boolean =
         !m.worktreePath.isNullOrBlank() &&
         (m.status == "completed" || m.status == "waiting" || m.status == "paused_quota")
 
+private val rippleCodeFenceRegex = Regex("```[\\s\\S]*?```")
+private val rippleMdCharsRegex = Regex("[#>*_`]")
+private val rippleWhitespaceRegex = Regex("\\s+")
+
 private fun firstReadableLine(raw: String?, maxLen: Int = 110): String {
     val cleaned = raw.orEmpty()
-        .replace(Regex("```[\\s\\S]*?```"), " ")
-        .replace(Regex("[#>*_`]"), " ")
-        .replace(Regex("\\s+"), " ")
+        .replace(rippleCodeFenceRegex, " ")
+        .replace(rippleMdCharsRegex, " ")
+        .replace(rippleWhitespaceRegex, " ")
         .trim()
     if (cleaned.isEmpty()) return ""
     return if (cleaned.length <= maxLen) cleaned else cleaned.take(maxLen - 1) + "…"
@@ -138,7 +143,14 @@ internal fun StageRippleView(
 
     var fallbackRipple by remember(botId, rippleId) { mutableStateOf<Ripple?>(null) }
     val draftKey = rippleDraftKey(rippleId)
-    val postDraft = store.getChatDraft(draftKey)
+    var postDraft by remember(draftKey) { mutableStateOf(store.getChatDraft(draftKey)) }
+    val draftSyncToken = store.chatDraftSyncToken(draftKey)
+    LaunchedEffect(draftKey, draftSyncToken) {
+        val stored = store.getChatDraft(draftKey)
+        if (postDraft != stored) {
+            postDraft = stored
+        }
+    }
     var posting by remember(botId, rippleId) { mutableStateOf(false) }
     var busyAction by remember(botId, rippleId) { mutableStateOf(false) }
     var err by remember(botId, rippleId) { mutableStateOf("") }
@@ -249,6 +261,7 @@ internal fun StageRippleView(
     fun sendBoardPost() {
         val text = postDraft.trim()
         if (text.isEmpty() || posting) return
+        postDraft = ""
         store.setChatDraft(draftKey, "")
         posting = true
         err = ""
@@ -262,6 +275,7 @@ internal fun StageRippleView(
                     refreshIncremental()
                 }
                 .onFailure {
+                    postDraft = text
                     store.setChatDraft(draftKey, text)
                     err = errText(it, store.t("opFailed"))
                 }
@@ -812,7 +826,10 @@ internal fun StageRippleView(
                 ) {
                     OutlinedTextField(
                         value = postDraft,
-                        onValueChange = { store.setChatDraft(draftKey, it) },
+                        onValueChange = {
+                            postDraft = it
+                            store.setChatDraft(draftKey, it)
+                        },
                         placeholder = {
                             Text(
                                 text = store.t("rippleSteerPlaceholder"),

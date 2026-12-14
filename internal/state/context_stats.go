@@ -291,6 +291,7 @@ func (s *Store) CompleteContextRotationAndDivider(rotationID, dividerMsgUID stri
 	if err := tx.Commit(); err != nil {
 		return ChatMessage{}, false, err
 	}
+	s.bumpBotMessageVersion(msg.BotID)
 	return msg, true, nil
 }
 

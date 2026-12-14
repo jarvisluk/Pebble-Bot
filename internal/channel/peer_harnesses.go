@@ -163,8 +163,7 @@ func (s *HTTPServer) enrichHarnessesWithMesh(ctx context.Context, harnesses []hu
 	if len(harnesses) == 0 {
 		return harnesses
 	}
-	peers := s.currentMeshPeersSnapshot(ctx)
-	_, capsByPeerID, _ := s.collectPeerCapsForStatus(ctx)
+	peers, capsByPeerID := s.currentMeshPeersSnapshotWithCaps(ctx)
 
 	idxByKind := make(map[string]int, len(harnesses))
 	for i := range harnesses {
@@ -351,7 +350,7 @@ func (s *HTTPServer) handleHarnessInstallAllStart(w http.ResponseWriter, r *http
 				Online:   peer.Online,
 			}
 			if peer.IsSelf {
-				if okInstalled, _ := harness.DetectHarness(kind); okInstalled {
+				if okInstalled, _ := harness.DetectHarnessCached(kind); okInstalled {
 					res.State = "already_installed"
 					results[idx] = res
 					return
@@ -445,7 +444,7 @@ func (s *HTTPServer) handleHarnessInstallAllStatus(w http.ResponseWriter, r *htt
 			if peer.IsSelf {
 				task := harness.GetInstallStatus(kind)
 				if task.State == "idle" {
-					if okInstalled, _ := harness.DetectHarness(kind); okInstalled {
+					if okInstalled, _ := harness.DetectHarnessCached(kind); okInstalled {
 						res.State = "already_installed"
 						results[idx] = res
 						return
@@ -511,8 +510,7 @@ func (s *HTTPServer) fetchPeerModels(ctx context.Context, peerID, kind string) (
 }
 
 func (s *HTTPServer) fetchModelsFromEligiblePeer(ctx context.Context, kind string) ([]string, map[string]string, bool) {
-	peers := s.currentMeshPeersSnapshot(ctx)
-	_, capsByPeerID, _ := s.collectPeerCapsForStatus(ctx)
+	peers, capsByPeerID := s.currentMeshPeersSnapshotWithCaps(ctx)
 
 	var readyCandidates []string
 	var installedCandidates []string

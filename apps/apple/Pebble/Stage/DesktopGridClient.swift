@@ -241,7 +241,7 @@ final class DesktopGridClient {
                     let idx = Int(data[data.startIndex + 1])
                     guard let target = targetsBox.target(at: idx) else { continue }
                     let payload = Data(data[(data.startIndex + 7)..<data.endIndex])
-                    guard let img = PlatformImage(data: payload) else { continue }
+                    guard let img = decodePlatformImageSync(from: payload) else { continue }
                     if Task.isCancelled { break }
                     await MainActor.run { [weak self] in
                         guard let self, self.connGen == gen, self.task === ws else { return }

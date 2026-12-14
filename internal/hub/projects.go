@@ -476,9 +476,9 @@ func (h *Hub) buildProjectMounts(ctx context.Context, proj project.ProjectConfig
 			continue
 		}
 		lastSync, lastErr, branch, dirty := h.getMountRuntime(proj.ID, localID, ws.Path)
-		if probe, err := project.ProbeRepo(ctx, ws.Path); err == nil && probe != nil && probe.IsGit {
-			branch = probe.CurrentBranch
-			dirty = probe.Dirty
+		if b, d, isGit := project.FastProbeBranchAndDirty(ctx, ws.Path); isGit {
+			branch = b
+			dirty = d
 		}
 		mounts = append(mounts, ProjectMountView{
 			NodeID:          localID,
@@ -573,10 +573,26 @@ func (h *Hub) ListProjects(ctx context.Context) ([]ProjectView, error) {
 		return []ProjectView{}, nil
 	}
 	cfgs := h.snapshotProjectConfigs()
-	out := make([]ProjectView, 0, len(cfgs))
-	for _, p := range cfgs {
-		out = append(out, *h.buildProjectView(ctx, p))
+	if len(cfgs) <= 1 {
+		out := make([]ProjectView, 0, len(cfgs))
+		for _, p := range cfgs {
+			out = append(out, *h.buildProjectView(ctx, p))
+		}
+		return out, nil
 	}
+	out := make([]ProjectView, len(cfgs))
+	sem := make(chan struct{}, min(4, len(cfgs)))
+	var wg sync.WaitGroup
+	for i, p := range cfgs {
+		wg.Add(1)
+		sem <- struct{}{}
+		go func(idx int, proj project.ProjectConfig) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			out[idx] = *h.buildProjectView(ctx, proj)
+		}(i, p)
+	}
+	wg.Wait()
 	return out, nil
 }
 

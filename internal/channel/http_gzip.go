@@ -1,0 +1,293 @@
+package channel
+
+import (
+	"bufio"
+	"compress/gzip"
+	"errors"
+	"io"
+	"mime"
+	"net"
+	"net/http"
+	"strings"
+	"sync"
+)
+
+const gzipMinBytes = 1024
+
+var gzipWriterPool = sync.Pool{
+	New: func() any {
+		w, _ := gzip.NewWriterLevel(io.Discard, gzip.BestSpeed)
+		return w
+	},
+}
+
+func acceptsGzip(header string) bool {
+	if header == "" {
+		return false
+	}
+	for part := range strings.SplitSeq(header, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		enc, params, hasSemi := strings.Cut(part, ";")
+		enc = strings.TrimSpace(enc)
+		if !strings.EqualFold(enc, "gzip") {
+			continue
+		}
+		if hasSemi {
+			rejected := false
+			for param := range strings.SplitSeq(params, ";") {
+				k, v, ok := strings.Cut(param, "=")
+				if ok && strings.EqualFold(strings.TrimSpace(k), "q") {
+					v = strings.TrimSpace(v)
+					if v == "0" || v == "0.0" || v == "0.00" || v == "0.000" {
+						rejected = true
+						break
+					}
+				}
+			}
+			if rejected {
+				continue
+			}
+		}
+		return true
+	}
+	return false
+}
+
+func shouldSkipGzipRequest(r *http.Request) bool {
+	if r.Method == http.MethodHead {
+		return true
+	}
+	if !acceptsGzip(r.Header.Get("Accept-Encoding")) {
+		return true
+	}
+	if r.Header.Get("Upgrade") != "" {
+		return true
+	}
+	if conn := r.Header.Get("Connection"); conn != "" && strings.Contains(strings.ToLower(conn), "upgrade") {
+		return true
+	}
+	p := r.URL.Path
+	switch {
+	case p == "/api/events",
+		p == "/api/update/self-bundle",
+		p == "/api/sync/file",
+		p == "/api/tailcat/qr.png",
+		p == "/api/tailscale/qr.png",
+		p == "/api/nodes/ws",
+		strings.HasPrefix(p, "/api/media/"),
+		strings.HasPrefix(p, "/api/desktop/"),
+		strings.HasPrefix(p, "/api/peer/desktop/"),
+		strings.HasPrefix(p, "/api/nodes/desktop/"),
+		strings.HasPrefix(p, "/api/git/"),
+		strings.HasPrefix(p, "/dav/"),
+		strings.HasSuffix(p, "/files/raw"),
+		strings.HasSuffix(p, "/ws"):
+		return true
+	}
+	return false
+}
+
+func isCompressibleContentType(ct string) bool {
+	if ct == "" {
+		return false
+	}
+	mediaType, _, err := mime.ParseMediaType(ct)
+	if err != nil {
+		mediaType, _, _ = strings.Cut(ct, ";")
+		mediaType = strings.ToLower(strings.TrimSpace(mediaType))
+	}
+	if mediaType == "text/event-stream" {
+		return false
+	}
+	if strings.HasPrefix(mediaType, "text/") {
+		return true
+	}
+	switch mediaType {
+	case "application/json",
+		"application/javascript",
+		"application/x-javascript",
+		"application/xml",
+		"application/wasm",
+		"image/svg+xml":
+		return true
+	}
+	return strings.HasSuffix(mediaType, "+json") || strings.HasSuffix(mediaType, "+xml")
+}
+
+func statusAllowsBody(code int) bool {
+	if code >= 100 && code < 200 {
+		return false
+	}
+	return code != http.StatusNoContent && code != http.StatusNotModified
+}
+
+func addVaryAcceptEncoding(h http.Header) {
+	for _, existing := range h.Values("Vary") {
+		for part := range strings.SplitSeq(existing, ",") {
+			if strings.EqualFold(strings.TrimSpace(part), "Accept-Encoding") {
+				return
+			}
+		}
+	}
+	h.Add("Vary", "Accept-Encoding")
+}
+
+type gzipResponseWriter struct {
+	http.ResponseWriter
+	status      int
+	wroteHeader bool
+	decided     bool
+	compressing bool
+	buf         []byte
+	gz          *gzip.Writer
+}
+
+func (w *gzipResponseWriter) Unwrap() http.ResponseWriter {
+	return w.ResponseWriter
+}
+
+func (w *gzipResponseWriter) WriteHeader(code int) {
+	if w.wroteHeader {
+		return
+	}
+	w.status = code
+	w.wroteHeader = true
+	if !statusAllowsBody(code) || w.Header().Get("Content-Encoding") != "" {
+		w.decided = true
+		w.ResponseWriter.WriteHeader(code)
+		return
+	}
+	if ct := w.Header().Get("Content-Type"); ct != "" && !isCompressibleContentType(ct) {
+		w.decided = true
+		w.ResponseWriter.WriteHeader(code)
+	}
+}
+
+func (w *gzipResponseWriter) enableGzip() {
+	w.decided = true
+	w.compressing = true
+	h := w.Header()
+	addVaryAcceptEncoding(h)
+	h.Set("Content-Encoding", "gzip")
+	h.Del("Content-Length")
+	status := w.status
+	if status == 0 {
+		status = http.StatusOK
+	}
+	w.ResponseWriter.WriteHeader(status)
+	gz := gzipWriterPool.Get().(*gzip.Writer)
+	gz.Reset(w.ResponseWriter)
+	w.gz = gz
+}
+
+func (w *gzipResponseWriter) switchToRaw() {
+	if w.decided {
+		return
+	}
+	w.decided = true
+	w.compressing = false
+	if w.wroteHeader {
+		w.ResponseWriter.WriteHeader(w.status)
+	}
+	if len(w.buf) > 0 {
+		_, _ = w.ResponseWriter.Write(w.buf)
+		w.buf = nil
+	}
+}
+
+func (w *gzipResponseWriter) Write(p []byte) (int, error) {
+	if !w.wroteHeader {
+		w.status = http.StatusOK
+		w.wroteHeader = true
+	}
+	if w.decided {
+		if w.compressing {
+			return w.gz.Write(p)
+		}
+		return w.ResponseWriter.Write(p)
+	}
+	if !statusAllowsBody(w.status) || w.Header().Get("Content-Encoding") != "" {
+		w.switchToRaw()
+		return w.ResponseWriter.Write(p)
+	}
+	ct := w.Header().Get("Content-Type")
+	if ct == "" {
+		sample := p
+		if len(w.buf) > 0 {
+			sample = w.buf
+		}
+		ct = http.DetectContentType(sample)
+		w.Header().Set("Content-Type", ct)
+	}
+	if !isCompressibleContentType(ct) {
+		w.switchToRaw()
+		return w.ResponseWriter.Write(p)
+	}
+	if len(w.buf)+len(p) < gzipMinBytes {
+		w.buf = append(w.buf, p...)
+		return len(p), nil
+	}
+	w.enableGzip()
+	if len(w.buf) > 0 {
+		if _, err := w.gz.Write(w.buf); err != nil {
+			w.buf = nil
+			return 0, err
+		}
+		w.buf = nil
+	}
+	return w.gz.Write(p)
+}
+
+func (w *gzipResponseWriter) Flush() {
+	if !w.decided {
+		w.switchToRaw()
+	}
+	if w.compressing && w.gz != nil {
+		_ = w.gz.Flush()
+	}
+	if f, ok := w.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+func (w *gzipResponseWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	if h, ok := w.ResponseWriter.(http.Hijacker); ok {
+		return h.Hijack()
+	}
+	return nil, nil, errors.New("hijacking not supported")
+}
+
+func (w *gzipResponseWriter) close() {
+	if w.compressing && w.gz != nil {
+		_ = w.gz.Close()
+		w.gz.Reset(io.Discard)
+		gzipWriterPool.Put(w.gz)
+		w.gz = nil
+		return
+	}
+	if !w.decided {
+		if w.wroteHeader {
+			w.ResponseWriter.WriteHeader(w.status)
+		}
+		if len(w.buf) > 0 {
+			_, _ = w.ResponseWriter.Write(w.buf)
+			w.buf = nil
+		}
+	}
+}
+
+func withGzip(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if shouldSkipGzipRequest(r) {
+			next.ServeHTTP(w, r)
+			return
+		}
+		addVaryAcceptEncoding(w.Header())
+		gw := &gzipResponseWriter{ResponseWriter: w}
+		defer gw.close()
+		next.ServeHTTP(gw, r)
+	})
+}

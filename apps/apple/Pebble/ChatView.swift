@@ -92,14 +92,22 @@ struct ChatView: View {
     }
 
     private func liveTurnInsertIndex(in entries: [TimelineEntry]) -> Int {
-        let effectiveLive: LiveTurn? = hub.liveTurns[botId] ?? departingInterim.map { dep in
-            LiveTurn(
-                turnId: dep.id,
-                sessionId: dep.sessionId,
-                turn: dep.turn,
-                startedAt: dep.startedAt
+        let ch = hub.botLiveChannel(botId)
+        let effectiveLive: LiveTurn? = ch.liveTurnActive
+            ? LiveTurn(
+                turnId: ch.liveTurnId,
+                sessionId: ch.liveSessionId,
+                turn: ch.liveTurnNum,
+                startedAt: ch.liveStartedAt
             )
-        }
+            : departingInterim.map { dep in
+                LiveTurn(
+                    turnId: dep.id,
+                    sessionId: dep.sessionId,
+                    turn: dep.turn,
+                    startedAt: dep.startedAt
+                )
+            }
         return findLiveTurnInsertIndex(
             count: entries.count,
             messageAt: { idx in
@@ -288,6 +296,15 @@ struct ChatView: View {
             .sensoryFeedback(.selection, trigger: searchFeedbackSeq)
             .sensoryFeedback(.impact(weight: .light), trigger: jumpLatestFeedbackSeq)
             .onChange(of: botId) { _, _ in
+                sendErr = ""
+                previewMedia = nil
+                commands = []
+                pendingDrop = nil
+                chatDropTargeted = false
+                takeoverExpanded = false
+                expandedTakeoverId = nil
+                searchJump = nil
+                flashVisible = false
                 resetSearch()
                 cancelJumpToLatest()
                 awayFromBottom = false
@@ -867,7 +884,7 @@ struct ChatView: View {
     ) -> some View {
         let suppressedTaskIds = stageTaskIds
         let standaloneLiveTasks = trailingLiveStandaloneTasks(excluding: suppressedTaskIds)
-        let runCodeAction: ((String) -> Void)? = hub.supports("stage.terminal") ? { code in
+        let runCodeAction: RunCodeBlockHandler? = hub.supports("stage.terminal") ? RunCodeBlockHandler(id: "chat:\(botId)") { code in
             Task {
                 do {
                     let term = try await hub.runScriptInTerminal(botId: botId, command: code)
@@ -1153,8 +1170,10 @@ struct ChatView: View {
                     requestScrollToBottom(animated: false, force: false)
                 }
             }
-            .onChange(of: hub.liveTurns[botId]) { oldLive, nextLive in
-                handleLiveTurnChange(oldLive: oldLive, nextLive: nextLive)
+            .background {
+                ChatLiveTurnObserver(botId: botId) { oldLive, nextLive in
+                    handleLiveTurnChange(oldLive: oldLive, nextLive: nextLive)
+                }
             }
             .onChange(of: botId) { _, _ in
                 scrollCtl.cancelAllTasks()
@@ -1278,7 +1297,7 @@ struct ChatView: View {
     }
 
     private var hasLiveTurnSection: Bool {
-        bot?.isCompacting == true || hub.liveTurns[botId] != nil || departingInterim != nil || bot?.isBusy == true
+        bot?.isCompacting == true || hub.botLiveChannel(botId).liveTurnActive || departingInterim != nil || bot?.isBusy == true
     }
 
     @ViewBuilder
@@ -1290,7 +1309,7 @@ struct ChatView: View {
                     .font(AppFont.font(.body)).foregroundStyle(p.busy)
             }
             .padding(.vertical, 6)
-        } else if hub.liveTurns[botId] != nil || (departingInterim == nil && bot?.isBusy == true) {
+        } else if hub.botLiveChannel(botId).liveTurnActive || (departingInterim == nil && bot?.isBusy == true) {
             LiveTurnCardView(
                 botId: botId,
                 avatarIndex: index,
@@ -1832,6 +1851,22 @@ struct ChatView: View {
             guard !Task.isCancelled, botId == targetBot, jumpLatestFeedbackSeq == seq else { return }
             scrollCtl.isJumpingToLatest = false
         }
+    }
+}
+
+private struct ChatLiveTurnObserver: View {
+    @Environment(HubStore.self) private var hub
+    var botId: String
+    var onChange: (LiveTurn?, LiveTurn?) -> Void
+
+    var body: some View {
+        let ch = hub.botLiveChannel(botId)
+        Color.clear
+            .frame(width: 0, height: 0)
+            .allowsHitTesting(false)
+            .onChange(of: ch.liveTurn) { oldLive, nextLive in
+                onChange(oldLive, nextLive)
+            }
     }
 }
 

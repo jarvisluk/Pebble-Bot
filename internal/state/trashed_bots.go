@@ -178,5 +178,9 @@ func (s *Store) PurgeBotData(botID string) error {
 			return err
 		}
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.bumpBotMessageVersion(botID)
+	return nil
 }

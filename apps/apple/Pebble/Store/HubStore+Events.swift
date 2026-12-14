@@ -9,7 +9,7 @@ struct PendingTurnChunkBatch {
     var segSeq: Int?
     var interimKind: String?
     var interimText: String?
-    var segments: [LiveTurnSegment]?
+    var rawSegmentsData: Data?
 }
 
 extension HubStore {
@@ -83,8 +83,8 @@ extension HubStore {
         loadingMessageBots.remove(id)
         last[id] = nil
         unread[id] = nil
-        tools[id] = nil
-        if let old = liveTurns.removeValue(forKey: id) {
+        setBotTool(id, nil)
+        if let old = removeLiveTurn(id) {
             expandedLiveTurnIds.remove(liveTurnExpandKey(botId: id, turnId: old.turnId))
         }
         cancelPersistTask(for: id)
@@ -99,9 +99,7 @@ extension HubStore {
         if let removedTasks = tasks.removeValue(forKey: id) {
             for t in removedTasks {
                 pendingTaskChunks.removeValue(forKey: t.id)
-                taskEvents.removeValue(forKey: t.id)
-                taskTools.removeValue(forKey: t.id)
-                taskStreamText.removeValue(forKey: t.id)
+                clearTaskLiveChannel(t.id)
                 taskUnsequencedToolTick.removeValue(forKey: t.id)
                 taskFetchedMaxSeq.removeValue(forKey: t.id)
             }
@@ -122,19 +120,19 @@ extension HubStore {
         flushAllPendingTurnChunks()
         let validIds = Set(list.map(\.id))
         for key in Array(liveTurns.keys) where !validIds.contains(key) {
-            if let old = liveTurns.removeValue(forKey: key) {
+            if let old = removeLiveTurn(key) {
                 expandedLiveTurnIds.remove(liveTurnExpandKey(botId: key, turnId: old.turnId))
             }
         }
         for st in list {
             if !st.isBusy || st.isCompacting {
-                tools.removeValue(forKey: st.id)
-                if let old = liveTurns.removeValue(forKey: st.id) {
+                setBotTool(st.id, nil)
+                if let old = removeLiveTurn(st.id) {
                     expandedLiveTurnIds.remove(liveTurnExpandKey(botId: st.id, turnId: old.turnId))
                 }
             } else if let lt = st.liveTurn {
                 mergeLiveTurn(st.id, incoming: lt)
-            } else if let old = liveTurns.removeValue(forKey: st.id) {
+            } else if let old = removeLiveTurn(st.id) {
                 expandedLiveTurnIds.remove(liveTurnExpandKey(botId: st.id, turnId: old.turnId))
             }
         }
@@ -199,7 +197,7 @@ extension HubStore {
 
                 mergeInterimState(into: &merged, from: incoming)
 
-                liveTurns[botId] = merged
+                setLiveTurn(botId, merged)
                 return
             } else {
                 expandedLiveTurnIds.remove(liveTurnExpandKey(botId: botId, turnId: cur.turnId))
@@ -221,7 +219,7 @@ extension HubStore {
             if (fresh.interimKind ?? "").isEmpty { fresh.interimKind = "prose" }
             if (fresh.segmentSeq ?? 0) == 0 { fresh.segmentSeq = 1 }
         }
-        liveTurns[botId] = fresh
+        setLiveTurn(botId, fresh)
     }
 
     private func mergeInterimState(into target: inout LiveTurn, from incoming: LiveTurn, deltaChunk: String = "") {
@@ -284,17 +282,6 @@ extension HubStore {
         if let inPlan = incoming.plan, inPlan.total > 0 {
             target.plan = inPlan
         }
-    }
-
-    private func decodeLiveTurnSegments(_ raw: Any?) -> [LiveTurnSegment]? {
-        guard let raw else { return nil }
-        return decodeAny(raw, as: [LiveTurnSegment].self)
-    }
-
-    private func decodeLiveTurnPlan(_ raw: Any?) -> LiveTurnPlan? {
-        guard let raw else { return nil }
-        guard let plan = decodeAny(raw, as: LiveTurnPlan.self), plan.total > 0 else { return nil }
-        return plan
     }
 
     func pushIncoming(_ botId: String, _ msg: ChatMessage) {
@@ -368,7 +355,13 @@ extension HubStore {
     }
 
     private func upsertBot(_ st: BotStatus) {
-        if let i = bots.firstIndex(where: { $0.id == st.id }) { bots[i] = st } else { bots.append(st) }
+        if let i = bots.firstIndex(where: { $0.id == st.id }) {
+            if bots[i] != st {
+                bots[i] = st
+            }
+        } else {
+            bots.append(st)
+        }
     }
 
     func startStream(_ url: String, _ tok: String) {
@@ -428,9 +421,9 @@ extension HubStore {
                              await self.resyncSnapshot()
                          }
                      },
-                     onEvent: { [weak self] type, p in
+                     onEvent: { [weak self] ev in
                          guard let self, self.connSeq == seq else { return }
-                         self.handleEvent(type, p, url: url, tok: tok)
+                         self.handleEvent(ev, url: url, tok: tok)
                      })
     }
 
@@ -478,9 +471,9 @@ extension HubStore {
         let segSeq = batch.segSeq
         let interimKind = batch.interimKind
         let interimText = batch.interimText
-        let segments = batch.segments
         let hasInterim = !(interimText ?? "").isEmpty || (segSeq ?? 0) > 0
         if chunk.isEmpty && !hasInterim { return }
+        let segments = batch.rawSegmentsData.flatMap { SSEEventDecoder.decodeTurnChunkSegments(from: $0) }
 
         let turnId = batch.turnId
         let startedAt = batch.startedAt
@@ -515,7 +508,7 @@ extension HubStore {
                 ),
                 deltaChunk: chunk
             )
-            liveTurns[bid] = cur
+            setLiveTurn(bid, cur)
         } else {
             if let old = liveTurns[bid] {
                 expandedLiveTurnIds.remove(liveTurnExpandKey(botId: bid, turnId: old.turnId))
@@ -525,7 +518,7 @@ extension HubStore {
                 ? trimmedChunk.trimmingCharacters(in: .whitespacesAndNewlines)
                 : (interimText ?? "")
             let effectiveKind = (interimKind ?? "").isEmpty && !effectiveInterim.isEmpty ? "prose" : interimKind
-            liveTurns[bid] = LiveTurn(
+            setLiveTurn(bid, LiveTurn(
                 turnId: turnId,
                 sessionId: sessionId,
                 turn: turnNum,
@@ -540,7 +533,7 @@ extension HubStore {
                 interimText: effectiveInterim.isEmpty ? nil : effectiveInterim,
                 segments: segments,
                 plan: nil
-            )
+            ))
         }
     }
 
@@ -548,9 +541,9 @@ extension HubStore {
         let maxTaskStreamChars = 64 * 1024
         let combined = (taskStreamText[taskId] ?? "") + chunk
         if combined.count > maxTaskStreamChars {
-            taskStreamText[taskId] = String(combined.suffix(maxTaskStreamChars))
+            setTaskStreamText(taskId, String(combined.suffix(maxTaskStreamChars)))
         } else {
-            taskStreamText[taskId] = combined
+            setTaskStreamText(taskId, combined)
         }
     }
 
@@ -584,185 +577,171 @@ extension HubStore {
         }
     }
 
-    private func handleEvent(_ type: String, _ p: [String: Any], url: String, tok: String) {
-        switch type {
-        case "message":
-            if let bid = p["botId"] as? String, let m = decodeAny(p, as: ChatMessage.self) {
-                flushPendingTurnChunks(for: bid)
-                if m.role == "agent_reply" {
-                    let matchesLive: Bool = {
-                        guard let cur = liveTurns[bid] else { return false }
-                        let turnMatch = (cur.turn ?? 0) <= 0 || (m.turn ?? 0) <= 0 || m.turn == cur.turn
-                        let sessMatch = (cur.sessionId ?? "").isEmpty || (m.sessionId ?? "").isEmpty || cur.sessionId == m.sessionId
-                        return turnMatch && sessMatch
-                    }()
-                    if matchesLive {
-                        if let finished = liveTurns.removeValue(forKey: bid) {
-                            let key = liveTurnExpandKey(botId: bid, turnId: finished.turnId)
-                            if expandedLiveTurnIds.remove(key) != nil {
-                                expandedAgentReplyIds.insert(m.id)
-                            }
-                        }
-                        tools.removeValue(forKey: bid)
-                    }
-                } else if m.role == "assistant" {
-                    let isTurnFinal = (m.durationMs ?? 0) > 0
-                        || (m.costUsd ?? 0) > 0
-                        || (m.contextTokens ?? 0) > 0
-                        || !(m.tools ?? []).isEmpty
-                    if isTurnFinal,
-                       let cur = liveTurns[bid],
-                       let turn = cur.turn, turn > 0, m.turn == turn,
-                       (cur.sessionId ?? "").isEmpty || cur.sessionId == m.sessionId {
-                        if let finished = liveTurns.removeValue(forKey: bid) {
-                            expandedLiveTurnIds.remove(liveTurnExpandKey(botId: bid, turnId: finished.turnId))
-                        }
-                        tools.removeValue(forKey: bid)
-                    }
-                }
-                pushIncoming(bid, m)
-            }
-        case "message_updated":
-            if let bid = p["botId"] as? String, let m = decodeAny(p, as: ChatMessage.self) { updateIncoming(bid, m) }
-        case "bot_status":
-            if let st = decodeAny(p, as: BotStatus.self) {
-                flushPendingTurnChunks(for: st.id)
-                upsertBot(st)
-                if !st.isBusy || st.isCompacting {
-                    tools.removeValue(forKey: st.id)
-                    if let finished = liveTurns.removeValue(forKey: st.id) {
-                        expandedLiveTurnIds.remove(liveTurnExpandKey(botId: st.id, turnId: finished.turnId))
-                    }
-                } else if let lt = st.liveTurn {
-                    mergeLiveTurn(st.id, incoming: lt)
-                } else if let cur = liveTurns[st.id], !cur.turnId.isEmpty {
-                    liveTurns.removeValue(forKey: st.id)
-                    expandedLiveTurnIds.remove(liveTurnExpandKey(botId: st.id, turnId: cur.turnId))
-                }
-                let latestPreview: String? = {
-                    guard !st.isBusy, let m = last[st.id], m.role != "user" else { return nil }
-                    let p = plainPreview(m.body)
-                    return p.isEmpty ? nil : p
+    private func handleEvent(_ ev: DecodedSSEEvent, url: String, tok: String) {
+        switch ev {
+        case let .message(bid, m):
+            flushPendingTurnChunks(for: bid)
+            if m.role == "agent_reply" {
+                let matchesLive: Bool = {
+                    guard let cur = liveTurns[bid] else { return false }
+                    let turnMatch = (cur.turn ?? 0) <= 0 || (m.turn ?? 0) <= 0 || m.turn == cur.turn
+                    let sessMatch = (cur.sessionId ?? "").isEmpty || (m.sessionId ?? "").isEmpty || cur.sessionId == m.sessionId
+                    return turnMatch && sessMatch
                 }()
-                LiveActivityManager.shared.handleBotStatus(st, bots: bots, latestSummary: latestPreview)
-            }
-        case "tool_use":
-            if let bid = p["botId"] as? String {
-                flushPendingTurnChunks(for: bid)
-                let tool = (p["tool"] as? String) ?? ""
-                if tools[bid] != tool { tools[bid] = tool }
-                let seqVal = (p["seq"] as? NSNumber)?.intValue ?? 0
-                let step = LiveTurnStep(
-                    seq: seqVal,
-                    kind: "tool",
-                    tool: tool,
-                    createdAt: epochMsFromAny(p["createdAt"])
-                )
-                let incoming = LiveTurn(
-                    turnId: (p["turnId"] as? String) ?? "",
-                    sessionId: p["sessionId"] as? String,
-                    turn: (p["turn"] as? NSNumber)?.intValue,
-                    startedAt: epochMsFromAny(p["startedAt"]),
-                    steps: tool.isEmpty && seqVal <= 0 ? nil : [step],
-                    tools: p["tools"] as? [String],
-                    toolCount: (p["toolCount"] as? NSNumber)?.intValue,
-                    lastTool: tool.isEmpty ? nil : tool,
-                    text: nil,
-                    segmentSeq: (p["segmentSeq"] as? NSNumber)?.intValue,
-                    interimKind: p["interimKind"] as? String,
-                    interimText: p["interimText"] as? String,
-                    segments: decodeLiveTurnSegments(p["segments"]),
-                    plan: decodeLiveTurnPlan(p["plan"])
-                )
-                mergeLiveTurn(bid, incoming: incoming)
-                LiveActivityManager.shared.handleToolUse(botId: bid, tool: tool)
-            }
-        case "turn_chunk":
-            if let bid = p["botId"] as? String {
-                let chunk = (p["chunk"] as? String) ?? ""
-                let segSeq = (p["segmentSeq"] as? NSNumber)?.intValue
-                let interimKind = p["interimKind"] as? String
-                let interimText = p["interimText"] as? String
-                let segments = decodeLiveTurnSegments(p["segments"])
-                let hasInterim = !(interimText ?? "").isEmpty || (segSeq ?? 0) > 0
-                if chunk.isEmpty && !hasInterim { break }
-
-                let turnId = (p["turnId"] as? String) ?? ""
-                let startedAt = epochMsFromAny(p["startedAt"])
-                let sessionId = p["sessionId"] as? String
-                let turnNum = (p["turn"] as? NSNumber)?.intValue
-                let incomingBatch = PendingTurnChunkBatch(
-                    turnId: turnId,
-                    sessionId: sessionId,
-                    turnNum: turnNum,
-                    startedAt: startedAt,
-                    chunk: chunk,
-                    segSeq: segSeq,
-                    interimKind: interimKind,
-                    interimText: interimText,
-                    segments: segments
-                )
-
-                if let cur = liveTurns[bid],
-                   (cur.turnId == turnId || turnId.isEmpty || cur.turnId.isEmpty) {
-                    let curSeq = pendingTurnChunks[bid]?.segSeq ?? cur.segmentSeq ?? 0
-                    let inSeq = segSeq ?? 0
-                    if inSeq > curSeq {
-                        flushPendingTurnChunks(for: bid)
-                        applyTurnChunkBatch(botId: bid, batch: incomingBatch)
-                    } else if var existing = pendingTurnChunks[bid] {
-                        if existing.turnId.isEmpty && !turnId.isEmpty { existing.turnId = turnId }
-                        if (existing.sessionId ?? "").isEmpty, let sessionId, !sessionId.isEmpty { existing.sessionId = sessionId }
-                        if (existing.turnNum ?? 0) <= 0, let turnNum, turnNum > 0 { existing.turnNum = turnNum }
-                        if (existing.startedAt ?? 0) <= 0, let startedAt, startedAt > 0 { existing.startedAt = startedAt }
-                        if !chunk.isEmpty { existing.chunk += chunk }
-                        if let segSeq, segSeq > (existing.segSeq ?? 0) { existing.segSeq = segSeq }
-                        if let interimKind, !interimKind.isEmpty { existing.interimKind = interimKind }
-                        if let interimText, !interimText.isEmpty { existing.interimText = interimText }
-                        if let segments, !segments.isEmpty { existing.segments = segments }
-                        pendingTurnChunks[bid] = existing
-                        scheduleTurnChunkFlush()
-                    } else {
-                        pendingTurnChunks[bid] = incomingBatch
-                        scheduleTurnChunkFlush()
+                if matchesLive {
+                    if let finished = removeLiveTurn(bid) {
+                        let key = liveTurnExpandKey(botId: bid, turnId: finished.turnId)
+                        if expandedLiveTurnIds.remove(key) != nil {
+                            expandedAgentReplyIds.insert(m.id)
+                        }
                     }
-                } else {
+                    setBotTool(bid, nil)
+                }
+            } else if m.role == "assistant" {
+                let isTurnFinal = (m.durationMs ?? 0) > 0
+                    || (m.costUsd ?? 0) > 0
+                    || (m.contextTokens ?? 0) > 0
+                    || !(m.tools ?? []).isEmpty
+                if isTurnFinal,
+                   let cur = liveTurns[bid],
+                   let turn = cur.turn, turn > 0, m.turn == turn,
+                   (cur.sessionId ?? "").isEmpty || cur.sessionId == m.sessionId {
+                    if let finished = removeLiveTurn(bid) {
+                        expandedLiveTurnIds.remove(liveTurnExpandKey(botId: bid, turnId: finished.turnId))
+                    }
+                    setBotTool(bid, nil)
+                }
+            }
+            pushIncoming(bid, m)
+        case let .messageUpdated(bid, m):
+            updateIncoming(bid, m)
+        case let .botStatus(st):
+            flushPendingTurnChunks(for: st.id)
+            upsertBot(st)
+            if !st.isBusy || st.isCompacting {
+                setBotTool(st.id, nil)
+                if let finished = removeLiveTurn(st.id) {
+                    expandedLiveTurnIds.remove(liveTurnExpandKey(botId: st.id, turnId: finished.turnId))
+                }
+            } else if let lt = st.liveTurn {
+                mergeLiveTurn(st.id, incoming: lt)
+            } else if let cur = liveTurns[st.id], !cur.turnId.isEmpty {
+                removeLiveTurn(st.id)
+                expandedLiveTurnIds.remove(liveTurnExpandKey(botId: st.id, turnId: cur.turnId))
+            }
+            let latestPreview: String? = {
+                guard !st.isBusy, let m = last[st.id], m.role != "user" else { return nil }
+                let p = plainPreview(m.body)
+                return p.isEmpty ? nil : p
+            }()
+            LiveActivityManager.shared.handleBotStatus(st, bots: bots, latestSummary: latestPreview)
+        case let .toolUse(payload):
+            guard let bid = payload.botId, !bid.isEmpty else { break }
+            flushPendingTurnChunks(for: bid)
+            let tool = payload.tool ?? ""
+            setBotTool(bid, tool)
+            let seqVal = payload.seq ?? 0
+            let step = LiveTurnStep(
+                seq: seqVal,
+                kind: "tool",
+                tool: tool,
+                createdAt: payload.createdAt
+            )
+            let incoming = LiveTurn(
+                turnId: payload.turnId ?? "",
+                sessionId: payload.sessionId,
+                turn: payload.turn,
+                startedAt: payload.startedAt,
+                steps: tool.isEmpty && seqVal <= 0 ? nil : [step],
+                tools: payload.tools,
+                toolCount: payload.toolCount,
+                lastTool: tool.isEmpty ? nil : tool,
+                text: nil,
+                segmentSeq: payload.segmentSeq,
+                interimKind: payload.interimKind,
+                interimText: payload.interimText,
+                segments: payload.segments,
+                plan: payload.plan
+            )
+            mergeLiveTurn(bid, incoming: incoming)
+            LiveActivityManager.shared.handleToolUse(botId: bid, tool: tool)
+        case let .turnChunk(payload, rawSegmentsData):
+            guard let bid = payload.botId, !bid.isEmpty else { break }
+            let chunk = payload.chunk ?? ""
+            let segSeq = payload.segmentSeq
+            let interimKind = payload.interimKind
+            let interimText = payload.interimText
+            let hasInterim = !(interimText ?? "").isEmpty || (segSeq ?? 0) > 0
+            if chunk.isEmpty && !hasInterim { break }
+
+            let turnId = payload.turnId ?? ""
+            let startedAt = payload.startedAt
+            let sessionId = payload.sessionId
+            let turnNum = payload.turn
+            let incomingBatch = PendingTurnChunkBatch(
+                turnId: turnId,
+                sessionId: sessionId,
+                turnNum: turnNum,
+                startedAt: startedAt,
+                chunk: chunk,
+                segSeq: segSeq,
+                interimKind: interimKind,
+                interimText: interimText,
+                rawSegmentsData: rawSegmentsData
+            )
+
+            if let cur = liveTurns[bid],
+               (cur.turnId == turnId || turnId.isEmpty || cur.turnId.isEmpty) {
+                let curSeq = pendingTurnChunks[bid]?.segSeq ?? cur.segmentSeq ?? 0
+                let inSeq = segSeq ?? 0
+                if inSeq > curSeq {
                     flushPendingTurnChunks(for: bid)
                     applyTurnChunkBatch(botId: bid, batch: incomingBatch)
+                } else if var existing = pendingTurnChunks[bid] {
+                    if existing.turnId.isEmpty && !turnId.isEmpty { existing.turnId = turnId }
+                    if (existing.sessionId ?? "").isEmpty, let sessionId, !sessionId.isEmpty { existing.sessionId = sessionId }
+                    if (existing.turnNum ?? 0) <= 0, let turnNum, turnNum > 0 { existing.turnNum = turnNum }
+                    if (existing.startedAt ?? 0) <= 0, let startedAt, startedAt > 0 { existing.startedAt = startedAt }
+                    if !chunk.isEmpty { existing.chunk += chunk }
+                    if let segSeq, segSeq > (existing.segSeq ?? 0) { existing.segSeq = segSeq }
+                    if let interimKind, !interimKind.isEmpty { existing.interimKind = interimKind }
+                    if let interimText, !interimText.isEmpty { existing.interimText = interimText }
+                    if let rawSegmentsData { existing.rawSegmentsData = rawSegmentsData }
+                    pendingTurnChunks[bid] = existing
+                    scheduleTurnChunkFlush()
+                } else {
+                    pendingTurnChunks[bid] = incomingBatch
+                    scheduleTurnChunkFlush()
                 }
-            }
-        case "turn_plan":
-            if let bid = p["botId"] as? String, let plan = decodeLiveTurnPlan(p["plan"]) {
+            } else {
                 flushPendingTurnChunks(for: bid)
-                let incoming = LiveTurn(
-                    turnId: (p["turnId"] as? String) ?? "",
-                    sessionId: p["sessionId"] as? String,
-                    turn: (p["turn"] as? NSNumber)?.intValue,
-                    startedAt: epochMsFromAny(p["startedAt"]),
-                    plan: plan
-                )
-                mergeLiveTurn(bid, incoming: incoming)
+                applyTurnChunkBatch(botId: bid, batch: incomingBatch)
             }
-        case "bot_created":
-            if let st = decodeAny(p, as: BotStatus.self), !bots.contains(where: { $0.id == st.id }) { bots.append(st) }
-        case "bot_deleted":
-            if let bid = (p["id"] as? String) ?? (p["botId"] as? String) { removeBotState(bid) }
-        case "bot_trash_updated":
+        case let .turnPlan(payload):
+            guard let bid = payload.botId, !bid.isEmpty, let plan = payload.plan else { break }
+            flushPendingTurnChunks(for: bid)
+            let incoming = LiveTurn(
+                turnId: payload.turnId ?? "",
+                sessionId: payload.sessionId,
+                turn: payload.turn,
+                startedAt: payload.startedAt,
+                plan: plan
+            )
+            mergeLiveTurn(bid, incoming: incoming)
+        case let .botCreated(st):
+            if !bots.contains(where: { $0.id == st.id }) { bots.append(st) }
+        case let .botDeleted(bid):
+            removeBotState(bid)
+        case .botTrashUpdated:
             Task { [weak self] in _ = try? await self?.loadTrashedBots() }
-        case "nodes_changed":
-            if let arr = p["nodes"], let list = decodeAny(arr, as: [NodeInfo].self) { nodes = list }
-        case "mesh_join_request":
-            if let req = decodeAny(p, as: LANJoinRequestView.self) {
-                lanJoinRequests.removeAll { $0.id == req.id }
-                lanJoinRequests.append(req)
-            }
-        case "mesh_join_request_resolved":
-            if let id = p["id"] as? String {
-                lanJoinRequests.removeAll { $0.id == id }
-            }
-        case "projects_changed", "project_updated", "project_synced":
-            let projectId = (p["projectId"] as? String) ?? (p["id"] as? String) ?? ""
-            let action = (p["action"] as? String) ?? ""
+        case let .nodesChanged(list):
+            nodes = list
+        case let .meshJoinRequest(req):
+            lanJoinRequests.removeAll { $0.id == req.id }
+            lanJoinRequests.append(req)
+        case let .meshJoinRequestResolved(id):
+            lanJoinRequests.removeAll { $0.id == id }
+        case let .projectChanged(projectId, action):
             let seq = connSeq
             Task { [weak self] in
                 guard let self, self.connSeq == seq else { return }
@@ -777,257 +756,210 @@ extension HubStore {
                     _ = try? await self.refreshProjects(quiet: true)
                 }
             }
-        case "desktop_target":
-            if let at = decodeAny(p, as: ActiveDesktopTarget.self) { activeDesktopTarget = at }
-        case "stage_open":
-            if let ev = decodeAny(p, as: StageOpenEvent.self) {
-                pendingStageOpen = ev
+        case let .desktopTarget(at):
+            activeDesktopTarget = at
+        case let .stageOpen(ev):
+            pendingStageOpen = ev
+        case let .takeover(list):
+            let oldIDs = Set(takeovers.map(\.id))
+            takeovers = list
+            #if os(macOS)
+            for item in list where !oldIDs.contains(item.id) {
+                let botIdx = item.botId.flatMap { bid in bots.firstIndex(where: { $0.id == bid }) } ?? -1
+                let botObj = botIdx >= 0 ? bots[botIdx] : nil
+                let botName = item.botName ?? botObj?.displayName ?? item.botId ?? "Pebble"
+                let reason = (item.reason ?? "").isEmpty ? L.t("remoteDesktop") : (item.reason ?? "")
+                let tgt = (item.target ?? "").isEmpty ? "local" : (item.target ?? "local")
+                let bid = (item.botId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let deepLink = bid.isEmpty
+                    ? "pebble://desktop?target=\(enc(tgt))"
+                    : "pebble://desktop?target=\(enc(tgt))&bot=\(enc(bid))"
+                PushManager.shared.postLocalNotification(
+                    id: "takeover-\(item.id)",
+                    botId: item.botId,
+                    title: botName,
+                    body: reason,
+                    deepLink: deepLink,
+                    botName: botName,
+                    botAvatar: botObj?.avatar,
+                    botColor: botObj?.color,
+                    botIndex: botIdx,
+                    kind: "takeover",
+                    badgeCount: totalBadgeCount
+                )
             }
-        case "takeover":
-            if let arr = p["items"], let list = decodeAny(arr, as: [TakeoverRequest].self) {
-                let oldIDs = Set(takeovers.map(\.id))
-                takeovers = list
-                #if os(macOS)
-                for item in list where !oldIDs.contains(item.id) {
-                    let botIdx = item.botId.flatMap { bid in bots.firstIndex(where: { $0.id == bid }) } ?? -1
-                    let botObj = botIdx >= 0 ? bots[botIdx] : nil
-                    let botName = item.botName ?? botObj?.displayName ?? item.botId ?? "Pebble"
-                    let reason = (item.reason ?? "").isEmpty ? L.t("remoteDesktop") : (item.reason ?? "")
-                    let tgt = (item.target ?? "").isEmpty ? "local" : (item.target ?? "local")
-                    let bid = (item.botId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                    let deepLink = bid.isEmpty
-                        ? "pebble://desktop?target=\(enc(tgt))"
-                        : "pebble://desktop?target=\(enc(tgt))&bot=\(enc(bid))"
-                    PushManager.shared.postLocalNotification(
-                        id: "takeover-\(item.id)",
-                        botId: item.botId,
-                        title: botName,
-                        body: reason,
-                        deepLink: deepLink,
-                        botName: botName,
-                        botAvatar: botObj?.avatar,
-                        botColor: botObj?.color,
-                        botIndex: botIdx,
-                        kind: "takeover",
-                        badgeCount: totalBadgeCount
-                    )
+            #endif
+            LiveActivityManager.shared.handleTakeovers(list)
+        case let .questions(list):
+            questions = list
+        case let .secretRequests(list):
+            let oldIDs = Set(secrets.map(\.id))
+            secrets = list
+            #if os(macOS)
+            for item in list where !oldIDs.contains(item.id) {
+                let botIdx = bots.firstIndex(where: { $0.id == item.botId }) ?? -1
+                let botObj = botIdx >= 0 ? bots[botIdx] : nil
+                let botName = item.botName ?? botObj?.displayName ?? item.botId
+                PushManager.shared.postLocalNotification(
+                    id: "secret-\(item.id)",
+                    botId: item.botId,
+                    title: "\(botName) · \(L.t("secretWaitingBadge"))",
+                    body: L.t("taskWaitingSecretHint"),
+                    deepLink: "pebble://bot/\(enc(item.botId))",
+                    botName: botName,
+                    botAvatar: botObj?.avatar,
+                    botColor: botObj?.color,
+                    botIndex: botIdx,
+                    kind: "secret",
+                    badgeCount: totalBadgeCount
+                )
+            }
+            #endif
+        case let .approvals(list):
+            let oldIDs = Set(approvals.map(\.id))
+            approvals = list
+            #if os(macOS)
+            for item in list where !oldIDs.contains(item.id) {
+                let botIdx = bots.firstIndex(where: { $0.id == item.botId }) ?? -1
+                let botObj = botIdx >= 0 ? bots[botIdx] : nil
+                let botName = item.botName ?? botObj?.displayName ?? item.botId
+                let label = item.toolName.isEmpty ? (item.title ?? L.t("approvalTitle")) : item.toolName
+                let summary = (item.summary ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let body = summary.isEmpty ? label : "\(label): \(summary)"
+                PushManager.shared.postLocalNotification(
+                    id: "approval-\(item.id)",
+                    botId: item.botId,
+                    title: "\(botName) · \(L.t("approvalWaitingBadge"))",
+                    body: body,
+                    deepLink: "pebble://bot/\(enc(item.botId))",
+                    subtitle: L.t("approvalWaitingBadge"),
+                    botName: botName,
+                    botAvatar: botObj?.avatar,
+                    botColor: botObj?.color,
+                    botIndex: botIdx,
+                    kind: "approval",
+                    badgeCount: totalBadgeCount
+                )
+            }
+            #endif
+            LiveActivityManager.shared.handleApprovals(list, bots: bots)
+        case let .routineUpdated(bid):
+            reloadBotRoutines(bid)
+        case let .routineRun(bid, run):
+            if let run, run.status == "error", !bid.isEmpty {
+                if !(isAppActive && activeChat == bid) {
+                    unread[bid, default: 0] += 1
                 }
-                #endif
-                LiveActivityManager.shared.handleTakeovers(list)
+                let botIdx = bots.firstIndex(where: { $0.id == bid }) ?? -1
+                let botObj = botIdx >= 0 ? bots[botIdx] : nil
+                let botName = botObj?.displayName ?? bid
+                let rtName = (run.routineName ?? run.routineId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let title = rtName.isEmpty ? botName : "\(botName) · \(L.t("rtRunErrorTitle", ["name": rtName]))"
+                let subtitle = rtName.isEmpty ? nil : L.t("rtRunErrorTitle", ["name": rtName])
+                let body = (run.error ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                PushManager.shared.postLocalNotification(
+                    id: "routine-err-\(run.id)",
+                    botId: bid,
+                    title: title,
+                    body: body.isEmpty ? L.t("rtStatusError") : plainPreview(body),
+                    deepLink: "pebble://bot/\(enc(bid))",
+                    subtitle: subtitle,
+                    botName: botName,
+                    botAvatar: botObj?.avatar,
+                    botColor: botObj?.color,
+                    botIndex: botIdx,
+                    kind: "routine_error",
+                    badgeCount: totalBadgeCount
+                )
             }
-        case "questions":
-            if let arr = p["items"], let list = decodeAny(arr, as: [PendingQuestion].self) { questions = list }
-        case "secret_requests":
-            if let arr = p["items"], let list = decodeAny(arr, as: [PendingSecretRequest].self) {
-                let oldIDs = Set(secrets.map(\.id))
-                secrets = list
-                #if os(macOS)
-                for item in list where !oldIDs.contains(item.id) {
-                    let botIdx = bots.firstIndex(where: { $0.id == item.botId }) ?? -1
-                    let botObj = botIdx >= 0 ? bots[botIdx] : nil
-                    let botName = item.botName ?? botObj?.displayName ?? item.botId
-                    PushManager.shared.postLocalNotification(
-                        id: "secret-\(item.id)",
-                        botId: item.botId,
-                        title: "\(botName) · \(L.t("secretWaitingBadge"))",
-                        body: L.t("taskWaitingSecretHint"),
-                        deepLink: "pebble://bot/\(enc(item.botId))",
-                        botName: botName,
-                        botAvatar: botObj?.avatar,
-                        botColor: botObj?.color,
-                        botIndex: botIdx,
-                        kind: "secret",
-                        badgeCount: totalBadgeCount
-                    )
-                }
-                #endif
+            if !bid.isEmpty {
+                reloadBotRoutines(bid)
             }
-        case "approvals":
-            if let arr = p["items"], let list = decodeAny(arr, as: [PendingApproval].self) {
-                let oldIDs = Set(approvals.map(\.id))
-                approvals = list
-                #if os(macOS)
-                for item in list where !oldIDs.contains(item.id) {
-                    let botIdx = bots.firstIndex(where: { $0.id == item.botId }) ?? -1
-                    let botObj = botIdx >= 0 ? bots[botIdx] : nil
-                    let botName = item.botName ?? botObj?.displayName ?? item.botId
-                    let label = item.toolName.isEmpty ? (item.title ?? L.t("approvalTitle")) : item.toolName
-                    let summary = (item.summary ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                    let body = summary.isEmpty ? label : "\(label): \(summary)"
-                    PushManager.shared.postLocalNotification(
-                        id: "approval-\(item.id)",
-                        botId: item.botId,
-                        title: "\(botName) · \(L.t("approvalWaitingBadge"))",
-                        body: body,
-                        deepLink: "pebble://bot/\(enc(item.botId))",
-                        subtitle: L.t("approvalWaitingBadge"),
-                        botName: botName,
-                        botAvatar: botObj?.avatar,
-                        botColor: botObj?.color,
-                        botIndex: botIdx,
-                        kind: "approval",
-                        badgeCount: totalBadgeCount
-                    )
-                }
-                #endif
-                LiveActivityManager.shared.handleApprovals(list, bots: bots)
+        case let .taskCreated(task):
+            pendingTaskChunks.removeValue(forKey: task.id)
+            setTaskStreamText(task.id, task.liveText ?? "")
+            setTaskTool(task.id, nil)
+            upsertBotTask(task)
+        case let .taskUpdated(task):
+            flushPendingTaskChunks(for: task.id)
+            upsertBotTask(task)
+        case let .taskEvent(ev):
+            guard !ev.taskId.isEmpty else { break }
+            var existing = taskEvents[ev.taskId] ?? []
+            if let idx = existing.firstIndex(where: { $0.seq == ev.seq }) {
+                existing[idx] = ev
+            } else {
+                existing.append(ev)
+                existing.sort { $0.seq < $1.seq }
             }
-        case "routine_updated", "routine_run":
-            if type == "routine_run", let run = decodeAny(p, as: RoutineRun.self), run.status == "error" {
-                let bid = (p["botId"] as? String) ?? ""
-                if !bid.isEmpty {
-                    if !(isAppActive && activeChat == bid) {
-                        unread[bid, default: 0] += 1
-                    }
-                    let botIdx = bots.firstIndex(where: { $0.id == bid }) ?? -1
-                    let botObj = botIdx >= 0 ? bots[botIdx] : nil
-                    let botName = botObj?.displayName ?? bid
-                    let rtName = (run.routineName ?? run.routineId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                    let title = rtName.isEmpty ? botName : "\(botName) · \(L.t("rtRunErrorTitle", ["name": rtName]))"
-                    let subtitle = rtName.isEmpty ? nil : L.t("rtRunErrorTitle", ["name": rtName])
-                    let body = (run.error ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                    PushManager.shared.postLocalNotification(
-                        id: "routine-err-\(run.id)",
-                        botId: bid,
-                        title: title,
-                        body: body.isEmpty ? L.t("rtStatusError") : plainPreview(body),
-                        deepLink: "pebble://bot/\(enc(bid))",
-                        subtitle: subtitle,
-                        botName: botName,
-                        botAvatar: botObj?.avatar,
-                        botColor: botObj?.color,
-                        botIndex: botIdx,
-                        kind: "routine_error",
-                        badgeCount: totalBadgeCount
-                    )
-                }
+            setTaskEvents(ev.taskId, existing)
+            if ev.seq > (taskFetchedMaxSeq[ev.taskId] ?? 0) {
+                taskFetchedMaxSeq[ev.taskId] = ev.seq
             }
-            if let bid = p["botId"] as? String {
-                let seq = connSeq
-                Task { [weak self] in
-                    guard let self, self.connSeq == seq else { return }
-                    if let r: RoutinesResp = try? await self.callAPI("/api/bots/\(enc(bid))/routines"),
-                       self.connSeq == seq {
-                        self.routines[bid] = (r.routines ?? []).map { item in
-                            var copy = item
-                            if (copy.botId ?? "").isEmpty { copy.botId = bid }
-                            return copy
-                        }
-                        self.syncBotRoutineErrorCount(bid)
-                    }
-                }
+        case let .taskCompleted(task):
+            pendingTaskChunks.removeValue(forKey: task.id)
+            upsertBotTask(task)
+            setTaskTool(task.id, nil)
+            setTaskStreamText(task.id, nil)
+        case let .taskChunk(taskId, chunk):
+            pendingTaskChunks[taskId, default: ""] += chunk
+            scheduleTaskChunkFlush()
+        case let .taskToolUse(payload):
+            guard let taskId = payload.taskId, !taskId.isEmpty else { break }
+            let tool = payload.tool ?? ""
+            setTaskTool(taskId, tool)
+            let bid = payload.botId ?? ""
+            if !bid.isEmpty {
+                LiveActivityManager.shared.handleTaskToolUse(botId: bid, taskId: taskId, tool: tool)
             }
-        case "task_created":
-            if let task = decodeAny(p, as: BotTask.self) {
-                pendingTaskChunks.removeValue(forKey: task.id)
-                taskStreamText[task.id] = task.liveText ?? ""
-                taskTools.removeValue(forKey: task.id)
-                upsertBotTask(task)
+            if let toolsList = payload.tools, !toolsList.isEmpty,
+               !bid.isEmpty,
+               var list = tasks[bid],
+               let idx = list.firstIndex(where: { $0.id == taskId }) {
+                list[idx].tools = toolsList
+                tasks[bid] = list
             }
-        case "task_updated":
-            if let task = decodeAny(p, as: BotTask.self) {
-                flushPendingTaskChunks(for: task.id)
-                upsertBotTask(task)
-            }
-        case "task_event":
-            if let ev = decodeAny(p, as: BotTaskEvent.self), !ev.taskId.isEmpty {
-                var existing = taskEvents[ev.taskId] ?? []
-                if let idx = existing.firstIndex(where: { $0.seq == ev.seq }) {
-                    existing[idx] = ev
-                } else {
+            if let seqNum = payload.seq, seqNum > 0 {
+                let ev = BotTaskEvent(
+                    seq: seqNum,
+                    taskId: taskId,
+                    botId: bid,
+                    eventType: "tool_use",
+                    payload: JSONValue.object(["tool": .string(tool)]),
+                    createdAt: payload.createdAt
+                )
+                var existing = taskEvents[taskId] ?? []
+                if !existing.contains(where: { $0.seq == ev.seq }) {
                     existing.append(ev)
                     existing.sort { $0.seq < $1.seq }
+                    setTaskEvents(taskId, existing)
                 }
-                taskEvents[ev.taskId] = existing
-                if ev.seq > (taskFetchedMaxSeq[ev.taskId] ?? 0) {
-                    taskFetchedMaxSeq[ev.taskId] = ev.seq
-                }
+            } else {
+                taskUnsequencedToolTick[taskId, default: 0] += 1
             }
-        case "task_completed":
-            if let task = decodeAny(p, as: BotTask.self) {
-                pendingTaskChunks.removeValue(forKey: task.id)
-                upsertBotTask(task)
-                taskTools.removeValue(forKey: task.id)
-                taskStreamText.removeValue(forKey: task.id)
+        case let .rippleUpdated(ripple):
+            upsertRipple(ripple)
+            rippleEventSeq[ripple.id, default: 0] += 1
+        case let .ripplePost(post):
+            var list = ripplePosts[post.rippleId] ?? []
+            if !list.contains(where: { $0.seq == post.seq }) {
+                list.append(post)
+                list.sort { $0.seq < $1.seq }
+                ripplePosts[post.rippleId] = list
             }
-        case "task_chunk":
-            if let taskId = p["taskId"] as? String, let chunk = p["chunk"] as? String, !chunk.isEmpty {
-                pendingTaskChunks[taskId, default: ""] += chunk
-                scheduleTaskChunkFlush()
-            }
-        case "task_tool_use":
-            if let taskId = p["taskId"] as? String {
-                let tool = (p["tool"] as? String) ?? ""
-                if taskTools[taskId] != tool {
-                    taskTools[taskId] = tool
-                }
-                let bid = (p["botId"] as? String) ?? ""
-                if !bid.isEmpty {
-                    LiveActivityManager.shared.handleTaskToolUse(botId: bid, taskId: taskId, tool: tool)
-                }
-                if let toolsList = p["tools"] as? [String], !toolsList.isEmpty,
-                   !bid.isEmpty,
-                   var list = tasks[bid],
-                   let idx = list.firstIndex(where: { $0.id == taskId }) {
-                    list[idx].tools = toolsList
-                    tasks[bid] = list
-                }
-                if let seqNum = (p["seq"] as? NSNumber)?.int64Value, seqNum > 0 {
-                    let createdAt = isoStringFromAnyTimestamp(p["createdAt"])
-                    let ev = BotTaskEvent(
-                        seq: seqNum,
-                        taskId: taskId,
-                        botId: bid,
-                        eventType: "tool_use",
-                        payload: JSONValue.object(["tool": .string(tool)]),
-                        createdAt: createdAt
-                    )
-                    var existing = taskEvents[taskId] ?? []
-                    if !existing.contains(where: { $0.seq == ev.seq }) {
-                        existing.append(ev)
-                        existing.sort { $0.seq < $1.seq }
-                        taskEvents[taskId] = existing
-                    }
-                } else {
-                    taskUnsequencedToolTick[taskId, default: 0] += 1
+            rippleEventSeq[post.rippleId, default: 0] += 1
+        case let .updateStatus(st):
+            updateStatus = st
+        case let .localEmbedStatus(st):
+            localEmbedStatus = st
+        case let .cacheProbeUpdated(job):
+            upsertCacheProbe(job)
+            if job.isTerminal {
+                Task { [weak self] in
+                    _ = try? await self?.loadCacheWindows()
                 }
             }
-        case "ripple_created", "ripple_updated":
-            if let ripple = decodeAny(p, as: Ripple.self) {
-                upsertRipple(ripple)
-                rippleEventSeq[ripple.id, default: 0] += 1
-            }
-        case "ripple_post":
-            if let post = decodeAny(p, as: RipplePost.self) {
-                var list = ripplePosts[post.rippleId] ?? []
-                if !list.contains(where: { $0.seq == post.seq }) {
-                    list.append(post)
-                    list.sort { $0.seq < $1.seq }
-                    ripplePosts[post.rippleId] = list
-                }
-                rippleEventSeq[post.rippleId, default: 0] += 1
-            }
-        case "update_status":
-            if let st = decodeAny(p, as: UpdateStatus.self) {
-                updateStatus = st
-            }
-        case "local_embed_status":
-            if let st = decodeAny(p, as: LocalEmbedStatus.self) {
-                localEmbedStatus = st
-            }
-        case "cache_probe_updated":
-            let decoded = decodeAny(p, as: CacheProbeJob.self)
-                ?? (p["job"].flatMap { decodeAny($0, as: CacheProbeJob.self) })
-            if let job = decoded {
-                upsertCacheProbe(job)
-                if job.isTerminal {
-                    Task { [weak self] in
-                        _ = try? await self?.loadCacheWindows()
-                    }
-                }
-            }
-        case "sync_merged":
-            let synced = (p["messagesSynced"] as? Int) ?? 0
+        case let .syncMerged(synced):
             if synced > 0 {
                 let seq = connSeq
                 sseGen += 1
@@ -1040,7 +972,7 @@ extension HubStore {
                     try? await self.refreshBots()
                 }
             }
-        case "resync_required":
+        case .resyncRequired:
             let seq = connSeq
             sseGen += 1
             invalidateSyncedMessages()
@@ -1048,7 +980,24 @@ extension HubStore {
                 guard let self, self.connSeq == seq else { return }
                 await self.resyncSnapshot()
             }
-        default: break
+        case .ignored:
+            break
+        }
+    }
+
+    private func reloadBotRoutines(_ bid: String) {
+        let seq = connSeq
+        Task { [weak self] in
+            guard let self, self.connSeq == seq else { return }
+            if let r: RoutinesResp = try? await self.callAPI("/api/bots/\(enc(bid))/routines"),
+               self.connSeq == seq {
+                self.routines[bid] = (r.routines ?? []).map { item in
+                    var copy = item
+                    if (copy.botId ?? "").isEmpty { copy.botId = bid }
+                    return copy
+                }
+                self.syncBotRoutineErrorCount(bid)
+            }
         }
     }
 }

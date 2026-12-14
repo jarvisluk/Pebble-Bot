@@ -215,7 +215,7 @@ struct StageTaskView: View {
 
     private var streamItems: [StreamItem] {
         guard let t = task else { return [] }
-        let events = hub.taskEvents[taskId] ?? []
+        let events = hub.taskLiveChannel(taskId).events
         var items: [StreamItem] = []
         var pendingSteps: [StepEntry] = []
         var hasAssistantMsg = false
@@ -320,8 +320,7 @@ struct StageTaskView: View {
         let running = t.map { isSubBotRunning($0.status) } ?? false
         let cardFill = inWideStage ? p.s1 : p.card
         let displayName = t.map { subBotLabel($0) } ?? taskId
-        let liveTool = running ? (hub.taskTools[taskId] ?? "") : ""
-        let liveStream = hub.taskStreamText[taskId] ?? ""
+        let liveTool = running ? hub.taskLiveChannel(taskId).activeTool : ""
         let diffCount = diff?.files.count ?? 0
         let items = streamItems
 
@@ -507,11 +506,11 @@ struct StageTaskView: View {
                         ForEach(Array(visibleItems.enumerated()), id: \.element.id) { offset, item in
                             let idx = startIdx + offset
                             if running && idx == subBotLiveIdx {
-                                subBotLiveStatusView(
+                                SubBotLiveStatusView(
+                                    taskId: taskId,
                                     avatarSeed: avatarSeed,
                                     parentColorHex: parentColorHex,
-                                    liveTool: liveTool,
-                                    liveStream: liveStream
+                                    scrollCtl: scrollCtl
                                 )
                             }
                             if let stamp = visibleStamps[offset] {
@@ -604,7 +603,15 @@ struct StageTaskView: View {
                                 }
 
                             case let .steps(gid, tools, entries, _):
-                                let uniqTools = Array(NSOrderedSet(array: tools).compactMap { $0 as? String })
+                                let uniqTools: [String] = {
+                                    var seen: Set<String> = []
+                                    var out: [String] = []
+                                    out.reserveCapacity(tools.count)
+                                    for tool in tools where seen.insert(tool).inserted {
+                                        out.append(tool)
+                                    }
+                                    return out
+                                }()
                                 let summary = !uniqTools.isEmpty
                                     ? hub.t("subBotToolsSummary", [
                                         "n": tools.count,
@@ -658,7 +665,7 @@ struct StageTaskView: View {
                                     if !text.isEmpty {
                                         MarkdownText(text: text)
                                             .frame(maxWidth: .infinity, alignment: .leading)
-                                            .environment(\.runCodeBlock, hub.supports("stage.terminal") ? { code in
+                                            .environment(\.runCodeBlock, hub.supports("stage.terminal") ? RunCodeBlockHandler(id: "task:\(botId):\(taskId)") { code in
                                                 Task {
                                                     do {
                                                         let term = try await hub.runScriptInTerminal(botId: botId, command: code, taskId: taskId)
@@ -711,11 +718,11 @@ struct StageTaskView: View {
                         }
 
                         if running && subBotLiveIdx >= items.count {
-                            subBotLiveStatusView(
+                            SubBotLiveStatusView(
+                                taskId: taskId,
                                 avatarSeed: avatarSeed,
                                 parentColorHex: parentColorHex,
-                                liveTool: liveTool,
-                                liveStream: liveStream
+                                scrollCtl: scrollCtl
                             )
                         }
 
@@ -896,7 +903,7 @@ struct StageTaskView: View {
                     ) else { return }
                     scrollCtl.scrollToEdge(.bottom, animated: false)
                 }
-                .onChange(of: hub.taskEvents[taskId]?.count) { _, _ in
+                .onChange(of: hub.taskLiveChannel(taskId).events.count) { _, _ in
                     guard ChatSearchLogic.shouldAutoFollow(
                         isPinned: scrollCtl.isPinnedToBottom,
                         isJumpingToLatest: scrollCtl.isJumpingToLatest,
@@ -907,16 +914,6 @@ struct StageTaskView: View {
                 }
                 .onChange(of: liveTool) { _, _ in
                     if running && ChatSearchLogic.shouldAutoFollow(
-                        isPinned: scrollCtl.isPinnedToBottom,
-                        isJumpingToLatest: scrollCtl.isJumpingToLatest,
-                        isUserScrolling: scrollCtl.isUserScrolling,
-                        force: false
-                    ) {
-                        scrollCtl.scrollToEdge(.bottom, animated: false)
-                    }
-                }
-                .onChange(of: liveStream) { _, _ in
-                    if ChatSearchLogic.shouldAutoFollow(
                         isPinned: scrollCtl.isPinnedToBottom,
                         isJumpingToLatest: scrollCtl.isJumpingToLatest,
                         isUserScrolling: scrollCtl.isUserScrolling,
@@ -1655,32 +1652,6 @@ struct StageTaskView: View {
         return out
     }
 
-    @ViewBuilder
-    private func subBotLiveStatusView(
-        avatarSeed: String,
-        parentColorHex: String?,
-        liveTool: String,
-        liveStream: String
-    ) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                BotAvatar(id: avatarSeed, size: 24, color: parentColorHex, busy: true, subBot: true)
-                ProgressView()
-                    .controlSize(platformInlineProgressControlSize)
-                    .fixedSize()
-                Text(!liveTool.isEmpty ? hub.t("callingTool", ["tool": liveTool]) : hub.t("subBotWorking"))
-                    .font(AppFont.font(.secondary, weight: .semibold))
-                    .foregroundStyle(p.busyInk)
-                    .lineLimit(1)
-            }
-            if !liveStream.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                MarkdownText(text: liveStream)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
     private func formatStep(_ ev: BotTaskEvent) -> (String, String?) {
         switch ev.eventType {
         case "status":
@@ -1713,6 +1684,49 @@ struct StageTaskView: View {
             return (hub.t("taskRoutingLabel"), nil)
         default:
             return (ev.eventType, nil)
+        }
+    }
+}
+
+private struct SubBotLiveStatusView: View {
+    @Environment(HubStore.self) private var hub
+    @Environment(\.palette) private var p
+
+    var taskId: String
+    var avatarSeed: String
+    var parentColorHex: String?
+    var scrollCtl: HubChatScrollController
+
+    var body: some View {
+        let ch = hub.taskLiveChannel(taskId)
+        let liveTool = ch.activeTool
+        let liveStream = ch.streamText
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                BotAvatar(id: avatarSeed, size: 24, color: parentColorHex, busy: true, subBot: true)
+                ProgressView()
+                    .controlSize(platformInlineProgressControlSize)
+                    .fixedSize()
+                Text(!liveTool.isEmpty ? hub.t("callingTool", ["tool": liveTool]) : hub.t("subBotWorking"))
+                    .font(AppFont.font(.secondary, weight: .semibold))
+                    .foregroundStyle(p.busyInk)
+                    .lineLimit(1)
+            }
+            if !liveStream.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                MarkdownText(text: liveStream, isStreaming: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .onChange(of: liveStream) { _, _ in
+            if ChatSearchLogic.shouldAutoFollow(
+                isPinned: scrollCtl.isPinnedToBottom,
+                isJumpingToLatest: scrollCtl.isJumpingToLatest,
+                isUserScrolling: scrollCtl.isUserScrolling,
+                force: false
+            ) {
+                scrollCtl.scrollToEdge(.bottom, animated: false)
+            }
         }
     }
 }

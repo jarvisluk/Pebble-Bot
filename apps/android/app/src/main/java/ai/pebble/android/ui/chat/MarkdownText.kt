@@ -68,10 +68,11 @@ fun MarkdownText(
     text: String,
     modifier: Modifier = Modifier,
     color: Color? = null,
+    useCache: Boolean = true,
 ) {
     val p = LocalPalette.current
     val fg = color ?: p.text
-    val blocks = remember(text, L.lang) { MarkdownParser.parse(text) }
+    val blocks = remember(text, L.lang, useCache) { MarkdownParser.parse(text, useCache = useCache) }
     val parentUriHandler = LocalUriHandler.current
     val fileLinkHandler = LocalMarkdownFileLinkHandler.current
     val interceptingUriHandler = remember(parentUriHandler, fileLinkHandler) {
@@ -90,7 +91,7 @@ fun MarkdownText(
         SelectionContainer(modifier = modifier) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 blocks.forEach { block ->
-                    RenderMarkdownBlock(block = block, p = p, fg = fg)
+                    RenderMarkdownBlock(block = block, p = p, fg = fg, useCache = useCache)
                 }
             }
         }
@@ -102,13 +103,14 @@ private fun RenderMarkdownBlock(
     block: MarkdownBlock,
     p: PebblePalette,
     fg: Color,
+    useCache: Boolean,
 ) {
     when (block) {
         is MarkdownBlock.Code -> CodeCard(lang = block.lang, code = block.body)
         is MarkdownBlock.Math -> MathBlockView(expr = block.expr, color = fg)
         is MarkdownBlock.Details -> DetailsBlockView(summary = block.summary, initiallyOpen = block.isOpen) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                block.body.forEach { sub -> RenderMarkdownBlock(sub, p, fg) }
+                block.body.forEach { sub -> RenderMarkdownBlock(sub, p, fg, useCache) }
             }
         }
         is MarkdownBlock.Heading -> {
@@ -119,7 +121,9 @@ private fun RenderMarkdownBlock(
                 else -> PebbleFont.body
             }
             val headColor = if (block.level >= 5) p.text2 else fg
-            val inlineText = remember(block.text, p.dark, headColor, L.lang) { buildInlineMarkdown(block.text, p, headColor) }
+            val inlineText = remember(block.text, p.dark, headColor, L.lang, useCache) {
+                buildInlineMarkdown(block.text, p, headColor, useCache = useCache)
+            }
             Text(
                 text = inlineText,
                 fontSize = size,
@@ -135,7 +139,9 @@ private fun RenderMarkdownBlock(
             )
         }
         is MarkdownBlock.Quote -> {
-            val quoteText = remember(block.text, p.dark, L.lang) { buildInlineMarkdown(block.text, p, p.text2) }
+            val quoteText = remember(block.text, p.dark, L.lang, useCache) {
+                buildInlineMarkdown(block.text, p, p.text2, useCache = useCache)
+            }
             Row(
                 modifier = Modifier.height(IntrinsicSize.Min),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -157,7 +163,7 @@ private fun RenderMarkdownBlock(
                 )
             }
         }
-        is MarkdownBlock.Table -> TableBlockView(headers = block.headers, aligns = block.aligns, rows = block.rows, fg = fg)
+        is MarkdownBlock.Table -> TableBlockView(headers = block.headers, aligns = block.aligns, rows = block.rows, fg = fg, useCache = useCache)
         is MarkdownBlock.ListBlock -> {
             Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                 block.items.forEach { item ->
@@ -184,7 +190,9 @@ private fun RenderMarkdownBlock(
                             )
                         }
                         val itemColor = if (item.task && item.checked) p.text2 else fg
-                        val itemText = remember(item.text, p.dark, itemColor, L.lang) { buildInlineMarkdown(item.text, p, itemColor) }
+                        val itemText = remember(item.text, p.dark, itemColor, L.lang, useCache) {
+                            buildInlineMarkdown(item.text, p, itemColor, useCache = useCache)
+                        }
                         Text(
                             text = itemText,
                             fontSize = PebbleFont.body,
@@ -197,7 +205,9 @@ private fun RenderMarkdownBlock(
             }
         }
         is MarkdownBlock.Footnote -> {
-            val fnText = remember(block.text, p.dark, L.lang) { buildInlineMarkdown(block.text, p, p.text2) }
+            val fnText = remember(block.text, p.dark, L.lang, useCache) {
+                buildInlineMarkdown(block.text, p, p.text2, useCache = useCache)
+            }
             Row(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.Top,
@@ -218,7 +228,9 @@ private fun RenderMarkdownBlock(
         }
         is MarkdownBlock.ImageBlock -> MarkdownImageView(alt = block.alt, url = block.url)
         is MarkdownBlock.Para -> {
-            val paraText = remember(block.text, p.dark, fg, L.lang) { buildInlineMarkdown(block.text, p, fg) }
+            val paraText = remember(block.text, p.dark, fg, L.lang, useCache) {
+                buildInlineMarkdown(block.text, p, fg, useCache = useCache)
+            }
             Text(
                 text = paraText,
                 fontSize = PebbleFont.body,
@@ -284,6 +296,7 @@ private fun TableBlockView(
     aligns: List<TableAlign>,
     rows: List<List<String>>,
     fg: Color,
+    useCache: Boolean,
 ) {
     val p = LocalPalette.current
     val colCount = maxOf(headers.size, aligns.size, rows.maxOfOrNull { it.size } ?: 0).coerceAtLeast(1)
@@ -317,7 +330,9 @@ private fun TableBlockView(
                                 .padding(horizontal = 10.dp, vertical = 7.dp),
                             contentAlignment = align.boxAlign(),
                         ) {
-                            val cellInline = remember(cellText, p.dark, fg, L.lang) { buildInlineMarkdown(cellText, p, fg) }
+                            val cellInline = remember(cellText, p.dark, fg, L.lang, useCache) {
+                                buildInlineMarkdown(cellText, p, fg, useCache = useCache)
+                            }
                             Text(
                                 text = cellInline,
                                 fontSize = PebbleFont.secondary,
@@ -454,9 +469,10 @@ val LocalRunCodeBlock = compositionLocalOf<((String) -> Unit)?> { null }
 private val RUNNABLE_SHELL_LANGS = setOf(
     "bash", "sh", "zsh", "shell", "console", "fish", "powershell", "pwsh", "cmd",
 )
+private val shellLangSplitRegex = Regex("\\s+")
 
 internal fun isRunnableShellLang(lang: String): Boolean {
-    val token = lang.trim().split(Regex("\\s+")).firstOrNull().orEmpty().lowercase()
+    val token = lang.trim().split(shellLangSplitRegex).firstOrNull().orEmpty().lowercase()
     return token in RUNNABLE_SHELL_LANGS
 }
 

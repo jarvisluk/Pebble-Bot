@@ -441,6 +441,11 @@ func (s *HTTPServer) annotateMeshPeersClientDevice(r *http.Request, peers []mesh
 }
 
 func (s *HTTPServer) currentMeshPeersSnapshot(ctx context.Context) []meshPeerView {
+	peers, _ := s.currentMeshPeersSnapshotWithCaps(ctx)
+	return peers
+}
+
+func (s *HTTPServer) currentMeshPeersSnapshotWithCaps(ctx context.Context) ([]meshPeerView, map[string]execplane.PeerCapability) {
 	selfHostID := s.selfHostID()
 	hostDisplay, _ := osHostnameFallback(selfHostID)
 	selfVersion := protocol.AppVersion
@@ -507,7 +512,7 @@ func (s *HTTPServer) currentMeshPeersSnapshot(ctx context.Context) []meshPeerVie
 	}
 	localCap, capsByPeerID, extraMeshCaps := s.collectPeerCapsForStatus(ctx)
 	peers, _ := s.buildMeshPeersView(selfHostID, hosts, nodesOut, localCap, capsByPeerID, extraMeshCaps, nil)
-	return peers
+	return peers, capsByPeerID
 }
 
 func osHostnameFallback(fallback string) (string, error) {

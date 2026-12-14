@@ -285,10 +285,8 @@ func (h *Hub) hydrateTasksLiveState(tasks []state.BotTask) {
 	if len(tasks) == 0 {
 		return
 	}
-	for i := range tasks {
-		h.HydrateTaskPlacement(&tasks[i])
-		h.hydrateTaskQueueState(&tasks[i])
-	}
+	h.HydrateTasksPlacement(tasks)
+	h.hydrateTasksQueueState(tasks)
 	h.tasksMu.Lock()
 	if len(h.taskRuns) == 0 {
 		h.tasksMu.Unlock()
@@ -3601,6 +3599,13 @@ func (h *Hub) isRemoteBrainTask(task *state.BotTask) bool {
 	}
 	if isRemoteAgentTask(task.Kind, task.DeviceID) {
 		return true
+	}
+	if task.Placement != nil {
+		agentID := strings.TrimSpace(task.Placement.AgentHostID)
+		if agentID == "" || strings.EqualFold(agentID, "local") || task.Placement.Mode == string(execplane.ModeLocalSamePeer) {
+			return false
+		}
+		return !h.isLocalNodeTarget(agentID)
 	}
 	placementRec, hasPlacement := h.getTaskPlacementRecord(task.ID)
 	return isRemoteBrainPlacement(task, placementRec, hasPlacement)

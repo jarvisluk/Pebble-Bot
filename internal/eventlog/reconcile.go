@@ -49,10 +49,11 @@ var (
 
 // ReconcileStats summarizes a completed Negentropy set reconciliation session.
 type ReconcileStats struct {
-	Sent          int
-	Received      int
-	SkippedRanges int
-	Rounds        int
+	Sent           int
+	Received       int
+	SkippedRanges  int
+	Rounds         int
+	MinReceivedHLC HLC
 }
 
 // RangeFingerprint represents a half-open key range [LowerKey, UpperKey) over
@@ -431,11 +432,16 @@ func (s *reconcileSession) processIncoming(ctx context.Context, in reconcileMsg)
 		for i, we := range in.Events {
 			batch[i] = fromWireEvent(we)
 		}
-		inserted, err := s.log.AppendBatch(ctx, batch)
+		newlyInserted, err := s.log.appendBatchReturning(ctx, batch)
 		if err != nil {
 			return reconcileMsg{}, false, fmt.Errorf("ingest event batch: %w", err)
 		}
-		s.stats.Received += inserted
+		s.stats.Received += len(newlyInserted)
+		for _, ev := range newlyInserted {
+			if s.stats.MinReceivedHLC.IsZero() || ev.HLC.Compare(s.stats.MinReceivedHLC) < 0 {
+				s.stats.MinReceivedHLC = ev.HLC
+			}
+		}
 	}
 
 	var out reconcileMsg

@@ -11,20 +11,58 @@ private let inlineCache: NSCache<NSString, InlineAttrBox> = {
     return c
 }()
 
-private let rxSafeTag = MarkdownText.compileRegex("^<(sup|sub|u|s|del|b|strong|i|em|code|kbd|mark)>([\\s\\S]*?)</\\1>", options: [.caseInsensitive])
 private let rxSafeAnchor = MarkdownText.compileRegex("^<a\\s+[^>]*href\\s*=\\s*(?:\"([^\">]+)\"|'([^'>]+)')[^>]*>([\\s\\S]*?)</a>", options: [.caseInsensitive])
 private let rxBrTag = MarkdownText.compileRegex("^<br\\s*/?>", options: [.caseInsensitive])
 private let rxAutolink = MarkdownText.compileRegex("^<(https?://[^>\\s]+|mailto:[^>\\s]+|file://[^>\\s]+)>", options: [.caseInsensitive])
-private let rxFootnoteRef = MarkdownText.compileRegex("^\\[\\^([^\\]]+)\\](?!:)")
 private let rxNumericOnly = MarkdownText.compileRegex("^\\d+(?:[.,]\\d+)?$")
-private let rxBareURL = MarkdownText.compileRegex("^https?://[^\\s<]+")
 private let safeInlineTags = Set(["sup", "sub", "u", "s", "del", "b", "strong", "i", "em", "code", "kbd", "mark"])
 private let bareURLPrecedingChars: Set<Character> = Set("([:：，。、；！？（「『【《") // i18n:allow-cjk
+private let inlineEscapableChars: Set<Character> = Set("\\`*_{}[]()#+-.!|>~$")
+private let bareURLTrailingPunct: Set<Character> = Set(".,;:!?。，；：！？、）】」』》\"'") // i18n:allow-cjk
 
 extension MarkdownText {
+    static func hasCachedInline(_ src: String, palette: Palette, colorTag: UInt8 = 1, mathBaseSize: CGFloat = AppFont.body) -> Bool {
+        let key = "\(L.lang)|\(palette.dark ? 1 : 0)|\(Int(mathBaseSize.rounded()))|\(colorTag)|\(src)" as NSString
+        return inlineCache.object(forKey: key) != nil
+    }
+
     private static func isWordChar(_ ch: Character?) -> Bool {
         guard let ch else { return false }
         return ch.isLetter || ch.isNumber || ch == "_"
+    }
+
+    private static func isASCIILetter(_ ch: Character) -> Bool {
+        guard let v = ch.asciiValue else { return false }
+        return (v >= 65 && v <= 90) || (v >= 97 && v <= 122)
+    }
+
+    private static func asciiLower(_ ch: Character) -> UInt8? {
+        guard let v = ch.asciiValue else { return nil }
+        if v >= 65 && v <= 90 { return v + 32 }
+        return v
+    }
+
+    private static func findClosingHTMLTag(_ chars: [Character], from start: Int, tagBytes: [UInt8]) -> (closeStart: Int, closeEnd: Int)? {
+        let n = chars.count
+        let tagLen = tagBytes.count
+        var j = start
+        let limit = n - (tagLen + 3)
+        while j <= limit {
+            if chars[j] == "<", chars[j + 1] == "/", chars[j + 2 + tagLen] == ">" {
+                var matched = true
+                for k in 0..<tagLen {
+                    if asciiLower(chars[j + 2 + k]) != tagBytes[k] {
+                        matched = false
+                        break
+                    }
+                }
+                if matched {
+                    return (j, j + tagLen + 3)
+                }
+            }
+            j += 1
+        }
+        return nil
     }
 
     private static func matchSafeAnchor(_ src: String) -> (href: String, inner: String, length: Int)? {
@@ -57,20 +95,15 @@ extension MarkdownText {
         }
     }
 
-    private static func matchSafeInlineTag(_ src: String) -> (tag: String, inner: String, length: Int)? {
-        guard let m = firstRange(rxSafeTag, in: src, anchored: true) else {
-            return nil
-        }
-        let full = String(src[m])
-        guard let gt = full.firstIndex(of: ">"),
-              let closeStart = full.range(of: "</", options: .backwards)?.lowerBound else { return nil }
-        let tag = String(full[full.index(after: full.startIndex)..<gt]).lowercased()
-        guard safeInlineTags.contains(tag) else { return nil }
-        let inner = String(full[full.index(after: gt)..<closeStart])
-        return (tag, inner, full.count)
-    }
-
-    static func buildInlineAttributed(_ src: String, palette: Palette, baseColor: Color, mathBaseSize: CGFloat = AppFont.body, depth: Int = 0) -> AttributedString {
+    static func buildInlineAttributed(
+        _ src: String,
+        palette: Palette,
+        baseColor: Color,
+        mathBaseSize: CGFloat = AppFont.body,
+        depth: Int = 0,
+        colorTag: UInt8 = 0,
+        useCache: Bool = true
+    ) -> AttributedString {
         var result = AttributedString()
         if src.isEmpty { return result }
         if depth > 8 {
@@ -78,7 +111,16 @@ extension MarkdownText {
             plain.foregroundColor = baseColor
             return plain
         }
-        let cacheKey: NSString? = depth == 0 ? ("\(L.lang)|\(palette.dark ? 1 : 0)|\(Int(mathBaseSize.rounded()))|\(baseColor.description)|\(src)" as NSString) : nil
+        let cacheKey: NSString?
+        if useCache && depth == 0 {
+            if colorTag != 0 {
+                cacheKey = "\(L.lang)|\(palette.dark ? 1 : 0)|\(Int(mathBaseSize.rounded()))|\(colorTag)|\(src)" as NSString
+            } else {
+                cacheKey = "\(L.lang)|\(palette.dark ? 1 : 0)|\(Int(mathBaseSize.rounded()))|\(baseColor.description)|\(src)" as NSString
+            }
+        } else {
+            cacheKey = nil
+        }
         if let cacheKey, let cached = inlineCache.object(forKey: cacheKey) {
             return cached.attr
         }
@@ -98,7 +140,7 @@ extension MarkdownText {
         }
 
         func appendStyled(_ sub: String, bold: Bool = false, italic: Bool = false, strike: Bool = false, underline: Bool = false) {
-            var inner = buildInlineAttributed(sub, palette: palette, baseColor: baseColor, mathBaseSize: mathBaseSize, depth: depth + 1)
+            var inner = buildInlineAttributed(sub, palette: palette, baseColor: baseColor, mathBaseSize: mathBaseSize, depth: depth + 1, colorTag: colorTag, useCache: useCache)
             for run in inner.runs {
                 if bold {
                     inner[run.range].inlinePresentationIntent = (inner[run.range].inlinePresentationIntent ?? []).union(.stronglyEmphasized)
@@ -117,12 +159,10 @@ extension MarkdownText {
             result.append(inner)
         }
 
-        let escapable: Set<Character> = Set("\\`*_{}[]()#+-.!|>~$")
-
         while i < n {
             let ch = chars[i]
 
-            if ch == "\\", i + 1 < n, escapable.contains(chars[i + 1]) {
+            if ch == "\\", i + 1 < n, inlineEscapableChars.contains(chars[i + 1]) {
                 plainBuf.append(chars[i + 1])
                 i += 2
                 continue
@@ -147,77 +187,98 @@ extension MarkdownText {
                 }
             }
 
-            if ch == "<" {
-                let tail = String(chars[i...])
-                if let m = firstRange(rxBrTag, in: tail, anchored: true) {
-                    plainBuf.append("\n")
-                    i += tail[m].count
-                    continue
-                }
-                if let anchor = matchSafeAnchor(tail) {
-                    flushPlain()
-                    if let url = resolvedLinkURL(anchor.href) {
-                        var linkAttr = buildInlineAttributed(anchor.inner, palette: palette, baseColor: palette.accent, mathBaseSize: mathBaseSize, depth: depth + 1)
-                        for run in linkAttr.runs {
-                            linkAttr[run.range].link = url
-                            linkAttr[run.range].foregroundColor = palette.accent
-                            linkAttr[run.range].underlineStyle = .single
-                        }
-                        result.append(linkAttr)
-                    } else {
-                        result.append(buildInlineAttributed(anchor.inner, palette: palette, baseColor: baseColor, mathBaseSize: mathBaseSize, depth: depth + 1))
+            if ch == "<", i + 1 < n, isASCIILetter(chars[i + 1]) {
+                let searchLimit = min(n, i + 512)
+                var gtIdx: Int? = nil
+                var j = i + 2
+                while j < searchLimit {
+                    if chars[j] == ">" {
+                        gtIdx = j
+                        break
                     }
-                    i += anchor.length
-                    continue
+                    j += 1
                 }
-                if let safeTag = matchSafeInlineTag(tail) {
-                    flushPlain()
-                    switch safeTag.tag {
-                    case "code", "kbd":
-                        var tagAttr = AttributedString(safeTag.inner)
-                        tagAttr.font = AppFont.font(.secondary, design: .monospaced)
-                        tagAttr.backgroundColor = palette.s2
-                        tagAttr.foregroundColor = baseColor
-                        result.append(tagAttr)
-                    case "sup", "sub":
-                        var scriptAttr = buildInlineAttributed(safeTag.inner, palette: palette, baseColor: baseColor, mathBaseSize: mathBaseSize, depth: depth + 1)
-                        let scale = max(1.0, mathBaseSize / AppFont.body)
-                        for run in scriptAttr.runs {
-                            scriptAttr[run.range].font = AppFont.font(.caption)
-                            scriptAttr[run.range].baselineOffset = (safeTag.tag == "sup" ? 5 : -3) * scale
-                        }
-                        result.append(scriptAttr)
-                    case "mark":
-                        var markAttr = buildInlineAttributed(safeTag.inner, palette: palette, baseColor: baseColor, mathBaseSize: mathBaseSize, depth: depth + 1)
-                        for run in markAttr.runs {
-                            markAttr[run.range].backgroundColor = palette.s2
-                        }
-                        result.append(markAttr)
-                    case "b", "strong":
-                        appendStyled(safeTag.inner, bold: true)
-                    case "i", "em":
-                        appendStyled(safeTag.inner, italic: true)
-                    case "s", "del":
-                        appendStyled(safeTag.inner, strike: true)
-                    case "u":
-                        appendStyled(safeTag.inner, underline: true)
-                    default:
-                        result.append(buildInlineAttributed(safeTag.inner, palette: palette, baseColor: baseColor, mathBaseSize: mathBaseSize, depth: depth + 1))
+                if let gtIdx {
+                    let openSlice = String(chars[i...gtIdx])
+                    if firstRange(rxBrTag, in: openSlice, anchored: true) != nil {
+                        plainBuf.append("\n")
+                        i = gtIdx + 1
+                        continue
                     }
-                    i += safeTag.length
-                    continue
-                }
-                if let m = firstRange(rxAutolink, in: tail, anchored: true) {
-                    let matched = String(tail[m])
-                    let urlStr = String(matched.dropFirst().dropLast())
-                    if let url = resolvedLinkURL(urlStr) {
+                    if firstRange(rxAutolink, in: openSlice, anchored: true) != nil {
+                        let urlStr = String(openSlice.dropFirst().dropLast())
+                        if let url = resolvedLinkURL(urlStr) {
+                            flushPlain()
+                            var linkAttr = AttributedString(urlStr)
+                            linkAttr.link = url
+                            linkAttr.foregroundColor = palette.accent
+                            linkAttr.underlineStyle = .single
+                            result.append(linkAttr)
+                            i = gtIdx + 1
+                            continue
+                        }
+                    }
+                    var tagEnd = i + 1
+                    while tagEnd < gtIdx, isASCIILetter(chars[tagEnd]) {
+                        tagEnd += 1
+                    }
+                    let tagName = String(chars[(i + 1)..<tagEnd]).lowercased()
+                    if tagName == "a", tagEnd < gtIdx, chars[tagEnd].isWhitespace,
+                       let (_, closeEnd) = findClosingHTMLTag(chars, from: gtIdx + 1, tagBytes: [97]) {
+                        let candidate = String(chars[i..<closeEnd])
+                        if let anchor = matchSafeAnchor(candidate) {
+                            flushPlain()
+                            if let url = resolvedLinkURL(anchor.href) {
+                                var linkAttr = buildInlineAttributed(anchor.inner, palette: palette, baseColor: palette.accent, mathBaseSize: mathBaseSize, depth: depth + 1, colorTag: 3, useCache: useCache)
+                                for run in linkAttr.runs {
+                                    linkAttr[run.range].link = url
+                                    linkAttr[run.range].foregroundColor = palette.accent
+                                    linkAttr[run.range].underlineStyle = .single
+                                }
+                                result.append(linkAttr)
+                            } else {
+                                result.append(buildInlineAttributed(anchor.inner, palette: palette, baseColor: baseColor, mathBaseSize: mathBaseSize, depth: depth + 1, colorTag: colorTag, useCache: useCache))
+                            }
+                            i += anchor.length
+                            continue
+                        }
+                    } else if tagEnd == gtIdx, safeInlineTags.contains(tagName),
+                              let (closeStart, closeEnd) = findClosingHTMLTag(chars, from: gtIdx + 1, tagBytes: Array(tagName.utf8)) {
+                        let inner = String(chars[(gtIdx + 1)..<closeStart])
                         flushPlain()
-                        var linkAttr = AttributedString(urlStr)
-                        linkAttr.link = url
-                        linkAttr.foregroundColor = palette.accent
-                        linkAttr.underlineStyle = .single
-                        result.append(linkAttr)
-                        i += matched.count
+                        switch tagName {
+                        case "code", "kbd":
+                            var tagAttr = AttributedString(inner)
+                            tagAttr.font = AppFont.font(.secondary, design: .monospaced)
+                            tagAttr.backgroundColor = palette.s2
+                            tagAttr.foregroundColor = baseColor
+                            result.append(tagAttr)
+                        case "sup", "sub":
+                            var scriptAttr = buildInlineAttributed(inner, palette: palette, baseColor: baseColor, mathBaseSize: mathBaseSize, depth: depth + 1, colorTag: colorTag, useCache: useCache)
+                            let scale = max(1.0, mathBaseSize / AppFont.body)
+                            for run in scriptAttr.runs {
+                                scriptAttr[run.range].font = AppFont.font(.caption)
+                                scriptAttr[run.range].baselineOffset = (tagName == "sup" ? 5 : -3) * scale
+                            }
+                            result.append(scriptAttr)
+                        case "mark":
+                            var markAttr = buildInlineAttributed(inner, palette: palette, baseColor: baseColor, mathBaseSize: mathBaseSize, depth: depth + 1, colorTag: colorTag, useCache: useCache)
+                            for run in markAttr.runs {
+                                markAttr[run.range].backgroundColor = palette.s2
+                            }
+                            result.append(markAttr)
+                        case "b", "strong":
+                            appendStyled(inner, bold: true)
+                        case "i", "em":
+                            appendStyled(inner, italic: true)
+                        case "s", "del":
+                            appendStyled(inner, strike: true)
+                        case "u":
+                            appendStyled(inner, underline: true)
+                        default:
+                            result.append(buildInlineAttributed(inner, palette: palette, baseColor: baseColor, mathBaseSize: mathBaseSize, depth: depth + 1, colorTag: colorTag, useCache: useCache))
+                        }
+                        i = closeEnd
                         continue
                     }
                 }
@@ -248,10 +309,21 @@ extension MarkdownText {
             }
 
             if ch == "[", i + 1 < n, chars[i + 1] == "^" {
-                let tail = String(chars[i...])
-                if let m = firstRange(rxFootnoteRef, in: tail, anchored: true) {
-                    let matched = String(tail[m])
-                    let id = String(matched.dropFirst(2).dropLast())
+                let searchLimit = min(n, i + 128)
+                var closeIdx: Int? = nil
+                var j = i + 2
+                while j < searchLimit {
+                    if chars[j] == "\n" { break }
+                    if chars[j] == "]" {
+                        if j > i + 2 && !(j + 1 < n && chars[j + 1] == ":") {
+                            closeIdx = j
+                        }
+                        break
+                    }
+                    j += 1
+                }
+                if let closeIdx {
+                    let id = String(chars[(i + 2)..<closeIdx])
                     flushPlain()
                     var fnAttr = AttributedString("[\(id)]")
                     let fnScale = max(1.0, mathBaseSize / AppFont.body)
@@ -259,7 +331,7 @@ extension MarkdownText {
                     fnAttr.foregroundColor = palette.text2
                     fnAttr.baselineOffset = 4 * fnScale
                     result.append(fnAttr)
-                    i += matched.count
+                    i = closeIdx + 1
                     continue
                 }
             }
@@ -273,7 +345,7 @@ extension MarkdownText {
                     let urlStr = WorkspaceLinkResolver.parseLinkTarget(rawTarget)
                     if let url = resolvedLinkURL(urlStr) {
                         flushPlain()
-                        var linkAttr = buildInlineAttributed(label, palette: palette, baseColor: palette.accent, mathBaseSize: mathBaseSize, depth: depth + 1)
+                        var linkAttr = buildInlineAttributed(label, palette: palette, baseColor: palette.accent, mathBaseSize: mathBaseSize, depth: depth + 1, colorTag: 3, useCache: useCache)
                         for run in linkAttr.runs {
                             linkAttr[run.range].link = url
                             linkAttr[run.range].foregroundColor = palette.accent
@@ -371,22 +443,30 @@ extension MarkdownText {
                 }
             }
 
-            if ch == "h", (i == 0 || chars[i - 1].isWhitespace || bareURLPrecedingChars.contains(chars[i - 1])) {
-                let tail = String(chars[i...])
-                if let m = firstRange(rxBareURL, in: tail, anchored: true) {
-                    let rawUrl = String(tail[m])
-                    let (cleanUrl, trailing) = splitTrailingPunct(rawUrl)
-                    if cleanUrl.count > 8, let url = WorkspaceLinkResolver.makeExternalURL(cleanUrl) {
-                        flushPlain()
-                        var linkAttr = AttributedString(cleanUrl)
-                        linkAttr.link = url
-                        linkAttr.foregroundColor = palette.accent
-                        linkAttr.underlineStyle = .single
-                        result.append(linkAttr)
-                        plainBuf.append(trailing)
-                        i += rawUrl.count
-                        continue
-                    }
+            if ch == "h",
+               i + 7 < n,
+               chars[i + 1] == "t",
+               chars[i + 2] == "t",
+               chars[i + 3] == "p",
+               ((chars[i + 4] == ":" && chars[i + 5] == "/" && chars[i + 6] == "/")
+                   || (chars[i + 4] == "s" && chars[i + 5] == ":" && chars[i + 6] == "/" && chars[i + 7] == "/")),
+               (i == 0 || chars[i - 1].isWhitespace || bareURLPrecedingChars.contains(chars[i - 1])) {
+                var end = i
+                while end < n, !chars[end].isWhitespace, chars[end] != "<" {
+                    end += 1
+                }
+                let rawUrl = String(chars[i..<end])
+                let (cleanUrl, trailing) = splitTrailingPunct(rawUrl)
+                if cleanUrl.count > 8, let url = WorkspaceLinkResolver.makeExternalURL(cleanUrl) {
+                    flushPlain()
+                    var linkAttr = AttributedString(cleanUrl)
+                    linkAttr.link = url
+                    linkAttr.foregroundColor = palette.accent
+                    linkAttr.underlineStyle = .single
+                    result.append(linkAttr)
+                    plainBuf.append(trailing)
+                    i = end
+                    continue
                 }
             }
 
@@ -474,9 +554,8 @@ extension MarkdownText {
     private static func splitTrailingPunct(_ url: String) -> (String, String) {
         var u = url
         var trailing = ""
-        let punct: Set<Character> = Set(".,;:!?。，；：！？、）】」』》\"'") // i18n:allow-cjk
         while let last = u.last {
-            if punct.contains(last) {
+            if bareURLTrailingPunct.contains(last) {
                 trailing = String(last) + trailing
                 u.removeLast()
             } else if last == ")" {

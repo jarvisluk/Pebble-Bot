@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/fxamacker/cbor/v2"
@@ -358,13 +359,14 @@ type Log struct {
 	nextID uint64
 	subs   map[uint64]*subscriber
 
-	closeMu sync.Mutex
-	closed  bool
+	closeMu    sync.Mutex
+	closed     bool
+	eventCount atomic.Int64
 }
 
 func buildSQLiteDSN(dbPath string) (string, error) {
 	if dbPath == "" || dbPath == ":memory:" {
-		return "file::memory:?_pragma=busy_timeout(5000)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(ON)", nil
+		return "file::memory:?_pragma=busy_timeout(5000)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(ON)&_pragma=cache_size(-16000)&_pragma=temp_store(MEMORY)", nil
 	}
 	absPath, err := filepath.Abs(dbPath)
 	if err != nil {
@@ -377,7 +379,7 @@ func buildSQLiteDSN(dbPath string) (string, error) {
 	u := url.URL{
 		Scheme:   "file",
 		Path:     slash,
-		RawQuery: "_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(ON)",
+		RawQuery: "_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(ON)&_pragma=cache_size(-16000)&_pragma=temp_store(MEMORY)",
 	}
 	return u.String(), nil
 }
@@ -471,6 +473,10 @@ func Open(dbPath string, privKey ed25519.PrivateKey, opts ...Option) (*Log, erro
 	}
 	if cfg.blobDir == "" {
 		l.memBlobs = make(map[[32]byte][]byte)
+	}
+	var initialCount int64
+	if err := db.QueryRow(`SELECT COUNT(*) FROM events`).Scan(&initialCount); err == nil {
+		l.eventCount.Store(initialCount)
 	}
 	return l, nil
 }
@@ -633,27 +639,35 @@ func (l *Log) Append(ctx context.Context, ev Event) (bool, error) {
 // ingests all new events atomically in a single SQLite transaction, runs
 // deterministic projection, and notifies subscribers for newly inserted events.
 func (l *Log) AppendBatch(ctx context.Context, events []Event) (int, error) {
-	if err := l.ensureOpen(); err != nil {
+	inserted, err := l.appendBatchReturning(ctx, events)
+	if err != nil {
 		return 0, err
 	}
+	return len(inserted), nil
+}
+
+func (l *Log) appendBatchReturning(ctx context.Context, events []Event) ([]Event, error) {
+	if err := l.ensureOpen(); err != nil {
+		return nil, err
+	}
 	if len(events) == 0 {
-		return 0, nil
+		return nil, nil
 	}
 	for i := range events {
 		if err := VerifyEvent(events[i]); err != nil {
-			return 0, fmt.Errorf("verify event %x: %w", events[i].ID[:4], err)
+			return nil, fmt.Errorf("verify event %x: %w", events[i].ID[:4], err)
 		}
 	}
 
 	tx, err := l.db.BeginTx(ctx, nil)
 	if err != nil {
-		return 0, fmt.Errorf("begin event batch tx: %w", err)
+		return nil, fmt.Errorf("begin event batch tx: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
 
 	checkStmt, err := tx.PrepareContext(ctx, `SELECT 1 FROM events WHERE event_id = ? LIMIT 1`)
 	if err != nil {
-		return 0, fmt.Errorf("prepare duplicate check: %w", err)
+		return nil, fmt.Errorf("prepare duplicate check: %w", err)
 	}
 	defer checkStmt.Close()
 
@@ -662,7 +676,7 @@ func (l *Log) AppendBatch(ctx context.Context, events []Event) (int, error) {
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 	`)
 	if err != nil {
-		return 0, fmt.Errorf("prepare event insert: %w", err)
+		return nil, fmt.Errorf("prepare event insert: %w", err)
 	}
 	defer insStmt.Close()
 
@@ -674,10 +688,10 @@ func (l *Log) AppendBatch(ctx context.Context, events []Event) (int, error) {
 			continue
 		}
 		if !errors.Is(err, sql.ErrNoRows) {
-			return 0, fmt.Errorf("check duplicate event: %w", err)
+			return nil, fmt.Errorf("check duplicate event: %w", err)
 		}
 		if err := l.clock.ValidateDrift(ev.HLC); err != nil {
-			return 0, err
+			return nil, err
 		}
 		newEvents = append(newEvents, ev)
 	}
@@ -685,7 +699,7 @@ func (l *Log) AppendBatch(ctx context.Context, events []Event) (int, error) {
 	var newlyInserted []Event
 	for _, ev := range newEvents {
 		if _, err := l.clock.Observe(ev.HLC); err != nil {
-			return 0, err
+			return nil, err
 		}
 
 		payload := ev.Payload
@@ -697,28 +711,31 @@ func (l *Log) AppendBatch(ctx context.Context, events []Event) (int, error) {
 			ev.AuthorPeer[:], ev.Kind, payload, ev.Sig,
 		)
 		if err != nil {
-			return 0, fmt.Errorf("insert event: %w", err)
+			return nil, fmt.Errorf("insert event: %w", err)
 		}
 		affected, err := res.RowsAffected()
 		if err != nil {
-			return 0, fmt.Errorf("event rows affected: %w", err)
+			return nil, fmt.Errorf("event rows affected: %w", err)
 		}
 		if affected == 0 {
 			continue
 		}
 		if err := projectEventTx(ctx, tx, ev); err != nil {
-			return 0, fmt.Errorf("project event %s: %w", ev.IDHex(), err)
+			return nil, fmt.Errorf("project event %s: %w", ev.IDHex(), err)
 		}
 		newlyInserted = append(newlyInserted, ev)
 	}
 
 	if err := tx.Commit(); err != nil {
-		return 0, fmt.Errorf("commit event batch tx: %w", err)
+		return nil, fmt.Errorf("commit event batch tx: %w", err)
+	}
+	if len(newlyInserted) > 0 {
+		l.eventCount.Add(int64(len(newlyInserted)))
 	}
 	for _, ev := range newlyInserted {
 		l.notifySubscribers(ev)
 	}
-	return len(newlyInserted), nil
+	return newlyInserted, nil
 }
 
 func (l *Log) insertEvent(ctx context.Context, ev Event, observeClock bool) (bool, error) {
@@ -770,6 +787,7 @@ func (l *Log) insertEvent(ctx context.Context, ev Event, observeClock bool) (boo
 	if err := tx.Commit(); err != nil {
 		return false, fmt.Errorf("commit event tx: %w", err)
 	}
+	l.eventCount.Add(1)
 	return true, nil
 }
 
@@ -989,15 +1007,11 @@ func (l *Log) QueryAll(ctx context.Context, afterHLC HLC, limit int) ([]Event, e
 }
 
 // CountEvents returns the total number of stored events.
-func (l *Log) CountEvents(ctx context.Context) (int64, error) {
+func (l *Log) CountEvents(_ context.Context) (int64, error) {
 	if err := l.ensureOpen(); err != nil {
 		return 0, err
 	}
-	var count int64
-	if err := l.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM events`).Scan(&count); err != nil {
-		return 0, err
-	}
-	return count, nil
+	return l.eventCount.Load(), nil
 }
 
 // ListEventIDs returns all stored event IDs in ascending byte order.

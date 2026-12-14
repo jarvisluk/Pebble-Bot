@@ -14,10 +14,12 @@ extension HubStore {
             cancelAllPersistTasks()
             bots = []; msgs = [:]; messageSyncSeq = [:]; loadingMessageBots = []; last = [:]
             hydratedMessageBots = []; syncedMessageBots = []; messageEtags = [:]
-            unread = [:]; tools = [:]; routines = [:]
-            tasks = [:]; taskEvents = [:]; taskTools = [:]; taskStreamText = [:]; taskUnsequencedToolTick = [:]; taskFetchedMaxSeq = [:]
+            unread = [:]; routines = [:]
+            tasks = [:]; taskUnsequencedToolTick = [:]; taskFetchedMaxSeq = [:]
             clearPendingStreamChunks()
-            liveTurns = [:]; expandedLiveTurnIds = []; expandedAgentReplyIds = []
+            clearAllBotLiveChannels()
+            clearAllTaskLiveChannels(includeEvents: true)
+            expandedLiveTurnIds = []; expandedAgentReplyIds = []
             ripples = [:]; ripplePosts = [:]; rippleEventSeq = [:]
             activeCacheScope = targetScope
             if let targetScope {
@@ -155,10 +157,12 @@ extension HubStore {
             } else {
                 unread = unread.filter { validIds.contains($0.key) }
             }
-            tools = [:]; routines = [:]
-            tasks = [:]; taskEvents = [:]; taskTools = [:]; taskStreamText = [:]; taskUnsequencedToolTick = [:]; taskFetchedMaxSeq = [:]
+            routines = [:]
+            tasks = [:]; taskUnsequencedToolTick = [:]; taskFetchedMaxSeq = [:]
             clearPendingStreamChunks()
-            liveTurns = [:]; expandedLiveTurnIds = []; expandedAgentReplyIds = []
+            clearAllBotLiveChannels()
+            clearAllTaskLiveChannels(includeEvents: true)
+            expandedLiveTurnIds = []; expandedAgentReplyIds = []
             syncLiveTurns(from: list)
             ripples = [:]; ripplePosts = [:]; rippleEventSeq = [:]; rippleFetchedMaxSeq = [:]
             cacheWindowProfiles = []; activeCacheProbes = []; contextStats = nil
@@ -487,8 +491,10 @@ extension HubStore {
             PushManager.shared.configureConnection(base: "", token: "")
             bots = []; msgs = [:]; messageSyncSeq = [:]; loadingMessageBots = []; last = [:]
             clearPendingStreamChunks()
-            tools = [:]; liveTurns = [:]; expandedLiveTurnIds = []; expandedAgentReplyIds = []
-            taskTools = [:]; taskStreamText = [:]; taskUnsequencedToolTick = [:]; taskFetchedMaxSeq = [:]
+            clearAllBotLiveChannels()
+            clearAllTaskLiveChannels(includeEvents: false)
+            expandedLiveTurnIds = []; expandedAgentReplyIds = []
+            taskUnsequencedToolTick = [:]; taskFetchedMaxSeq = [:]
             cacheWindowProfiles = []; activeCacheProbes = []; contextStats = nil
             projects = []; projectStatuses = [:]; projectsLoading = false; projectsSyncingIds = []; projectsSyncingAll = false
             serverInfo = nil; desktopClientSameHost = nil; unsupportedCaps = []; dismissedCompatProto = 0
@@ -567,10 +573,12 @@ extension HubStore {
             } else {
                 unread = unread.filter { validIds.contains($0.key) }
             }
-            tools = [:]; routines = [:]
-            tasks = [:]; taskEvents = [:]; taskTools = [:]; taskStreamText = [:]; taskUnsequencedToolTick = [:]; taskFetchedMaxSeq = [:]
+            routines = [:]
+            tasks = [:]; taskUnsequencedToolTick = [:]; taskFetchedMaxSeq = [:]
             clearPendingStreamChunks()
-            liveTurns = [:]; expandedLiveTurnIds = []; expandedAgentReplyIds = []
+            clearAllBotLiveChannels()
+            clearAllTaskLiveChannels(includeEvents: true)
+            expandedLiveTurnIds = []; expandedAgentReplyIds = []
             syncLiveTurns(from: list)
             ripples = [:]; ripplePosts = [:]; rippleEventSeq = [:]; rippleFetchedMaxSeq = [:]
             cacheWindowProfiles = []; activeCacheProbes = []; contextStats = nil
@@ -639,18 +647,15 @@ extension HubStore {
         loadingMessageBots = []
         last = [:]
         unread = [:]
-        tools = [:]
-        models = [:]
+        resetModelsCache()
         routines = [:]
         tasks = [:]
-        taskEvents = [:]
-        taskTools = [:]
-        taskStreamText = [:]
         taskUnsequencedToolTick = [:]
         taskFetchedMaxSeq = [:]
         rippleFetchedMaxSeq = [:]
         clearPendingStreamChunks()
-        liveTurns = [:]
+        clearAllBotLiveChannels()
+        clearAllTaskLiveChannels(includeEvents: true)
         expandedLiveTurnIds = []
         expandedAgentReplyIds = []
         ripples = [:]

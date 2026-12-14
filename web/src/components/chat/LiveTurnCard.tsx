@@ -66,14 +66,36 @@ const splitThoughtLines = (text: string): string[] => {
     .filter(Boolean);
 };
 
-export const LiveTurnCard: React.FC<LiveTurnCardProps> = ({
+const ElapsedTimer: React.FC<{ turnId: string; startedAt: number }> = React.memo(({ turnId, startedAt }) => {
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    if (startedAt <= 0) return;
+    setNowMs(Date.now());
+    const tick = () => {
+      if (!document.hidden) setNowMs(Date.now());
+    };
+    const id = window.setInterval(tick, 1000);
+    document.addEventListener('visibilitychange', tick);
+    return () => {
+      window.clearInterval(id);
+      document.removeEventListener('visibilitychange', tick);
+    };
+  }, [turnId, startedAt]);
+
+  const elapsedMs = startedAt > 0 ? Math.max(0, nowMs - startedAt) : 0;
+  const elapsedText = elapsedMs >= 1000 ? formatDurationMs(elapsedMs) : '';
+  if (!elapsedText) return null;
+  return <span className="agent-reply-meta">{`· ${elapsedText}`}</span>;
+});
+
+const LiveTurnCardInner: React.FC<LiveTurnCardProps> = ({
   liveTurn,
   lang,
   expanded,
   onToggle,
 }) => {
   const t = (k: string, vars?: Record<string, string | number>) => translate(lang, k, vars);
-  const [nowMs, setNowMs] = useState(() => Date.now());
   const [entering, setEntering] = useState(true);
   const [displayed, setDisplayed] = useState<DisplayedInterim>(() => ({
     seq: liveTurn.segmentSeq,
@@ -100,19 +122,6 @@ export const LiveTurnCard: React.FC<LiveTurnCardProps> = ({
     text: liveTurn.interimText,
     plan: liveTurn.plan,
   };
-
-  useEffect(() => {
-    setNowMs(Date.now());
-    const tick = () => {
-      if (!document.hidden) setNowMs(Date.now());
-    };
-    const id = window.setInterval(tick, 1000);
-    document.addEventListener('visibilitychange', tick);
-    return () => {
-      window.clearInterval(id);
-      document.removeEventListener('visibilitychange', tick);
-    };
-  }, [liveTurn.turnId]);
 
   useEffect(() => {
     return () => {
@@ -178,9 +187,6 @@ export const LiveTurnCard: React.FC<LiveTurnCardProps> = ({
     displayed.plan,
   ]);
 
-  const elapsedMs = liveTurn.startedAt > 0 ? Math.max(0, nowMs - liveTurn.startedAt) : 0;
-  const elapsedText = elapsedMs >= 1000 ? formatDurationMs(elapsedMs) : '';
-
   const toolChips = useMemo(() => aggregateToolChips(liveTurn.steps), [liveTurn.steps]);
   const semanticSummary = useMemo(
     () => formatToolSummary(toolChips, (k, vars) => translate(lang, k, vars)),
@@ -241,6 +247,22 @@ export const LiveTurnCard: React.FC<LiveTurnCardProps> = ({
     [isProse, displayed.text, lang]
   );
   const hasRawText = Boolean(liveTurn.text && liveTurn.text.trim());
+  const showRawTextHtml = expanded && drawerHistory.length === 0 && hasRawText;
+  const rawTextHtml = useMemo(
+    () =>
+      showRawTextHtml
+        ? renderMarkdownHtml(
+            liveTurn.text,
+            translate(lang, 'copy'),
+            {
+              details: translate(lang, 'mdDetails'),
+              image: translate(lang, 'mdImage'),
+            },
+            { uncached: true }
+          )
+        : '',
+    [showRawTextHtml, liveTurn.text, lang]
+  );
 
   return (
     <div className="msg bot live-turn-row">
@@ -267,7 +289,7 @@ export const LiveTurnCard: React.FC<LiveTurnCardProps> = ({
             </svg>
             <span className="live-turn-dot" aria-hidden="true" />
             <span className="agent-reply-label">{pillLabel}</span>
-            {elapsedText && <span className="agent-reply-meta">{`· ${elapsedText}`}</span>}
+            <ElapsedTimer turnId={liveTurn.turnId} startedAt={liveTurn.startedAt} />
           </summary>
           {expanded && (
             <div className="agent-reply-body">
@@ -296,17 +318,7 @@ export const LiveTurnCard: React.FC<LiveTurnCardProps> = ({
               ) : hasRawText ? (
                 <div
                   className="agent-reply-content"
-                  dangerouslySetInnerHTML={{
-                    __html: renderMarkdownHtml(
-                      liveTurn.text,
-                      t('copy'),
-                      {
-                        details: t('mdDetails'),
-                        image: t('mdImage'),
-                      },
-                      { uncached: true }
-                    ),
-                  }}
+                  dangerouslySetInnerHTML={{ __html: rawTextHtml }}
                 />
               ) : toolChips.length === 0 ? (
                 <div className="live-turn-text">{t('processing')}</div>
@@ -405,6 +417,8 @@ export const LiveTurnCard: React.FC<LiveTurnCardProps> = ({
     </div>
   );
 };
+
+export const LiveTurnCard = React.memo(LiveTurnCardInner);
 
 interface DepartingInterimVaporProps {
   snapshot: InterimSnapshot;

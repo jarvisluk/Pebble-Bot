@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -258,6 +259,9 @@ func (h *Hub) appendMessage(msg state.ChatMessage) state.ChatMessage {
 		}
 	} else if h.messages != nil {
 		saved, err = h.messages.Append(msg)
+		if err == nil {
+			h.bumpFallbackMessageVersion(saved.BotID)
+		}
 	} else {
 		return msg
 	}
@@ -312,6 +316,7 @@ func (h *Hub) appendInternalMessage(msg state.ChatMessage) state.ChatMessage {
 	}
 	if h.messages != nil {
 		if saved, err := h.messages.Append(msg); err == nil {
+			h.bumpFallbackMessageVersion(saved.BotID)
 			return saved
 		}
 	}
@@ -403,6 +408,52 @@ func (h *Hub) SendOutboundMessage(botID, text string, images []OutboundImage, fi
 	}
 	h.markLaneSteeredRead(lane)
 	return saved, nil
+}
+
+func (h *Hub) bumpFallbackMessageVersion(botID string) {
+	if h == nil {
+		return
+	}
+	botID = strings.TrimSpace(botID)
+	if botID == "" {
+		return
+	}
+	h.msgVerMu.RLock()
+	c := h.msgVers[botID]
+	h.msgVerMu.RUnlock()
+	if c == nil {
+		h.msgVerMu.Lock()
+		if h.msgVers == nil {
+			h.msgVers = make(map[string]*atomic.Uint64)
+		}
+		c = h.msgVers[botID]
+		if c == nil {
+			c = &atomic.Uint64{}
+			h.msgVers[botID] = c
+		}
+		h.msgVerMu.Unlock()
+	}
+	c.Add(1)
+}
+
+func (h *Hub) MessagesVersion(botID string) (string, uint64, error) {
+	h.lanesMu.RLock()
+	_, ok := h.lanes[botID]
+	h.lanesMu.RUnlock()
+	if !ok {
+		return "", 0, fmt.Errorf("bot %q not found", botID)
+	}
+	if h.store != nil {
+		epoch, ver := h.store.BotMessageVersion(botID)
+		return epoch, ver, nil
+	}
+	var ver uint64
+	h.msgVerMu.RLock()
+	if c := h.msgVers[botID]; c != nil {
+		ver = c.Load()
+	}
+	h.msgVerMu.RUnlock()
+	return h.msgVerEpoch, ver, nil
 }
 
 func (h *Hub) Messages(botID string, limit int) ([]state.ChatMessage, error) {

@@ -12,7 +12,6 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -29,6 +28,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
@@ -44,6 +44,10 @@ import ai.pebble.android.ui.desktop.StageStateOps
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.text.font.FontWeight
@@ -74,6 +78,7 @@ import ai.pebble.android.ui.settings.MemorySubTab
 import ai.pebble.android.ui.settings.SettingsDetailScreen
 import ai.pebble.android.ui.settings.SettingsSidebar
 import ai.pebble.android.ui.settings.SettingsTab
+import ai.pebble.android.ui.theme.LocalIsLifecycleStarted
 import ai.pebble.android.ui.theme.LocalPalette
 import ai.pebble.android.ui.theme.MonoFont
 import ai.pebble.android.ui.theme.PebbleFont
@@ -803,6 +808,15 @@ internal fun isWideStageViewport(widthDp: Float, heightDp: Float): Boolean =
 internal fun isCompactLandscapeViewport(widthDp: Float, heightDp: Float): Boolean =
     heightDp > 0f && heightDp < 480f && widthDp > heightDp
 
+private fun Modifier.occluded(hidden: Boolean): Modifier =
+    if (!hidden) {
+        this
+    } else {
+        this
+            .layout { _, _ -> layout(0, 0) {} }
+            .clearAndSetSemantics { hideFromAccessibility() }
+    }
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalComposeUiApi::class)
 @Composable
 fun RootScaffold(
@@ -810,8 +824,18 @@ fun RootScaffold(
     router: PebbleRouter,
 ) {
     val p = LocalPalette.current
+    val parentStarted = LocalIsLifecycleStarted.current
     val scope = rememberCoroutineScope()
-    SideEffect { router.translate = store::t }
+    val config = LocalConfiguration.current
+    val maxWidth = config.screenWidthDp.dp
+    val maxHeight = config.screenHeightDp.dp
+    val compact = isCompactViewport(maxWidth.value, maxHeight.value)
+    val hasInspectorSpace = maxWidth >= 1000.dp
+    val sidebarWidth = if (maxWidth >= 1000.dp) 280.dp else 260.dp
+    SideEffect {
+        router.translate = store::t
+        router.isCompact = compact
+    }
     val canUseFiles = store.supports("stage.files")
     LaunchedEffect(canUseFiles) {
         if (!canUseFiles) router.stripFileTabs()
@@ -860,20 +884,18 @@ fun RootScaffold(
         dispatchConnectedDeepLink(pending, store, router, appearance)
     }
 
-    BoxWithConstraints(
+    Box(
         modifier = Modifier
             .fillMaxSize()
             .semantics { testTagsAsResourceId = true }
             .background(p.page),
     ) {
-        val compact = isCompactViewport(maxWidth.value, maxHeight.value)
-        SideEffect { router.isCompact = compact }
-        val hasInspectorSpace = maxWidth >= 1000.dp
-        val sidebarWidth = if (maxWidth >= 1000.dp) 280.dp else 260.dp
+        val desktopOpen = router.desktop != null
+        val mainLayerStarted = parentStarted && !desktopOpen
 
         BackHandler(
             enabled = !showGate && (
-                router.desktop != null ||
+                desktopOpen ||
                     router.sheet != null ||
                     router.detailOpen ||
                     router.inSettings ||
@@ -895,245 +917,275 @@ fun RootScaffold(
                 isGate = true,
                 startScan = false,
             )
-        } else if (compact) {
-            when {
-                router.inSettings -> {
-                    val tab = router.settingsTab
-                    if (tab == null) {
-                        SettingsSidebar(
-                            store = store,
-                            compact = true,
-                            selectedTab = null,
-                            onSelectTab = { router.settingsTab = it },
-                            onBack = { router.requestSettingsBack(compact = true) },
-                        )
-                    } else {
-                        SettingsDetailScreen(
-                            store = store,
-                            router = router,
-                            tab = tab,
-                            compact = true,
-                            onBack = { router.requestSettingsBack(compact = true) },
-                            onOpenConnect = { router.sheet = SheetRoute.Connect(false) },
-                            onOpenCreateBot = { router.sheet = SheetRoute.CreateBot },
-                            onOpenDesktop = { target, botId -> router.openDesktop(target, botId = botId) },
-                        )
-                    }
-                }
-                router.selectedBotId != null -> {
-                    val bid = router.selectedBotId!!
-                    Box(modifier = Modifier.fillMaxSize()) {
-                        ChatScreen(
-                            store = store,
-                            botId = bid,
-                            compact = true,
-                            onBack = { router.closeBot() },
-                            onOpenDesktop = { target, targetBotId -> router.openDesktop(target, botId = targetBotId ?: bid) },
-                            onOpenStage = { router.openLatestStage(it, store.bots.firstOrNull { b -> b.id == it }?.latestStage) },
-                            onOpenStageRef = { id, ref -> router.openStageRef(id, ref) },
-                            hasUnreadLatestStage = router.hasUnreadLatestStage(bid),
-                            onToggleDetail = { router.detailOpen = true },
-                            onOpenBotInfo = { router.sheet = SheetRoute.BotInfo(bid) },
-                            scrollRequest = router.pendingChatScroll,
-                        )
-                        AnimatedVisibility(
-                            visible = router.detailOpen,
-                            enter = slideInHorizontally(tween(240)) { it } + fadeIn(tween(180)),
-                            exit = slideOutHorizontally(tween(200)) { it } + fadeOut(tween(160)),
-                            modifier = Modifier.fillMaxSize(),
-                        ) {
-                            BotDetailScreen(
-                                store = store,
-                                botId = bid,
-                                desktopStream = router.desktopStream,
-                                showClose = true,
-                                onClose = { router.detailOpen = false },
-                                onOpenDesktop = { router.openDesktop(it) },
-                                onOpenAllScreens = {
-                                    router.openStage(
-                                        botId = bid,
-                                        tab = StageStateOps.desktopGridTab(title = store.t("stageAllScreens")),
-                                        replaceNew = false,
-                                    )
-                                },
-                                onOpenTask = { router.openTask(bid, it) },
-                            )
-                        }
-                    }
-                }
-                else -> {
-                    BotListScreen(
-                        store = store,
-                        selectedBotId = router.selectedBotId,
-                        compact = true,
-                        onSelectBot = { router.openBot(it) },
-                        onDeletedBot = { if (router.selectedBotId == it) router.closeBot() },
-                        onOpenSettings = { router.openSettings(compact = true) },
-                        onOpenRoutines = { router.openSettingsTab(SettingsTab.ROUTINES) },
-                        onOpenDesktop = { target, botId -> router.openDesktop(target, botId = botId) },
-                        onOpenStandaloneDesktop = { target -> router.openStandaloneDesktop(target) },
-                        onOpenStandaloneDesktopGrid = { router.openStandaloneDesktopGrid() },
-                        onOpenConnect = { router.sheet = SheetRoute.Connect(false) },
-                        onCreateBot = { router.sheet = SheetRoute.CreateBot },
-                    )
-                }
-            }
         } else {
-            if (router.inSettings) {
-                Row(modifier = Modifier.fillMaxSize()) {
-                    Box(modifier = Modifier.width(sidebarWidth).fillMaxHeight()) {
-                        SettingsSidebar(
-                            store = store,
-                            compact = false,
-                            selectedTab = router.settingsTab ?: SettingsTab.GENERAL,
-                            onSelectTab = { router.requestSelectSettingsTab(it) },
-                            onBack = { router.requestSettingsBack(compact = false) },
-                        )
-                    }
-                    Box(modifier = Modifier.width(0.5.dp).fillMaxHeight().background(p.s2))
-                    Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
-                        SettingsDetailScreen(
-                            store = store,
-                            router = router,
-                            tab = router.settingsTab ?: SettingsTab.GENERAL,
-                            compact = false,
-                            onBack = { router.requestSettingsBack(compact = false) },
-                            onOpenConnect = { router.sheet = SheetRoute.Connect(false) },
-                            onOpenCreateBot = { router.sheet = SheetRoute.CreateBot },
-                            onOpenDesktop = { target, botId -> router.openDesktop(target, botId = botId) },
-                        )
-                    }
-                }
-            } else {
-                Row(modifier = Modifier.fillMaxSize()) {
-                    Box(modifier = Modifier.width(sidebarWidth).fillMaxHeight()) {
-                        BotListScreen(
-                            store = store,
-                            selectedBotId = router.selectedBotId,
-                            compact = false,
-                            onSelectBot = { router.openBot(it) },
-                            onDeletedBot = { if (router.selectedBotId == it) router.closeBot() },
-                            onOpenSettings = { router.openSettings(compact = false) },
-                            onOpenRoutines = { router.openSettingsTab(SettingsTab.ROUTINES) },
-                            onOpenDesktop = { target, botId -> router.openDesktop(target, botId = botId) },
-                            onOpenStandaloneDesktop = { target -> router.openStandaloneDesktop(target) },
-                            onOpenStandaloneDesktopGrid = { router.openStandaloneDesktopGrid() },
-                            onOpenConnect = { router.sheet = SheetRoute.Connect(false) },
-                            onCreateBot = { router.sheet = SheetRoute.CreateBot },
-                        )
-                    }
-                    Box(modifier = Modifier.width(0.5.dp).fillMaxHeight().background(p.s2))
-                    Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
-                        val selId = router.selectedBotId
-                        if (selId != null && store.bots.any { it.id == selId }) {
-                            ChatScreen(
-                                store = store,
-                                botId = selId,
-                                compact = false,
-                                onOpenDesktop = { target, targetBotId -> router.openDesktop(target, botId = targetBotId ?: selId) },
-                                onOpenStage = { router.openLatestStage(it, store.bots.firstOrNull { b -> b.id == it }?.latestStage) },
-                                onOpenStageRef = { id, ref -> router.openStageRef(id, ref) },
-                                hasUnreadLatestStage = router.hasUnreadLatestStage(selId),
-                                onToggleDetail = { router.detailOpen = !router.detailOpen },
-                                onOpenBotInfo = { router.sheet = SheetRoute.BotInfo(selId) },
-                                scrollRequest = router.pendingChatScroll,
-                            )
-                        } else {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .occluded(desktopOpen),
+            ) {
+                CompositionLocalProvider(LocalIsLifecycleStarted provides mainLayerStarted) {
+                    if (compact) {
+                        val botListHidden = router.inSettings || router.selectedBotId != null
+                        Box(modifier = Modifier.fillMaxSize()) {
                             Box(
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .background(p.page),
-                                contentAlignment = Alignment.Center,
+                                    .occluded(botListHidden),
                             ) {
-                                Column(
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                                ) {
-                                    Icon(painterResource( PebbleIcons.Forum),
-                                        contentDescription = null,
-                                        tint = p.mute,
-                                        modifier = Modifier.size(44.dp),
-                                    )
-                                    val detailHint = when {
-                                        store.bots.isNotEmpty() || store.isConnected -> store.t("selectBotHint")
-                                        store.connState == ConnState.CONNECTING -> store.t("connectingHost")
-                                        else -> store.t("connectHost")
-                                    }
-                                    Text(
-                                        text = detailHint,
-                                        color = p.text2,
-                                        fontSize = PebbleFont.cardTitle,
-                                        fontWeight = FontWeight.Medium,
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    val selId = router.selectedBotId
-                    val showDockedDetail = hasInspectorSpace && router.detailOpen && selId != null && store.bots.any { it.id == selId }
-                    AnimatedVisibility(
-                        visible = showDockedDetail,
-                        enter = fadeIn(tween(150)),
-                        exit = fadeOut(tween(120)),
-                    ) {
-                        if (selId != null) {
-                            Row(modifier = Modifier.fillMaxHeight()) {
-                                Box(modifier = Modifier.width(0.5.dp).fillMaxHeight().background(p.s2))
-                                Box(modifier = Modifier.width(340.dp).fillMaxHeight()) {
-                                    BotDetailScreen(
+                                CompositionLocalProvider(LocalIsLifecycleStarted provides (mainLayerStarted && !botListHidden)) {
+                                    BotListScreen(
                                         store = store,
-                                        botId = selId,
-                                        desktopStream = router.desktopStream,
-                                        showClose = false,
-                                        onClose = { router.detailOpen = false },
-                                        onOpenDesktop = { router.openDesktop(it) },
-                                        onOpenAllScreens = {
-                                            router.openStage(
-                                                botId = selId,
-                                                tab = StageStateOps.desktopGridTab(title = store.t("stageAllScreens")),
-                                                replaceNew = false,
-                                            )
-                                        },
-                                        onOpenTask = { router.openTask(selId, it) },
+                                        selectedBotId = router.selectedBotId,
+                                        compact = true,
+                                        onSelectBot = { router.openBot(it) },
+                                        onDeletedBot = { if (router.selectedBotId == it) router.closeBot() },
+                                        onOpenSettings = { router.openSettings(compact = true) },
+                                        onOpenRoutines = { router.openSettingsTab(SettingsTab.ROUTINES) },
+                                        onOpenDesktop = { target, botId -> router.openDesktop(target, botId = botId) },
+                                        onOpenStandaloneDesktop = { target -> router.openStandaloneDesktop(target) },
+                                        onOpenStandaloneDesktopGrid = { router.openStandaloneDesktopGrid() },
+                                        onOpenConnect = { router.sheet = SheetRoute.Connect(false) },
+                                        onCreateBot = { router.sheet = SheetRoute.CreateBot },
                                     )
                                 }
                             }
+                            when {
+                                router.inSettings -> {
+                                    val tab = router.settingsTab
+                                    if (tab == null) {
+                                        SettingsSidebar(
+                                            store = store,
+                                            compact = true,
+                                            selectedTab = null,
+                                            onSelectTab = { router.settingsTab = it },
+                                            onBack = { router.requestSettingsBack(compact = true) },
+                                        )
+                                    } else {
+                                        SettingsDetailScreen(
+                                            store = store,
+                                            router = router,
+                                            tab = tab,
+                                            compact = true,
+                                            onBack = { router.requestSettingsBack(compact = true) },
+                                            onOpenConnect = { router.sheet = SheetRoute.Connect(false) },
+                                            onOpenCreateBot = { router.sheet = SheetRoute.CreateBot },
+                                            onOpenDesktop = { target, botId -> router.openDesktop(target, botId = botId) },
+                                        )
+                                    }
+                                }
+                                router.selectedBotId != null -> {
+                                    val bid = router.selectedBotId!!
+                                    Box(modifier = Modifier.fillMaxSize()) {
+                                        ChatScreen(
+                                            store = store,
+                                            botId = bid,
+                                            compact = true,
+                                            onBack = { router.closeBot() },
+                                            onOpenDesktop = { target, targetBotId -> router.openDesktop(target, botId = targetBotId ?: bid) },
+                                            onOpenStage = { router.openLatestStage(it, store.bots.firstOrNull { b -> b.id == it }?.latestStage) },
+                                            onOpenStageRef = { id, ref -> router.openStageRef(id, ref) },
+                                            hasUnreadLatestStage = router.hasUnreadLatestStage(bid),
+                                            onToggleDetail = { router.detailOpen = true },
+                                            onOpenBotInfo = { router.sheet = SheetRoute.BotInfo(bid) },
+                                            scrollRequest = router.pendingChatScroll,
+                                        )
+                                        AnimatedVisibility(
+                                            visible = router.detailOpen,
+                                            enter = slideInHorizontally(tween(240)) { it } + fadeIn(tween(180)),
+                                            exit = slideOutHorizontally(tween(200)) { it } + fadeOut(tween(160)),
+                                            modifier = Modifier.fillMaxSize(),
+                                        ) {
+                                            BotDetailScreen(
+                                                store = store,
+                                                botId = bid,
+                                                desktopStream = router.desktopStream,
+                                                showClose = true,
+                                                onClose = { router.detailOpen = false },
+                                                onOpenDesktop = { router.openDesktop(it) },
+                                                onOpenAllScreens = {
+                                                    router.openStage(
+                                                        botId = bid,
+                                                        tab = StageStateOps.desktopGridTab(title = store.t("stageAllScreens")),
+                                                        replaceNew = false,
+                                                    )
+                                                },
+                                                onOpenTask = { router.openTask(bid, it) },
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                         }
-                    }
-                }
+                    } else {
+                        val mainWorkspaceHidden = router.inSettings
+                        Box(modifier = Modifier.fillMaxSize()) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .occluded(mainWorkspaceHidden),
+                            ) {
+                                CompositionLocalProvider(LocalIsLifecycleStarted provides (mainLayerStarted && !mainWorkspaceHidden)) {
+                                    Row(modifier = Modifier.fillMaxSize()) {
+                                        Box(modifier = Modifier.width(sidebarWidth).fillMaxHeight()) {
+                                            BotListScreen(
+                                                store = store,
+                                                selectedBotId = router.selectedBotId,
+                                                compact = false,
+                                                onSelectBot = { router.openBot(it) },
+                                                onDeletedBot = { if (router.selectedBotId == it) router.closeBot() },
+                                                onOpenSettings = { router.openSettings(compact = false) },
+                                                onOpenRoutines = { router.openSettingsTab(SettingsTab.ROUTINES) },
+                                                onOpenDesktop = { target, botId -> router.openDesktop(target, botId = botId) },
+                                                onOpenStandaloneDesktop = { target -> router.openStandaloneDesktop(target) },
+                                                onOpenStandaloneDesktopGrid = { router.openStandaloneDesktopGrid() },
+                                                onOpenConnect = { router.sheet = SheetRoute.Connect(false) },
+                                                onCreateBot = { router.sheet = SheetRoute.CreateBot },
+                                            )
+                                        }
+                                        Box(modifier = Modifier.width(0.5.dp).fillMaxHeight().background(p.s2))
+                                        Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                                            val selId = router.selectedBotId
+                                            if (selId != null && store.bots.any { it.id == selId }) {
+                                                ChatScreen(
+                                                    store = store,
+                                                    botId = selId,
+                                                    compact = false,
+                                                    onOpenDesktop = { target, targetBotId -> router.openDesktop(target, botId = targetBotId ?: selId) },
+                                                    onOpenStage = { router.openLatestStage(it, store.bots.firstOrNull { b -> b.id == it }?.latestStage) },
+                                                    onOpenStageRef = { id, ref -> router.openStageRef(id, ref) },
+                                                    hasUnreadLatestStage = router.hasUnreadLatestStage(selId),
+                                                    onToggleDetail = { router.detailOpen = !router.detailOpen },
+                                                    onOpenBotInfo = { router.sheet = SheetRoute.BotInfo(selId) },
+                                                    scrollRequest = router.pendingChatScroll,
+                                                )
+                                            } else {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .fillMaxSize()
+                                                        .background(p.page),
+                                                    contentAlignment = Alignment.Center,
+                                                ) {
+                                                    Column(
+                                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                                                    ) {
+                                                        Icon(painterResource( PebbleIcons.Forum),
+                                                            contentDescription = null,
+                                                            tint = p.mute,
+                                                            modifier = Modifier.size(44.dp),
+                                                        )
+                                                        val detailHint = when {
+                                                            store.bots.isNotEmpty() || store.isConnected -> store.t("selectBotHint")
+                                                            store.connState == ConnState.CONNECTING -> store.t("connectingHost")
+                                                            else -> store.t("connectHost")
+                                                        }
+                                                        Text(
+                                                            text = detailHint,
+                                                            color = p.text2,
+                                                            fontSize = PebbleFont.cardTitle,
+                                                            fontWeight = FontWeight.Medium,
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
 
-                val selId = router.selectedBotId
-                if (!hasInspectorSpace && router.detailOpen && selId != null && store.bots.any { it.id == selId }) {
-                    val detailSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-                    val closeDetailSheet: () -> Unit = {
-                        scope.launch {
-                            runCatching { detailSheetState.hide() }
-                            router.detailOpen = false
+                                        val selId = router.selectedBotId
+                                        val showDockedDetail = hasInspectorSpace && router.detailOpen && selId != null && store.bots.any { it.id == selId }
+                                        AnimatedVisibility(
+                                            visible = showDockedDetail,
+                                            enter = fadeIn(tween(150)),
+                                            exit = fadeOut(tween(120)),
+                                        ) {
+                                            if (selId != null) {
+                                                Row(modifier = Modifier.fillMaxHeight()) {
+                                                    Box(modifier = Modifier.width(0.5.dp).fillMaxHeight().background(p.s2))
+                                                    Box(modifier = Modifier.width(340.dp).fillMaxHeight()) {
+                                                        BotDetailScreen(
+                                                            store = store,
+                                                            botId = selId,
+                                                            desktopStream = router.desktopStream,
+                                                            showClose = false,
+                                                            onClose = { router.detailOpen = false },
+                                                            onOpenDesktop = { router.openDesktop(it) },
+                                                            onOpenAllScreens = {
+                                                                router.openStage(
+                                                                    botId = selId,
+                                                                    tab = StageStateOps.desktopGridTab(title = store.t("stageAllScreens")),
+                                                                    replaceNew = false,
+                                                                )
+                                                            },
+                                                            onOpenTask = { router.openTask(selId, it) },
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (router.inSettings) {
+                                Row(modifier = Modifier.fillMaxSize()) {
+                                    Box(modifier = Modifier.width(sidebarWidth).fillMaxHeight()) {
+                                        SettingsSidebar(
+                                            store = store,
+                                            compact = false,
+                                            selectedTab = router.settingsTab ?: SettingsTab.GENERAL,
+                                            onSelectTab = { router.requestSelectSettingsTab(it) },
+                                            onBack = { router.requestSettingsBack(compact = false) },
+                                        )
+                                    }
+                                    Box(modifier = Modifier.width(0.5.dp).fillMaxHeight().background(p.s2))
+                                    Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                                        SettingsDetailScreen(
+                                            store = store,
+                                            router = router,
+                                            tab = router.settingsTab ?: SettingsTab.GENERAL,
+                                            compact = false,
+                                            onBack = { router.requestSettingsBack(compact = false) },
+                                            onOpenConnect = { router.sheet = SheetRoute.Connect(false) },
+                                            onOpenCreateBot = { router.sheet = SheetRoute.CreateBot },
+                                            onOpenDesktop = { target, botId -> router.openDesktop(target, botId = botId) },
+                                        )
+                                    }
+                                }
+                            } else {
+                                val selId = router.selectedBotId
+                                if (!hasInspectorSpace && router.detailOpen && selId != null && store.bots.any { it.id == selId }) {
+                                    val detailSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+                                    val closeDetailSheet: () -> Unit = {
+                                        scope.launch {
+                                            runCatching { detailSheetState.hide() }
+                                            router.detailOpen = false
+                                        }
+                                    }
+                                    ModalBottomSheet(
+                                        onDismissRequest = { router.detailOpen = false },
+                                        sheetState = detailSheetState,
+                                        containerColor = p.page,
+                                    ) {
+                                        BotDetailScreen(
+                                            store = store,
+                                            botId = selId,
+                                            desktopStream = router.desktopStream,
+                                            showClose = true,
+                                            inSheet = true,
+                                            onClose = closeDetailSheet,
+                                            onOpenDesktop = { router.openDesktop(it) },
+                                            onOpenAllScreens = {
+                                                router.openStage(
+                                                    botId = selId,
+                                                    tab = StageStateOps.desktopGridTab(title = store.t("stageAllScreens")),
+                                                    replaceNew = false,
+                                                )
+                                            },
+                                            onOpenTask = { router.openTask(selId, it) },
+                                        )
+                                    }
+                                }
+                            }
                         }
-                    }
-                    ModalBottomSheet(
-                        onDismissRequest = { router.detailOpen = false },
-                        sheetState = detailSheetState,
-                        containerColor = p.page,
-                    ) {
-                        BotDetailScreen(
-                            store = store,
-                            botId = selId,
-                            desktopStream = router.desktopStream,
-                            showClose = true,
-                            inSheet = true,
-                            onClose = closeDetailSheet,
-                            onOpenDesktop = { router.openDesktop(it) },
-                            onOpenAllScreens = {
-                                router.openStage(
-                                    botId = selId,
-                                    tab = StageStateOps.desktopGridTab(title = store.t("stageAllScreens")),
-                                    replaceNew = false,
-                                )
-                            },
-                            onOpenTask = { router.openTask(selId, it) },
-                        )
                     }
                 }
             }

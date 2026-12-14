@@ -413,9 +413,44 @@ fun resolveGroupDisplayName(
     return humanizeModelSlug(group.id)
 }
 
+private const val FORMAT_CACHE_MAX = 256
+private const val INSTANT_CACHE_MAX = 512
+
+private val isoInstantCache = object : LinkedHashMap<String, Instant>(INSTANT_CACHE_MAX, 0.75f, true) {
+    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Instant>?): Boolean =
+        size > INSTANT_CACHE_MAX
+}
+
+private val clockTimeCache = object : LinkedHashMap<String, String>(FORMAT_CACHE_MAX, 0.75f, true) {
+    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean =
+        size > FORMAT_CACHE_MAX
+}
+
+private val shortTimeCache = object : LinkedHashMap<String, String>(FORMAT_CACHE_MAX, 0.75f, true) {
+    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean =
+        size > FORMAT_CACHE_MAX
+}
+
+private val stampTimeCache = object : LinkedHashMap<String, String>(FORMAT_CACHE_MAX, 0.75f, true) {
+    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean =
+        size > FORMAT_CACHE_MAX
+}
+
+private val plainPreviewCache = object : LinkedHashMap<String, String>(FORMAT_CACHE_MAX, 0.75f, true) {
+    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean =
+        size > FORMAT_CACHE_MAX
+}
+
 fun parseIsoInstant(s: String?): Instant? {
     if (s.isNullOrBlank()) return null
-    return runCatching { Instant.parse(s) }.getOrNull()
+    synchronized(isoInstantCache) {
+        isoInstantCache[s]?.let { return it }
+    }
+    val parsed = runCatching { Instant.parse(s) }.getOrNull() ?: return null
+    synchronized(isoInstantCache) {
+        isoInstantCache[s] = parsed
+    }
+    return parsed
 }
 
 private val hhmmEnFormatter: DateTimeFormatter = DateTimeFormatter.ofPattern("h:mm a", Locale.US)
@@ -425,48 +460,90 @@ private val previewLinkRegex = Regex("\\[([^\\]]+)\\]\\((?:<[^>\\n]+>|[^)\\s]+(?
 private val previewMdRegex = Regex("[#>*`_\\[\\]]")
 private val previewWsRegex = Regex("\\s+")
 
-private fun formatHhMm(instant: Instant): String {
-    val zdt = instant.atZone(ZoneId.systemDefault())
+private fun formatHhMm(instant: Instant, zone: ZoneId = ZoneId.systemDefault()): String {
+    val zdt = instant.atZone(zone)
     val fmt = if (L.lang == "en") hhmmEnFormatter else hhmmZhFormatter
     return fmt.format(zdt)
 }
 
 fun formatShortTime(iso: String?): String {
-    val inst = parseIsoInstant(iso) ?: return ""
+    if (iso.isNullOrBlank()) return ""
     val zone = ZoneId.systemDefault()
-    val date = inst.atZone(zone).toLocalDate()
     val today = LocalDate.now(zone)
-    if (date == today) return formatHhMm(inst)
-    if (date == today.minusDays(1)) return L.t("yesterday")
-    return "${date.monthValue}/${date.dayOfMonth}"
+    val key = "${L.lang}|${zone.id}|${today.toEpochDay()}|$iso"
+    synchronized(shortTimeCache) {
+        shortTimeCache[key]?.let { return it }
+    }
+    val inst = parseIsoInstant(iso) ?: return ""
+    val date = inst.atZone(zone).toLocalDate()
+    val out = when {
+        date == today -> formatHhMm(inst, zone)
+        date == today.minusDays(1) -> L.t("yesterday")
+        else -> "${date.monthValue}/${date.dayOfMonth}"
+    }
+    synchronized(shortTimeCache) {
+        shortTimeCache[key] = out
+    }
+    return out
 }
 
 fun formatStamp(iso: String?): String {
-    val inst = parseIsoInstant(iso) ?: return ""
+    if (iso.isNullOrBlank()) return ""
     val zone = ZoneId.systemDefault()
-    val date = inst.atZone(zone).toLocalDate()
     val today = LocalDate.now(zone)
-    val t = formatHhMm(inst)
-    if (date == today) return "${L.t("today")} $t"
-    if (date == today.minusDays(1)) return "${L.t("yesterday")} $t"
-    return if (L.lang == "en") {
-        "${date.monthValue}/${date.dayOfMonth} $t"
-    } else {
-        "${date.monthValue}月${date.dayOfMonth}日 $t" // i18n:allow-cjk
+    val key = "${L.lang}|${zone.id}|${today.toEpochDay()}|$iso"
+    synchronized(stampTimeCache) {
+        stampTimeCache[key]?.let { return it }
     }
+    val inst = parseIsoInstant(iso) ?: return ""
+    val date = inst.atZone(zone).toLocalDate()
+    val t = formatHhMm(inst, zone)
+    val out = when {
+        date == today -> "${L.t("today")} $t"
+        date == today.minusDays(1) -> "${L.t("yesterday")} $t"
+        L.lang == "en" -> "${date.monthValue}/${date.dayOfMonth} $t"
+        else -> "${date.monthValue}月${date.dayOfMonth}日 $t" // i18n:allow-cjk
+    }
+    synchronized(stampTimeCache) {
+        stampTimeCache[key] = out
+    }
+    return out
 }
 
 fun formatClockTime(iso: String?): String {
+    if (iso.isNullOrBlank()) return ""
+    val zone = ZoneId.systemDefault()
+    val key = "${L.lang}|${zone.id}|$iso"
+    synchronized(clockTimeCache) {
+        clockTimeCache[key]?.let { return it }
+    }
     val inst = parseIsoInstant(iso) ?: return ""
-    return formatHhMm(inst)
+    val out = formatHhMm(inst, zone)
+    synchronized(clockTimeCache) {
+        clockTimeCache[key] = out
+    }
+    return out
 }
 
 fun plainPreview(s: String): String {
+    if (s.isEmpty()) return ""
+    val cacheKey = if (s.length <= 4096) "${L.lang}|$s" else null
+    if (cacheKey != null) {
+        synchronized(plainPreviewCache) {
+            plainPreviewCache[cacheKey]?.let { return it }
+        }
+    }
     var out = s.replace(previewCodeRegex, L.t("codeTag"))
     out = out.replace(previewLinkRegex, "$1")
     out = out.replace(previewMdRegex, "")
     out = out.replace(previewWsRegex, " ")
-    return out.trim()
+    val trimmed = out.trim()
+    if (cacheKey != null) {
+        synchronized(plainPreviewCache) {
+            plainPreviewCache[cacheKey] = trimmed
+        }
+    }
+    return trimmed
 }
 
 fun formatLastMessagePreview(

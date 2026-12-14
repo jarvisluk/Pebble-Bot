@@ -254,7 +254,7 @@ func (a *Agent) probeLocalHarnesses(ctx context.Context) []NodeHarnessInfo {
 				})
 				continue
 			}
-			installed, _ := harness.DetectHarness(h.Kind())
+			installed, _ := harness.DetectHarnessCached(h.Kind())
 			if !installed {
 				continue
 			}

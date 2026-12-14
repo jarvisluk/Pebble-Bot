@@ -659,7 +659,7 @@ struct StageDesktopCanvas: View {
             if showText && !inputReadOnly {
                 desktopTextBar
                     .environment(\.colorScheme, .dark)
-                    .environment(\.palette, Palette(dark: true))
+                    .environment(\.palette, Palette.dark)
                     .padding(.leading, 12 + fullscreenSafeInsets.leading)
                     .padding(.trailing, 12 + fullscreenSafeInsets.trailing)
                     .padding(.top, 8)
@@ -1429,7 +1429,7 @@ struct StageDesktopCanvas: View {
         .glassRowContainer(spacing: 6)
         .shadow(color: Color.black.opacity(0.35), radius: 12, x: 0, y: 4)
         .environment(\.colorScheme, .dark)
-        .environment(\.palette, Palette(dark: true))
+        .environment(\.palette, Palette.dark)
     }
 
     private func stagePillButton(

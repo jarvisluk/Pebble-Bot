@@ -901,7 +901,6 @@ struct DesktopView: View {
                     }
                 } : nil
             )
-            .id(resolvedBotId)
         } else {
             HubSheetScaffold(
                 title: hub.t("deskChatSidebar"),

@@ -7,6 +7,7 @@ import type {
 } from '../types';
 import type { DesktopFullscreenMode } from '../lib/desktopFullscreen';
 import { translate } from '../lib/i18n';
+import { shallowPropsEqual } from '../lib/reactMemo';
 import { DesktopGridPane } from './desktop/DesktopGridPane';
 import { DesktopStage } from './DesktopStage';
 
@@ -40,7 +41,7 @@ interface StandaloneDesktopShellProps {
   onToast: (msg: string) => void;
 }
 
-export const StandaloneDesktopShell: React.FC<StandaloneDesktopShellProps> = ({
+const StandaloneDesktopShellInner: React.FC<StandaloneDesktopShellProps> = ({
   state,
   activeDeskTarget,
   screenSeq,
@@ -193,3 +194,9 @@ export const StandaloneDesktopShell: React.FC<StandaloneDesktopShellProps> = ({
     </div>
   );
 };
+
+export const StandaloneDesktopShell = React.memo(StandaloneDesktopShellInner, (prev, next) => {
+  if (!prev.state && !next.state) return true;
+  if (Boolean(prev.state) !== Boolean(next.state)) return false;
+  return shallowPropsEqual(prev, next);
+});

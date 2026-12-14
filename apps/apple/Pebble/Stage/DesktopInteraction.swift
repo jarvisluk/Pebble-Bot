@@ -452,7 +452,7 @@ struct DesktopTouchShortcutBar: View {
             .padding(.horizontal, 2)
         }
         .environment(\.colorScheme, .dark)
-        .environment(\.palette, Palette(dark: true))
+        .environment(\.palette, Palette.dark)
     }
 
     private func modChip(label: String, a11y: String, active: Binding<Bool>) -> some View {

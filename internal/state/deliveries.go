@@ -446,6 +446,76 @@ func (s *Store) ListPendingDeliveries(targetKind, targetID string, limit int) ([
 	return out, rows.Err()
 }
 
+func (s *Store) ListPendingDeliveriesBatch(targetKind string, targetIDs []string, perTargetLimit int) (map[string][]AgentDelivery, error) {
+	out := make(map[string][]AgentDelivery)
+	if s == nil || s.reader() == nil || len(targetIDs) == 0 {
+		return out, nil
+	}
+	targetKind = strings.ToLower(strings.TrimSpace(targetKind))
+	if targetKind == "" {
+		return out, nil
+	}
+	if perTargetLimit <= 0 {
+		perTargetLimit = 100
+	}
+	if perTargetLimit > 1000 {
+		perTargetLimit = 1000
+	}
+	unique := make([]string, 0, len(targetIDs))
+	seen := make(map[string]struct{}, len(targetIDs))
+	for _, raw := range targetIDs {
+		id := strings.TrimSpace(raw)
+		if id == "" {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		unique = append(unique, id)
+	}
+	if len(unique) == 0 {
+		return out, nil
+	}
+
+	const chunkSize = 500
+	for start := 0; start < len(unique); start += chunkSize {
+		end := min(start+chunkSize, len(unique))
+		chunk := unique[start:end]
+		placeholders := strings.TrimSuffix(strings.Repeat("?,", len(chunk)), ",")
+		args := make([]any, 0, len(chunk)+1)
+		args = append(args, targetKind)
+		for _, id := range chunk {
+			args = append(args, id)
+		}
+		rows, err := s.reader().Query(`
+			SELECT `+agentDeliverySelectCols+`
+			FROM agent_deliveries
+			WHERE target_kind = ? AND status = 'pending' AND target_id IN (`+placeholders+`)
+			ORDER BY target_id ASC, priority ASC, id ASC
+		`, args...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			d, scanErr := scanAgentDelivery(rows)
+			if scanErr != nil {
+				_ = rows.Close()
+				return nil, scanErr
+			}
+			if len(out[d.TargetID]) < perTargetLimit {
+				out[d.TargetID] = append(out[d.TargetID], d)
+			}
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		_ = rows.Close()
+	}
+	return out, nil
+}
+
 func (s *Store) RecoverInFlightDeliveries() (int64, error) {
 	if s == nil || s.db == nil {
 		return 0, nil

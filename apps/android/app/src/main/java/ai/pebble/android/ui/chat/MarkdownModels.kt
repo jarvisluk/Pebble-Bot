@@ -1,5 +1,6 @@
 package ai.pebble.android.ui.chat
 
+import androidx.compose.runtime.Immutable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.text.style.TextAlign
 import ai.pebble.android.i18n.L
@@ -19,6 +20,7 @@ enum class TableAlign {
     }
 }
 
+@Immutable
 data class MarkdownListItem(
     val marker: String,
     val task: Boolean,
@@ -27,17 +29,29 @@ data class MarkdownListItem(
     val text: String,
 )
 
+@Immutable
 sealed interface MarkdownBlock {
+    @Immutable
     data class Code(val lang: String, val body: String) : MarkdownBlock
+    @Immutable
     data class Math(val expr: String) : MarkdownBlock
+    @Immutable
     data class Details(val summary: String, val isOpen: Boolean, val body: List<MarkdownBlock>) : MarkdownBlock
+    @Immutable
     data class Heading(val level: Int, val text: String) : MarkdownBlock
+    @Immutable
     data object Rule : MarkdownBlock
+    @Immutable
     data class Quote(val level: Int, val text: String) : MarkdownBlock
+    @Immutable
     data class Table(val headers: List<String>, val aligns: List<TableAlign>, val rows: List<List<String>>) : MarkdownBlock
+    @Immutable
     data class ListBlock(val items: List<MarkdownListItem>) : MarkdownBlock
+    @Immutable
     data class Footnote(val id: String, val text: String) : MarkdownBlock
+    @Immutable
     data class ImageBlock(val alt: String, val url: String) : MarkdownBlock
+    @Immutable
     data class Para(val text: String) : MarkdownBlock
 }
 
@@ -53,6 +67,7 @@ object MarkdownParser {
     private val summaryRegex = Regex("<summary>([\\s\\S]*?)</summary>", RegexOption.IGNORE_CASE)
     private val footnoteDefRegex = Regex("^\\[\\^([^\\]]+)]:\\s*")
     private val unsafeBlockHtmlRegex = Regex("<(script|style|iframe|object|embed)\\b[^>]*>[\\s\\S]*?</\\1>|<\\/?(?:script|style|iframe|object|embed)\\b[^>]*>", RegexOption.IGNORE_CASE)
+    private val whitespaceSplitRegex = Regex("\\s+")
 
     private const val PARSE_CACHE_MAX = 256
     private val parseCache = object : LinkedHashMap<String, List<MarkdownBlock>>(PARSE_CACHE_MAX, 0.75f, true) {
@@ -62,19 +77,23 @@ object MarkdownParser {
 
     fun sanitizeHtml(src: String): String = unsafeBlockHtmlRegex.replace(src, "")
 
-    fun parse(src: String): List<MarkdownBlock> {
-        synchronized(parseCache) {
-            parseCache[src]?.let { return it }
+    fun parse(src: String, useCache: Boolean = true): List<MarkdownBlock> {
+        if (useCache) {
+            synchronized(parseCache) {
+                parseCache[src]?.let { return it }
+            }
         }
         val cleaned = sanitizeHtml(src.replace("\r\n", "\n"))
-        val parsed = parseUncached(cleaned)
-        synchronized(parseCache) {
-            parseCache[src] = parsed
+        val parsed = parseUncached(cleaned, useCache = useCache)
+        if (useCache) {
+            synchronized(parseCache) {
+                parseCache[src] = parsed
+            }
         }
         return parsed
     }
 
-    private fun parseUncached(cleaned: String): List<MarkdownBlock> {
+    private fun parseUncached(cleaned: String, useCache: Boolean): List<MarkdownBlock> {
         val out = mutableListOf<MarkdownBlock>()
         val lines = cleaned.split('\n')
         var i = 0
@@ -178,7 +197,7 @@ object MarkdownParser {
                         if (inner.isNotEmpty()) summary = inner
                         bodyText = (rawBlock.substring(0, sm.range.first) + rawBlock.substring(sm.range.last + 1)).trim()
                     }
-                    val innerBlocks = if (bodyText.isEmpty()) emptyList() else parse(bodyText)
+                    val innerBlocks = if (bodyText.isEmpty()) emptyList() else parse(bodyText, useCache = useCache)
                     out.add(MarkdownBlock.Details(summary, isOpen, innerBlocks))
                     i = endIdx + 1
                     continue
@@ -403,7 +422,7 @@ object MarkdownParser {
         if (closeB < 2 || closeB + 1 >= t.length || t[closeB + 1] != '(') return null
         val alt = t.substring(2, closeB).trim()
         val rawTarget = t.substring(closeB + 2, t.length - 1).trim()
-        val url = rawTarget.split(Regex("\\s+")).firstOrNull().orEmpty()
+        val url = rawTarget.split(whitespaceSplitRegex).firstOrNull().orEmpty()
         if (url.isEmpty()) return null
         return alt to url
     }

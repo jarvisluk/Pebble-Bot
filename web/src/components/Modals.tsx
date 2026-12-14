@@ -17,6 +17,7 @@ import {
 } from '../lib/composerModel';
 import { installedHarnesses } from '../lib/harnesses';
 import { translate } from '../lib/i18n';
+import { shallowPropsEqual } from '../lib/reactMemo';
 import { BotAppearancePicker } from './BotAppearancePicker';
 import { BotAvatar } from './BotAvatar';
 import { ModelPickerField } from './ModelPickerField';
@@ -39,12 +40,14 @@ interface CreateBotModalProps {
   onLoadModels: (harness: string, force?: boolean) => Promise<unknown>;
 }
 
-export const CreateBotModal: React.FC<CreateBotModalProps> = ({
+const EMPTY_MODEL_NAMES: Record<string, Record<string, string>> = {};
+
+const CreateBotModalInner: React.FC<CreateBotModalProps> = ({
   open,
   bots,
   settings,
   models,
-  modelNames = {},
+  modelNames = EMPTY_MODEL_NAMES,
   lang,
   onClose,
   onCreated,
@@ -380,6 +383,12 @@ export const CreateBotModal: React.FC<CreateBotModalProps> = ({
   );
 };
 
+export const CreateBotModal = React.memo(CreateBotModalInner, (prev, next) => {
+  if (!prev.open && !next.open) return true;
+  if (prev.open !== next.open) return false;
+  return shallowPropsEqual(prev, next);
+});
+
 interface ConfirmModalProps {
   options: ConfirmOptions | null;
   lang: ResolvedLang;
@@ -387,7 +396,7 @@ interface ConfirmModalProps {
   onToast?: (msg: string) => void;
 }
 
-export const ConfirmModal: React.FC<ConfirmModalProps> = ({ options, lang, onClose, onToast }) => {
+const ConfirmModalInner: React.FC<ConfirmModalProps> = ({ options, lang, onClose, onToast }) => {
   const t = (k: string) => translate(lang, k);
   const [running, setRunning] = useState(false);
   const lastOptsRef = useRef<ConfirmOptions | null>(null);
@@ -479,13 +488,19 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({ options, lang, onClo
   );
 };
 
+export const ConfirmModal = React.memo(ConfirmModalInner, (prev, next) => {
+  if (!prev.options && !next.options) return true;
+  if (Boolean(prev.options) !== Boolean(next.options)) return false;
+  return shallowPropsEqual(prev, next);
+});
+
 interface LoginModalProps {
   open: boolean;
   lang: ResolvedLang;
   onSuccess: () => Promise<void>;
 }
 
-export const LoginModal: React.FC<LoginModalProps> = ({ open, lang, onSuccess }) => {
+const LoginModalInner: React.FC<LoginModalProps> = ({ open, lang, onSuccess }) => {
   const t = (k: string) => translate(lang, k);
   const [token, setToken] = useState('');
   const [err, setErr] = useState('');
@@ -545,3 +560,9 @@ export const LoginModal: React.FC<LoginModalProps> = ({ open, lang, onSuccess })
     </div>
   );
 };
+
+export const LoginModal = React.memo(LoginModalInner, (prev, next) => {
+  if (!prev.open && !next.open) return true;
+  if (prev.open !== next.open) return false;
+  return shallowPropsEqual(prev, next);
+});

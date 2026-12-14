@@ -34,6 +34,11 @@ type taskPlacementRecord struct {
 	TargetWorkdir     string
 }
 
+type cachedTaskPlacement struct {
+	rec   taskPlacementRecord
+	found bool
+}
+
 type hubExecPlaneState struct {
 	mu                     sync.Mutex
 	registry               *execplane.Registry
@@ -41,7 +46,7 @@ type hubExecPlaneState struct {
 	remoteExecs            map[string]*execplane.RemoteNodeExecutor
 	meshRemoteExecs        map[string]*execplane.MeshRemoteExecutor
 	meshDeviceCaps         map[string]execplane.PeerCapability
-	taskPlacements         map[string]taskPlacementRecord
+	taskPlacements         map[string]cachedTaskPlacement
 	taskPlacementOrder     []string
 	localHarnessProbe      func(ctx context.Context) []execplane.HarnessCap
 	localBatteryHook       func() bool
@@ -55,7 +60,7 @@ func newHubExecPlaneState() *hubExecPlaneState {
 		remoteExecs:     make(map[string]*execplane.RemoteNodeExecutor),
 		meshRemoteExecs: make(map[string]*execplane.MeshRemoteExecutor),
 		meshDeviceCaps:  make(map[string]execplane.PeerCapability),
-		taskPlacements:  make(map[string]taskPlacementRecord),
+		taskPlacements:  make(map[string]cachedTaskPlacement),
 	}
 }
 
@@ -521,26 +526,47 @@ func (h *Hub) peerHasProjectMount(peerID, projectID string) bool {
 	return false
 }
 
-func (h *Hub) cacheTaskPlacement(taskID string, rec taskPlacementRecord) {
-	if strings.TrimSpace(taskID) == "" {
-		return
-	}
-	st := h.execPlaneState()
-	st.mu.Lock()
+func putTaskPlacementCacheLocked(st *hubExecPlaneState, taskID string, entry cachedTaskPlacement) {
 	if _, exists := st.taskPlacements[taskID]; !exists {
 		st.taskPlacementOrder = append(st.taskPlacementOrder, taskID)
 	}
-	st.taskPlacements[taskID] = rec
+	st.taskPlacements[taskID] = entry
 	for len(st.taskPlacementOrder) > maxCachedTaskPlacements {
 		evict := st.taskPlacementOrder[0]
 		st.taskPlacementOrder = st.taskPlacementOrder[1:]
 		delete(st.taskPlacements, evict)
 	}
+}
+
+func (h *Hub) InvalidateTaskPlacementCache(taskID string) {
+	if h == nil {
+		return
+	}
+	st := h.execPlaneState()
+	st.mu.Lock()
+	tid := strings.TrimSpace(taskID)
+	if tid == "" {
+		clear(st.taskPlacements)
+		st.taskPlacementOrder = nil
+	} else {
+		delete(st.taskPlacements, tid)
+	}
+	st.mu.Unlock()
+}
+
+func (h *Hub) cacheTaskPlacement(taskID string, rec taskPlacementRecord) {
+	tid := strings.TrimSpace(taskID)
+	if tid == "" {
+		return
+	}
+	st := h.execPlaneState()
+	st.mu.Lock()
+	putTaskPlacementCacheLocked(st, tid, cachedTaskPlacement{rec: rec, found: true})
 	st.mu.Unlock()
 
 	d := rec.Decision
 	log.Printf("[execplane] task=%s mode=%s brain=%s hands=%s harness=%s reason=%s",
-		taskID, d.Mode, d.BrainPeerID, d.HandsPeerID, d.SelectedHarness, d.Reason)
+		tid, d.Mode, d.BrainPeerID, d.HandsPeerID, d.SelectedHarness, d.Reason)
 }
 
 func (h *Hub) persistCachedTaskPlacement(taskID, botID string) {
@@ -550,11 +576,12 @@ func (h *Hub) persistCachedTaskPlacement(taskID, botID string) {
 	}
 	st := h.execPlaneState()
 	st.mu.Lock()
-	rec, ok := st.taskPlacements[tid]
+	entry, ok := st.taskPlacements[tid]
 	st.mu.Unlock()
-	if !ok {
+	if !ok || !entry.found {
 		return
 	}
+	rec := entry.rec
 	d := rec.Decision
 	payload := map[string]any{
 		"mode":            string(d.Mode),
@@ -584,6 +611,101 @@ func (h *Hub) persistCachedTaskPlacement(taskID, botID string) {
 	_, _ = h.store.AppendBotTaskEvent(tid, botID, TaskEventPlacement, payload)
 }
 
+func parseTaskPlacementEvent(ev state.BotTaskEvent) (taskPlacementRecord, bool) {
+	if ev.EventType != TaskEventPlacement || ev.Payload == nil {
+		return taskPlacementRecord{}, false
+	}
+	raw, err := json.Marshal(ev.Payload)
+	if err != nil {
+		return taskPlacementRecord{}, false
+	}
+	var p struct {
+		Mode              execplane.PlacementMode `json:"mode"`
+		BrainPeerID       string                  `json:"brainPeerId"`
+		BrainPeerName     string                  `json:"brainPeerName"`
+		BrainIsLocal      bool                    `json:"brainIsLocal"`
+		HandsPeerID       string                  `json:"handsPeerId"`
+		HandsPeerName     string                  `json:"handsPeerName"`
+		HandsIsLocal      bool                    `json:"handsIsLocal"`
+		SelectedHarness   string                  `json:"selectedHarness"`
+		HarnessFallback   bool                    `json:"harnessFallback"`
+		EffectiveScore    int                     `json:"effectiveScore"`
+		Reason            string                  `json:"reason"`
+		ProjectID         string                  `json:"projectId"`
+		TargetDeviceID    string                  `json:"targetDeviceId"`
+		TargetWorkspaceID string                  `json:"targetWorkspaceId"`
+		TargetWorkdir     string                  `json:"targetWorkdir"`
+	}
+	if json.Unmarshal(raw, &p) != nil || p.Mode == "" {
+		return taskPlacementRecord{}, false
+	}
+	return taskPlacementRecord{
+		Decision: execplane.PlacementDecision{
+			Mode:            p.Mode,
+			BrainPeerID:     p.BrainPeerID,
+			BrainPeerName:   p.BrainPeerName,
+			BrainIsLocal:    p.BrainIsLocal,
+			HandsPeerID:     p.HandsPeerID,
+			HandsPeerName:   p.HandsPeerName,
+			HandsIsLocal:    p.HandsIsLocal,
+			SelectedHarness: p.SelectedHarness,
+			HarnessFallback: p.HarnessFallback,
+			EffectiveScore:  p.EffectiveScore,
+			Reason:          p.Reason,
+		},
+		ProjectID:         p.ProjectID,
+		TargetDeviceID:    p.TargetDeviceID,
+		TargetWorkspaceID: p.TargetWorkspaceID,
+		TargetWorkdir:     p.TargetWorkdir,
+	}, true
+}
+
+func (h *Hub) preloadTaskPlacements(taskIDs []string) {
+	if h == nil || h.store == nil || len(taskIDs) == 0 {
+		return
+	}
+	st := h.execPlaneState()
+	st.mu.Lock()
+	var missing []string
+	seen := make(map[string]struct{}, len(taskIDs))
+	for _, raw := range taskIDs {
+		tid := strings.TrimSpace(raw)
+		if tid == "" {
+			continue
+		}
+		if _, dup := seen[tid]; dup {
+			continue
+		}
+		seen[tid] = struct{}{}
+		if _, cached := st.taskPlacements[tid]; !cached {
+			missing = append(missing, tid)
+		}
+	}
+	st.mu.Unlock()
+	if len(missing) == 0 {
+		return
+	}
+
+	evByTask, err := h.store.GetLatestBotTaskEventsByType(missing, TaskEventPlacement)
+	if err != nil {
+		return
+	}
+	st.mu.Lock()
+	for _, tid := range missing {
+		if _, exists := st.taskPlacements[tid]; exists {
+			continue
+		}
+		if ev, ok := evByTask[tid]; ok {
+			if rec, parsed := parseTaskPlacementEvent(ev); parsed {
+				putTaskPlacementCacheLocked(st, tid, cachedTaskPlacement{rec: rec, found: true})
+				continue
+			}
+		}
+		putTaskPlacementCacheLocked(st, tid, cachedTaskPlacement{found: false})
+	}
+	st.mu.Unlock()
+}
+
 func (h *Hub) getTaskPlacementRecord(taskID string) (taskPlacementRecord, bool) {
 	tid := strings.TrimSpace(taskID)
 	if tid == "" {
@@ -591,66 +713,32 @@ func (h *Hub) getTaskPlacementRecord(taskID string) (taskPlacementRecord, bool) 
 	}
 	st := h.execPlaneState()
 	st.mu.Lock()
-	rec, ok := st.taskPlacements[tid]
+	entry, ok := st.taskPlacements[tid]
 	st.mu.Unlock()
 	if ok {
-		return rec, true
+		return entry.rec, entry.found
 	}
 	if h.store == nil {
 		return taskPlacementRecord{}, false
 	}
-	evts, err := h.store.ListBotTaskEventsFiltered(tid, 0, 200, true)
+	ev, found, err := h.store.GetLatestBotTaskEventByType(tid, TaskEventPlacement)
 	if err != nil {
 		return taskPlacementRecord{}, false
 	}
-	for i := len(evts) - 1; i >= 0; i-- {
-		if evts[i].EventType != TaskEventPlacement {
-			continue
-		}
-		raw, err := json.Marshal(evts[i].Payload)
-		if err != nil {
-			continue
-		}
-		var p struct {
-			Mode              execplane.PlacementMode `json:"mode"`
-			BrainPeerID       string                  `json:"brainPeerId"`
-			BrainPeerName     string                  `json:"brainPeerName"`
-			BrainIsLocal      bool                    `json:"brainIsLocal"`
-			HandsPeerID       string                  `json:"handsPeerId"`
-			HandsPeerName     string                  `json:"handsPeerName"`
-			HandsIsLocal      bool                    `json:"handsIsLocal"`
-			SelectedHarness   string                  `json:"selectedHarness"`
-			HarnessFallback   bool                    `json:"harnessFallback"`
-			EffectiveScore    int                     `json:"effectiveScore"`
-			Reason            string                  `json:"reason"`
-			ProjectID         string                  `json:"projectId"`
-			TargetDeviceID    string                  `json:"targetDeviceId"`
-			TargetWorkspaceID string                  `json:"targetWorkspaceId"`
-			TargetWorkdir     string                  `json:"targetWorkdir"`
-		}
-		if json.Unmarshal(raw, &p) == nil && p.Mode != "" {
-			return taskPlacementRecord{
-				Decision: execplane.PlacementDecision{
-					Mode:            p.Mode,
-					BrainPeerID:     p.BrainPeerID,
-					BrainPeerName:   p.BrainPeerName,
-					BrainIsLocal:    p.BrainIsLocal,
-					HandsPeerID:     p.HandsPeerID,
-					HandsPeerName:   p.HandsPeerName,
-					HandsIsLocal:    p.HandsIsLocal,
-					SelectedHarness: p.SelectedHarness,
-					HarnessFallback: p.HarnessFallback,
-					EffectiveScore:  p.EffectiveScore,
-					Reason:          p.Reason,
-				},
-				ProjectID:         p.ProjectID,
-				TargetDeviceID:    p.TargetDeviceID,
-				TargetWorkspaceID: p.TargetWorkspaceID,
-				TargetWorkdir:     p.TargetWorkdir,
-			}, true
+	var cached cachedTaskPlacement
+	if found {
+		if rec, parsed := parseTaskPlacementEvent(ev); parsed {
+			cached = cachedTaskPlacement{rec: rec, found: true}
 		}
 	}
-	return taskPlacementRecord{}, false
+	st.mu.Lock()
+	if existing, exists := st.taskPlacements[tid]; exists {
+		st.mu.Unlock()
+		return existing.rec, existing.found
+	}
+	putTaskPlacementCacheLocked(st, tid, cached)
+	st.mu.Unlock()
+	return cached.rec, cached.found
 }
 
 // TaskPlacementView is the human-friendly task execution placement summary exposed in API/SSE payloads.
@@ -755,12 +843,32 @@ func (h *Hub) BuildTaskPlacementView(taskID string) *state.TaskPlacementView {
 	}
 }
 
-// HydrateTaskPlacement populates t.Placement if placement metadata exists for t.ID.
 func (h *Hub) HydrateTaskPlacement(t *state.BotTask) {
 	if h == nil || t == nil || t.Placement != nil || strings.TrimSpace(t.ID) == "" {
 		return
 	}
 	t.Placement = h.BuildTaskPlacementView(t.ID)
+}
+
+func (h *Hub) HydrateTasksPlacement(tasks []state.BotTask) {
+	if h == nil || len(tasks) == 0 {
+		return
+	}
+	ids := make([]string, 0, len(tasks))
+	for i := range tasks {
+		if tasks[i].Placement == nil && strings.TrimSpace(tasks[i].ID) != "" {
+			ids = append(ids, tasks[i].ID)
+		}
+	}
+	if len(ids) == 0 {
+		return
+	}
+	h.preloadTaskPlacements(ids)
+	for i := range tasks {
+		if tasks[i].Placement == nil && strings.TrimSpace(tasks[i].ID) != "" {
+			tasks[i].Placement = h.BuildTaskPlacementView(tasks[i].ID)
+		}
+	}
 }
 
 func buildSplitPlacementInstructions(rec taskPlacementRecord) string {

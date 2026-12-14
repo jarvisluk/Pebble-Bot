@@ -2,7 +2,9 @@ package ai.pebble.android.data
 
 import ai.pebble.android.i18n.L
 import ai.pebble.android.notify.BotActivityService
+import androidx.compose.runtime.snapshots.Snapshot
 import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -197,35 +199,39 @@ private suspend fun PebbleStore.connectEndpoint(
         val nextScope = if (isEphemeralSession || profile.id == EPHEMERAL_SERVER_ID) null else "profile:${profile.id}"
         val sameScope = nextScope != null && nextScope == activeCacheScope
         val validIds = list.mapTo(HashSet(list.size)) { it.id }
-        bots = list
-        if (!sameScope) {
-            cancelAllPersistJobs()
-            msgs.clear(); messageSyncSeq.clear(); loadingMessageBots = emptySet(); last.clear()
-            hydratedMessageBots.clear(); messageEtags.clear()
-        } else {
-            msgs.keys.toList().filter { it !in validIds }.forEach { msgs.remove(it) }
-            messageSyncSeq.keys.toList().filter { it !in validIds }.forEach { messageSyncSeq.remove(it) }
-            loadingMessageBots = loadingMessageBots.filterTo(HashSet()) { it in validIds }
-            last.keys.toList().filter { it !in validIds }.forEach { last.remove(it) }
-            hydratedMessageBots.retainAll(validIds)
-            messageEtags.keys.retainAll(validIds)
+        Snapshot.withMutableSnapshot {
+            bots = list
+            if (!sameScope) {
+                cancelAllPersistJobs()
+                msgs.clear(); messageSyncSeq.clear(); loadingMessageBots = emptySet(); last.clear()
+                hydratedMessageBots.clear(); messageEtags.clear()
+            } else {
+                msgs.keys.toList().filter { it !in validIds }.forEach { msgs.remove(it) }
+                messageSyncSeq.keys.toList().filter { it !in validIds }.forEach { messageSyncSeq.remove(it) }
+                loadingMessageBots = loadingMessageBots.filterTo(HashSet()) { it in validIds }
+                last.keys.toList().filter { it !in validIds }.forEach { last.remove(it) }
+                hydratedMessageBots.retainAll(validIds)
+                messageEtags.keys.retainAll(validIds)
+            }
+            sseGen += 1
+            syncedMessageBots.clear()
+            activeCacheScope = nextScope
+            unread.clear(); tools.clear(); liveTurns.clear(); expandedReplyKeys.clear(); routines.clear()
+            tasks.clear(); taskEvents.clear(); taskFetchedSeq.clear(); taskTools.clear(); taskToolSeq.clear(); taskStreamText.clear()
+            ripples.clear(); ripplePosts.clear(); rippleEventSeq.clear()
+            cloneActivity.clear()
+            list.forEach { cloneActivity.setMainBusy(it.id, it.isBusy) }
+            syncLiveTurnsFromBots(list)
+            resetModelsCache()
         }
-        sseGen += 1
-        syncedMessageBots.clear()
-        activeCacheScope = nextScope
-        unread.clear(); tools.clear(); liveTurns.clear(); expandedReplyKeys.clear(); routines.clear()
-        tasks.clear(); taskEvents.clear(); taskFetchedSeq.clear(); taskTools.clear(); taskToolSeq.clear(); taskStreamText.clear()
-        ripples.clear(); ripplePosts.clear(); rippleEventSeq.clear()
-        cloneActivity.clear()
-        list.forEach { cloneActivity.setMainBusy(it.id, it.isBusy) }
-        syncLiveTurnsFromBots(list)
-        resetModelsCache()
         hydrateChatCache(nextScope, list, seq)
         if (seq != connSeq) return
         persistBotSnapshotImmediate()
-        usingStandby = isStandby
-        connState = ConnState.CONNECTED
-        connError = ""
+        Snapshot.withMutableSnapshot {
+            usingStandby = isStandby
+            connState = ConnState.CONNECTED
+            connError = ""
+        }
         ClientDiagnosticsLogger.attach(this)
         ClientDiagnosticsLogger.log(
             "info",
@@ -242,70 +248,114 @@ private suspend fun PebbleStore.connectEndpoint(
             }
         }
         for (b in list) {
-            if (b.id != activeChat) {
-                scope.launch {
-                    val items = runCatching {
-                        client.call<MessagesResp>("/api/bots/${encodeURIComponent(b.id)}/messages?limit=10")
-                    }.getOrNull()?.messages ?: return@launch
-                    if (seq != connSeq) return@launch
-                    if (items.size < 10 && b.id !in hydratedMessageBots) {
-                        val hydrated = mergeCachedWithInMemory(items, msgs[b.id].orEmpty())
-                        hydratedMessageBots.add(b.id)
-                        if (msgs[b.id] != hydrated.messages) {
-                            msgs[b.id] = hydrated.messages
+            scope.launch {
+                val (items, fetchedTasks, fetchedRipples) = coroutineScope {
+                    val msgDef = if (b.id != activeChat) {
+                        async {
+                            runCatching {
+                                client.call<MessagesResp>("/api/bots/${encodeURIComponent(b.id)}/messages?limit=10")
+                            }.getOrNull()?.messages
                         }
-                        persistBotCacheImmediate(b.id, hydrated.messages, "")
+                    } else null
+                    val taskDef = async {
+                        runCatching {
+                            client.call<TasksResp>("/api/bots/${encodeURIComponent(b.id)}/tasks?limit=50")
+                        }.getOrNull()?.tasks
                     }
-                    pickLastPreviewMessage(items)?.let { m ->
-                        if (last[b.id] != m) {
-                            last[b.id] = m
-                            scheduleBotSnapshotPersist()
+                    val rippleDef = async {
+                        runCatching {
+                            client.call<RipplesResp>("/api/bots/${encodeURIComponent(b.id)}/ripples?limit=20")
+                        }.getOrNull()?.ripples
+                    }
+                    Triple(msgDef?.await(), taskDef.await(), rippleDef.await())
+                }
+                if (seq != connSeq) return@launch
+                var persistMsgs: List<ChatMessage>? = null
+                var needSnapshotPersist = false
+                Snapshot.withMutableSnapshot {
+                    if (items != null) {
+                        if (items.size < 10 && b.id !in hydratedMessageBots) {
+                            val hydrated = mergeCachedWithInMemory(items, msgs[b.id].orEmpty())
+                            hydratedMessageBots.add(b.id)
+                            if (msgs[b.id] != hydrated.messages) {
+                                msgs[b.id] = hydrated.messages
+                            }
+                            persistMsgs = hydrated.messages
                         }
+                        pickLastPreviewMessage(items)?.let { m ->
+                            if (last[b.id] != m) {
+                                last[b.id] = m
+                                needSnapshotPersist = true
+                            }
+                        }
+                    }
+                    if (fetchedTasks != null) {
+                        tasks[b.id] = fetchedTasks
+                        fetchedTasks.forEach { hydrateTaskLiveState(it) }
+                        cloneActivity.syncTasksForBot(b.id, fetchedTasks)
+                    }
+                    if (fetchedRipples != null) {
+                        ripples[b.id] = fetchedRipples
                     }
                 }
-            }
-            scope.launch {
-                runCatching { client.call<TasksResp>("/api/bots/${encodeURIComponent(b.id)}/tasks?limit=50") }
-                    .getOrNull()?.tasks?.let { t ->
-                        if (seq == connSeq) {
-                            tasks[b.id] = t
-                            t.forEach { hydrateTaskLiveState(it) }
-                            cloneActivity.syncTasksForBot(b.id, t)
-                            syncBackgroundService()
-                        }
-                    }
-            }
-            scope.launch {
-                runCatching { client.call<RipplesResp>("/api/bots/${encodeURIComponent(b.id)}/ripples?limit=20") }
-                    .getOrNull()?.ripples?.let { r ->
-                        if (seq == connSeq) ripples[b.id] = r
-                    }
+                persistMsgs?.let { persistBotCacheImmediate(b.id, it, "") }
+                if (needSnapshotPersist) scheduleBotSnapshotPersist()
+                if (fetchedTasks != null) syncBackgroundService()
             }
         }
         scope.launch {
-            runCatching { client.call<SettingsData>("/api/settings") }.getOrNull()?.let {
+            coroutineScope {
+                val settingsDef = async { runCatching { client.call<SettingsData>("/api/settings") }.getOrNull() }
+                val nodesDef = async { runCatching { client.call<NodesResp>("/api/nodes") }.getOrNull()?.nodes }
+                val takeoversDef = async { runCatching { client.call<TakeoversResp>("/api/desktop/takeovers") }.getOrNull()?.items }
+                val targetsDef = async { runCatching { client.call<TargetsResp>("/api/desktop/targets") }.getOrNull() }
+                val questionsDef = async { runCatching { client.call<QuestionsResp>("/api/questions") }.getOrNull()?.items }
+                val secretsDef = async { runCatching { client.call<SecretsResp>("/api/secrets") }.getOrNull()?.items }
+                val approvalsDef = async { runCatching { client.call<ApprovalsResp>("/api/approvals") }.getOrNull()?.items }
+
+                val s = settingsDef.await()
+                val n = nodesDef.await()
+                val to = takeoversDef.await()
+                val tg = targetsDef.await()
+                val q = questionsDef.await()
+                val sec = secretsDef.await()
+                val apr = approvalsDef.await()
                 if (seq == connSeq) {
-                    settings = it
-                    it.mesh?.let { m -> meshStatus = m }
+                    Snapshot.withMutableSnapshot {
+                        if (s != null) {
+                            settings = s
+                            s.mesh?.let { m -> meshStatus = m }
+                        }
+                        if (n != null) nodes = n
+                        if (to != null) takeovers = to
+                        if (tg != null) {
+                            desktopTargets = tg.targets.orEmpty()
+                            tg.activeTarget?.let { activeDesktopTarget = it }
+                        }
+                        if (q != null) questions = q
+                        if (sec != null) secrets = sec
+                        if (apr != null) approvals = apr
+                    }
                 }
             }
         }
-        scope.launch { runCatching { client.call<NodesResp>("/api/nodes") }.getOrNull()?.nodes?.let { if (seq == connSeq) nodes = it } }
-        scope.launch { runCatching { client.call<TailcatStatus>("/api/tailcat") }.getOrNull()?.let { if (seq == connSeq) tailcat = it } }
-        scope.launch { runCatching { client.call<HostTailscaleStatus>("/api/tailscale") }.getOrNull()?.let { if (seq == connSeq) hostTailscale = it } }
-        scope.launch { runCatching { client.call<TakeoversResp>("/api/desktop/takeovers") }.getOrNull()?.items?.let { if (seq == connSeq) takeovers = it } }
         scope.launch {
-            runCatching { client.call<TargetsResp>("/api/desktop/targets") }.getOrNull()?.let { d ->
+            coroutineScope {
+                val tailcatDef = async { runCatching { client.call<TailcatStatus>("/api/tailcat") }.getOrNull() }
+                val hostTsDef = async { runCatching { client.call<HostTailscaleStatus>("/api/tailscale") }.getOrNull() }
+                val updateDef = async { runCatching { client.call<UpdateStatus>("/api/update") }.getOrNull() }
+                val tc = tailcatDef.await()
+                val hts = hostTsDef.await()
+                val upd = updateDef.await()
                 if (seq == connSeq) {
-                    desktopTargets = d.targets.orEmpty()
-                    d.activeTarget?.let { activeDesktopTarget = it }
+                    Snapshot.withMutableSnapshot {
+                        if (tc != null) tailcat = tc
+                        if (hts != null) hostTailscale = hts
+                        if (upd != null) updateStatus = upd
+                    }
                 }
             }
         }
-        scope.launch { runCatching { client.call<QuestionsResp>("/api/questions") }.getOrNull()?.items?.let { if (seq == connSeq) questions = it } }
-        scope.launch { runCatching { client.call<SecretsResp>("/api/secrets") }.getOrNull()?.items?.let { if (seq == connSeq) secrets = it } }
-        scope.launch { runCatching { client.call<ApprovalsResp>("/api/approvals") }.getOrNull()?.items?.let { if (seq == connSeq) approvals = it } }
-        scope.launch { runCatching { client.call<UpdateStatus>("/api/update") }.getOrNull()?.let { if (seq == connSeq) updateStatus = it } }
         scope.launch { if (seq == connSeq) refreshLANJoinRequests() }
         startStream(url, tok)
     } catch (err: Throwable) {

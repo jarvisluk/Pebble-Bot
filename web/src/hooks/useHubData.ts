@@ -136,6 +136,8 @@ export function useHubData(opts: UseHubDataOpts) {
   const cacheScopeRef = useRef<string>('');
   const hydratedBotsRef = useRef<Set<string>>(new Set());
   const syncedBotsRef = useRef<Set<string>>(new Set());
+  const syncedTasksBotsRef = useRef<Set<string>>(new Set());
+  const syncedRipplesBotsRef = useRef<Set<string>>(new Set());
   const etagMapRef = useRef<Map<string, string>>(new Map());
   const persistTimersRef = useRef<Map<string, number>>(new Map());
 
@@ -156,6 +158,8 @@ export function useHubData(opts: UseHubDataOpts) {
 
   const invalidateSyncedBots = useCallback(() => {
     syncedBotsRef.current.clear();
+    syncedTasksBotsRef.current.clear();
+    syncedRipplesBotsRef.current.clear();
   }, []);
 
   const persistBotCacheImmediate = useCallback(
@@ -407,27 +411,49 @@ export function useHubData(opts: UseHubDataOpts) {
     ]
   );
 
-  const loadBotTasks = useCallback(async (id: string) => {
-    if (!id) return;
-    const seq = (taskLoadSeqRef.current[id] || 0) + 1;
-    taskLoadSeqRef.current[id] = seq;
-    try {
-      const list = await fetchBotTasks(id, { limit: 50 });
-      if (taskLoadSeqRef.current[id] !== seq) return;
-      setTasksMap((prev) => ({ ...prev, [id]: list }));
-    } catch {}
-  }, []);
+  const loadBotTasks = useCallback(
+    async (id: string, opts?: { force?: boolean }) => {
+      if (!id) return;
+      if (!opts?.force && sseOnlineRef?.current && syncedTasksBotsRef.current.has(id)) {
+        return;
+      }
+      const seq = (taskLoadSeqRef.current[id] || 0) + 1;
+      taskLoadSeqRef.current[id] = seq;
+      const sseOnlineAtStart = Boolean(sseOnlineRef?.current);
+      const sseGenAtStart = sseGenRef?.current ?? 0;
+      try {
+        const list = await fetchBotTasks(id, { limit: 50 });
+        if (taskLoadSeqRef.current[id] !== seq) return;
+        if (sseOnlineAtStart && sseOnlineRef?.current && (sseGenRef?.current ?? 0) === sseGenAtStart) {
+          syncedTasksBotsRef.current.add(id);
+        }
+        setTasksMap((prev) => ({ ...prev, [id]: list }));
+      } catch {}
+    },
+    [setTasksMap, sseGenRef, sseOnlineRef]
+  );
 
-  const loadBotRipples = useCallback(async (id: string) => {
-    if (!id) return;
-    const seq = (rippleLoadSeqRef.current[id] || 0) + 1;
-    rippleLoadSeqRef.current[id] = seq;
-    try {
-      const list = await fetchBotRipples(id, { limit: 30 });
-      if (rippleLoadSeqRef.current[id] !== seq) return;
-      setRipplesMap((prev) => ({ ...prev, [id]: list }));
-    } catch {}
-  }, []);
+  const loadBotRipples = useCallback(
+    async (id: string, opts?: { force?: boolean }) => {
+      if (!id) return;
+      if (!opts?.force && sseOnlineRef?.current && syncedRipplesBotsRef.current.has(id)) {
+        return;
+      }
+      const seq = (rippleLoadSeqRef.current[id] || 0) + 1;
+      rippleLoadSeqRef.current[id] = seq;
+      const sseOnlineAtStart = Boolean(sseOnlineRef?.current);
+      const sseGenAtStart = sseGenRef?.current ?? 0;
+      try {
+        const list = await fetchBotRipples(id, { limit: 30 });
+        if (rippleLoadSeqRef.current[id] !== seq) return;
+        if (sseOnlineAtStart && sseOnlineRef?.current && (sseGenRef?.current ?? 0) === sseGenAtStart) {
+          syncedRipplesBotsRef.current.add(id);
+        }
+        setRipplesMap((prev) => ({ ...prev, [id]: list }));
+      } catch {}
+    },
+    [setRipplesMap, sseGenRef, sseOnlineRef]
+  );
 
   const refreshNodes = useCallback(async () => {
     try {
@@ -446,6 +472,8 @@ export function useHubData(opts: UseHubDataOpts) {
       clearAllPersistTimers();
       hydratedBotsRef.current.clear();
       syncedBotsRef.current.clear();
+      syncedTasksBotsRef.current.clear();
+      syncedRipplesBotsRef.current.clear();
       etagMapRef.current.clear();
       setMsgsMap({});
       setLastMap({});
@@ -453,6 +481,8 @@ export function useHubData(opts: UseHubDataOpts) {
       if (lastMapRef) lastMapRef.current = {};
     } else {
       syncedBotsRef.current.clear();
+      syncedTasksBotsRef.current.clear();
+      syncedRipplesBotsRef.current.clear();
     }
     cacheScopeRef.current = nextScope;
 
@@ -562,11 +592,11 @@ export function useHubData(opts: UseHubDataOpts) {
       }
       setActiveBotId(nextActive);
     }
-    if (nextActive) {
+      if (nextActive) {
       await Promise.all([
         loadMessages(nextActive, true, { force: true }),
-        loadBotTasks(nextActive),
-        loadBotRipples(nextActive),
+        loadBotTasks(nextActive, { force: true }),
+        loadBotRipples(nextActive, { force: true }),
       ]);
     }
     await Promise.all(
@@ -636,8 +666,8 @@ export function useHubData(opts: UseHubDataOpts) {
                 });
               } catch {}
             })(),
-            loadBotTasks(b.id),
-            loadBotRipples(b.id),
+            loadBotTasks(b.id, { force: true }),
+            loadBotRipples(b.id, { force: true }),
           ]);
         })
     );
@@ -817,6 +847,8 @@ export function useHubData(opts: UseHubDataOpts) {
       clearPersistTimer(id);
       hydratedBotsRef.current.delete(id);
       syncedBotsRef.current.delete(id);
+      syncedTasksBotsRef.current.delete(id);
+      syncedRipplesBotsRef.current.delete(id);
       etagMapRef.current.delete(id);
       if (cacheScopeRef.current) {
         void chatHistoryCache.deleteBot(cacheScopeRef.current, id);

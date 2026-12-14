@@ -55,13 +55,17 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -261,21 +265,112 @@ internal fun findLiveTurnInsertIndex(
     return idx
 }
 
+@Immutable
 internal sealed interface TimelineEntry {
     val id: String
     val createdAt: String?
+    val showStamp: Boolean
+    val stampText: String
+    val switchedSide: Boolean
 
-    data class Message(val msg: ChatMessage) : TimelineEntry {
+    @Immutable
+    data class Message(
+        val msg: ChatMessage,
+        override val showStamp: Boolean = false,
+        override val stampText: String = "",
+        override val switchedSide: Boolean = false,
+    ) : TimelineEntry {
         override val id: String get() = msg.id
         override val createdAt: String? get() = msg.createdAt
     }
 
+    @Immutable
     data class Collab(
         override val id: String,
         val peerId: String,
         val items: List<ChatMessage>,
         override val createdAt: String?,
+        override val showStamp: Boolean = false,
+        override val stampText: String = "",
+        override val switchedSide: Boolean = false,
     ) : TimelineEntry
+}
+
+internal fun buildTimelineEntries(
+    messages: List<ChatMessage>,
+    showContextStats: Boolean,
+): List<TimelineEntry> {
+    val raw = ArrayList<TimelineEntry>(messages.size)
+    for (m in orderMessagesForDisplay(messages)) {
+        if (m.role == "context_rotation" && !showContextStats && m.rotation?.reason != "auto_compact") continue
+        if (m.role == "bot_out" || m.role == "bot_in") {
+            val rawPeer = if (m.role == "bot_out") m.to.orEmpty() else m.from.orEmpty()
+            val peerId = rawPeer.removePrefix("bot:")
+            val lastEntry = raw.lastOrNull()
+            if (lastEntry is TimelineEntry.Collab && lastEntry.peerId == peerId) {
+                raw[raw.lastIndex] = lastEntry.copy(items = lastEntry.items + m)
+            } else {
+                raw.add(TimelineEntry.Collab("collab_${m.id}", peerId, listOf(m), m.createdAt))
+            }
+        } else {
+            raw.add(TimelineEntry.Message(m))
+        }
+    }
+    if (raw.isEmpty()) return raw
+    val out = ArrayList<TimelineEntry>(raw.size)
+    var prevEntry: TimelineEntry? = null
+    for (entry in raw) {
+        val showStamp = shouldShowStamp(entry.createdAt, prevEntry?.createdAt)
+        val stampText = if (showStamp) formatStamp(entry.createdAt) else ""
+        val switchedSide = !showStamp && prevEntry != null && run {
+            val a = timelineEntrySide(prevEntry)
+            val b = timelineEntrySide(entry)
+            a != TimelineSide.NEUTRAL && b != TimelineSide.NEUTRAL && a != b
+        }
+        val annotated = when (entry) {
+            is TimelineEntry.Message -> entry.copy(
+                showStamp = showStamp,
+                stampText = stampText,
+                switchedSide = switchedSide,
+            )
+            is TimelineEntry.Collab -> entry.copy(
+                showStamp = showStamp,
+                stampText = stampText,
+                switchedSide = switchedSide,
+            )
+        }
+        out.add(annotated)
+        prevEntry = annotated
+    }
+    return out
+}
+
+@Immutable
+private data class LiveTurnAnchor(
+    val turnId: String,
+    val sessionId: String?,
+    val turn: Int?,
+    val startedAt: Long,
+)
+
+private fun timelineEntryContentType(entry: TimelineEntry): String = when (entry) {
+    is TimelineEntry.Collab -> "collab"
+    is TimelineEntry.Message -> "msg_${entry.msg.role}"
+}
+
+@Composable
+private fun LiveTurnSlot(
+    store: PebbleStore,
+    botId: String,
+    inSidebar: Boolean,
+) {
+    val liveTurn = store.liveTurns[botId] ?: return
+    LiveTurnCard(
+        store = store,
+        liveTurn = liveTurn,
+        inSidebar = inSidebar,
+        expandKey = liveTurn.turnId.ifEmpty { "live_$botId" },
+    )
 }
 
 @Composable
@@ -318,8 +413,11 @@ internal fun ChatMessageList(
             }
         }
     }
-    val trailingLiveTasks = store.tasks[botId].orEmpty().filter { tk ->
-        tk.rippleId.isNullOrBlank() && isSubBotLive(tk.status) && tk.id !in stageTaskIds
+    val botTasks = store.tasks[botId].orEmpty()
+    val trailingLiveTasks = remember(botTasks, stageTaskIds) {
+        botTasks.filter { tk ->
+            tk.rippleId.isNullOrBlank() && isSubBotLive(tk.status) && tk.id !in stageTaskIds
+        }
     }
     val queuedItems = bot?.queuedItems.orEmpty()
     val queuedCount = bot?.queued ?: 0
@@ -341,12 +439,19 @@ internal fun ChatMessageList(
         }
     val hPad = chatHorizontalPadding(compact = compact, inDesktopSidebar = inDesktopSidebar)
 
-    val currentLive = if (bot?.compacting == true) null else store.liveTurns[botId]
+    val isCompacting = bot?.compacting == true
+    val liveAnchor by remember(store, botId, isCompacting) {
+        derivedStateOf {
+            if (isCompacting) {
+                null
+            } else {
+                store.liveTurns[botId]?.let { LiveTurnAnchor(it.turnId, it.sessionId, it.turn, it.startedAt) }
+            }
+        }
+    }
     var departingInterim by remember(botId) { mutableStateOf<DepartingInterimSnapshot?>(null) }
     var heldFinalMsgId by remember(botId) { mutableStateOf<String?>(null) }
-    var cachedLive by remember(botId) { mutableStateOf<ai.pebble.android.data.LiveTurn?>(null) }
-    var cachedMsgCount by remember(botId) { mutableStateOf(0) }
-    var cachedLastAssistantId by remember(botId) { mutableStateOf<String?>(null) }
+    val latestTimelineEntries by rememberUpdatedState(timelineEntries)
 
     LaunchedEffect(botId, departingInterim?.key) {
         val snapKey = departingInterim?.key ?: return@LaunchedEffect
@@ -357,61 +462,108 @@ internal fun ChatMessageList(
         }
     }
 
-    LaunchedEffect(botId, currentLive, bot?.compacting) {
-        if (currentLive != null) {
-            departingInterim = null
-            heldFinalMsgId = null
-            if (cachedLive?.turnId != currentLive.turnId) {
-                cachedMsgCount = timelineEntries.size
-                cachedLastAssistantId = timelineEntries.lastOrNull {
-                    (it as? TimelineEntry.Message)?.msg?.role == "assistant"
-                }?.let { (it as TimelineEntry.Message).msg.id }
-            }
-            cachedLive = currentLive
-        } else if (cachedLive != null) {
-            val prev = cachedLive!!
-            val prevText = prev.interimText.orEmpty().trim()
-            if (prevText.isNotEmpty() && bot?.compacting != true) {
-                var matchedFinalId: String? = null
-                for (i in timelineEntries.lastIndex downTo 0) {
-                    val m = (timelineEntries[i] as? TimelineEntry.Message)?.msg ?: continue
-                    if (m.role == "system" || m.role == "context_rotation") break
-                    if (m.role == "assistant") {
-                        if (m.id == cachedLastAssistantId) break
-                        val sameTurn = prev.turn != null && prev.turn > 0 && m.turn == prev.turn &&
-                            (prev.sessionId.isNullOrEmpty() || m.sessionId == prev.sessionId)
-                        val newlyAdded = i >= cachedMsgCount &&
-                            (prev.sessionId.isNullOrEmpty() || m.sessionId.isNullOrEmpty() || m.sessionId == prev.sessionId)
-                        if (sameTurn || newlyAdded) {
-                            matchedFinalId = m.id
+    LaunchedEffect(botId, isCompacting) {
+        var cachedLive: ai.pebble.android.data.LiveTurn? = null
+        var cachedMsgCount = 0
+        var cachedLastAssistantId: String? = null
+        snapshotFlow { if (isCompacting) null else store.liveTurns[botId] }.collect { currentLive ->
+            val entries = latestTimelineEntries
+            if (currentLive != null) {
+                departingInterim = null
+                heldFinalMsgId = null
+                if (cachedLive?.turnId != currentLive.turnId) {
+                    cachedMsgCount = entries.size
+                    cachedLastAssistantId = entries.lastOrNull {
+                        (it as? TimelineEntry.Message)?.msg?.role == "assistant"
+                    }?.let { (it as TimelineEntry.Message).msg.id }
+                }
+                cachedLive = currentLive
+            } else if (cachedLive != null) {
+                val prev = cachedLive!!
+                val prevText = prev.interimText.orEmpty().trim()
+                if (prevText.isNotEmpty() && !isCompacting) {
+                    var matchedFinalId: String? = null
+                    for (i in entries.lastIndex downTo 0) {
+                        val m = (entries[i] as? TimelineEntry.Message)?.msg ?: continue
+                        if (m.role == "system" || m.role == "context_rotation") break
+                        if (m.role == "assistant") {
+                            if (m.id == cachedLastAssistantId) break
+                            val sameTurn = prev.turn != null && prev.turn > 0 && m.turn == prev.turn &&
+                                (prev.sessionId.isNullOrEmpty() || m.sessionId == prev.sessionId)
+                            val newlyAdded = i >= cachedMsgCount &&
+                                (prev.sessionId.isNullOrEmpty() || m.sessionId.isNullOrEmpty() || m.sessionId == prev.sessionId)
+                            if (sameTurn || newlyAdded) {
+                                matchedFinalId = m.id
+                            }
+                            break
                         }
-                        break
+                    }
+                    if (prev.interimKind == "prose" && matchedFinalId != null) {
+                        heldFinalMsgId = null
+                        departingInterim = null
+                    } else {
+                        heldFinalMsgId = matchedFinalId
+                        val lt = prev.lastTool.orEmpty()
+                        departingInterim = DepartingInterimSnapshot(
+                            key = "${prev.turnId}_${UUID.randomUUID()}",
+                            kind = prev.interimKind.orEmpty().ifEmpty { "prose" },
+                            text = prevText,
+                            plan = prev.plan,
+                            shimmer = if (lt.isNotEmpty()) {
+                                store.t("callingTool", mapOf("tool" to lt))
+                            } else {
+                                store.t("thinking")
+                            },
+                            sessionId = prev.sessionId,
+                            turn = prev.turn,
+                            startedAt = prev.startedAt,
+                        )
                     }
                 }
-                if (prev.interimKind == "prose" && matchedFinalId != null) {
-                    heldFinalMsgId = null
-                    departingInterim = null
-                } else {
-                    heldFinalMsgId = matchedFinalId
-                    val lt = prev.lastTool.orEmpty()
-                    departingInterim = DepartingInterimSnapshot(
-                        key = "${prev.turnId}_${UUID.randomUUID()}",
-                        kind = prev.interimKind.orEmpty().ifEmpty { "prose" },
-                        text = prevText,
-                        plan = prev.plan,
-                        shimmer = if (lt.isNotEmpty()) {
-                            store.t("callingTool", mapOf("tool" to lt))
-                        } else {
-                            store.t("thinking")
-                        },
-                        sessionId = prev.sessionId,
-                        turn = prev.turn,
-                        startedAt = prev.startedAt,
-                    )
-                }
+                cachedLive = null
             }
-            cachedLive = null
         }
+    }
+
+    val visibleEntries = remember(timelineEntries, heldFinalMsgId, departingInterim != null) {
+        val heldId = heldFinalMsgId
+        if (heldId == null || departingInterim == null) {
+            timelineEntries
+        } else {
+            timelineEntries.filterNot { entry ->
+                entry is TimelineEntry.Message &&
+                    entry.msg.role == "assistant" &&
+                    heldId == entry.msg.id
+            }
+        }
+    }
+    val hasInlineLive = liveAnchor != null && !isCompacting
+    val hasInlineDeparting = !hasInlineLive && departingInterim != null && !isCompacting
+    val hasInlineFallbackBusy = !hasInlineLive && !hasInlineDeparting && !isCompacting && bot?.isBusy == true
+    val liveInsertIdx = remember(visibleEntries, hasInlineLive, hasInlineDeparting, liveAnchor, departingInterim) {
+        when {
+            hasInlineLive -> findLiveTurnInsertIndex(
+                entries = visibleEntries,
+                sessionId = liveAnchor!!.sessionId,
+                turn = liveAnchor!!.turn,
+                queuedCount = 0,
+                liveStartedAtMs = liveAnchor!!.startedAt,
+            )
+            hasInlineDeparting -> findLiveTurnInsertIndex(
+                entries = visibleEntries,
+                sessionId = departingInterim!!.sessionId,
+                turn = departingInterim!!.turn,
+                queuedCount = 0,
+                liveStartedAtMs = departingInterim!!.startedAt,
+            )
+            else -> visibleEntries.size
+        }
+    }
+    val entriesBeforeLive = remember(visibleEntries, liveInsertIdx) {
+        if (liveInsertIdx < visibleEntries.size) visibleEntries.subList(0, liveInsertIdx) else visibleEntries
+    }
+    val entriesAfterLive = remember(visibleEntries, liveInsertIdx) {
+        if (liveInsertIdx < visibleEntries.size) visibleEntries.subList(liveInsertIdx, visibleEntries.size) else emptyList()
     }
 
     LazyColumn(
@@ -427,7 +579,7 @@ internal fun ChatMessageList(
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         if (messagesIsEmpty) {
-            item(key = "empty_state") {
+            item(key = "empty_state", contentType = "empty_state") {
                 if (isSyncingMessages) {
                     Column(
                         modifier = Modifier
@@ -487,62 +639,22 @@ internal fun ChatMessageList(
             }
         }
 
-        val visibleEntries = timelineEntries.filterNot { entry ->
-            entry is TimelineEntry.Message &&
-                entry.msg.role == "assistant" &&
-                heldFinalMsgId == entry.msg.id &&
-                departingInterim != null
-        }
-        val hasInlineLive = currentLive != null && bot?.compacting != true
-        val hasInlineDeparting = !hasInlineLive && departingInterim != null && bot?.compacting != true
-        val hasInlineFallbackBusy = !hasInlineLive && !hasInlineDeparting && bot?.compacting != true && bot?.isBusy == true
-        val liveInsertIdx = when {
-            hasInlineLive -> findLiveTurnInsertIndex(
-                entries = visibleEntries,
-                sessionId = currentLive!!.sessionId,
-                turn = currentLive.turn,
-                queuedCount = 0,
-                liveStartedAtMs = currentLive.startedAt,
-            )
-            hasInlineDeparting -> findLiveTurnInsertIndex(
-                entries = visibleEntries,
-                sessionId = departingInterim!!.sessionId,
-                turn = departingInterim!!.turn,
-                queuedCount = 0,
-                liveStartedAtMs = departingInterim!!.startedAt,
-            )
-            else -> visibleEntries.size
-        }
-        val entriesBeforeLive = if (liveInsertIdx < visibleEntries.size) {
-            visibleEntries.subList(0, liveInsertIdx)
-        } else {
-            visibleEntries
-        }
-        val entriesAfterLive = if (liveInsertIdx < visibleEntries.size) {
-            visibleEntries.subList(liveInsertIdx, visibleEntries.size)
-        } else {
-            emptyList()
-        }
-
-        itemsIndexed(entriesBeforeLive, key = { _, e -> e.id }) { i, entry ->
-            val prevEntry = if (i > 0) visibleEntries[i - 1] else null
-            val showStamp = shouldShowStamp(entry.createdAt, prevEntry?.createdAt)
-            val switchedSide = !showStamp && prevEntry != null && run {
-                val a = timelineEntrySide(prevEntry)
-                val b = timelineEntrySide(entry)
-                a != TimelineSide.NEUTRAL && b != TimelineSide.NEUTRAL && a != b
-            }
+        itemsIndexed(
+            items = entriesBeforeLive,
+            key = { _, e -> e.id },
+            contentType = { _, e -> timelineEntryContentType(e) },
+        ) { _, entry ->
             Column(
                 modifier = Modifier
                     .widthIn(max = ChatThreadMaxWidth)
                     .fillMaxWidth()
-                    .padding(top = if (switchedSide) 6.dp else 0.dp)
+                    .padding(top = if (entry.switchedSide) 6.dp else 0.dp)
                     .searchFlash(entry.id),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                if (showStamp) {
+                if (entry.showStamp) {
                     Text(
-                        text = formatStamp(entry.createdAt),
+                        text = entry.stampText.ifEmpty { formatStamp(entry.createdAt) },
                         color = p.mute,
                         fontSize = PebbleFont.secondary,
                         textAlign = TextAlign.Center,
@@ -609,7 +721,7 @@ internal fun ChatMessageList(
         }
 
         if (hasInlineLive && liveInsertIdx < visibleEntries.size) {
-            item(key = "busy_indicator") {
+            item(key = "busy_indicator", contentType = "live_turn") {
                 Box(
                     modifier = Modifier
                         .widthIn(max = ChatThreadMaxWidth)
@@ -617,17 +729,16 @@ internal fun ChatMessageList(
                         .padding(vertical = 4.dp),
                     contentAlignment = Alignment.CenterStart,
                 ) {
-                    LiveTurnCard(
+                    LiveTurnSlot(
                         store = store,
-                        liveTurn = currentLive!!,
+                        botId = botId,
                         inSidebar = inDesktopSidebar,
-                        expandKey = currentLive.turnId.ifEmpty { "live_$botId" },
                     )
                 }
             }
         } else if (hasInlineDeparting && liveInsertIdx < visibleEntries.size) {
             val snap = departingInterim!!
-            item(key = "departing_${snap.key}") {
+            item(key = "departing_${snap.key}", contentType = "departing_interim") {
                 Box(
                     modifier = Modifier
                         .widthIn(max = ChatThreadMaxWidth)
@@ -652,7 +763,7 @@ internal fun ChatMessageList(
                 }
             }
         } else if (hasInlineFallbackBusy && liveInsertIdx < visibleEntries.size) {
-            item(key = "busy_indicator") {
+            item(key = "busy_indicator", contentType = "busy_fallback") {
                 Row(
                     modifier = Modifier
                         .widthIn(max = ChatThreadMaxWidth)
@@ -684,26 +795,22 @@ internal fun ChatMessageList(
         }
 
         if (entriesAfterLive.isNotEmpty()) {
-            itemsIndexed(entriesAfterLive, key = { _, e -> e.id }) { offset, entry ->
-                val globalIdx = liveInsertIdx + offset
-                val prevEntry = if (globalIdx > 0) visibleEntries[globalIdx - 1] else null
-                val showStamp = shouldShowStamp(entry.createdAt, prevEntry?.createdAt)
-                val switchedSide = !showStamp && prevEntry != null && run {
-                    val a = timelineEntrySide(prevEntry)
-                    val b = timelineEntrySide(entry)
-                    a != TimelineSide.NEUTRAL && b != TimelineSide.NEUTRAL && a != b
-                }
+            itemsIndexed(
+                items = entriesAfterLive,
+                key = { _, e -> e.id },
+                contentType = { _, e -> timelineEntryContentType(e) },
+            ) { _, entry ->
                 Column(
                     modifier = Modifier
                         .widthIn(max = ChatThreadMaxWidth)
                         .fillMaxWidth()
-                        .padding(top = if (switchedSide) 6.dp else 0.dp)
+                        .padding(top = if (entry.switchedSide) 6.dp else 0.dp)
                         .searchFlash(entry.id),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    if (showStamp) {
+                    if (entry.showStamp) {
                         Text(
-                            text = formatStamp(entry.createdAt),
+                            text = entry.stampText.ifEmpty { formatStamp(entry.createdAt) },
                             color = p.mute,
                             fontSize = PebbleFont.secondary,
                             textAlign = TextAlign.Center,
@@ -771,8 +878,8 @@ internal fun ChatMessageList(
             }
         }
 
-        if (bot?.compacting == true) {
-            item(key = "compacting_indicator") {
+        if (isCompacting) {
+            item(key = "compacting_indicator", contentType = "compacting") {
                 Row(
                     modifier = Modifier
                         .widthIn(max = ChatThreadMaxWidth)
@@ -785,8 +892,8 @@ internal fun ChatMessageList(
                         id = botId,
                         size = 24.dp,
                         index = index,
-                        avatar = bot.avatar,
-                        color = bot.color,
+                        avatar = bot?.avatar,
+                        color = bot?.color,
                         busy = true,
                     )
                     Text(
@@ -796,9 +903,9 @@ internal fun ChatMessageList(
                     )
                 }
             }
-        } else if (currentLive != null) {
+        } else if (liveAnchor != null) {
             if (liveInsertIdx >= visibleEntries.size) {
-                item(key = "busy_indicator") {
+                item(key = "busy_indicator", contentType = "live_turn") {
                     Box(
                         modifier = Modifier
                             .widthIn(max = ChatThreadMaxWidth)
@@ -806,11 +913,10 @@ internal fun ChatMessageList(
                             .padding(vertical = 4.dp),
                         contentAlignment = Alignment.CenterStart,
                     ) {
-                        LiveTurnCard(
+                        LiveTurnSlot(
                             store = store,
-                            liveTurn = currentLive,
+                            botId = botId,
                             inSidebar = inDesktopSidebar,
-                            expandKey = currentLive.turnId.ifEmpty { "live_$botId" },
                         )
                     }
                 }
@@ -818,7 +924,7 @@ internal fun ChatMessageList(
         } else if (departingInterim != null) {
             if (liveInsertIdx >= visibleEntries.size) {
                 val snap = departingInterim!!
-                item(key = "departing_${snap.key}") {
+                item(key = "departing_${snap.key}", contentType = "departing_interim") {
                     Box(
                         modifier = Modifier
                             .widthIn(max = ChatThreadMaxWidth)
@@ -844,7 +950,7 @@ internal fun ChatMessageList(
                 }
             }
         } else if (bot?.isBusy == true && liveInsertIdx >= visibleEntries.size) {
-            item(key = "busy_indicator") {
+            item(key = "busy_indicator", contentType = "busy_fallback") {
                 Row(
                     modifier = Modifier
                         .widthIn(max = ChatThreadMaxWidth)
@@ -876,7 +982,7 @@ internal fun ChatMessageList(
         }
 
         trailingLiveTasks.forEach { tk ->
-            item(key = "live_task_${tk.id}") {
+            item(key = "live_task_${tk.id}", contentType = "live_task") {
                 Box(
                     modifier = Modifier.widthIn(max = ChatThreadMaxWidth).fillMaxWidth(),
                     contentAlignment = Alignment.CenterStart,
@@ -893,7 +999,7 @@ internal fun ChatMessageList(
         }
 
         botApprovals.forEach { apr ->
-            item(key = "apr_${apr.id}") {
+            item(key = "apr_${apr.id}", contentType = "approval") {
                 Box(modifier = Modifier.widthIn(max = ChatThreadMaxWidth).fillMaxWidth()) {
                     ApprovalCardView(store = store, approval = apr, pal = pal)
                 }
@@ -901,7 +1007,7 @@ internal fun ChatMessageList(
         }
 
         botQuestions.forEach { q ->
-            item(key = "q_${q.id}") {
+            item(key = "q_${q.id}", contentType = "question") {
                 Box(modifier = Modifier.widthIn(max = ChatThreadMaxWidth).fillMaxWidth()) {
                     QuestionCardView(store = store, question = q, pal = pal)
                 }
@@ -909,7 +1015,7 @@ internal fun ChatMessageList(
         }
 
         botSecrets.forEach { sec ->
-            item(key = "sec_${sec.id}") {
+            item(key = "sec_${sec.id}", contentType = "secret") {
                 Box(modifier = Modifier.widthIn(max = ChatThreadMaxWidth).fillMaxWidth()) {
                     SecretRequestCardView(
                         store = store,
@@ -923,7 +1029,7 @@ internal fun ChatMessageList(
         }
 
         if (revealedQueue.hasVisible) {
-            item(key = "queued_bubbles") {
+            item(key = "queued_bubbles", contentType = "queued") {
                 Box(modifier = Modifier.widthIn(max = ChatThreadMaxWidth).fillMaxWidth()) {
                     QueuedTray(
                         store = store,
@@ -946,7 +1052,7 @@ internal fun ChatMessageList(
         }
 
         if (sendErr.isNotEmpty()) {
-            item(key = "send_err") {
+            item(key = "send_err", contentType = "send_err") {
                 Box(modifier = Modifier.widthIn(max = ChatThreadMaxWidth).fillMaxWidth()) {
                     StatusTextBanner(text = sendErr, error = true)
                 }
@@ -954,7 +1060,7 @@ internal fun ChatMessageList(
         }
 
         if (showSyncIndicator && !messagesIsEmpty) {
-            item(key = "sync_indicator") {
+            item(key = "sync_indicator", contentType = "sync_indicator") {
                 Row(
                     modifier = Modifier
                         .widthIn(max = ChatThreadMaxWidth)
@@ -978,7 +1084,7 @@ internal fun ChatMessageList(
             }
         }
 
-        item(key = "bottom_pad") {
+        item(key = "bottom_pad", contentType = "spacer") {
             Spacer(Modifier.height(4.dp))
         }
     }

@@ -1,5 +1,6 @@
 package ai.pebble.android.ui.theme
 
+import android.provider.Settings
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.MaterialExpressiveTheme
@@ -9,9 +10,16 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -19,6 +27,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlin.math.roundToInt
 
 const val PEBBLE_COLOR_HEX = "#7aaa98"
@@ -244,6 +255,8 @@ data class PebblePalette(
 }
 
 val LocalPalette = staticCompositionLocalOf { PebblePalette.of(false) }
+val LocalReduceMotion = staticCompositionLocalOf { false }
+val LocalIsLifecycleStarted = compositionLocalOf { true }
 
 object PebbleDimens {
     val gap = 8.dp
@@ -294,66 +307,90 @@ fun PebbleTheme(
     dark: Boolean,
     content: @Composable () -> Unit,
 ) {
-    val pal = PebblePalette.of(dark)
-    val colorScheme = if (dark) {
-        darkColorScheme(
-            primary = pal.accent,
-            onPrimary = pal.onAccent,
-            primaryContainer = pal.accentSoft,
-            onPrimaryContainer = pal.text,
-            secondary = pal.text2,
-            onSecondary = pal.card,
-            secondaryContainer = pal.s1,
-            onSecondaryContainer = pal.text,
-            background = pal.page,
-            onBackground = pal.text,
-            surface = pal.card,
-            onSurface = pal.text,
-            surfaceVariant = pal.s1,
-            onSurfaceVariant = pal.text2,
-            surfaceContainerLowest = pal.page,
-            surfaceContainerLow = pal.card,
-            surfaceContainer = pal.card,
-            surfaceContainerHigh = pal.s1,
-            surfaceContainerHighest = pal.s2,
-            outline = pal.s2,
-            outlineVariant = pal.s2,
-            error = pal.danger,
-            onError = Color.White,
-            errorContainer = pal.pink,
-            onErrorContainer = pal.pinkInk,
-        )
-    } else {
-        lightColorScheme(
-            primary = pal.accent,
-            onPrimary = pal.onAccent,
-            primaryContainer = pal.accentSoft,
-            onPrimaryContainer = pal.text,
-            secondary = pal.text2,
-            onSecondary = pal.card,
-            secondaryContainer = pal.s1,
-            onSecondaryContainer = pal.text,
-            background = pal.page,
-            onBackground = pal.text,
-            surface = pal.card,
-            onSurface = pal.text,
-            surfaceVariant = pal.s1,
-            onSurfaceVariant = pal.text2,
-            surfaceContainerLowest = pal.page,
-            surfaceContainerLow = pal.card,
-            surfaceContainer = pal.card,
-            surfaceContainerHigh = pal.s1,
-            surfaceContainerHighest = pal.s2,
-            outline = pal.s2,
-            outlineVariant = pal.s2,
-            error = pal.danger,
-            onError = Color.White,
-            errorContainer = pal.pink,
-            onErrorContainer = pal.pinkInk,
-        )
+    val context = LocalContext.current
+    val reduceMotion = remember(context) {
+        runCatching {
+            Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) <= 0f
+        }.getOrDefault(false)
+    }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var isLifecycleStarted by remember(lifecycleOwner) {
+        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
+    }
+    DisposableEffect(lifecycleOwner) {
+        val obs = LifecycleEventObserver { _, _ ->
+            isLifecycleStarted = lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+        }
+        lifecycleOwner.lifecycle.addObserver(obs)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
     }
 
-    CompositionLocalProvider(LocalPalette provides pal) {
+    val pal = remember(dark) { PebblePalette.of(dark) }
+    val colorScheme = remember(dark, pal) {
+        if (dark) {
+            darkColorScheme(
+                primary = pal.accent,
+                onPrimary = pal.onAccent,
+                primaryContainer = pal.accentSoft,
+                onPrimaryContainer = pal.text,
+                secondary = pal.text2,
+                onSecondary = pal.card,
+                secondaryContainer = pal.s1,
+                onSecondaryContainer = pal.text,
+                background = pal.page,
+                onBackground = pal.text,
+                surface = pal.card,
+                onSurface = pal.text,
+                surfaceVariant = pal.s1,
+                onSurfaceVariant = pal.text2,
+                surfaceContainerLowest = pal.page,
+                surfaceContainerLow = pal.card,
+                surfaceContainer = pal.card,
+                surfaceContainerHigh = pal.s1,
+                surfaceContainerHighest = pal.s2,
+                outline = pal.s2,
+                outlineVariant = pal.s2,
+                error = pal.danger,
+                onError = Color.White,
+                errorContainer = pal.pink,
+                onErrorContainer = pal.pinkInk,
+            )
+        } else {
+            lightColorScheme(
+                primary = pal.accent,
+                onPrimary = pal.onAccent,
+                primaryContainer = pal.accentSoft,
+                onPrimaryContainer = pal.text,
+                secondary = pal.text2,
+                onSecondary = pal.card,
+                secondaryContainer = pal.s1,
+                onSecondaryContainer = pal.text,
+                background = pal.page,
+                onBackground = pal.text,
+                surface = pal.card,
+                onSurface = pal.text,
+                surfaceVariant = pal.s1,
+                onSurfaceVariant = pal.text2,
+                surfaceContainerLowest = pal.page,
+                surfaceContainerLow = pal.card,
+                surfaceContainer = pal.card,
+                surfaceContainerHigh = pal.s1,
+                surfaceContainerHighest = pal.s2,
+                outline = pal.s2,
+                outlineVariant = pal.s2,
+                error = pal.danger,
+                onError = Color.White,
+                errorContainer = pal.pink,
+                onErrorContainer = pal.pinkInk,
+            )
+        }
+    }
+
+    CompositionLocalProvider(
+        LocalPalette provides pal,
+        LocalReduceMotion provides reduceMotion,
+        LocalIsLifecycleStarted provides isLifecycleStarted,
+    ) {
         MaterialExpressiveTheme(
             colorScheme = colorScheme,
             motionScheme = MotionScheme.expressive(),

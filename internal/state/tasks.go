@@ -789,6 +789,117 @@ func (s *Store) ListBotTaskEventsFiltered(taskID string, afterSeq int64, limit i
 	return out, rows.Err()
 }
 
+func decodeBotTaskEventPayload(payloadJSON string) any {
+	if payloadJSON == "" || payloadJSON == "{}" || payloadJSON == "null" {
+		return nil
+	}
+	var decoded any
+	if json.Unmarshal([]byte(payloadJSON), &decoded) == nil {
+		return decoded
+	}
+	return payloadJSON
+}
+
+func (s *Store) GetLatestBotTaskEventByType(taskID, eventType string) (BotTaskEvent, bool, error) {
+	if s == nil || s.reader() == nil {
+		return BotTaskEvent{}, false, nil
+	}
+	id := strings.TrimSpace(taskID)
+	et := strings.TrimSpace(eventType)
+	if id == "" || et == "" {
+		return BotTaskEvent{}, false, nil
+	}
+	var (
+		ev          BotTaskEvent
+		payloadJSON string
+	)
+	err := s.reader().QueryRow(`
+		SELECT seq, task_id, bot_id, event_type, payload_json, created_at
+		FROM bot_task_events
+		WHERE task_id = ? AND event_type = ?
+		ORDER BY seq DESC
+		LIMIT 1
+	`, id, et).Scan(&ev.Seq, &ev.TaskID, &ev.BotID, &ev.EventType, &payloadJSON, &ev.CreatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return BotTaskEvent{}, false, nil
+	}
+	if err != nil {
+		return BotTaskEvent{}, false, err
+	}
+	ev.Payload = decodeBotTaskEventPayload(payloadJSON)
+	return ev, true, nil
+}
+
+func (s *Store) GetLatestBotTaskEventsByType(taskIDs []string, eventType string) (map[string]BotTaskEvent, error) {
+	out := make(map[string]BotTaskEvent)
+	if s == nil || s.reader() == nil || len(taskIDs) == 0 {
+		return out, nil
+	}
+	et := strings.TrimSpace(eventType)
+	if et == "" {
+		return out, nil
+	}
+	unique := make([]string, 0, len(taskIDs))
+	seen := make(map[string]struct{}, len(taskIDs))
+	for _, raw := range taskIDs {
+		id := strings.TrimSpace(raw)
+		if id == "" {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		unique = append(unique, id)
+	}
+	if len(unique) == 0 {
+		return out, nil
+	}
+
+	const chunkSize = 500
+	for start := 0; start < len(unique); start += chunkSize {
+		end := min(start+chunkSize, len(unique))
+		chunk := unique[start:end]
+		placeholders := strings.TrimSuffix(strings.Repeat("?,", len(chunk)), ",")
+		args := make([]any, 0, len(chunk)+1)
+		args = append(args, et)
+		for _, id := range chunk {
+			args = append(args, id)
+		}
+		rows, err := s.reader().Query(`
+			SELECT e.seq, e.task_id, e.bot_id, e.event_type, e.payload_json, e.created_at
+			FROM bot_task_events e
+			INNER JOIN (
+				SELECT task_id, MAX(seq) AS max_seq
+				FROM bot_task_events
+				WHERE event_type = ? AND task_id IN (`+placeholders+`)
+				GROUP BY task_id
+			) latest ON e.seq = latest.max_seq
+		`, args...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var (
+				ev          BotTaskEvent
+				payloadJSON string
+			)
+			if err := rows.Scan(&ev.Seq, &ev.TaskID, &ev.BotID, &ev.EventType, &payloadJSON, &ev.CreatedAt); err != nil {
+				_ = rows.Close()
+				return nil, err
+			}
+			ev.Payload = decodeBotTaskEventPayload(payloadJSON)
+			out[ev.TaskID] = ev
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		_ = rows.Close()
+	}
+	return out, nil
+}
+
 func (s *Store) LatestBotTaskMessageEventSeq(taskID string) (int64, error) {
 	if s == nil || s.reader() == nil {
 		return 0, nil

@@ -5,16 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"sync/atomic"
 	"time"
 )
-
-const messageSelectColsNoTS = `
-  msg_uid, session_id, bot_id, turn, role, sender, recipient,
-  text, media_json, stage_json, card_json, tools_json, duration_ms, cost_usd,
-  input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
-  context_tokens, first_step_context_tokens, cache_hit_rate, rotation_json, client_msg_id, origin_host,
-  steered, bot_read_at
-`
 
 const messageSelectCols = `
   msg_uid, session_id, bot_id, turn, role, sender, recipient,
@@ -24,12 +17,69 @@ const messageSelectCols = `
   steered, bot_read_at, created_at
 `
 
-const messageNormCreatedAtSQL = `CASE
-  WHEN LENGTH(created_at) = 30 AND SUBSTR(created_at, 20, 1) = '.' AND SUBSTR(created_at, 30, 1) = 'Z' THEN created_at
-  WHEN LENGTH(created_at) = 20 AND SUBSTR(created_at, 20, 1) = 'Z' THEN SUBSTR(created_at, 1, 19) || '.000000000Z'
-  WHEN LENGTH(created_at) > 20 AND SUBSTR(created_at, 20, 1) = '.' AND SUBSTR(created_at, -1, 1) = 'Z' THEN SUBSTR(RTRIM(created_at, 'Z') || '000000000', 1, 29) || 'Z'
-  ELSE COALESCE(SUBSTR(RTRIM(strftime('%Y-%m-%dT%H:%M:%fZ', created_at), 'Z') || '000000000', 1, 29) || 'Z', created_at)
-END`
+func (s *Store) botMsgCounter(botID string, create bool) *atomic.Uint64 {
+	if s == nil {
+		return nil
+	}
+	s.msgVerMu.RLock()
+	c := s.msgVers[botID]
+	s.msgVerMu.RUnlock()
+	if c != nil || !create {
+		return c
+	}
+	s.msgVerMu.Lock()
+	if s.msgVers == nil {
+		s.msgVers = make(map[string]*atomic.Uint64)
+	}
+	c = s.msgVers[botID]
+	if c == nil {
+		c = &atomic.Uint64{}
+		s.msgVers[botID] = c
+	}
+	s.msgVerMu.Unlock()
+	return c
+}
+
+func (s *Store) bumpBotMessageVersion(botID string) {
+	if s == nil {
+		return
+	}
+	botID = strings.TrimSpace(botID)
+	if botID == "" {
+		s.msgGlobalVer.Add(1)
+		return
+	}
+	s.botMsgCounter(botID, true).Add(1)
+}
+
+func (s *Store) BotMessageVersion(botID string) (string, uint64) {
+	if s == nil {
+		return "", 0
+	}
+	var perBot uint64
+	if c := s.botMsgCounter(strings.TrimSpace(botID), false); c != nil {
+		perBot = c.Load()
+	}
+	return s.msgVerEpoch, perBot + s.msgGlobalVer.Load()
+}
+
+func (s *Store) HasAnyConversation() bool {
+	if s == nil || s.reader() == nil {
+		return false
+	}
+	var exists int
+	err := s.reader().QueryRow(`
+		SELECT EXISTS(SELECT 1 FROM messages WHERE role != 'internal' LIMIT 1)
+		    OR EXISTS(SELECT 1 FROM sessions WHERE turn_count > 0 OR status != 'active' LIMIT 1)
+	`).Scan(&exists)
+	return err == nil && exists != 0
+}
+
+func reverseChatMessages(msgs []ChatMessage) {
+	for i, j := 0, len(msgs)-1; i < j; i, j = i+1, j-1 {
+		msgs[i], msgs[j] = msgs[j], msgs[i]
+	}
+}
 
 type MessageTurnMeta struct {
 	Tools            []string
@@ -121,6 +171,7 @@ func (s *Store) AppendMessage(msg ChatMessage) (ChatMessage, error) {
 	if err := tx.Commit(); err != nil {
 		return msg, err
 	}
+	s.bumpBotMessageVersion(msg.BotID)
 	return msg, nil
 }
 
@@ -134,8 +185,8 @@ func (s *Store) ReassignMessageSession(msgID, sessionID string, turn int) error 
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	var text, createdAt string
-	err = tx.QueryRow(`SELECT text, created_at FROM messages WHERE msg_uid = ? LIMIT 1`, msgID).Scan(&text, &createdAt)
+	var botID, text, createdAt string
+	err = tx.QueryRow(`SELECT bot_id, text, created_at FROM messages WHERE msg_uid = ? LIMIT 1`, msgID).Scan(&botID, &text, &createdAt)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
@@ -153,7 +204,11 @@ func (s *Store) ReassignMessageSession(msgID, sessionID string, turn int) error 
 			WHERE id = ?
 		`, summary, createdAt, sessionID)
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.bumpBotMessageVersion(botID)
+	return nil
 }
 
 func (s *Store) UpdateMessageMeta(msgID string, tools []string, durationMs int64, costUSD float64, inTok, outTok int, cacheToks ...int) (ChatMessage, bool, error) {
@@ -207,6 +262,7 @@ func (s *Store) UpdateMessageMeta(msgID string, tools []string, durationMs int64
 		}
 		return ChatMessage{}, false, err
 	}
+	s.bumpBotMessageVersion(msg.BotID)
 	return msg, true, nil
 }
 
@@ -256,6 +312,7 @@ func (s *Store) UpdateMessageTurnMeta(msgID string, meta MessageTurnMeta) (ChatM
 		}
 		return ChatMessage{}, false, err
 	}
+	s.bumpBotMessageVersion(msg.BotID)
 	return msg, true, nil
 }
 
@@ -286,6 +343,7 @@ func (s *Store) UpdateMessageRotation(msgUID string, rec ContextRotationRecord) 
 		}
 		return ChatMessage{}, false, err
 	}
+	s.bumpBotMessageVersion(msg.BotID)
 	return msg, true, nil
 }
 
@@ -331,6 +389,7 @@ func (s *Store) UpdateMessageCard(msgUID string, card ChatCard) (ChatMessage, bo
 		}
 		return ChatMessage{}, false, err
 	}
+	s.bumpBotMessageVersion(msg.BotID)
 	return msg, true, nil
 }
 
@@ -359,6 +418,7 @@ func (s *Store) MarkMessagesBotRead(msgUIDs []string, readAt string) ([]ChatMess
 		if n, _ := res.RowsAffected(); n > 0 {
 			row := s.db.QueryRow(`SELECT `+messageSelectCols+` FROM messages WHERE msg_uid = ? LIMIT 1`, id)
 			if m, err := scanMessageRow(row); err == nil {
+				s.bumpBotMessageVersion(m.BotID)
 				updated = append(updated, m)
 			}
 		}
@@ -380,7 +440,7 @@ func (s *Store) RecentContextMessagesBefore(botID string, limit int, beforeMsgUI
 	)
 	if beforeMsgUID != "" {
 		_ = s.reader().QueryRow(
-			`SELECT id, `+messageNormCreatedAtSQL+` FROM messages WHERE msg_uid = ? LIMIT 1`,
+			`SELECT id, created_at FROM messages WHERE msg_uid = ? LIMIT 1`,
 			beforeMsgUID,
 		).Scan(&beforeRowID, &beforeCreatedAt)
 	}
@@ -392,75 +452,29 @@ func (s *Store) RecentContextMessagesBefore(botID string, limit int, beforeMsgUI
 	if beforeRowID > 0 {
 		rows, err = s.reader().Query(`
 			SELECT `+messageSelectCols+`
-			FROM (
-				SELECT `+messageSelectCols+`, id AS _row_id
-				FROM (
-					SELECT id, `+messageSelectColsNoTS+`, `+messageNormCreatedAtSQL+` AS created_at
-					FROM messages
-					WHERE bot_id = ?
-					  AND role IN ('user', 'assistant', 'agent_reply', 'bot_in', 'bot_out')
-					  AND sender NOT LIKE 'routine:%'
-					  AND TRIM(text) != ''
-				) norm
-				WHERE created_at < ? OR (created_at = ? AND id < ?)
-				ORDER BY created_at DESC, id DESC
-				LIMIT ?
-			) sub
-			ORDER BY created_at ASC, _row_id ASC
+			FROM messages
+			WHERE bot_id = ?
+			  AND role != 'internal'
+			  AND role IN ('user', 'assistant', 'agent_reply', 'bot_in', 'bot_out')
+			  AND sender NOT LIKE 'routine:%'
+			  AND TRIM(text) != ''
+			  AND (created_at < ? OR (created_at = ? AND id < ?))
+			ORDER BY created_at DESC, id DESC
+			LIMIT ?
 		`, botID, beforeCreatedAt, beforeCreatedAt, beforeRowID, limit)
 	} else {
 		rows, err = s.reader().Query(`
 			SELECT `+messageSelectCols+`
-			FROM (
-				SELECT `+messageSelectCols+`, id AS _row_id
-				FROM (
-					SELECT id, `+messageSelectColsNoTS+`, `+messageNormCreatedAtSQL+` AS created_at
-					FROM messages
-					WHERE bot_id = ?
-					  AND role IN ('user', 'assistant', 'agent_reply', 'bot_in', 'bot_out')
-					  AND sender NOT LIKE 'routine:%'
-					  AND TRIM(text) != ''
-				) norm
-				ORDER BY created_at DESC, id DESC
-				LIMIT ?
-			) sub
-			ORDER BY created_at ASC, _row_id ASC
-		`, botID, limit)
-	}
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	out := []ChatMessage{}
-	for rows.Next() {
-		m, err := scanMessageRow(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, m)
-	}
-	return out, rows.Err()
-}
-
-func (s *Store) ListMessages(botID string, limit int) ([]ChatMessage, error) {
-	if limit <= 0 {
-		limit = 200
-	}
-	rows, err := s.reader().Query(`
-		SELECT `+messageSelectCols+`
-		FROM (
-			SELECT `+messageSelectCols+`, id AS _row_id
-			FROM (
-				SELECT id, `+messageSelectColsNoTS+`, `+messageNormCreatedAtSQL+` AS created_at
-				FROM messages
-				WHERE bot_id = ? AND role != 'internal'
-			) norm
+			FROM messages
+			WHERE bot_id = ?
+			  AND role != 'internal'
+			  AND role IN ('user', 'assistant', 'agent_reply', 'bot_in', 'bot_out')
+			  AND sender NOT LIKE 'routine:%'
+			  AND TRIM(text) != ''
 			ORDER BY created_at DESC, id DESC
 			LIMIT ?
-		) sub
-		ORDER BY created_at ASC, _row_id ASC
-	`, botID, limit)
+		`, botID, limit)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -477,6 +491,38 @@ func (s *Store) ListMessages(botID string, limit int) ([]ChatMessage, error) {
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
+	reverseChatMessages(out)
+	return out, nil
+}
+
+func (s *Store) ListMessages(botID string, limit int) ([]ChatMessage, error) {
+	if limit <= 0 {
+		limit = 200
+	}
+	rows, err := s.reader().Query(`
+		SELECT `+messageSelectCols+`
+		FROM messages
+		WHERE bot_id = ? AND role != 'internal'
+		ORDER BY created_at DESC, id DESC
+		LIMIT ?
+	`, botID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]ChatMessage, 0, min(limit, 256))
+	for rows.Next() {
+		m, err := scanMessageRow(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, m)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	reverseChatMessages(out)
 	return reorderRotationDividers(out), nil
 }
 
@@ -508,17 +554,10 @@ func (s *Store) ListCollabMessages(botID, peerID string, limit int) ([]ChatMessa
 	peerTag := "bot:" + peerID
 	rows, err := s.reader().Query(`
 		SELECT `+messageSelectCols+`
-		FROM (
-			SELECT `+messageSelectCols+`, id AS _row_id
-			FROM (
-				SELECT id, `+messageSelectColsNoTS+`, `+messageNormCreatedAtSQL+` AS created_at
-				FROM messages
-				WHERE bot_id = ? AND role IN ('bot_out', 'bot_in') AND (sender = ? OR recipient = ?)
-			) norm
-			ORDER BY created_at DESC, id DESC
-			LIMIT ?
-		) sub
-		ORDER BY created_at ASC, _row_id ASC
+		FROM messages
+		WHERE bot_id = ? AND role != 'internal' AND role IN ('bot_out', 'bot_in') AND (sender = ? OR recipient = ?)
+		ORDER BY created_at DESC, id DESC
+		LIMIT ?
 	`, botID, peerTag, peerTag, limit)
 	if err != nil {
 		return nil, err
@@ -533,5 +572,9 @@ func (s *Store) ListCollabMessages(botID, peerID string, limit int) ([]ChatMessa
 		}
 		out = append(out, m)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	reverseChatMessages(out)
+	return out, nil
 }

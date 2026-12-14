@@ -542,13 +542,13 @@ extension HubStore {
 
     func syncTaskLiveState(_ task: BotTask) {
         if !task.isActive || task.status != "running" {
-            taskTools.removeValue(forKey: task.id)
-            taskStreamText.removeValue(forKey: task.id)
+            setTaskTool(task.id, nil)
+            setTaskStreamText(task.id, nil)
             return
         }
         if let live = task.liveText, !live.isEmpty,
            live.count > (taskStreamText[task.id]?.count ?? 0) {
-            taskStreamText[task.id] = live
+            setTaskStreamText(task.id, live)
         }
     }
 
@@ -562,8 +562,8 @@ extension HubStore {
             let prevStatus = list[idx].status
             list[idx] = merged
             if prevStatus != "running" && merged.status == "running" {
-                taskStreamText[merged.id] = merged.liveText ?? ""
-                taskTools.removeValue(forKey: merged.id)
+                setTaskStreamText(merged.id, merged.liveText ?? "")
+                setTaskTool(merged.id, nil)
             }
         } else {
             list.insert(merged, at: 0)
@@ -654,7 +654,7 @@ extension HubStore {
             let maxIn = incoming.map(\.seq).max() ?? 0
             let extraLive = (taskEvents[taskId] ?? []).filter { $0.seq > maxIn }
             if extraLive.isEmpty {
-                taskEvents[taskId] = incoming
+                setTaskEvents(taskId, incoming)
             } else {
                 var merged = incoming
                 let seen = Set(merged.map(\.seq))
@@ -662,7 +662,7 @@ extension HubStore {
                     merged.append(ev)
                 }
                 merged.sort { $0.seq < $1.seq }
-                taskEvents[taskId] = merged
+                setTaskEvents(taskId, merged)
             }
             return taskEvents[taskId] ?? []
         }
@@ -673,7 +673,7 @@ extension HubStore {
                 existing.append(ev)
             }
             existing.sort { $0.seq < $1.seq }
-            taskEvents[taskId] = existing
+            setTaskEvents(taskId, existing)
         }
         return taskEvents[taskId] ?? []
     }
