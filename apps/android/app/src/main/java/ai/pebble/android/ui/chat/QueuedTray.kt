@@ -21,6 +21,8 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -47,9 +49,90 @@ import ai.pebble.android.ui.theme.BotAccent
 import ai.pebble.android.ui.theme.LocalPalette
 import ai.pebble.android.ui.theme.PebbleFont
 import ai.pebble.android.ui.theme.PebbleIcons
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 private const val MAX_COLLAPSED_QUEUE = 3
+internal const val QUEUE_REVEAL_DELAY_MS = 180L
+
+internal data class RevealedQueueState(
+    val items: List<QueuedItem>,
+    val showSummaryOnly: Boolean,
+    val queueHeld: Boolean,
+    val queuedCount: Int,
+) {
+    val hasVisible: Boolean
+        get() = queueHeld || items.isNotEmpty() || showSummaryOnly
+}
+
+@Composable
+internal fun rememberRevealedQueueState(
+    items: List<QueuedItem>,
+    queuedCount: Int,
+    queueHeld: Boolean,
+    delayMs: Long = QUEUE_REVEAL_DELAY_MS,
+): RevealedQueueState {
+    val scope = rememberCoroutineScope()
+    var revealedIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
+    var summaryRevealed by remember { mutableStateOf(false) }
+    val itemJobs = remember { mutableMapOf<Long, Job>() }
+    val itemIds = items.map { it.id }
+
+    LaunchedEffect(itemIds, queueHeld) {
+        val activeIds = itemIds.toSet()
+        val iter = itemJobs.entries.iterator()
+        while (iter.hasNext()) {
+            val (id, job) = iter.next()
+            if (id !in activeIds || queueHeld) {
+                job.cancel()
+                iter.remove()
+            }
+        }
+        val pruned = revealedIds.filterTo(mutableSetOf()) { it in activeIds }
+        if (queueHeld) {
+            pruned.addAll(activeIds)
+        }
+        if (pruned != revealedIds) {
+            revealedIds = pruned
+        }
+        if (!queueHeld) {
+            for (id in itemIds) {
+                if (id in revealedIds || itemJobs.containsKey(id)) continue
+                itemJobs[id] = scope.launch {
+                    delay(delayMs)
+                    itemJobs.remove(id)
+                    revealedIds = revealedIds + id
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(queueHeld, items.isEmpty(), queuedCount) {
+        if (queueHeld || items.isNotEmpty() || queuedCount <= 0) {
+            summaryRevealed = false
+            return@LaunchedEffect
+        }
+        delay(delayMs)
+        summaryRevealed = true
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            itemJobs.values.forEach { it.cancel() }
+            itemJobs.clear()
+        }
+    }
+
+    val shownItems = if (queueHeld) items else items.filter { it.id in revealedIds }
+    val showSummaryOnly = items.isEmpty() && (queueHeld || (queuedCount > 0 && summaryRevealed))
+    return RevealedQueueState(
+        items = shownItems,
+        showSummaryOnly = showSummaryOnly,
+        queueHeld = queueHeld,
+        queuedCount = queuedCount,
+    )
+}
 
 private fun Modifier.dashedBorder(
     color: Color,
@@ -107,6 +190,7 @@ internal fun QueuedTray(
     onEditItem: (suspend (Long, String) -> Unit)?,
     onDeleteItem: (suspend (Long) -> Unit)?,
     onError: (String) -> Unit,
+    revealedOverride: RevealedQueueState? = null,
 ) {
     val p = LocalPalette.current
     val scope = rememberCoroutineScope()
@@ -116,11 +200,17 @@ internal fun QueuedTray(
     var busyId by remember { mutableStateOf<Long?>(null) }
     var resuming by remember { mutableStateOf(false) }
 
-    val count = if (items.isNotEmpty()) items.size else queuedCount
-    if (count <= 0 && !queueHeld) return
+    val revealed = revealedOverride ?: rememberRevealedQueueState(
+        items = items,
+        queuedCount = queuedCount,
+        queueHeld = queueHeld,
+    )
+    if (!revealed.hasVisible) return
 
-    val visible = if (expanded) items else items.take(MAX_COLLAPSED_QUEUE)
-    val hiddenCount = (items.size - visible.size).coerceAtLeast(0)
+    val shownItems = revealed.items
+    val count = if (shownItems.isNotEmpty()) shownItems.size else queuedCount
+    val visible = if (expanded) shownItems else shownItems.take(MAX_COLLAPSED_QUEUE)
+    val hiddenCount = (shownItems.size - visible.size).coerceAtLeast(0)
 
     Column(
         modifier = Modifier
@@ -129,7 +219,7 @@ internal fun QueuedTray(
             .testTag("chat.composer.queueTray"),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        if (items.isEmpty() || queueHeld || items.size > MAX_COLLAPSED_QUEUE) {
+        if (shownItems.isEmpty() || queueHeld || shownItems.size > MAX_COLLAPSED_QUEUE) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -165,7 +255,7 @@ internal fun QueuedTray(
                     )
                 }
                 Spacer(modifier = Modifier.weight(1f))
-                if (items.size > MAX_COLLAPSED_QUEUE) {
+                if (shownItems.size > MAX_COLLAPSED_QUEUE) {
                     TextButton(
                         onClick = { expanded = !expanded },
                         contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),

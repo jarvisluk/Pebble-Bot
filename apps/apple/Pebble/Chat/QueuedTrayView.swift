@@ -1,4 +1,78 @@
+import Observation
 import SwiftUI
+
+@MainActor
+@Observable
+final class QueuedRevealController {
+    private(set) var revealedIds: Set<Int64> = []
+    private(set) var summaryRevealed = false
+    @ObservationIgnored private var itemTasks: [Int64: Task<Void, Never>] = [:]
+    @ObservationIgnored private var summaryTask: Task<Void, Never>? = nil
+    @ObservationIgnored private let delayNs: UInt64
+
+    init(delayNs: UInt64 = 180_000_000) {
+        self.delayNs = delayNs
+    }
+
+    func sync(itemIds: [Int64], queuedCount: Int, queueHeld: Bool) {
+        let activeIds = Set(itemIds)
+        for (id, task) in itemTasks where !activeIds.contains(id) || queueHeld {
+            task.cancel()
+            itemTasks.removeValue(forKey: id)
+        }
+
+        var nextRevealed = revealedIds.intersection(activeIds)
+        if queueHeld {
+            nextRevealed.formUnion(activeIds)
+        }
+        if nextRevealed != revealedIds {
+            revealedIds = nextRevealed
+        }
+
+        if !queueHeld {
+            for id in itemIds where !revealedIds.contains(id) && itemTasks[id] == nil {
+                let delay = delayNs
+                itemTasks[id] = Task { [weak self] in
+                    try? await Task.sleep(nanoseconds: delay)
+                    guard !Task.isCancelled, let self else { return }
+                    self.itemTasks.removeValue(forKey: id)
+                    self.revealedIds.insert(id)
+                }
+            }
+        }
+
+        if queueHeld || !itemIds.isEmpty || queuedCount <= 0 {
+            summaryTask?.cancel()
+            summaryTask = nil
+            if summaryRevealed {
+                summaryRevealed = false
+            }
+        } else if !summaryRevealed && summaryTask == nil {
+            let delay = delayNs
+            summaryTask = Task { [weak self] in
+                try? await Task.sleep(nanoseconds: delay)
+                guard !Task.isCancelled, let self else { return }
+                self.summaryTask = nil
+                self.summaryRevealed = true
+            }
+        }
+    }
+
+    func reset() {
+        for task in itemTasks.values {
+            task.cancel()
+        }
+        itemTasks.removeAll()
+        summaryTask?.cancel()
+        summaryTask = nil
+        if !revealedIds.isEmpty {
+            revealedIds.removeAll()
+        }
+        if summaryRevealed {
+            summaryRevealed = false
+        }
+    }
+}
 
 struct QueuedTrayView: View {
     @Environment(HubStore.self) private var hub
@@ -25,6 +99,7 @@ struct QueuedTrayView: View {
     @State private var editDraft = ""
     @State private var busyId: Int64? = nil
     @State private var resuming = false
+    @State private var reveal = QueuedRevealController()
 
     private let maxCollapsed = 3
 
@@ -58,32 +133,61 @@ struct QueuedTrayView: View {
     }
 
     var body: some View {
-        let count = items.isEmpty ? queuedCount : items.count
-        if count > 0 || queueHeld {
-            VStack(alignment: .leading, spacing: 6) {
-                if items.isEmpty || queueHeld || items.count > maxCollapsed {
-                    heldOrSummaryBar(count: count)
-                }
+        let rawCount = items.isEmpty ? queuedCount : items.count
+        if rawCount > 0 || queueHeld {
+            let shownItems = queueHeld ? items : items.filter { reveal.revealedIds.contains($0.id) }
+            let showSummaryOnly = items.isEmpty && (queueHeld || (queuedCount > 0 && reveal.summaryRevealed))
+            let hasVisible = queueHeld || !shownItems.isEmpty || showSummaryOnly
+            let itemIds = items.map(\.id)
 
-                if !items.isEmpty {
-                    let visible = expanded ? items : Array(items.prefix(maxCollapsed))
-                    ForEach(visible) { item in
-                        if subBotStyle {
-                            subBotRowView(item)
-                        } else {
-                            chatBubbleRowView(item)
+            Group {
+                if hasVisible {
+                    let count = shownItems.isEmpty ? queuedCount : shownItems.count
+                    VStack(alignment: .leading, spacing: 6) {
+                        if shownItems.isEmpty || queueHeld || shownItems.count > maxCollapsed {
+                            heldOrSummaryBar(shownItems: shownItems, count: count)
+                        }
+
+                        if !shownItems.isEmpty {
+                            let visible = expanded ? shownItems : Array(shownItems.prefix(maxCollapsed))
+                            ForEach(visible) { item in
+                                if subBotStyle {
+                                    subBotRowView(item)
+                                } else {
+                                    chatBubbleRowView(item)
+                                }
+                            }
                         }
                     }
+                    .padding(.top, 4)
+                    .accessibilityIdentifier("chat.composer.queueTray")
+                } else {
+                    Color.clear
+                        .frame(width: 0, height: 0)
+                        .accessibilityHidden(true)
                 }
             }
-            .padding(.top, 4)
-            .accessibilityIdentifier("chat.composer.queueTray")
+            .onAppear {
+                reveal.sync(itemIds: itemIds, queuedCount: queuedCount, queueHeld: queueHeld)
+            }
+            .onChange(of: itemIds) { _, nextIds in
+                reveal.sync(itemIds: nextIds, queuedCount: queuedCount, queueHeld: queueHeld)
+            }
+            .onChange(of: queuedCount) { _, nextCount in
+                reveal.sync(itemIds: itemIds, queuedCount: nextCount, queueHeld: queueHeld)
+            }
+            .onChange(of: queueHeld) { _, nextHeld in
+                reveal.sync(itemIds: itemIds, queuedCount: queuedCount, queueHeld: nextHeld)
+            }
+            .onDisappear {
+                reveal.reset()
+            }
         }
     }
 
     @ViewBuilder
-    private func heldOrSummaryBar(count: Int) -> some View {
-        let hiddenCount = max(0, items.count - (expanded ? items.count : min(items.count, maxCollapsed)))
+    private func heldOrSummaryBar(shownItems: [QueuedItem], count: Int) -> some View {
+        let hiddenCount = max(0, shownItems.count - (expanded ? shownItems.count : min(shownItems.count, maxCollapsed)))
         HStack(spacing: 8) {
             HStack(spacing: 6) {
                 Circle()
@@ -104,7 +208,7 @@ struct QueuedTrayView: View {
 
             Spacer(minLength: 4)
 
-            if items.count > maxCollapsed {
+            if shownItems.count > maxCollapsed {
                 Button(expanded ? hub.t("queueCollapse") : hub.t("queueShowMore", ["n": hiddenCount])) {
                     expanded.toggle()
                 }

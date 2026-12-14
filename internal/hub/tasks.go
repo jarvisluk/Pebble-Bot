@@ -1355,6 +1355,13 @@ func (h *Hub) SendToTaskWithReceipt(ctx context.Context, taskID, message string,
 		_, _ = h.store.AppendBotTaskEvent(latest.ID, latest.BotID, state.TaskEventStatus, map[string]any{
 			"status": state.TaskStatusQueued,
 		})
+		if userEv.Seq > 0 {
+			h.broadcast(Event{
+				Type:    "task_event",
+				BotID:   latest.BotID,
+				Payload: userEv,
+			})
+		}
 		h.notifyDrainState()
 		h.hydrateTaskLiveState(&latest)
 		h.broadcast(Event{

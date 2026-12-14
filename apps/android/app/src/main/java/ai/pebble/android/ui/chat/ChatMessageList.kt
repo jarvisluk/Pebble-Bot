@@ -324,6 +324,11 @@ internal fun ChatMessageList(
     val queuedItems = bot?.queuedItems.orEmpty()
     val queuedCount = bot?.queued ?: 0
     val queueHeld = bot?.queueHeld == true
+    val revealedQueue = rememberRevealedQueueState(
+        items = queuedItems,
+        queuedCount = queuedCount,
+        queueHeld = queueHeld,
+    )
     val hasQueued = queuedItems.isNotEmpty() || queuedCount > 0 || queueHeld
     val messagesIsEmpty = isEmptyMessages && trailingLiveTasks.isEmpty() && !hasQueued
     val highlightColor = p.sel
@@ -917,7 +922,7 @@ internal fun ChatMessageList(
             }
         }
 
-        if (hasQueued) {
+        if (revealedQueue.hasVisible) {
             item(key = "queued_bubbles") {
                 Box(modifier = Modifier.widthIn(max = ChatThreadMaxWidth).fillMaxWidth()) {
                     QueuedTray(
@@ -934,6 +939,7 @@ internal fun ChatMessageList(
                         onEditItem = { itemId, text -> store.updateBotQueueItem(botId, itemId, text) },
                         onDeleteItem = { itemId -> store.deleteBotQueueItem(botId, itemId) },
                         onError = onQueueError,
+                        revealedOverride = revealedQueue,
                     )
                 }
             }

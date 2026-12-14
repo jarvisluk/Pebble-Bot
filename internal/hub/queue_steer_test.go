@@ -818,3 +818,169 @@ func TestDesktopTaskFailedClearsQueuedDeliveries(t *testing.T) {
 		t.Fatalf("expected failed desktop task pending deliveries cleared, got %d", len(pending))
 	}
 }
+
+func TestFastStartBotNeverEmitsQueuedStatus(t *testing.T) {
+	t.Parallel()
+	started := make(chan string, 4)
+	release := make(chan struct{})
+	runner := &steerTestHarness{
+		kind:          "fake-faststart-no-flicker",
+		supportsSteer: false,
+		startedCh:     started,
+		releaseCh:     release,
+	}
+
+	h, _ := newQueueSteerTestHub(t, runner, DeliveryModeQueue)
+	subID, evCh := h.Subscribe()
+	defer h.Unsubscribe(subID)
+
+	rec, err := h.SendAsyncWithReceipt("alpha", "hello fast start", SendOptions{
+		Source:       "web",
+		DeliveryMode: DeliveryModeQueue,
+	})
+	if err != nil {
+		t.Fatalf("fastStart send failed: %v", err)
+	}
+	if rec.AppliedMode != AppliedDeliveryStarted || rec.MessageID == "" {
+		t.Fatalf("expected AppliedDeliveryStarted with messageId, got %+v", rec)
+	}
+
+	statuses, err := h.Status("alpha")
+	if err != nil || len(statuses) != 1 {
+		t.Fatalf("status failed: %v %+v", err, statuses)
+	}
+	if statuses[0].Queued != 0 || len(statuses[0].QueuedItems) != 0 {
+		t.Fatalf("fastStart message leaked into immediate Status: queued=%d items=%+v", statuses[0].Queued, statuses[0].QueuedItems)
+	}
+
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for fastStart turn start")
+	}
+
+	drainEvents := func() []Event {
+		var out []Event
+		for {
+			select {
+			case ev := <-evCh:
+				out = append(out, ev)
+			default:
+				return out
+			}
+		}
+	}
+	for _, ev := range drainEvents() {
+		if ev.Type == "bot_status" && ev.BotID == "alpha" {
+			st, ok := ev.Payload.(BotStatus)
+			if !ok {
+				continue
+			}
+			if st.Queued != 0 || len(st.QueuedItems) != 0 {
+				t.Fatalf("fastStart emitted false queued bot_status: queued=%d items=%+v", st.Queued, st.QueuedItems)
+			}
+		}
+	}
+
+	rec2, err := h.SendAsyncWithReceipt("alpha", "second queued while busy", SendOptions{
+		Source:       "web",
+		DeliveryMode: DeliveryModeQueue,
+	})
+	if err != nil || rec2.AppliedMode != AppliedDeliveryQueued {
+		t.Fatalf("expected queued second message while busy, got rec=%+v err=%v", rec2, err)
+	}
+	statuses, err = h.Status("alpha")
+	if err != nil || len(statuses) != 1 || statuses[0].Queued != 1 || len(statuses[0].QueuedItems) != 1 {
+		t.Fatalf("expected 1 real queued item while busy, got %+v err=%v", statuses, err)
+	}
+
+	close(release)
+}
+
+func TestIdleWorkerTaskFollowUpNeverEmitsQueuedItem(t *testing.T) {
+	t.Parallel()
+	turn2Started := make(chan struct{})
+	releaseTurn2 := make(chan struct{})
+	var callNum int
+	var mu sync.Mutex
+	th := &taskTestHarness{
+		kind: "worker-followup-no-flicker",
+		fn: func(_ context.Context, _ harness.RunOptions) (*harness.TurnResult, error) {
+			mu.Lock()
+			callNum++
+			n := callNum
+			mu.Unlock()
+			if n == 2 {
+				close(turn2Started)
+				<-releaseTurn2
+			}
+			return &harness.TurnResult{Text: "ok"}, nil
+		},
+	}
+	h, _ := newTaskTestHub(t, th, nil)
+
+	tk, err := h.SpawnTask(context.Background(), TaskSpawnRequest{
+		BotID:          "ops",
+		Kind:           state.TaskKindWorker,
+		Title:          "Follow-up worker",
+		Prompt:         "initial task",
+		Harness:        th.Kind(),
+		PermissionMode: config.PermissionModeAuto,
+		Delivery:       state.TaskDeliverySilent,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitCondition(t, 4*time.Second, "initial worker task completed", func() bool {
+		cur, _ := h.GetTask(tk.ID)
+		return cur != nil && cur.Status == state.TaskStatusCompleted
+	})
+
+	subID, evCh := h.Subscribe()
+	defer h.Unsubscribe(subID)
+
+	updated, rec, err := h.SendToTaskWithReceipt(context.Background(), tk.ID, "follow-up message", TaskSendOptions{
+		Mode: DeliveryModeQueue,
+	})
+	if err != nil {
+		t.Fatalf("SendToTaskWithReceipt failed: %v", err)
+	}
+	if rec.AppliedMode != AppliedDeliveryStarted {
+		t.Fatalf("expected AppliedDeliveryStarted, got %+v", rec)
+	}
+	if updated.Queued != 0 || len(updated.QueuedItems) != 0 {
+		t.Fatalf("idle worker follow-up leaked into QueuedItems: queued=%d items=%+v", updated.Queued, updated.QueuedItems)
+	}
+
+	select {
+	case <-turn2Started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for follow-up worker turn")
+	}
+
+	sawTaskEvent := false
+	for {
+		select {
+		case ev := <-evCh:
+			if ev.Type == "task_event" {
+				if tev, ok := ev.Payload.(state.BotTaskEvent); ok && tev.TaskID == tk.ID && tev.EventType == state.TaskEventMessage {
+					sawTaskEvent = true
+				}
+			}
+			if ev.Type == "task_updated" {
+				if ut, ok := ev.Payload.(state.BotTask); ok && ut.ID == tk.ID {
+					if ut.Queued != 0 || len(ut.QueuedItems) != 0 {
+						t.Fatalf("idle worker follow-up emitted false queued task_updated: queued=%d items=%+v", ut.Queued, ut.QueuedItems)
+					}
+				}
+			}
+		default:
+			goto doneDrain
+		}
+	}
+doneDrain:
+	if !sawTaskEvent {
+		t.Fatal("expected immediate task_event broadcast for idle worker follow-up message")
+	}
+	close(releaseTurn2)
+}
