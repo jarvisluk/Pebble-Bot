@@ -33,6 +33,7 @@ interface MemoryTabProps {
   onSettingsUpdated: (s: SettingsData) => void;
   onReloadSettings: (fresh?: boolean) => Promise<SettingsData>;
   onLoadModels: (harness: string, force?: boolean) => Promise<string[]>;
+  onOpenModelsSettings?: () => void;
   onDirtyChange: (dirty: boolean) => void;
   saveRef: React.MutableRefObject<(() => Promise<boolean>) | null>;
   resetRef: React.MutableRefObject<(() => void) | null>;
@@ -58,6 +59,7 @@ export const MemoryTab: React.FC<MemoryTabProps> = ({
   onSettingsUpdated,
   onReloadSettings,
   onLoadModels,
+  onOpenModelsSettings,
   onDirtyChange,
   saveRef,
   resetRef,
@@ -496,6 +498,7 @@ export const MemoryTab: React.FC<MemoryTabProps> = ({
         onSettingsUpdated={onSettingsUpdated}
         onReloadSettings={onReloadSettings}
         onLoadModels={onLoadModels}
+        onOpenModelsSettings={onOpenModelsSettings}
         onRefreshAll={refreshAll}
         onConfigDirtyChange={setMemConfigDirty}
         saveConfigRef={memConfigSaveRef}

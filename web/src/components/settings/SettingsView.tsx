@@ -31,6 +31,7 @@ interface SettingsViewProps {
   viewDir: ViewDir;
   viewAnim: boolean;
   tab: SettingsTab;
+  onSelectTab?: (tab: SettingsTab) => void;
   bots: BotStatus[];
   settings: SettingsData | null;
   serverInfo: ServerInfo | null;
@@ -79,6 +80,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   viewDir,
   viewAnim,
   tab,
+  onSelectTab,
   bots,
   settings,
   serverInfo,
@@ -353,6 +355,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               onSettingsUpdated={onSettingsUpdated}
               onReloadSettings={onReloadSettings}
               onLoadModels={onLoadModels}
+              onOpenModelsSettings={onSelectTab ? () => onSelectTab('models') : undefined}
               onDirtyChange={setMemoryDirty}
               saveRef={memorySaveRef}
               resetRef={memoryResetRef}

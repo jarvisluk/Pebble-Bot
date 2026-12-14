@@ -1634,6 +1634,7 @@ export default function App() {
             viewDir={viewTx.dir}
             viewAnim={viewTx.animating}
             tab={settingsTab}
+            onSelectTab={setSettingsTab}
             bots={bots}
             settings={settings}
             serverInfo={serverInfo}

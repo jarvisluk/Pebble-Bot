@@ -1274,11 +1274,34 @@ struct TrashedBotsResp: Codable {
     var retentionDays: Int?
 }
 
+struct BackgroundModelConfig: Codable, Equatable {
+    var provider: String?
+    var harness: String?
+    var model: String?
+    var baseUrl: String?
+    var hasApiKey: Bool?
+    var apiKeyEnvRef: String?
+    var configured: Bool?
+    var effectiveLabel: String?
+    var legacyDreamModel: String?
+}
+
+struct BackgroundModelTestResp: Codable {
+    var ok: Bool
+    var provider: String?
+    var harness: String?
+    var model: String?
+    var reply: String?
+    var latencyMs: Int?
+    var error: String?
+}
+
 struct SettingsData: Codable {
     var primaryBotId: String?
     var onboarding: OnboardingInfo?
     var desktopHarness: String?
     var desktopModel: String?
+    var backgroundModel: BackgroundModelConfig? = nil
     var defaultHarness: String?
     var defaultPermissionMode: String?
     var defaultRunningSendMode: String?

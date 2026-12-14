@@ -36,7 +36,6 @@ import {
 } from '../../lib/memoryApi';
 import { LocalEmbedSection } from './LocalEmbedSection';
 import { MemoryExtrasSection } from './MemoryExtrasSection';
-import { ModelPickerField } from '../ModelPickerField';
 
 interface MemorySettingsCardProps {
   active: boolean;
@@ -51,6 +50,7 @@ interface MemorySettingsCardProps {
   onSettingsUpdated: (s: SettingsData) => void;
   onReloadSettings: (fresh?: boolean) => Promise<SettingsData>;
   onLoadModels?: (harness: string, force?: boolean) => Promise<string[]>;
+  onOpenModelsSettings?: () => void;
   onRefreshAll: () => Promise<void>;
   onConfigDirtyChange: (dirty: boolean) => void;
   saveConfigRef: React.MutableRefObject<(() => Promise<boolean>) | null>;
@@ -75,7 +75,7 @@ export const MemorySettingsCard: React.FC<MemorySettingsCardProps> = ({
   onConfirm,
   onSettingsUpdated,
   onReloadSettings,
-  onLoadModels,
+  onOpenModelsSettings,
   onRefreshAll,
   onConfigDirtyChange,
   saveConfigRef,
@@ -91,7 +91,6 @@ export const MemorySettingsCard: React.FC<MemorySettingsCardProps> = ({
   const baseCoexistence = baseCfg.coexistence === 'isolated' ? 'isolated' : 'auto';
   const baseDreamEnabled = Boolean(baseCfg.dream?.enabled);
   const baseDreamDailyAt = baseCfg.dream?.dailyAt || '03:00';
-  const baseDreamModel = (baseCfg.dream?.model || '').trim();
   const baseDreamMinMsgs =
     typeof baseCfg.dream?.minNewMessages === 'number' && baseCfg.dream.minNewMessages > 0
       ? String(baseCfg.dream.minNewMessages)
@@ -118,7 +117,6 @@ export const MemorySettingsCard: React.FC<MemorySettingsCardProps> = ({
   const [coexistence, setCoexistence] = useState<'auto' | 'isolated'>(baseCoexistence);
   const [dreamEnabled, setDreamEnabled] = useState(baseDreamEnabled);
   const [dreamDailyAt, setDreamDailyAt] = useState(baseDreamDailyAt);
-  const [dreamModel, setDreamModel] = useState(baseDreamModel);
   const [dreamMinMsgs, setDreamMinMsgs] = useState(baseDreamMinMsgs);
   const [embedMode, setEmbedMode] = useState<MemoryEmbedMode>(baseEmbedMode);
   const [embedLocalModel, setEmbedLocalModel] = useState(baseEmbedLocalModel);
@@ -245,7 +243,6 @@ export const MemorySettingsCard: React.FC<MemorySettingsCardProps> = ({
     setCoexistence(baseCoexistence);
     setDreamEnabled(baseDreamEnabled);
     setDreamDailyAt(baseDreamDailyAt);
-    setDreamModel(baseDreamModel);
     setDreamMinMsgs(baseDreamMinMsgs);
     setEmbedMode(baseEmbedMode);
     setEmbedLocalModel(baseEmbedLocalModel);
@@ -262,7 +259,6 @@ export const MemorySettingsCard: React.FC<MemorySettingsCardProps> = ({
     baseCoexistence,
     baseDreamEnabled,
     baseDreamDailyAt,
-    baseDreamModel,
     baseDreamMinMsgs,
     baseEmbedMode,
     baseEmbedLocalModel,
@@ -279,7 +275,6 @@ export const MemorySettingsCard: React.FC<MemorySettingsCardProps> = ({
       setCoexistence(baseCoexistence);
       setDreamEnabled(baseDreamEnabled);
       setDreamDailyAt(baseDreamDailyAt);
-      setDreamModel(baseDreamModel);
       setDreamMinMsgs(baseDreamMinMsgs);
       setEmbedMode(baseEmbedMode);
       setEmbedLocalModel(baseEmbedLocalModel);
@@ -296,7 +291,6 @@ export const MemorySettingsCard: React.FC<MemorySettingsCardProps> = ({
     baseCoexistence,
     baseDreamEnabled,
     baseDreamDailyAt,
-    baseDreamModel,
     baseDreamMinMsgs,
     baseEmbedMode,
     baseEmbedLocalModel,
@@ -313,7 +307,6 @@ export const MemorySettingsCard: React.FC<MemorySettingsCardProps> = ({
       (coexistence !== baseCoexistence ||
         dreamEnabled !== baseDreamEnabled ||
         dreamDailyAt.trim() !== baseDreamDailyAt ||
-        dreamModel.trim() !== baseDreamModel ||
         dreamMinMsgs.trim() !== baseDreamMinMsgs ||
         embedMode !== baseEmbedMode ||
         (embedMode === 'local' &&
@@ -382,7 +375,6 @@ export const MemorySettingsCard: React.FC<MemorySettingsCardProps> = ({
         dream: {
           enabled: dreamEnabled,
           dailyAt: dreamDailyAt.trim() || undefined,
-          model: dreamModel.trim() || undefined,
           ...(Number.isFinite(parsedMin) && parsedMin > 0 ? { minNewMessages: parsedMin } : {}),
         },
         embedding: embeddingPayload,
@@ -414,7 +406,6 @@ export const MemorySettingsCard: React.FC<MemorySettingsCardProps> = ({
     dreamDailyAt,
     dreamEnabled,
     dreamMinMsgs,
-    dreamModel,
     embedApiKey,
     embedBaseUrl,
     embedIdleSec,
@@ -728,7 +719,7 @@ export const MemorySettingsCard: React.FC<MemorySettingsCardProps> = ({
           />
         </div>
         {dreamEnabled && (
-          <div className="two">
+          <div className="set-stack">
             <div className="fld">
               <label
                 htmlFor="sMemDreamDailyAt"
@@ -745,28 +736,27 @@ export const MemorySettingsCard: React.FC<MemorySettingsCardProps> = ({
                 }}
               />
             </div>
-            <div className="fld">
-              <label
-                htmlFor="sMemDreamModel"
-                dangerouslySetInnerHTML={{ __html: t('memDreamModel') }}
-              />
-              <ModelPickerField
-                id="sMemDreamModel"
-                title={t('model')}
-                value={dreamModel}
-                onChange={(nextVal) => {
-                  if (nextVal === dreamModel) return;
-                  setDreamModel(nextVal);
-                  setTouched(true);
-                }}
-                harnesses={(settings?.harnesses || []).filter((h) => h.installed === true)}
-                defaultHarness={settings?.defaultHarness || ''}
-                models={models}
-                modelNames={modelNames}
-                lang={lang}
-                placeholder={t('memDreamModelPh')}
-                onLoadModels={onLoadModels}
-              />
+            <div className="bg-model-summary">
+              <div className="bg-model-summary-meta">
+                <span className="bg-model-summary-lbl">{t('bgModelSection')}</span>
+                <span
+                  className={`bg-model-summary-val${
+                    settings?.backgroundModel?.effectiveLabel ? '' : ' muted'
+                  }`}
+                >
+                  {settings?.backgroundModel?.effectiveLabel || t('bgModelNotConfigured')}
+                </span>
+              </div>
+              {onOpenModelsSettings && (
+                <button
+                  type="button"
+                  id="sMemOpenBgModelBtn"
+                  className="mp"
+                  onClick={onOpenModelsSettings}
+                >
+                  {t('bgModelOpenModelsSettings')}
+                </button>
+              )}
             </div>
           </div>
         )}

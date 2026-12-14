@@ -71,7 +71,6 @@ fun MemorySettingsTab(
     var cfgDisableClaudeAuto by remember { mutableStateOf(true) }
     var cfgDreamEnabled by remember { mutableStateOf(false) }
     var cfgDreamDailyAt by remember { mutableStateOf("03:00") }
-    var cfgDreamModel by remember { mutableStateOf("") }
     var cfgEmbMode by remember { mutableStateOf("off") }
     var cfgEmbLocalModel by remember { mutableStateOf("embeddinggemma-300m") }
     var cfgEmbIdleTimeoutSec by remember { mutableStateOf("300") }
@@ -112,7 +111,6 @@ fun MemorySettingsTab(
             cfgDisableClaudeAuto = cfg.disableClaudeAutoMemory ?: true
             cfgDreamEnabled = cfg.dream?.enabled ?: false
             cfgDreamDailyAt = cfg.dream?.dailyAt.orEmpty().ifBlank { "03:00" }
-            cfgDreamModel = cfg.dream?.model.orEmpty()
             cfgEmbMode = resolveEmbeddingMode(cfg.embedding)
             cfgEmbLocalModel = effectiveLocalModel(cfg)
             cfgEmbIdleTimeoutSec = effectiveIdleTimeout(cfg).toString()
@@ -143,7 +141,6 @@ fun MemorySettingsTab(
                 cfgDisableClaudeAuto != (cfg?.disableClaudeAutoMemory ?: true) ||
                 cfgDreamEnabled != (cfg?.dream?.enabled ?: false) ||
                 cfgDreamDailyAt.trim() != (cfg?.dream?.dailyAt.orEmpty().ifBlank { "03:00" }) ||
-                cfgDreamModel.trim() != cfg?.dream?.model.orEmpty().trim() ||
                 cfgEmbMode != resolveEmbeddingMode(cfg?.embedding) ||
                 cfgEmbLocalModel.trim().ifEmpty { "embeddinggemma-300m" } != effectiveLocalModel(cfg) ||
                 idleDirty ||
@@ -239,7 +236,6 @@ fun MemorySettingsTab(
             val dreamMap = mutableMapOf<String, Any?>(
                 "enabled" to cfgDreamEnabled,
                 "dailyAt" to cfgDreamDailyAt.trim().ifEmpty { "03:00" },
-                "model" to cfgDreamModel.trim(),
             )
             baseCfg?.dream?.minNewMessages?.let { dreamMap["minNewMessages"] = it }
             val enabled = cfgEmbMode != "off"
@@ -399,7 +395,6 @@ fun MemorySettingsTab(
             disableClaudeAutoMemory = cfgDisableClaudeAuto,
             dreamEnabled = cfgDreamEnabled,
             dreamDailyAt = cfgDreamDailyAt,
-            dreamModel = cfgDreamModel,
             embeddingMode = cfgEmbMode,
             embeddingIdleTimeoutSec = cfgEmbIdleTimeoutSec,
             embeddingMirrorUrl = cfgEmbMirrorUrl,
@@ -413,7 +408,7 @@ fun MemorySettingsTab(
             onDisableClaudeAutoChange = { cfgDisableClaudeAuto = it; cfgTouched = true; onSaved("") },
             onDreamEnabledChange = { cfgDreamEnabled = it; cfgTouched = true; onSaved("") },
             onDreamDailyAtChange = { cfgDreamDailyAt = it; cfgTouched = true; onSaved("") },
-            onDreamModelChange = { cfgDreamModel = it; cfgTouched = true; onSaved("") },
+            onOpenModelsSettings = { router.requestSelectSettingsTab(SettingsTab.MODELS) },
             onEmbeddingModeChange = { nextMode ->
                 cfgEmbMode = nextMode
                 cfgTouched = true

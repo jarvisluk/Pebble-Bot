@@ -147,6 +147,16 @@ func Load(projectRoot, explicitPath string) (*HubConfig, string, error) {
 	}
 	cfg.DesktopHarness = strings.TrimSpace(cfg.DesktopHarness)
 	cfg.DesktopModel = strings.TrimSpace(expandEnv(cfg.DesktopModel))
+	if cfg.BackgroundModel != nil {
+		if err := ValidateBackgroundModelConfig(cfg.BackgroundModel); err != nil {
+			return nil, cfgPath, err
+		}
+		cfg.BackgroundModel.Provider = cfg.BackgroundModel.EffectiveProvider()
+		cfg.BackgroundModel.Harness = strings.TrimSpace(cfg.BackgroundModel.Harness)
+		cfg.BackgroundModel.Model = strings.TrimSpace(expandEnv(cfg.BackgroundModel.Model))
+		cfg.BackgroundModel.BaseURL = strings.TrimSpace(expandEnv(cfg.BackgroundModel.BaseURL))
+		cfg.BackgroundModel.APIKey = strings.TrimSpace(expandEnv(cfg.BackgroundModel.APIKey))
+	}
 	cfg.OpenCodeServerURL = expandEnv(cfg.OpenCodeServerURL)
 	cfg.HTTP.WebhookSecret = expandEnv(cfg.HTTP.WebhookSecret)
 	cfg.HTTP.APIToken = expandEnv(cfg.HTTP.APIToken)
@@ -391,6 +401,9 @@ type rawTokenDoc struct {
 			APIKey string `json:"apiKey"`
 		} `json:"embedding"`
 	} `json:"memory"`
+	BackgroundModel *struct {
+		APIKey string `json:"apiKey"`
+	} `json:"backgroundModel"`
 }
 
 func readRawAPIToken(configPath string) string {
@@ -448,6 +461,25 @@ func RawMemoryEmbedAPIKeyEnvRef(configPath string) string {
 		return ""
 	}
 	key := strings.TrimSpace(doc.Memory.Embedding.APIKey)
+	if envRefRe.MatchString(key) {
+		return key
+	}
+	return ""
+}
+
+func RawBackgroundModelAPIKeyEnvRef(configPath string) string {
+	if configPath == "" {
+		return ""
+	}
+	raw, err := os.ReadFile(configPath)
+	if err != nil {
+		return ""
+	}
+	var doc rawTokenDoc
+	if json.Unmarshal(raw, &doc) != nil || doc.BackgroundModel == nil {
+		return ""
+	}
+	key := strings.TrimSpace(doc.BackgroundModel.APIKey)
 	if envRefRe.MatchString(key) {
 		return key
 	}

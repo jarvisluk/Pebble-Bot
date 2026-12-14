@@ -137,6 +137,7 @@ func (s *Scheduler) executeMemoryDream(ctx context.Context, scheduledAt time.Tim
 	if !memCfg.Enabled || !memCfg.Dream.Enabled {
 		return false, nil
 	}
+	bgModelLabel := s.hub.BackgroundModelEffectiveLabel()
 
 	slotAt := scheduledAt
 	if slotAt.IsZero() {
@@ -187,7 +188,7 @@ func (s *Scheduler) executeMemoryDream(ctx context.Context, scheduledAt time.Tim
 		Trigger:     "schedule",
 		Status:      status,
 		Delivery:    config.RoutineDeliveryNone,
-		Model:       memCfg.Dream.Model,
+		Model:       bgModelLabel,
 		Output:      strings.Join(summaries, "\n"),
 		Error:       errStr,
 		DurationMs:  finished.Sub(started).Milliseconds(),

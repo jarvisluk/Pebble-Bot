@@ -454,13 +454,13 @@ func TestMemoryDreamAndFlushRequireDreamModelForAutoRuns(t *testing.T) {
 
 	resAuto, err := h.RunMemoryDream(context.Background(), "a", false)
 	if err != nil || len(resAuto) != 1 || resAuto[0].Skipped || resAuto[0].Error != "" || resAuto[0].Summary != "manual forced dream" {
-		t.Fatalf("expected non-forced dream to fall back to bot default model when dreamModel is empty, got %+v err=%v", resAuto, err)
+		t.Fatalf("expected non-forced dream to fall back to bot default model when backgroundModel is empty, got %+v err=%v", resAuto, err)
 	}
 	mu.Lock()
 	lastAuto := calls[len(calls)-1]
 	mu.Unlock()
 	if lastAuto.Bot.Model != "expensive-main" || !lastAuto.TextOnly || !lastAuto.SkipWorkspaceWrites || len(lastAuto.MCPCommand) != 0 {
-		t.Fatalf("expected auto dream without dreamModel to use bot default model in TextOnly mode, got %+v", lastAuto)
+		t.Fatalf("expected auto dream without backgroundModel to use bot default model in TextOnly mode, got %+v", lastAuto)
 	}
 
 	mu.Lock()

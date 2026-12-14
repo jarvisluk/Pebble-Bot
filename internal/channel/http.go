@@ -399,6 +399,7 @@ func NewHTTPServer(h *hub.Hub, cfg config.HTTPConfig) *HTTPServer {
 	mux.HandleFunc("GET /api/settings", s.handleSettings)
 	mux.HandleFunc("PUT /api/settings", s.handlePutSettings)
 	mux.HandleFunc("PATCH /api/settings", s.handlePutSettings)
+	mux.HandleFunc("POST /api/settings/background-model/test", s.handleTestBackgroundModel)
 	mux.HandleFunc("GET /api/update", s.handleUpdateStatus)
 	mux.HandleFunc("GET /api/update/self-bundle", s.handleUpdateSelfBundle)
 	mux.HandleFunc("POST /api/update/check", s.handleUpdateCheck)

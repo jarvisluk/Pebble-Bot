@@ -59,6 +59,7 @@ internal suspend fun PebbleStore.saveModelsSettingsImpl(
     defaultModel: String? = null,
     defaultModelsPatch: Map<String, String>? = null,
     sessionContext: Map<String, Any?>? = null,
+    backgroundModel: Map<String, Any?>? = null,
     botUpdates: List<Triple<String, String, String>>,
 ) {
     var needsSettingsReload = false
@@ -80,9 +81,12 @@ internal suspend fun PebbleStore.saveModelsSettingsImpl(
         if (sessionContext != null) {
             body["sessionContext"] = sessionContext
         }
+        if (backgroundModel != null) {
+            body["backgroundModel"] = backgroundModel
+        }
         if (body.isNotEmpty()) {
             val updated: SettingsData = api.call("/api/settings", method = "PUT", body = body)
-            if (updated.harnesses != null || updated.defaultHarness != null || updated.defaultModel != null || updated.defaultPermissionMode != null) {
+            if (updated.harnesses != null || updated.defaultHarness != null || updated.defaultModel != null || updated.defaultPermissionMode != null || updated.backgroundModel != null) {
                 settings = updated
             } else {
                 needsSettingsReload = true
@@ -262,6 +266,9 @@ internal suspend fun PebbleStore.setDesktopWorkerImpl(harness: String, model: St
         ),
     )
 }
+
+internal suspend fun PebbleStore.testBackgroundModelImpl(body: Map<String, Any?>): BackgroundModelTestResp =
+    api.call("/api/settings/background-model/test", method = "POST", body = body)
 
 internal suspend fun PebbleStore.updateDesktopSharingImpl(
     allowPeerView: Boolean? = null,

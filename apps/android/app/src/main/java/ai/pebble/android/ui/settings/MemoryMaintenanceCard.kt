@@ -131,7 +131,6 @@ internal fun MemoryMaintenanceCard(
     disableClaudeAutoMemory: Boolean,
     dreamEnabled: Boolean,
     dreamDailyAt: String,
-    dreamModel: String,
     embeddingMode: String,
     embeddingIdleTimeoutSec: String,
     embeddingMirrorUrl: String,
@@ -145,7 +144,7 @@ internal fun MemoryMaintenanceCard(
     onDisableClaudeAutoChange: (Boolean) -> Unit,
     onDreamEnabledChange: (Boolean) -> Unit,
     onDreamDailyAtChange: (String) -> Unit,
-    onDreamModelChange: (String) -> Unit,
+    onOpenModelsSettings: () -> Unit,
     onEmbeddingModeChange: (String) -> Unit,
     onEmbeddingIdleTimeoutChange: (String) -> Unit,
     onEmbeddingMirrorUrlChange: (String) -> Unit,
@@ -314,20 +313,31 @@ internal fun MemoryMaintenanceCard(
                 colors = pebbleFieldColors(),
                 modifier = Modifier.fillMaxWidth(),
             )
-            Text(store.t("memDreamModel"), color = p.text2, fontSize = PebbleFont.caption)
-            val memHarnesses = installedHarnessList(store)
-            val memDefHarness = store.settings?.defaultHarness?.takeIf { it.isNotEmpty() }
-                ?: memHarnesses.firstOrNull()?.id.orEmpty()
-            GlobalModelInputWithMenu(
-                value = dreamModel,
-                placeholder = store.t("memDreamModelPh"),
-                harnesses = orderedGlobalHarnesses(memHarnesses, memDefHarness, store.models),
-                defaultHarness = memDefHarness,
-                modelsByHarness = store.models,
-                onValueChange = onDreamModelChange,
-                store = store,
-                title = store.t("memDreamModel"),
-            )
+            val effBgLabel = store.settings?.backgroundModel?.effectiveLabel.orEmpty().trim()
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(PebbleDimens.rowShape)
+                    .background(p.s1)
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(store.t("bgModelSection"), color = p.text2, fontSize = PebbleFont.caption)
+                    Text(
+                        text = effBgLabel.ifEmpty { store.t("bgModelNotConfigured") },
+                        color = if (effBgLabel.isEmpty()) p.mute else p.text,
+                        fontSize = PebbleFont.secondary,
+                        fontFamily = if (effBgLabel.isEmpty()) null else MonoFont,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                OutlinedButton(onClick = onOpenModelsSettings) {
+                    Text(store.t("bgModelOpenModelsSettings"), color = p.text, fontSize = PebbleFont.secondary)
+                }
+            }
 
             FlowRow(
                 modifier = Modifier.fillMaxWidth(),

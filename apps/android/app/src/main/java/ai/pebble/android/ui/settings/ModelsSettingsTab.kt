@@ -96,6 +96,17 @@ fun ModelsSettingsTab(
     fun currentBaseDefaultPermMode(): String =
         normalizePermissionMode(store.settings?.defaultPermissionMode)
             .takeIf { it in CANONICAL_PERMISSION_MODES } ?: "auto"
+    fun currentBaseBgDraft(): BackgroundModelDraft {
+        val bg = store.settings?.backgroundModel
+        return BackgroundModelDraft(
+            provider = if (bg?.provider == "openai") "openai" else "harness",
+            harness = bg?.harness.orEmpty().trim(),
+            model = bg?.model.orEmpty().trim(),
+            baseUrl = bg?.baseUrl.orEmpty().trim(),
+            apiKey = "",
+            clearApiKey = false,
+        )
+    }
 
     var defaultHarness by remember { mutableStateOf(currentBaseDefaultHarness()) }
     var defaultHarnessTouched by remember { mutableStateOf(false) }
@@ -103,6 +114,8 @@ fun ModelsSettingsTab(
     var defaultPermModeTouched by remember { mutableStateOf(false) }
     var defaultModel by remember { mutableStateOf(currentBaseDefaultModel()) }
     var defaultTouched by remember { mutableStateOf(false) }
+    var bgDraft by remember { mutableStateOf(currentBaseBgDraft()) }
+    var bgTouched by remember { mutableStateOf(false) }
     val drafts = remember { mutableStateMapOf<String, BotModelDraft>() }
     var touchedBots by remember { mutableStateOf(setOf<String>()) }
     var loadingModelsFor by remember { mutableStateOf(setOf<String>()) }
@@ -133,6 +146,7 @@ fun ModelsSettingsTab(
         if (!defaultHarnessTouched) defaultHarness = currentBaseDefaultHarness()
         if (!defaultPermModeTouched) defaultPermMode = currentBaseDefaultPermMode()
         if (!defaultTouched) defaultModel = currentBaseDefaultModel()
+        if (!bgTouched) bgDraft = currentBaseBgDraft()
         syncDrafts()
     }
 
@@ -152,8 +166,19 @@ fun ModelsSettingsTab(
     fun currentModelChanged(): Boolean =
         store.settings != null && defaultTouched && defaultModel.trim() != currentBaseDefaultModel()
 
+    fun currentBgChanged(): Boolean {
+        if (store.settings == null || !bgTouched) return false
+        val base = currentBaseBgDraft()
+        return bgDraft.provider != base.provider ||
+            bgDraft.harness.trim() != base.harness ||
+            bgDraft.model.trim() != base.model ||
+            bgDraft.baseUrl.trim() != base.baseUrl ||
+            bgDraft.apiKey.trim().isNotEmpty() ||
+            bgDraft.clearApiKey
+    }
+
     fun currentSettingsChanged(): Boolean =
-        currentHarnessChanged() || currentPermModeChanged() || currentModelChanged()
+        currentHarnessChanged() || currentPermModeChanged() || currentModelChanged() || currentBgChanged()
 
     val dirty = currentSettingsChanged() || currentBotUpdates().isNotEmpty()
 
@@ -184,7 +209,8 @@ fun ModelsSettingsTab(
             val harnessChanged = currentHarnessChanged()
             val permModeChanged = currentPermModeChanged()
             val modelChanged = currentModelChanged()
-            val settingsChangedNow = harnessChanged || permModeChanged || modelChanged
+            val bgChangedNow = currentBgChanged()
+            val settingsChangedNow = harnessChanged || permModeChanged || modelChanged || bgChangedNow
             val botUpdatesNow = currentBotUpdates()
             val trimmedModel = defaultModel.trim()
             val hasLegacyOverride = !store.settings?.defaultModels?.get(defaultHarness)?.trim().isNullOrEmpty()
@@ -199,11 +225,13 @@ fun ModelsSettingsTab(
                 defaultPermissionMode = if (permModeChanged) defaultPermMode else null,
                 defaultModel = if (modelChanged || patch != null) trimmedModel else null,
                 defaultModelsPatch = patch,
+                backgroundModel = if (bgChangedNow) bgDraft.toPayload() else null,
                 botUpdates = botUpdatesNow,
             )
             defaultHarnessTouched = false
             defaultPermModeTouched = false
             defaultTouched = false
+            bgTouched = false
             touchedBots = emptySet()
             drafts.clear()
             sync()
@@ -329,6 +357,7 @@ fun ModelsSettingsTab(
                 defaultHarnessTouched = false
                 defaultPermModeTouched = false
                 defaultTouched = false
+                bgTouched = false
                 touchedBots = emptySet()
                 drafts.clear()
                 sync()
@@ -458,6 +487,20 @@ fun ModelsSettingsTab(
         }
     }
     SectionFooter(store.t("permDefaultModeDesc"))
+
+    BackgroundModelCard(
+        store = store,
+        draft = bgDraft,
+        installedHarnesses = installedHarnesses,
+        defaultHarness = defaultHarness,
+        loadingModelsFor = loadingModelsFor,
+        onLoadModels = { h, force -> loadCands(h, force = force) },
+        onChange = { next ->
+            bgDraft = next
+            bgTouched = true
+            onSaved("")
+        },
+    )
 
     SectionHeader(store.t("botModelsSection"))
     SectionCard {

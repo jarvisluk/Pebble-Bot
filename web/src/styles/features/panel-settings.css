@@ -254,6 +254,15 @@
 .mp.warn, .note .mp.warn { background: color-mix(in srgb, var(--busy) 16%, var(--card)); color: var(--busy-ink); }
 .mp.pin-pill { background: var(--accent-soft); color: var(--text); }
 .mem-semantic-hint { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 8px 12px; border-radius: var(--r-row); background: var(--s1); font-size: var(--fs-xs); color: var(--text-2); }
+.bg-model-key-row { display: flex; align-items: center; gap: 8px; }
+.bg-model-key-row input { flex: 1; min-width: 0; }
+.bg-model-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+.bg-model-test-ok { font-size: var(--fs-xs); color: var(--sage-ink); }
+.bg-model-summary { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 8px 12px; border-radius: var(--r-row); background: var(--s1); font-size: var(--fs-sm); color: var(--text); }
+.bg-model-summary-meta { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
+.bg-model-summary-lbl { font-size: var(--fs-xs); color: var(--text-2); }
+.bg-model-summary-val { font-family: var(--mono); font-size: var(--fs-sm); color: var(--text); word-break: break-word; }
+.bg-model-summary-val.muted { font-family: inherit; color: var(--mute); }
 .mem-row { padding: 4px 0; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .mem-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
 .mem-meta { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; flex: 1; }

@@ -35,6 +35,9 @@ const (
 	MemoryEmbedProviderCustom = "custom"
 	MemoryEmbedProviderLocal  = "local"
 
+	BackgroundModelProviderHarness = "harness"
+	BackgroundModelProviderOpenAI  = "openai"
+
 	DefaultMemorySnapshotMaxChars = 12000
 	DefaultMemoryDreamDailyAt     = "03:30"
 	DefaultMemoryDreamMinMessages = 4
@@ -652,6 +655,42 @@ type MemoryEmbedConfig struct {
 	UpdatedAt      string `json:"updatedAt,omitempty"`
 }
 
+type BackgroundModelConfig struct {
+	Provider string `json:"provider,omitempty"`
+	Harness  string `json:"harness,omitempty"`
+	Model    string `json:"model,omitempty"`
+	BaseURL  string `json:"baseUrl,omitempty"`
+	APIKey   string `json:"apiKey,omitempty"`
+}
+
+func (b *BackgroundModelConfig) EffectiveProvider() string {
+	if b == nil {
+		return BackgroundModelProviderHarness
+	}
+	if strings.EqualFold(strings.TrimSpace(b.Provider), BackgroundModelProviderOpenAI) {
+		return BackgroundModelProviderOpenAI
+	}
+	return BackgroundModelProviderHarness
+}
+
+func (b *BackgroundModelConfig) IsConfigured() bool {
+	if b == nil {
+		return false
+	}
+	if b.EffectiveProvider() == BackgroundModelProviderOpenAI {
+		return strings.TrimSpace(b.BaseURL) != "" && strings.TrimSpace(b.Model) != ""
+	}
+	return strings.TrimSpace(b.Harness) != "" || strings.TrimSpace(b.Model) != ""
+}
+
+func CloneBackgroundModelConfig(b *BackgroundModelConfig) *BackgroundModelConfig {
+	if b == nil {
+		return nil
+	}
+	cp := *b
+	return &cp
+}
+
 type MemoryConfig struct {
 	Enabled                 *bool              `json:"enabled,omitempty"`
 	Coexistence             string             `json:"coexistence,omitempty"`
@@ -1076,6 +1115,7 @@ type HubConfig struct {
 	DesktopHarness        string                  `json:"desktopHarness,omitempty"`
 	DesktopModel          string                  `json:"desktopModel,omitempty"`
 	Desktop               DesktopConfig           `json:"desktop,omitempty"`
+	BackgroundModel       *BackgroundModelConfig  `json:"backgroundModel,omitempty"`
 	OpenCodeServerURL     string                  `json:"opencodeServerUrl,omitempty"`
 	SharedDir             string                  `json:"sharedDir,omitempty"`
 	StateFile             string                  `json:"stateFile,omitempty"`

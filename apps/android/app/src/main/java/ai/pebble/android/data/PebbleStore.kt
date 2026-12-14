@@ -861,8 +861,10 @@ class PebbleStore(context: Context) {
         defaultModel: String? = null,
         defaultModelsPatch: Map<String, String>? = null,
         sessionContext: Map<String, Any?>? = null,
+        backgroundModel: Map<String, Any?>? = null,
         botUpdates: List<Triple<String, String, String>>,
-    ) = saveModelsSettingsImpl(changed, defaultHarness, defaultPermissionMode, defaultModel, defaultModelsPatch, sessionContext, botUpdates)
+    ) = saveModelsSettingsImpl(changed, defaultHarness, defaultPermissionMode, defaultModel, defaultModelsPatch, sessionContext, backgroundModel, botUpdates)
+    suspend fun testBackgroundModel(body: Map<String, Any?>): BackgroundModelTestResp = testBackgroundModelImpl(body)
     suspend fun setDefaultRunningSendMode(mode: String) = setDefaultRunningSendModeImpl(mode)
     suspend fun setPrimaryBot(botId: String) = setPrimaryBotImpl(botId)
     suspend fun saveSessionContext(

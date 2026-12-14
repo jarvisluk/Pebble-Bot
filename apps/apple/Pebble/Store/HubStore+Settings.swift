@@ -101,6 +101,7 @@ extension HubStore {
         defaultPermissionMode: String? = nil,
         defaultModel: String? = nil,
         defaultModelsPatch: [String: String]? = nil,
+        backgroundModel: [String: Any]? = nil,
         botUpdates: [(id: String, harness: String, model: String)]
     ) async throws {
         var needsSettingsReload = false
@@ -119,9 +120,12 @@ extension HubStore {
                 let normalized = PermissionModes.normalize(defaultPermissionMode)
                 body["defaultPermissionMode"] = normalized.isEmpty ? defaultPermissionMode : normalized
             }
+            if let backgroundModel, !backgroundModel.isEmpty {
+                body["backgroundModel"] = backgroundModel
+            }
             if !body.isEmpty {
                 let updated: SettingsData = try await callAPI("/api/settings", method: "PUT", body: body)
-                if updated.harnesses != nil || updated.defaultHarness != nil || updated.defaultModel != nil || updated.defaultPermissionMode != nil {
+                if updated.harnesses != nil || updated.defaultHarness != nil || updated.defaultModel != nil || updated.defaultPermissionMode != nil || updated.backgroundModel != nil {
                     settings = updated
                 } else {
                     needsSettingsReload = true
@@ -239,6 +243,10 @@ extension HubStore {
         settings = try await callAPI("/api/settings", method: "PUT",
                                       body: ["desktopHarness": harness.trimmingCharacters(in: .whitespaces),
                                              "desktopModel": model.trimmingCharacters(in: .whitespaces)])
+    }
+
+    func testBackgroundModel(_ body: [String: Any]) async throws -> BackgroundModelTestResp {
+        try await callAPI("/api/settings/background-model/test", method: "POST", body: body)
     }
 
     func harnessInfo(_ id: String?) -> HarnessInfo? {

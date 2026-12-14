@@ -814,7 +814,7 @@ func (h *Hub) ApplyPortableBundleWithOptions(bundle config.PortableBundle, opts 
 	if res.Changed {
 		if memChanged {
 			if h.memory != nil {
-				h.memory.UpdateConfig(buildMemoryEngineConfig(nextMemEngineCfg, ""))
+				h.memory.UpdateConfig(buildMemoryEngineConfigWithDreamLabel(nextMemEngineCfg, "", h.BackgroundModelEffectiveLabel()))
 				h.maybeKickMeshBackgroundEmbed()
 			}
 			if nextMemEngineCfg != nil && nextMemEngineCfg.Embedding != nil && nextMemEngineCfg.Embedding.UpdatedAt != "" {

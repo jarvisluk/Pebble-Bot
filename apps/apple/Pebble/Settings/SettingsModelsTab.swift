@@ -15,12 +15,22 @@ struct SettingsModelsTab: View {
         var model: String
     }
 
-    @State private var defaultHarness = ""
+    @State var defaultHarness = ""
     @State private var defaultHarnessTouched = false
     @State private var defaultPermMode = "auto"
     @State private var defaultPermModeTouched = false
     @State private var defaultModel = ""
     @State private var defaultTouched = false
+    @State var bgProvider = "harness"
+    @State var bgHarness = ""
+    @State var bgModel = ""
+    @State var bgBaseUrl = ""
+    @State var bgApiKey = ""
+    @State var bgClearApiKey = false
+    @State var bgTouched = false
+    @State var bgTesting = false
+    @State var bgTestOk: Bool? = nil
+    @State var bgTestMessage = ""
     @State private var drafts: [String: BotDraft] = [:]
     @State private var touchedBots: Set<String> = []
 
@@ -77,12 +87,14 @@ struct SettingsModelsTab: View {
         return (defaultHarnessTouched && defaultHarness != baseDefaultHarness)
             || (defaultPermModeTouched && defaultPermMode != baseDefaultPermMode)
             || (defaultTouched && defaultModel.trimmingCharacters(in: .whitespaces) != baseDefaultModel)
+            || bgChanged
     }
 
     private var dirty: Bool { settingsChanged || !botUpdates.isEmpty }
 
     var body: some View {
         defaultsSection
+        backgroundModelSection
         botModelsSection
         enginesSection
             .task(id: hub.isConnected) {
@@ -115,6 +127,7 @@ struct SettingsModelsTab: View {
             .onChange(of: hub.settings?.defaultPermissionMode) { _, _ in sync() }
             .onChange(of: hub.settings?.defaultModel) { _, _ in sync() }
             .onChange(of: hub.settings?.defaultModels) { _, _ in sync() }
+            .onChange(of: hub.settings?.backgroundModel) { _, _ in syncBackgroundModel() }
             .onChange(of: hub.settings?.harnesses) { _, _ in sync() }
             .onChange(of: botSnapshotKeys) { _, _ in syncDrafts() }
             .sensoryFeedback(.success, trigger: copyFeedbackSeq)
@@ -301,6 +314,7 @@ struct SettingsModelsTab: View {
         if !defaultHarnessTouched { defaultHarness = baseDefaultHarness }
         if !defaultPermModeTouched { defaultPermMode = baseDefaultPermMode }
         if !defaultTouched { defaultModel = baseDefaultModel }
+        syncBackgroundModel()
         syncDrafts()
     }
 
@@ -323,6 +337,9 @@ struct SettingsModelsTab: View {
                 defaultHarnessTouched = false
                 defaultPermModeTouched = false
                 defaultTouched = false
+                bgTouched = false
+                bgTestOk = nil
+                bgTestMessage = ""
                 touchedBots = []
                 drafts = [:]
                 sync()
@@ -349,11 +366,15 @@ struct SettingsModelsTab: View {
                 defaultPermissionMode: permModeChanged ? defaultPermMode : nil,
                 defaultModel: (modelChanged || patch != nil) ? trimmedDefaultModel : nil,
                 defaultModelsPatch: patch,
+                backgroundModel: bgChanged ? backgroundModelPayload : nil,
                 botUpdates: botUpdates
             )
             defaultHarnessTouched = false
             defaultPermModeTouched = false
             defaultTouched = false
+            bgTouched = false
+            bgApiKey = ""
+            bgClearApiKey = false
             touchedBots = []
             drafts = [:]
             sync()
