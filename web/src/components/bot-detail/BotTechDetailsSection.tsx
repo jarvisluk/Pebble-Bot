@@ -199,7 +199,7 @@ export const BotTechDetailsSection: React.FC<BotTechDetailsSectionProps> = ({
             <label htmlFor="peModel">{t('model')}</label>
             {(() => {
               const per = settings?.defaultModels?.[editHarness]?.trim() || '';
-              const def = per || resolveDefaultModel((settings?.defaultModel || '').trim(), editHarness);
+              const def = per || resolveDefaultModel((settings?.defaultModel || '').trim(), editHarness, settings?.defaultHarness || '');
               return (
                 <ModelPickerField
                   id="peModel"

@@ -172,49 +172,67 @@ final class DesktopHostManager {
     private func onHandshake(_ hs: DaemonHandshake) {
         controlURL = hs.url
         controlToken = hs.token
-        daemonProtocol = hs.protocolVersion ?? 0
+        snapshot.dataDir = hs.dataDir
+        daemonProtocol = hs.protocolVersion ?? 1
         ready = true
         starting = false
         startEventStream()
+        Task { [weak self] in
+            await self?.refreshStatus()
+        }
     }
 
     private func startEventStream() {
         sseTask?.cancel()
-        guard let url = URL(string: controlURL + "/control/events") else { return }
+        let base = controlURL
         let token = controlToken
-        sseTask = Task { [weak self] in
+        sseTask = Task.detached { [weak self] in
             while !Task.isCancelled {
-                var req = URLRequest(url: url)
-                req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-                req.setValue("text/event-stream", forHTTPHeaderField: "Accept")
-                req.timeoutInterval = 3600
                 do {
+                    guard let url = URL(string: base + "/control/events") else { return }
+                    var req = URLRequest(url: url)
+                    req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+                    req.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+                    req.timeoutInterval = 70
                     let (bytes, resp) = try await hubAPISession.bytes(for: req)
                     guard (resp as? HTTPURLResponse)?.statusCode == 200 else {
-                        try? await Task.sleep(for: .seconds(1))
+                        try? await Task.sleep(for: .milliseconds(600))
                         continue
                     }
+                    var buf: [UInt8] = []
                     var eventName = ""
                     var dataLines: [String] = []
-                    for try await line in bytes.lines {
+                    for try await byte in bytes {
                         if Task.isCancelled { break }
+                        if byte != 10 {
+                            buf.append(byte)
+                            continue
+                        }
+                        var line = String(decoding: buf, as: UTF8.self)
+                        buf.removeAll(keepingCapacity: true)
+                        if line.hasSuffix("\r") { line.removeLast() }
                         if line.isEmpty {
                             let joined = dataLines.joined(separator: "\n")
                             if !joined.isEmpty {
-                                await self?.handleEvent(name: eventName, data: joined)
+                                let ev = eventName
+                                await MainActor.run { [weak self] in
+                                    self?.handleEvent(name: ev, data: joined)
+                                }
                             }
                             eventName = ""
                             dataLines = []
+                        } else if line.hasPrefix(":") {
+                            continue
                         } else if line.hasPrefix("event:") {
                             eventName = String(line.dropFirst(6)).trimmingCharacters(in: .whitespaces)
                         } else if line.hasPrefix("data:") {
-                            dataLines.append(String(line.dropFirst(5)).trimmingCharacters(in: .whitespaces))
+                            dataLines.append(String(line.dropFirst(5).drop(while: { $0 == " " })))
                         }
                     }
                 } catch {
-                    if Task.isCancelled { break }
-                    try? await Task.sleep(for: .seconds(1))
+                    if Task.isCancelled { return }
                 }
+                try? await Task.sleep(for: .milliseconds(600))
             }
         }
     }

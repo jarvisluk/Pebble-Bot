@@ -159,16 +159,49 @@ func (h *Hub) SetDefaultHarness(harness string) error {
 		}
 	}
 	h.lanesMu.Lock()
-	defer h.lanesMu.Unlock()
 	if h.cfg.ConfigPath != "" {
 		if err := config.UpdateRaw(h.cfg, func(raw *config.HubConfig) error {
 			raw.DefaultHarness = harness
 			return nil
 		}); err != nil {
+			h.lanesMu.Unlock()
 			return fmt.Errorf("save config: %w", err)
 		}
 	}
 	h.cfg.DefaultHarness = harness
+	effHarness := h.cfg.EffectiveDefaultHarness()
+	var changedSnaps []botLaneSnapshot
+	for i := range h.cfg.Bots {
+		b := &h.cfg.Bots[i]
+		prevHarness := b.Harness
+		prevModel := b.Model
+		if b.HarnessInherited {
+			b.Harness = effHarness
+		}
+		if b.ModelInherited {
+			b.Model = h.cfg.DefaultModelFor(b.Harness)
+		}
+		if lane := h.lanes[b.ID]; lane != nil {
+			lane.bot.Harness = b.Harness
+			lane.bot.Model = b.Model
+			if b.Harness != prevHarness || b.Model != prevModel {
+				lane.sessionGen.Add(1)
+				changedSnaps = append(changedSnaps, h.snapshotLaneLocked(lane))
+			}
+		}
+	}
+	h.lanesMu.Unlock()
+	for _, snap := range changedSnaps {
+		if h.store != nil {
+			_ = h.store.InvalidateActiveSessionModelContext(snap.bot.ID)
+		}
+		h.InvalidateBotStatusCache(snap.bot.ID)
+		st, err := h.statusOne(snap.bot.ID)
+		if err != nil {
+			st = h.buildBotStatus(snap)
+		}
+		h.broadcast(Event{Type: "bot_status", BotID: st.ID, Payload: st})
+	}
 	return nil
 }
 

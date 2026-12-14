@@ -202,7 +202,7 @@ fun CreateBotSheet(
 
     val previewId = botId.ifEmpty { name.ifEmpty { "new" } }
     val per = store.settings?.defaultModels?.get(harness).orEmpty().trim()
-    val ph = per.ifEmpty { resolveDefaultModel(store.settings?.defaultModel.orEmpty(), harness) }
+    val ph = per.ifEmpty { resolveDefaultModel(store.settings?.defaultModel.orEmpty(), harness, store.settings?.defaultHarness.orEmpty()) }
     val cands = store.models[harness].orEmpty()
 
     val scrollBehavior = TopAppBarDefaults.pinnedScrollBehavior()

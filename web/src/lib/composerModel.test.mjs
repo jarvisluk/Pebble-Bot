@@ -138,6 +138,18 @@ test('resolveHarnessDefaultModel resolves per-harness, global, and harnessInfo d
   assert.equal(resolveHarnessDefaultModel('opencode', settings), 'anthropic/claude-sonnet-4-5');
   assert.equal(resolveHarnessDefaultModel('claude', settings), 'claude-sonnet-4');
   assert.equal(resolveHarnessDefaultModel('unknown', settings), '');
+
+  const agySettings = {
+    defaultHarness: 'agy',
+    defaultModel: 'gemini-4-neon-medium',
+    defaultModels: {},
+    harnesses: [
+      { id: 'agy', label: 'Antigravity' },
+      { id: 'opencode', label: 'OpenCode' },
+    ],
+  };
+  assert.equal(resolveHarnessDefaultModel('agy', agySettings), 'gemini-4-neon-medium');
+  assert.equal(resolveHarnessDefaultModel('opencode', agySettings), '');
 });
 
 test('formatCompactModelName strips provider prefix, 8-digit date suffix, and falls back cleanly', () => {

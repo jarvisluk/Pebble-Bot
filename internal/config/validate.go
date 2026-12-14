@@ -707,7 +707,9 @@ func normalizeBot(b *BotConfig, cfg *HubConfig, expand bool) {
 			b.PermissionMode = defPM
 		}
 	}
-	if b.Harness == "" {
+	b.Harness = strings.TrimSpace(b.Harness)
+	b.HarnessInherited = b.Harness == ""
+	if b.HarnessInherited {
 		b.Harness = cfg.EffectiveDefaultHarness()
 	}
 	if expand {

@@ -1615,6 +1615,7 @@ func TestOpenStageAndSendCardSchemaSync(t *testing.T) {
 		Result struct {
 			Tools []struct {
 				Name        string         `json:"name"`
+				Description string         `json:"description"`
 				InputSchema map[string]any `json:"inputSchema"`
 			} `json:"tools"`
 		} `json:"result"`
@@ -1624,8 +1625,20 @@ func TestOpenStageAndSendCardSchemaSync(t *testing.T) {
 	}
 	foundStage := false
 	foundCard := false
+	foundSecret := false
+	foundTakeover := false
 	for _, tool := range resp.Result.Tools {
 		switch tool.Name {
+		case "request_secret":
+			foundSecret = true
+			if !strings.Contains(tool.Description, "CALL THIS PROACTIVELY AND DIRECTLY") {
+				t.Fatalf("request_secret description missing proactive guidance: %q", tool.Description)
+			}
+		case "request_takeover":
+			foundTakeover = true
+			if !strings.Contains(tool.Description, "call request_secret first") {
+				t.Fatalf("request_takeover description should steer username/password and OTP to request_secret first: %q", tool.Description)
+			}
 		case "open_stage":
 			foundStage = true
 			props, _ := tool.InputSchema["properties"].(map[string]any)
@@ -1653,8 +1666,8 @@ func TestOpenStageAndSendCardSchemaSync(t *testing.T) {
 			}
 		}
 	}
-	if !foundStage || !foundCard {
-		t.Fatalf("expected open_stage and send_card in tools/list (foundStage=%v foundCard=%v)", foundStage, foundCard)
+	if !foundStage || !foundCard || !foundSecret || !foundTakeover {
+		t.Fatalf("expected open_stage, send_card, request_secret, and request_takeover in tools/list (stage=%v card=%v secret=%v takeover=%v)", foundStage, foundCard, foundSecret, foundTakeover)
 	}
 }
 

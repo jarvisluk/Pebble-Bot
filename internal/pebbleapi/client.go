@@ -270,6 +270,8 @@ func isLongRunningEndpoint(method, path string) bool {
 		return true
 	case method == http.MethodPost && strings.HasPrefix(cleanPath, "/api/bots/") && strings.HasSuffix(cleanPath, "/message"):
 		return true
+	case method == http.MethodPost && strings.HasPrefix(cleanPath, "/api/bots/") && strings.HasSuffix(cleanPath, "/secrets"):
+		return true
 	case method == http.MethodPost && strings.HasPrefix(cleanPath, "/api/bots/") && strings.Contains(cleanPath, "/routines/") && strings.HasSuffix(cleanPath, "/run"):
 		return true
 	case method == http.MethodPost && strings.HasPrefix(cleanPath, "/api/nodes/") && strings.HasSuffix(cleanPath, "/call"):
