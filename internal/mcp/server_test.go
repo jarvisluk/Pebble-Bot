@@ -1514,8 +1514,12 @@ func TestMCPDesktopTaskAsyncParameterAndResponse(t *testing.T) {
 			gotByGoal[goal] = body
 			mu.Unlock()
 			if asyncFlag, _ := body["async"].(bool); asyncFlag {
+				deliv, _ := body["delivery"].(string)
+				if deliv == "" {
+					deliv = "wake"
+				}
 				w.WriteHeader(http.StatusAccepted)
-				_, _ = w.Write([]byte(`{"ok":true,"async":true,"taskId":"tsk_desk_async_1","status":"queued","target":"local","mode":"desktop","message":"Desktop task started in background."}`))
+				_, _ = w.Write([]byte(`{"ok":true,"async":true,"taskId":"tsk_desk_async_1","status":"queued","target":"local","mode":"desktop","delivery":"` + deliv + `","message":"Desktop task started in background."}`))
 				return
 			}
 			_, _ = w.Write([]byte(`{"ok":true,"text":"sync completed"}`))
@@ -1537,8 +1541,8 @@ func TestMCPDesktopTaskAsyncParameterAndResponse(t *testing.T) {
 		t.Fatalf("ServeStdio failed: %v", err)
 	}
 	byID, _ := responsesByID(t, out.String())
-	if !strings.Contains(byID["1"], `"desktop_task"`) || !strings.Contains(byID["1"], `"async"`) {
-		t.Fatalf("expected desktop_task schema to expose async parameter:\n%s", byID["1"])
+	if !strings.Contains(byID["1"], `"desktop_task"`) || !strings.Contains(byID["1"], `"async"`) || !strings.Contains(byID["1"], `"delivery"`) {
+		t.Fatalf("expected desktop_task schema to expose async and delivery parameters:\n%s", byID["1"])
 	}
 	assertToolSetEquals(t, parseListedToolNames(t, byID["1"]), CoreToolNames())
 
@@ -1557,16 +1561,17 @@ func TestMCPDesktopTaskAsyncParameterAndResponse(t *testing.T) {
 		t.Fatalf("expected async desktop_task to succeed, got: %s", byID["2"])
 	}
 	var payload struct {
-		TaskID  string `json:"taskId"`
-		Status  string `json:"status"`
-		Target  string `json:"target"`
-		Mode    string `json:"mode"`
-		Message string `json:"message"`
+		TaskID   string `json:"taskId"`
+		Status   string `json:"status"`
+		Target   string `json:"target"`
+		Mode     string `json:"mode"`
+		Delivery string `json:"delivery"`
+		Message  string `json:"message"`
 	}
 	if err := json.Unmarshal([]byte(asyncCallResp.Result.Content[0].Text), &payload); err != nil {
 		t.Fatalf("expected structured JSON in async desktop_task response, got %q: %v", asyncCallResp.Result.Content[0].Text, err)
 	}
-	if payload.TaskID != "tsk_desk_async_1" || payload.Status != "queued" || payload.Target != "local" || payload.Mode != "desktop" || payload.Message == "" {
+	if payload.TaskID != "tsk_desk_async_1" || payload.Status != "queued" || payload.Target != "local" || payload.Mode != "desktop" || payload.Delivery != "wake" || payload.Message == "" {
 		t.Fatalf("unexpected async desktop_task payload: %+v", payload)
 	}
 	if !strings.Contains(byID["3"], "sync completed") {

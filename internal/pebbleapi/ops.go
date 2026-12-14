@@ -34,6 +34,8 @@ type DesktopTaskRequest struct {
 	NodeID     string
 	App        string
 	TimeoutSec int
+	Async      bool
+	Delivery   string
 }
 
 type DesktopTakeoverRequest struct {
@@ -340,6 +342,12 @@ func (c *Client) DesktopTask(ctx context.Context, req DesktopTaskRequest) ([]byt
 	}
 	if mode := strings.TrimSpace(req.Mode); mode != "" {
 		payload["mode"] = mode
+	}
+	if req.Async {
+		payload["async"] = true
+	}
+	if delivery := strings.TrimSpace(req.Delivery); delivery != "" {
+		payload["delivery"] = delivery
 	}
 	return c.DoJSON(ctx, http.MethodPost, "/api/desktop/task", payload)
 }

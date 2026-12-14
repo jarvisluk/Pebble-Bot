@@ -676,7 +676,7 @@ func toolDefinitions() []map[string]any {
 		},
 		{
 			"name":        "desktop_task",
-			"description": "Delegate a multi-step desktop GUI or web/browser task to an isolated lightweight computer-use worker (runs on the configured low-cost desktopModel; returns desktop_model_not_configured if unset—inspect models with `pebble settings models`, explain your recommendation briefly in chat, and call `send_card` with `kind: 'settings'` and `settings: [{key: 'desktop.harness', value: ...}, {key: 'desktop.model', value: ...}]` so the user sees all real Settings options with your pick pre-selected and can apply in one click). Use mode='desktop' (default) for visible desktop GUI or takeover-ready visible browser tasks, or mode='browser' for background/headless web browsing and scraping without locking the visible screen. Prefer async=true for mode='desktop' or multi-step UI tasks that may require human takeover (login/QR/2FA/CAPTCHA/payment), so the parent turn does not hold an MCP tool call open while waiting on the user; reserve sync (async=false) for quick checks that must return immediately inline.",
+			"description": "Delegate a multi-step desktop GUI or web/browser task to an isolated lightweight computer-use worker (runs on the configured low-cost desktopModel; returns desktop_model_not_configured if unset—inspect models with `pebble settings models`, explain your recommendation briefly in chat, and call `send_card` with `kind: 'settings'` and `settings: [{key: 'desktop.harness', value: ...}, {key: 'desktop.model', value: ...}]` so the user sees all real Settings options with your pick pre-selected and can apply in one click). Use mode='desktop' (default) for visible desktop GUI or takeover-ready visible browser tasks, or mode='browser' for background/headless web browsing and scraping without locking the visible screen. Prefer async=true for mode='desktop' or multi-step UI tasks that may require human takeover (login/QR/2FA/CAPTCHA/payment), so the parent turn does not hold an MCP tool call open while waiting on the user; async=true defaults to delivery='wake' so this session is automatically woken on completion to review results, resolve blockers, or ask the user before concluding. Reserve sync (async=false) for quick checks that must return immediately inline.",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -703,7 +703,12 @@ func toolDefinitions() []map[string]any {
 					},
 					"async": map[string]any{
 						"type":        "boolean",
-						"description": "Optional (default false; recommended true for visible mode='desktop' or login/takeover-prone UI flows). When true, launch the worker in the background and return {taskId, status, target, mode, message} immediately without blocking this turn or hitting outer MCP tool-call timeouts.",
+						"description": "Optional (default false; recommended true for visible mode='desktop' or login/takeover-prone UI flows). When true, launch the worker in the background and return {taskId, status, target, mode, delivery, message} immediately without blocking this turn or hitting outer MCP tool-call timeouts; defaults to delivery='wake' so you are woken automatically when it finishes.",
+					},
+					"delivery": map[string]any{
+						"type":        "string",
+						"enum":        []string{"wake", "receipt", "silent"},
+						"description": "Optional completion delivery when async=true (default 'wake', which wakes the parent session so you can act on blockers or report cleanly; 'receipt' posts raw output without waking; 'silent' suppresses delivery).",
 					},
 				},
 				"required": []string{"goal"},
@@ -1658,64 +1663,44 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 			App        string `json:"app"`
 			TimeoutSec int    `json:"timeoutSec"`
 			Async      bool   `json:"async"`
+			Delivery   string `json:"delivery"`
 		}
 		if err := json.Unmarshal(rawArgs, &args); err != nil {
 			return "goal is required", true
 		}
-		var (
-			body []byte
-			err  error
-		)
-		if args.Async {
-			if err := s.client.Check(pebbleapi.CapDesktopTask, "desktop_task"); err != nil {
-				return err.Error(), true
-			}
-			if s.client.SelfBotID() == "" {
-				return "caller bot ID is unknown", true
-			}
-			if strings.TrimSpace(args.Goal) == "" {
-				return "goal is required", true
-			}
-			payload := map[string]any{
-				"botId":      s.client.SelfBotID(),
-				"nodeId":     args.NodeID,
-				"goal":       args.Goal,
-				"app":        args.App,
-				"timeoutSec": args.TimeoutSec,
-				"async":      true,
-			}
-			if mode := strings.TrimSpace(args.Mode); mode != "" {
-				payload["mode"] = mode
-			}
-			body, err = s.client.DoJSON(ctx, http.MethodPost, "/api/desktop/task", payload)
-		} else {
-			body, err = s.client.DesktopTask(ctx, pebbleapi.DesktopTaskRequest{
-				Goal:       args.Goal,
-				Mode:       args.Mode,
-				NodeID:     args.NodeID,
-				App:        args.App,
-				TimeoutSec: args.TimeoutSec,
-			})
-		}
+		body, err := s.client.DesktopTask(ctx, pebbleapi.DesktopTaskRequest{
+			Goal:       args.Goal,
+			Mode:       args.Mode,
+			NodeID:     args.NodeID,
+			App:        args.App,
+			TimeoutSec: args.TimeoutSec,
+			Async:      args.Async,
+			Delivery:   args.Delivery,
+		})
 		if err != nil {
 			return err.Error(), true
 		}
 		if args.Async {
 			var asyncResp struct {
-				TaskID  string `json:"taskId"`
-				Status  string `json:"status"`
-				Target  string `json:"target"`
-				Mode    string `json:"mode"`
-				Message string `json:"message"`
+				TaskID   string `json:"taskId"`
+				Status   string `json:"status"`
+				Target   string `json:"target"`
+				Mode     string `json:"mode"`
+				Delivery string `json:"delivery"`
+				Message  string `json:"message"`
 			}
 			if json.Unmarshal(body, &asyncResp) == nil && asyncResp.TaskID != "" {
-				out, merr := json.MarshalIndent(map[string]any{
+				resObj := map[string]any{
 					"taskId":  asyncResp.TaskID,
 					"status":  asyncResp.Status,
 					"target":  asyncResp.Target,
 					"mode":    asyncResp.Mode,
 					"message": asyncResp.Message,
-				}, "", "  ")
+				}
+				if asyncResp.Delivery != "" {
+					resObj["delivery"] = asyncResp.Delivery
+				}
+				out, merr := json.MarshalIndent(resObj, "", "  ")
 				if merr == nil {
 					return string(out), false
 				}

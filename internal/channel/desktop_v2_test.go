@@ -1785,19 +1785,28 @@ func TestDesktopTaskHTTPAsyncRoute(t *testing.T) {
 		t.Fatalf("async HTTP desktop_task blocked for %v", elapsed)
 	}
 	var resp struct {
-		OK      bool   `json:"ok"`
-		Async   bool   `json:"async"`
-		TaskID  string `json:"taskId"`
-		Status  string `json:"status"`
-		Target  string `json:"target"`
-		Mode    string `json:"mode"`
-		Message string `json:"message"`
+		OK       bool   `json:"ok"`
+		Async    bool   `json:"async"`
+		TaskID   string `json:"taskId"`
+		Status   string `json:"status"`
+		Target   string `json:"target"`
+		Mode     string `json:"mode"`
+		Delivery string `json:"delivery"`
+		Message  string `json:"message"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("unmarshal async response: %v", err)
 	}
-	if !resp.OK || !resp.Async || resp.TaskID == "" || resp.Status == "" || resp.Target != "local" || resp.Mode != "desktop" || resp.Message == "" {
+	if !resp.OK || !resp.Async || resp.TaskID == "" || resp.Status == "" || resp.Target != "local" || resp.Mode != "desktop" || resp.Delivery != state.TaskDeliveryWake || resp.Message == "" {
 		t.Fatalf("unexpected async desktop_task response: %+v", resp)
+	}
+
+	badReq := httptest.NewRequest(http.MethodPost, "/api/desktop/task", bytes.NewBufferString(`{"botId":"ops","nodeId":"local","goal":"bad delivery","async":true,"delivery":"invalid"}`))
+	badReq.Host = "127.0.0.1:3789"
+	badRec := httptest.NewRecorder()
+	s.srv.Handler.ServeHTTP(badRec, badReq)
+	if badRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid delivery, got %d: %s", badRec.Code, badRec.Body.String())
 	}
 
 	select {
