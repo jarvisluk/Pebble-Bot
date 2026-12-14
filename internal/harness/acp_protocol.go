@@ -732,6 +732,10 @@ func (a *acpTurnAccumulator) applyUpdate(u acpSessionUpdate) {
 	}
 }
 
+func (a *acpTurnAccumulator) markBoundary() {
+	a.textTracker.markBoundary()
+}
+
 func (a *acpTurnAccumulator) text() string {
 	return a.textTracker.finalText()
 }
@@ -827,10 +831,39 @@ func pickACPMode(available map[string]bool, permMode string) string {
 	return ""
 }
 
+func mergeACPUsage(dst, src *acpUsagePayload) *acpUsagePayload {
+	if src == nil {
+		return dst
+	}
+	if dst == nil {
+		cp := *src
+		return &cp
+	}
+	dst.TotalTokens += src.TotalTokens
+	dst.InputTokens += src.InputTokens
+	dst.OutputTokens += src.OutputTokens
+	dst.ThoughtTokens += src.ThoughtTokens
+	dst.CachedReadTokens += src.CachedReadTokens
+	dst.CachedWriteTokens += src.CachedWriteTokens
+	dst.CacheCreationTokens += src.CacheCreationTokens
+	return dst
+}
+
 func drainCancelAck(lines <-chan []byte, wantID string, maxWait time.Duration) {
+	drainCancelAcks(lines, map[string]bool{wantID: true}, maxWait)
+}
+
+func drainCancelAcks(lines <-chan []byte, pending map[string]bool, maxWait time.Duration) {
+	if len(pending) == 0 {
+		return
+	}
+	rem := make(map[string]bool, len(pending))
+	for k := range pending {
+		rem[k] = true
+	}
 	timer := time.NewTimer(maxWait)
 	defer timer.Stop()
-	for {
+	for len(rem) > 0 {
 		select {
 		case <-timer.C:
 			return
@@ -842,8 +875,9 @@ func drainCancelAck(lines <-chan []byte, wantID string, maxWait time.Duration) {
 			if json.Unmarshal(line, &msg) != nil {
 				continue
 			}
-			if msg.Method == "" && strings.TrimSpace(string(msg.ID)) == wantID {
-				return
+			if msg.Method == "" {
+				id := strings.TrimSpace(string(msg.ID))
+				delete(rem, id)
 			}
 		}
 	}
@@ -1127,4 +1161,113 @@ func (c *acpClient) runPrompt(ctx context.Context, promptBlocks []map[string]any
 		return acpPromptResult{}, err
 	}
 	return parseACPPromptResult(rawRes), nil
+}
+
+func (c *acpClient) runPromptWithSteer(ctx context.Context, promptBlocks []map[string]any, acc *acpTurnAccumulator, steerCh <-chan SteerRequest, caps MediaCapabilities) (acpPromptResult, error) {
+	if steerCh == nil {
+		return c.runPrompt(ctx, promptBlocks, acc)
+	}
+	id := c.nextID.Add(1)
+	if err := sendRPCRequest(c.lineProc, id, "session/prompt", map[string]any{
+		"sessionId": c.sessionID,
+		"prompt":    promptBlocks,
+	}); err != nil {
+		return acpPromptResult{}, err
+	}
+	firstID := fmt.Sprintf("%d", id)
+	pending := map[string]bool{firstID: true}
+	latestID := firstID
+	var combined acpPromptResult
+
+	for len(pending) > 0 {
+		select {
+		case <-ctx.Done():
+			c.cancelAllPerms()
+			if c.sessionID != "" && c.alive() {
+				sendACPCancel(c.lineProc, c.sessionID)
+				drainCancelAcks(c.lines, pending, 150*time.Millisecond)
+			}
+			return acpPromptResult{}, ctx.Err()
+
+		case req, ok := <-steerCh:
+			if !ok {
+				steerCh = nil
+				continue
+			}
+			if c.sessionID == "" || !c.alive() {
+				if req.ResultCh != nil {
+					select {
+					case req.ResultCh <- ErrSteerTurnInactive:
+					default:
+					}
+				}
+				continue
+			}
+			steerBlocks := acpPromptBlocksWithCaps(RunOptions{
+				Prompt:      req.Prompt,
+				Attachments: req.Attachments,
+			}, caps)
+			steerID := c.nextID.Add(1)
+			sendErr := sendRPCRequest(c.lineProc, steerID, "session/prompt", map[string]any{
+				"sessionId": c.sessionID,
+				"prompt":    steerBlocks,
+			})
+			if sendErr == nil {
+				sidStr := fmt.Sprintf("%d", steerID)
+				pending[sidStr] = true
+				latestID = sidStr
+				if acc != nil {
+					acc.markBoundary()
+				}
+			}
+			if req.ResultCh != nil {
+				select {
+				case req.ResultCh <- sendErr:
+				default:
+				}
+			}
+
+		case line, ok := <-c.lines:
+			if !ok {
+				c.cancelAllPerms()
+				return acpPromptResult{}, fmt.Errorf("%s process exited: %s", c.logPrefix, c.exitDetail())
+			}
+			var msg rpcMessage
+			if json.Unmarshal(line, &msg) != nil {
+				continue
+			}
+			if msg.isRequest() {
+				go c.handleServerRequest(msg)
+				continue
+			}
+			if msg.Method != "" {
+				if acc != nil {
+					acc.handleNotification(msg)
+				}
+				continue
+			}
+			respID := strings.TrimSpace(string(msg.ID))
+			if !pending[respID] {
+				continue
+			}
+			delete(pending, respID)
+			if msg.Error != nil {
+				if respID == latestID || len(pending) == 0 {
+					return acpPromptResult{}, &acpRPCError{
+						prefix:  c.logPrefix,
+						method:  "session/prompt",
+						code:    msg.Error.Code,
+						message: msg.Error.Message,
+					}
+				}
+				continue
+			}
+			pr := parseACPPromptResult(msg.Result)
+			combined.Usage = mergeACPUsage(combined.Usage, pr.Usage)
+			if respID == latestID || len(pending) == 0 {
+				combined.StopReason = pr.StopReason
+			}
+		}
+	}
+	return combined, nil
 }

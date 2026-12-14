@@ -150,6 +150,8 @@ func (h *AgyHarness) PermissionCapabilities() PermissionCapabilities {
 
 func (h *AgyHarness) SupportsCompact() bool { return true }
 
+func (h *AgyHarness) SupportsSteer() bool { return true }
+
 func (h *AgyHarness) MediaCapabilities() MediaCapabilities {
 	return MediaCapabilities{
 		ImageDelivery:       ImageDeliveryInlineBase64,

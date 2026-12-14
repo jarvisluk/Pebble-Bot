@@ -163,12 +163,25 @@ func (h *AgyHarness) runStreamTurn(ctx context.Context, bin string, opts RunOpti
 	resumedWithoutBaseline := strings.TrimSpace(opts.SessionID) != "" &&
 		p.prevInput == 0 && p.prevOutput == 0 && p.prevCacheRead == 0 && p.prevCacheWrite == 0
 
+	steerCh := opts.SteerCh
 	for {
 		select {
 		case <-ctx.Done():
 			partial.Text = textTracker.finalText()
 			dropProc()
 			return partial, ctxErr(ctx, bot.ID, bot.TimeoutSec)
+
+		case req, ok := <-steerCh:
+			if !ok {
+				steerCh = nil
+				continue
+			}
+			if req.ResultCh != nil {
+				select {
+				case req.ResultCh <- ErrSteerNotSupported:
+				default:
+				}
+			}
 
 		case line, ok := <-p.lines:
 			if !ok {
