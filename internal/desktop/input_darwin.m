@@ -181,6 +181,21 @@ int bh_input_key(uint16_t keyCode, int keyDown, uint64_t flags) {
     return 0;
 }
 
+int bh_input_flags_changed(uint16_t keyCode, uint64_t flags) {
+    CGEventSourceRef src = CGEventSourceCreate(kCGEventSourceStateHIDSystemState);
+    CGEventRef ev = CGEventCreateKeyboardEvent(src, (CGKeyCode)keyCode, true);
+    if (!ev) {
+        if (src) CFRelease(src);
+        return -1;
+    }
+    CGEventSetType(ev, kCGEventFlagsChanged);
+    CGEventSetFlags(ev, (CGEventFlags)flags);
+    CGEventPost(kCGHIDEventTap, ev);
+    CFRelease(ev);
+    if (src) CFRelease(src);
+    return 0;
+}
+
 int bh_input_unicode(const uint16_t *units, int count) {
     if (!units || count <= 0) {
         return 0;
@@ -194,6 +209,8 @@ int bh_input_unicode(const uint16_t *units, int count) {
         if (src) CFRelease(src);
         return -1;
     }
+    CGEventSetFlags(down, 0);
+    CGEventSetFlags(up, 0);
     CGEventKeyboardSetUnicodeString(down, (UniCharCount)count, (const UniChar *)units);
     CGEventKeyboardSetUnicodeString(up, (UniCharCount)count, (const UniChar *)units);
     CGEventPost(kCGHIDEventTap, down);

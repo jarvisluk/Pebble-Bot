@@ -25,6 +25,7 @@ int bh_input_focused_editable(void);
 int bh_input_mouse(int action, double x, double y, int button, int clickCount, uint64_t flags);
 int bh_input_scroll(int32_t dx, int32_t dy, uint64_t flags);
 int bh_input_key(uint16_t keyCode, int keyDown, uint64_t flags);
+int bh_input_flags_changed(uint16_t keyCode, uint64_t flags);
 int bh_input_unicode(const uint16_t *units, int count);
 
 #ifdef __cplusplus
