@@ -333,11 +333,14 @@ func (m *Manager) pushAlert(alert APSAlert, level, collapseID, deepLink, botID, 
 	if err != nil {
 		return
 	}
+	defaultBadge := 1
 	payload := APNSPayload{
 		APS: APSBody{
 			Alert:             &alert,
+			Badge:             &defaultBadge,
 			Sound:             "default",
 			InterruptionLevel: level,
+			MutableContent:    1,
 		},
 		DeepLink: deepLink,
 		BotID:    botID,
@@ -346,7 +349,6 @@ func (m *Manager) pushAlert(alert APSAlert, level, collapseID, deepLink, botID, 
 	}
 	if cleanBotID := strings.TrimSpace(botID); cleanBotID != "" {
 		prof := m.resolveBotProfile(cleanBotID, "")
-		payload.APS.MutableContent = 1
 		payload.APS.ThreadID = "bot-" + cleanBotID
 		payload.BotID = cleanBotID
 		payload.BotName = prof.Name

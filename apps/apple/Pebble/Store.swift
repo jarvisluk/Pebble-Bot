@@ -78,7 +78,12 @@ final class HubStore {
     var trashedBots: [TrashedBotSummary] = []
     var msgs: [String: [ChatMessage]] = [:]
     var last: [String: ChatMessage] = [:]
-    var unread: [String: Int] = [:]
+    var unread: [String: Int] = [:] {
+        didSet {
+            if unread != oldValue { syncAppBadge() }
+        }
+    }
+    var isAppActive = true
     var tools: [String: String] = [:]
     var settings: SettingsData?
     var meshStatus: MeshStatus? = nil
@@ -100,10 +105,26 @@ final class HubStore {
     var mobileTailscale: MobileTailscaleStatus?
     var hostTailscale: HostTailscaleStatus?
     var tsBinding = false
-    var takeovers: [TakeoverRequest] = []
-    var questions: [PendingQuestion] = []
-    var secrets: [PendingSecretRequest] = []
-    var approvals: [PendingApproval] = []
+    var takeovers: [TakeoverRequest] = [] {
+        didSet {
+            if takeovers.count != oldValue.count { syncAppBadge() }
+        }
+    }
+    var questions: [PendingQuestion] = [] {
+        didSet {
+            if questions.count != oldValue.count { syncAppBadge() }
+        }
+    }
+    var secrets: [PendingSecretRequest] = [] {
+        didSet {
+            if secrets.count != oldValue.count { syncAppBadge() }
+        }
+    }
+    var approvals: [PendingApproval] = [] {
+        didSet {
+            if approvals.count != oldValue.count { syncAppBadge() }
+        }
+    }
     var desktopTargets: [DesktopTarget] = []
     var clusterActiveHostId: String = ""
     var desktopClientSameHost: Bool? = nil
