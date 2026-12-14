@@ -26,6 +26,9 @@ struct SettingsNetworkTab: View {
     @State private var selectionFeedbackSeq = 0
     @State private var meshPeers: [MeshPeerItem] = []
     @State private var harnessScope = "all"
+    @State private var meshInvite: MeshInviteRecord?
+    @State private var meshInviteQRData: Data?
+    @State private var meshInviteBusy = false
     @ScaledMetric(relativeTo: .caption) private var dotSize: CGFloat = 8
 
     private var hostColor: Color {
@@ -123,6 +126,7 @@ struct SettingsNetworkTab: View {
             error: $error
         )
         connectionOrManagedSection
+        meshInviteSection
         tailcatPairingSection
         hostTailscaleSection
             .task(id: "\(hub.activeServerId ?? "")|\(hub.authToken)") {
@@ -221,6 +225,73 @@ struct SettingsNetworkTab: View {
                     }
                 }
             }
+        }
+    }
+
+    @ViewBuilder
+    private var meshInviteSection: some View {
+        if hub.isConnected {
+            Section {
+                if let inv = meshInvite {
+                    qrCardView(meshInviteQRData)
+                    Text(inv.uri)
+                        .font(AppFont.font(.caption, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                        .truncationMode(.middle)
+                    HStack(spacing: 10) {
+                        Button(hub.t("meshInviteCopy")) {
+                            copyToClipboard(inv.uri)
+                            copyFeedbackSeq += 1
+                            saved = hub.t("meshInviteCopied")
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(p.accent)
+                        .hubProminentForeground()
+                        .controlSize(platformControlSize)
+                        Button(hub.t("meshInviteRefresh")) {
+                            Task { await generateMeshInvite() }
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(platformControlSize)
+                        .disabled(meshInviteBusy)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                } else {
+                    Button {
+                        Task { await generateMeshInvite() }
+                    } label: {
+                        HStack(spacing: 8) {
+                            if meshInviteBusy {
+                                ProgressView().controlSize(platformInlineProgressControlSize)
+                            }
+                            Text(hub.t("meshInviteGenerate"))
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(p.accent)
+                    .hubProminentForeground(disabled: meshInviteBusy)
+                    .controlSize(platformControlSize)
+                    .disabled(meshInviteBusy)
+                }
+            } header: {
+                Text(hub.t("meshInviteTitle"))
+            } footer: {
+                Text(meshInvite == nil ? hub.t("meshInviteSub") : hub.t("meshInviteExpires"))
+            }
+        }
+    }
+
+    private func generateMeshInvite() async {
+        meshInviteBusy = true
+        error = ""
+        defer { meshInviteBusy = false }
+        do {
+            let inv = try await hub.createMeshInvite()
+            meshInvite = inv
+            meshInviteQRData = await hub.fetchMeshInviteQRData(inv)
+        } catch {
+            self.error = errText(error, hub.t("opFailed"))
         }
     }
 

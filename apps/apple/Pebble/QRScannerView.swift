@@ -17,7 +17,10 @@ var platformSupportsQRScanner: Bool {
 
 func isValidPairingQR(_ raw: String) -> Bool {
     let lower = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-    return lower.hasPrefix("tailcat://")
+    return lower.hasPrefix("pebble://join")
+        || lower.hasPrefix("bothub://join")
+        || lower.hasPrefix("mesh://")
+        || lower.hasPrefix("tailcat://")
         || lower.hasPrefix("tailscale://")
         || lower.hasPrefix("http://")
         || lower.hasPrefix("https://")

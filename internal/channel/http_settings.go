@@ -35,6 +35,7 @@ func (p *settingsSessionContextPatch) UnmarshalJSON(data []byte) error {
 }
 
 type settingsNodePatch struct {
+	Name           *string `json:"name,omitempty"`
 	PriorityTier   *string `json:"priorityTier,omitempty"`
 	PriorityWeight *int    `json:"priorityWeight,omitempty"`
 }
@@ -57,6 +58,7 @@ type settingsBody struct {
 	BackgroundModel       *hub.BackgroundModelConfigPatch `json:"backgroundModel,omitempty"`
 	SharedUserMD          *string                         `json:"sharedUserMd,omitempty"`
 	OnboardingCompleted   *bool                        `json:"onboardingCompleted,omitempty"`
+	LocalSetupCompleted   *bool                        `json:"localSetupCompleted,omitempty"`
 	Memory                *hub.MemoryConfigPatch       `json:"memory,omitempty"`
 	SessionContext        *settingsSessionContextPatch `json:"sessionContext,omitempty"`
 	ShowContextStats      *bool                        `json:"showContextStats,omitempty"`
@@ -92,9 +94,26 @@ func (s *HTTPServer) handleSettings(w http.ResponseWriter, r *http.Request) {
 	harnesses := s.hub.Harnesses(ctx)
 	harnesses = s.enrichHarnessesWithMesh(ctx, harnesses)
 	installedIDs := []string{}
+	type meshReadyHarnessEntry struct {
+		ID    string               `json:"id"`
+		Label string               `json:"label"`
+		Peers []hub.HarnessPeerRef `json:"peers"`
+	}
+	meshReadyHarnesses := []meshReadyHarnessEntry{}
 	for _, hi := range harnesses {
 		if hi.Installed || len(hi.MeshInstalledPeers) > 0 {
 			installedIDs = append(installedIDs, hi.ID)
+		}
+		readyPeers := hi.MeshReadyPeers
+		if len(readyPeers) == 0 {
+			readyPeers = hi.MeshInstalledPeers
+		}
+		if len(readyPeers) > 0 {
+			meshReadyHarnesses = append(meshReadyHarnesses, meshReadyHarnessEntry{
+				ID:    hi.ID,
+				Label: hi.Label,
+				Peers: append([]hub.HarnessPeerRef(nil), readyPeers...),
+			})
 		}
 	}
 	completed := s.hub.OnboardingCompleted()
@@ -102,6 +121,22 @@ func (s *HTTPServer) handleSettings(w http.ResponseWriter, r *http.Request) {
 	if !completed {
 		hasConversation = s.hub.HasAnyConversation()
 	}
+	localSetupCompleted := s.hub.LocalSetupCompleted()
+	hasSyncPeers := false
+	if cfg := s.hub.Config(); cfg != nil && cfg.Sync != nil && len(cfg.Sync.Peers) > 0 {
+		hasSyncPeers = true
+	}
+	meshInitialized := completed || hasConversation || hasSyncPeers
+	localCap, _, extraCaps := s.collectPeerCapsForStatus(ctx)
+	hasOtherPrimary := false
+	for _, c := range extraCaps {
+		if c.Online && strings.EqualFold(strings.TrimSpace(c.PriorityTier), protocol.PeerPriorityPrimary) {
+			hasOtherPrimary = true
+			break
+		}
+	}
+	recommendedTier := s.hub.RecommendedPriorityTier(hasOtherPrimary, localCap.OnBattery)
+	nodeSnap := s.hub.NodeSettings()
 	sessionCtx := s.hub.SessionContextConfig()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"primaryBotId":           s.hub.PrimaryBotID(),
@@ -117,15 +152,23 @@ func (s *HTTPServer) handleSettings(w http.ResponseWriter, r *http.Request) {
 		"memory":                s.hub.MemoryConfig(),
 		"sessionContext":        sessionCtx,
 		"showContextStats":      sessionCtx.ShouldShowContextStats(),
-		"node":                  s.hub.NodeSettings(),
+		"node":                  nodeSnap,
 		"desktop":               s.hub.DesktopSharingSnapshot(),
 		"mesh":                  s.meshStatus(),
 		"harnesses":             harnesses,
 		"canResetDesktopMode":   DesktopResetFunc != nil,
 		"onboarding": map[string]any{
-			"completed":          completed,
-			"needsSetup":         !completed && !hasConversation,
-			"installedHarnesses": installedIDs,
+			"completed":           completed,
+			"needsSetup":          (!completed && !hasConversation) || !localSetupCompleted,
+			"meshInitialized":     meshInitialized,
+			"localSetupCompleted": localSetupCompleted,
+			"needsLocalSetup":     !localSetupCompleted,
+			"installedHarnesses":  installedIDs,
+			"meshReadyHarnesses":  meshReadyHarnesses,
+			"recommendedTier":     recommendedTier,
+			"deviceName":          nodeSnap.Name,
+			"priorityTier":        nodeSnap.PriorityTier,
+			"meshId":              s.meshFingerprint(),
 		},
 	})
 }
@@ -442,6 +485,12 @@ func (s *HTTPServer) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if body.LocalSetupCompleted != nil {
+		if err := s.hub.SetLocalSetupCompleted(*body.LocalSetupCompleted); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+	}
 	if body.Memory != nil {
 		if err := s.hub.SetMemoryConfig(*body.Memory); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
@@ -455,6 +504,12 @@ func (s *HTTPServer) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if body.Node != nil {
+		if body.Node.Name != nil {
+			if err := s.hub.SetNodeName(*body.Node.Name); err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+				return
+			}
+		}
 		if err := s.hub.SetNodePriority(body.Node.PriorityTier, body.Node.PriorityWeight); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return

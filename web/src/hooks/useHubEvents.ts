@@ -103,6 +103,7 @@ export interface UseHubEventsOpts {
   setSecrets: React.Dispatch<React.SetStateAction<PendingSecretRequest[]>>;
   setRoutineRefreshSeq: React.Dispatch<React.SetStateAction<number>>;
   setClusterRefreshSeq?: React.Dispatch<React.SetStateAction<number>>;
+  setLanJoinRequests?: React.Dispatch<React.SetStateAction<import('../types').LANJoinRequestView[]>>;
   setProjectRefreshSeq?: React.Dispatch<React.SetStateAction<number>>;
   setUpdateStatus: React.Dispatch<React.SetStateAction<UpdateStatus | null>>;
   setCacheProbeEvent: React.Dispatch<React.SetStateAction<{ seq: number; job: CacheProbeJob } | null>>;
@@ -681,6 +682,19 @@ export function useHubEvents(opts: UseHubEventsOpts) {
 
     on('cluster_status', () => {
       optsRef.current.setClusterRefreshSeq?.((n) => n + 1);
+    });
+
+    on('mesh_join_request', ({ payload }: { payload?: import('../types').LANJoinRequestView }) => {
+      if (!payload?.id) return;
+      optsRef.current.setLanJoinRequests?.((prev) => {
+        const filtered = prev.filter((item) => item.id !== payload.id);
+        return [...filtered, payload];
+      });
+    });
+
+    on('mesh_join_request_resolved', ({ payload }: { payload?: { id?: string } }) => {
+      if (!payload?.id) return;
+      optsRef.current.setLanJoinRequests?.((prev) => prev.filter((item) => item.id !== payload.id));
     });
 
     on('cluster_handback', () => {

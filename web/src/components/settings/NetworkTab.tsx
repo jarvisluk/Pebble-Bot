@@ -20,6 +20,7 @@ import { isMacShell, postMacShellLocalNode } from '../../lib/macShell';
 import { buildPairingLink, maskedPairingLink, stripLinkFragment } from '../../lib/pairing';
 import { DeviceHarnessesCard } from './DeviceHarnessesCard';
 import { DevicesMatrixCard } from './DevicesMatrixCard';
+import { MeshInviteCard } from './MeshInviteCard';
 
 interface NetworkTabProps {
   active: boolean;
@@ -347,6 +348,7 @@ export const NetworkTab: React.FC<NetworkTabProps> = ({
           document.getElementById('sDeviceHarnessesGroup')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
         }}
       />
+      <MeshInviteCard lang={lang} onToast={onToast} />
       <DeviceHarnessesCard
         active={active}
         peers={meshPeers}
@@ -359,134 +361,6 @@ export const NetworkTab: React.FC<NetworkTabProps> = ({
         onResetModels={onResetModels}
         onOpenDesktopTarget={onOpenDesktopTarget}
       />
-      {localNode && (
-        <section className="set-card" id="localNodeBox">
-          <div className="set-card-hd">
-            <h2>
-              <span>{t('localNode')}</span>{' '}
-              <em id="localNodeId">{localNode.name ? `(${localNode.name})` : ''}</em>
-            </h2>
-            <div className="row-inline-sm">
-              <span id="localNodeState" className={`mp${localNode.connected ? ' ok' : ''}`}>
-                {({
-                  disabled: t('disabled'),
-                  connecting: t('nodeConnecting'),
-                  connected: t('nodeConnected'),
-                  waiting_auth: t('nodeWaitingAuth'),
-                  error: t('nodeError'),
-                } as Record<string, string>)[localNode.status] || localNode.status}
-              </span>
-              <button
-                type="button"
-                role="switch"
-                aria-checked={localNode.enabled}
-                aria-label={t('localNode')}
-                className={`sw${localNode.enabled ? ' on' : ''}`}
-                id="localNodeToggle"
-                onClick={() => {
-                  const next = !localNode.enabled;
-                  const apply = async () => {
-                    setRemoteErr('');
-                    try {
-                      const d = await api<LocalNodeState>('/api/local-node', {
-                        method: 'POST',
-                        body: { enabled: next },
-                      });
-                      setLocalNode(d && d.available ? d : null);
-                      onToast(d.enabled ? t('localNodeEnabled') : t('localNodeDisabled'));
-                      setLocalClusterRefresh((n) => n + 1);
-                    } catch (e) {
-                      handleLocalNodeMutationError(e);
-                    }
-                  };
-                  if (!next) {
-                    void apply();
-                    return;
-                  }
-                  onConfirm({
-                    title: t('localNodeConfirmTitle'),
-                    text: t('localNodeConfirmDesc'),
-                    okText: t('confirmEnable'),
-                    okClass: 'go',
-                    onOk: apply,
-                  });
-                }}
-              />
-            </div>
-          </div>
-          <div className="row-inline">
-            <input
-              id="localNodeNameIn"
-              className="note-in"
-              placeholder={t('localNodeNamePh')}
-              autoComplete="off"
-              value={localNodeName}
-              onChange={(e) => setLocalNodeName(e.target.value)}
-            />
-            <button
-              type="button"
-              className="mp"
-              id="localNodeNameSave"
-              onClick={async () => {
-                const name = localNodeName.trim();
-                if (!name) {
-                  setRemoteErr(t('nodeNameEmpty'));
-                  return;
-                }
-                setRemoteErr('');
-                try {
-                  const d = await api<LocalNodeState>('/api/local-node', {
-                    method: 'POST',
-                    body: { name },
-                  });
-                  setLocalNode(d && d.available ? d : null);
-                  onToast(t('nodeNameSaved'));
-                } catch (e) {
-                  handleLocalNodeMutationError(e);
-                }
-              }}
-            >
-              {t('saveName')}
-            </button>
-          </div>
-          <p className="set-card-desc">{t('localNodeDesc')}</p>
-          <div className="perms" id="localNodePerms">
-            {(
-              [
-                ['files', 'permFiles'],
-                ['exec', 'permExec'],
-                ['desktop', 'permDesktop'],
-                ['agent', 'permAgent'],
-              ] as const
-            ).map(([perm, labelKey]) => {
-              const checked = (localNode.permissions || []).includes(perm);
-              return (
-                <label key={perm} className="perm">
-                  <input
-                    type="checkbox"
-                    checked={checked}
-                    onChange={async (e) => {
-                      const cur = new Set(localNode.permissions || []);
-                      if (e.target.checked) cur.add(perm);
-                      else cur.delete(perm);
-                      try {
-                        const d = await api<LocalNodeState>('/api/local-node', {
-                          method: 'POST',
-                          body: { permissions: [...cur] },
-                        });
-                        setLocalNode(d && d.available ? d : null);
-                      } catch (err) {
-                        handleLocalNodeMutationError(err);
-                      }
-                    }}
-                  />
-                  <span>{t(labelKey)}</span>
-                </label>
-              );
-            })}
-          </div>
-        </section>
-      )}
 
       <section className="set-card">
         <div className="set-card-hd">

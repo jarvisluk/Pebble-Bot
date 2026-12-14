@@ -117,6 +117,8 @@ struct NormalizedAddress {
     var token: String
     var isTailcat: Bool
     var isTailscale: Bool
+    var isMesh: Bool = false
+    var isInvite: Bool = false
 }
 
 func normalizeAddress(_ raw: String) -> NormalizedAddress {
@@ -140,6 +142,12 @@ func normalizeAddress(_ raw: String) -> NormalizedAddress {
     }
     let s = base.trimmingCharacters(in: .whitespacesAndNewlines)
     let lower = s.lowercased()
+    if lower.hasPrefix("pebble://join") || lower.hasPrefix("bothub://join") {
+        return NormalizedAddress(cleanAddress: trimmed, token: token, isTailcat: false, isTailscale: false, isMesh: false, isInvite: true)
+    }
+    if lower.hasPrefix("mesh://") {
+        return NormalizedAddress(cleanAddress: s, token: token, isTailcat: false, isTailscale: false, isMesh: true, isInvite: false)
+    }
     if lower.hasPrefix("tailcat://") {
         return NormalizedAddress(cleanAddress: s, token: token, isTailcat: true, isTailscale: false)
     }

@@ -240,6 +240,8 @@ enum DecodedSSEEvent {
     case botDeleted(String)
     case botTrashUpdated
     case nodesChanged([NodeInfo])
+    case meshJoinRequest(LANJoinRequestView)
+    case meshJoinRequestResolved(String)
     case projectChanged(projectId: String, action: String)
     case desktopTarget(ActiveDesktopTarget)
     case stageOpen(StageOpenEvent)
@@ -326,6 +328,15 @@ enum SSEEventDecoder {
             guard let env = try? decoder.decode(SSEEnvelope<SSENodesPayload>.self, from: rawData) else { return nil }
             if let list = env.payload.nodes {
                 return DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .nodesChanged(list))
+            }
+            return DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .ignored)
+        case "mesh_join_request":
+            guard let env = try? decoder.decode(SSEEnvelope<LANJoinRequestView>.self, from: rawData) else { return nil }
+            return DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .meshJoinRequest(env.payload))
+        case "mesh_join_request_resolved":
+            guard let env = try? decoder.decode(SSEEnvelope<SSEBotIdPayload>.self, from: rawData) else { return nil }
+            if let id = env.payload.id, !id.isEmpty {
+                return DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .meshJoinRequestResolved(id))
             }
             return DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .ignored)
         case "projects_changed", "project_updated", "project_synced":

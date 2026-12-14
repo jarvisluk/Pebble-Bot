@@ -736,6 +736,11 @@ extension HubStore {
             Task { [weak self] in _ = try? await self?.loadTrashedBots() }
         case let .nodesChanged(list):
             nodes = list
+        case let .meshJoinRequest(req):
+            lanJoinRequests.removeAll { $0.id == req.id }
+            lanJoinRequests.append(req)
+        case let .meshJoinRequestResolved(id):
+            lanJoinRequests.removeAll { $0.id == id }
         case let .projectChanged(projectId, action):
             let seq = connSeq
             Task { [weak self] in

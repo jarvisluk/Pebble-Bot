@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import type { HarnessInfo, ResolvedLang, SettingsData, SetupTaskStatus } from '../../types';
+import type { HarnessInfo, MeshReadyHarnessSummary, ResolvedLang, SettingsData, SetupTaskStatus } from '../../types';
 import { api } from '../../lib/api';
 import { formatCompactModelSummary } from '../../lib/composerModel';
 import { HarnessIcon } from '../HarnessIcon';
@@ -8,6 +8,7 @@ import { ModelPickerField } from '../ModelPickerField';
 interface StepHarnessProps {
   t: (k: string, vars?: Record<string, string | number>) => string;
   harnesses: HarnessInfo[];
+  meshReadyHarnesses?: MeshReadyHarnessSummary[];
   selectedHarness: string;
   onSelectHarness: (id: string) => void;
   defaultModel: string;
@@ -28,6 +29,7 @@ interface StepHarnessProps {
 export const StepHarness: React.FC<StepHarnessProps> = ({
   t,
   harnesses,
+  meshReadyHarnesses = [],
   selectedHarness,
   onSelectHarness,
   defaultModel,
@@ -374,6 +376,28 @@ export const StepHarness: React.FC<StepHarnessProps> = ({
 
   return (
     <div id="ubStep1" className="set-stack">
+      {meshReadyHarnesses.some((m) => m.peers.some((p) => !p.isSelf)) && (
+        <div className="note">
+          <div className="unbox-fold-info">
+            <strong>{t('ubMeshHarnessesReadyTitle')}</strong>
+            <span className="set-card-desc">{t('ubMeshHarnessesReadyDesc')}</span>
+          </div>
+          <div className="row-inline row-wrap">
+            {meshReadyHarnesses.map((item) => {
+              const peerNames = item.peers
+                .filter((p) => !p.isSelf)
+                .map((p) => p.name || p.id)
+                .join(', ');
+              if (!peerNames) return null;
+              return (
+                <span key={item.id} className="mp ok">
+                  {`${item.label} · ${peerNames}`}
+                </span>
+              );
+            })}
+          </div>
+        </div>
+      )}
       {harnesses.length === 0 ? (
         <div className="set-card-hd">
           <span className="set-card-desc">{t('ubNoHarnesses')}</span>

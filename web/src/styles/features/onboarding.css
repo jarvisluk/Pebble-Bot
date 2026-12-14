@@ -303,3 +303,25 @@
     display: none;
   }
 }
+
+.lan-sas-box {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 16px;
+  border-radius: var(--r-row);
+  background: var(--s1);
+  border: 1px solid var(--s2);
+}
+.lan-sas-label {
+  font-size: var(--fs-xs);
+  color: var(--text-2);
+}
+.lan-sas-code {
+  font-family: var(--mono);
+  font-size: var(--fs-xl);
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  color: var(--text);
+}

@@ -571,11 +571,72 @@ export interface BackgroundModelTestResult {
   error?: string;
 }
 
+export interface MeshReadyHarnessSummary {
+  id: string;
+  label: string;
+  peers: Array<{ id: string; name: string; isSelf?: boolean; online?: boolean }>;
+}
+
+export interface MeshInviteRecord {
+  id: string;
+  uri: string;
+  meshLink?: string;
+  tailcatLink?: string;
+  qrUrl: string;
+  createdAt: string;
+  expiresAt: string;
+  maxUses: number;
+  usedCount: number;
+}
+
+export interface LANDiscoveredPeer {
+  peerId: string;
+  meshId?: string;
+  hostId?: string;
+  name: string;
+  priorityTier?: string;
+  meshPort: number;
+  httpPort?: number;
+  version?: string;
+  addrs: string[];
+  meshLink: string;
+  lastSeenAt?: string;
+}
+
+export interface LANMeshGroup {
+  meshId: string;
+  primaryPeer: LANDiscoveredPeer;
+  peers: LANDiscoveredPeer[];
+}
+
+export interface LANJoinRequestView {
+  id: string;
+  peerId: string;
+  name: string;
+  os?: string;
+  arch?: string;
+  role: string;
+  priorityTier?: string;
+  sasCode: string;
+  status: string;
+  createdAt: string;
+  expiresAt: string;
+}
+
 export interface SettingsData {
   primaryBotId?: string;
   onboarding?: {
     completed?: boolean;
     needsSetup?: boolean;
+    meshInitialized?: boolean;
+    localSetupCompleted?: boolean;
+    needsLocalSetup?: boolean;
+    installedHarnesses?: string[];
+    meshReadyHarnesses?: MeshReadyHarnessSummary[];
+    recommendedTier?: string;
+    deviceName?: string;
+    priorityTier?: string;
+    meshId?: string;
   };
   defaultHarness?: string;
   defaultModel?: string;

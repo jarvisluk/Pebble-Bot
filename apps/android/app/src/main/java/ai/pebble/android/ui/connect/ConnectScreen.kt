@@ -3,7 +3,6 @@ package ai.pebble.android.ui.connect
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.net.Uri
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -14,7 +13,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -48,6 +46,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -60,24 +59,31 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
-import ai.pebble.android.ui.theme.pebbleTopAppBarColors
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import ai.pebble.android.data.ConnState
+import ai.pebble.android.data.LANDiscoveredPeer
+import ai.pebble.android.data.LANJoinPending
+import ai.pebble.android.data.LANMeshGroup
+import ai.pebble.android.data.LanDiscoveryBrowser
+import ai.pebble.android.data.MobileLANJoinSession
 import ai.pebble.android.data.PebbleStore
 import ai.pebble.android.data.ServerProfile
-import ai.pebble.android.data.TailscalePeer
 import ai.pebble.android.data.errText
+import ai.pebble.android.data.joinMeshViaInvite
 import ai.pebble.android.data.normalizeAddress
 import ai.pebble.android.data.openExternalHttpUrl
+import ai.pebble.android.data.pollMobileLANJoin
+import ai.pebble.android.data.requestMobileLANJoin
 import ai.pebble.android.notify.NotificationHelper
 import ai.pebble.android.ui.theme.BotAvatar
-import ai.pebble.android.ui.theme.PebbleFont
 import ai.pebble.android.ui.theme.CardDivider
 import ai.pebble.android.ui.theme.ConfirmAlertDialog
 import ai.pebble.android.ui.theme.ConfirmItem
@@ -86,17 +92,19 @@ import ai.pebble.android.ui.theme.LocalPalette
 import ai.pebble.android.ui.theme.MonoFont
 import ai.pebble.android.ui.theme.PEBBLE_COLOR_HEX
 import ai.pebble.android.ui.theme.PebbleDimens
+import ai.pebble.android.ui.theme.PebbleFont
+import ai.pebble.android.ui.theme.PebbleIcons
 import ai.pebble.android.ui.theme.SectionCard
 import ai.pebble.android.ui.theme.SectionFooter
 import ai.pebble.android.ui.theme.SectionHeader
 import ai.pebble.android.ui.theme.StatusTextBanner
-import ai.pebble.android.ui.theme.TagPill
 import ai.pebble.android.ui.theme.pebbleFieldColors
+import ai.pebble.android.ui.theme.pebbleTopAppBarColors
 import ai.pebble.android.ui.theme.readClipboardText
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import androidx.compose.ui.res.painterResource
-import ai.pebble.android.ui.theme.PebbleIcons
 
 private const val DESKTOP_DOWNLOAD_URL = "https://github.com/jarvisluk/pebble/releases/latest"
 
@@ -117,21 +125,24 @@ fun ConnectScreen(
     var label by remember { mutableStateOf("") }
     var address by remember { mutableStateOf("") }
     var token by remember { mutableStateOf("") }
-    var standbyAddress by remember { mutableStateOf("") }
-    var standbyToken by remember { mutableStateOf("") }
     var err by remember { mutableStateOf("") }
     var infoHint by remember { mutableStateOf("") }
     var submitting by remember { mutableStateOf(false) }
     var showFormWhileConnecting by remember { mutableStateOf(false) }
     var confirm by remember { mutableStateOf<ConfirmItem?>(null) }
-    var tsAdvOpen by remember { mutableStateOf(false) }
-    var tsAuthKey by remember { mutableStateOf("") }
-    var tsControlUrl by remember { mutableStateOf(store.tsControlUrl) }
     var manualOpen by remember { mutableStateOf(false) }
     var manualAdvOpen by remember { mutableStateOf(false) }
-    var unboxPromptLaunched by remember { mutableStateOf(false) }
 
-    val multiPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+    val lanBrowser = remember(context) { LanDiscoveryBrowser(context) }
+    var lanSession by remember { mutableStateOf<MobileLANJoinSession?>(null) }
+    var lanPollJob by remember { mutableStateOf<Job?>(null) }
+
+    val cameraPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) {
+            scanning = true
+        }
+    }
+    val notifPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
         store.markUnboxPermsDone()
     }
 
@@ -141,25 +152,64 @@ fun ConnectScreen(
         store.connState == ConnState.CONNECTING && store.bots.isEmpty() &&
         !showFormWhileConnecting && !submitting
 
-    LaunchedEffect(isFreshOnboarding, store.unboxPermsDone) {
-        if (isFreshOnboarding && !store.unboxPermsDone && !unboxPromptLaunched) {
-            unboxPromptLaunched = true
-            val reqs = buildList {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                    !NotificationHelper.hasNotificationPermission(context)
-                ) {
-                    add(Manifest.permission.POST_NOTIFICATIONS)
+    fun cancelLANJoin() {
+        lanPollJob?.cancel()
+        lanPollJob = null
+        lanSession = null
+    }
+
+    fun toggleScan() {
+        err = ""
+        if (scanning) {
+            scanning = false
+            return
+        }
+        val hasCamera = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+        if (hasCamera) {
+            scanning = true
+        } else {
+            cameraPermLauncher.launch(Manifest.permission.CAMERA)
+        }
+    }
+
+    fun startLANJoin(peer: LANDiscoveredPeer) {
+        err = ""
+        infoHint = ""
+        submitting = true
+        lanPollJob?.cancel()
+        scope.launch {
+            try {
+                val session = store.requestMobileLANJoin(peer)
+                submitting = false
+                lanSession = session
+                lanPollJob = scope.launch {
+                    while (isActive) {
+                        delay(1200)
+                        val status = runCatching { store.pollMobileLANJoin(session, label = label) }.getOrNull() ?: continue
+                        if (status == "approved") {
+                            lanSession = null
+                            return@launch
+                        }
+                        if (status == "rejected" || status == "expired") {
+                            lanSession = null
+                            err = store.t("lanRejectDone", mapOf("name" to peer.name.ifEmpty { "Pebble" }))
+                            return@launch
+                        }
+                    }
                 }
-                if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
-                    add(Manifest.permission.CAMERA)
-                }
+            } catch (e: Throwable) {
+                submitting = false
+                err = errText(e, store.t("connFailed"))
             }
-            if (reqs.isNotEmpty()) {
-                delay(350)
-                multiPermLauncher.launch(reqs.toTypedArray())
-            } else {
-                store.markUnboxPermsDone()
-            }
+        }
+    }
+
+    DisposableEffect(lanBrowser) {
+        lanBrowser.start()
+        onDispose {
+            lanBrowser.stop()
+            lanPollJob?.cancel()
+            lanPollJob = null
         }
     }
 
@@ -169,10 +219,6 @@ fun ConnectScreen(
             if (label.isEmpty()) label = active.label
             if (address.isEmpty()) address = active.address
         }
-        if (tsControlUrl.isEmpty()) tsControlUrl = store.tsControlUrl
-        if (store.tsBound && store.mobileTailscale == null) {
-            store.refreshMobileTailscale(includePeers = true)
-        }
     }
 
     LaunchedEffect(store.connState) {
@@ -180,6 +226,16 @@ fun ConnectScreen(
             ConnState.CONNECTED -> {
                 submitting = false
                 showFormWhileConnecting = false
+                cancelLANJoin()
+                if (!store.unboxPermsDone) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                        !NotificationHelper.hasNotificationPermission(context)
+                    ) {
+                        notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    } else {
+                        store.markUnboxPermsDone()
+                    }
+                }
                 if (!isGate) onClose?.invoke()
             }
             ConnState.ERROR, ConnState.UNAUTHORIZED -> {
@@ -195,15 +251,20 @@ fun ConnectScreen(
     fun connect(addr: String, tok: String) {
         submitting = true
         err = ""
+        val norm = normalizeAddress(addr)
         scope.launch {
             try {
-                store.addAndConnectServer(
-                    label = label,
-                    address = addr,
-                    token = tok,
-                    standbyAddress = standbyAddress,
-                    standbyToken = standbyToken,
-                )
+                if (norm.isInvite) {
+                    store.joinMeshViaInvite(rawInvite = addr, label = label)
+                } else {
+                    store.addAndConnectServer(
+                        label = label,
+                        address = addr,
+                        token = tok,
+                        standbyAddress = null,
+                        standbyToken = null,
+                    )
+                }
             } catch (e: Throwable) {
                 submitting = false
                 err = errText(e, store.t("connFailed"))
@@ -214,9 +275,14 @@ fun ConnectScreen(
     fun onScanned(raw: String) {
         val s = raw.trim()
         val lower = s.lowercase()
-        if (!(lower.startsWith("tailcat://") || lower.startsWith("tailscale://") ||
-                lower.startsWith("http://") || lower.startsWith("https://"))
-        ) {
+        val valid = lower.startsWith("pebble://join") ||
+            lower.startsWith("bothub://join") ||
+            lower.startsWith("mesh://") ||
+            lower.startsWith("tailcat://") ||
+            lower.startsWith("tailscale://") ||
+            lower.startsWith("http://") ||
+            lower.startsWith("https://")
+        if (!valid) {
             err = store.t("invalidQr")
             return
         }
@@ -245,25 +311,6 @@ fun ConnectScreen(
         }
         infoHint = ""
         address = raw
-    }
-
-    fun selectPeer(peer: TailscalePeer) {
-        err = ""
-        infoHint = ""
-        label = peer.hostname
-        address = peer.address
-        val saved = store.servers.firstOrNull { it.address == peer.address && it.token.isNotEmpty() }
-        if (saved != null) {
-            token = saved.token
-            connect(peer.address, saved.token)
-            return
-        }
-        if (token.trim().isNotEmpty()) {
-            connect(peer.address, token)
-            return
-        }
-        manualAdvOpen = true
-        infoHint = store.t("tsPeerSelectedHint")
     }
 
     ConfirmAlertDialog(item = confirm, onDismiss = { confirm = null })
@@ -401,7 +448,7 @@ fun ConnectScreen(
                                 id = "assistant",
                                 size = 104.dp,
                                 color = PEBBLE_COLOR_HEX,
-                                busy = submitting,
+                                busy = submitting || lanSession != null,
                                 interactive = true,
                             )
                             Text(
@@ -423,63 +470,80 @@ fun ConnectScreen(
                         Spacer(Modifier.weight(1f))
                     }
 
-                    AnimatedVisibility(visible = scanning) {
-                        QrScannerBox(
-                            onCode = { onScanned(it) },
-                            onMessage = { err = it },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(heroScannerHeight)
-                                .padding(bottom = 14.dp),
+                    val activeLan = lanSession
+                    if (activeLan != null) {
+                        LanPendingCard(
+                            store = store,
+                            pending = activeLan.pending,
+                            onCancel = { cancelLANJoin() },
                         )
-                    }
+                        Spacer(Modifier.height(14.dp))
+                    } else {
+                        if (!scanning && lanBrowser.groups.isNotEmpty()) {
+                            LanNearbyHeroCard(
+                                store = store,
+                                groups = lanBrowser.groups,
+                                disabled = submitting,
+                                onJoin = { startLANJoin(it) },
+                            )
+                            Spacer(Modifier.height(14.dp))
+                        }
 
-                    Column(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Button(
-                            onClick = {
-                                err = ""
-                                scanning = !scanning
-                            },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(48.dp),
-                            shape = RoundedCornerShape(14.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = p.accent,
-                                contentColor = p.onAccent,
-                            ),
-                        ) {
-                            Icon(painterResource(PebbleIcons.QrCodeScanner), contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.size(8.dp))
-                            Text(
-                                text = if (scanning) store.t("collapse") else store.t("scanConnect"),
-                                fontSize = PebbleFont.body,
-                                fontWeight = FontWeight.SemiBold,
+                        AnimatedVisibility(visible = scanning) {
+                            QrScannerBox(
+                                onCode = { onScanned(it) },
+                                onMessage = { err = it },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(heroScannerHeight)
+                                    .padding(bottom = 14.dp),
                             )
                         }
 
-                        Button(
-                            onClick = {
-                                scanning = false
-                                manualOpen = true
-                            },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(48.dp),
-                            shape = RoundedCornerShape(14.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = p.card,
-                                contentColor = p.text,
-                            ),
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            Text(
-                                text = store.t("manualPairingBtn"),
-                                fontSize = PebbleFont.body,
-                                fontWeight = FontWeight.Medium,
-                            )
+                            Button(
+                                onClick = { toggleScan() },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp),
+                                shape = RoundedCornerShape(14.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = p.accent,
+                                    contentColor = p.onAccent,
+                                ),
+                            ) {
+                                Icon(painterResource(PebbleIcons.QrCodeScanner), contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.size(8.dp))
+                                Text(
+                                    text = if (scanning) store.t("collapse") else store.t("scanConnect"),
+                                    fontSize = PebbleFont.body,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+
+                            Button(
+                                onClick = {
+                                    scanning = false
+                                    manualOpen = true
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp),
+                                shape = RoundedCornerShape(14.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = p.card,
+                                    contentColor = p.text,
+                                ),
+                            ) {
+                                Text(
+                                    text = store.t("manualPairingBtn"),
+                                    fontSize = PebbleFont.body,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                            }
                         }
                     }
 
@@ -637,15 +701,63 @@ fun ConnectScreen(
                     }
                 }
 
+                val activeLan = lanSession
+                if (activeLan != null) {
+                    SectionHeader(store.t("lanJoinWaitTitle"))
+                    LanPendingCard(
+                        store = store,
+                        pending = activeLan.pending,
+                        onCancel = { cancelLANJoin() },
+                    )
+                } else if (lanBrowser.groups.isNotEmpty()) {
+                    SectionHeader(store.t("lanDiscoverTitle"))
+                    SectionCard {
+                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            lanBrowser.groups.forEachIndexed { idx, group ->
+                                if (idx > 0) CardDivider()
+                                val peer = group.primaryPeer
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Text(
+                                            text = peer.name.ifEmpty { peer.peerId },
+                                            color = p.text,
+                                            fontSize = PebbleFont.body,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            text = peer.addrs.firstOrNull() ?: peer.meshLink,
+                                            color = p.text2,
+                                            fontSize = PebbleFont.caption,
+                                            fontFamily = MonoFont,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    Button(
+                                        onClick = { startLANJoin(peer) },
+                                        enabled = !submitting,
+                                        colors = ButtonDefaults.buttonColors(containerColor = p.accent, contentColor = p.onAccent),
+                                    ) {
+                                        Text(store.t("lanJoinBtn"), fontSize = PebbleFont.secondary)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
                 SectionHeader(store.t("scanPairTitle"))
                 SectionCard {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable {
-                                err = ""
-                                scanning = !scanning
-                            }
+                            .clickable { toggleScan() }
                             .padding(horizontal = 16.dp, vertical = 14.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -683,7 +795,7 @@ fun ConnectScreen(
                         OutlinedTextField(
                             value = address,
                             onValueChange = { address = it },
-                            placeholder = { Text(store.t("pairingLinkPh"), fontFamily = MonoFont) },
+                            placeholder = { Text(store.t("meshJoinInvitePh"), fontFamily = MonoFont) },
                             textStyle = TextStyle(fontFamily = MonoFont, fontSize = PebbleFont.body),
                             minLines = 2,
                             maxLines = 5,
@@ -750,28 +862,6 @@ fun ConnectScreen(
                                     colors = pebbleFieldColors(),
                                     modifier = Modifier.fillMaxWidth(),
                                 )
-                                OutlinedTextField(
-                                    value = standbyAddress,
-                                    onValueChange = { standbyAddress = it },
-                                    label = { Text(store.t("standbyAddress"), fontSize = PebbleFont.secondary) },
-                                    placeholder = { Text("tailcat://… / 192.168.x.x:3789", fontFamily = MonoFont) },
-                                    singleLine = true,
-                                    textStyle = TextStyle(fontFamily = MonoFont, fontSize = PebbleFont.body),
-                                    shape = PebbleDimens.rowShape,
-                                    colors = pebbleFieldColors(),
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
-                                OutlinedTextField(
-                                    value = standbyToken,
-                                    onValueChange = { standbyToken = it },
-                                    label = { Text(store.t("standbyToken"), fontSize = PebbleFont.secondary) },
-                                    placeholder = { Text(store.t("tokenFillHint")) },
-                                    singleLine = true,
-                                    visualTransformation = PasswordVisualTransformation(),
-                                    shape = PebbleDimens.rowShape,
-                                    colors = pebbleFieldColors(),
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
                             }
                         }
                     }
@@ -780,7 +870,7 @@ fun ConnectScreen(
                     text = when {
                         infoHint.isNotEmpty() -> infoHint
                         norm.token.isNotEmpty() -> store.t("tokenRecognized")
-                        else -> store.t("pasteLinkHint")
+                        else -> store.t("meshJoinInviteHint")
                     },
                     color = if (infoHint.isNotEmpty() || norm.token.isNotEmpty()) p.sageInk else p.mute,
                 )
@@ -789,189 +879,6 @@ fun ConnectScreen(
                     SectionCard {
                         Box(modifier = Modifier.padding(14.dp)) {
                             StatusTextBanner(text = err, error = true)
-                        }
-                    }
-                }
-
-                val ts = store.mobileTailscale
-                val tsState = ts?.state ?: "disabled"
-                SectionHeader(store.t("tsNetwork"))
-                SectionCard {
-                    Column(
-                        modifier = Modifier.padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        when {
-                            tsState == "running" -> {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = store.t("tsBoundReady", mapOf("tailnet" to (ts?.tailnet ?: "Tailscale"))),
-                                            color = p.sageInk,
-                                            fontSize = PebbleFont.body,
-                                            fontWeight = FontWeight.SemiBold,
-                                        )
-                                        val ip = ts?.ip
-                                        if (!ip.isNullOrEmpty()) {
-                                            Text(ip, color = p.text2, fontSize = PebbleFont.secondary, fontFamily = MonoFont)
-                                        }
-                                    }
-                                    TextButton(
-                                        onClick = { scope.launch { store.refreshMobileTailscale(includePeers = true) } },
-                                        contentPadding = PaddingValues(horizontal = 8.dp),
-                                    ) {
-                                        Text(store.t("tsRefreshPeers"), fontSize = PebbleFont.secondary, color = p.accent)
-                                    }
-                                    TextButton(
-                                        onClick = {
-                                            confirm = ConfirmItem(
-                                                title = store.t("tsUnlinkTitle"),
-                                                message = store.t("tsUnlinkDesc"),
-                                            ) {
-                                                scope.launch { store.logoutTailscale() }
-                                            }
-                                        },
-                                        contentPadding = PaddingValues(horizontal = 8.dp),
-                                    ) {
-                                        Text(store.t("tsUnlink"), fontSize = PebbleFont.secondary, color = p.danger)
-                                    }
-                                }
-
-                                val peers = ts?.peers.orEmpty().filter { it.online }
-                                if (peers.isEmpty()) {
-                                    Text(store.t("tsNoPeers"), color = p.text2, fontSize = PebbleFont.secondary)
-                                } else {
-                                    peers.forEachIndexed { idx, peer ->
-                                        if (idx > 0) CardDivider()
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .clip(PebbleDimens.rowShape)
-                                                .clickable { selectPeer(peer) }
-                                                .padding(vertical = 8.dp, horizontal = 4.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                        ) {
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                Row(
-                                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                ) {
-                                                    Text(peer.hostname, color = p.text, fontSize = PebbleFont.body, fontWeight = FontWeight.Medium)
-                                                    if (peer.isBotHub) {
-                                                        TagPill(store.t("tsBotHubBadge"), p.lilac, p.lilacInk)
-                                                    }
-                                                }
-                                                Text(
-                                                    text = peer.dnsName ?: peer.ip ?: peer.address,
-                                                    color = p.text2,
-                                                    fontSize = PebbleFont.caption,
-                                                    fontFamily = MonoFont,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                )
-                                            }
-                                            Icon(painterResource(PebbleIcons.ArrowOutward), contentDescription = null, tint = p.accent, modifier = Modifier.size(18.dp))
-                                        }
-                                    }
-                                }
-                            }
-                            tsState == "needs_login" -> {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Icon(painterResource(PebbleIcons.VpnKey), contentDescription = null, tint = p.accent, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.size(8.dp))
-                                    Text(store.t("tsNeedsLogin"), color = p.text, fontSize = PebbleFont.body, modifier = Modifier.weight(1f))
-                                    val auth = ts?.authUrl
-                                    if (!auth.isNullOrBlank()) {
-                                        Button(
-                                            onClick = {
-                                                openExternalHttpUrl(context, auth)
-                                            },
-                                            colors = ButtonDefaults.buttonColors(containerColor = p.accent, contentColor = p.onAccent),
-                                        ) {
-                                            Text(store.t("tsOpenLogin"), fontSize = PebbleFont.secondary)
-                                        }
-                                    }
-                                }
-                            }
-                            tsState == "starting" || store.tsBinding -> {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                ) {
-                                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = p.accent)
-                                    Text(store.t("tsBinding"), color = p.text2, fontSize = PebbleFont.body)
-                                }
-                            }
-                            else -> {
-                                val tsErr = ts?.error
-                                if (tsState == "error" && !tsErr.isNullOrBlank()) {
-                                    StatusTextBanner(text = tsErr, error = true)
-                                }
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(PebbleDimens.rowShape)
-                                        .clickable {
-                                            scope.launch {
-                                                store.bindTailscale(authKey = tsAuthKey, controlUrl = tsControlUrl)
-                                                tsAuthKey = ""
-                                            }
-                                        }
-                                        .padding(vertical = 8.dp, horizontal = 4.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                ) {
-                                    Icon(painterResource(PebbleIcons.Hub), contentDescription = null, tint = p.accent, modifier = Modifier.size(18.dp))
-                                    Text(store.t("tsBindAccount"), color = p.text, fontSize = PebbleFont.body, fontWeight = FontWeight.Medium)
-                                }
-                                CardDivider()
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(PebbleDimens.rowShape)
-                                        .clickable { tsAdvOpen = !tsAdvOpen }
-                                        .padding(vertical = 6.dp, horizontal = 4.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Text(store.t("tsAdvanced"), color = p.text2, fontSize = PebbleFont.secondary, modifier = Modifier.weight(1f))
-                                    Icon(
-                                        painter = painterResource(if (tsAdvOpen) PebbleIcons.ExpandLess else PebbleIcons.ExpandMore),
-                                        contentDescription = null,
-                                        tint = p.mute,
-                                    )
-                                }
-                                AnimatedVisibility(visible = tsAdvOpen) {
-                                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        OutlinedTextField(
-                                            value = tsAuthKey,
-                                            onValueChange = { tsAuthKey = it },
-                                            placeholder = { Text(store.t("tsAuthKeyPh"), fontFamily = MonoFont) },
-                                            singleLine = true,
-                                            visualTransformation = PasswordVisualTransformation(),
-                                            textStyle = TextStyle(fontFamily = MonoFont, fontSize = PebbleFont.secondary),
-                                            shape = PebbleDimens.rowShape,
-                                            colors = pebbleFieldColors(),
-                                            modifier = Modifier.fillMaxWidth(),
-                                        )
-                                        OutlinedTextField(
-                                            value = tsControlUrl,
-                                            onValueChange = { tsControlUrl = it },
-                                            placeholder = { Text(store.t("tsControlUrlPh"), fontFamily = MonoFont) },
-                                            singleLine = true,
-                                            textStyle = TextStyle(fontFamily = MonoFont, fontSize = PebbleFont.secondary),
-                                            shape = PebbleDimens.rowShape,
-                                            colors = pebbleFieldColors(),
-                                            modifier = Modifier.fillMaxWidth(),
-                                        )
-                                    }
-                                }
-                            }
                         }
                     }
                 }
@@ -1000,6 +907,131 @@ fun ConnectScreen(
                     }
                 }
                 Spacer(Modifier.height(16.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun LanNearbyHeroCard(
+    store: PebbleStore,
+    groups: List<LANMeshGroup>,
+    disabled: Boolean,
+    onJoin: (LANDiscoveredPeer) -> Unit,
+) {
+    val p = LocalPalette.current
+    SectionCard {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Icon(painterResource(PebbleIcons.Hub), contentDescription = null, tint = p.sageInk, modifier = Modifier.size(16.dp))
+                Text(
+                    text = store.t("lanDiscoverTitle"),
+                    color = p.text2,
+                    fontSize = PebbleFont.secondary,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+            groups.forEachIndexed { idx, group ->
+                if (idx > 0) CardDivider()
+                val peer = group.primaryPeer
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = peer.name.ifEmpty { peer.peerId },
+                            color = p.text,
+                            fontSize = PebbleFont.body,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (group.peers.size > 1) {
+                            Text(
+                                text = "${group.peers.size} peers",
+                                color = p.text2,
+                                fontSize = PebbleFont.caption,
+                            )
+                        }
+                    }
+                    Button(
+                        onClick = { onJoin(peer) },
+                        enabled = !disabled,
+                        colors = ButtonDefaults.buttonColors(containerColor = p.accent, contentColor = p.onAccent),
+                    ) {
+                        Text(store.t("lanJoinBtn"), fontSize = PebbleFont.secondary)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LanPendingCard(
+    store: PebbleStore,
+    pending: LANJoinPending,
+    onCancel: () -> Unit,
+) {
+    val p = LocalPalette.current
+    SectionCard {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(
+                text = store.t("lanJoinWaitTitle"),
+                color = p.text,
+                fontSize = PebbleFont.cardTitle,
+                fontWeight = FontWeight.Bold,
+            )
+            Text(
+                text = store.t("lanJoinWaitDesc", mapOf("host" to (pending.inviterName?.takeIf { it.isNotBlank() } ?: "Pebble"))),
+                color = p.text2,
+                fontSize = PebbleFont.secondary,
+                textAlign = TextAlign.Center,
+            )
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(p.s1)
+                    .padding(vertical = 12.dp, horizontal = 20.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    text = store.t("lanJoinCodeLabel"),
+                    color = p.text2,
+                    fontSize = PebbleFont.caption,
+                )
+                Text(
+                    text = pending.sasCode,
+                    color = p.text,
+                    fontSize = PebbleFont.hero,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = MonoFont,
+                    letterSpacing = 4.sp,
+                )
+            }
+            CircularProgressIndicator(
+                modifier = Modifier.size(20.dp),
+                strokeWidth = 2.dp,
+                color = p.accent,
+            )
+            OutlinedButton(onClick = onCancel) {
+                Text(store.t("lanJoinCancelBtn"), color = p.text)
             }
         }
     }

@@ -3,7 +3,7 @@ package desktophost
 import (
 	"bot-hub/internal/harness"
 	"bot-hub/internal/memory"
-	"bot-hub/internal/node"
+	"bot-hub/internal/mesh"
 	"bot-hub/internal/protocol"
 	"bot-hub/internal/tunnel"
 	"bot-hub/internal/update"
@@ -19,55 +19,30 @@ import (
 )
 
 type Prefs struct {
-	Mode                    string               `json:"mode,omitempty"`
-	Link                    string               `json:"link,omitempty"`
-	RemoteToken             string               `json:"remoteToken,omitempty"`
-	NodeID                  string               `json:"nodeId,omitempty"`
-	NodeName                string               `json:"nodeName,omitempty"`
-	LocalNodePriorityTier   string               `json:"localNodePriorityTier,omitempty"`
-	LocalNodePriorityWeight int                  `json:"localNodePriorityWeight,omitempty"`
-	AllowNode               bool                 `json:"allowNode,omitempty"`
-	AutoUpdate              *bool                `json:"autoUpdate,omitempty"`
-	NodePerms               []string             `json:"nodePerms"`
-	NodeWorkspaces          []node.NodeWorkspace `json:"nodeWorkspaces,omitempty"`
-	TailscaleBound          bool                 `json:"tailscaleBound,omitempty"`
-	TailscaleControlURL     string               `json:"tailscaleControlUrl,omitempty"`
-	FailoverActive          bool                 `json:"failoverActive,omitempty"`
+	Mode              string `json:"mode,omitempty"`
+	Link              string `json:"link,omitempty"`
+	RemoteToken       string `json:"remoteToken,omitempty"`
+	LegacyRemoteLink  string `json:"legacyRemoteLink,omitempty"`
+	LegacyRemoteToken string `json:"legacyRemoteToken,omitempty"`
+	DeviceName        string `json:"deviceName,omitempty"`
+	PriorityTier      string `json:"priorityTier,omitempty"`
+	AutoUpdate        *bool  `json:"autoUpdate,omitempty"`
 }
 
 type Snapshot struct {
-	Mode                    string   `json:"mode"`
-	Link                    string   `json:"link"`
-	DataDir                 string   `json:"dataDir"`
-	ActiveURL               string   `json:"activeUrl"`
-	ActiveToken             string   `json:"activeToken"`
-	Status                  string   `json:"status"`
-	StatusState             string   `json:"statusState"`
-	StatusError             string   `json:"statusError"`
-	AllowNode               bool     `json:"allowNode"`
-	NodeConnected           bool     `json:"nodeConnected"`
-	NodeStatus              string   `json:"nodeStatus"`
-	NodeError               string   `json:"nodeError"`
-	NodeID                  string   `json:"nodeId"`
-	NodeName                string   `json:"nodeName"`
-	LocalNodePriorityTier   string   `json:"localNodePriorityTier,omitempty"`
-	LocalNodePriorityWeight int      `json:"localNodePriorityWeight,omitempty"`
-	HostID                  string   `json:"hostId,omitempty"`
-	NodePerms               []string `json:"nodePerms"`
-	CanFailover             bool     `json:"canFailover"`
-	CanFailback             bool     `json:"canFailback"`
-	FailoverActive          bool     `json:"failoverActive"`
-	TailscaleBound          bool     `json:"tailscaleBound"`
-	TailscaleControlURL     string   `json:"tailscaleControlUrl"`
-	DaemonProtocol          int      `json:"daemonProtocol,omitempty"`
-}
-
-type RemoteTarget struct {
-	Kind    string
-	Link    string
-	Token   string
-	Addr    string
-	BaseURL string
+	Mode             string                 `json:"mode"`
+	DataDir          string                 `json:"dataDir"`
+	ActiveURL        string                 `json:"activeUrl"`
+	ActiveToken      string                 `json:"activeToken"`
+	Status           string                 `json:"status"`
+	StatusState      string                 `json:"statusState"`
+	StatusError      string                 `json:"statusError"`
+	HostID           string                 `json:"hostId,omitempty"`
+	DeviceName       string                 `json:"deviceName,omitempty"`
+	PriorityTier     string                 `json:"priorityTier,omitempty"`
+	LegacyRemoteLink string                 `json:"legacyRemoteLink,omitempty"`
+	PendingLANJoin   *tunnel.LANJoinPending `json:"pendingLanJoin,omitempty"`
+	DaemonProtocol   int                    `json:"daemonProtocol,omitempty"`
 }
 
 type Hooks struct {
@@ -86,7 +61,9 @@ type Host struct {
 	opMu              sync.Mutex
 	startCancelMu     sync.Mutex
 	activeStartCancel context.CancelFunc
-	tsMu              sync.Mutex
+	lanJoinMu         sync.Mutex
+	lanJoinCancel     context.CancelFunc
+	lanJoinPending    *tunnel.LANJoinPending
 	saveMu            sync.Mutex
 
 	mu          sync.Mutex
@@ -97,11 +74,12 @@ type Host struct {
 	statusState string
 	statusError string
 	stop        func()
-	nodeAgent   *node.Agent
 	localEmbed  *memory.LocalLlamaManager
-	tsNode      tailscaleNodeHandle
 
-	newTailscaleNodeFn func(tunnel.TailscaleOptions) tailscaleNodeHandle
+	browseLANFn   func(ctx context.Context, timeout time.Duration, excludePeerID string) ([]mesh.LANDiscoveredPeer, error)
+	joinInviteFn  func(ctx context.Context, rawLink string, opts tunnel.MeshJoinClientOptions) (tunnel.MeshBootstrapResult, error)
+	reqLANJoinFn  func(ctx context.Context, targetLink string, opts tunnel.MeshJoinClientOptions) (tunnel.LANJoinPending, error)
+	pollLANJoinFn func(ctx context.Context, pending tunnel.LANJoinPending, id *mesh.Identity) (tunnel.LANJoinPollResult, error)
 }
 
 func New(dir string, hooks Hooks) *Host {
@@ -115,77 +93,47 @@ func (h *Host) Dir() string {
 func (h *Host) Prefs() Prefs {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	cp := h.prefs
-	cp.NodePerms = append([]string(nil), h.prefs.NodePerms...)
-	return cp
+	return h.prefs
 }
 
 func (h *Host) Snapshot() Snapshot {
 	h.mu.Lock()
 	p := h.prefs
-	perms := append([]string(nil), h.prefs.NodePerms...)
 	activeURL := h.activeURL
 	activeToken := h.activeToken
 	status := h.status
 	statusState := h.statusState
 	statusError := h.statusError
-	agent := h.nodeAgent
 	h.mu.Unlock()
 
-	nodeConnected := false
-	nodeStatus := "disabled"
-	nodeError := ""
-	prioTier := protocol.EffectivePriorityTier(p.LocalNodePriorityTier)
-	prioWeight := protocol.EffectivePriorityWeight(prioTier, p.LocalNodePriorityWeight)
-	if agent != nil {
-		st := agent.Status()
-		nodeConnected = st.Connected
-		nodeStatus = st.Status
-		nodeError = st.Error
-		if st.NodeID != "" {
-			p.NodeID = st.NodeID
-		}
-		if st.Name != "" {
-			p.NodeName = st.Name
-		}
-		if st.PriorityTier != "" {
-			prioTier = protocol.EffectivePriorityTier(st.PriorityTier)
-			prioWeight = protocol.EffectivePriorityWeight(prioTier, st.PriorityWeight)
-		}
-		if st.Permissions != nil {
-			perms = append([]string(nil), st.Permissions...)
-		}
-	} else if p.AllowNode {
-		nodeStatus = "idle"
+	h.lanJoinMu.Lock()
+	var pendingCopy *tunnel.LANJoinPending
+	if h.lanJoinPending != nil {
+		cp := *h.lanJoinPending
+		cp.Nonce = ""
+		pendingCopy = &cp
+	}
+	h.lanJoinMu.Unlock()
+
+	devName := strings.TrimSpace(p.DeviceName)
+	if devName == "" {
+		devName, _ = os.Hostname()
 	}
 
-	linkTrimmed := strings.TrimSpace(p.Link)
-	failoverActive := p.Mode == "local" && p.FailoverActive && linkTrimmed != ""
 	return Snapshot{
-		Mode:                    p.Mode,
-		Link:                    p.Link,
-		DataDir:                 h.dir,
-		ActiveURL:               activeURL,
-		ActiveToken:             activeToken,
-		Status:                  status,
-		StatusState:             statusState,
-		StatusError:             statusError,
-		AllowNode:               p.AllowNode,
-		NodeConnected:           nodeConnected,
-		NodeStatus:              nodeStatus,
-		NodeError:               nodeError,
-		NodeID:                  p.NodeID,
-		NodeName:                p.NodeName,
-		LocalNodePriorityTier:   prioTier,
-		LocalNodePriorityWeight: prioWeight,
-		HostID:                  readLocalHostID(h.dir),
-		NodePerms:               perms,
-		CanFailover:             p.Mode == "remote" && linkTrimmed != "",
-		CanFailback:             failoverActive,
-		FailoverActive:          failoverActive,
-		TailscaleBound:          p.TailscaleBound,
-		TailscaleControlURL:     p.TailscaleControlURL,
-		DaemonProtocol:          protocol.CurrentProtocol,
+		Mode:             p.Mode,
+		DataDir:          h.dir,
+		ActiveURL:        activeURL,
+		ActiveToken:      activeToken,
+		Status:           status,
+		StatusState:      statusState,
+		StatusError:      statusError,
+		HostID:           readLocalHostID(h.dir),
+		DeviceName:       devName,
+		PriorityTier:     protocol.EffectivePriorityTier(p.PriorityTier),
+		LegacyRemoteLink: strings.TrimSpace(p.LegacyRemoteLink),
+		PendingLANJoin:   pendingCopy,
+		DaemonProtocol:   protocol.CurrentProtocol,
 	}
 }
 
@@ -200,25 +148,26 @@ func (h *Host) Load() {
 	if raw, err := os.ReadFile(filepath.Join(h.dir, "desktop.json")); err == nil {
 		_ = json.Unmarshal(raw, &h.prefs)
 	}
-	defID, defName := node.DefaultIdentity()
-	if strings.TrimSpace(h.prefs.NodeID) == "" {
-		h.prefs.NodeID = defID
+	migrated := false
+	if strings.EqualFold(strings.TrimSpace(h.prefs.Mode), "remote") {
+		if strings.TrimSpace(h.prefs.LegacyRemoteLink) == "" && strings.TrimSpace(h.prefs.Link) != "" {
+			h.prefs.LegacyRemoteLink = strings.TrimSpace(h.prefs.Link)
+			h.prefs.LegacyRemoteToken = strings.TrimSpace(h.prefs.RemoteToken)
+		}
+		h.prefs.Mode = ""
+		h.prefs.Link = ""
+		h.prefs.RemoteToken = ""
+		migrated = true
 	}
-	if strings.TrimSpace(h.prefs.NodeName) == "" {
-		h.prefs.NodeName = defName
-	}
-	if h.prefs.NodePerms == nil {
-		h.prefs.NodePerms = []string{node.PermFiles, node.PermExec, node.PermDesktop}
-	} else {
-		h.prefs.NodePerms = node.ValidPerms(h.prefs.NodePerms)
-	}
-	if strings.TrimSpace(h.prefs.LocalNodePriorityTier) != "" {
-		h.prefs.LocalNodePriorityTier = protocol.EffectivePriorityTier(h.prefs.LocalNodePriorityTier)
-	}
-	if protocol.ValidatePriorityWeight(h.prefs.LocalNodePriorityWeight) != nil {
-		h.prefs.LocalNodePriorityWeight = 0
+	if strings.TrimSpace(h.prefs.DeviceName) == "" {
+		if hn, err := os.Hostname(); err == nil {
+			h.prefs.DeviceName = strings.TrimSpace(hn)
+		}
 	}
 	h.mu.Unlock()
+	if migrated {
+		h.Save()
+	}
 }
 
 func (h *Host) Save() {
@@ -295,122 +244,6 @@ func (h *Host) SetLocalToken(tok string) {
 	}
 }
 
-type LocalNodePatch struct {
-	Enabled        *bool
-	Name           *string
-	Permissions    []string
-	PriorityTier   *string
-	PriorityWeight *int
-}
-
-func (h *Host) SetLocalNode(enabled *bool, name *string, perms []string) map[string]any {
-	resp, _ := h.SetLocalNodePatch(LocalNodePatch{
-		Enabled:     enabled,
-		Name:        name,
-		Permissions: perms,
-	})
-	return resp
-}
-
-func (h *Host) SetLocalNodePatch(patch LocalNodePatch) (map[string]any, error) {
-	var normTier string
-	if patch.PriorityTier != nil {
-		var err error
-		normTier, err = protocol.NormalizePriorityTier(*patch.PriorityTier)
-		if err != nil {
-			return nil, err
-		}
-		if normTier == "" {
-			normTier = protocol.PeerPriorityStandard
-		}
-	}
-	if patch.PriorityWeight != nil {
-		if err := protocol.ValidatePriorityWeight(*patch.PriorityWeight); err != nil {
-			return nil, err
-		}
-	}
-
-	h.mu.Lock()
-	configChanged := false
-	if patch.Enabled != nil {
-		h.prefs.AllowNode = *patch.Enabled
-		configChanged = true
-	}
-	if patch.Name != nil {
-		if n := strings.TrimSpace(*patch.Name); n != "" {
-			h.prefs.NodeName = n
-			configChanged = true
-		}
-	}
-	if patch.Permissions != nil {
-		h.prefs.NodePerms = node.ValidPerms(patch.Permissions)
-		configChanged = true
-	}
-	priorityChanged := false
-	if patch.PriorityTier != nil {
-		h.prefs.LocalNodePriorityTier = normTier
-		if patch.PriorityWeight == nil {
-			h.prefs.LocalNodePriorityWeight = 0
-		}
-		priorityChanged = true
-	}
-	if patch.PriorityWeight != nil {
-		h.prefs.LocalNodePriorityWeight = *patch.PriorityWeight
-		priorityChanged = true
-	}
-	if protocol.EffectivePriorityTier(h.prefs.LocalNodePriorityTier) == protocol.PeerPriorityClientOnly {
-		h.prefs.LocalNodePriorityWeight = 0
-	}
-
-	allow := h.prefs.AllowNode
-	nodeID := h.prefs.NodeID
-	nodeName := h.prefs.NodeName
-	curPerms := append([]string(nil), h.prefs.NodePerms...)
-	effTier := protocol.EffectivePriorityTier(h.prefs.LocalNodePriorityTier)
-	effWeight := protocol.EffectivePriorityWeight(effTier, h.prefs.LocalNodePriorityWeight)
-	agent := h.nodeAgent
-	h.mu.Unlock()
-
-	h.Save()
-	defer h.notify()
-	if agent != nil {
-		if priorityChanged {
-			agent.SetPriority(effTier, effWeight)
-		}
-		if configChanged || !priorityChanged {
-			agent.Configure(allow, nodeName, curPerms)
-		}
-		st := agent.Status()
-		stTier := protocol.EffectivePriorityTier(st.PriorityTier)
-		stWeight := protocol.EffectivePriorityWeight(stTier, st.PriorityWeight)
-		return map[string]any{
-			"available":               true,
-			"enabled":                 st.Enabled,
-			"connected":               st.Connected,
-			"status":                  st.Status,
-			"error":                   st.Error,
-			"nodeId":                  st.NodeID,
-			"name":                    st.Name,
-			"permissions":             st.Permissions,
-			"priorityTier":            stTier,
-			"priorityWeight":          stWeight,
-			"localNodePriorityTier":   stTier,
-			"localNodePriorityWeight": stWeight,
-		}, nil
-	}
-	return map[string]any{
-		"available":               false,
-		"enabled":                 allow,
-		"nodeId":                  nodeID,
-		"name":                    nodeName,
-		"permissions":             curPerms,
-		"priorityTier":            effTier,
-		"priorityWeight":          effWeight,
-		"localNodePriorityTier":   effTier,
-		"localNodePriorityWeight": effWeight,
-	}, nil
-}
-
 func isLoopbackHost(hostport string) bool {
 	host := strings.TrimSpace(hostport)
 	if host == "" {
@@ -450,15 +283,6 @@ func (h *Host) setActiveStartCancel(cancel context.CancelFunc) {
 	h.startCancelMu.Unlock()
 }
 
-func (h *Host) ensureLocalEmbed() *memory.LocalLlamaManager {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.localEmbed == nil && strings.TrimSpace(h.dir) != "" {
-		h.localEmbed = memory.NewLocalLlamaManager(filepath.Join(h.dir, "state", "local-embed"))
-	}
-	return h.localEmbed
-}
-
 func (h *Host) haltLocked() {
 	h.mu.Lock()
 	stop := h.stop
@@ -477,6 +301,7 @@ func (h *Host) haltLocked() {
 }
 
 func (h *Host) Halt() {
+	h.CancelLANJoinRequest()
 	h.preemptActiveStart()
 	h.opMu.Lock()
 	h.haltLocked()
@@ -485,12 +310,12 @@ func (h *Host) Halt() {
 }
 
 func (h *Host) Reset() {
+	h.CancelLANJoinRequest()
 	h.preemptActiveStart()
 	h.opMu.Lock()
 	h.haltLocked()
 	h.mu.Lock()
 	h.prefs.Mode = ""
-	h.prefs.FailoverActive = false
 	h.activeURL = ""
 	h.activeToken = ""
 	h.status = ""
@@ -502,21 +327,6 @@ func (h *Host) Reset() {
 	h.notify()
 	if h.hooks.OnReset != nil {
 		h.hooks.OnReset()
-	}
-}
-
-func (h *Host) StayLocal() {
-	h.opMu.Lock()
-	h.mu.Lock()
-	changed := h.prefs.FailoverActive
-	h.prefs.FailoverActive = false
-	h.mu.Unlock()
-	if changed {
-		h.Save()
-	}
-	h.opMu.Unlock()
-	if changed {
-		h.notify()
 	}
 }
 
@@ -536,19 +346,6 @@ func (h *Host) setStatusState(state, errMsg string) {
 	h.statusError = errMsg
 	h.mu.Unlock()
 	h.notify()
-}
-
-func (h *Host) currentNodeID() string {
-	h.mu.Lock()
-	nid := strings.TrimSpace(h.prefs.NodeID)
-	agent := h.nodeAgent
-	h.mu.Unlock()
-	if agent != nil {
-		if st := strings.TrimSpace(agent.Status().NodeID); st != "" {
-			return st
-		}
-	}
-	return nid
 }
 
 func readLocalHostID(dir string) string {

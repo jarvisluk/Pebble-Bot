@@ -103,7 +103,7 @@ extension HubStore {
                 guard seq == connSeq else { return }
                 url = r.url
                 if tok.isEmpty, !r.token.isEmpty { tok = r.token }
-            } else if norm.isTailcat {
+            } else if norm.isMesh || norm.isTailcat {
                 let r = try await Tunnel.start(link: norm.cleanAddress, token: tok)
                 guard seq == connSeq else { return }
                 url = r.url
@@ -317,6 +317,10 @@ extension HubStore {
         Task {
             guard seq == self.connSeq else { return }
             if let u: UpdateStatus = try? await self.callAPI("/api/update"), seq == self.connSeq { self.updateStatus = u }
+        }
+        Task {
+            guard seq == self.connSeq else { return }
+            await self.refreshLANJoinRequests()
         }
     }
 

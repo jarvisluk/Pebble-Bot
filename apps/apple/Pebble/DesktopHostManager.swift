@@ -5,33 +5,18 @@ import Observation
 
 struct DesktopHostSnapshot: Codable, Equatable {
     var mode: String = ""
-    var link: String = ""
     var dataDir: String = ""
     var activeUrl: String = ""
     var activeToken: String = ""
     var status: String = ""
     var statusState: String = ""
     var statusError: String = ""
-    var allowNode: Bool = false
-    var nodeConnected: Bool = false
-    var nodeStatus: String = "disabled"
-    var nodeError: String = ""
-    var nodeId: String = ""
-    var nodeName: String = ""
-    var localNodePriorityTier: String? = nil
-    var localNodePriorityWeight: Int? = nil
     var hostId: String? = nil
-    var nodePerms: [String] = []
-    var canFailover: Bool = false
-    var canFailback: Bool = false
-    var failoverActive: Bool? = nil
-    var tailscaleBound: Bool = false
-    var tailscaleControlUrl: String = ""
+    var deviceName: String? = nil
+    var priorityTier: String? = nil
+    var legacyRemoteLink: String? = nil
+    var pendingLanJoin: LANJoinPending? = nil
     var daemonProtocol: Int? = nil
-
-    var isFailoverActive: Bool {
-        failoverActive ?? canFailback
-    }
 }
 
 private struct DaemonHandshake: Codable {
@@ -49,12 +34,12 @@ final class DesktopHostManager {
     static let shared = DesktopHostManager()
 
     var snapshot = DesktopHostSnapshot()
-    var tailscale: MobileTailscaleStatus?
+    var lanGroups: [LANMeshGroup] = []
+    var lanScanning = false
     var ready = false
     var hasReceivedStatus = false
     var lastConfiguredMode: String = ""
     var daemonError = ""
-    var tsBinding = false
     var daemonProtocol: Int = 0
 
     private static var hasCustomDataDirEnv: Bool {
@@ -78,21 +63,23 @@ final class DesktopHostManager {
 
     private init() {
         if !Self.hasCustomDataDirEnv {
-            lastConfiguredMode = UserDefaults.standard.string(forKey: "pebble.mac.lastMode") ?? ""
+            let saved = UserDefaults.standard.string(forKey: "pebble.mac.lastMode") ?? ""
+            lastConfiguredMode = saved == "local" ? "local" : ""
         }
     }
 
     private func updateLastConfiguredMode(_ mode: String) {
         let trimmed = mode.trimmingCharacters(in: .whitespacesAndNewlines)
-        if lastConfiguredMode != trimmed {
-            lastConfiguredMode = trimmed
+        let normalized = trimmed == "local" ? "local" : ""
+        if lastConfiguredMode != normalized {
+            lastConfiguredMode = normalized
         }
         guard !Self.hasCustomDataDirEnv else { return }
-        if trimmed.isEmpty {
+        if normalized.isEmpty {
             UserDefaults.standard.removeObject(forKey: "pebble.mac.lastMode")
             UserDefaults.standard.removeObject(forKey: "pebble.mac.lastCacheScope")
         } else {
-            UserDefaults.standard.set(trimmed, forKey: "pebble.mac.lastMode")
+            UserDefaults.standard.set(normalized, forKey: "pebble.mac.lastMode")
         }
     }
 
@@ -100,7 +87,7 @@ final class DesktopHostManager {
         snapshot = snap
         hasReceivedStatus = true
         updateLastConfiguredMode(snap.mode)
-        PlatformDesktopIdentityStore.shared.update(hostId: snap.hostId ?? "", nodeId: snap.nodeId)
+        PlatformDesktopIdentityStore.shared.update(hostId: snap.hostId ?? "", nodeId: "")
     }
 
     func startDaemonIfNeeded() {
@@ -185,75 +172,72 @@ final class DesktopHostManager {
     private func onHandshake(_ hs: DaemonHandshake) {
         controlURL = hs.url
         controlToken = hs.token
-        snapshot.dataDir = hs.dataDir
-        daemonProtocol = hs.protocolVersion ?? 1
+        daemonProtocol = hs.protocolVersion ?? 0
         ready = true
         starting = false
-        startControlStream()
-        Task {
-            await refreshStatus()
-            if snapshot.tailscaleBound {
-                await refreshTailscale(includePeers: true)
+        startEventStream()
+    }
+
+    private func startEventStream() {
+        sseTask?.cancel()
+        guard let url = URL(string: controlURL + "/control/events") else { return }
+        let token = controlToken
+        sseTask = Task { [weak self] in
+            while !Task.isCancelled {
+                var req = URLRequest(url: url)
+                req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+                req.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+                req.timeoutInterval = 3600
+                do {
+                    let (bytes, resp) = try await hubAPISession.bytes(for: req)
+                    guard (resp as? HTTPURLResponse)?.statusCode == 200 else {
+                        try? await Task.sleep(for: .seconds(1))
+                        continue
+                    }
+                    var eventName = ""
+                    var dataLines: [String] = []
+                    for try await line in bytes.lines {
+                        if Task.isCancelled { break }
+                        if line.isEmpty {
+                            let joined = dataLines.joined(separator: "\n")
+                            if !joined.isEmpty {
+                                await self?.handleEvent(name: eventName, data: joined)
+                            }
+                            eventName = ""
+                            dataLines = []
+                        } else if line.hasPrefix("event:") {
+                            eventName = String(line.dropFirst(6)).trimmingCharacters(in: .whitespaces)
+                        } else if line.hasPrefix("data:") {
+                            dataLines.append(String(line.dropFirst(5)).trimmingCharacters(in: .whitespaces))
+                        }
+                    }
+                } catch {
+                    if Task.isCancelled { break }
+                    try? await Task.sleep(for: .seconds(1))
+                }
             }
         }
     }
 
-    func shutdown() {
-        sseTask?.cancel()
-        sseTask = nil
-        if let pipe = stdinPipe {
-            try? pipe.fileHandleForWriting.close()
-            stdinPipe = nil
+    private func handleEvent(name: String, data: String) {
+        guard let raw = data.data(using: .utf8) else { return }
+        switch name {
+        case "status":
+            if let snap = try? JSONDecoder().decode(DesktopHostSnapshot.self, from: raw) {
+                applySnapshot(snap)
+            }
+        case "open_url":
+            if let obj = try? JSONSerialization.jsonObject(with: raw) as? [String: Any],
+               let str = obj["url"] as? String,
+               let url = validatedExternalWebURL(str) {
+                openExternalURL(url)
+            }
+        case "update_restart":
+            terminatingForUpdate = true
+            NSApplication.shared.terminate(nil)
+        default:
+            break
         }
-        if let fh = stderrHandle {
-            try? fh.close()
-            stderrHandle = nil
-        }
-        if let proc = process, proc.isRunning {
-            proc.terminate()
-        }
-        process = nil
-        ready = false
-        hasReceivedStatus = false
-        starting = false
-        daemonProtocol = 0
-    }
-
-    private static let maxDaemonLogBytes: UInt64 = 5 * 1024 * 1024
-
-    private static func openDaemonLogHandle() -> FileHandle? {
-        let fm = FileManager.default
-        guard let libraryDir = fm.urls(for: .libraryDirectory, in: .userDomainMask).first else {
-            return nil
-        }
-        let logDir = libraryDir.appendingPathComponent("Logs/Pebble", isDirectory: true)
-        do {
-            try fm.createDirectory(at: logDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        } catch {
-            return nil
-        }
-        let logURL = logDir.appendingPathComponent("host-daemon.log")
-        let backupURL = logDir.appendingPathComponent("host-daemon.log.1")
-        if let attrs = try? fm.attributesOfItem(atPath: logURL.path),
-           let size = attrs[.size] as? UInt64,
-           size >= maxDaemonLogBytes {
-            try? fm.removeItem(at: backupURL)
-            try? fm.moveItem(at: logURL, to: backupURL)
-        }
-        if !fm.fileExists(atPath: logURL.path) {
-            fm.createFile(atPath: logURL.path, contents: nil, attributes: [.posixPermissions: 0o600])
-        } else {
-            try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: logURL.path)
-        }
-        guard let fh = try? FileHandle(forWritingTo: logURL) else {
-            return nil
-        }
-        _ = try? fh.seekToEnd()
-        let stamp = ISO8601DateFormatter().string(from: Date())
-        if let banner = "\n--- host-daemon started at \(stamp) ---\n".data(using: .utf8) {
-            try? fh.write(contentsOf: banner)
-        }
-        return fh
     }
 
     private func resolveBinaryPath() -> String? {
@@ -292,8 +276,7 @@ final class DesktopHostManager {
         let (data, resp) = try await hubAPISession.data(for: req)
         let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
         guard (200..<300).contains(code) else {
-            let msg = String(data: data, encoding: .utf8) ?? "HTTP \(code)"
-            throw HubError(message: msg, status: code)
+            throw HubError.fromHTTPResponse(status: code, data: data)
         }
         return data
     }
@@ -312,49 +295,62 @@ final class DesktopHostManager {
         }
         do {
             _ = try await controlRequest("/control/retry", method: "POST")
-        } catch let err as HubError where err.status == 404 {
-            if snapshot.mode == "local" {
-                await startLocal()
-            } else if snapshot.mode == "remote", !snapshot.link.isEmpty {
-                await startRemote(link: snapshot.link)
-            } else {
-                daemonError = err.message
-            }
+        } catch {
+            await startLocal()
+        }
+    }
+
+    func startLocal(deviceName: String = "", priorityTier: String = "") async {
+        daemonError = ""
+        var body: [String: Any] = ["mode": "local"]
+        if !deviceName.isEmpty { body["deviceName"] = deviceName }
+        if !priorityTier.isEmpty { body["priorityTier"] = priorityTier }
+        do {
+            _ = try await controlRequest("/control/start", method: "POST", body: body)
         } catch {
             daemonError = error.localizedDescription
         }
     }
 
-    func startLocal() async {
+    func joinMesh(link: String, token: String = "", deviceName: String = "", priorityTier: String = "") async {
         daemonError = ""
+        var body: [String: Any] = ["link": link.trimmingCharacters(in: .whitespacesAndNewlines)]
+        if !token.isEmpty { body["token"] = token }
+        if !deviceName.isEmpty { body["deviceName"] = deviceName }
+        if !priorityTier.isEmpty { body["priorityTier"] = priorityTier }
         do {
-            _ = try await controlRequest("/control/start", method: "POST", body: ["mode": "local"])
+            _ = try await controlRequest("/control/join", method: "POST", body: body)
         } catch {
             daemonError = error.localizedDescription
         }
     }
 
-    func startRemote(link: String, token: String = "") async {
-        let trimmed = link.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard DeepLinkRoute.isAllowedConnectLink(trimmed, allowBareHost: true) else {
-            daemonError = L.t("enterValidAddr")
-            return
+    func discoverLANPeers() async {
+        guard ready else { return }
+        lanScanning = true
+        defer { lanScanning = false }
+        if let data = try? await controlRequest("/control/lan-peers?timeoutMs=1500"),
+           let resp = try? JSONDecoder().decode(LANDiscoveryResponse.self, from: data) {
+            lanGroups = resp.groups ?? []
         }
+    }
+
+    func startLANJoin(targetLink: String, deviceName: String = "", priorityTier: String = "") async {
         daemonError = ""
+        var body: [String: Any] = ["targetLink": targetLink]
+        if !deviceName.isEmpty { body["deviceName"] = deviceName }
+        if !priorityTier.isEmpty { body["priorityTier"] = priorityTier }
         do {
-            let prevBase = stripLinkFragment(snapshot.link)
-            let nextBase = stripLinkFragment(trimmed)
-            if snapshot.allowNode && prevBase != nextBase {
-                _ = try? await controlRequest("/control/local-node", method: "POST", body: ["enabled": false])
-            }
-            _ = try await controlRequest("/control/start", method: "POST", body: [
-                "mode": "remote",
-                "link": trimmed,
-                "remoteToken": token,
-            ])
+            _ = try await controlRequest("/control/lan-join/start", method: "POST", body: body)
+            await refreshStatus()
         } catch {
             daemonError = error.localizedDescription
         }
+    }
+
+    func cancelLANJoin() async {
+        _ = try? await controlRequest("/control/lan-join/cancel", method: "POST")
+        await refreshStatus()
     }
 
     func resetMode() async {
@@ -366,89 +362,10 @@ final class DesktopHostManager {
         }
     }
 
-    func setLocalNode(enabled: Bool? = nil, priorityTier: String? = nil, priorityWeight: Int? = nil) async {
-        var body: [String: Any] = [:]
-        if let enabled {
-            body["enabled"] = enabled
-        }
-        if let priorityTier {
-            let norm = NodePriorityTiers.normalize(priorityTier)
-            body["priorityTier"] = norm
-            body["localNodePriorityTier"] = norm
-        }
-        if let priorityWeight {
-            body["priorityWeight"] = priorityWeight
-            body["localNodePriorityWeight"] = priorityWeight
-        }
-        guard !body.isEmpty else { return }
-        do {
-            _ = try await controlRequest("/control/local-node", method: "POST", body: body)
-            await refreshStatus()
-        } catch {
-            daemonError = error.localizedDescription
-        }
-    }
-
-    func failoverToLocal() async {
-        do {
-            _ = try await controlRequest("/control/failover", method: "POST")
-        } catch {
-            daemonError = error.localizedDescription
-        }
-    }
-
-    func failbackToRemote() async {
-        do {
-            _ = try await controlRequest("/control/failback", method: "POST")
-        } catch {
-            daemonError = error.localizedDescription
-        }
-    }
-
-    func stayLocal() async {
-        do {
-            _ = try await controlRequest("/control/stay-local", method: "POST")
-            await refreshStatus()
-        } catch {
-            daemonError = error.localizedDescription
-        }
-    }
-
     func openDataDir() {
         let dir = snapshot.dataDir
         guard !dir.isEmpty else { return }
         NSWorkspace.shared.open(URL(fileURLWithPath: dir, isDirectory: true))
-    }
-
-    func refreshTailscale(includePeers: Bool = true) async {
-        let path = includePeers ? "/control/tailscale?peers=1" : "/control/tailscale"
-        if let data = try? await controlRequest(path),
-           let st = try? JSONDecoder().decode(MobileTailscaleStatus.self, from: data) {
-            tailscale = st
-        }
-    }
-
-    func bindTailscale(authKey: String = "", controlUrl: String = "") async {
-        tsBinding = true
-        defer { tsBinding = false }
-        if let data = try? await controlRequest("/control/tailscale/start", method: "POST", body: [
-            "authKey": authKey,
-            "controlUrl": controlUrl,
-        ]), let st = try? JSONDecoder().decode(MobileTailscaleStatus.self, from: data) {
-            tailscale = st
-        }
-        let deadline = Date().addingTimeInterval(180)
-        while let cur = tailscale, (cur.state == "starting" || cur.state == "needs_login"), Date() < deadline {
-            try? await Task.sleep(for: .milliseconds(1500))
-            await refreshTailscale(includePeers: true)
-        }
-    }
-
-    func logoutTailscale() async {
-        if let data = try? await controlRequest("/control/tailscale/logout", method: "POST"),
-           let st = try? JSONDecoder().decode(MobileTailscaleStatus.self, from: data) {
-            tailscale = st
-        }
     }
 
     func fetchHostPermissions() async -> [DesktopPermissionItem] {
@@ -459,74 +376,52 @@ final class DesktopHostManager {
         return resp.items ?? []
     }
 
-    func requestHostPermission(_ permission: String, openSettings: Bool = false) async -> DesktopPermissionRequestResp? {
-        guard let data = try? await controlRequest("/control/permissions/request", method: "POST", body: [
-            "permission": permission,
-            "openSettings": openSettings,
-        ]) else {
+    func requestHostPermission(_ permissionId: String, openSettings: Bool) async -> DesktopPermissionRequestResp? {
+        guard let data = try? await controlRequest(
+            "/control/permissions/request",
+            method: "POST",
+            body: ["permission": permissionId, "openSettings": openSettings]
+        ) else {
             return nil
         }
         return try? JSONDecoder().decode(DesktopPermissionRequestResp.self, from: data)
     }
 
-    private func startControlStream() {
+    func shutdown() {
+        stopDaemon()
+    }
+
+    func stopDaemon() {
         sseTask?.cancel()
-        let base = controlURL
-        let tok = controlToken
-        sseTask = Task.detached { [weak self] in
-            while !Task.isCancelled {
-                do {
-                    guard let url = URL(string: base + "/control/events") else { return }
-                    var req = URLRequest(url: url)
-                    req.timeoutInterval = 70
-                    req.setValue("text/event-stream", forHTTPHeaderField: "Accept")
-                    req.setValue("Bearer \(tok)", forHTTPHeaderField: "Authorization")
-                    let (bytes, resp) = try await hubAPISession.bytes(for: req)
-                    let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
-                    if code != 200 { throw HubError(message: "HTTP \(code)") }
-                    var buf: [UInt8] = []
-                    var event = "message"
-                    var dataLines: [String] = []
-                    for try await byte in bytes {
-                        if byte != 10 { buf.append(byte); continue }
-                        var line = String(decoding: buf, as: UTF8.self)
-                        buf.removeAll(keepingCapacity: true)
-                        if line.hasSuffix("\r") { line.removeLast() }
-                        if line.isEmpty {
-                            let joined = dataLines.joined(separator: "\n")
-                            if event == "status", let data = joined.data(using: .utf8),
-                               let snap = try? JSONDecoder().decode(DesktopHostSnapshot.self, from: data) {
-                                await MainActor.run { [weak self] in
-                                    self?.applySnapshot(snap)
-                                }
-                            } else if event == "open_url", let data = joined.data(using: .utf8),
-                                      let obj = try? JSONSerialization.jsonObject(with: data) as? [String: String],
-                                      let raw = obj["url"], let u = validatedExternalWebURL(raw) {
-                                await MainActor.run {
-                                    openExternalURL(u)
-                                }
-                            } else if event == "update_restart" {
-                                await MainActor.run { [weak self] in
-                                    self?.terminatingForUpdate = true
-                                    NSApp.terminate(nil)
-                                }
-                            }
-                            event = "message"
-                            dataLines = []
-                        } else if line.hasPrefix(":") {
-                            continue
-                        } else if line.hasPrefix("event:") {
-                            event = line.dropFirst(6).trimmingCharacters(in: .whitespaces)
-                        } else if line.hasPrefix("data:") {
-                            dataLines.append(String(line.dropFirst(5).drop(while: { $0 == " " })))
-                        }
-                    }
-                } catch {
-                    if Task.isCancelled { return }
-                }
-                try? await Task.sleep(for: .milliseconds(600))
-            }
+        sseTask = nil
+        try? stdinPipe?.fileHandleForWriting.close()
+        stdinPipe = nil
+        if let p = process, p.isRunning {
+            p.terminate()
         }
+        process = nil
+        try? stderrHandle?.close()
+        stderrHandle = nil
+        ready = false
+        hasReceivedStatus = false
+        starting = false
+    }
+
+    private static func openDaemonLogHandle() -> FileHandle? {
+        guard let base = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask).first else {
+            return nil
+        }
+        let dir = base.appendingPathComponent("Logs/Pebble", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let logURL = dir.appendingPathComponent("host-daemon.log")
+        if !FileManager.default.fileExists(atPath: logURL.path) {
+            FileManager.default.createFile(atPath: logURL.path, contents: nil)
+        }
+        if let fh = try? FileHandle(forWritingTo: logURL) {
+            fh.seekToEndOfFile()
+            return fh
+        }
+        return nil
     }
 }
 #endif

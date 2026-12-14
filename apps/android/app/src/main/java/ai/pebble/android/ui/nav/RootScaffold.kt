@@ -58,6 +58,8 @@ import ai.pebble.android.data.TakeoverRequest
 import ai.pebble.android.data.BotTask
 import ai.pebble.android.data.ConnState
 import ai.pebble.android.data.PebbleStore
+import ai.pebble.android.data.approveLANJoinRequest
+import ai.pebble.android.data.rejectLANJoinRequest
 import ai.pebble.android.data.Ripple
 import ai.pebble.android.data.StageKind
 import ai.pebble.android.data.StageOpenEvent
@@ -1384,6 +1386,59 @@ fun RootScaffold(
                 dismissButton = {
                     TextButton(onClick = { router.dismissPendingInterrupt() }) {
                         Text(store.t("cancel"), color = p.text2)
+                    }
+                },
+            )
+        }
+
+        store.lanJoinRequests.firstOrNull()?.let { req ->
+            val roleLabel = store.t(if (req.role == "client_only") "meshRoleClientOnly" else "meshRolePeer")
+            AlertDialog(
+                onDismissRequest = {
+                    store.scope.launch { store.rejectLANJoinRequest(req) }
+                },
+                containerColor = p.card,
+                titleContentColor = p.text,
+                textContentColor = p.text2,
+                title = {
+                    Text(
+                        text = store.t("lanApproveTitle"),
+                        fontSize = PebbleFont.title,
+                        fontWeight = FontWeight.Bold,
+                    )
+                },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(
+                            text = store.t("lanApproveDesc", mapOf("name" to req.name.ifEmpty { "Device" }, "role" to roleLabel)),
+                            fontSize = PebbleFont.body,
+                        )
+                        Text(
+                            text = "${store.t("lanJoinCodeLabel")}: ${req.sasCode}",
+                            color = p.text,
+                            fontSize = PebbleFont.title,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            store.scope.launch { store.approveLANJoinRequest(req) }
+                        },
+                        colors = ButtonDefaults.textButtonColors(contentColor = p.accent),
+                    ) {
+                        Text(store.t("lanApproveAllow"), fontWeight = FontWeight.SemiBold)
+                    }
+                },
+                dismissButton = {
+                    TextButton(
+                        onClick = {
+                            store.scope.launch { store.rejectLANJoinRequest(req) }
+                        },
+                        colors = ButtonDefaults.textButtonColors(contentColor = p.danger),
+                    ) {
+                        Text(store.t("lanApproveReject"))
                     }
                 },
             )

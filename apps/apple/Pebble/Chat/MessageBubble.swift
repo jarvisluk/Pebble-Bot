@@ -26,6 +26,49 @@ enum ChatThreadMetrics {
     }
 }
 
+struct ChatThreadColumnLayout: Layout {
+    var maxContentWidth: CGFloat
+    var horizontalPadding: CGFloat
+    var verticalPadding: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let child = subviews.first else { return .zero }
+        if let w = proposal.width, w <= 0 {
+            return .zero
+        }
+        let finiteW = proposal.width.flatMap { $0.isFinite ? $0 : nil }
+        let contentW = finiteW.flatMap {
+            ChatThreadMetrics.resolvedContentWidth(
+                viewportWidth: $0,
+                horizontalPadding: horizontalPadding,
+                maxContentWidth: maxContentWidth
+            )
+        } ?? maxContentWidth
+        let childSize = child.sizeThatFits(ProposedViewSize(width: contentW, height: nil))
+        let resolvedW = finiteW ?? (contentW + horizontalPadding * 2)
+        return CGSize(
+            width: resolvedW,
+            height: childSize.height + verticalPadding * 2
+        )
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard let child = subviews.first else { return }
+        let contentW = ChatThreadMetrics.resolvedContentWidth(
+            viewportWidth: bounds.width,
+            horizontalPadding: horizontalPadding,
+            maxContentWidth: maxContentWidth
+        ) ?? maxContentWidth
+        let contentH = max(0, bounds.height - verticalPadding * 2)
+        let x = bounds.minX + max(horizontalPadding, (bounds.width - contentW) / 2)
+        child.place(
+            at: CGPoint(x: x, y: bounds.minY + verticalPadding),
+            anchor: .topLeading,
+            proposal: ProposedViewSize(width: contentW, height: contentH)
+        )
+    }
+}
+
 /// 主对话与侧栏对话气泡的左右对称布局容器：
 /// - 单子节点模式：仅做最大宽上限与贴边对齐（用于折叠 `AgentReplyBubble`、`LiveTurnCardView`）。
 /// - 双子节点模式（subview[0]=背景形状, subview[1]=内边距内容）：短消息按内容自然收缩；

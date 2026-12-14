@@ -26,7 +26,7 @@ internal fun buildEphemeralProfile(
     if (norm.cleanAddress.isEmpty()) throw HubException(L.t("enterValidAddr"))
     val tok = token.ifEmpty { norm.token }.trim()
     val lbl = label.trim()
-    val def = if (norm.isTailcat) {
+    val def = if (norm.isTailcat || norm.isMesh) {
         fallbackLabel
     } else {
         norm.cleanAddress.replace(Regex("^https?://"), "")
@@ -162,7 +162,7 @@ private suspend fun PebbleStore.connectEndpoint(
             if (seq != connSeq) return
             url = r.url
             if (tok.isEmpty() && r.token.isNotEmpty()) tok = r.token
-        } else if (norm.isTailcat) {
+        } else if (norm.isTailcat || norm.isMesh) {
             val r = PebbleTunnel.start(norm.cleanAddress, tok)
             if (seq != connSeq) return
             url = r.url
@@ -185,7 +185,7 @@ private suspend fun PebbleStore.connectEndpoint(
                 }
             }
         }
-        isTailcat = norm.isTailcat
+        isTailcat = norm.isTailcat || norm.isMesh
         isTailscale = norm.isTailscale
         baseURL = url
         authToken = tok
@@ -356,6 +356,7 @@ private suspend fun PebbleStore.connectEndpoint(
                 }
             }
         }
+        scope.launch { if (seq == connSeq) refreshLANJoinRequests() }
         startStream(url, tok)
     } catch (err: Throwable) {
         if (seq == connSeq) {
@@ -586,7 +587,7 @@ internal suspend fun PebbleStore.addAndConnectServerImpl(
         )
         list[existingIdx] = target
     } else {
-        val def = if (norm.isTailcat) {
+        val def = if (norm.isTailcat || norm.isMesh) {
             L.t("remoteHostDefault")
         } else {
             norm.cleanAddress.replace(Regex("^https?://"), "")

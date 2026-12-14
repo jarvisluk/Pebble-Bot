@@ -155,6 +155,8 @@ class PebbleStore(context: Context) {
         internal set
     var meshStatus by mutableStateOf<MeshStatus?>(null)
         internal set
+    var lanJoinRequests by mutableStateOf<List<LANJoinRequestView>>(emptyList())
+        internal set
     var syncConflicts by mutableStateOf<List<SyncConflictDetail>>(emptyList())
         internal set
     var activeDesktopTarget by mutableStateOf(ActiveDesktopTarget(target = "local"))

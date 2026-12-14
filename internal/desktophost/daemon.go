@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -169,24 +170,97 @@ func (s *controlServer) handler() http.Handler {
 			return
 		}
 		var req struct {
-			Mode        string `json:"mode"`
-			Link        string `json:"link"`
-			RemoteToken string `json:"remoteToken"`
+			Mode         string `json:"mode"`
+			DeviceName   string `json:"deviceName"`
+			PriorityTier string `json:"priorityTier"`
 		}
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&req); err != nil {
 			http.Error(w, `{"error":"bad request"}`, http.StatusBadRequest)
 			return
 		}
-		p := s.host.Prefs()
-		prevLink := p.Link
-		p.Mode = strings.TrimSpace(req.Mode)
-		p.Link = strings.TrimSpace(req.Link)
-		p.RemoteToken = strings.TrimSpace(req.RemoteToken)
-		p.FailoverActive = false
-		if p.Mode == "remote" && remoteLinkChanged(prevLink, p.Link) {
-			p.AllowNode = false
+		mode := strings.ToLower(strings.TrimSpace(req.Mode))
+		if mode == "" {
+			mode = "local"
 		}
-		go s.host.Start(p)
+		if mode != "local" {
+			writeControlJSON(w, http.StatusBadRequest, map[string]any{
+				"error": "remote proxy mode has been removed; use /control/join to join an existing mesh as a peer",
+				"code":  "remote_mode_removed",
+			})
+			return
+		}
+		go s.host.StartCreateMesh(req.DeviceName, req.PriorityTier)
+		WriteJSON(w, map[string]any{"ok": true})
+	})
+
+	mux.HandleFunc("/control/join", func(w http.ResponseWriter, r *http.Request) {
+		if !s.authorize(w, r) {
+			return
+		}
+		if r.Method != http.MethodPost {
+			http.Error(w, `{"error":"method not allowed"}`, http.StatusMethodNotAllowed)
+			return
+		}
+		var req JoinMeshRequest
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&req); err != nil {
+			http.Error(w, `{"error":"bad request"}`, http.StatusBadRequest)
+			return
+		}
+		go s.host.StartJoinMesh(req)
+		WriteJSON(w, map[string]any{"ok": true})
+	})
+
+	mux.HandleFunc("/control/lan-peers", func(w http.ResponseWriter, r *http.Request) {
+		if !s.authorize(w, r) {
+			return
+		}
+		if r.Method != http.MethodGet {
+			http.Error(w, `{"error":"method not allowed"}`, http.StatusMethodNotAllowed)
+			return
+		}
+		timeout := 1500 * time.Millisecond
+		if raw := strings.TrimSpace(r.URL.Query().Get("timeoutMs")); raw != "" {
+			if ms, err := strconv.Atoi(raw); err == nil && ms >= 200 && ms <= 5000 {
+				timeout = time.Duration(ms) * time.Millisecond
+			}
+		}
+		WriteJSON(w, s.host.DiscoverLANPeers(r.Context(), timeout))
+	})
+
+	mux.HandleFunc("/control/lan-join/start", func(w http.ResponseWriter, r *http.Request) {
+		if !s.authorize(w, r) {
+			return
+		}
+		if r.Method != http.MethodPost {
+			http.Error(w, `{"error":"method not allowed"}`, http.StatusMethodNotAllowed)
+			return
+		}
+		var req struct {
+			TargetLink   string `json:"targetLink"`
+			DeviceName   string `json:"deviceName"`
+			PriorityTier string `json:"priorityTier"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32<<10)).Decode(&req); err != nil {
+			writeControlJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
+			return
+		}
+		pending, err := s.host.StartLANJoinRequest(r.Context(), req.TargetLink, req.DeviceName, req.PriorityTier)
+		if err != nil {
+			writeControlJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
+			return
+		}
+		WriteJSON(w, pending)
+	})
+
+	mux.HandleFunc("/control/lan-join/cancel", func(w http.ResponseWriter, r *http.Request) {
+		if !s.authorize(w, r) {
+			return
+		}
+		if r.Method != http.MethodPost {
+			http.Error(w, `{"error":"method not allowed"}`, http.StatusMethodNotAllowed)
+			return
+		}
+		s.host.CancelLANJoinRequest()
 		WriteJSON(w, map[string]any{"ok": true})
 	})
 
@@ -217,125 +291,6 @@ func (s *controlServer) handler() http.Handler {
 		}
 		go s.host.Reset()
 		WriteJSON(w, map[string]any{"ok": true})
-	})
-
-	mux.HandleFunc("/control/local-node", func(w http.ResponseWriter, r *http.Request) {
-		if !s.authorize(w, r) {
-			return
-		}
-		if r.Method != http.MethodPost {
-			http.Error(w, `{"error":"method not allowed"}`, http.StatusMethodNotAllowed)
-			return
-		}
-		var req struct {
-			Enabled                 *bool    `json:"enabled"`
-			Name                    *string  `json:"name"`
-			Permissions             []string `json:"permissions"`
-			PriorityTier            *string  `json:"priorityTier"`
-			PriorityWeight          *int     `json:"priorityWeight"`
-			LocalNodePriorityTier   *string  `json:"localNodePriorityTier"`
-			LocalNodePriorityWeight *int     `json:"localNodePriorityWeight"`
-		}
-		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&req); err != nil {
-			http.Error(w, `{"error":"invalid json body"}`, http.StatusBadRequest)
-			return
-		}
-		prioTier := req.PriorityTier
-		if prioTier == nil {
-			prioTier = req.LocalNodePriorityTier
-		}
-		prioWeight := req.PriorityWeight
-		if prioWeight == nil {
-			prioWeight = req.LocalNodePriorityWeight
-		}
-		resp, err := s.host.SetLocalNodePatch(LocalNodePatch{
-			Enabled:        req.Enabled,
-			Name:           req.Name,
-			Permissions:    req.Permissions,
-			PriorityTier:   prioTier,
-			PriorityWeight: prioWeight,
-		})
-		if err != nil {
-			writeControlJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
-			return
-		}
-		WriteJSON(w, resp)
-	})
-
-	mux.HandleFunc("/control/failover", func(w http.ResponseWriter, r *http.Request) {
-		if !s.authorize(w, r) {
-			return
-		}
-		if r.Method != http.MethodPost {
-			http.Error(w, `{"error":"method not allowed"}`, http.StatusMethodNotAllowed)
-			return
-		}
-		go s.host.FailoverToLocal()
-		WriteJSON(w, map[string]any{"ok": true})
-	})
-
-	mux.HandleFunc("/control/failback", func(w http.ResponseWriter, r *http.Request) {
-		if !s.authorize(w, r) {
-			return
-		}
-		if r.Method != http.MethodPost {
-			http.Error(w, `{"error":"method not allowed"}`, http.StatusMethodNotAllowed)
-			return
-		}
-		go s.host.FailbackToRemote()
-		WriteJSON(w, map[string]any{"ok": true})
-	})
-
-	mux.HandleFunc("/control/stay-local", func(w http.ResponseWriter, r *http.Request) {
-		if !s.authorize(w, r) {
-			return
-		}
-		if r.Method != http.MethodPost {
-			http.Error(w, `{"error":"method not allowed"}`, http.StatusMethodNotAllowed)
-			return
-		}
-		s.host.StayLocal()
-		WriteJSON(w, map[string]any{"ok": true})
-	})
-
-	mux.HandleFunc("/control/tailscale", func(w http.ResponseWriter, r *http.Request) {
-		if !s.authorize(w, r) {
-			return
-		}
-		if r.Method != http.MethodGet {
-			http.Error(w, `{"error":"method not allowed"}`, http.StatusMethodNotAllowed)
-			return
-		}
-		includePeers := r.URL.Query().Get("peers") == "1"
-		WriteJSON(w, s.host.TailscaleStatus(r.Context(), includePeers))
-	})
-
-	mux.HandleFunc("/control/tailscale/start", func(w http.ResponseWriter, r *http.Request) {
-		if !s.authorize(w, r) {
-			return
-		}
-		if r.Method != http.MethodPost {
-			http.Error(w, `{"error":"method not allowed"}`, http.StatusMethodNotAllowed)
-			return
-		}
-		var req struct {
-			AuthKey    string `json:"authKey"`
-			ControlURL string `json:"controlUrl"`
-		}
-		_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&req)
-		st, _ := s.host.TailscaleStart(r.Context(), req.AuthKey, req.ControlURL, true)
-		WriteJSON(w, st)
-	})
-
-	mux.HandleFunc("/control/tailscale/logout", func(w http.ResponseWriter, r *http.Request) {
-		if !s.authorize(w, r) {
-			return
-		}
-		if r.Method != http.MethodPost {
-			http.Error(w, `{"error":"method not allowed"}`, http.StatusMethodNotAllowed)
-			return
-		}
-		WriteJSON(w, s.host.TailscaleLogout(r.Context()))
 	})
 
 	mux.HandleFunc("/control/permissions", func(w http.ResponseWriter, r *http.Request) {
@@ -508,13 +463,16 @@ func RunDaemon(ctx context.Context, opts DaemonOptions) error {
 	}
 
 	p := host.Prefs()
-	if p.TailscaleBound {
-		go func() {
-			_, _ = host.TailscaleStart(dctx, "", p.TailscaleControlURL, false)
-		}()
-	}
-	if p.Mode != "" {
+	if p.Mode == "local" {
 		go host.Start(p)
+	} else if strings.TrimSpace(p.LegacyRemoteLink) != "" {
+		go host.StartJoinMesh(JoinMeshRequest{
+			Link:          p.LegacyRemoteLink,
+			Token:         p.LegacyRemoteToken,
+			DeviceName:    p.DeviceName,
+			PriorityTier:  p.PriorityTier,
+			LegacyMigrate: true,
+		})
 	} else {
 		go host.WarmupCaches()
 	}
@@ -524,7 +482,6 @@ func RunDaemon(ctx context.Context, opts DaemonOptions) error {
 	case err := <-errCh:
 		cancel()
 		host.Halt()
-		host.CloseTailscale()
 		return err
 	}
 
@@ -532,7 +489,6 @@ func RunDaemon(ctx context.Context, opts DaemonOptions) error {
 	defer scancel()
 	_ = srv.Shutdown(sctx)
 	host.Halt()
-	host.CloseTailscale()
 
 	restartMu.Lock()
 	req := pendingRestart
