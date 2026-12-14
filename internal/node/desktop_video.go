@@ -254,6 +254,9 @@ func nodeDesktopErrorCode(err error) string {
 
 func (a *Agent) serveDesktopVideoTunnel(parentCtx context.Context, req DesktopVideoOpenRequest) {
 	if !a.hasPerm(PermDesktop) {
+		a.emitDiag("warn", "desktop", "video tunnel skipped: desktop permission disabled", map[string]string{
+			"streamId": req.StreamID,
+		})
 		return
 	}
 	streamID := strings.TrimSpace(req.StreamID)
@@ -262,6 +265,10 @@ func (a *Agent) serveDesktopVideoTunnel(parentCtx context.Context, req DesktopVi
 	}
 	wsURL, err := a.desktopVideoWSURL(streamID)
 	if err != nil {
+		a.emitDiag("error", "desktop", "video tunnel url build failed", map[string]string{
+			"streamId": streamID,
+			"err":      err.Error(),
+		})
 		return
 	}
 	_, _, token := a.snapshot()
@@ -269,6 +276,7 @@ func (a *Agent) serveDesktopVideoTunnel(parentCtx context.Context, req DesktopVi
 	if token != "" {
 		hdr.Set("Authorization", "Bearer "+token)
 	}
+	dialStart := time.Now()
 	dialCtx, dialCancel := context.WithTimeout(parentCtx, 8*time.Second)
 	conn, resp, err := websocket.Dial(dialCtx, wsURL, &websocket.DialOptions{
 		HTTPClient: a.client,
@@ -276,11 +284,28 @@ func (a *Agent) serveDesktopVideoTunnel(parentCtx context.Context, req DesktopVi
 	})
 	dialCancel()
 	if err != nil {
-		if resp != nil && resp.Body != nil {
-			_ = resp.Body.Close()
+		status := ""
+		if resp != nil {
+			status = fmt.Sprintf("%d", resp.StatusCode)
+			if resp.Body != nil {
+				_ = resp.Body.Close()
+			}
 		}
+		a.emitDiag("error", "desktop", "video tunnel dial failed", map[string]string{
+			"streamId": streamID,
+			"status":   status,
+			"ms":       fmt.Sprintf("%d", time.Since(dialStart).Milliseconds()),
+			"err":      err.Error(),
+		})
 		return
 	}
+	a.emitDiag("info", "desktop", "video tunnel connected", map[string]string{
+		"streamId":  streamID,
+		"codec":     req.Codec,
+		"preset":    req.Preset,
+		"transport": req.TransportClass,
+		"ms":        fmt.Sprintf("%d", time.Since(dialStart).Milliseconds()),
+	})
 	defer conn.CloseNow()
 	conn.SetReadLimit(nodeDesktopVideoReadLimit)
 
@@ -660,6 +685,13 @@ func (a *Agent) serveDesktopVideoTunnel(parentCtx context.Context, req DesktopVi
 		}
 		if subErr != nil {
 			code := nodeDesktopErrorCode(subErr)
+			a.emitDiag("error", "desktop", "video tunnel capture error", map[string]string{
+				"streamId": streamID,
+				"code":     code,
+				"codec":    reqCodec,
+				"preset":   preset,
+				"err":      subErr.Error(),
+			})
 			_ = writeJSONMsg(map[string]any{
 				"type":      "error",
 				"code":      code,

@@ -226,6 +226,13 @@ private suspend fun PebbleStore.connectEndpoint(
         usingStandby = isStandby
         connState = ConnState.CONNECTED
         connError = ""
+        ClientDiagnosticsLogger.attach(this)
+        ClientDiagnosticsLogger.log(
+            "info",
+            "conn",
+            "connected to hub",
+            mapOf("standby" to isStandby.toString()),
+        )
         syncBackgroundService()
         drainPendingNotificationInterrupts()
 

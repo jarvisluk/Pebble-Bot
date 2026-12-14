@@ -28,7 +28,9 @@ const (
 	v2VideoPeerSpliceReadLimit  = 16 << 20
 	defaultDesktopV2MaxViewers  = 16
 	v2StillPollInterval         = 160 * time.Millisecond
+	v2StillTransientRetryDelay  = 500 * time.Millisecond
 	v2StillOfflineRetryInterval = 2 * time.Second
+	v2StillOfflineThreshold     = 3
 )
 
 type priorityWSWriter struct {
@@ -987,6 +989,7 @@ type v2RemoteFrame struct {
 	Hash          string
 	State         string
 	Code          string
+	Transient     bool
 	Unchanged     bool
 	ImageWidth    int
 	ImageHeight   int
@@ -1096,6 +1099,11 @@ func (s *HTTPServer) servePeerDesktopV2VideoWS(
 		return
 	}
 
+	s.logDiag("warn", "desktop", "peer v2 video dial failed", map[string]string{
+		"target": target,
+		"hostId": spec.HostID,
+		"err":    err.Error(),
+	})
 	_ = writeJSONMsg(V2TargetStateMsg{
 		Type:   "target_state",
 		Target: target,
@@ -1145,7 +1153,7 @@ func (s *HTTPServer) fetchPeerStillJPEGV2(
 		if errors.As(err, &pe) && (pe.Code == ErrCodePeerViewDisabled || pe.Code == ErrCodeScreenRecordingDenied) {
 			return v2RemoteFrame{State: "permission_denied", Code: pe.Code}, err
 		}
-		return v2RemoteFrame{State: "offline", Code: ErrCodeTargetOffline}, err
+		return v2RemoteFrame{State: "offline", Code: ErrCodeTargetOffline, Transient: true}, err
 	}
 	if resp.Asleep {
 		st := resp.PowerState
@@ -1273,7 +1281,8 @@ func (s *HTTPServer) fetchNodeStillJPEGV2(
 				if desktop.IsScreenRecordingDeniedError(ferr) {
 					return v2RemoteFrame{State: "permission_denied", Code: ErrCodeScreenRecordingDenied}, ferr
 				}
-				return v2RemoteFrame{State: "offline", Code: ErrCodeTargetOffline}, ferr
+				n2, ok2 := s.nodes().Get(nodeID)
+				return v2RemoteFrame{State: "offline", Code: ErrCodeTargetOffline, Transient: ok2 && n2.Connected}, ferr
 			}
 			raw, derr := desktop.DecodeFrameBytes(&fr)
 			if derr != nil {
@@ -1299,7 +1308,8 @@ func (s *HTTPServer) fetchNodeStillJPEGV2(
 		if desktop.IsScreenRecordingDeniedError(rerr) {
 			return v2RemoteFrame{State: "permission_denied", Code: ErrCodeScreenRecordingDenied}, rerr
 		}
-		return v2RemoteFrame{State: "offline", Code: ErrCodeTargetOffline}, rerr
+		n2, ok2 := s.nodes().Get(nodeID)
+		return v2RemoteFrame{State: "offline", Code: ErrCodeTargetOffline, Transient: ok2 && n2.Connected}, rerr
 	}
 
 	if resp.Asleep {
@@ -1467,12 +1477,13 @@ func (s *HTTPServer) serveStillJPEGV2Loop(
 	}()
 
 	var (
-		epoch      uint16 = 1
-		seq        uint32
-		sentReady  bool
-		lastHash   string
-		lastState  string
-		lastCached *v2RemoteFrame
+		epoch             uint16 = 1
+		seq               uint32
+		sentReady         bool
+		lastHash          string
+		lastState         string
+		lastCached        *v2RemoteFrame
+		consecutiveErrors int
 	)
 
 	for ctx.Err() == nil {
@@ -1520,8 +1531,37 @@ func (s *HTTPServer) serveStillJPEGV2Loop(
 			if ferr != nil {
 				errText = ferr.Error()
 			}
+			if st == "offline" && sentReady && fr.Transient {
+				consecutiveErrors++
+				if consecutiveErrors < v2StillOfflineThreshold {
+					s.logDiag("warn", "desktop", "still jpeg transient fetch error ignored", map[string]string{
+						"target":  target,
+						"backend": backend,
+						"attempt": strconv.Itoa(consecutiveErrors),
+						"err":     errText,
+					})
+					nextDelay = v2StillTransientRetryDelay
+					timer := time.NewTimer(nextDelay)
+					select {
+					case <-ctx.Done():
+						timer.Stop()
+						return
+					case <-wakeCh:
+						timer.Stop()
+					case <-timer.C:
+					}
+					continue
+				}
+			}
 			if st != lastState || ferr != nil {
 				lastState = st
+				s.logDiag("warn", "desktop", "still jpeg emitting non-live target_state", map[string]string{
+					"target":  target,
+					"backend": backend,
+					"state":   st,
+					"code":    code,
+					"err":     errText,
+				})
 				_ = writeJSONMsg(V2TargetStateMsg{
 					Type:   "target_state",
 					Target: target,
@@ -1540,6 +1580,7 @@ func (s *HTTPServer) serveStillJPEGV2Loop(
 			}
 			nextDelay = v2StillOfflineRetryInterval
 		} else {
+			consecutiveErrors = 0
 			if lastState != "live" && lastState != "" {
 				lastState = "live"
 				_ = writeJSONMsg(V2TargetStateMsg{

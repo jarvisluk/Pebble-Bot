@@ -4,6 +4,7 @@ import (
 	"bot-hub/internal/cachewindow"
 	"bot-hub/internal/config"
 	"bot-hub/internal/desktop"
+	"bot-hub/internal/diaglog"
 	"bot-hub/internal/durable"
 	"bot-hub/internal/eventlog"
 	"bot-hub/internal/execplane"
@@ -340,7 +341,8 @@ type Hub struct {
 	rippleMu            sync.Mutex
 	rippleStallNotified map[string]int64
 
-	push *push.Manager
+	push     *push.Manager
+	diagLogs *diaglog.Store
 
 	closeMu sync.Mutex
 	closed  bool
@@ -546,6 +548,11 @@ func NewWithOptions(cfg *config.HubConfig, store *state.Store, messages *state.M
 		durableLeases:            make(map[string]durable.Lease),
 	}
 	h.mirrors = project.NewMirrorManagerFromStateDir(h.stateDir())
+	diagPath := ""
+	if sd := h.stateDir(); sd != "" {
+		diagPath = filepath.Join(sd, "debug-logs.jsonl")
+	}
+	h.diagLogs = diaglog.NewStore(diagPath, diaglog.DefaultCapacity)
 	if h.push != nil {
 		h.push.SetBotLookup(func(botID string) (push.BotProfile, bool) {
 			h.lanesMu.RLock()

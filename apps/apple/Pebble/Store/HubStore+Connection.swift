@@ -170,6 +170,17 @@ extension HubStore {
             usingStandby = isStandby
             connState = .connected
             connError = ""
+            ClientDiagnosticsLogger.shared.attach(hub: self)
+            ClientDiagnosticsLogger.shared.log(
+                "info",
+                category: "conn",
+                "connected to hub",
+                fields: [
+                    "standby": isStandby ? "true" : "false",
+                    "tailcat": norm.isTailcat ? "true" : "false",
+                    "tailscale": norm.isTailscale ? "true" : "false",
+                ]
+            )
             mergePendingRemoteUnread(validBotIds: validIds)
             syncAppBadge()
 
@@ -573,6 +584,13 @@ extension HubStore {
             managedStatusText = ""
             connState = .connected
             connError = ""
+            ClientDiagnosticsLogger.shared.attach(hub: self)
+            ClientDiagnosticsLogger.shared.log(
+                "info",
+                category: "conn",
+                "connected to managed endpoint",
+                fields: ["remote": isRemote ? "true" : "false"]
+            )
             mergePendingRemoteUnread(validBotIds: validIds)
             syncAppBadge()
 

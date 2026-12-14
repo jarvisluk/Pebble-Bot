@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -15,7 +16,7 @@ import (
 	"bot-hub/internal/protocol"
 )
 
-const nodeVideoRendezvousTimeout = 6 * time.Second
+const nodeVideoRendezvousTimeout = 3500 * time.Millisecond
 
 type nodeVideoRendezvousEntry struct {
 	nodeID string
@@ -86,16 +87,30 @@ func (s *HTTPServer) handleNodeDesktopV2VideoWS(w http.ResponseWriter, r *http.R
 	entry := s.nodeVideoPending[streamID]
 	s.nodeVideoMu.Unlock()
 	if entry == nil {
+		s.logDiag("warn", "desktop", "node video tunnel rejected: unknown or expired streamId", map[string]string{
+			"streamId": streamID,
+			"nodeId":   reqNodeID,
+		})
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": "unknown or expired streamId"})
 		return
 	}
 	if reqNodeID != "" && reqNodeID != entry.nodeID {
+		s.logDiag("warn", "desktop", "node video tunnel rejected: nodeId mismatch", map[string]string{
+			"streamId": streamID,
+			"nodeId":   reqNodeID,
+			"expected": entry.nodeID,
+		})
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": "nodeId mismatch"})
 		return
 	}
 
 	auth := s.nodeAuthForRequest(r)
 	if err := s.nodes().AuthorizeNodeAccess(entry.nodeID, auth); err != nil {
+		s.logDiag("warn", "desktop", "node video tunnel rejected: auth failed", map[string]string{
+			"streamId": streamID,
+			"nodeId":   entry.nodeID,
+			"err":      err.Error(),
+		})
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": err.Error()})
 		return
 	}
@@ -151,6 +166,7 @@ func (s *HTTPServer) tryServeNodeDesktopV2VideoTunnel(
 	streamID, entry, cleanup := s.registerNodeVideoRendezvous(spec.NodeID)
 	defer cleanup()
 
+	start := time.Now()
 	openCtx, openCancel := context.WithTimeout(parentCtx, 3*time.Second)
 	err := s.nodes().OpenDesktopVideoStream(openCtx, spec.NodeID, node.DesktopVideoOpenRequest{
 		StreamID:       streamID,
@@ -163,6 +179,11 @@ func (s *HTTPServer) tryServeNodeDesktopV2VideoTunnel(
 	})
 	openCancel()
 	if err != nil {
+		s.logDiag("warn", "desktop", "node video open rpc failed; falling back to jpeg", map[string]string{
+			"nodeId": spec.NodeID,
+			"codec":  rawCodec,
+			"err":    err.Error(),
+		})
 		return false
 	}
 
@@ -173,11 +194,31 @@ func (s *HTTPServer) tryServeNodeDesktopV2VideoTunnel(
 	case tunnel := <-entry.connCh:
 		defer close(tunnel.done)
 		defer tunnel.conn.CloseNow()
-		_ = splicePeerV2VideoWebSockets(parentCtx, conn, tunnel.conn, v2VideoReadLimit, v2VideoPeerSpliceReadLimit, s.v2VideoWriteDeadline())
+		s.logDiag("info", "desktop", "node video tunnel spliced", map[string]string{
+			"nodeId":    spec.NodeID,
+			"streamId":  streamID,
+			"codec":     rawCodec,
+			"transport": string(transportClass),
+			"waitMs":    fmt.Sprintf("%d", time.Since(start).Milliseconds()),
+		})
+		spliceErr := splicePeerV2VideoWebSockets(parentCtx, conn, tunnel.conn, v2VideoReadLimit, v2VideoPeerSpliceReadLimit, s.v2VideoWriteDeadline())
+		if spliceErr != nil && parentCtx.Err() == nil {
+			s.logDiag("warn", "desktop", "node video tunnel splice ended with error", map[string]string{
+				"nodeId":   spec.NodeID,
+				"streamId": streamID,
+				"err":      spliceErr.Error(),
+			})
+		}
 		return true
 	case <-parentCtx.Done():
 		return true
 	case <-timer.C:
+		s.logDiag("warn", "desktop", "node video tunnel rendezvous timed out; falling back to jpeg", map[string]string{
+			"nodeId":    spec.NodeID,
+			"streamId":  streamID,
+			"codec":     rawCodec,
+			"timeoutMs": fmt.Sprintf("%d", nodeVideoRendezvousTimeout.Milliseconds()),
+		})
 		cleanup()
 		select {
 		case tunnel := <-entry.connCh:

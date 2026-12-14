@@ -8,6 +8,9 @@ struct SettingsGeneralTab: View {
     @State private var trashLoading = false
     @State private var trashBusyId: String? = nil
     @State private var pendingPurgeBot: TrashedBotSummary? = nil
+    @State private var showDebugLogs = false
+    @State private var diagUploading = false
+    @State private var diagUploadNotice = ""
 
     var body: some View {
         appearanceSection
@@ -20,7 +23,14 @@ struct SettingsGeneralTab: View {
         if hub.isConnected && hub.supports("update.check") {
             updateSection
         }
+        if hub.isConnected && hub.supports("debug.logs") {
+            diagnosticsSection
+        }
         aboutSection
+            .sheet(isPresented: $showDebugLogs) {
+                SettingsDiagnosticsSheet(onClose: { showDebugLogs = false })
+                    .hubSheetFrame(width: 640, height: 520)
+            }
             .alert(
                 hub.t("botTrashPurgeTitle", ["name": pendingPurgeBot?.name ?? ""]),
                 isPresented: Binding(
@@ -482,6 +492,42 @@ struct SettingsGeneralTab: View {
         df.dateStyle = .short
         df.timeStyle = .short
         return df.string(from: date)
+    }
+
+    private var diagnosticsSection: some View {
+        Section {
+            FlowLayout(spacing: 8) {
+                Button(hub.t("debugLogsOpenBtn")) {
+                    showDebugLogs = true
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(p.accent)
+                .hubProminentForeground()
+                .controlSize(platformControlSize)
+
+                Button(hub.t("debugLogsUploadBtn")) {
+                    diagUploading = true
+                    diagUploadNotice = ""
+                    Task {
+                        let n = await ClientDiagnosticsLogger.shared.flushNow(includeRecentIfEmpty: true)
+                        diagUploadNotice = hub.t("debugLogsUploaded", ["n": n])
+                        diagUploading = false
+                    }
+                }
+                .buttonStyle(.bordered)
+                .controlSize(platformControlSize)
+                .disabled(diagUploading)
+            }
+            if !diagUploadNotice.isEmpty {
+                Text(diagUploadNotice)
+                    .font(AppFont.font(.caption))
+                    .foregroundStyle(p.text2)
+            }
+        } header: {
+            Text(hub.t("debugLogsSection"))
+        } footer: {
+            Text(hub.t("debugLogsDesc"))
+        }
     }
 
     private var aboutSection: some View {

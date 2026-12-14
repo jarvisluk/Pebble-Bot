@@ -693,6 +693,12 @@ class DesktopControlClient {
                 }
             }
             is DesktopControlMessage.TargetState -> {
+                ai.pebble.android.data.ClientDiagnosticsLogger.log(
+                    if (msg.state == "live") "info" else "warn",
+                    "desktop",
+                    "control target_state",
+                    mapOf("state" to msg.state, "code" to msg.code, "error" to msg.error),
+                )
                 if (msg.state.isNotEmpty()) targetState = msg.state
                 if (msg.state == "permission_denied" || msg.code == DesktopV2Protocol.ERR_SCREEN_RECORDING_DENIED) {
                     screenRecordingDenied = true

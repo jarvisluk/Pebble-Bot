@@ -10,6 +10,7 @@ import type {
   TakeoverRequest,
 } from '../../types';
 import { api, APIError, isUnsupportedCapabilityError } from '../../lib/api';
+import { diagLogger } from '../../lib/diagnosticsLogger';
 import {
   DesktopSessionFSM,
   FRAME_POLL_TIMEOUT_MS,
@@ -829,6 +830,27 @@ export function useDesktopStream(opts: UseDesktopStreamOpts) {
 
   const notifyTargetState = useCallback((state: string, code?: string, error?: string) => {
     if (!openRef.current) return;
+    const clean = state.trim().toLowerCase();
+    const curSnap = fsmRef.current.snapshot;
+    diagLogger.log(
+      clean === 'live' ? 'info' : 'warn',
+      'desktop',
+      'control target_state',
+      {
+        target: targetRef.current,
+        state: clean,
+        code: code || '',
+        fsmState: curSnap.state,
+        error: error || '',
+      },
+    );
+    if (clean === 'offline' && curSnap.state === 'streaming') {
+      return;
+    }
+    if (clean === 'live' && curSnap.state === 'error' && curSnap.errorCode === 'target_offline') {
+      void manualRetry();
+      return;
+    }
     const tr = fsmRef.current.dispatch({
       type: 'target_state',
       state,
@@ -838,7 +860,7 @@ export function useDesktopStream(opts: UseDesktopStreamOpts) {
     if (tr.changed) {
       executeTransitionRef.current(tr);
     }
-  }, []);
+  }, [manualRetry]);
 
   const notifyScreenRecordingDenied = useCallback((error?: string) => {
     if (!openRef.current) return;

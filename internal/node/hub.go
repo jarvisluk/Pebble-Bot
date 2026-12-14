@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"bot-hub/internal/config"
+	"bot-hub/internal/diaglog"
 	"bot-hub/internal/harness"
 	"bot-hub/internal/protocol"
 	"bot-hub/internal/update"
@@ -428,6 +429,7 @@ type Registry struct {
 	disconnectGracePeriod time.Duration
 	hooks                 NodeLifecycleHooks
 	updateOfferFn         func() NodeUpdateOffer
+	diagLogFn             func(nodeID, nodeName string, entries []diaglog.Entry)
 	onChange              func()
 }
 

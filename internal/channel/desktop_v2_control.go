@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os/exec"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1268,6 +1269,11 @@ func (s *HTTPServer) servePeerDesktopV2ControlWS(
 		return
 	}
 
+	s.logDiag("warn", "desktop", "peer v2 control dial failed", map[string]string{
+		"target": target,
+		"hostId": spec.HostID,
+		"err":    err.Error(),
+	})
 	_ = writeJSONMsg(V2ControlHelloMsg{
 		Type:            "hello",
 		Target:          target,
@@ -1523,6 +1529,13 @@ func (s *HTTPServer) serveNodeDesktopV2ControlWS(
 		stCancel()
 	}
 
+	if !online {
+		s.logDiag("warn", "desktop", "node v2 control hello: node offline", map[string]string{
+			"target": target,
+			"nodeId": spec.NodeID,
+			"found":  strconv.FormatBool(found),
+		})
+	}
 	if err := writeJSONMsg(V2ControlHelloMsg{
 		Type:            "hello",
 		Target:          target,
@@ -1536,6 +1549,97 @@ func (s *HTTPServer) serveNodeDesktopV2ControlWS(
 	}); err != nil {
 		return
 	}
+
+	var metricsMu sync.RWMutex
+	curMetrics := metrics
+	getMetrics := func() V2DisplayMetrics {
+		metricsMu.RLock()
+		defer metricsMu.RUnlock()
+		return curMetrics
+	}
+	setMetrics := func(m V2DisplayMetrics) {
+		metricsMu.Lock()
+		curMetrics = m
+		metricsMu.Unlock()
+	}
+
+	go func() {
+		ticker := time.NewTicker(v2ControlMonitorInterval)
+		defer ticker.Stop()
+		lastState := targetState
+		offlineStreak := 0
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+			}
+			curNode, curFound := s.nodes().Get(spec.NodeID)
+			curOnline := curFound && curNode.Connected
+			if curOnline {
+				offlineStreak = 0
+				if lastState == "offline" {
+					lastState = "live"
+					s.logDiag("info", "desktop", "node v2 control recovered online", map[string]string{
+						"target": target,
+						"nodeId": spec.NodeID,
+					})
+					var st desktop.HostStatus
+					stCtx, stCancel := context.WithTimeout(ctx, 2*time.Second)
+					if err := s.callRemoteDesktop(stCtx, spec.NodeID, "desktop_status", withSlotArg(map[string]any{}, spec.VirtualSlot), 2*time.Second, &st); err == nil {
+						nextM := V2DisplayMetrics{
+							LogicalX:      st.LogicalX,
+							LogicalY:      st.LogicalY,
+							LogicalWidth:  st.LogicalWidth,
+							LogicalHeight: st.LogicalHeight,
+							PixelWidth:    int(math.Round(st.LogicalWidth)),
+							PixelHeight:   int(math.Round(st.LogicalHeight)),
+						}
+						if nextM.LogicalWidth > 0 || nextM.PixelWidth > 0 {
+							setMetrics(nextM)
+							_ = writeJSONMsg(V2DisplayMetricsMsg{
+								Type:          "display_metrics",
+								LogicalX:      nextM.LogicalX,
+								LogicalY:      nextM.LogicalY,
+								LogicalWidth:  nextM.LogicalWidth,
+								LogicalHeight: nextM.LogicalHeight,
+								PixelWidth:    nextM.PixelWidth,
+								PixelHeight:   nextM.PixelHeight,
+							})
+						}
+						nextP := permissionsFromHostStatus(st)
+						_ = writeJSONMsg(V2PermissionsMsg{
+							Type:            "permissions",
+							ScreenRecording: nextP.ScreenRecording,
+							Accessibility:   nextP.Accessibility,
+						})
+					}
+					stCancel()
+					_ = writeJSONMsg(V2TargetStateMsg{
+						Type:   "target_state",
+						Target: target,
+						State:  "live",
+					})
+				}
+			} else if lastState != "offline" {
+				offlineStreak++
+				if offlineStreak >= 2 {
+					lastState = "offline"
+					s.logDiag("warn", "desktop", "node v2 control confirmed node offline", map[string]string{
+						"target": target,
+						"nodeId": spec.NodeID,
+					})
+					_ = writeJSONMsg(V2TargetStateMsg{
+						Type:   "target_state",
+						Target: target,
+						State:  "offline",
+						Code:   ErrCodeTargetOffline,
+						Error:  V2ErrorMessage(ErrCodeTargetOffline),
+					})
+				}
+			}
+		}
+	}()
 
 	dispatcher := newInputDispatcher(
 		ctx,
@@ -1606,7 +1710,7 @@ func (s *HTTPServer) serveNodeDesktopV2ControlWS(
 				})
 				continue
 			}
-			ev := v2EventToUnified(*msg.Event, metrics)
+			ev := v2EventToUnified(*msg.Event, getMetrics())
 			if !dispatcher.Enqueue(msg.ID, ev) {
 				_ = writeJSONMsg(V2InputAckMsg{
 					Type:  "input_ack",

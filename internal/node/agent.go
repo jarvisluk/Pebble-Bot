@@ -2,6 +2,7 @@ package node
 
 import (
 	"bot-hub/internal/desktop"
+	"bot-hub/internal/diaglog"
 	"bot-hub/internal/harness"
 	"bot-hub/internal/protocol"
 	"bot-hub/internal/secretstore"
@@ -13,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"os"
@@ -764,6 +766,7 @@ func (a *Agent) runWSOnce(ctx context.Context) (wsUnsupported bool, statusCode i
 
 	a.setTransport("ws")
 	a.setState("connected", true, "")
+	a.emitDiag("info", "node", "agent ws connected", map[string]string{"nodeId": a.nodeID})
 	a.onProjectSyncReconnect()
 	if ack.UpdateOffer != nil {
 		go a.handleHubUpdateOffer(ctx, *ack.UpdateOffer)
@@ -848,6 +851,38 @@ func (a *Agent) runWSOnce(ctx context.Context) (wsUnsupported bool, statusCode i
 			}
 		}
 	}
+}
+
+func (a *Agent) emitDiag(level, category, msg string, fields map[string]string) {
+	if a == nil || strings.TrimSpace(msg) == "" {
+		return
+	}
+	lvl := diaglog.NormalizeLevel(level)
+	if lvl == "warn" || lvl == "error" {
+		log.Printf("[node/%s][%s] %s %v", category, lvl, msg, fields)
+	}
+	a.wsMu.Lock()
+	wsc := a.wsActive
+	a.wsMu.Unlock()
+	if wsc == nil {
+		return
+	}
+	name, _, _ := a.snapshot()
+	entry := diaglog.Entry{
+		TS:         time.Now().UTC().UnixMilli(),
+		Level:      lvl,
+		Source:     "node",
+		SourceID:   a.nodeID,
+		SourceName: name,
+		Category:   category,
+		Message:    msg,
+		Fields:     fields,
+	}
+	go func() {
+		wctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = wsc.writeFrame(wctx, FrameDiagLog, DiagLogPayload{Entries: []diaglog.Entry{entry}})
+	}()
 }
 
 func (a *Agent) runWSCommand(parentCtx context.Context, wsc *wsConn, cmd Command) {

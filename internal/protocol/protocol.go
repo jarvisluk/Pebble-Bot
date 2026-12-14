@@ -76,6 +76,7 @@ const (
 	CapExecPlane            = "execplane"
 	CapUpdateCheck          = "update.check"
 	CapUpdateApply          = "update.apply"
+	CapDebugLogs            = "debug.logs"
 )
 
 const (
@@ -247,6 +248,7 @@ func ServerCapabilitiesWithOptions(opts ServerCapabilitiesOptions) []string {
 		CapSyncV2,
 		CapUpdateApply,
 		CapUpdateCheck,
+		CapDebugLogs,
 	}
 	if opts.VirtualSupported {
 		caps = append(caps, CapDesktopVirtualSlots)

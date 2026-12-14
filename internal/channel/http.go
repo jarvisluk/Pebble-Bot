@@ -4,6 +4,7 @@ import (
 	"bot-hub/internal/cluster"
 	"bot-hub/internal/config"
 	"bot-hub/internal/desktop"
+	"bot-hub/internal/diaglog"
 	"bot-hub/internal/hub"
 	"bot-hub/internal/node"
 	"bot-hub/internal/project"
@@ -107,6 +108,9 @@ type HTTPServer struct {
 
 	nodeVideoMu      sync.Mutex
 	nodeVideoPending map[string]*nodeVideoRendezvousEntry
+
+	diagLogsOnce     sync.Once
+	fallbackDiagLogs *diaglog.Store
 
 	meshBridgeMu     sync.Mutex
 	meshBridgeClosed bool
@@ -401,6 +405,9 @@ func NewHTTPServer(h *hub.Hub, cfg config.HTTPConfig) *HTTPServer {
 	mux.HandleFunc("PATCH /api/settings", s.handlePutSettings)
 	mux.HandleFunc("POST /api/settings/background-model/test", s.handleTestBackgroundModel)
 	mux.HandleFunc("GET /api/update", s.handleUpdateStatus)
+	mux.HandleFunc("GET /api/debug/logs", s.handleDebugLogsGet)
+	mux.HandleFunc("POST /api/debug/logs", s.handleDebugLogsPost)
+	mux.HandleFunc("DELETE /api/debug/logs", s.handleDebugLogsClear)
 	mux.HandleFunc("GET /api/update/self-bundle", s.handleUpdateSelfBundle)
 	mux.HandleFunc("POST /api/update/check", s.handleUpdateCheck)
 	mux.HandleFunc("POST /api/update/apply", s.handleUpdateApply)

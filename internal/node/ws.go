@@ -13,6 +13,7 @@ import (
 	"github.com/coder/websocket"
 
 	"bot-hub/internal/config"
+	"bot-hub/internal/diaglog"
 	"bot-hub/internal/harness"
 	"bot-hub/internal/protocol"
 )
@@ -38,6 +39,7 @@ const (
 	FrameAgentQuestionReq  = "agent_question_req"
 	FrameProjectSyncPushed = "project_sync_pushed"
 	FrameUpdateStatus      = "update_status"
+	FrameDiagLog           = "diag_log"
 
 	FrameHelloAck          = "hello_ack"
 	FrameRPCCall           = "rpc_call"
@@ -73,6 +75,28 @@ type NodeUpdateStatusPayload struct {
 	Progress      int    `json:"progress,omitempty"`
 	Error         string `json:"error,omitempty"`
 	ErrorCode     string `json:"errorCode,omitempty"`
+}
+
+type DiagLogPayload struct {
+	Entries []diaglog.Entry `json:"entries"`
+}
+
+func (r *Registry) SetDiagLogHandler(fn func(nodeID, nodeName string, entries []diaglog.Entry)) {
+	r.mu.Lock()
+	r.diagLogFn = fn
+	r.mu.Unlock()
+}
+
+func (r *Registry) emitNodeDiagLog(nodeID, nodeName string, entries []diaglog.Entry) {
+	if len(entries) == 0 {
+		return
+	}
+	r.mu.Lock()
+	fn := r.diagLogFn
+	r.mu.Unlock()
+	if fn != nil {
+		fn(nodeID, nodeName, entries)
+	}
 }
 
 type WSHelloPayload struct {
@@ -627,6 +651,15 @@ func (r *Registry) ServeWSWithAuth(ctx context.Context, rawConn *websocket.Conn,
 	if hooks.OnNodeReconnected != nil {
 		go hooks.OnNodeReconnected(nodeID, info, append([]string(nil), hello.ActiveTaskIDs...))
 	}
+	r.emitNodeDiagLog(nodeID, info.Name, []diaglog.Entry{{
+		Level:    "info",
+		Category: "node",
+		Message:  "node ws connected",
+		Fields: map[string]string{
+			"os":      info.OS,
+			"version": info.Version,
+		},
+	}})
 
 	defer r.handleWSDisconnect(nodeID, wsc)
 
@@ -765,6 +798,17 @@ func (r *Registry) ServeWSWithAuth(ctx context.Context, rawConn *websocket.Conn,
 				if changed {
 					r.notify()
 				}
+			}
+		case FrameDiagLog:
+			var payload DiagLogPayload
+			if json.Unmarshal(frame.Payload, &payload) == nil && len(payload.Entries) > 0 {
+				r.mu.Lock()
+				nodeName := nodeID
+				if e, ok := r.nodes[nodeID]; ok && strings.TrimSpace(e.info.Name) != "" {
+					nodeName = strings.TrimSpace(e.info.Name)
+				}
+				r.mu.Unlock()
+				r.emitNodeDiagLog(nodeID, nodeName, payload.Entries)
 			}
 		}
 	}
@@ -1077,6 +1121,15 @@ func (r *Registry) handleWSDisconnect(nodeID string, wsc *wsConn) {
 		}
 	}
 	r.notifyLostTasks(nodeID, lostTasks, offlineHook, "remote device node disconnected")
+	r.emitNodeDiagLog(nodeID, e.info.Name, []diaglog.Entry{{
+		Level:    "warn",
+		Category: "node",
+		Message:  "node ws disconnected",
+		Fields: map[string]string{
+			"inGrace":     fmt.Sprintf("%t", hasActiveTasks && grace > 0),
+			"activeTasks": fmt.Sprintf("%d", len(e.activeTasks)),
+		},
+	}})
 	if notifyChange {
 		r.notify()
 	}
