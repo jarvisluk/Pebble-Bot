@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"time"
 )
 
 var (
@@ -53,6 +54,11 @@ func (h *Hub) reloadHarness(kind string) {
 	delete(h.pendingReload, kind)
 	h.reloadMu.Unlock()
 	rl.Reload()
+	if rc := h.RunnerClient(); rc != nil {
+		rctx, rcancel := context.WithTimeout(context.Background(), 3*time.Second)
+		_ = rc.ReloadHarness(rctx, kind)
+		rcancel()
+	}
 }
 
 func (h *Hub) flushPendingReload(kind string) {

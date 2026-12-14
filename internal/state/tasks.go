@@ -750,6 +750,10 @@ func (s *Store) ClaimTaskReplyDelivery(taskID string) (bool, error) {
 }
 
 func (s *Store) SettleInterruptedTasks(reason string) (int, error) {
+	return s.SettleInterruptedTasksExcept(nil, reason)
+}
+
+func (s *Store) SettleInterruptedTasksExcept(excludeTaskIDs map[string]bool, reason string) (int, error) {
 	if s == nil || s.db == nil {
 		return 0, nil
 	}
@@ -780,6 +784,9 @@ func (s *Store) SettleInterruptedTasks(reason string) (int, error) {
 			_ = rows.Close()
 			return 0, err
 		}
+		if len(excludeTaskIDs) > 0 && excludeTaskIDs[p.id] {
+			continue
+		}
 		pending = append(pending, p)
 	}
 	if err := rows.Err(); err != nil {
@@ -792,17 +799,18 @@ func (s *Store) SettleInterruptedTasks(reason string) (int, error) {
 	}
 
 	now := formatFixedUTC(time.Now())
-	res, err := tx.Exec(`
+	updStmt, err := tx.Prepare(`
 		UPDATE bot_tasks
 		SET status = 'failed',
 		    error = CASE WHEN error = '' THEN ? ELSE error END,
 		    finished_at = CASE WHEN finished_at = '' THEN ? ELSE finished_at END
-		WHERE status IN ('queued', 'running', 'waiting_approval', 'waiting_question', 'waiting_takeover')
-	`, reason, now)
+		WHERE id = ?
+		  AND status IN ('queued', 'running', 'waiting_approval', 'waiting_question', 'waiting_takeover')
+	`)
 	if err != nil {
 		return 0, err
 	}
-	n, _ := res.RowsAffected()
+	defer updStmt.Close()
 
 	payloadJSON := "{}"
 	if b, err := json.Marshal(map[string]any{
@@ -819,15 +827,24 @@ func (s *Store) SettleInterruptedTasks(reason string) (int, error) {
 		return 0, err
 	}
 	defer evtStmt.Close()
+
+	settled := 0
 	for _, p := range pending {
-		if _, err := evtStmt.Exec(p.id, p.botID, TaskEventStatus, payloadJSON, now); err != nil {
+		res, err := updStmt.Exec(reason, now, p.id)
+		if err != nil {
 			return 0, err
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			settled += int(n)
+			if _, err := evtStmt.Exec(p.id, p.botID, TaskEventStatus, payloadJSON, now); err != nil {
+				return 0, err
+			}
 		}
 	}
 	if err := tx.Commit(); err != nil {
 		return 0, err
 	}
-	return int(n), nil
+	return settled, nil
 }
 
 func (s *Store) ListPendingTaskReceipts(botID string, limit int) ([]BotTask, error) {

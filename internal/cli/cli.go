@@ -30,6 +30,7 @@ import (
 	"bot-hub/internal/mcp"
 	"bot-hub/internal/node"
 	"bot-hub/internal/protocol"
+	"bot-hub/internal/runnerd"
 	"bot-hub/internal/scheduler"
 	"bot-hub/internal/state"
 	"bot-hub/internal/tunnel"
@@ -67,6 +68,9 @@ func runMain(args []string, cwd string, stdin io.Reader, stdout, stderr io.Write
 	if sub == "host-daemon" {
 		runHostDaemon(args[1:])
 		return 0
+	}
+	if sub == "runner-daemon" {
+		return runRunnerDaemon(args[1:], cwd, stderr)
 	}
 	if sub == "worktree" {
 		return runWorktreeMain(context.Background(), args[1:], cwd, stdout, stderr)
@@ -114,7 +118,7 @@ func runMain(args []string, cwd string, stdin io.Reader, stdout, stderr io.Write
 		}
 	}
 
-	h, cfgPath, err := load(cwd, *cfgFlag)
+	h, cfgPath, err := loadWithRunner(cwd, *cfgFlag, sub == "serve")
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -490,6 +494,10 @@ func runMCP(args []string, cwd string, stdin io.Reader, stdout, stderr io.Writer
 }
 
 func load(root, cfgFlag string) (*hub.Hub, string, error) {
+	return loadWithRunner(root, cfgFlag, false)
+}
+
+func loadWithRunner(root, cfgFlag string, enableRunnerDaemon bool) (*hub.Hub, string, error) {
 	if cfgFlag == "" {
 		if _, err := config.ResolvePath(root, ""); err != nil {
 			if path, created, cerr := config.EnsureStarterConfig(root, harness.PreferredInstalledHarness()); cerr == nil && created {
@@ -509,7 +517,89 @@ func load(root, cfgFlag string) (*hub.Hub, string, error) {
 	if err != nil {
 		return nil, "", fmt.Errorf("load message store: %w", err)
 	}
-	return hub.New(cfg, store, msgStore, harness.NewDefaultRegistry(cfg)), cfgPath, nil
+	var hubOpts hub.HubOptions
+	if enableRunnerDaemon && strings.TrimSpace(os.Getenv("PEBBLE_RUNNER_DAEMON")) != "0" {
+		stateDir := config.StateDir(cfg, store.DBPath())
+		if stateDir == "" && cfg.StateFile != "" {
+			stateDir = filepath.Dir(cfg.StateFile)
+		}
+		if stateDir != "" {
+			exePath, _ := os.Executable()
+			hubOpts.RunnerClient = runnerd.NewClient(runnerd.ClientOptions{
+				StateDir:   stateDir,
+				ConfigPath: cfgPath,
+				BinaryPath: exePath,
+				Version:    protocol.AppVersion,
+				Commit:     protocol.BuildCommit,
+				AutoSpawn:  true,
+			})
+		}
+	}
+	return hub.NewWithOptions(cfg, store, msgStore, harness.NewDefaultRegistry(cfg), hubOpts), cfgPath, nil
+}
+
+func runRunnerDaemon(args []string, cwd string, stderr io.Writer) int {
+	fs := flag.NewFlagSet("runner-daemon", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	stateDirFlag := fs.String("state-dir", "", "state directory for runner daemon socket and metadata")
+	cfgFlag := fs.String("config", "", "path to bots.json config file")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+	desktophost.ShellEnv()
+	stateDir := strings.TrimSpace(*stateDirFlag)
+	var cfg *config.HubConfig
+	if strings.TrimSpace(*cfgFlag) != "" {
+		if loaded, _, err := config.Load(cwd, *cfgFlag); err == nil {
+			cfg = loaded
+		}
+	}
+	if cfg == nil {
+		if loaded, _, err := config.Load(cwd, ""); err == nil {
+			cfg = loaded
+		} else {
+			cfg = &config.HubConfig{ProjectRoot: cwd}
+		}
+	}
+	if stateDir == "" {
+		if sd := config.StateDir(cfg, ""); sd != "" {
+			stateDir = sd
+		} else if dir, err := desktophost.DataDir(); err == nil && dir != "" {
+			stateDir = filepath.Join(dir, "state")
+		}
+	}
+	if stateDir == "" {
+		fmt.Fprintln(stderr, "runner-daemon: --state-dir is required")
+		return 1
+	}
+
+	reg := harness.NewDefaultRegistry(cfg)
+	defer reg.Close()
+
+	exePath, _ := os.Executable()
+	srv, err := runnerd.NewServer(runnerd.ServerOptions{
+		StateDir:   stateDir,
+		Version:    protocol.AppVersion,
+		Commit:     protocol.BuildCommit,
+		BinaryPath: exePath,
+		Registry:   reg,
+	})
+	if err != nil {
+		fmt.Fprintf(stderr, "runner-daemon: %v\n", err)
+		return 1
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	log.Printf("[runnerd] listening on %s (%s) pid=%d version=%s commit=%s",
+		srv.Meta().Address, srv.Meta().Network, srv.Meta().PID, protocol.AppVersion, protocol.BuildCommit)
+	if err := srv.Serve(ctx); err != nil {
+		fmt.Fprintf(stderr, "runner-daemon: %v\n", err)
+		return 1
+	}
+	return 0
 }
 
 func Serve(ctx context.Context, root string) error {
@@ -517,7 +607,7 @@ func Serve(ctx context.Context, root string) error {
 }
 
 func ServeWithRestart(ctx context.Context, root string, onRestart func(update.RestartRequest)) error {
-	h, cfgPath, err := load(root, "")
+	h, cfgPath, err := loadWithRunner(root, "", true)
 	if err != nil {
 		return err
 	}
@@ -692,7 +782,11 @@ func runServeWithDrain(parent context.Context, h *hub.Hub, cfgPath string, drain
 
 	if pendingRestart == nil && srvStartErr == nil {
 		act := h.BeginDrain("shutdown")
-		if drainTimeout > 0 && act.Total() > 0 {
+		if act.Total() > 0 && h.HasOnlyDetachedRunnerActivity(act) {
+			log.Printf("[hub] detaching %d active runner-daemon run(s) cleanly for restart (turns=%d tasks=%d)",
+				h.DetachedRunnerRuns(), act.ActiveTurns, act.ActiveTasks)
+			h.BeginDetach()
+		} else if drainTimeout > 0 && act.Total() > 0 {
 			log.Printf("[hub] draining in-flight work (turns=%d queued=%d tasks=%d, timeout=%s; send signal again to force immediate shutdown)...",
 				act.ActiveTurns, act.QueuedTurns, act.ActiveTasks, drainTimeout)
 			drainCtx, drainCancel := context.WithTimeout(context.Background(), drainTimeout)

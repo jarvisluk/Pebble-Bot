@@ -35,24 +35,32 @@ BACKUP="$3"
 codesign --verify --deep --strict "$STAGING"
 APP_EXE="${APP_PATH}/Contents/MacOS/Pebble"
 SIDECAR_EXE="${APP_PATH}/Contents/Resources/bin/pebble"
+HOST_DAEMON_PAT="${SIDECAR_EXE} host-daemon"
+SERVE_PAT="${SIDECAR_EXE} serve"
+
+is_hub_running() {
+  pgrep -f "$APP_EXE" >/dev/null 2>&1 || pgrep -f "$HOST_DAEMON_PAT" >/dev/null 2>&1 || pgrep -f "$SERVE_PAT" >/dev/null 2>&1
+}
 
 osascript -e 'on run argv' -e 'tell application (item 1 of argv) to quit' -e 'end run' -- "$APP_PATH" >/dev/null 2>&1 || true
 for _ in $(seq 1 32); do
-  if ! pgrep -f "$APP_EXE" >/dev/null 2>&1 && ! pgrep -f "$SIDECAR_EXE" >/dev/null 2>&1; then
+  if ! is_hub_running; then
     break
   fi
   sleep 0.25
 done
 pkill -TERM -f "$APP_EXE" >/dev/null 2>&1 || true
-pkill -TERM -f "$SIDECAR_EXE" >/dev/null 2>&1 || true
+pkill -TERM -f "$HOST_DAEMON_PAT" >/dev/null 2>&1 || true
+pkill -TERM -f "$SERVE_PAT" >/dev/null 2>&1 || true
 for _ in $(seq 1 32); do
-  if ! pgrep -f "$APP_EXE" >/dev/null 2>&1 && ! pgrep -f "$SIDECAR_EXE" >/dev/null 2>&1; then
+  if ! is_hub_running; then
     break
   fi
   sleep 0.25
 done
 pkill -KILL -f "$APP_EXE" >/dev/null 2>&1 || true
-pkill -KILL -f "$SIDECAR_EXE" >/dev/null 2>&1 || true
+pkill -KILL -f "$HOST_DAEMON_PAT" >/dev/null 2>&1 || true
+pkill -KILL -f "$SERVE_PAT" >/dev/null 2>&1 || true
 sleep 0.3
 
 rm -rf "$BACKUP"

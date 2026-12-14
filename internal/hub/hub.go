@@ -13,6 +13,7 @@ import (
 	"bot-hub/internal/node"
 	"bot-hub/internal/project"
 	"bot-hub/internal/push"
+	"bot-hub/internal/runnerd"
 	"bot-hub/internal/secretstore"
 	"bot-hub/internal/state"
 	"bot-hub/internal/terminal"
@@ -372,6 +373,13 @@ type Hub struct {
 	execPlaneMu sync.Mutex
 	execPlane   *hubExecPlaneState
 
+	runnerMu            sync.RWMutex
+	runnerClient        *runnerd.Client
+	detachCh            chan struct{}
+	detachOnce          sync.Once
+	detachedRunnerRuns  atomic.Int64
+	disableAutoRecovery bool
+
 	durableMu       sync.Mutex
 	durableClosed   bool
 	durableStepDB   *durable.SQLiteStepStore
@@ -400,6 +408,10 @@ type Hub struct {
 }
 
 func New(cfg *config.HubConfig, store *state.Store, messages *state.MessageStore, reg *harness.Registry) *Hub {
+	return NewWithOptions(cfg, store, messages, reg, HubOptions{})
+}
+
+func NewWithOptions(cfg *config.HubConfig, store *state.Store, messages *state.MessageStore, reg *harness.Registry, opts HubOptions) *Hub {
 	if reg == nil {
 		reg = harness.NewDefaultRegistry(cfg)
 	}
@@ -451,6 +463,9 @@ func New(cfg *config.HubConfig, store *state.Store, messages *state.MessageStore
 		eventRingCap:             2048,
 		taskBaseCtx:              taskBaseCtx,
 		taskBaseCancel:           taskBaseCancel,
+		runnerClient:             opts.RunnerClient,
+		detachCh:                 make(chan struct{}),
+		disableAutoRecovery:      opts.DisableAutoRecovery,
 		projectMounts:            make(map[string]*projectMountRuntime),
 		projectUpstreamLastFetch: make(map[string]time.Time),
 		projectSyncWake:          make(chan struct{}, 1),
@@ -532,9 +547,9 @@ func New(cfg *config.HubConfig, store *state.Store, messages *state.MessageStore
 			})
 		}
 	}
+	var startupRecoveryActions []inFlightRecoveryAction
 	if store != nil {
-		_, _ = store.SettleInterruptedTasks("interrupted by hub restart")
-		_, _ = store.RecoverInFlightDeliveries()
+		startupRecoveryActions = h.prepareInFlightStartupSettlement()
 	}
 	h.nodes = node.NewRegistry(func() {
 		h.reconcileActiveDesktopTarget()
@@ -572,6 +587,7 @@ func New(cfg *config.HubConfig, store *state.Store, messages *state.MessageStore
 		h.syncBotWorkspaceTokenLocked(&cfg.Bots[i])
 	}
 	h.initDurableRuntime()
+	h.dispatchInFlightRecoveryActions(startupRecoveryActions)
 	if cfg != nil && cfg.Mesh != nil && cfg.Mesh.IsEnabled() {
 		if err := h.StartMesh(); err != nil {
 			log.Printf("[mesh] startup failed: %v", err)
@@ -704,6 +720,8 @@ func (h *Hub) Close() {
 	bgCancel := h.bgCancel
 	taskBaseCancel := h.taskBaseCancel
 	h.closeMu.Unlock()
+
+	h.BeginDetach()
 
 	if bgCancel != nil {
 		bgCancel(errTurnHubShutdown)

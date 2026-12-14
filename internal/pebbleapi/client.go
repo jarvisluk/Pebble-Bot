@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -25,6 +26,32 @@ const (
 	defaultIdleConnTimeout     = 90 * time.Second
 	defaultCRUDHeaderTimeout   = 60 * time.Second
 )
+
+var dialRetryBackoffs = []time.Duration{
+	150 * time.Millisecond,
+	300 * time.Millisecond,
+	600 * time.Millisecond,
+	1000 * time.Millisecond,
+	1500 * time.Millisecond,
+	2000 * time.Millisecond,
+}
+
+func isDialConnectError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var opErr *net.OpError
+	return errors.As(err, &opErr) && opErr.Op == "dial"
+}
+
+func (c *Client) shouldRetryDialOnRestart() bool {
+	if c == nil {
+		return false
+	}
+	return strings.TrimSpace(c.selfBotID) != "" ||
+		strings.TrimSpace(c.taskID) != "" ||
+		c.policy.ScopedToken
+}
 
 type Client struct {
 	hubURL               string
@@ -302,6 +329,26 @@ func (c *Client) DoJSON(ctx context.Context, method, path string, payload any) (
 
 	tok := c.token()
 	code, b, err := doOnce(tok)
+	if err != nil && c.shouldRetryDialOnRestart() && isDialConnectError(err) {
+		for _, delay := range dialRetryBackoffs {
+			if ctx.Err() != nil {
+				break
+			}
+			t := time.NewTimer(delay)
+			select {
+			case <-ctx.Done():
+				t.Stop()
+			case <-t.C:
+			}
+			if ctx.Err() != nil {
+				break
+			}
+			code, b, err = doOnce(tok)
+			if err == nil || !isDialConnectError(err) {
+				break
+			}
+		}
+	}
 	if err != nil {
 		return nil, err
 	}
