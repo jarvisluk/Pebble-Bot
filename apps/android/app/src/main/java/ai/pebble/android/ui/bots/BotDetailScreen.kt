@@ -363,7 +363,7 @@ fun BotDetailScreen(
                 val liveGridState = previewGridClient.targetStates[previewTarget]
                 val displayPreviewErr = when {
                     liveGridState == "permission_denied" -> store.t("deskScreenRecordingDenied")
-                    liveGridState == "frozen" || liveGridState == "stopped" -> store.t("screenStatusAsleep")
+                    liveGridState == "frozen" || liveGridState == "stopped" -> store.t("stageScreenFrozen")
                     liveGridState == "offline" -> store.t("deskTargetOffline")
                     else -> previewFrameError
                 }

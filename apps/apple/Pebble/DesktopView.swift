@@ -876,11 +876,11 @@ struct DesktopView: View {
                     Label(hub.t("refreshFiles"), systemImage: "arrow.clockwise")
                 }
             } label: {
-                Label(hub.t("more"), systemImage: "ellipsis.circle").labelStyle(.iconOnly)
+                Label(hub.t("moreActions"), systemImage: "ellipsis.circle").labelStyle(.iconOnly)
             }
             .menuIndicator(.hidden)
-            .accessibilityLabel(hub.t("more"))
-            .help(hub.t("more"))
+            .accessibilityLabel(hub.t("moreActions"))
+            .help(hub.t("moreActions"))
         }
     }
 
