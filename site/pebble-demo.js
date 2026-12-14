@@ -41,7 +41,7 @@ const WORKSPACE_FILES = [
     kind: 'file',
     content: {
       en: '# Pebble Coordinator\n\nCoordinate multi-agent Ripples in isolated Git worktrees, verify tests before landing, and yield desktop input whenever the user moves the mouse.',
-      zh: '# Pebble 总协调\n\n在独立 Git Worktree 中编排多 Agent 涟漪协作，合入前先跑测试，并在用户移动键鼠时自动让位。',
+      zh: '# Pebble 总协调\n\n在独立 Git Worktree 中编排多 Agent Ripple 协作，合入前先跑测试，并在用户移动键鼠时自动让位。',
     },
   },
   {
@@ -95,7 +95,7 @@ function createInitialState() {
     stageChatOpen: true,
     stageBotMenuOpen: false,
     stageTabs: [
-      { id: 'ripple', kind: 'ripple', title: { en: 'Ripple · quic-perf', zh: '涟漪 · quic-perf' }, closable: true },
+      { id: 'ripple', kind: 'ripple', title: { en: 'Ripple · quic-perf', zh: 'Ripple · quic-perf' }, closable: true },
       { id: 'desktop', kind: 'desktop', title: { en: 'Desktop · Mac mini', zh: '桌面 · Mac mini' }, target: 'mac-mini', closable: true },
       { id: 'files', kind: 'files', title: { en: 'Files', zh: '工作区文件' }, closable: true },
     ],
@@ -156,7 +156,7 @@ function createInitialState() {
         unread: 0,
         ctxPct: 21,
         ctxUsed: '42.8k',
-        preview: { en: 'Ripple ready: 2/2 worktrees clean', zh: '涟漪就绪：2/2 worktree 无冲突' },
+        preview: { en: 'Ripple ready: 2/2 worktrees clean', zh: 'Ripple 就绪：2/2 worktree 无冲突' },
         queued: {
           en: 'Also push the new build to Mac mini after landing.',
           zh: '合入后顺手把新包部署到 Mac mini。',
@@ -167,7 +167,7 @@ function createInitialState() {
             role: 'user',
             text: {
               en: 'Run a Ripple to benchmark QUIC datagram latency and sync the release notes.',
-              zh: '开一个涟漪任务测一下 QUIC Datagram 延迟，顺便同步更新发布说明。',
+              zh: '开一个 Ripple 任务测一下 QUIC Datagram 延迟，顺便同步更新发布说明。',
             },
           },
           {
@@ -354,7 +354,7 @@ export function initPebbleDemo(container, hooks) {
     state.standaloneDesktop = null;
     if (!state.stageTabs.some((t) => t.id === tabId)) {
       const map = {
-        ripple: { id: 'ripple', kind: 'ripple', title: { en: 'Ripple · quic-perf', zh: '涟漪 · quic-perf' }, closable: true },
+        ripple: { id: 'ripple', kind: 'ripple', title: { en: 'Ripple · quic-perf', zh: 'Ripple · quic-perf' }, closable: true },
         desktop: { id: 'desktop', kind: 'desktop', title: { en: 'Desktop · Mac mini', zh: '桌面 · Mac mini' }, target: state.desktopTarget, closable: true },
         files: { id: 'files', kind: 'files', title: { en: 'Files', zh: '工作区文件' }, closable: true },
         new: { id: 'new', kind: 'new', title: { en: 'New Tab', zh: '新建标签页' }, closable: true },
@@ -979,7 +979,7 @@ export function initPebbleDemo(container, hooks) {
         <div class="pb-msg bot">
           <div class="pb-inline-card">
             <div class="pb-card-hd">
-              <span class="pb-card-title">${isZh ? '涟漪 · quic-datagram-perf' : 'Ripple · quic-datagram-perf'}</span>
+              <span class="pb-card-title">Ripple · quic-datagram-perf</span>
               <span class="${state.rippleLanded ? 'pb-sem-ok' : 'pb-sem-busy'}">${state.rippleLanded ? (isZh ? '已合入 main' : 'Landed') : (isZh ? '2/2 已就绪' : '2/2 ready')}</span>
             </div>
             <div class="pb-card-sub">
@@ -1350,7 +1350,7 @@ export function initPebbleDemo(container, hooks) {
         <div class="pb-new-tab">
           <h3>${isZh ? '打开工作台标签页' : 'Open a Stage Tab'}</h3>
           <div class="pb-new-grid">
-            <button type="button" class="pb-new-card" data-open-tab="ripple">${ICONS.ripple}<strong>${isZh ? '涟漪总览' : 'Ripple Overview'}</strong><span>quic-datagram-perf · 2 sub-bots</span></button>
+            <button type="button" class="pb-new-card" data-open-tab="ripple">${ICONS.ripple}<strong>${isZh ? 'Ripple 总览' : 'Ripple Overview'}</strong><span>quic-datagram-perf · 2 sub-bots</span></button>
             <button type="button" class="pb-new-card" data-open-tab="desktop">${ICONS.desktop}<strong>${isZh ? '远程桌面 v2' : 'Remote Desktop v2'}</strong><span>Mac mini · QUIC 4K60</span></button>
             <button type="button" class="pb-new-card" data-open-tab="files">${ICONS.files}<strong>${isZh ? '工作区文件' : 'Workspace Files'}</strong><span>MEMORY.md · _shared/</span></button>
             <button type="button" class="pb-new-card" data-standalone-grid="1">${ICONS.grid}<strong>${isZh ? '全部屏幕' : 'All Screens'}</strong><span>${isZh ? '多设备 16:9 实况墙' : 'Multi-device 16:9 wall'}</span></button>
@@ -1973,7 +1973,7 @@ export function initPebbleDemo(container, hooks) {
         break;
       case 'toggle-land-ripple':
         state.rippleLanded = !state.rippleLanded;
-        showToast(state.rippleLanded ? (zh() ? '已将 2 个 Worktree 合入 main' : 'Landed 2 worktrees onto main') : (zh() ? '已回滚涟漪变更' : 'Rolled back ripple changes'));
+        showToast(state.rippleLanded ? (zh() ? '已将 2 个 Worktree 合入 main' : 'Landed 2 worktrees onto main') : (zh() ? '已回滚 Ripple 变更' : 'Rolled back ripple changes'));
         render();
         break;
       case 'toggle-ripple-log':

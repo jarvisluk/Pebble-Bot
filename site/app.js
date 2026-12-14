@@ -129,7 +129,7 @@ const I18N = {
     'card.mesh.title': '04 · 自建轻量内网，告别臃肿 VPN',
     'card.mesh.desc':
       '不再依赖臃肿的 Tailscale / Tailnet 或系统级 TUN 网卡。内置纯 Go 用户态 QUIC 私有内网，配以 Ed25519 + 后量子 mTLS、局域网 mDNS 发现与 SAS 核验。',
-    'card.ripple.title': '05 · 独立 Worktree 多 Agent 涟漪协作',
+    'card.ripple.title': '05 · 独立 Worktree 多 Agent Ripple 协作',
     'card.ripple.desc':
       '在隔离的 Git Worktree 中并行派生子 Bot 分工执行，实时检视每个任务的 Diff 与测试结果，一键全部合入目标分支或无损回滚。',
     'card.memory.title': '06 · 文件优先 Markdown 记忆与 Dream',
@@ -146,7 +146,7 @@ const I18N = {
       'Bot 执行过程中可随时软插话微调方向，或把后续指令叠入虚线气泡排队；内置斜杠命令与实时上下文缓存环。',
     'card.workspace.title': '10 · 全屏双列工作台与全部屏幕墙',
     'card.workspace.desc':
-      '一键展开双列 Stage，左侧延续对话、右侧多标签切换涟漪、远程桌面 v2 与工作区文件，或切至 16:9 多设备实况屏幕墙。',
+      '一键展开双列 Stage，左侧延续对话、右侧多标签切换 Ripple、远程桌面 v2 与工作区文件，或切至 16:9 多设备实况屏幕墙。',
     'card.clients.title': '11 · 全平台原生客户端与灵动岛',
     'card.clients.desc':
       '覆盖 macOS、iOS、iPadOS、Android 与内嵌 Web，配备菜单栏快速切换、多 Bot 统一灵动岛实时活动与移动端硬件解码远程桌面。',
@@ -502,6 +502,9 @@ function initHeroPebbleParade() {
   const skip = reduced || window.innerWidth <= 900 || typeof Element.prototype.animate !== 'function' || (location.hash && location.hash !== '#top');
   if (skip) {
     clearIntro();
+    if (window.innerWidth > 900) {
+      fireHeroConfettiBurst({ reduced: true });
+    }
     return;
   }
 
@@ -536,7 +539,12 @@ function initHeroPebbleParade() {
   ];
   const rects = items.map((el) => el.getBoundingClientRect());
 
-  // Beat 3: reveal the background headline & micro accents ONLY AFTER the BOTs have cleared the center
+  // Trigger celebratory ceramic-glaze confetti & wavy ribbon burst right as the 6 BOTs leap outward!
+  const burstTimer = setTimeout(() => {
+    fireHeroConfettiBurst({ reduced: false });
+  }, 820);
+
+  // Beat 3: reveal the background headline ONLY AFTER the BOTs have cleared the center
   const revealTimer = setTimeout(() => {
     root.dataset.intro = 'reveal';
   }, 1480);
@@ -588,12 +596,167 @@ function initHeroPebbleParade() {
     animations.push(anim.finished.catch(() => {}));
   });
 
+  // Playful bonus: clicking any hero BOT pops a mini ceramic-glaze ribbon burst around it
+  items.forEach((el) => {
+    el.addEventListener('click', () => {
+      const host = document.getElementById('hero-confetti');
+      if (!host) return;
+      const hr = host.getBoundingClientRect();
+      const er = el.getBoundingClientRect();
+      spawnMiniConfettiPop(host, er.left - hr.left + er.width / 2, er.top - hr.top + er.height / 2);
+    });
+  });
+
   Promise.all(animations).then(() => {
     clearTimeout(revealTimer);
+    clearTimeout(burstTimer);
     items.forEach((el) => { el.style.zIndex = ''; });
     constellation.classList.remove('is-parading');
     clearIntro();
   });
+}
+
+const CONFETTI_COLORS = ['#7aaa98', '#d9774b', '#5b8bb5', '#9a7bc0', '#7fa14a', '#c49a3c'];
+
+function makeConfettiNode(kind, color) {
+  const el = document.createElement('div');
+  el.className = 'hc-piece';
+  if (kind === 'wave') {
+    el.innerHTML = `<svg width="56" height="22" viewBox="0 0 56 22" fill="none"><path d="M3 15 Q14 2 27 12 T53 7" stroke="${color}" stroke-width="5" stroke-linecap="round"/></svg>`;
+  } else if (kind === 'curl') {
+    el.innerHTML = `<svg width="40" height="24" viewBox="0 0 40 24" fill="none"><path d="M4 19 C10 4, 24 4, 24 13 C24 19, 32 18, 36 8" stroke="${color}" stroke-width="4.5" stroke-linecap="round"/></svg>`;
+  } else if (kind === 'arc') {
+    el.innerHTML = `<svg width="38" height="18" viewBox="0 0 38 18" fill="none"><path d="M4 14 Q19 1 34 12" stroke="${color}" stroke-width="4.8" stroke-linecap="round"/></svg>`;
+  } else if (kind === 'tag') {
+    el.innerHTML = `<span class="hc-tag" style="width:14px;height:10px;background:${color}"></span>`;
+  } else {
+    el.innerHTML = `<span class="hc-strip" style="width:${kind === 'long' ? 30 : 20}px;height:${kind === 'long' ? 6 : 8}px;background:${color}"></span>`;
+  }
+  return el;
+}
+
+function fireHeroConfettiBurst({ reduced = false } = {}) {
+  const host = document.getElementById('hero-confetti');
+  if (!host) return;
+  host.innerHTML = '';
+
+  const rect = host.getBoundingClientRect();
+  const halfW = Math.max(460, rect.width / 2);
+  const halfH = Math.max(240, rect.height / 2);
+
+  // 16 outer-perimeter radial framing ribbons & confetti pieces that burst from center and settle into a joyful frozen-burst ring around the 6 BOTs (never overlapping the headline)
+  const settledSpecs = [
+    // Top-left radial spray
+    { rx: -0.72, ry: -0.96, rot: -34, kind: 'wave',  color: '#d9774b' },
+    { rx: -0.48, ry: -0.96, rot: -62, kind: 'arc',   color: '#7aaa98' },
+    { rx: -0.60, ry: -0.66, rot: -22, kind: 'long',  color: '#c49a3c' },
+    { rx: -1.02, ry: -0.40, rot: -16, kind: 'tag',   color: '#9a7bc0' },
+    // Left & bottom-left radial spray
+    { rx: -1.04, ry:  0.40, rot:  18, kind: 'curl',  color: '#c49a3c' },
+    { rx: -0.82, ry:  0.74, rot:  38, kind: 'wave',  color: '#5b8bb5' },
+    { rx: -0.54, ry:  0.90, rot:  52, kind: 'arc',   color: '#7fa14a' },
+    { rx: -0.34, ry:  0.98, rot:  70, kind: 'strip', color: '#d9774b' },
+    // Top-right radial spray
+    { rx:  0.48, ry: -0.96, rot:  62, kind: 'arc',   color: '#c49a3c' },
+    { rx:  0.62, ry: -0.68, rot:  24, kind: 'long',  color: '#7fa14a' },
+    { rx:  0.68, ry: -1.04, rot:  28, kind: 'wave',  color: '#7aaa98' },
+    { rx:  1.06, ry: -0.68, rot:  18, kind: 'tag',   color: '#d9774b' },
+    // Right & bottom-right radial spray
+    { rx:  1.02, ry:  0.02, rot: -14, kind: 'curl',  color: '#d9774b' },
+    { rx:  0.82, ry:  0.74, rot: -36, kind: 'wave',  color: '#9a7bc0' },
+    { rx:  0.54, ry:  0.90, rot: -50, kind: 'arc',   color: '#5b8bb5' },
+    { rx:  0.34, ry:  0.98, rot: -68, kind: 'strip', color: '#7aaa98' },
+  ];
+
+  settledSpecs.forEach((s, idx) => {
+    const node = makeConfettiNode(s.kind, s.color);
+    const tx = Math.round(s.rx * halfW * 0.90);
+    const ty = Math.round(s.ry * halfH * 0.88);
+    node.style.setProperty('--tx', `${tx}px`);
+    node.style.setProperty('--ty', `${ty}px`);
+    node.style.setProperty('--tr', `${s.rot}deg`);
+    node.style.setProperty('--sx', `${idx % 2 === 0 ? 4 : -4}px`);
+    node.style.setProperty('--sway-delay', `${(-idx * 0.45).toFixed(2)}s`);
+    host.append(node);
+
+    if (reduced || typeof node.animate !== 'function') {
+      node.style.opacity = '0.9';
+      node.classList.add('is-settled');
+      return;
+    }
+
+    const spin = s.rot + (idx % 2 === 0 ? 240 : -240);
+    const overshootX = Math.round(tx * 1.14);
+    const overshootY = Math.round(ty * 1.14 - 16);
+    const anim = node.animate(
+      [
+        { offset: 0, opacity: 0, transform: 'translate(0px, 0px) scale(0.2) rotate(0deg)' },
+        { offset: 0.14, opacity: 1, transform: `translate(${Math.round(tx * 0.36)}px, ${Math.round(ty * 0.36 - 28)}px) scale(1.22, 0.7) rotate(${Math.round(spin * 0.45)}deg)` },
+        { offset: 0.62, opacity: 0.98, transform: `translate(${overshootX}px, ${overshootY}px) scale(1.05, 0.9) rotate(${Math.round(spin * 0.92)}deg)`, easing: 'cubic-bezier(0.16, 1, 0.3, 1)' },
+        { offset: 1, opacity: 0.9, transform: `translate(${tx}px, ${ty}px) scale(1, 1) rotate(${s.rot}deg)` },
+      ],
+      { duration: 940 + (idx % 4) * 65, delay: (idx % 5) * 20, fill: 'forwards', easing: 'cubic-bezier(0.12, 0.9, 0.24, 1)' },
+    );
+    anim.finished.then(() => {
+      node.style.opacity = '0.9';
+      node.classList.add('is-settled');
+      anim.cancel();
+    }).catch(() => {
+      node.style.opacity = '0.9';
+      node.classList.add('is-settled');
+    });
+  });
+
+  if (reduced || typeof Element.prototype.animate !== 'function') return;
+
+  // 22 extra high-energy celebratory streamers & confetti pieces that shoot radially, tumble with gravity, and fade cleanly
+  const kinds = ['wave', 'curl', 'arc', 'long', 'strip', 'tag'];
+  for (let i = 0; i < 22; i++) {
+    const angle = (Math.PI * 2 * i) / 22 + ((i % 3) - 1) * 0.12;
+    const dist = 220 + (i % 5) * 76;
+    const bx = Math.round(Math.cos(angle) * dist * 1.38);
+    const by = Math.round(Math.sin(angle) * dist * 0.88 - 30);
+    const fallY = by + 84 + (i % 4) * 26;
+    const spin = (i % 2 === 0 ? 1 : -1) * (280 + (i % 4) * 100);
+    const node = makeConfettiNode(kinds[i % kinds.length], CONFETTI_COLORS[i % CONFETTI_COLORS.length]);
+    host.append(node);
+
+    const anim = node.animate(
+      [
+        { offset: 0, opacity: 0, transform: 'translate(0px, 0px) scale(0.2) rotate(0deg)' },
+        { offset: 0.12, opacity: 1, transform: `translate(${Math.round(bx * 0.42)}px, ${Math.round(by * 0.42 - 22)}px) scale(1.2, 0.62) rotate(${Math.round(spin * 0.35)}deg)` },
+        { offset: 0.56, opacity: 0.95, transform: `translate(${bx}px, ${by}px) scale(0.95, 1.12) rotate(${Math.round(spin * 0.78)}deg)`, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' },
+        { offset: 1, opacity: 0, transform: `translate(${Math.round(bx * 1.12)}px, ${fallY}px) scale(0.7, 0.45) rotate(${spin}deg)` },
+      ],
+      { duration: 1220 + (i % 4) * 130, delay: (i % 6) * 20, fill: 'forwards', easing: 'cubic-bezier(0.14, 0.88, 0.28, 1)' },
+    );
+    anim.finished.then(() => node.remove()).catch(() => node.remove());
+  }
+}
+
+function spawnMiniConfettiPop(host, x, y) {
+  if (typeof Element.prototype.animate !== 'function') return;
+  const kinds = ['curl', 'arc', 'long', 'strip', 'wave', 'tag'];
+  for (let i = 0; i < 12; i++) {
+    const angle = (Math.PI * 2 * i) / 12 + (i % 2) * 0.18;
+    const dist = 72 + (i % 3) * 36;
+    const bx = Math.round(Math.cos(angle) * dist);
+    const by = Math.round(Math.sin(angle) * dist - 20);
+    const node = makeConfettiNode(kinds[i % kinds.length], CONFETTI_COLORS[i % CONFETTI_COLORS.length]);
+    node.style.left = `${x}px`;
+    node.style.top = `${y}px`;
+    host.append(node);
+    const spin = (i % 2 === 0 ? 1 : -1) * (200 + i * 24);
+    const anim = node.animate(
+      [
+        { offset: 0, opacity: 1, transform: 'translate(0px, 0px) scale(0.35) rotate(0deg)' },
+        { offset: 0.55, opacity: 0.96, transform: `translate(${bx}px, ${by}px) scale(1.05, 0.74) rotate(${Math.round(spin * 0.7)}deg)` },
+        { offset: 1, opacity: 0, transform: `translate(${Math.round(bx * 1.2)}px, ${by + 46}px) scale(0.6) rotate(${spin}deg)` },
+      ],
+      { duration: 780 + (i % 3) * 90, fill: 'forwards', easing: 'cubic-bezier(0.14, 0.88, 0.28, 1)' },
+    );
+    anim.finished.then(() => node.remove()).catch(() => node.remove());
+  }
 }
 
 // Staged opening scroll: snappy Apple-style responsive paging + instant direction-reversal + zero mid-gap stranding

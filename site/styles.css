@@ -308,7 +308,7 @@ html[data-stage="content"] .hero-stage {
 
 .hero-copy {
   position: relative;
-  z-index: 2;
+  z-index: 4;
   max-width: 720px;
   margin: 0 auto;
   transition:
@@ -317,8 +317,7 @@ html[data-stage="content"] .hero-stage {
     filter 960ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-html[data-intro="blackout"] .hero-copy,
-html[data-intro="blackout"] .hero-accents {
+html[data-intro="blackout"] .hero-copy {
   opacity: 0 !important;
   transform: translateY(16px) scale(0.98);
   filter: blur(8px);
@@ -339,50 +338,51 @@ html[data-intro="reveal"] #stage-rail {
   transition: opacity 820ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-/* Cohesive ceramic-glaze bar/pill clusters framing the hero (no fragmented tiny dots) */
-.hero-accents {
+/* Celebratory ceramic-glaze confetti & wavy streamer burst around hero */
+.hero-confetti {
   position: absolute;
-  inset: -44px -28px -18px;
+  inset: -64px -48px -36px;
   pointer-events: none;
-  z-index: 0;
-  transition:
-    opacity 980ms cubic-bezier(0.22, 1, 0.36, 1),
-    transform 980ms cubic-bezier(0.22, 1, 0.36, 1),
-    filter 980ms cubic-bezier(0.22, 1, 0.36, 1);
+  z-index: 2;
+  overflow: visible;
 }
 
-.ha-cluster {
+.hc-piece {
   position: absolute;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  opacity: 0.72;
-  animation: accentDrift 7s ease-in-out var(--ad, 0s) infinite;
+  left: 50%;
+  top: 46%;
+  margin: 0;
+  pointer-events: none;
+  will-change: transform, opacity;
+  transform-origin: center center;
 }
 
-html[data-theme="light"] .ha-cluster {
-  opacity: 0.58;
-}
-
-.ha-seg {
+.hc-piece svg {
   display: block;
-  width: var(--w, 32px);
-  height: var(--h, 6px);
-  border-radius: 999px;
-  background: var(--bg, #7aaa98);
+  overflow: visible;
 }
 
-.ha-tl { left: 17%; top: 6%; align-items: flex-start; --ar: -12deg; --ad: 0s; }
-.ha-bl { left: 15%; bottom: 4%; align-items: flex-end; --ar: 10deg; --ad: -2.1s; }
-.ha-tr { right: 17%; top: 8%; align-items: flex-end; --ar: 12deg; --ad: -1.2s; }
-.ha-br { right: 15%; bottom: 4%; align-items: flex-start; --ar: -10deg; --ad: -3.3s; }
+.hc-strip {
+  display: block;
+  border-radius: 999px;
+}
 
-@keyframes accentDrift {
+.hc-tag {
+  display: block;
+  border-radius: 3px;
+}
+
+.hc-piece.is-settled {
+  transform: translate(var(--tx, 0px), var(--ty, 0px)) rotate(var(--tr, 0deg));
+  animation: ribbonSway 6.2s ease-in-out var(--sway-delay, 0s) infinite;
+}
+
+@keyframes ribbonSway {
   0%, 100% {
-    transform: translateY(0) rotate(var(--ar, 0deg));
+    transform: translate(var(--tx, 0px), var(--ty, 0px)) rotate(var(--tr, 0deg));
   }
   50% {
-    transform: translateY(-6px) rotate(calc(var(--ar, 0deg) + 4deg));
+    transform: translate(calc(var(--tx, 0px) + var(--sx, 4px)), calc(var(--ty, 0px) - 7px)) rotate(calc(var(--tr, 0deg) + 7deg));
   }
 }
 
@@ -390,7 +390,7 @@ html[data-theme="light"] .ha-cluster {
   position: absolute;
   inset: 0;
   pointer-events: none;
-  z-index: 1;
+  z-index: 3;
 }
 
 .pebble-constellation.is-parading {

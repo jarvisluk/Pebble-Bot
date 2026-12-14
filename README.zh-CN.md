@@ -58,7 +58,7 @@ pebble/
 Pebble 不闭门造车，而是基于多 Agent 编排直接调度你设备上已安装的开源或闭源 Agent Harness 构成底层引擎——原生复用它们自带的会员、OAuth 订阅与 Token 额度，既享受各生态最前沿的编码与工具能力，又避免重复付费购买 API，且绝不在设备间反向代理个人凭据。
 
 - **10 款引擎并行混编**：同一网络下的不同 Bot 可各自选用不同引擎、模型、思考程度与权限模式（`auto` / `ask` / `plan`），并支持为 Codex 与 Claude Code 按需开启原生工作区沙箱（`workspaceSandbox`）。
-- **Ripple 涟漪协同与 Git Worktree**：面对跨模块或可并行拆解的复杂任务，主 Bot 可按需派生隔离的**子 Bot** 或发起 **Ripple（涟漪）** 多 Agent 协作，每个子任务独占独立 Git Worktree；主对话流以原位演进卡片保持清爽，点开任意子 Bot 即进入无气泡专注会话，支持一键查看 Diff、合入目标分支或回滚。
+- **Ripple 多 Agent 协同与 Git Worktree**：面对跨模块或可并行拆解的复杂任务，主 Bot 可按需派生隔离的**子 Bot** 或发起 **Ripple** 多 Agent 协作，每个子任务独占独立 Git Worktree；主对话流以原位演进卡片保持清爽，点开任意子 Bot 即进入无气泡专注会话，支持一键查看 Diff、合入目标分支或回滚。
 - **跨 Bot 协作**：每个 Bot 自动获得内置 `pebble mcp` 服务，可通过 `message_bot` 或 `/ask <bot> <消息>` 向其他专家 Bot 委派任务（内置 `hop <= 4` 防环保护）。
 
 <details>
