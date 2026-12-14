@@ -7,6 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.2.95] - 2026-12-14
+
+### Features
+- **mobile**: add LAN auto-discovery, SAS approval, and unified mesh invite onboarding for iOS and Android (`c6371b80`)
+- **onboarding**: implement peer-only mesh setup, LAN discovery, and SAS approval for Web and macOS (`3c86bf8b`)
+- **mesh**: add LAN mDNS discovery, SAS join requests, short-lived invites, and CLI init/join (`0978c37f`)
+
+### Bug Fixes
+- **mesh**: bind mDNS multicast per LAN interface and auto-migrate legacy remote desktop peers (`31bfcc05`)
+- **onboarding**: filter RFC1918 LAN IPs, bind mobile mTLS peerId, fix NodeSettings race and CLI wrap (`7cbb3699`)
+- **apple**: prevent inspector auto-collapse and eliminate sidebar resize jank (`1e20200f`)
+- **queue**: prevent dashed queued bubble flicker on immediate send (`5392cbb3`)
+- **mesh**: use x/sys/unix socket options in mDNS LAN discovery for Linux and Android (`3486a62e`)
+
+### Performance
+- **fullstack**: checkpoint in-progress 100x end-to-end optimizations (`bbf4a09d`)
+- **ui**: eliminate jank on bot secondary chat and stage/settings return to home (`67c96447`)
+
+### Refactoring
+- **desktophost**: remove remote proxy mode and add peer mesh join and LAN discovery (`6f0e6289`)
+
+### Maintenance
+- **web**: sync embedded web dist for 0.2.91 [skip release] (`2ee16850`)
+
 ## [v0.2.89] - 2026-12-14
 
 ### Features
