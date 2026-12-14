@@ -4,6 +4,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 SEED_PY="$SCRIPT_DIR/regression_seed.py"
+COLLAGE_PY="$SCRIPT_DIR/regression_collage.py"
 SANDBOX_SH="$SCRIPT_DIR/regression-sandbox.sh"
 
 usage() {
@@ -21,6 +22,12 @@ Options:
   --themes <csv>               Comma-separated themes (default: dark,light)
   --lang <lang>                UI language (default: zh-CN)
   --gallery <md-path>          Output Markdown gallery path (default: <out>/ui_regression_gallery.md)
+  --baseline <dir-or-meta>     Optional baseline output dir or run_meta.json for Before/After collages
+  --no-collage                 Disable automatic collage generation and embed raw screenshots
+  --diff-panel                 Include a 3rd pixel-diff highlight panel in Before/After collages
+  --only-changed               With --baseline, only render pairs with pixel/size changes into images
+  --with-cross                 With --baseline, also emit separate cross-platform collages
+  --collage-bg <mode>          Collage canvas theme: auto, dark, light (default: auto)
   --macos-app <path>           Path to macOS Pebble.app bundle (default: bin/Pebble.app)
   --wails-app <path>           Path to isolated Wails Pebble-wails.app bundle (for wails target)
   --ios-udid <udid>            Explicit iPhone simulator UDID (default: reuse booted standard model,
@@ -1123,6 +1130,12 @@ SANDBOX_WEB_DIR=""
 SETTLE_MS=900
 SETTLE_MS_EXPLICIT=0
 KEEP_SIM=0
+BASELINE_PATH=""
+NO_COLLAGE=0
+DIFF_PANEL=0
+ONLY_CHANGED=0
+WITH_CROSS=0
+COLLAGE_BG="auto"
 SIM_LOCK_PREFIX="${TMPDIR:-/tmp}/pebble-sim"
 SIM_LOCK_WAIT_SECONDS=1800
 
@@ -1144,6 +1157,14 @@ while [ "$#" -gt 0 ]; do
     --lang) shift; LANG_CODE="${1:-}" ;;
     --gallery=*) GALLERY_PATH="${1#*=}" ;;
     --gallery) shift; GALLERY_PATH="${1:-}" ;;
+    --baseline=*) BASELINE_PATH="${1#*=}" ;;
+    --baseline) shift; BASELINE_PATH="${1:-}" ;;
+    --no-collage) NO_COLLAGE=1 ;;
+    --diff-panel) DIFF_PANEL=1 ;;
+    --only-changed) ONLY_CHANGED=1 ;;
+    --with-cross) WITH_CROSS=1 ;;
+    --collage-bg=*) COLLAGE_BG="${1#*=}" ;;
+    --collage-bg) shift; COLLAGE_BG="${1:-}" ;;
     --macos-app=*) MACOS_APP="${1#*=}" ;;
     --macos-app) shift; MACOS_APP="${1:-}" ;;
     --wails-app=*) WAILS_APP="${1#*=}" ;;
@@ -1212,6 +1233,13 @@ if [ -n "$AFTER_ROUTE_SCRIPT" ]; then
   AFTER_ROUTE_SCRIPT="$(resolve_abs_path "$AFTER_ROUTE_SCRIPT")"
   if [ ! -f "$AFTER_ROUTE_SCRIPT" ]; then
     echo "ERROR: --after-route script not found: $AFTER_ROUTE_SCRIPT" >&2
+    exit 2
+  fi
+fi
+if [ -n "$BASELINE_PATH" ]; then
+  BASELINE_PATH="$(resolve_abs_path "$BASELINE_PATH")"
+  if [ ! -e "$BASELINE_PATH" ]; then
+    echo "ERROR: --baseline path not found: $BASELINE_PATH" >&2
     exit 2
   fi
 fi
@@ -1373,7 +1401,7 @@ fi
 
 GIT_COMMIT="$(git -C "$REPO_ROOT" rev-parse --short HEAD 2>/dev/null || echo "unknown")"
 
-COMBINED_META="$RUN_META_DIR/run_meta.json"
+COMBINED_META="$OUT_DIR/run_meta.json"
 PEBBLE_PROV_REPO="$REPO_ROOT" \
 PEBBLE_PROV_COMMIT="$GIT_COMMIT" \
 PEBBLE_PROV_WEB_DIR="$SANDBOX_WEB_DIR" \
@@ -1464,5 +1492,56 @@ payload = {
 Path(out_file).write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 PY
 
-python3 "$SEED_PY" generate-gallery --meta "$COMBINED_META" --out "$GALLERY_PATH" >/dev/null
+COLLAGE_MANIFEST=""
+if [ "$NO_COLLAGE" -eq 0 ] && [ -f "$COLLAGE_PY" ]; then
+  COLLAGE_DIR="$OUT_DIR/collages"
+  COLLAGE_MANIFEST_CAND="$OUT_DIR/collage_manifest.json"
+  collage_args=(compose --meta "$COMBINED_META" --out-dir "$COLLAGE_DIR" --manifest "$COLLAGE_MANIFEST_CAND" --bg "$COLLAGE_BG")
+  if [ -n "$BASELINE_PATH" ]; then
+    collage_args+=(--baseline "$BASELINE_PATH")
+  fi
+  if [ "$DIFF_PANEL" -eq 1 ]; then
+    collage_args+=(--diff-panel)
+  fi
+  if [ "$ONLY_CHANGED" -eq 1 ]; then
+    collage_args+=(--only-changed)
+  fi
+  if [ "$WITH_CROSS" -eq 1 ]; then
+    collage_args+=(--with-cross)
+  fi
+  if python3 "$COLLAGE_PY" "${collage_args[@]}" >/dev/null 2>&1; then
+    COLLAGE_MANIFEST="$COLLAGE_MANIFEST_CAND"
+  else
+    echo "WARN: collage composition failed; falling back to individual screenshots" >&2
+  fi
+fi
+
+gal_args=(generate-gallery --meta "$COMBINED_META" --out "$GALLERY_PATH")
+if [ -n "$COLLAGE_MANIFEST" ]; then
+  gal_args+=(--collage-manifest "$COLLAGE_MANIFEST")
+fi
+python3 "$SEED_PY" "${gal_args[@]}" >/dev/null
 echo "Gallery generated: $GALLERY_PATH"
+if [ -n "$COLLAGE_MANIFEST" ] && [ -f "$COLLAGE_MANIFEST" ]; then
+  python3 - "$COLLAGE_MANIFEST" <<'PY'
+import json, sys
+from pathlib import Path
+m = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+paths = []
+for s in m.get("compareSheets") or []:
+    paths.append(("compare", s.get("path", "")))
+for s in m.get("crossSheets") or []:
+    paths.append(("cross", s.get("path", "")))
+for sheets in (m.get("platformSheets") or {}).values():
+    for s in sheets:
+        paths.append((s.get("kind", "sheet"), s.get("path", "")))
+if paths:
+    tok = m.get("tokenEstimate") or {}
+    tok_note = ""
+    if tok.get("rawEstTokens"):
+        tok_note = f", est img tokens {tok['rawEstTokens']} -> {tok['collageEstTokens']} (-{tok.get('savedPercent', 0)}%)"
+    print(f"Collages generated ({len(paths)} from {m.get('rawCount', 0)} raw{tok_note}):")
+    for kind, p in paths:
+        print(f"  [{kind}] {p}")
+PY
+fi
