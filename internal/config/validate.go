@@ -249,7 +249,7 @@ func ValidateBotID(id string) error {
 	if !botIDRe.MatchString(id) {
 		return fmt.Errorf("invalid bot id %q (use letters, digits, - or _)", id)
 	}
-	if id == "_shared" {
+	if id == "_shared" || strings.EqualFold(id, "trash") {
 		return fmt.Errorf("bot id %q is reserved", id)
 	}
 	return nil
@@ -649,6 +649,10 @@ func ValidateNodeWorkspaceConfig(ws NodeWorkspaceConfig) error {
 
 func NormalizeBot(b *BotConfig, cfg *HubConfig) {
 	normalizeBot(b, cfg, false)
+}
+
+func NormalizeAndExpandBot(b *BotConfig, cfg *HubConfig) {
+	normalizeBot(b, cfg, true)
 }
 
 func normalizeBot(b *BotConfig, cfg *HubConfig, expand bool) {

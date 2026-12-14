@@ -96,6 +96,35 @@ func (c *Client) DeleteBot(ctx context.Context, botID string) ([]byte, error) {
 	return c.DoJSON(ctx, http.MethodDelete, "/api/bots/"+url.PathEscape(target), nil)
 }
 
+func (c *Client) ListTrashedBots(ctx context.Context) ([]byte, error) {
+	if err := c.Check(CapBotMutate, "bot trash list"); err != nil {
+		return nil, err
+	}
+	return c.DoJSON(ctx, http.MethodGet, "/api/bots/trash", nil)
+}
+
+func (c *Client) RestoreTrashedBot(ctx context.Context, botID string) ([]byte, error) {
+	if err := c.Check(CapBotMutate, "bot restore"); err != nil {
+		return nil, err
+	}
+	target := strings.TrimSpace(botID)
+	if target == "" {
+		return nil, errors.New("bot ID is required")
+	}
+	return c.DoJSON(ctx, http.MethodPost, "/api/bots/trash/"+url.PathEscape(target)+"/restore", nil)
+}
+
+func (c *Client) PurgeTrashedBot(ctx context.Context, botID string) ([]byte, error) {
+	if err := c.Check(CapBotMutate, "bot trash purge"); err != nil {
+		return nil, err
+	}
+	target := strings.TrimSpace(botID)
+	if target == "" {
+		return nil, errors.New("bot ID is required")
+	}
+	return c.DoJSON(ctx, http.MethodDelete, "/api/bots/trash/"+url.PathEscape(target), nil)
+}
+
 func (c *Client) MessageBot(ctx context.Context, req BotMessageRequest) ([]byte, error) {
 	if err := c.Check(CapBotMessage, "message_bot"); err != nil {
 		return nil, err

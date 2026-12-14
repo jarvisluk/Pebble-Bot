@@ -581,6 +581,7 @@ func New(cfg *config.HubConfig, store *state.Store, messages *state.MessageStore
 	h.startPendingDeliveryRecovery()
 	h.startWorktreeGC()
 	h.startAttachmentGCLoop()
+	h.startBotTrashGCLoop()
 	h.startProjectSyncLoops()
 	return h
 }

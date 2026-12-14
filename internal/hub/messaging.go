@@ -865,6 +865,9 @@ func (h *Hub) MessageBotSteer(ctx context.Context, fromBotID, toBotID, message s
 		return SendReceipt{}, fmt.Errorf("target bot %q not found", toBotID)
 	}
 	if fromBotID != "" {
+		h.clearBotDirectUserTurn(toBotID)
+	}
+	if fromBotID != "" {
 		if _, ok := h.GetBot(fromBotID); ok {
 			var fromSessID string
 			var fromTurn int
