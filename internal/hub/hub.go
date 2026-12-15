@@ -232,6 +232,9 @@ type Hub struct {
 	projectSyncWake                                              chan struct{}
 	projectPollInterval, projectDebounce, projectStandbyInterval time.Duration
 	standbyMirrorSyncFn                                          func(ctx context.Context)
+	peerMirrorPushFn                                             func(ctx context.Context, projectID, refNamespace, sourceNodeID string)
+	projectPeerPushInFlight                                      map[string]bool
+	projectPeerPushPending                                       map[string]peerMirrorPushReq
 	bgCtx                                                        context.Context
 	bgCancel                                                     context.CancelCauseFunc
 	bgWG                                                         sync.WaitGroup
