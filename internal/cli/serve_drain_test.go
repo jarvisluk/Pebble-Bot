@@ -4,11 +4,14 @@ import (
 	"bot-hub/internal/config"
 	"bot-hub/internal/harness"
 	"bot-hub/internal/hub"
+	"bot-hub/internal/runnerd"
 	"bot-hub/internal/state"
 	"context"
 	"errors"
 	"path/filepath"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -201,4 +204,104 @@ func TestRunServeDrainImmediateAndSecondSignalAbort(t *testing.T) {
 			}
 		},
 	)
+}
+func TestRunServeGracefulDrainWaitsForRoutineAndDetachesWorker(t *testing.T) {
+	tmp := t.TempDir()
+	stateFile, runnerDir := filepath.Join(tmp, "state", "sessions.json"), filepath.Join(tmp, "runner")
+	workerStarted, workerRelease := make(chan struct{}), make(chan struct{})
+	routineStarted, routineRelease := make(chan struct{}), make(chan struct{})
+	var workerCanceled atomic.Int32
+	rh := &mixedServeDrainHarness{
+		kind: "servedrainmixed",
+		fn: func(ctx context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+			if strings.Contains(opts.Prompt, "worker-run") {
+				close(workerStarted)
+				select {
+				case <-workerRelease:
+					return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "rt-w1", Text: "worker-ok"}, nil
+				case <-ctx.Done():
+					workerCanceled.Add(1)
+					return nil, ctx.Err()
+				}
+			}
+			close(routineStarted)
+			select {
+			case <-routineRelease:
+				return &harness.TurnResult{BotID: opts.Bot.ID, Text: "routine-ok"}, nil
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		},
+	}
+	runnerReg := harness.NewRegistry()
+	runnerReg.Register(rh)
+	rsrv := tbVal(runnerd.NewServer(runnerd.ServerOptions{StateDir: runnerDir, Version: "0.2.151", Commit: "sd1", Registry: runnerReg}))(t, "NewServer: %v")
+	rsrvCtx, rsrvCancel := context.WithCancel(context.Background())
+	rsrvDone := make(chan error, 1)
+	go func() { rsrvDone <- rsrv.Serve(rsrvCtx) }()
+	defer func() {
+		rsrvCancel()
+		rsrv.Close()
+		<-rsrvDone
+	}()
+	meta := rsrv.Meta()
+	store, reg := tbVal(state.NewStore(stateFile))(t), harness.NewRegistry()
+	reg.Register(rh)
+	httpEnabled, meshEnabled := false, false
+	cfg, rc := &config.HubConfig{ProjectRoot: tmp, SharedDir: filepath.Join(tmp, "workspaces", "_shared"), StateFile: stateFile, HTTP: config.HTTPConfig{Enabled: &httpEnabled}, Mesh: &config.MeshConfig{Enabled: &meshEnabled}, Bots: []config.BotConfig{{ID: "ops", Name: "Ops", Workspace: filepath.Join(tmp, "workspaces", "ops"), Harness: rh.Kind()}}}, runnerd.NewClient(runnerd.ClientOptions{StateDir: runnerDir, MetaOverride: &meta})
+	h := hub.NewWithOptions(cfg, store, nil, reg, hub.HubOptions{RunnerClient: rc})
+	t.Cleanup(func() {
+		h.Close()
+		_ = store.Close()
+	})
+	cfgPath := filepath.Join(tmp, "config", "bots.json")
+
+	parentCtx, parentCancel := context.WithCancel(context.Background())
+	serveDone := make(chan error, 1)
+	go func() {
+		_, err := runServeWithDrain(parentCtx, h, cfgPath, 10*time.Second, nil)
+		serveDone <- err
+	}()
+
+	_ = tbVal(h.SpawnTask(context.Background(), hub.TaskSpawnRequest{BotID: "ops", Kind: state.TaskKindWorker, Title: "Worker", Prompt: "worker-run"}))(t)
+	<-workerStarted
+	rtTk := tbVal(h.SpawnTask(context.Background(), hub.TaskSpawnRequest{BotID: "ops", Kind: state.TaskKindRoutine, Title: "Routine", Prompt: "routine-run", ManagedDelivery: true}))(t)
+	<-routineStarted
+
+	parentCancel()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && !h.IsDraining() {
+		time.Sleep(10 * time.Millisecond)
+	}
+	tbFailNowIf(t, !h.IsDraining(), "expected hub to enter drain mode")
+	select {
+	case err := <-serveDone:
+		t.Fatalf("runServeWithDrain returned early while routine still active: %v", err)
+	case <-time.After(80 * time.Millisecond):
+	}
+
+	close(routineRelease)
+	select {
+	case err := <-serveDone:
+		tbFailIf(t, err != nil, "runServeWithDrain error: %v", err)
+	case <-time.After(4 * time.Second):
+		t.Fatal("runServeWithDrain did not transition to detach and exit after routine finished")
+	}
+	gotRt, ok, _ := store.GetBotTask(rtTk.ID)
+	tbFailIf(t, !ok || gotRt.Status != state.TaskStatusCompleted, "routine should finish cleanly during drain, got ok=%v status=%s err=%q", ok, gotRt.Status, gotRt.Error)
+	tbFailIf(t, workerCanceled.Load() != 0, "detachable worker must survive shutdown without cancellation")
+	close(workerRelease)
+}
+
+type mixedServeDrainHarness struct {
+	kind string
+	fn   func(ctx context.Context, opts harness.RunOptions) (*harness.TurnResult, error)
+}
+
+func (m *mixedServeDrainHarness) Kind() string                             { return m.kind }
+func (m *mixedServeDrainHarness) Label() string                            { return m.kind }
+func (m *mixedServeDrainHarness) Models(context.Context) ([]string, error) { return []string{"m1"}, nil }
+func (m *mixedServeDrainHarness) Close()                                   {}
+func (m *mixedServeDrainHarness) RunTurn(ctx context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+	return m.fn(ctx, opts)
 }

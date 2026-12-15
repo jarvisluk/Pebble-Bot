@@ -220,8 +220,8 @@ func (h *Hub) clearInFlightRun(runID string, ackInRunner bool) {
 		}
 	}
 }
-func (h *Hub) executeViaRunnerOrLocal(ctx context.Context, runID, ownerKind, ownerID string, attachMode bool, harnessKind string, runner harness.Harness, runOpts harness.RunOptions, timeoutSec int, tracker *inFlightProgressTracker) (*harness.TurnResult, bool, error) {
-	if rc := h.RunnerClient(); rc != nil {
+func (h *Hub) executeViaRunnerOrLocal(ctx context.Context, runID, ownerKind, ownerID string, attachMode, detachable bool, harnessKind string, runner harness.Harness, runOpts harness.RunOptions, timeoutSec int, tracker *inFlightProgressTracker) (*harness.TurnResult, bool, error) {
+	if rc := h.RunnerClient(); rc != nil && (attachMode || detachable) {
 		cbs := runnerd.RunCallbacks{
 			OnSeq: func(seq int64) { zzIf(tracker != nil, func() { tracker.onSeq(seq) }) },
 			OnText: func(chunk string) {
@@ -235,19 +235,23 @@ func (h *Hub) executeViaRunnerOrLocal(ctx context.Context, runID, ownerKind, own
 			},
 			OnPlan: runOpts.OnPlan, OnQuestion: runOpts.OnQuestion, OnPermission: runOpts.OnPermission, SteerCh: runOpts.SteerCh,
 		}
-		h.detachedRunnerRuns.Add(1)
 		if attachMode {
+			h.detachedRunnerRuns.Add(1)
+			h.notifyDrainState()
 			res, err := rc.AttachRun(ctx, h.detachCh, runID, 0, cbs)
 			h.detachedRunnerRuns.Add(-1)
+			h.notifyDrainState()
 			return res, true, err
 		}
 		serOpts := runnerd.SerializableRunOptions{Bot: runOpts.Bot, Prompt: runOpts.Prompt, Attachments: runOpts.Attachments, SessionID: runOpts.SessionID, Ephemeral: runOpts.Ephemeral, NoPool: runOpts.NoPool, ProbeMode: runOpts.ProbeMode, TextOnly: runOpts.TextOnly, SkipWorkspaceWrites: runOpts.SkipWorkspaceWrites, WorkspaceSandbox: runOpts.WorkspaceSandbox, ReadOnlyPaths: runOpts.ReadOnlyPaths, PermissionMode: runOpts.PermissionMode, PlatformInstructionsPath: runOpts.PlatformInstructionsPath, ConfigWorkspace: runOpts.ConfigWorkspace, SystemPromptAppend: runOpts.SystemPromptAppend, MCPCommand: runOpts.MCPCommand, MCPEnv: runOpts.MCPEnv, ExtraEnv: runOpts.ExtraEnv, TimeoutSec: timeoutSec, HasQuestion: runOpts.OnQuestion != nil, HasPermission: runOpts.OnPermission != nil, AllowSteer: runOpts.SteerCh != nil}
 		if _, readyErr := rc.EnsureReady(ctx); readyErr == nil {
+			h.detachedRunnerRuns.Add(1)
+			h.notifyDrainState()
 			res, err := rc.StartRun(ctx, h.detachCh, runnerd.StartRunRequest{RunID: runID, OwnerKind: ownerKind, OwnerID: ownerID, HarnessKind: harnessKind, Options: serOpts}, cbs)
 			h.detachedRunnerRuns.Add(-1)
+			h.notifyDrainState()
 			return res, true, err
 		} else {
-			h.detachedRunnerRuns.Add(-1)
 			log.Printf("[runnerd] unavailable (%v); falling back to in-process execution for run=%s", readyErr, runID)
 		}
 	}

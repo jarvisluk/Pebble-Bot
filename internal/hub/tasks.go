@@ -3202,7 +3202,7 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 			taskSteerCh = activeRun.steer.begin(steerAllowed, sessionID, 0)
 			defer activeRun.steer.end()
 		}
-		attachMode, trackInFlight, runID := strings.TrimSpace(req.AttachRunID) != "", h.store != nil && (task.Kind == state.TaskKindWorker || (task.Kind == state.TaskKindDesktop && !req.ManagedDelivery)), ""
+		attachMode, trackInFlight, runID := strings.TrimSpace(req.AttachRunID) != "", h.store != nil && !req.ManagedDelivery && (task.Kind == state.TaskKindWorker || task.Kind == state.TaskKindDesktop), ""
 		var progressTracker *inFlightProgressTracker
 		if attachMode {
 			runID = strings.TrimSpace(req.AttachRunID)
@@ -3220,7 +3220,7 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 			progressTracker = newInFlightProgressTracker(h.store, runID)
 		}
 		var usedRunnerd bool
-		if h.RunnerClient() != nil || attachMode {
+		if (h.RunnerClient() != nil && trackInFlight) || attachMode {
 			taskTimeoutSec := 0
 			zzSet(req.TimeoutSec > 0 && (permMode == config.PermissionModeAuto || task.Kind == state.TaskKindRoutine), &taskTimeoutSec, req.TimeoutSec)
 			res, usedRunnerd, err = h.executeViaRunnerOrLocal(
@@ -3229,6 +3229,7 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 				state.InFlightOwnerTask,
 				task.ID,
 				attachMode,
+				trackInFlight,
 				bot.Harness,
 				runner,
 				harness.RunOptions{
@@ -3325,7 +3326,7 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 				return nil, errTaskShutdownRecoverable
 			}
 		}
-		if trackInFlight {
+		if trackInFlight || usedRunnerd {
 			h.clearInFlightRun(runID, usedRunnerd)
 		}
 		req.AttachRunID, req.InFlightRunID = "", ""

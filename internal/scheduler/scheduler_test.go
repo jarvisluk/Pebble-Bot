@@ -7,6 +7,7 @@ import (
 	"bot-hub/internal/state"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -350,4 +351,47 @@ done
 	msgs := tbVal(h.Messages("amber", 20))(t)
 	tbFailIf(t, len(msgs) != 1, "expected exactly 1 routine receipt message (silent check omitted), got %d: %+v", len(msgs), msgs)
 	tbFailIf(t, msgs[0].From != "routine:Daily Report" || msgs[0].Text != wantReport, "unexpected routine receipt message: %+v", msgs[0])
+}
+func TestSchedulerShutdownDrainRecordsClearErrorAndSkipsPreSpawnDrainingError(t *testing.T) {
+	t.Parallel()
+	fh := &fakeRoutineHarness{reply: "ok", started: make(chan struct{}), blockCh: make(chan struct{})}
+	h, store := newTestSchedulerHub(t, fh)
+	s := New(h)
+	h.SetOnSchedulesChanged(s.Sync)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer func() {
+		cancel()
+		s.Wait()
+	}()
+	s.Start(ctx)
+	enabled := true
+	tbMust(t, tbDrop1(h.CreateRoutine("ops", config.ScheduleConfig{ID: "slow-job", Name: "Slow Job", EveryMinutes: 30, Prompt: "run slow", MainDelivery: config.RoutineDeliveryReceipt, Enabled: &enabled})))
+
+	runDone := make(chan struct {
+		run *state.RoutineRun
+		err error
+	}, 1)
+	go func() {
+		r, err := s.RunNow(ctx, "ops", "slow-job")
+		runDone <- struct {
+			run *state.RoutineRun
+			err error
+		}{r, err}
+	}()
+	<-fh.started
+	tbFailIf(t, h.DrainActivity().ActiveTasks != 1, "expected ActiveTasks=1 while scheduler routine runs, got %+v", h.DrainActivity())
+
+	h.BeginDrain("shutdown")
+	cancel()
+	res := <-runDone
+	tbFailIf(t, res.err == nil || res.run == nil, "expected cancelled routine run result, got %+v", res)
+	tbFailIf(t, res.run.Error != "interrupted by hub shutdown", "expected clear shutdown error, got %q", res.run.Error)
+	tbFailIf(t, res.run.SlotKey != "", "expected empty SlotKey on shutdown interruption, got %q", res.run.SlotKey)
+
+	if _, err := s.RunNow(context.Background(), "ops", "slow-job"); !errors.Is(err, hub.ErrHubDraining) {
+		t.Fatalf("expected ErrHubDraining during drain, got %v", err)
+	}
+	runs, err := store.ListRoutineRuns("ops", "slow-job", 10)
+	tbMust(t, err)
+	tbFailIf(t, len(runs) != 1, "expected only 1 recorded run (draining reject must not record bogus error), got %d: %+v", len(runs), runs)
 }

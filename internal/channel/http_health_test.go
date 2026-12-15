@@ -4,6 +4,7 @@ import (
 	"bot-hub/internal/config"
 	"bot-hub/internal/harness"
 	"bot-hub/internal/hub"
+	"bot-hub/internal/runnerd"
 	"bot-hub/internal/scheduler"
 	"bot-hub/internal/state"
 	"context"
@@ -406,4 +407,88 @@ func TestHealthEndpointReportsDrainActivityAndSafeToRestart(t *testing.T) {
 
 	rec, afterReport := doHealthGET(t, srv, "/api/health?checkHarnesses=0", "")
 	tbFailIf(t, rec.Code != http.StatusOK || afterReport.Drain == nil || !afterReport.Drain.SafeToRestart || afterReport.Drain.ActiveTurns != 0, "expected post-turn drain safeToRestart=true, got %+v", afterReport.Drain)
+}
+func TestHealthEndpointUnsafeToRestartDuringRoutineEvenWithRunnerd(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	stateFile, runnerDir := filepath.Join(tmp, "state", "sessions.json"), filepath.Join(tmp, "runner")
+	routineStarted, routineRelease := make(chan struct{}), make(chan struct{})
+	workerStarted, workerRelease := make(chan struct{}), make(chan struct{})
+	rh := &healthRoutineTestHarness{
+		kind: "healthrtfake",
+		fn: func(ctx context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+			if strings.Contains(opts.Prompt, "worker-run") {
+				close(workerStarted)
+				select {
+				case <-workerRelease:
+					return &harness.TurnResult{BotID: opts.Bot.ID, Text: "worker-done"}, nil
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+			}
+			close(routineStarted)
+			select {
+			case <-routineRelease:
+				return &harness.TurnResult{BotID: opts.Bot.ID, Text: "routine-done"}, nil
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		},
+	}
+	runnerReg := harness.NewRegistry()
+	runnerReg.Register(rh)
+	rsrv := tbVal(runnerd.NewServer(runnerd.ServerOptions{StateDir: runnerDir, Version: "0.2.151", Commit: "hc1", Registry: runnerReg}))(t, "NewServer: %v")
+	rsrvCtx, rsrvCancel := context.WithCancel(context.Background())
+	rsrvDone := make(chan error, 1)
+	go func() { rsrvDone <- rsrv.Serve(rsrvCtx) }()
+	defer func() {
+		rsrvCancel()
+		rsrv.Close()
+		<-rsrvDone
+	}()
+	meta := rsrv.Meta()
+	store, reg := tbVal(state.NewStore(stateFile))(t), harness.NewRegistry()
+	defer store.Close()
+	reg.Register(rh)
+	cfg, rc := &config.HubConfig{ProjectRoot: tmp, SharedDir: filepath.Join(tmp, "workspaces", "_shared"), StateFile: stateFile, Bots: []config.BotConfig{{ID: "ops", Name: "Ops", Workspace: filepath.Join(tmp, "ops"), Harness: rh.Kind()}}}, runnerd.NewClient(runnerd.ClientOptions{StateDir: runnerDir, MetaOverride: &meta})
+	h := hub.NewWithOptions(cfg, store, nil, reg, hub.HubOptions{RunnerClient: rc})
+	defer h.Close()
+	srv := NewHTTPServer(h, config.HTTPConfig{Host: "127.0.0.1"})
+	defer srv.Shutdown(context.Background())
+
+	_ = tbVal(h.SpawnTask(context.Background(), hub.TaskSpawnRequest{BotID: "ops", Kind: state.TaskKindWorker, Title: "Worker", Prompt: "worker-run"}))(t)
+	<-workerStarted
+	rec, workerOnly := doHealthGET(t, srv, "/api/health?checkHarnesses=0", "")
+	tbFailIf(t, rec.Code != http.StatusOK || workerOnly.Drain == nil || !workerOnly.Drain.SafeToRestart || workerOnly.Drain.ActiveTasks != 1 || workerOnly.Drain.DetachedRunnerRuns != 1, "detachable worker alone should be safeToRestart=true, got %+v", workerOnly.Drain)
+
+	_ = tbVal(h.SpawnTask(context.Background(), hub.TaskSpawnRequest{BotID: "ops", Kind: state.TaskKindRoutine, Title: "Routine", Prompt: "routine-run", ManagedDelivery: true}))(t)
+	<-routineStarted
+	rec, mixed := doHealthGET(t, srv, "/api/health?checkHarnesses=0", "")
+	tbFailIf(t, rec.Code != http.StatusOK || mixed.Drain == nil || mixed.Drain.SafeToRestart || mixed.Drain.ActiveTasks != 2 || mixed.Drain.DetachedRunnerRuns != 1, "active routine alongside runnerd worker must report safeToRestart=false, got %+v", mixed.Drain)
+
+	close(routineRelease)
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		_, cur := doHealthGET(t, srv, "/api/health?checkHarnesses=0", "")
+		if cur.Drain != nil && cur.Drain.ActiveTasks == 1 && cur.Drain.SafeToRestart {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	rec, afterRoutine := doHealthGET(t, srv, "/api/health?checkHarnesses=0", "")
+	tbFailIf(t, rec.Code != http.StatusOK || afterRoutine.Drain == nil || !afterRoutine.Drain.SafeToRestart || afterRoutine.Drain.ActiveTasks != 1 || afterRoutine.Drain.DetachedRunnerRuns != 1, "after routine finishes, remaining runnerd worker should return safeToRestart=true, got %+v", afterRoutine.Drain)
+	close(workerRelease)
+}
+
+type healthRoutineTestHarness struct {
+	kind string
+	fn   func(ctx context.Context, opts harness.RunOptions) (*harness.TurnResult, error)
+}
+
+func (h *healthRoutineTestHarness) Kind() string                             { return h.kind }
+func (h *healthRoutineTestHarness) Label() string                            { return h.kind }
+func (h *healthRoutineTestHarness) Models(context.Context) ([]string, error) { return []string{"m1"}, nil }
+func (h *healthRoutineTestHarness) Close()                                   {}
+func (h *healthRoutineTestHarness) RunTurn(ctx context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+	return h.fn(ctx, opts)
 }

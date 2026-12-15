@@ -1664,7 +1664,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 				}
 			},
 		}
-		res, usedRunnerd, err := h.executeViaRunnerOrLocal(turnCtx, runID, state.InFlightOwnerBot, bot.ID, attachMode, bot.Harness, runner, runOpts, 0, progressTracker)
+		res, usedRunnerd, err := h.executeViaRunnerOrLocal(turnCtx, runID, state.InFlightOwnerBot, bot.ID, attachMode, trackInFlight, bot.Harness, runner, runOpts, 0, progressTracker)
 		lane.steer.end()
 		if err == nil {
 			h.markLaneSteeredRead(lane)
@@ -1710,7 +1710,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 				return nil, err
 			}
 			clearCurrentInFlight := func() {
-				if trackInFlight {
+				if trackInFlight || usedRunnerd {
 					h.clearInFlightRun(runID, usedRunnerd)
 				}
 			}
@@ -2145,7 +2145,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			}
 			h.maybeEnqueueAutoCompact(lane, bot, sc, sess.ID, effectiveRuntimeID, turnNum, actualContextTokens, reportedWindow, doRotate, isSlashCmd)
 		}
-		if trackInFlight {
+		if trackInFlight || usedRunnerd {
 			h.clearInFlightRun(runID, usedRunnerd)
 		}
 		return res, nil

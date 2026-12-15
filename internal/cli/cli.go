@@ -750,9 +750,17 @@ func runServeWithDrain(parent context.Context, h *hub.Hub, cfgPath string, drain
 	default:
 	}
 	if pendingRestart == nil && srvStartErr == nil {
-		if act := h.BeginDrain("shutdown"); act.Total() > 0 && h.HasOnlyDetachedRunnerActivity(act) {
-			log.Printf("[hub] detaching %d active runner-daemon run(s) cleanly for restart (turns=%d tasks=%d)", h.DetachedRunnerRuns(), act.ActiveTurns, act.ActiveTasks)
+		detachCleanly := func(cur hub.DrainActivity, waitLimit time.Duration) {
+			log.Printf("[hub] detaching %d active runner-daemon run(s) cleanly for restart (turns=%d tasks=%d)", h.DetachedRunnerRuns(), cur.ActiveTurns, cur.ActiveTasks)
 			h.BeginDetach()
+			if waitLimit > 0 {
+				detachCtx, detachCancel := context.WithTimeout(context.Background(), waitLimit)
+				_ = h.WaitDrained(detachCtx, nil)
+				detachCancel()
+			}
+		}
+		if act := h.BeginDrain("shutdown"); act.Total() > 0 && h.HasOnlyDetachedRunnerActivity(act) {
+			detachCleanly(act, 5*time.Second)
 		} else if drainTimeout > 0 && act.Total() > 0 {
 			log.Printf("[hub] draining in-flight work (turns=%d queued=%d tasks=%d, timeout=%s; send signal again to force immediate shutdown)...", act.ActiveTurns, act.QueuedTurns, act.ActiveTasks, drainTimeout)
 			drainCtx, drainCancel := context.WithTimeout(context.Background(), drainTimeout)
@@ -773,7 +781,7 @@ func runServeWithDrain(parent context.Context, h *hub.Hub, cfgPath string, drain
 				case <-abortDone:
 				}
 			}()
-			waitErr := h.WaitDrained(drainCtx, func(cur hub.DrainActivity) {
+			waitErr := h.WaitDrainedOrDetachable(drainCtx, func(cur hub.DrainActivity) {
 				if cur.Total() > 0 {
 					log.Printf("[hub] draining in-flight work (turns=%d queued=%d tasks=%d)...", cur.ActiveTurns, cur.QueuedTurns, cur.ActiveTasks)
 				}
@@ -783,13 +791,25 @@ func runServeWithDrain(parent context.Context, h *hub.Hub, cfgPath string, drain
 			abortWG.Wait()
 			drainCancel()
 			if waitErr == nil {
-				log.Printf("[hub] graceful drain completed cleanly")
+				if rem := h.DrainActivity(); rem.Total() > 0 && h.HasOnlyDetachedRunnerActivity(rem) {
+					detachCleanly(rem, 5*time.Second)
+				} else {
+					log.Printf("[hub] graceful drain completed cleanly")
+				}
 			} else if errors.Is(waitErr, context.DeadlineExceeded) {
 				rem := h.DrainActivity()
 				log.Printf("[hub] graceful drain timed out after %s (remaining turns=%d queued=%d tasks=%d); forcing shutdown", drainTimeout, rem.ActiveTurns, rem.QueuedTurns, rem.ActiveTasks)
+				if h.DetachedRunnerRuns() > 0 {
+					detachCleanly(rem, 2*time.Second)
+				}
 			} else {
 				log.Printf("[hub] graceful drain aborted: %v", waitErr)
+				if rem := h.DrainActivity(); h.DetachedRunnerRuns() > 0 {
+					detachCleanly(rem, 2*time.Second)
+				}
 			}
+		} else if act.Total() > 0 && h.DetachedRunnerRuns() > 0 {
+			detachCleanly(act, 2*time.Second)
 		}
 	}
 	cancelService()

@@ -436,3 +436,190 @@ func TestHubRestartAutoRecoverDesktopTaskWithoutRunnerd(t *testing.T) {
 		return ok && tk.Status == state.TaskStatusCompleted && strings.Contains(tk.Output, "desktop auto-recovered:")
 	})
 }
+func TestRoutineAndManagedTasksDoNotUseDetachedRunnerdOrInflateSafeRestart(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	stateFile, runnerDir := filepath.Join(tmp, "state", "sessions.json"), filepath.Join(tmp, "runner")
+	routineStarted, routineRelease := make(chan struct{}), make(chan struct{})
+	triageStarted, triageRelease := make(chan struct{}), make(chan struct{})
+	rh := &recoveryTestHarness{
+		kind: "rtguardfake",
+		fn: func(ctx context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+			if strings.Contains(opts.Prompt, "triage-job") {
+				close(triageStarted)
+				select {
+				case <-triageRelease:
+					return &harness.TurnResult{BotID: opts.Bot.ID, Text: "triage-ok"}, nil
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+			}
+			close(routineStarted)
+			select {
+			case <-routineRelease:
+				return &harness.TurnResult{BotID: opts.Bot.ID, Text: "routine-ok"}, nil
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		},
+	}
+	runnerReg := harness.NewRegistry()
+	runnerReg.Register(rh)
+	srv := tbVal(runnerd.NewServer(runnerd.ServerOptions{StateDir: runnerDir, Version: "0.2.151", Commit: "test1", Registry: runnerReg}))(t, "NewServer: %v")
+	srvCtx, srvCancel := context.WithCancel(context.Background())
+	srvDone := make(chan error, 1)
+	go func() { srvDone <- srv.Serve(srvCtx) }()
+	defer func() {
+		srvCancel()
+		srv.Close()
+		<-srvDone
+	}()
+	meta := srv.Meta()
+	st, reg := tbVal(state.NewStore(stateFile))(t, "NewStore: %v"), harness.NewRegistry()
+	defer st.Close()
+	reg.Register(rh)
+	cfg, rc := &config.HubConfig{ProjectRoot: tmp, SharedDir: filepath.Join(tmp, "workspaces", "_shared"), StateFile: stateFile, Bots: []config.BotConfig{{ID: "ops", Name: "Ops", Workspace: filepath.Join(tmp, "workspaces", "ops"), Harness: rh.Kind()}}}, runnerd.NewClient(runnerd.ClientOptions{StateDir: runnerDir, MetaOverride: &meta})
+	h := NewWithOptions(cfg, st, nil, reg, HubOptions{RunnerClient: rc})
+	defer h.Close()
+
+	rtTk := tbVal(h.SpawnTask(context.Background(), TaskSpawnRequest{BotID: "ops", Kind: state.TaskKindRoutine, Title: "Watch", Prompt: "routine-job", Delivery: state.TaskDeliveryReceipt, ManagedDelivery: true}))(t, "SpawnTask routine: %v")
+	<-routineStarted
+	act := h.DrainActivity()
+	tbFailIf(t, act.ActiveTasks != 1 || h.DetachedRunnerRuns() != 0 || h.HasOnlyDetachedRunnerActivity(act), "routine must not be treated as detachable runnerd work: act=%+v detached=%d", act, h.DetachedRunnerRuns())
+
+	trTk := tbVal(h.SpawnTask(context.Background(), TaskSpawnRequest{BotID: "ops", Kind: state.TaskKindWorker, Title: "Triage", Prompt: "triage-job", Delivery: state.TaskDeliverySilent, ManagedDelivery: true}))(t, "SpawnTask managed worker: %v")
+	<-triageStarted
+	act = h.DrainActivity()
+	tbFailIf(t, act.ActiveTasks != 2 || h.DetachedRunnerRuns() != 0 || h.HasOnlyDetachedRunnerActivity(act), "managed worker must not be treated as detachable runnerd work: act=%+v detached=%d", act, h.DetachedRunnerRuns())
+
+	runs, err := rc.ListRuns(context.Background())
+	tbFailIf(t, err != nil || len(runs) != 0, "non-detachable tasks must not leak runs into runnerd: runs=%+v err=%v", runs, err)
+
+	close(routineRelease)
+	close(triageRelease)
+	waitUntil(t, 3*time.Second, "routine and managed worker complete", func() bool {
+		g1, ok1, _ := st.GetBotTask(rtTk.ID)
+		g2, ok2, _ := st.GetBotTask(trTk.ID)
+		return ok1 && g1.Status == state.TaskStatusCompleted && ok2 && g2.Status == state.TaskStatusCompleted
+	})
+	runs, err = rc.ListRuns(context.Background())
+	tbFailIf(t, err != nil || len(runs) != 0, "expected 0 leaked runs in runnerd after completion: runs=%+v err=%v", runs, err)
+}
+func TestMixedRoutineAndDetachableWorkerDrainTransitionsToDetach(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	stateFile, runnerDir := filepath.Join(tmp, "state", "sessions.json"), filepath.Join(tmp, "runner")
+	workerStarted, workerRelease := make(chan struct{}), make(chan struct{})
+	routineStarted, routineRelease := make(chan struct{}), make(chan struct{})
+	var workerCanceled atomic.Int32
+	rh := &recoveryTestHarness{
+		kind: "mixeddrainfake",
+		fn: func(ctx context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+			if strings.Contains(opts.Prompt, "worker-job") {
+				close(workerStarted)
+				select {
+				case <-workerRelease:
+					return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "rt-worker-1", Text: "worker-done"}, nil
+				case <-ctx.Done():
+					workerCanceled.Add(1)
+					return nil, ctx.Err()
+				}
+			}
+			close(routineStarted)
+			select {
+			case <-routineRelease:
+				return &harness.TurnResult{BotID: opts.Bot.ID, Text: "routine-done"}, nil
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		},
+	}
+	runnerReg := harness.NewRegistry()
+	runnerReg.Register(rh)
+	srv := tbVal(runnerd.NewServer(runnerd.ServerOptions{StateDir: runnerDir, Version: "0.2.151", Commit: "test2", Registry: runnerReg}))(t, "NewServer: %v")
+	srvCtx, srvCancel := context.WithCancel(context.Background())
+	srvDone := make(chan error, 1)
+	go func() { srvDone <- srv.Serve(srvCtx) }()
+	defer func() {
+		srvCancel()
+		srv.Close()
+		<-srvDone
+	}()
+	meta := srv.Meta()
+	st, reg := tbVal(state.NewStore(stateFile))(t, "NewStore: %v"), harness.NewRegistry()
+	defer st.Close()
+	reg.Register(rh)
+	cfg, rc := &config.HubConfig{ProjectRoot: tmp, SharedDir: filepath.Join(tmp, "workspaces", "_shared"), StateFile: stateFile, Bots: []config.BotConfig{{ID: "ops", Name: "Ops", Workspace: filepath.Join(tmp, "workspaces", "ops"), Harness: rh.Kind()}}}, runnerd.NewClient(runnerd.ClientOptions{StateDir: runnerDir, MetaOverride: &meta})
+	h := NewWithOptions(cfg, st, nil, reg, HubOptions{RunnerClient: rc})
+	defer h.Close()
+
+	_ = tbVal(h.SpawnTask(context.Background(), TaskSpawnRequest{BotID: "ops", Kind: state.TaskKindWorker, Title: "Long Worker", Prompt: "worker-job"}))(t, "SpawnTask worker: %v")
+	<-workerStarted
+	rtTk := tbVal(h.SpawnTask(context.Background(), TaskSpawnRequest{BotID: "ops", Kind: state.TaskKindRoutine, Title: "Routine", Prompt: "routine-job", ManagedDelivery: true}))(t, "SpawnTask routine: %v")
+	<-routineStarted
+
+	act := h.BeginDrain("shutdown")
+	tbFailIf(t, act.ActiveTasks != 2 || h.DetachedRunnerRuns() != 1 || h.HasOnlyDetachedRunnerActivity(act), "expected 2 active tasks (1 detachable, 1 routine): act=%+v detached=%d", act, h.DetachedRunnerRuns())
+
+	waitDone := make(chan error, 1)
+	go func() { waitDone <- h.WaitDrainedOrDetachable(context.Background(), nil) }()
+	select {
+	case err := <-waitDone:
+		t.Fatalf("WaitDrainedOrDetachable returned early while routine still active: %v", err)
+	case <-time.After(60 * time.Millisecond):
+	}
+
+	close(routineRelease)
+	select {
+	case err := <-waitDone:
+		tbMustf(t, err, "WaitDrainedOrDetachable: %v")
+	case <-time.After(3 * time.Second):
+		t.Fatal("WaitDrainedOrDetachable did not unblock after routine finished")
+	}
+	gotRt, ok, _ := st.GetBotTask(rtTk.ID)
+	tbFailIf(t, !ok || gotRt.Status != state.TaskStatusCompleted, "expected routine completed, got ok=%v status=%s", ok, gotRt.Status)
+	tbFailIf(t, !h.HasOnlyDetachedRunnerActivity(h.DrainActivity()), "expected remaining activity to be detachable runnerd worker")
+
+	h.BeginDetach()
+	detachCtx, detachCancel := context.WithTimeout(context.Background(), 3*time.Second)
+	tbMustf(t, h.WaitDrained(detachCtx, nil), "WaitDrained after BeginDetach: %v")
+	detachCancel()
+	tbFailIf(t, workerCanceled.Load() != 0, "detachable worker must not be canceled on BeginDetach")
+	close(workerRelease)
+}
+func TestRoutineExecutionLifecycleBlocksDrainWithoutDoubleCounting(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	stateFile := filepath.Join(tmp, "state", "sessions.json")
+	started, release := make(chan struct{}), make(chan struct{})
+	rh := &recoveryTestHarness{
+		kind: "rtlifefake",
+		fn: func(ctx context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+			close(started)
+			<-release
+			return &harness.TurnResult{BotID: opts.Bot.ID, Text: "ok"}, nil
+		},
+	}
+	st, reg := tbVal(state.NewStore(stateFile))(t, "NewStore: %v"), harness.NewRegistry()
+	defer st.Close()
+	reg.Register(rh)
+	cfg := &config.HubConfig{ProjectRoot: tmp, SharedDir: filepath.Join(tmp, "workspaces", "_shared"), StateFile: stateFile, Bots: []config.BotConfig{{ID: "ops", Name: "Ops", Workspace: filepath.Join(tmp, "workspaces", "ops"), Harness: rh.Kind()}}}
+	h := New(cfg, st, nil, reg)
+	defer h.Close()
+
+	finish := h.BeginRoutineExecution()
+	tbFailIf(t, h.DrainActivity().ActiveTasks != 1, "expected ActiveTasks=1 during pre-task routine probe, got %+v", h.DrainActivity())
+
+	tk := tbVal(h.SpawnTask(context.Background(), TaskSpawnRequest{BotID: "ops", Kind: state.TaskKindRoutine, Title: "Probe", Prompt: "go", ManagedDelivery: true}))(t, "SpawnTask: %v")
+	<-started
+	tbFailIf(t, h.DrainActivity().ActiveTasks != 1, "expected ActiveTasks=1 (no double-counting) while routine task runs, got %+v", h.DrainActivity())
+
+	close(release)
+	gotTk, err := h.WaitTask(context.Background(), tk.ID)
+	tbFailIf(t, err != nil || gotTk == nil || gotTk.Status != state.TaskStatusCompleted, "WaitTask routine failed: tk=%+v err=%v", gotTk, err)
+	tbFailIf(t, h.DrainActivity().ActiveTasks != 1, "expected ActiveTasks=1 during post-task routine commit, got %+v", h.DrainActivity())
+
+	finish()
+	finish()
+	tbFailIf(t, h.DrainActivity().ActiveTasks != 0, "expected ActiveTasks=0 after finish, got %+v", h.DrainActivity())
+}

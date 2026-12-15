@@ -1,8 +1,10 @@
 package hub
 
 import (
+	"bot-hub/internal/state"
 	"context"
 	"errors"
+	"sync"
 	"time"
 )
 
@@ -24,6 +26,21 @@ func (h *Hub) IsDraining() bool {
 	h.drainMu.Lock()
 	defer h.drainMu.Unlock()
 	return h.draining
+}
+func (h *Hub) IsClosed() bool { return h.isClosed() }
+func (h *Hub) BeginRoutineExecution() func() {
+	if h == nil {
+		return func() {}
+	}
+	h.activeSchedulerRoutines.Add(1)
+	h.notifyDrainState()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			h.activeSchedulerRoutines.Add(-1)
+			h.notifyDrainState()
+		})
+	}
 }
 func (h *Hub) BeginDrain(reason string) DrainActivity {
 	if h == nil {
@@ -61,8 +78,19 @@ func (h *Hub) DrainActivity() DrainActivity {
 	}
 	h.lanesMu.RUnlock()
 	h.tasksMu.Lock()
-	taskCount := len(h.taskRuns)
+	nonRoutineTasks, routineTasks := 0, 0
+	for _, r := range h.taskRuns {
+		if r != nil && r.kind == state.TaskKindRoutine {
+			routineTasks++
+		} else {
+			nonRoutineTasks++
+		}
+	}
 	h.tasksMu.Unlock()
+	if schedRoutines := int(h.activeSchedulerRoutines.Load()); schedRoutines > routineTasks {
+		routineTasks = schedRoutines
+	}
+	taskCount := nonRoutineTasks + routineTasks
 	h.isolatedCancelsMu.Lock()
 	isoCount := 0
 	for _, m := range h.isolatedCancels {
@@ -90,12 +118,20 @@ func (h *Hub) DrainActivity() DrainActivity {
 	return act
 }
 func (h *Hub) WaitDrained(ctx context.Context, onChange func(DrainActivity)) error {
+	return h.waitDrainUntil(ctx, onChange, func(cur DrainActivity) bool { return cur.Total() == 0 })
+}
+func (h *Hub) WaitDrainedOrDetachable(ctx context.Context, onChange func(DrainActivity)) error {
+	return h.waitDrainUntil(ctx, onChange, func(cur DrainActivity) bool {
+		return cur.Total() == 0 || h.HasOnlyDetachedRunnerActivity(cur)
+	})
+}
+func (h *Hub) waitDrainUntil(ctx context.Context, onChange func(DrainActivity), done func(DrainActivity) bool) error {
 	if h == nil {
 		return nil
 	}
 	last := h.DrainActivity()
 	zzIf(onChange != nil, func() { onChange(last) })
-	if last.Total() == 0 {
+	if done(last) {
 		return nil
 	}
 	ticker := time.NewTicker(500 * time.Millisecond)
@@ -115,7 +151,7 @@ func (h *Hub) WaitDrained(ctx context.Context, onChange func(DrainActivity)) err
 			last = cur
 			zzIf(onChange != nil, func() { onChange(cur) })
 		}
-		if cur.Total() == 0 {
+		if done(cur) {
 			return nil
 		}
 	}

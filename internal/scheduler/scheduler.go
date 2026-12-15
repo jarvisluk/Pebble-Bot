@@ -590,6 +590,8 @@ func (s *Scheduler) executeReserved(ctx context.Context, botID string, sched con
 			return nil, nil
 		}
 	}
+	finishRoutine := s.hub.BeginRoutineExecution()
+	defer finishRoutine()
 	watchOut, watchErr := s.prepareWatchProbe(ctx, bot, sched, trigger)
 	if watchErr != nil {
 		return nil, watchErr
@@ -622,6 +624,9 @@ func (s *Scheduler) executeReserved(ctx context.Context, botID string, sched con
 	started := s.currentTime()
 	task, err := s.hub.SpawnTask(ctx, hub.TaskSpawnRequest{BotID: botID, Kind: state.TaskKindRoutine, Title: sched.Name, Prompt: prompt, Harness: sched.Harness, Model: sched.Model, PermissionMode: sched.PermissionMode, Delivery: taskDelivery, RoutineID: rid, RoutineName: sched.Name, Trigger: trigger, SlotKey: slotKey, ManagedDelivery: true})
 	if err != nil {
+		if errors.Is(err, hub.ErrHubDraining) {
+			return nil, err
+		}
 		finished, recSlotKey := s.currentTime(), slotKey
 		zzSet(isCancelledError(ctx, err) || effectiveSlotKind == "once", &recSlotKey, "")
 		run := state.RoutineRun{BotID: botID, RoutineID: rid, RoutineName: sched.Name, Trigger: trigger, Status: "error", Delivery: delivery, Harness: harnessUsed, Model: modelUsed, Error: err.Error(), DurationMs: finished.Sub(started).Milliseconds(), StartedAt: started.UTC().Format(state.FixedWidthUTCFormat), FinishedAt: finished.UTC().Format(state.FixedWidthUTCFormat), SlotKey: recSlotKey}
@@ -645,7 +650,11 @@ func (s *Scheduler) executeReserved(ctx context.Context, botID string, sched con
 		_, _ = s.hub.CancelTask(task.ID)
 		finished, recSlotKey := s.currentTime(), slotKey
 		zzSet(isCancelledError(ctx, waitErr) || effectiveSlotKind == "once", &recSlotKey, "")
-		run := state.RoutineRun{ID: task.ID, BotID: botID, RoutineID: rid, RoutineName: sched.Name, Trigger: trigger, Status: "error", Delivery: delivery, Harness: runHarness, Model: runModel, Error: waitErr.Error(), DurationMs: finished.Sub(started).Milliseconds(), StartedAt: started.UTC().Format(state.FixedWidthUTCFormat), FinishedAt: finished.UTC().Format(state.FixedWidthUTCFormat), SlotKey: recSlotKey}
+		errMsg := waitErr.Error()
+		if isCancelledError(ctx, waitErr) && (s.hub.IsDraining() || s.hub.IsClosed()) {
+			errMsg = "interrupted by hub shutdown"
+		}
+		run := state.RoutineRun{ID: task.ID, BotID: botID, RoutineID: rid, RoutineName: sched.Name, Trigger: trigger, Status: "error", Delivery: delivery, Harness: runHarness, Model: runModel, Error: errMsg, DurationMs: finished.Sub(started).Milliseconds(), StartedAt: started.UTC().Format(state.FixedWidthUTCFormat), FinishedAt: finished.UTC().Format(state.FixedWidthUTCFormat), SlotKey: recSlotKey}
 		saved, recErr := s.hub.RecordRoutineRun(run)
 		zzSet(recErr == nil, &run, saved)
 		if ctx == nil || ctx.Err() == nil {

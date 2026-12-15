@@ -362,6 +362,7 @@ type Hub struct {
 	detachCh                                                     chan struct{}
 	detachOnce                                                   sync.Once
 	detachedRunnerRuns                                           atomic.Int64
+	activeSchedulerRoutines                                      atomic.Int64
 	disableAutoRecovery                                          bool
 	durableMu                                                    sync.Mutex
 	durableClosed                                                bool
