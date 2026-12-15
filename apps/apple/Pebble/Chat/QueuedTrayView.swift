@@ -286,6 +286,14 @@ struct QueuedTrayView: View {
                         }
                     }
 
+                    if let reply = item.replyTo {
+                        MessageReplyReferenceCard(
+                            reply: reply,
+                            botName: sourceLabel(for: item),
+                            accentColor: accent,
+                            onUserBubble: isUser
+                        )
+                    }
                     if isEditing {
                         inlineEditControls(itemId: item.id, isBusy: isBusy)
                     } else {

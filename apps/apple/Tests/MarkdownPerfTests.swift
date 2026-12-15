@@ -3,11 +3,35 @@ import Foundation
 import Observation
 import SwiftUI
 
+struct MeshInviteUsedEvent: Codable, Equatable, Sendable {
+    var inviteId: String
+}
+
+struct LANJoinRequestView: Identifiable, Codable, Equatable {
+    var id: String
+}
+
+struct IntranetDevicePickPrompt {
+    struct Candidate: Identifiable {
+        var id: String
+        var target: String
+        var port: Int
+        var deviceName: String
+        var title: String?
+    }
+    var botId: String
+    var port: Int
+    var path: String
+    var candidates: [Candidate]
+}
+
 @Observable
 final class HubStore {
     var bots: [BotStatus] = []
+    var pendingIntranetPick: IntranetDevicePickPrompt? = nil
     func t(_ key: String, _ vars: [String: Any] = [:]) -> String { L.t(key, vars) }
     func showToast(_ msg: String) {}
+    func routeLoopbackLink(_ loopback: ParsedLoopbackLink, botId: String, taskId: String?, messageRole: String?, originHost: String?, router: Router) {}
 }
 
 @Observable
@@ -23,6 +47,9 @@ enum StageStateOps {
     static func filesTab(title: String, path: String) -> StageTab {
         StageTab(id: path, kind: .files, rawKind: "files", title: title)
     }
+    static func browserTab(target: String, port: Int, deviceName: String, title: String?, path: String, botId: String, defaultTitle: String) -> StageTab {
+        StageTab(id: "\(target):\(port)", kind: .browser, rawKind: "browser", title: title ?? defaultTitle)
+    }
     static func basename(of path: String) -> String { (path as NSString).lastPathComponent }
 }
 
@@ -37,6 +64,12 @@ enum AppFont {
     static let body: CGFloat = 14
     static func font(_ role: Role, weight: Font.Weight = .regular, design: Font.Design = .default) -> Font {
         .system(size: 14, weight: weight, design: design)
+    }
+    static func platformFont(_ role: Role, weight: NSFont.Weight = .regular, for _: DynamicTypeSize? = nil) -> NSFont {
+        NSFont.systemFont(ofSize: 14, weight: weight)
+    }
+    static func platformMonospacedFont(_ role: Role, weight: NSFont.Weight = .regular, for _: DynamicTypeSize? = nil) -> NSFont {
+        NSFont.monospacedSystemFont(ofSize: 13, weight: weight)
     }
     static func scaledPointSize(_ role: Role, for dynamicTypeSize: DynamicTypeSize) -> CGFloat { 14 }
 }
@@ -172,6 +205,57 @@ enum MarkdownPerfTests {
         let p2 = plainPreview(previewSrc)
         expectEqual(p1, p2, "plainPreview cache returns identical output")
         expect(p1.contains("docs") && p1.contains("bold"), "plainPreview strips markdown cleanly")
+
+        let proseAndCode = """
+        # Title
+
+        First paragraph with **bold** and `code`.
+
+        - Item one
+        - Item two
+        - Item three
+
+        > Quoted line
+
+        [^1]: Footnote note
+
+        ```swift
+        let x = 1
+        ```
+
+        Trailing paragraph.
+        """
+        let groupedBlocks = MarkdownText.parse(proseAndCode, useCache: false)
+        let segs = MarkdownText.groupRenderSegments(groupedBlocks)
+        expectEqual(segs.count, 3, "prose blocks before and after code card group cleanly")
+        if case let .prose(firstProse) = segs[0] {
+            expectEqual(firstProse.count, 5, "heading+para+list+quote+footnote merge into one continuous selectable prose segment")
+        } else {
+            expect(false, "first segment should be .prose")
+        }
+        if case .widget(.code) = segs[1] {
+            expect(true, "middle segment is code widget")
+        } else {
+            expect(false, "middle segment should be .widget(.code)")
+        }
+        if case let .prose(trailingProse) = segs[2] {
+            expectEqual(trailingProse.count, 1, "trailing paragraph forms prose segment")
+        } else {
+            expect(false, "last segment should be .prose")
+        }
+
+        let tv = HubSelectableNSTextView.makeTextKit1()
+        expect(tv.layoutManager != nil && tv.textContainer != nil, "HubSelectableNSTextView initializes TextKit 1 layoutManager")
+        let multiLine = NSAttributedString(
+            string: "First paragraph with enough words to wrap across multiple lines inside a narrow bubble.\n\n• Item one\n• Item two\n• Item three",
+            attributes: [.font: NSFont.systemFont(ofSize: 14)]
+        )
+        tv.textStorage?.setAttributedString(multiLine)
+        let measured = tv.measureSize(proposedWidth: 320)
+        expect(measured.width > 100 && measured.width <= 320, "HubSelectableNSTextView measures width within proposal (\(measured.width))")
+        expect(measured.height > 70, "HubSelectableNSTextView measures multi-line height accurately (\(measured.height))")
+        tv.setSelectedRange(NSRange(location: 0, length: multiLine.length))
+        expectEqual(tv.selectedRange().length, multiLine.length, "HubSelectableNSTextView selects continuously across paragraphs and list items")
 
         if failed > 0 {
             fputs("MarkdownPerfTests: \(passed) passed, \(failed) failed\n", stderr)

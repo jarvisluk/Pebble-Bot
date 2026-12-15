@@ -130,6 +130,16 @@ enum AppFont {
         return metrics.scaledFont(for: base)
     }
 
+    static func platformMonospacedFont(_ role: Role, weight: UIFont.Weight = .regular, for dynamicTypeSize: DynamicTypeSize? = nil) -> UIFont {
+        let base = UIFont.monospacedSystemFont(ofSize: pointSize(for: role), weight: weight)
+        let metrics = UIFontMetrics(forTextStyle: uiTextStyle(for: role))
+        if let dynamicTypeSize {
+            let traits = UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(dynamicTypeSize))
+            return metrics.scaledFont(for: base, compatibleWith: traits)
+        }
+        return metrics.scaledFont(for: base)
+    }
+
     static func scaledPointSize(_ role: Role, for dynamicTypeSize: DynamicTypeSize) -> CGFloat {
         let traits = UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(dynamicTypeSize))
         return UIFontMetrics(forTextStyle: uiTextStyle(for: role)).scaledValue(for: pointSize(for: role), compatibleWith: traits)
@@ -137,6 +147,10 @@ enum AppFont {
     #elseif canImport(AppKit)
     static func platformFont(_ role: Role, weight: NSFont.Weight = .regular, for _: DynamicTypeSize? = nil) -> NSFont {
         NSFont.systemFont(ofSize: pointSize(for: role), weight: weight)
+    }
+
+    static func platformMonospacedFont(_ role: Role, weight: NSFont.Weight = .regular, for _: DynamicTypeSize? = nil) -> NSFont {
+        NSFont.monospacedSystemFont(ofSize: pointSize(for: role), weight: weight)
     }
 
     static func scaledPointSize(_ role: Role, for _: DynamicTypeSize) -> CGFloat {

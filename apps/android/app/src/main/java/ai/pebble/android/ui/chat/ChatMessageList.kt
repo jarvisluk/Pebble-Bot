@@ -406,6 +406,9 @@ internal fun ChatMessageList(
     onCollabClick: (String) -> Unit,
     onPreviewMedia: (MessageMedia) -> Unit,
     onOpenStageRef: (ai.pebble.android.data.StageRef) -> Unit = {},
+    onReplyMessage: ((ChatMessage, String?) -> Unit)? = null,
+    onSelectTextMessage: ((ChatMessage) -> Unit)? = null,
+    onJumpToMessage: ((String) -> Unit)? = null,
     highlightEntryId: String? = null,
     highlightAlpha: () -> Float = { 0f },
     bottomContentPadding: androidx.compose.ui.unit.Dp = 112.dp,
@@ -723,10 +726,15 @@ internal fun ChatMessageList(
                             soft = pal.soft,
                             onPreviewMedia = onPreviewMedia,
                             botId = botId,
+                            botName = botName,
+                            accentColor = pal.accent,
                             inSidebar = inDesktopSidebar,
                             compact = compact,
                             suppressedTaskFooterIds = stageTaskIds,
                             onOpenStageRef = onOpenStageRef,
+                            onReply = onReplyMessage,
+                            onSelectText = onSelectTextMessage,
+                            onJumpToMessage = onJumpToMessage,
                         )
                     }
                 }
@@ -887,10 +895,15 @@ internal fun ChatMessageList(
                                 soft = pal.soft,
                                 onPreviewMedia = onPreviewMedia,
                                 botId = botId,
+                                botName = botName,
+                                accentColor = pal.accent,
                                 inSidebar = inDesktopSidebar,
                                 compact = compact,
                                 suppressedTaskFooterIds = stageTaskIds,
                                 onOpenStageRef = onOpenStageRef,
+                                onReply = onReplyMessage,
+                                onSelectText = onSelectTextMessage,
+                                onJumpToMessage = onJumpToMessage,
                             )
                         }
                     }

@@ -887,8 +887,13 @@ class PebbleStore(context: Context) {
 
     suspend fun deleteStagedAttachment(botId: String, attachmentId: String) =
         deleteStagedAttachmentImpl(botId, attachmentId)
-    suspend fun sendMessage(botId: String, text: String, mediaIds: List<String> = emptyList(), mode: String? = null): String? =
-        sendMessageImpl(botId, text, mediaIds, mode)
+    suspend fun sendMessage(
+        botId: String,
+        text: String,
+        mediaIds: List<String> = emptyList(),
+        mode: String? = null,
+        replyTo: MessageReplyTo? = null,
+    ): String? = sendMessageImpl(botId, text, mediaIds, mode, replyTo)
     suspend fun deleteBotQueueItem(botId: String, itemId: Long) = deleteBotQueueItemImpl(botId, itemId)
     suspend fun updateBotQueueItem(botId: String, itemId: Long, text: String) = updateBotQueueItemImpl(botId, itemId, text)
     suspend fun steerBotQueueItem(botId: String, itemId: Long): String? = steerBotQueueItemImpl(botId, itemId)

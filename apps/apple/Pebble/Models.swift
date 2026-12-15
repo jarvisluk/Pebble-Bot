@@ -706,6 +706,7 @@ struct QueuedItem: Codable, Identifiable, Hashable {
     var fromBotId: String?
     var createdAt: String?
     var mediaCount: Int?
+    var replyTo: MessageReplyTo? = nil
 
     var resolvedKind: String {
         let explicit = (kind ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -866,6 +867,29 @@ struct ChatCard: Codable, Identifiable, Hashable {
     var continuePrompt: String?
 }
 
+struct MessageReplyTo: Codable, Hashable {
+    var messageId: String
+    var role: String?
+    var senderName: String?
+    var excerpt: String?
+    var quote: String?
+
+    var displayExcerpt: String {
+        let q = (quote ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !q.isEmpty { return q }
+        return (excerpt ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    var jsonDictionary: [String: Any] {
+        var d: [String: Any] = ["messageId": messageId]
+        if let role, !role.isEmpty { d["role"] = role }
+        if let senderName, !senderName.isEmpty { d["senderName"] = senderName }
+        if let excerpt, !excerpt.isEmpty { d["excerpt"] = excerpt }
+        if let quote, !quote.isEmpty { d["quote"] = quote }
+        return d
+    }
+}
+
 struct ChatMessage: Codable, Identifiable, Hashable {
     var id: String
     var botId: String?
@@ -878,6 +902,7 @@ struct ChatMessage: Codable, Identifiable, Hashable {
     var media: [MessageMedia]?
     var stage: StageRef?
     var card: ChatCard? = nil
+    var replyTo: MessageReplyTo? = nil
     var createdAt: String?
     var tools: [String]?
     var durationMs: Double?

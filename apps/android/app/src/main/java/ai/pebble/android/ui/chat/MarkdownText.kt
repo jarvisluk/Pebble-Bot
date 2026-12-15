@@ -68,6 +68,7 @@ fun MarkdownText(
     modifier: Modifier = Modifier,
     color: Color? = null,
     useCache: Boolean = true,
+    selectable: Boolean = true,
 ) {
     val p = LocalPalette.current
     val fg = color ?: p.text
@@ -93,7 +94,7 @@ fun MarkdownText(
     }
 
     CompositionLocalProvider(LocalUriHandler provides interceptingUriHandler) {
-        SelectionContainer(modifier = modifier) {
+        val content: @Composable () -> Unit = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 val lastIdx = blocks.lastIndex
                 blocks.forEachIndexed { idx, block ->
@@ -105,6 +106,15 @@ fun MarkdownText(
                         useCache = useCache || idx < lastIdx,
                     )
                 }
+            }
+        }
+        if (selectable) {
+            SelectionContainer(modifier = modifier) {
+                content()
+            }
+        } else {
+            Box(modifier = modifier) {
+                content()
             }
         }
     }

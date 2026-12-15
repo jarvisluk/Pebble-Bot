@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import type { QueuedItem, QueuedItemKind, ResolvedLang } from '../../types';
 import { translate } from '../../lib/i18n';
+import { MessageReplyReference } from './MessageReplyUi';
 
 interface QueuedTrayProps {
   items: QueuedItem[];
@@ -444,6 +445,14 @@ export const QueuedTray: React.FC<QueuedTrayProps> = ({
                   <span className="queue-tray-dot" aria-hidden="true" />
                   <span>{meta.sourceLabel}</span>
                 </div>
+              )}
+              {item.replyTo && (
+                <MessageReplyReference
+                  reply={item.replyTo}
+                  botName={meta.sourceLabel}
+                  lang={lang}
+                  onUserBubble={meta.isUser}
+                />
               )}
               {isEditing ? (
                 <div className="queue-tray-edit">

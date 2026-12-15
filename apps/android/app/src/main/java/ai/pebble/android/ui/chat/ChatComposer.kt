@@ -168,6 +168,8 @@ internal fun BoxScope.ChatComposer(
     onPasteUris: ((List<Uri>) -> Unit)? = null,
     showContextRing: Boolean = true,
     onHeightPxChanged: ((Int) -> Unit)? = null,
+    replyTo: ai.pebble.android.data.MessageReplyTo? = null,
+    onCancelReply: (() -> Unit)? = null,
 ) {
     val p = LocalPalette.current
     val context = LocalContext.current
@@ -636,6 +638,15 @@ internal fun BoxScope.ChatComposer(
                             onClick = focusComposer,
                         ),
                 ) {
+                    if (replyTo != null && onCancelReply != null) {
+                        ComposerReplyPreviewBar(
+                            store = store,
+                            reply = replyTo,
+                            botName = botName,
+                            accentColor = pal.accent,
+                            onCancel = onCancelReply,
+                        )
+                    }
                     BasicTextField(
                         state = textFieldState,
                         textStyle = TextStyle(

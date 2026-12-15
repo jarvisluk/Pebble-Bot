@@ -15,6 +15,7 @@ struct ChatComposerView: View {
     var commands: [SlashCommandItem]
     var pendingDrop: (seq: Int, urls: [URL])?
     @Binding var sendErr: String
+    @Binding var replyTo: MessageReplyTo?
     var runtimeOverride: ChatRuntimeOverride? = nil
     var draftKeyOverride: String? = nil
     var placeholderOverride: String? = nil
@@ -51,6 +52,60 @@ struct ChatComposerView: View {
     @State private var stopGuardTask: Task<Void, Never>?
     @State private var draftSyncTask: Task<Void, Never>?
     @State private var commandModifierHeld = false
+
+    init(
+        botId: String,
+        name: String,
+        isBusy: Bool,
+        inDesktopSidebar: Bool,
+        pal: (accent: Color, text: Color, soft: Color),
+        commands: [SlashCommandItem],
+        pendingDrop: (seq: Int, urls: [URL])?,
+        sendErr: Binding<String>,
+        replyTo: Binding<MessageReplyTo?> = .constant(nil),
+        runtimeOverride: ChatRuntimeOverride? = nil,
+        draftKeyOverride: String? = nil,
+        placeholderOverride: String? = nil,
+        openSettingsTrigger: Int = 0,
+        supportsSteerOverride: Bool? = nil,
+        queuedCountOverride: Int? = nil,
+        queueHeldOverride: Bool? = nil,
+        queuedItemsOverride: [QueuedItem]? = nil,
+        onCustomSend: ((String, [String], String?) async throws -> Void)? = nil,
+        onCustomStop: (() async throws -> Void)? = nil,
+        onCustomResumeQueue: (() async throws -> Void)? = nil,
+        onCustomSteerQueueItem: ((Int64) async throws -> Void)? = nil,
+        onCustomEditQueueItem: ((Int64, String) async throws -> Void)? = nil,
+        onCustomDeleteQueueItem: ((Int64) async throws -> Void)? = nil,
+        onCustomUpdateRuntime: (([String: Any]) async throws -> Void)? = nil,
+        onWillSend: (() -> Void)? = nil
+    ) {
+        self.botId = botId
+        self.name = name
+        self.isBusy = isBusy
+        self.inDesktopSidebar = inDesktopSidebar
+        self.pal = pal
+        self.commands = commands
+        self.pendingDrop = pendingDrop
+        self._sendErr = sendErr
+        self._replyTo = replyTo
+        self.runtimeOverride = runtimeOverride
+        self.draftKeyOverride = draftKeyOverride
+        self.placeholderOverride = placeholderOverride
+        self.openSettingsTrigger = openSettingsTrigger
+        self.supportsSteerOverride = supportsSteerOverride
+        self.queuedCountOverride = queuedCountOverride
+        self.queueHeldOverride = queueHeldOverride
+        self.queuedItemsOverride = queuedItemsOverride
+        self.onCustomSend = onCustomSend
+        self.onCustomStop = onCustomStop
+        self.onCustomResumeQueue = onCustomResumeQueue
+        self.onCustomSteerQueueItem = onCustomSteerQueueItem
+        self.onCustomEditQueueItem = onCustomEditQueueItem
+        self.onCustomDeleteQueueItem = onCustomDeleteQueueItem
+        self.onCustomUpdateRuntime = onCustomUpdateRuntime
+        self.onWillSend = onWillSend
+    }
 
     private var resolvedDraftKey: String {
         if let override = draftKeyOverride, !override.isEmpty {
@@ -392,10 +447,37 @@ struct ChatComposerView: View {
                 .transition(.opacity.combined(with: .move(edge: .bottom)))
             }
 
+            if let reply = replyTo {
+                ComposerReplyPreviewBar(
+                    reply: reply,
+                    botName: name,
+                    accentColor: pal.accent,
+                    onCancel: {
+                        withAnimation(.easeOut(duration: 0.14)) {
+                            replyTo = nil
+                        }
+                    }
+                )
+                .transition(.opacity.combined(with: .move(edge: .bottom)))
+            }
+
             composerInputBar(hasContent: hasContent, hasUploading: hasUploading)
         }
         .animation(.easeOut(duration: 0.15), value: showSlashAC || showMentionAC)
         .animation(.easeOut(duration: 0.16), value: pendingAttachments.map(\.id))
+        .animation(.easeOut(duration: 0.14), value: replyTo?.messageId)
+        .onChange(of: replyTo) { _, next in
+            if next != nil {
+                focusRequestSeq += 1
+            }
+        }
+        .onKeyPress(.escape) {
+            if replyTo != nil {
+                replyTo = nil
+                return .handled
+            }
+            return .ignored
+        }
         .frame(maxWidth: ChatThreadMetrics.maxContentWidth)
         .padding(.horizontal, ChatThreadMetrics.horizontalPadding(compact: compact, inSidebar: inDesktopSidebar))
         .padding(.top, inDesktopSidebar ? 8 : 6)
@@ -1133,15 +1215,17 @@ struct ChatComposerView: View {
         let hasText = !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         guard hasText || !readyMediaIds.isEmpty else { return }
         let resolvedMode: String? = isBusy ? (mode ?? effectiveRunningMode) : nil
+        let sentReply = replyTo
         input = ""
         pendingAttachments = []
+        replyTo = nil
         syncDraftAttachments()
         sendFeedbackSeq += 1
         onWillSend?()
-        send(text, mediaIds: readyMediaIds, mode: resolvedMode, restore: true, restoreAttachments: sentAttachments)
+        send(text, mediaIds: readyMediaIds, mode: resolvedMode, replyTo: sentReply, restore: true, restoreAttachments: sentAttachments)
     }
 
-    private func send(_ raw: String, mediaIds: [String] = [], mode: String? = nil, restore: Bool = false, restoreAttachments: [PendingAttachment] = []) {
+    private func send(_ raw: String, mediaIds: [String] = [], mode: String? = nil, replyTo sentReply: MessageReplyTo? = nil, restore: Bool = false, restoreAttachments: [PendingAttachment] = []) {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty || !mediaIds.isEmpty else { return }
         sendErr = ""
@@ -1151,13 +1235,16 @@ struct ChatComposerView: View {
                 if let onCustomSend {
                     try await onCustomSend(trimmed, mediaIds, mode)
                 } else {
-                    _ = try await hub.sendMessage(botId, trimmed, mediaIds: mediaIds, mode: mode)
+                    _ = try await hub.sendMessage(botId, trimmed, mediaIds: mediaIds, mode: mode, replyTo: sentReply)
                 }
             } catch {
                 let msg = errText(error, hub.t("sendFailed"))
                 if !msg.hasSuffix("interrupted") {
                     if restore {
                         if input.isEmpty { input = raw }
+                        if replyTo == nil, let sentReply {
+                            replyTo = sentReply
+                        }
                         if pendingAttachments.isEmpty && !restoreAttachments.isEmpty {
                             pendingAttachments = restoreAttachments
                             syncDraftAttachments()

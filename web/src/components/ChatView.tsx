@@ -6,6 +6,7 @@ import type {
   ChatMessage,
   HarnessInfo,
   MessageMedia,
+  MessageReplyTo,
   NodeInfo,
   PendingApproval,
   PendingQuestion,
@@ -42,6 +43,7 @@ import { ChatComposerController } from './chat/ChatComposerController';
 import type { BotRuntimePatch } from './chat/ChatSettingsPopover';
 import { ChatHeader } from './chat/ChatHeader';
 import { ChatMessageList, type TimelineEntry } from './chat/ChatMessageList';
+import { buildMessageReplyTarget } from './chat/MessageReplyUi';
 import { ChatSearchBar } from './chat/ChatSearchBar';
 import { TaskStrip } from './chat/TaskStrip';
 import { subBotHeaderSummary } from '../lib/tasks';
@@ -128,7 +130,12 @@ interface ChatViewProps {
   onSelectBot?: (id: string) => void;
   onCloseDesktopChat?: () => void;
   onBackFromDesktop?: () => void;
-  onSendMessage: (text: string, mediaIds?: string[], mode?: 'steer' | 'queue') => Promise<boolean | void>;
+  onSendMessage: (
+    text: string,
+    mediaIds?: string[],
+    mode?: 'steer' | 'queue',
+    replyTo?: MessageReplyTo | null
+  ) => Promise<boolean | void>;
   onInterrupt: () => Promise<void>;
 }
 
@@ -205,6 +212,7 @@ const ChatViewInner: React.FC<ChatViewProps> = ({
   const dragDepthRef = useRef(0);
   const uploadFilesRef = useRef<((files: FileList | File[]) => void) | null>(null);
   const [previewImg, setPreviewImg] = useState<MessageMedia | null>(null);
+  const [replyTo, setReplyTo] = useState<MessageReplyTo | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const stickToBottomRef = useRef(true);
   const userScrolledAwayRef = useRef(false);
@@ -269,6 +277,16 @@ const ChatViewInner: React.FC<ChatViewProps> = ({
     [cancelJumpToBottom]
   );
 
+  const handleReplyMessage = useCallback(
+    (msg: ChatMessage, quote?: string) => {
+      setReplyTo(buildMessageReplyTarget(msg, activeBot?.name || 'Bot', lang, bots, quote));
+      window.requestAnimationFrame(() => {
+        inputRef.current?.focus();
+      });
+    },
+    [activeBot?.name, bots, inputRef, lang]
+  );
+
   useEffect(() => {
     return () => {
       if (scrollRafRef.current) {
@@ -280,6 +298,7 @@ const ChatViewInner: React.FC<ChatViewProps> = ({
 
   useEffect(() => {
     setPreviewImg(null);
+    setReplyTo(null);
     dragDepthRef.current = 0;
     setDragging(false);
     setSearchOpen(false);
@@ -899,6 +918,8 @@ const ChatViewInner: React.FC<ChatViewProps> = ({
             onInspectRipple={onInspectRipple}
             onCloseRipple={onCloseRipple}
             onPreviewImage={setPreviewImg}
+            onReplyMessage={handleReplyMessage}
+            onJumpToMessage={jumpToMessage}
             onReplyApproval={onReplyApproval}
             onRespondCard={onRespondCard}
             onReplyQuestion={onReplyQuestion}
@@ -980,6 +1001,9 @@ const ChatViewInner: React.FC<ChatViewProps> = ({
             onSetDragging={setDragging}
             onBeforeSend={handleBeforeSend}
             onSendMessage={onSendMessage}
+            replyTo={replyTo}
+            onCancelReply={() => setReplyTo(null)}
+            onRestoreReply={(r) => setReplyTo((cur) => cur ?? r)}
             onInterrupt={onInterrupt}
             onSwitchMode={switchMode}
             onLoadModels={onLoadModels}

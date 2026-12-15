@@ -31,6 +31,7 @@ import {
   UserImageThumbs,
   UserMessageText,
 } from './MessageAttachments';
+import { MessageReplyReference } from './MessageReplyUi';
 import { SubBotCard } from './SubBotCard';
 
 const EMPTY_BOTS: BotStatus[] = [];
@@ -108,6 +109,7 @@ interface MessageRowProps {
   showStamp: boolean;
   freshClass: string;
   activeBotId: string;
+  activeBotName?: string;
   activeBotColor?: string;
   showContextStats: boolean;
   canUseTerminal: boolean;
@@ -116,6 +118,8 @@ interface MessageRowProps {
   hasStageTask: boolean;
   onToggleReply: (id: string) => void;
   onPreviewImage: (media: MessageMedia) => void;
+  onReplyMessage?: (msg: ChatMessage, quote?: string) => void;
+  onJumpToMessage?: (messageId: string) => void;
   onOpenStageRef?: (ref: StageRef) => void;
   bots?: BotStatus[];
   stageTask?: BotTask;
@@ -143,6 +147,7 @@ const MessageRowInner: React.FC<MessageRowProps> = ({
   showStamp,
   freshClass,
   activeBotId,
+  activeBotName,
   activeBotColor,
   showContextStats,
   canUseTerminal,
@@ -151,6 +156,8 @@ const MessageRowInner: React.FC<MessageRowProps> = ({
   hasStageTask,
   onToggleReply,
   onPreviewImage,
+  onReplyMessage,
+  onJumpToMessage,
   onOpenStageRef,
   bots,
   stageTask,
@@ -377,7 +384,7 @@ const MessageRowInner: React.FC<MessageRowProps> = ({
       ) : null;
     const userFiles = (m.media || []).filter((x) => !isImageMedia(x));
     const hasText = Boolean(m.text && m.text.trim());
-    const showBubble = hasText || userFiles.length > 0;
+    const showBubble = hasText || userFiles.length > 0 || Boolean(m.replyTo);
     return (
       <>
         {stampEl}
@@ -385,27 +392,52 @@ const MessageRowInner: React.FC<MessageRowProps> = ({
           {via}
           <UserImageThumbs media={m.media} lang={lang} align="end" onPreviewImage={onPreviewImage} />
           {showBubble && (
-            <div className="bubble">
-              {hasText ? (
-                hasUserImages ? (
-                  <UserMessageText
-                    text={m.text}
-                    media={m.media}
+            <div className="msg-bubble-row is-me">
+              {onReplyMessage && (
+                <button
+                  type="button"
+                  className="msg-hover-reply"
+                  aria-label={t('msgReply')}
+                  title={t('msgReply')}
+                  onClick={() => onReplyMessage(m)}
+                >
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <polyline points="9 17 4 12 9 7" />
+                    <path d="M20 18v-2a4 4 0 0 0-4-4H4" />
+                  </svg>
+                </button>
+              )}
+              <div className="bubble">
+                {m.replyTo && (
+                  <MessageReplyReference
+                    reply={m.replyTo}
+                    botName={activeBotName || activeBotId}
+                    lang={lang}
+                    onUserBubble
+                    onJump={onJumpToMessage}
+                  />
+                )}
+                {hasText ? (
+                  hasUserImages ? (
+                    <UserMessageText
+                      text={m.text}
+                      media={m.media}
+                      lang={lang}
+                      onPreviewImage={onPreviewImage}
+                    />
+                  ) : (
+                    <div dangerouslySetInnerHTML={{ __html: renderedHtml }} />
+                  )
+                ) : null}
+                {userFiles.length > 0 && (
+                  <MessageAttachments
+                    media={userFiles}
+                    hideImages
                     lang={lang}
                     onPreviewImage={onPreviewImage}
                   />
-                ) : (
-                  <div dangerouslySetInnerHTML={{ __html: renderedHtml }} />
-                )
-              ) : null}
-              {userFiles.length > 0 && (
-                <MessageAttachments
-                  media={userFiles}
-                  hideImages
-                  lang={lang}
-                  onPreviewImage={onPreviewImage}
-                />
-              )}
+                )}
+              </div>
             </div>
           )}
           <div className={`msg-steer-status${m.botReadAt ? ' is-read' : ''}`}>
@@ -453,32 +485,56 @@ const MessageRowInner: React.FC<MessageRowProps> = ({
         {stampEl}
         <div className={`msg bot${freshClass}`} data-mid={m.id} data-msg-role={m.role} data-origin-host={m.originHost || undefined}>
           {rt}
-          <div className="bubble">
-            {m.text ? <div dangerouslySetInnerHTML={{ __html: renderedHtml }} /> : null}
-            <MessageAttachments media={m.media} lang={lang} onPreviewImage={onPreviewImage} />
-            {taskStage && (
+          <div className="msg-bubble-row is-bot">
+            <div className="bubble">
+              {m.replyTo && (
+                <MessageReplyReference
+                  reply={m.replyTo}
+                  botName={activeBotName || activeBotId}
+                  lang={lang}
+                  onJump={onJumpToMessage}
+                />
+              )}
+              {m.text ? <div dangerouslySetInnerHTML={{ __html: renderedHtml }} /> : null}
+              <MessageAttachments media={m.media} lang={lang} onPreviewImage={onPreviewImage} />
+              {taskStage && (
+                <button
+                  type="button"
+                  className="msg-task-footer"
+                  onClick={() => onOpenStageRef?.(taskStage)}
+                >
+                  <span className="msg-task-footer-main">
+                    <BotAvatar
+                      id={`${activeBotId}:${taskStage.taskId}`}
+                      bots={EMPTY_BOTS}
+                      color={activeBotColor}
+                      subBot
+                      parentBotId={activeBotId}
+                      className="msg-task-footer-av"
+                    />
+                    <span className="msg-task-footer-title">
+                      {taskStage.title || taskStage.taskId}
+                    </span>
+                    <span className={`task-pill ${taskStatusTone(taskStageStatus)}`}>
+                      {taskStageStatusLabel}
+                    </span>
+                  </span>
+                  <span className="msg-task-footer-open">{t('stageOpenAction')} ›</span>
+                </button>
+              )}
+            </div>
+            {onReplyMessage && (
               <button
                 type="button"
-                className="msg-task-footer"
-                onClick={() => onOpenStageRef?.(taskStage)}
+                className="msg-hover-reply"
+                aria-label={t('msgReply')}
+                title={t('msgReply')}
+                onClick={() => onReplyMessage(m)}
               >
-                <span className="msg-task-footer-main">
-                  <BotAvatar
-                    id={`${activeBotId}:${taskStage.taskId}`}
-                    bots={EMPTY_BOTS}
-                    color={activeBotColor}
-                    subBot
-                    parentBotId={activeBotId}
-                    className="msg-task-footer-av"
-                  />
-                  <span className="msg-task-footer-title">
-                    {taskStage.title || taskStage.taskId}
-                  </span>
-                  <span className={`task-pill ${taskStatusTone(taskStageStatus)}`}>
-                    {taskStageStatusLabel}
-                  </span>
-                </span>
-                <span className="msg-task-footer-open">{t('stageOpenAction')} ›</span>
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <polyline points="9 17 4 12 9 7" />
+                  <path d="M20 18v-2a4 4 0 0 0-4-4H4" />
+                </svg>
               </button>
             )}
           </div>

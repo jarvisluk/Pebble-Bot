@@ -118,6 +118,8 @@ fun ChatScreen(
         LazyListState(firstVisibleItemIndex = startIdx)
     }
     var didInitialScroll by remember(botId) { mutableStateOf(false) }
+    var replyingTo by remember(botId) { mutableStateOf<ai.pebble.android.data.MessageReplyTo?>(null) }
+    var selectTextMessage by remember(botId) { mutableStateOf<ai.pebble.android.data.ChatMessage?>(null) }
     var isPinnedToBottom by remember(botId) { mutableStateOf(true) }
     var hasUserScrolledAway by remember(botId) { mutableStateOf(false) }
     var isProgrammaticScroll by remember(botId) { mutableStateOf(false) }
@@ -526,20 +528,25 @@ fun ChatScreen(
         val trimmed = text.trim()
         if (trimmed.isEmpty() && readyMediaIds.isEmpty()) return
         val sentIds = readyAttachments.map { it.id }.toSet()
+        val sentReply = replyingTo
         textFieldState.setTextAndPlaceCursorAtEnd("")
         dismissedForText = null
+        replyingTo = null
         pendingAttachments.removeAll { it.id in sentIds }
         sendErr = ""
         sending = true
         userSendSeq += 1
         scope.launch {
             try {
-                store.sendMessage(botId, trimmed, readyMediaIds, mode)
+                store.sendMessage(botId, trimmed, readyMediaIds, mode, sentReply)
             } catch (e: Throwable) {
                 val msg = errText(e, store.t("sendFailed"))
                 if (!msg.endsWith("interrupted")) {
                     if (textFieldState.text.isEmpty()) {
                         textFieldState.setTextAndPlaceCursorAtEnd(text)
+                    }
+                    if (replyingTo == null && sentReply != null) {
+                        replyingTo = sentReply
                     }
                     val existingIds = pendingAttachments.map { it.id }.toSet()
                     pendingAttachments.addAll(0, readyAttachments.filter { it.id !in existingIds })
@@ -571,6 +578,63 @@ fun ChatScreen(
         flashEntryId = null
         scope.launch { flashAlpha.snapTo(0f) }
         focusManager.clearFocus()
+    }
+
+    fun jumpToMessageById(targetId: String) {
+        val entryIdx = timelineEntries.indexOfFirst { entry ->
+            when (entry) {
+                is TimelineEntry.Message -> entry.msg.id == targetId
+                is TimelineEntry.Collab -> entry.items.any { it.id == targetId }
+            }
+        }
+        if (entryIdx < 0) return
+        val entry = timelineEntries[entryIdx]
+        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        val live = if (bot?.compacting == true) null else store.liveTurns[botId]
+        val liveIdx = when {
+            live != null -> findLiveTurnInsertIndex(
+                entries = timelineEntries,
+                sessionId = live.sessionId,
+                turn = live.turn,
+                queuedCount = 0,
+                liveStartedAtMs = live.startedAt,
+            )
+            else -> null
+        }
+        val lazyIdx = lazyIndexForEntry(entryIdx, liveIdx, timelineEntries.size)
+        jumpToLatestJob?.cancel()
+        jumpToLatestJob = null
+        isJumpingToLatest = false
+        isPinnedToBottom = false
+        hasUserScrolledAway = true
+        searchJumpJob?.cancel()
+        searchJumpJob = scope.launch {
+            var expanded = false
+            if (entry is TimelineEntry.Message && entry.msg.role == "agent_reply" && store.expandedReplyKeys[entry.msg.id] != true) {
+                store.expandedReplyKeys[entry.msg.id] = true
+                expanded = true
+            }
+            flashEntryId = entry.id
+            flashAlpha.snapTo(0f)
+            runCatching { listState.animateScrollToItem(lazyIdx) }
+            if (expanded) delay(240) else withFrameNanos { }
+            val info = listState.layoutInfo
+            info.visibleItemsInfo.firstOrNull { it.index == lazyIdx }?.let { item ->
+                val visibleEnd = info.viewportEndOffset - composerHeightPx
+                val visibleHeight = (visibleEnd - info.viewportStartOffset).coerceAtLeast(1)
+                val targetTop = if (item.size >= visibleHeight) {
+                    info.viewportStartOffset + 12
+                } else {
+                    info.viewportStartOffset + (visibleHeight - item.size) / 2
+                }
+                val delta = item.offset - targetTop
+                if (kotlin.math.abs(delta) > 8) {
+                    runCatching { listState.animateScrollBy(delta.toFloat()) }
+                }
+            }
+            flashAlpha.snapTo(1f)
+            flashAlpha.animateTo(0f, tween(durationMillis = 1600, easing = LinearEasing))
+        }
     }
 
     fun jumpToHit(i: Int) {
@@ -904,6 +968,13 @@ fun ChatScreen(
                     onCollabClick = { if (it.isNotEmpty()) collabPeerId = it },
                     onPreviewMedia = { previewMedia = it },
                     onOpenStageRef = { ref -> onOpenStageRef(botId, ref) },
+                    onReplyMessage = { target, quote ->
+                        replyingTo = buildMessageReplyTarget(target, botName, store, quote)
+                    },
+                    onSelectTextMessage = { target ->
+                        selectTextMessage = target
+                    },
+                    onJumpToMessage = ::jumpToMessageById,
                     highlightEntryId = flashEntryId,
                     highlightAlpha = { flashAlpha.value },
                     bottomContentPadding = bottomPad,
@@ -1002,6 +1073,8 @@ fun ChatScreen(
                         composerHeightPx = h
                     }
                 },
+                replyTo = replyingTo,
+                onCancelReply = { replyingTo = null },
             )
 
             val searchOverlayVisible = searchActive && searchListVisible && searchQuery.isNotBlank()
@@ -1045,6 +1118,20 @@ fun ChatScreen(
                 accent = pal.accent,
             )
         }
+    }
+    selectTextMessage?.let { targetMsg ->
+        MessageSelectTextSheet(
+            store = store,
+            message = targetMsg,
+            onQuote = { selected ->
+                replyingTo = buildMessageReplyTarget(targetMsg, botName, store, selected)
+            },
+            onCopy = { raw ->
+                copyToClipboard(context, raw)
+                store.showToast(store.t("copied"))
+            },
+            onDismiss = { selectTextMessage = null },
+        )
     }
     }
 }

@@ -179,9 +179,10 @@ type botQueuePayload struct {
 	Source      string               `json:"source,omitempty"`
 	FromBotID   string               `json:"fromBotId,omitempty"`
 	Hop         int                  `json:"hop,omitempty"`
-	Media       []state.MessageMedia `json:"media,omitempty"`
-	Attachments []harness.Attachment `json:"attachments,omitempty"`
-	Stage       *state.StageRef      `json:"stage,omitempty"`
+	Media       []state.MessageMedia  `json:"media,omitempty"`
+	Attachments []harness.Attachment  `json:"attachments,omitempty"`
+	Stage       *state.StageRef       `json:"stage,omitempty"`
+	ReplyTo     *state.MessageReplyTo `json:"replyTo,omitempty"`
 }
 
 func encodeBotQueuePayload(p botQueuePayload) string {
@@ -241,6 +242,7 @@ func (q *queuedBotJob) toQueuedItem() state.QueuedItem {
 		Mode:      q.mode,
 		Priority:  q.priority,
 		Media:     append([]state.MessageMedia(nil), q.media...),
+		ReplyTo:   cloneReplyTo(q.job.opts.ReplyTo),
 		CreatedAt: q.createdAt,
 	}
 }
@@ -346,6 +348,7 @@ func (h *Hub) hydrateLanePendingFromStore(lane *botLane) {
 			FromBotID:   p.FromBotID,
 			Hop:         p.Hop,
 			Stage:       p.Stage,
+			ReplyTo:     cloneReplyTo(p.ReplyTo),
 			displayText: p.DisplayText,
 		}
 		mode := d.Mode
@@ -427,6 +430,7 @@ func (h *Hub) persistUserMessageForTurn(botID string, bot config.BotConfig, prom
 			To:        to,
 			Text:      persistedText,
 			Media:     media,
+			ReplyTo:   cloneReplyTo(opts.ReplyTo),
 			Steered:   opts.steered,
 		})
 	}
@@ -468,6 +472,7 @@ func (h *Hub) enqueueOrSteerBot(ctx context.Context, botID, prompt string, opts 
 	}
 
 	media, atts := h.resolveInboundAttachments(opts.MediaIDs)
+	opts.ReplyTo = h.resolveReplyTo(botID, opts.ReplyTo)
 
 	reqMode := normalizeDeliveryMode(opts.DeliveryMode)
 	if reqMode == DeliveryModeAuto {
@@ -482,7 +487,8 @@ func (h *Hub) enqueueOrSteerBot(ctx context.Context, botID, prompt string, opts 
 
 	if wantsSteer && lane.busy.Load() && !lane.compacting.Load() && !lane.stopRequested.Load() {
 		if h.botSupportsSteer(laneBot) {
-			if steered, sessID, turnNum, _ := lane.steer.trySteer(ctx, prompt, atts); steered {
+			steerPrompt := h.formatPromptWithReplyTo(botID, prompt, opts.ReplyTo)
+			if steered, sessID, turnNum, _ := lane.steer.trySteer(ctx, steerPrompt, atts); steered {
 				steeredOpts := opts
 				steeredOpts.steered = true
 				userMsg, _, internalWakeup := h.persistUserMessageForTurn(botID, laneBot, prompt, media, steeredOpts, sessID, turnNum)
@@ -624,6 +630,7 @@ func (h *Hub) enqueueOrSteerBot(ctx context.Context, botID, prompt string, opts 
 				Media:       media,
 				Attachments: atts,
 				Stage:       opts.Stage,
+				ReplyTo:     cloneReplyTo(opts.ReplyTo),
 			}),
 		})
 		if enqErr != nil {
@@ -762,6 +769,7 @@ func (h *Hub) UpdateBotQueueItem(botID string, itemID int64, text string) (state
 		Media:       target.media,
 		Attachments: target.job.attachments,
 		Stage:       target.job.opts.Stage,
+		ReplyTo:     cloneReplyTo(target.job.opts.ReplyTo),
 	})
 	item := target.toQueuedItem()
 	lane.queueMu.Unlock()
@@ -830,7 +838,8 @@ func (h *Hub) SteerBotQueueItem(ctx context.Context, botID string, itemID int64)
 	lane.queued.Store(int64(len(lane.pendingJobs)))
 	lane.queueMu.Unlock()
 
-	if steered, sessID, turnNum, _ := lane.steer.trySteer(ctx, target.job.prompt, target.job.attachments); steered {
+	steerPrompt := h.formatPromptWithReplyTo(botID, target.job.prompt, target.job.opts.ReplyTo)
+	if steered, sessID, turnNum, _ := lane.steer.trySteer(ctx, steerPrompt, target.job.attachments); steered {
 		if !isAutoCompactSource(target.job.opts) && lane.slots != nil {
 			select {
 			case <-lane.slots:

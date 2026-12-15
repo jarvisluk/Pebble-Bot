@@ -88,6 +88,7 @@ CREATE TABLE IF NOT EXISTS messages (
   first_step_context_tokens INTEGER NOT NULL DEFAULT 0,
   cache_hit_rate           REAL NOT NULL DEFAULT -1,
   rotation_json      TEXT NOT NULL DEFAULT '',
+  reply_to_json      TEXT NOT NULL DEFAULT '',
   steered            INTEGER NOT NULL DEFAULT 0,
   bot_read_at        TEXT NOT NULL DEFAULT '',
   created_at         TEXT NOT NULL
@@ -1330,6 +1331,7 @@ func ensureMessagesCacheColumns(db *sql.DB) error {
 		{"first_step_context_tokens", `INTEGER NOT NULL DEFAULT 0`},
 		{"cache_hit_rate", `REAL NOT NULL DEFAULT -1`},
 		{"rotation_json", `TEXT NOT NULL DEFAULT ''`},
+		{"reply_to_json", `TEXT NOT NULL DEFAULT ''`},
 	}
 	for _, col := range cols {
 		if existing[col.name] {
@@ -2232,6 +2234,7 @@ func scanMessageRow(scanner interface{ Scan(...any) error }) (ChatMessage, error
 	var toolsJSON string
 	var cacheHitRate float64
 	var rotationJSON string
+	var replyToJSON string
 	var steeredInt int
 	err := scanner.Scan(
 		&m.ID,
@@ -2256,6 +2259,7 @@ func scanMessageRow(scanner interface{ Scan(...any) error }) (ChatMessage, error
 		&m.FirstStepContextTokens,
 		&cacheHitRate,
 		&rotationJSON,
+		&replyToJSON,
 		&m.ClientMsgID,
 		&m.OriginHost,
 		&steeredInt,
@@ -2275,7 +2279,23 @@ func scanMessageRow(scanner interface{ Scan(...any) error }) (ChatMessage, error
 		m.CacheHitRate = &v
 	}
 	m.Rotation = decodeRotationJSON(rotationJSON)
+	m.ReplyTo = decodeReplyToJSON(replyToJSON)
 	return m, nil
+}
+
+func decodeReplyToJSON(raw string) *MessageReplyTo {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || raw == "null" || raw == "{}" {
+		return nil
+	}
+	var out MessageReplyTo
+	if err := json.Unmarshal([]byte(raw), &out); err != nil {
+		return nil
+	}
+	if strings.TrimSpace(out.MessageID) == "" {
+		return nil
+	}
+	return &out
 }
 
 func decodeRotationJSON(raw string) *ContextRotationRecord {

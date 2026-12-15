@@ -115,34 +115,43 @@ type ChatCard struct {
 	ContinuePrompt   string            `json:"continuePrompt,omitempty"`
 }
 
+type MessageReplyTo struct {
+	MessageID  string `json:"messageId"`
+	Role       string `json:"role,omitempty"`
+	SenderName string `json:"senderName,omitempty"`
+	Excerpt    string `json:"excerpt,omitempty"`
+	Quote      string `json:"quote,omitempty"`
+}
+
 type ChatMessage struct {
-	ID               string                 `json:"id"`
-	BotID            string                 `json:"botId"`
-	Role             string                 `json:"role"`
-	From             string                 `json:"from,omitempty"`
-	To               string                 `json:"to,omitempty"`
-	Text             string                 `json:"text"`
-	Media            []MessageMedia         `json:"media,omitempty"`
-	Stage            *StageRef              `json:"stage,omitempty"`
-	Card             *ChatCard              `json:"card,omitempty"`
-	SessionID        string                 `json:"sessionId,omitempty"`
-	Turn             int                    `json:"turn,omitempty"`
-	Tools            []string               `json:"tools,omitempty"`
-	DurationMs       int64                  `json:"durationMs,omitempty"`
-	CostUSD          float64                `json:"costUsd,omitempty"`
-	InputTokens      int                    `json:"inputTokens,omitempty"`
-	OutputTokens     int                    `json:"outputTokens,omitempty"`
+	ID                     string                 `json:"id"`
+	BotID                  string                 `json:"botId"`
+	Role                   string                 `json:"role"`
+	From                   string                 `json:"from,omitempty"`
+	To                     string                 `json:"to,omitempty"`
+	Text                   string                 `json:"text"`
+	Media                  []MessageMedia         `json:"media,omitempty"`
+	Stage                  *StageRef              `json:"stage,omitempty"`
+	Card                   *ChatCard              `json:"card,omitempty"`
+	ReplyTo                *MessageReplyTo        `json:"replyTo,omitempty"`
+	SessionID              string                 `json:"sessionId,omitempty"`
+	Turn                   int                    `json:"turn,omitempty"`
+	Tools                  []string               `json:"tools,omitempty"`
+	DurationMs             int64                  `json:"durationMs,omitempty"`
+	CostUSD                float64                `json:"costUsd,omitempty"`
+	InputTokens            int                    `json:"inputTokens,omitempty"`
+	OutputTokens           int                    `json:"outputTokens,omitempty"`
 	CacheReadTokens        int                    `json:"cacheReadTokens,omitempty"`
 	CacheWriteTokens       int                    `json:"cacheWriteTokens,omitempty"`
 	ContextTokens          int                    `json:"contextTokens,omitempty"`
 	FirstStepContextTokens int                    `json:"firstStepContextTokens,omitempty"`
 	CacheHitRate           *float64               `json:"cacheHitRate,omitempty"`
-	Rotation         *ContextRotationRecord `json:"rotation,omitempty"`
-	ClientMsgID      string                 `json:"clientMsgId,omitempty"`
-	OriginHost       string                 `json:"originHost,omitempty"`
-	Steered          bool                   `json:"steered,omitempty"`
-	BotReadAt        string                 `json:"botReadAt,omitempty"`
-	CreatedAt        string                 `json:"createdAt"`
+	Rotation               *ContextRotationRecord `json:"rotation,omitempty"`
+	ClientMsgID            string                 `json:"clientMsgId,omitempty"`
+	OriginHost             string                 `json:"originHost,omitempty"`
+	Steered                bool                   `json:"steered,omitempty"`
+	BotReadAt              string                 `json:"botReadAt,omitempty"`
+	CreatedAt              string                 `json:"createdAt"`
 }
 
 type MessageStore struct {

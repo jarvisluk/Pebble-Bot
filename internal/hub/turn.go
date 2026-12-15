@@ -1858,6 +1858,9 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 		if strings.TrimSpace(rec.overridePrompt) != "" {
 			promptForModel = rec.overridePrompt
 		}
+		if !isSlashCmd && !isAutoCompact && opts.ReplyTo != nil {
+			promptForModel = h.formatPromptWithReplyTo(bot.ID, promptForModel, opts.ReplyTo)
+		}
 		var effectivePrompt string
 		switch handoffKind {
 		case handoffDelta:

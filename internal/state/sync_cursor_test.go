@@ -208,6 +208,12 @@ func TestSyncMessageClientMsgIDOriginHostAndRandomIDs(t *testing.T) {
 		Text:        "deploy build",
 		ClientMsgID: "cli-req-99",
 		OriginHost:  "host-macbook",
+		ReplyTo: &MessageReplyTo{
+			MessageID: "msg_target_1",
+			Role:      "assistant",
+			Excerpt:   "previous reply",
+			Quote:     "quoted span",
+		},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -220,8 +226,8 @@ func TestSyncMessageClientMsgIDOriginHostAndRandomIDs(t *testing.T) {
 	if err != nil || len(exported) != 1 {
 		t.Fatalf("ExportMessagesSince: len=%d err=%v", len(exported), err)
 	}
-	if exported[0].ClientMsgID != "cli-req-99" || exported[0].OriginHost != "host-macbook" {
-		t.Fatalf("expected client_msg_id and origin_host exported, got %+v", exported[0])
+	if exported[0].ClientMsgID != "cli-req-99" || exported[0].OriginHost != "host-macbook" || !strings.Contains(exported[0].ReplyToJSON, "msg_target_1") {
+		t.Fatalf("expected client_msg_id, origin_host, and reply_to_json exported, got %+v", exported[0])
 	}
 
 	ins, err := s2.ImportMessages(exported)
@@ -235,6 +241,9 @@ func TestSyncMessageClientMsgIDOriginHostAndRandomIDs(t *testing.T) {
 	listed, err := s2.ListMessages("dev", 10)
 	if err != nil || len(listed) != 1 || listed[0].ClientMsgID != "cli-req-99" || listed[0].OriginHost != "host-macbook" {
 		t.Fatalf("ListMessages lost client_msg_id/origin_host: %+v err=%v", listed, err)
+	}
+	if listed[0].ReplyTo == nil || listed[0].ReplyTo.MessageID != "msg_target_1" || listed[0].ReplyTo.Quote != "quoted span" {
+		t.Fatalf("ListMessages lost replyTo: %+v", listed[0].ReplyTo)
 	}
 
 	rr, err := s1.RecordRoutineRun(RoutineRun{BotID: "dev", RoutineID: "r1"})

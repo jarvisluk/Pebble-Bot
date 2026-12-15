@@ -4,6 +4,7 @@ import type {
   BotDetail,
   BotStatus,
   ChatMessage,
+  MessageReplyTo,
   PendingApproval,
   PendingQuestion,
   PendingSecretRequest,
@@ -299,7 +300,12 @@ export function useHubActions(opts: UseHubActionsOpts) {
   );
 
   const handleSendMessage = useCallback(
-    async (text: string, mediaIds?: string[], mode?: 'steer' | 'queue'): Promise<boolean> => {
+    async (
+      text: string,
+      mediaIds?: string[],
+      mode?: 'steer' | 'queue',
+      replyTo?: MessageReplyTo | null
+    ): Promise<boolean> => {
       const targetBotId = activeBotIdRef.current;
       if (!targetBotId) return false;
       const pushLocal = (from: string, msgText: string) => {
@@ -321,6 +327,9 @@ export function useHubActions(opts: UseHubActionsOpts) {
         }
         if (mode) {
           body.mode = mode;
+        }
+        if (replyTo && replyTo.messageId) {
+          body.replyTo = replyTo;
         }
         const data = await api<{ text?: string; appliedMode?: string }>(
           `/api/bots/${encodeURIComponent(targetBotId)}/message`,
