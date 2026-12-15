@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -18,8 +19,77 @@ type agyACPProc struct {
 	binary    string
 	skipPerms bool
 	agent     string
+	geminiDir string
 	tempDir   string
 	cleanOnce sync.Once
+}
+
+func collectAgyACPLogTail(geminiDir string) string {
+	dir := strings.TrimSpace(geminiDir)
+	if dir == "" {
+		return ""
+	}
+	appDir := filepath.Join(dir, agyAppDataDir)
+	var parts []string
+	if tail := readNewestFileTail(filepath.Join(appDir, "log"), "acp-server-*.log", 16, 1200); tail != "" {
+		parts = append(parts, "log="+tail)
+	}
+	if crash := readNewestFileTail(filepath.Join(appDir, "crashes"), "*.log", 8, 400); crash != "" {
+		parts = append(parts, "crash="+crash)
+	}
+	return strings.Join(parts, " ; ")
+}
+
+func readNewestFileTail(dir, pattern string, maxLines, maxBytes int) string {
+	matches, err := filepath.Glob(filepath.Join(dir, pattern))
+	if err != nil || len(matches) == 0 {
+		return ""
+	}
+	var (
+		newestPath string
+		newestMod  time.Time
+	)
+	for _, p := range matches {
+		st, statErr := os.Stat(p)
+		if statErr != nil || st.IsDir() {
+			continue
+		}
+		if newestPath == "" || st.ModTime().After(newestMod) {
+			newestPath = p
+			newestMod = st.ModTime()
+		}
+	}
+	if newestPath == "" {
+		return ""
+	}
+	raw, err := os.ReadFile(newestPath)
+	if err != nil || len(raw) == 0 {
+		return ""
+	}
+	const maxReadWindow = 16 * 1024
+	if len(raw) > maxReadWindow {
+		raw = raw[len(raw)-maxReadWindow:]
+	}
+	lines := strings.Split(string(raw), "\n")
+	kept := make([]string, 0, maxLines)
+	for i := len(lines) - 1; i >= 0 && len(kept) < maxLines; i-- {
+		line := strings.TrimSpace(lines[i])
+		if line == "" {
+			continue
+		}
+		kept = append(kept, line)
+	}
+	if len(kept) == 0 {
+		return ""
+	}
+	for i, j := 0, len(kept)-1; i < j; i, j = i+1, j-1 {
+		kept[i], kept[j] = kept[j], kept[i]
+	}
+	joined := filepath.Base(newestPath) + ": " + strings.Join(kept, " | ")
+	if maxBytes > 0 && len(joined) > maxBytes {
+		joined = filepath.Base(newestPath) + ": ..." + joined[len(joined)-maxBytes:]
+	}
+	return joined
 }
 
 func (p *agyACPProc) kill() {
@@ -103,6 +173,7 @@ func (h *AgyHarness) startACPProc(ctx context.Context, bin string, opts RunOptio
 		binary:    bin,
 		skipPerms: skipPerms,
 		agent:     agent,
+		geminiDir: iso.dir,
 		tempDir:   iso.tempDir,
 	}
 	ap.envDigest = poolEnvDigest(opts)
@@ -300,11 +371,22 @@ func (h *AgyHarness) runACPTurn(ctx context.Context, bin string, opts RunOptions
 	promptOut, err := p.runPromptWithSteer(ctx, acpPromptBlocksWithAgentCaps(opts, caps, p.agentCaps), acc, steerCh, caps)
 	if err != nil {
 		partial := acc.partialResult(bot.ID, p.sessionID)
+		if ctx.Err() != nil {
+			reason := "interrupted"
+			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				reason = "timeout"
+			}
+			logACPPromptDiagnostic(p.logPrefix, reason, bot.ID, p.sessionID, started, acc, p.stderrDetail(), collectAgyACPLogTail(p.geminiDir))
+		}
 		dropProc()
 		if ctx.Err() != nil {
 			return partial, false, ctxErr(ctx, bot.ID, bot.TimeoutSec)
 		}
 		return partial, false, fmt.Errorf("agy failed for bot %q: %w", bot.ID, err)
+	}
+	if promptOut.StopReason == acpStopReasonSilentSettle {
+		logACPPromptDiagnostic(p.logPrefix, acpStopReasonSilentSettle, bot.ID, p.sessionID, started, acc, p.stderrDetail(), collectAgyACPLogTail(p.geminiDir))
+		dropProc()
 	}
 	if promptOut.StopReason == "cancelled" {
 		return acc.partialResult(bot.ID, p.sessionID), false, ctxErr(ctx, bot.ID, bot.TimeoutSec)

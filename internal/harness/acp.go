@@ -2,6 +2,7 @@ package harness
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -506,11 +507,22 @@ func (h *ACPHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult,
 	promptOut, err := p.runPromptWithSteer(ctx, acpPromptBlocksWithAgentCaps(promptOpts, caps, p.agentCaps), acc, steerCh, caps)
 	if err != nil {
 		partial := acc.partialResult(bot.ID, p.sessionID)
+		if ctx.Err() != nil {
+			reason := "interrupted"
+			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				reason = "timeout"
+			}
+			logACPPromptDiagnostic(p.logPrefix, reason, bot.ID, p.sessionID, started, acc, p.stderrDetail(), "")
+		}
 		dropProc()
 		if ctx.Err() != nil {
 			return partial, ctxErr(ctx, bot.ID, bot.TimeoutSec)
 		}
 		return partial, fmt.Errorf("%s failed for bot %q: %w", h.opts.Kind, bot.ID, err)
+	}
+	if promptOut.StopReason == acpStopReasonSilentSettle {
+		logACPPromptDiagnostic(p.logPrefix, acpStopReasonSilentSettle, bot.ID, p.sessionID, started, acc, p.stderrDetail(), "")
+		dropProc()
 	}
 
 	text := acc.text()
