@@ -633,6 +633,13 @@ func (s *Server) executeManagedRun(run *managedRun, runner harness.Harness, opts
 			run.mu.Unlock()
 			run.signal()
 		},
+		OnSteerConsumed: func() {
+			chunkBatcher.Flush()
+			run.mu.Lock()
+			run.appendEventLocked(Frame{Kind: FrameSteerConsumed})
+			run.mu.Unlock()
+			run.signal()
+		},
 		OnQuestion: onQuestion, OnPermission: onPermission,
 	}
 	res, err := runner.RunTurn(turnCtx, hOpts)

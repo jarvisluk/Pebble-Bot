@@ -450,6 +450,7 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 	}
 	defer cancelAllPerms()
 	var planTracker claudePlanTracker
+	var steerTracker steerReadTracker
 	steerCh := opts.SteerCh
 	zzSet(opts.isTextOnly() || IsCompactCommand(opts.Prompt), &steerCh, nil)
 	for {
@@ -493,6 +494,9 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 				continue
 			}
 			sendErr := p.send(buildClaudeUserMessage(req.Prompt, req.Attachments, caps))
+			if sendErr == nil {
+				steerTracker.begin(nil, curStreamMsgID)
+			}
 			zzSet(sendErr == nil && (len(texts) > 0 || streamedTextBuf.Len() > 0), &needTextBreak, true)
 			if req.ResultCh != nil {
 				select {
@@ -643,12 +647,15 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 				case "message_start":
 					if se.Message != nil {
 						nextID := strings.TrimSpace(se.Message.ID)
+						steerTracker.onAgentActivity(nextID, opts.OnSteerConsumed)
 						zzSet(nextID != "" && curStreamMsgID != "" && nextID != curStreamMsgID && (len(texts) > 0 || streamedTextBuf.Len() > 0), &needTextBreak, true)
 						curStreamMsgID = nextID
 						if m := strings.TrimSpace(se.Message.Model); m != "" {
 							runtimeModel, partial.Model = m, m
 						}
 					}
+				case "message_stop":
+					steerTracker.markStepBoundary()
 				case "content_block_start":
 					if se.ContentBlock == nil {
 						continue
@@ -656,6 +663,7 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 					switch se.ContentBlock.Type {
 					case "text":
 						if se.ContentBlock.Text != "" {
+							steerTracker.onAgentActivity(curStreamMsgID, opts.OnSteerConsumed)
 							if needTextBreak {
 								if needTextBreak = false; opts.OnTextBreak != nil {
 									opts.OnTextBreak()
@@ -672,11 +680,15 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 							}
 						}
 					case "thinking":
-						if se.ContentBlock.Thinking != "" && opts.OnThought != nil {
-							opts.OnThought(se.ContentBlock.Thinking)
+						if se.ContentBlock.Thinking != "" {
+							steerTracker.onAgentActivity(curStreamMsgID, opts.OnSteerConsumed)
+							if opts.OnThought != nil {
+								opts.OnThought(se.ContentBlock.Thinking)
+							}
 						}
 					case "tool_use":
 						sawToolUse = true
+						steerTracker.onAgentActivity(curStreamMsgID, opts.OnSteerConsumed)
 						name := strings.TrimSpace(se.ContentBlock.Name)
 						if name == "" {
 							continue
@@ -695,6 +707,7 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 					}
 				case "content_block_delta":
 					if se.Delta != nil && se.Delta.Type == "text_delta" && se.Delta.Text != "" {
+						steerTracker.onAgentActivity(curStreamMsgID, opts.OnSteerConsumed)
 						if needTextBreak {
 							if needTextBreak = false; opts.OnTextBreak != nil {
 								opts.OnTextBreak()
@@ -710,10 +723,29 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 							opts.OnText(se.Delta.Text)
 						}
 					} else if se.Delta != nil && se.Delta.Type == "thinking_delta" && se.Delta.Thinking != "" {
+						steerTracker.onAgentActivity(curStreamMsgID, opts.OnSteerConsumed)
 						if opts.OnThought != nil {
 							opts.OnThought(se.Delta.Thinking)
 						}
 					}
+				}
+			case "user":
+				if strings.TrimSpace(evt.ParentToolUseID) != "" || evt.IsSidechain {
+					continue
+				}
+				isUserEcho := false
+				if evt.Message != nil {
+					for _, c := range evt.Message.Content {
+						if c.Type == "text" && strings.TrimSpace(c.Text) != "" {
+							isUserEcho = true
+							break
+						}
+					}
+				}
+				if isUserEcho {
+					steerTracker.confirmConsumed(opts.OnSteerConsumed)
+				} else {
+					steerTracker.markStepBoundary()
 				}
 			case "assistant":
 				if evt.Message == nil {
@@ -722,6 +754,7 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 				if strings.TrimSpace(evt.ParentToolUseID) != "" || evt.IsSidechain {
 					continue
 				}
+				steerTracker.onAgentActivity(evt.Message.ID, opts.OnSteerConsumed)
 				if m := strings.TrimSpace(evt.Message.Model); m != "" {
 					runtimeModel, partial.Model = m, m
 				}
@@ -782,6 +815,7 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 						}
 					}
 				}
+				steerTracker.markStepBoundary()
 			case "result":
 				if evt.IsError {
 					cancelAllPerms()

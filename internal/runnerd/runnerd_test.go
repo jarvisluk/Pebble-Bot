@@ -275,6 +275,9 @@ func TestHighFrequencyTokenStreamingCoalescing(t *testing.T) {
 			opts.OnToolUse("read")
 			opts.OnThought("t1")
 			opts.OnThought("t2")
+			if opts.OnSteerConsumed != nil {
+				opts.OnSteerConsumed()
+			}
 			opts.OnText("end")
 			return &harness.TurnResult{Text: "ok"}, nil
 		},
@@ -284,7 +287,7 @@ func TestHighFrequencyTokenStreamingCoalescing(t *testing.T) {
 	meta := srv.Meta()
 	c := NewClient(ClientOptions{StateDir: stateDir, MetaOverride: &meta})
 	var gotText, gotThought strings.Builder
-	var textCalls, toolCalls int
+	var textCalls, toolCalls, steerConsumedCalls int
 	res, err := c.StartRun(context.Background(), nil, StartRunRequest{RunID: "run-burst", OwnerKind: "bot", OwnerID: "forge", HarnessKind: "fake", Options: SerializableRunOptions{Bot: config.BotConfig{ID: "forge", Harness: "fake"}, Prompt: "burst"}}, RunCallbacks{
 		OnText: func(chunk string) {
 			textCalls++
@@ -296,13 +299,14 @@ func TestHighFrequencyTokenStreamingCoalescing(t *testing.T) {
 				toolCalls++
 			}
 		},
+		OnSteerConsumed: func() { steerConsumedCalls++ },
 	})
 	tbFailIf(t, err != nil || res == nil || res.Text != "ok", "StartRun burst failed: res=%+v err=%v", res, err)
 	if want := strings.Repeat("ab", tokenCount) + "end"; gotText.String() != want {
 		t.Fatalf("streamed text length=%d, want %d", gotText.Len(), len(want))
 	}
-	if gotThought.String() != "t1t2" || toolCalls != 1 {
-		t.Fatalf("unexpected thought=%q toolCalls=%d", gotThought.String(), toolCalls)
+	if gotThought.String() != "t1t2" || toolCalls != 1 || steerConsumedCalls != 1 {
+		t.Fatalf("unexpected thought=%q toolCalls=%d steerConsumedCalls=%d", gotThought.String(), toolCalls, steerConsumedCalls)
 	}
 	tbFailIf(t, textCalls >= tokenCount/4, "expected token batching to reduce IPC frames, got %d callbacks for %d tokens", textCalls, tokenCount)
 }

@@ -224,6 +224,7 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 	var lastStepText string
 	var stepSealed, streamedText, needTextBreak bool
 	var usage Usage
+	var steerTracker steerReadTracker
 	sawTurnActivity, sawToolUse := false, false
 	finalText := func() string {
 		if cur := strings.TrimSpace(strings.Join(texts, "\n")); cur != "" {
@@ -342,6 +343,7 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 			sawTurnActivity = true
 			h.clearPendingInterrupt(sid)
 			if d.Delta != "" {
+				steerTracker.onAgentActivity("", opts.OnSteerConsumed)
 				if streamedText = true; needTextBreak {
 					if needTextBreak = false; opts.OnTextBreak != nil {
 						opts.OnTextBreak()
@@ -354,12 +356,16 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 		case "session.reasoning.delta":
 			sawTurnActivity = true
 			h.clearPendingInterrupt(sid)
-			if opts.OnThought != nil && d.Delta != "" {
-				opts.OnThought(d.Delta)
+			if d.Delta != "" {
+				steerTracker.onAgentActivity("", opts.OnSteerConsumed)
+				if opts.OnThought != nil {
+					opts.OnThought(d.Delta)
+				}
 			}
 		case "session.text.ended":
 			sawTurnActivity = true
 			h.clearPendingInterrupt(sid)
+			steerTracker.markStepBoundary()
 			if t := strings.TrimSpace(d.Text); t != "" {
 				if stepSealed {
 					texts, stepSealed = nil, false
@@ -369,6 +375,7 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 		case "session.tool.input.started":
 			sawTurnActivity, sawToolUse = true, true
 			h.clearPendingInterrupt(sid)
+			steerTracker.onAgentActivity("", opts.OnSteerConsumed)
 			markStepBoundary()
 			if name := strings.TrimSpace(d.Name); name != "" {
 				tools = append(tools, name)
@@ -377,6 +384,10 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 			if opts.OnToolUse != nil {
 				opts.OnToolUse(d.Name)
 			}
+		case "session.tool.output", "session.tool.completed", "session.tool.failed":
+			sawTurnActivity = true
+			h.clearPendingInterrupt(sid)
+			steerTracker.markToolClosed("")
 		case "todo.updated", "session.todo.updated":
 			sawTurnActivity = true
 			emitOpenCodeTodos(d.Todos, opts.OnPlan)
@@ -384,6 +395,7 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 			sawTurnActivity = true
 			h.clearPendingInterrupt(sid)
 			markStepBoundary()
+			steerTracker.markStepBoundary()
 			usage.CostUSD += d.Cost
 			if d.ContextWindow > 0 {
 				usage.ContextWindowTokens = d.ContextWindow
@@ -688,6 +700,7 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 			_, _, steerErr := api.doRaw(sctx, http.MethodPost, "/api/session/"+sid+"/prompt", steerBody)
 			scancel()
 			if steerErr == nil {
+				steerTracker.begin(nil, "")
 				markStepBoundary()
 				zzSet(streamedText || len(texts) > 0 || lastStepText != "", &needTextBreak, true)
 			}

@@ -380,6 +380,7 @@ func (h *Hub) enqueueOrSteerBot(ctx context.Context, botID, prompt string, opts 
 			if steered, sessID, turnNum, _ := lane.steer.trySteer(ctx, steerPrompt, atts); steered {
 				steeredOpts := opts
 				steeredOpts.steered = true
+				checkpointed := h.checkpointLiveTurnForSteer(lane, botID, sessID, turnNum, h.now())
 				userMsg, _, internalWakeup := h.persistUserMessageForTurn(botID, laneBot, prompt, media, steeredOpts, sessID, turnNum)
 				if !internalWakeup && userMsg.ID != "" {
 					lane.addPendingSteerRead(userMsg.ID)
@@ -387,9 +388,12 @@ func (h *Hub) enqueueOrSteerBot(ctx context.Context, botID, prompt string, opts 
 				if isUserDirectSource(steeredOpts) {
 					lane.turnSteeredByUser.Store(true)
 					lane.turnSentAfterUserSteer.Store(0)
-					if h.ensureLiveTurn(lane, sessID, turnNum, h.now()) {
+					ensured := h.ensureLiveTurn(lane, sessID, turnNum, h.now())
+					if checkpointed || ensured {
 						h.emitStatus(lane)
 					}
+				} else if checkpointed {
+					h.emitStatus(lane)
 				}
 				h.broadcast(Event{Type: "turn_steered", BotID: botID, Payload: map[string]any{"botId": botID, "messageId": userMsg.ID, "sessionId": sessID, "turn": turnNum, "text": userMsg.Text}})
 				return lane, nil, SendReceipt{MessageID: userMsg.ID, AppliedMode: AppliedDeliverySteered}, nil
@@ -647,6 +651,7 @@ func (h *Hub) SteerBotQueueItem(ctx context.Context, botID string, itemID int64)
 		}
 		steeredOpts := target.job.opts
 		steeredOpts.steered = true
+		_ = h.checkpointLiveTurnForSteer(lane, botID, sessID, turnNum, h.now())
 		userMsg, _, internalWakeup := h.persistUserMessageForTurn(botID, laneBot, target.job.prompt, target.media, steeredOpts, sessID, turnNum)
 		if !internalWakeup && userMsg.ID != "" {
 			lane.addPendingSteerRead(userMsg.ID)

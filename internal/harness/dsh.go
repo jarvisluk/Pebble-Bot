@@ -928,6 +928,7 @@ func (h *DshHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult,
 					pendingIDs[steerID] = true
 					latestID = steerID
 					acc.markBoundary()
+					acc.beginSteerWait()
 					if isV2 {
 						acc.v2Settled = false
 					}
@@ -961,6 +962,7 @@ func (h *DshHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult,
 					partial.Tools = acc.tools
 					return partial, fmt.Errorf("dsh failed for bot %q: %w", bot.ID, r.Err)
 				}
+				acc.steerTracker.markPriorPromptCompleted()
 				continue
 			}
 			pr := parseACPPromptResult(r.Result)
@@ -969,6 +971,8 @@ func (h *DshHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult,
 				stopSettle()
 				if r.ID == latestID || len(pendingIDs) == 0 {
 					combined.StopReason = pr.StopReason
+				} else {
+					acc.steerTracker.markPriorPromptCompleted()
 				}
 			} else {
 				refreshSettle()

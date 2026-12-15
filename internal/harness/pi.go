@@ -665,6 +665,8 @@ func (h *PiHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, 
 	var streamedText, needTextBreak bool
 	var usage Usage
 	var lastErr string
+	var openToolCount int
+	var steerTracker steerReadTracker
 	interrupted := false
 	var abortDeadline <-chan time.Time
 	var formMu sync.Mutex
@@ -770,6 +772,11 @@ func (h *PiHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, 
 					delete(pendingSteers, evt.ID)
 					if ch != nil {
 						if evt.Success {
+							var openIDs []string
+							for i := 0; i < openToolCount; i++ {
+								openIDs = append(openIDs, fmt.Sprintf("t%d", i))
+							}
+							steerTracker.begin(openIDs, "")
 							select {
 							case ch <- nil:
 							default:
@@ -786,10 +793,16 @@ func (h *PiHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, 
 						}
 					}
 				}
+			case "message_start":
+				var m piEventMessage
+				if len(evt.Message) > 0 && json.Unmarshal(evt.Message, &m) == nil && m.Role == "user" {
+					steerTracker.confirmConsumed(opts.OnSteerConsumed)
+				}
 			case "message_update":
 				if evt.AME != nil && evt.AME.Delta != "" {
 					switch evt.AME.Type {
 					case "text_delta":
+						steerTracker.onAgentActivity("", opts.OnSteerConsumed)
 						if streamedText = true; needTextBreak {
 							if needTextBreak = false; opts.OnTextBreak != nil {
 								opts.OnTextBreak()
@@ -799,12 +812,15 @@ func (h *PiHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, 
 							opts.OnText(evt.AME.Delta)
 						}
 					case "thinking_delta", "reasoning_delta":
+						steerTracker.onAgentActivity("", opts.OnSteerConsumed)
 						if opts.OnThought != nil {
 							opts.OnThought(evt.AME.Delta)
 						}
 					}
 				}
 			case "tool_execution_start":
+				steerTracker.onAgentActivity("", opts.OnSteerConsumed)
+				openToolCount++
 				if len(texts) > 0 || streamedText {
 					needTextBreak = true
 				}
@@ -813,6 +829,13 @@ func (h *PiHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, 
 				}
 				if opts.OnToolUse != nil {
 					opts.OnToolUse(evt.ToolName)
+				}
+			case "tool_execution_end":
+				if openToolCount > 0 {
+					openToolCount--
+				}
+				if openToolCount == 0 {
+					steerTracker.markToolClosed("")
 				}
 			case "plan_update", "todo_update":
 				emitPiPlan(evt, opts.OnPlan)
@@ -828,9 +851,17 @@ func (h *PiHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, 
 				}
 			case "message_end":
 				var m piEventMessage
-				if len(evt.Message) == 0 || json.Unmarshal(evt.Message, &m) != nil || m.Role != "assistant" {
+				if len(evt.Message) == 0 || json.Unmarshal(evt.Message, &m) != nil {
 					continue
 				}
+				if m.Role == "user" {
+					steerTracker.confirmConsumed(opts.OnSteerConsumed)
+					continue
+				}
+				if m.Role != "assistant" {
+					continue
+				}
+				steerTracker.markStepBoundary()
 				if t := strings.TrimSpace(piText(m.Content)); t != "" {
 					texts, needTextBreak = append(texts, t), true
 				}

@@ -53,6 +53,8 @@ type LiveTurnStatus struct {
 	pendingSegments                                                                  []LiveTurnSegment
 	lastSentInterimSeq                                                               int64
 	lastSentInterimKind, lastSentInterimText                                         string
+	hadSteerCheckpoint                                                               bool
+	steerEpoch                                                                       int
 }
 
 func (l *LiveTurnStatus) syncThoughtLocked() {
@@ -87,7 +89,7 @@ func (l *LiveTurnStatus) clone() *LiveTurnStatus {
 	}
 	l.syncThoughtLocked()
 	l.syncTextLocked()
-	cp := LiveTurnStatus{TurnID: l.TurnID, SessionID: l.SessionID, Turn: l.Turn, StartedAt: l.StartedAt, ToolCount: l.ToolCount, LastTool: l.LastTool, Text: l.Text, SegmentSeq: l.SegmentSeq, InterimKind: l.InterimKind, InterimText: l.InterimText, nextSeq: l.nextSeq, needNewline: l.needNewline, proseSealed: l.proseSealed, thoughtSealed: l.thoughtSealed, sawTool: l.sawTool, hasStreamedProse: l.hasStreamedProse, activeProse: l.activeProse, activeProseFull: l.activeProseFull, lastSubstantiveProseFull: l.lastSubstantiveProseFull, lastSubstantiveProseSeq: l.lastSubstantiveProseSeq}
+	cp := LiveTurnStatus{TurnID: l.TurnID, SessionID: l.SessionID, Turn: l.Turn, StartedAt: l.StartedAt, ToolCount: l.ToolCount, LastTool: l.LastTool, Text: l.Text, SegmentSeq: l.SegmentSeq, InterimKind: l.InterimKind, InterimText: l.InterimText, nextSeq: l.nextSeq, needNewline: l.needNewline, proseSealed: l.proseSealed, thoughtSealed: l.thoughtSealed, sawTool: l.sawTool, hasStreamedProse: l.hasStreamedProse, activeProse: l.activeProse, activeProseFull: l.activeProseFull, lastSubstantiveProseFull: l.lastSubstantiveProseFull, lastSubstantiveProseSeq: l.lastSubstantiveProseSeq, hadSteerCheckpoint: l.hadSteerCheckpoint, steerEpoch: l.steerEpoch}
 	if l.Steps != nil {
 		cp.Steps = append([]LiveTurnStep(nil), l.Steps...)
 	}
@@ -148,6 +150,73 @@ func (l *LiveTurnStatus) finalizeTurnTexts(fallbackText string) (finalText, proc
 		addTrace(interim)
 	}
 	return finalText, strings.Join(traceParts, "\n\n")
+}
+func (l *LiveTurnStatus) extractCheckpointTrace() string {
+	if l == nil {
+		return ""
+	}
+	var traceParts []string
+	seen := make(map[string]bool)
+	addTrace := func(s string) {
+		t := strings.TrimSpace(s)
+		if t == "" || isNoReplyMarker(t) || seen[t] {
+			return
+		}
+		seen[t], traceParts = true, append(traceParts, t)
+	}
+	for _, seg := range l.Segments {
+		addTrace(seg.Text)
+	}
+	if l.InterimKind == "thought" {
+		addTrace(l.InterimText)
+	} else if cur := strings.TrimSpace(l.activeProseFull); cur != "" {
+		addTrace(cur)
+	} else {
+		addTrace(l.InterimText)
+	}
+	return strings.Join(traceParts, "\n\n")
+}
+func (h *Hub) checkpointLiveTurnForSteer(lane *botLane, botID, sessionID string, turnNum int, now time.Time) bool {
+	if lane == nil {
+		return false
+	}
+	lane.liveMu.Lock()
+	if lane.live == nil {
+		lane.liveMu.Unlock()
+		return false
+	}
+	lane.liveChunk, lane.liveChunkDirty = nil, false
+	lane.stopLiveTimerLocked()
+	snap := lane.live.clone()
+	tools := append([]string(nil), snap.Tools...)
+	trace := snap.extractCheckpointTrace()
+	hasContent := len(tools) > 0 || trace != ""
+	nextEpoch := snap.steerEpoch + 1
+	nowMs := now.UnixMilli()
+	newTurnID := fmt.Sprintf("%s:%d:%d:s%d", sessionID, turnNum, nowMs, nextEpoch)
+	lane.live = &LiveTurnStatus{
+		TurnID:             newTurnID,
+		SessionID:          sessionID,
+		Turn:               turnNum,
+		StartedAt:          nowMs,
+		hadSteerCheckpoint: snap.hadSteerCheckpoint || hasContent,
+		steerEpoch:         nextEpoch,
+	}
+	lane.liveMu.Unlock()
+	if hasContent {
+		durMs := max(int64(0), nowMs-snap.StartedAt)
+		h.appendMessage(state.ChatMessage{
+			BotID:      botID,
+			SessionID:  sessionID,
+			Turn:       turnNum,
+			Role:       "agent_reply",
+			From:       "bot:" + botID,
+			Text:       trace,
+			Tools:      tools,
+			DurationMs: durMs,
+		})
+	}
+	return true
 }
 func (l *botLane) liveTurnSnapshot() *LiveTurnStatus {
 	l.liveMu.Lock()

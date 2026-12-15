@@ -167,7 +167,7 @@ func orderMessagesForDisplay(_ messages: [ChatMessage]) -> [ChatMessage] {
                 if (prev.role == "assistant" || prev.role == "stage" || prev.role == "card" || prev.role == "bot_out" || prev.role == "bot_in"),
                    prevTurn == mTurn,
                    prevSession == mSession { idx -= 1; continue }
-                if prev.role == "user", (mSession.isEmpty || prevSession.isEmpty || prevSession == mSession) { if prevTurn > mTurn && (mSession.isEmpty || prevSession == mSession) { idx -= 1; continue }; if (prevTurn == mTurn || prevTurn == 0) && hasEarlierSameTurn(before: idx - 1, turn: mTurn, session: mSession) { idx -= 1; continue } }
+                if prev.role == "user", (mSession.isEmpty || prevSession.isEmpty || prevSession == mSession) { if prev.steered == true { break }; if prevTurn > mTurn && (mSession.isEmpty || prevSession == mSession) { idx -= 1; continue }; if (prevTurn == mTurn || prevTurn == 0) && hasEarlierSameTurn(before: idx - 1, turn: mTurn, session: mSession) { idx -= 1; continue } }
                 break
             }
             out.insert(m, at: idx)

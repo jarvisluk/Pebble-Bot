@@ -127,9 +127,32 @@ type activeTaskRun struct {
 	activePauseGroup              *harness.TurnTimeoutPauseGroup
 	pendingTakeover               *desktop.TakeoverHandle
 	steer                         activeSteerHandle
+	pendingInitialEventSeqs       []int64
 	pendingSteerEventSeqs         []int64
 }
 
+func (r *activeTaskRun) addPendingInitialEvent(seq int64) {
+	if r == nil || seq <= 0 {
+		return
+	}
+	r.mu.Lock()
+	r.pendingInitialEventSeqs = append(r.pendingInitialEventSeqs, seq)
+	r.mu.Unlock()
+}
+func (r *activeTaskRun) takePendingInitialEvents() []int64 {
+	if r == nil {
+		return nil
+	}
+	r.mu.Lock()
+	if len(r.pendingInitialEventSeqs) == 0 {
+		r.mu.Unlock()
+		return nil
+	}
+	out := r.pendingInitialEventSeqs
+	r.pendingInitialEventSeqs = nil
+	r.mu.Unlock()
+	return out
+}
 func (r *activeTaskRun) addPendingSteerEvent(seq int64) {
 	if r == nil || seq <= 0 {
 		return
@@ -152,20 +175,17 @@ func (r *activeTaskRun) takePendingSteerEvents() []int64 {
 	r.mu.Unlock()
 	return out
 }
-func (r *activeTaskRun) clearPendingSteerEvents() {
+func (r *activeTaskRun) clearPendingReads() {
 	if r == nil {
 		return
 	}
 	r.mu.Lock()
+	r.pendingInitialEventSeqs = nil
 	r.pendingSteerEventSeqs = nil
 	r.mu.Unlock()
 }
-func (h *Hub) markTaskSteeredRead(task *state.BotTask, run *activeTaskRun) {
-	if h == nil || task == nil || run == nil || h.store == nil {
-		return
-	}
-	seqs := run.takePendingSteerEvents()
-	if len(seqs) == 0 {
+func (h *Hub) markTaskEventsBotRead(task *state.BotTask, seqs []int64) {
+	if h == nil || task == nil || len(seqs) == 0 || h.store == nil {
 		return
 	}
 	readAt := h.now().UTC().Format(state.FixedWidthUTCFormat)
@@ -176,6 +196,25 @@ func (h *Hub) markTaskSteeredRead(task *state.BotTask, run *activeTaskRun) {
 	for _, ev := range updated {
 		h.broadcast(Event{Type: "task_event", BotID: ev.BotID, Payload: ev})
 	}
+}
+func (h *Hub) markTaskInitialRead(task *state.BotTask, run *activeTaskRun) {
+	if h == nil || task == nil || run == nil {
+		return
+	}
+	h.markTaskEventsBotRead(task, run.takePendingInitialEvents())
+}
+func (h *Hub) markTaskSteeredRead(task *state.BotTask, run *activeTaskRun) {
+	if h == nil || task == nil || run == nil {
+		return
+	}
+	h.markTaskEventsBotRead(task, run.takePendingSteerEvents())
+}
+func (h *Hub) markTaskAllPendingRead(task *state.BotTask, run *activeTaskRun) {
+	if h == nil || task == nil || run == nil {
+		return
+	}
+	seqs := append(run.takePendingInitialEvents(), run.takePendingSteerEvents()...)
+	h.markTaskEventsBotRead(task, seqs)
 }
 func (r *activeTaskRun) setLiveState(text string, tools []string) {
 	if r == nil {
@@ -3202,9 +3241,9 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 		activeRun := h.lookupTaskRun(task.ID)
 		if activeRun != nil {
 			steerAllowed := (task.Kind == state.TaskKindWorker || task.Kind == state.TaskKindDesktop) && !isSlashPrompt(prompt) && harness.SupportsSteer(runner)
-			activeRun.clearPendingSteerEvents()
+			activeRun.clearPendingReads()
 			for seq := range excludeEventSeqs {
-				activeRun.addPendingSteerEvent(seq)
+				activeRun.addPendingInitialEvent(seq)
 			}
 			taskSteerCh = activeRun.steer.begin(steerAllowed, sessionID, 0)
 			defer activeRun.steer.end()
@@ -3243,17 +3282,20 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 					Bot: bot, Prompt: effectivePrompt, Attachments: turnAttachments, SessionID: sessionID, Ephemeral: ephemeral, NoPool: true, SkipWorkspaceWrites: skipWorkspaceWrites, WorkspaceSandbox: bot.WorkspaceSandbox, ReadOnlyPaths: readOnlyPaths, PermissionMode: permMode, ConfigWorkspace: origWorkspace, SystemPromptAppend: sysPromptAppend, MCPCommand: mcpCmd, MCPEnv: mcpEnv, ExtraEnv: extraEnv, SteerCh: taskSteerCh,
 					OnText: func(chunk string) {
 						if chunk != "" {
-							h.markTaskSteeredRead(task, activeRun)
+							h.markTaskInitialRead(task, activeRun)
 							streamer.AppendText(chunk)
 						}
 						if req.OnText != nil {
 							req.OnText(chunk)
 						}
 					},
+					OnSteerConsumed: func() {
+						h.markTaskSteeredRead(task, activeRun)
+					},
 					OnQuestion: onQuestion, OnPermission: onPermission,
 					OnToolUse: func(toolName string) {
 						if toolName != "" {
-							h.markTaskSteeredRead(task, activeRun)
+							h.markTaskInitialRead(task, activeRun)
 							streamer.RecordTool(toolName)
 						}
 						if req.OnToolUse != nil {
@@ -3272,12 +3314,15 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 						progressTracker.onText(chunk)
 					}
 					if chunk != "" {
-						h.markTaskSteeredRead(task, activeRun)
+						h.markTaskInitialRead(task, activeRun)
 						streamer.AppendText(chunk)
 					}
 					if req.OnText != nil {
 						req.OnText(chunk)
 					}
+				},
+				OnSteerConsumed: func() {
+					h.markTaskSteeredRead(task, activeRun)
 				},
 				OnQuestion: onQuestion, OnPermission: onPermission,
 				OnToolUse: func(toolName string) {
@@ -3285,7 +3330,7 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 						progressTracker.onTool(toolName)
 					}
 					if toolName != "" {
-						h.markTaskSteeredRead(task, activeRun)
+						h.markTaskInitialRead(task, activeRun)
 						streamer.RecordTool(toolName)
 					}
 					if req.OnToolUse != nil {
@@ -3297,9 +3342,9 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 		if activeRun != nil {
 			activeRun.steer.end()
 			if err == nil {
-				h.markTaskSteeredRead(task, activeRun)
+				h.markTaskAllPendingRead(task, activeRun)
 			} else {
-				activeRun.clearPendingSteerEvents()
+				activeRun.clearPendingReads()
 			}
 		}
 		tools := streamer.Close()

@@ -179,6 +179,9 @@ func (h *CodexHarness) runAppServerTurn(ctx context.Context, bin string, opts Ru
 	var turnDone bool
 	var turnFailed string
 	var interrupted bool
+	var lastItemID string
+	openTools := make(map[string]bool)
+	var steerTracker steerReadTracker
 	onNotify := func(msg rpcMessage) {
 		switch msg.Method {
 		case "turn/started":
@@ -204,6 +207,10 @@ func (h *CodexHarness) runAppServerTurn(ctx context.Context, bin string, opts Ru
 				Delta    string `json:"delta"`
 			}
 			if json.Unmarshal(msg.Params, &d) == nil && d.Delta != "" && (d.ThreadID == "" || d.ThreadID == p.threadID) {
+				if id := strings.TrimSpace(d.ItemID); id != "" {
+					lastItemID = id
+				}
+				steerTracker.onAgentActivity(d.ItemID, opts.OnSteerConsumed)
 				if textTracker.appendChunk(d.ItemID, d.Delta) && opts.OnTextBreak != nil {
 					opts.OnTextBreak()
 				}
@@ -217,6 +224,7 @@ func (h *CodexHarness) runAppServerTurn(ctx context.Context, bin string, opts Ru
 				Delta    string `json:"delta"`
 			}
 			if json.Unmarshal(msg.Params, &d) == nil && d.Delta != "" && (d.ThreadID == "" || d.ThreadID == p.threadID) {
+				steerTracker.onAgentActivity("", opts.OnSteerConsumed)
 				if opts.OnThought != nil {
 					opts.OnThought(d.Delta)
 				}
@@ -258,23 +266,39 @@ func (h *CodexHarness) runAppServerTurn(ctx context.Context, bin string, opts Ru
 			var pld struct {
 				ThreadID string `json:"threadId"`
 				Item     *struct {
+					ID   string `json:"id"`
 					Type string `json:"type"`
 					Tool string `json:"tool"`
 				} `json:"item"`
 			}
 			if json.Unmarshal(msg.Params, &pld) == nil && pld.Item != nil && (pld.ThreadID == "" || pld.ThreadID == p.threadID) {
+				itemID := strings.TrimSpace(pld.Item.ID)
 				switch pld.Item.Type {
+				case "userMessage", "user_message":
+					steerTracker.confirmConsumed(opts.OnSteerConsumed)
 				case "commandExecution":
+					steerTracker.onAgentActivity("", opts.OnSteerConsumed)
+					if itemID != "" {
+						openTools[itemID] = true
+					}
 					textTracker.markBoundary()
 					if tools = append(tools, "shell"); opts.OnToolUse != nil {
 						opts.OnToolUse("shell")
 					}
 				case "fileChange":
+					steerTracker.onAgentActivity("", opts.OnSteerConsumed)
+					if itemID != "" {
+						openTools[itemID] = true
+					}
 					textTracker.markBoundary()
 					if tools = append(tools, "file_change"); opts.OnToolUse != nil {
 						opts.OnToolUse("file_change")
 					}
 				case "mcpToolCall":
+					steerTracker.onAgentActivity("", opts.OnSteerConsumed)
+					if itemID != "" {
+						openTools[itemID] = true
+					}
 					textTracker.markBoundary()
 					name := strings.TrimSpace(pld.Item.Tool)
 					if name == "" {
@@ -290,16 +314,23 @@ func (h *CodexHarness) runAppServerTurn(ctx context.Context, bin string, opts Ru
 				ThreadID string `json:"threadId"`
 				TurnID   string `json:"turnId"`
 				Item     *struct {
+					ID   string `json:"id"`
 					Type string `json:"type"`
 					Text string `json:"text"`
 				} `json:"item"`
 			}
 			if json.Unmarshal(msg.Params, &pld) == nil && pld.Item != nil && (pld.ThreadID == "" || pld.ThreadID == p.threadID) {
-				if pld.Item.Type == "agentMessage" {
+				switch pld.Item.Type {
+				case "agentMessage":
 					if t := strings.TrimSpace(pld.Item.Text); t != "" {
 						fallbackMsg = t
 						textTracker.markBoundary()
 					}
+					steerTracker.markStepBoundary()
+				case "commandExecution", "fileChange", "mcpToolCall":
+					itemID := strings.TrimSpace(pld.Item.ID)
+					delete(openTools, itemID)
+					steerTracker.markToolClosed(itemID)
 				}
 			}
 		case "thread/tokenUsage/updated":
@@ -323,6 +354,7 @@ func (h *CodexHarness) runAppServerTurn(ctx context.Context, bin string, opts Ru
 				} `json:"tokenUsage"`
 			}
 			if json.Unmarshal(msg.Params, &tu) == nil && tu.TokenUsage != nil && (tu.ThreadID == "" || tu.ThreadID == p.threadID) {
+				steerTracker.markStepBoundary()
 				if w := tu.TokenUsage.ModelContextWindow; w != nil && *w > 0 {
 					usage.ContextWindowTokens = *w
 				}
@@ -487,6 +519,13 @@ func (h *CodexHarness) runAppServerTurn(ctx context.Context, bin string, opts Ru
 			steerCtx, steerCancel := context.WithTimeout(ctx, 10*time.Second)
 			_, steerErr := p.call(steerCtx, "turn/steer", map[string]any{"threadId": p.threadID, "expectedTurnId": turnID, "input": buildCodexTurnInput(req.Prompt, req.Attachments, caps)}, onNotify)
 			steerCancel()
+			if steerErr == nil {
+				var openIDs []string
+				for id := range openTools {
+					openIDs = append(openIDs, id)
+				}
+				steerTracker.begin(openIDs, lastItemID)
+			}
 			if req.ResultCh != nil {
 				select {
 				case req.ResultCh <- steerErr:

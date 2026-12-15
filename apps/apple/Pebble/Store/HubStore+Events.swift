@@ -78,7 +78,7 @@ extension HubStore {
                 if steps.count > 200 { steps = Array(steps.suffix(200)) }; merged.steps = steps.isEmpty ? nil : steps; let curToolTotal = cur.toolCount ?? countToolCalls(cur.tools); let inToolTotal = incoming.toolCount ?? countToolCalls(incoming.tools); let bestCount = max(curToolTotal, inToolTotal, steps.count); merged.toolCount = bestCount > 0 ? bestCount : nil; if countToolCalls(incoming.tools) >= countToolCalls(cur.tools), let inTools = incoming.tools, !inTools.isEmpty { merged.tools = inTools } else if merged.tools == nil, let inTools = incoming.tools, !inTools.isEmpty { merged.tools = inTools }; if let latestStepTool = steps.last?.tool, !latestStepTool.isEmpty { merged.lastTool = latestStepTool } else if let lt = incoming.lastTool, !lt.isEmpty { merged.lastTool = lt }; let curText = cur.text ?? ""; let inText = incoming.text ?? ""
                 if inText.isEmpty { merged.text = curText.isEmpty ? nil : curText } else if curText.isEmpty || inText.count >= curText.count { merged.text = inText } else { merged.text = curText }; mergeInterimState(into: &merged, from: incoming); setLiveTurn(botId, merged)
                 return
-            } else { expandedLiveTurnIds.remove(liveTurnExpandKey(botId: botId, turnId: cur.turnId)) }
+            } else { expandedLiveTurnIds.remove(liveTurnExpandKey(botId: botId, turnId: cur.turnId)); if (incoming.lastTool ?? "").isEmpty { setBotTool(botId, nil) } }
         }
         var fresh = incoming; if (fresh.startedAt ?? 0) <= 0 { fresh.startedAt = Int64(Date().timeIntervalSince1970 * 1000) }
         if var steps = fresh.steps, !steps.isEmpty {
