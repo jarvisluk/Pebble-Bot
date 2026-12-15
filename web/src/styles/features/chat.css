@@ -917,6 +917,7 @@
 }
 .live-turn-summary { color: var(--text-2); }
 .live-turn-dot { width: 7px; height: 7px; border-radius: 50%; flex: none; background: var(--busy); animation: pulse 1.2s ease-in-out infinite; }
+.live-turn-av { width: 20px; height: 20px; flex: none; }
 .live-turn-text { min-width: 0; white-space: pre-wrap; word-break: break-word; overflow-wrap: anywhere; font-size: var(--fs-sm); color: var(--mute); }
 
 .live-drawer-steps {

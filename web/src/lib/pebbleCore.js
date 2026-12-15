@@ -189,6 +189,53 @@ export function pebbleParams(id) {
   return P;
 }
 
+export const PEBBLE_MOODS = ['think', 'read', 'write', 'run', 'reply', 'wait'];
+
+const MOOD_TOOL_WORDS = [
+  ['write', ['edit', 'write', 'patch', 'replace', 'insert', 'create', 'apply', 'notebook', 'rename', 'move', 'delete', 'remove']],
+  ['run', ['bash', 'shell', 'exec', 'command', 'terminal', 'run', 'process', 'script', 'test', 'build', 'install']],
+  ['read', ['read', 'view', 'cat', 'open', 'grep', 'search', 'find', 'glob', 'list', 'ls', 'fetch', 'web', 'browse', 'get', 'query', 'lookup', 'inspect', 'scan']],
+];
+
+export function pebbleMoodFor(tool, interimKind, waiting) {
+  if (waiting) return 'wait';
+  if (interimKind === 'prose') return 'reply';
+  const name = String(tool || '').toLowerCase();
+  if (!name) return 'think';
+  for (const [mood, words] of MOOD_TOOL_WORDS) {
+    if (words.some((w) => name.includes(w))) return mood;
+  }
+  return 'run';
+}
+
+function moodPose(P, t, mood) {
+  const s = Math.sin;
+  if (mood === 'think') {
+    return { lx: P.side * 5 + s(t * 0.8) * 1.5, ly: -4.5 + s(t * 1.1) * 0.6, bob: s(t * 1.2 + P.bob) * 0.6, rot: s(t * 0.7) * 4, eye: 0.92 };
+  }
+  if (mood === 'read') {
+    const ph = (t / 1.6) % 1;
+    const line = Math.floor(t / 1.6) % 3;
+    const lx = ph < 0.82 ? lerp(-6, 6, ph / 0.82) : lerp(6, -6, (ph - 0.82) / 0.18);
+    return { lx, ly: 1 + line * 1.4, bob: s(t * 1.2 + P.bob) * 0.4, rot: s(t * 0.6 + P.bob) * 1.5, eye: 0.95 };
+  }
+  if (mood === 'write') {
+    return { lx: s(t * 2.4) * 2.5, ly: 4.2, bob: -Math.abs(s(t * 6.5)) * 0.9, rot: s(t * 6.5) * 1.2, eye: 0.82 };
+  }
+  if (mood === 'run') {
+    return { lx: s(t * 2.2) * 3, ly: -1.5, bob: -Math.abs(s(t * 5.2)) * 2.6, rot: s(t * 5.2) * 2.5, eye: 0.78 };
+  }
+  if (mood === 'reply') {
+    return { lx: s(t * 1.3) * 1.5, ly: s(t * 3.2) * 1.2 - 0.5, bob: s(t * 3.2) * 0.8, rot: s(t * 1.6) * 2, eye: 1 };
+  }
+  if (mood === 'wait') {
+    const ph = (t / 2.2) % 1;
+    const hop = ph < 0.22 ? s((ph / 0.22) * Math.PI) : 0;
+    return { lx: 0, ly: -1 - hop * 1.5, bob: -hop * 3.2, rot: s(t * 0.6 + P.bob) * 1.5, eye: 1.08 };
+  }
+  return null;
+}
+
 function lookTarget(P, i) {
   const q = pebbleRandom((P.lookSeed ^ Math.imul(i + 1, 2654435761)) >>> 0);
   const r1 = q();
@@ -197,9 +244,10 @@ function lookTarget(P, i) {
   return [P.side * (3 + r1 * 6) - (r2 < 0.2 ? P.side * 8 : 0), -2 + r3 * 4];
 }
 
-export function pebbleFrame(P, t, busy, g = { k: 0, gx: 0, gy: 0, eye: 1 }, subBot = false) {
-  const breathe = 1 + 0.018 * Math.sin(t * P.breath * Math.PI * (busy ? 2.6 : 1));
-  const bobY = Math.sin(t * 1.2 + P.bob) * (busy ? 1.2 : 0.6);
+export function pebbleFrame(P, t, busy, g = { k: 0, gx: 0, gy: 0, eye: 1 }, subBot = false, mood = '') {
+  const pose = mood ? moodPose(P, t, mood) : null;
+  const breathe = 1 + 0.018 * Math.sin(t * P.breath * Math.PI * (busy || pose ? 2.6 : 1));
+  const bobY = pose ? pose.bob : Math.sin(t * 1.2 + P.bob) * (busy ? 1.2 : 0.6);
   const scale = (subBot ? 0.84 : 1) * breathe;
   const V = P.outline.map(([x, y]) => [50 + x * scale, 50 + bobY + y * scale]);
   const c = subBot ? Math.min(0.5, Math.max(0.4, P.corner)) : P.corner;
@@ -209,7 +257,10 @@ export function pebbleFrame(P, t, busy, g = { k: 0, gx: 0, gy: 0, eye: 1 }, subB
 
   let lx;
   let ly;
-  if (busy) {
+  if (pose) {
+    lx = pose.lx;
+    ly = pose.ly;
+  } else if (busy) {
     lx = Math.sin(t * 4.5) * 7;
     ly = -1;
   } else {
@@ -226,7 +277,7 @@ export function pebbleFrame(P, t, busy, g = { k: 0, gx: 0, gy: 0, eye: 1 }, subB
   ly = lerp(ly, g.gy, g.k) * (subBot ? 0.85 : 1);
 
   const w = subBot ? 4.4 : 5;
-  const h = (subBot ? 7.6 : 9.5) * Math.max(0.12, blink * (g.eye ?? 1)) * (1 + 0.08 * g.k);
+  const h = (subBot ? 7.6 : 9.5) * Math.max(0.12, blink * (g.eye ?? 1) * (pose ? pose.eye : 1)) * (1 + 0.08 * g.k);
   const gap = subBot ? 17.6 : 19;
   const lean = -P.side * (subBot ? 10 : 14) * (1 - g.k);
   const ex = 50 + lx;
@@ -236,7 +287,7 @@ export function pebbleFrame(P, t, busy, g = { k: 0, gx: 0, gy: 0, eye: 1 }, subB
   return {
     corners,
     pathD: pebblePath(corners),
-    bodyRotDeg: P.tilt * 57.3 + Math.sin(t * 0.6 + P.bob) * (busy ? 3 : 1.5),
+    bodyRotDeg: P.tilt * 57.3 + (pose ? pose.rot : Math.sin(t * 0.6 + P.bob) * (busy ? 3 : 1.5)),
     eyes: [eye(ex - gap / 2), eye(ex + gap / 2)],
   };
 }

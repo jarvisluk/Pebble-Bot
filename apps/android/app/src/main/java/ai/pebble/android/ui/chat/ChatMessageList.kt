@@ -99,6 +99,7 @@ import ai.pebble.android.ui.theme.PebbleFont
 import ai.pebble.android.ui.theme.LocalPalette
 import ai.pebble.android.ui.theme.MonoFont
 import ai.pebble.android.ui.theme.PebbleDimens
+import ai.pebble.android.ui.theme.pebbleMoodFor
 import ai.pebble.android.ui.theme.StatusTextBanner
 import ai.pebble.android.ui.theme.TagPill
 import kotlinx.coroutines.Dispatchers
@@ -362,6 +363,9 @@ private fun timelineEntryContentType(entry: TimelineEntry): String = when (entry
 private fun LiveTurnSlot(
     store: PebbleStore,
     botId: String,
+    bot: ai.pebble.android.data.BotStatus?,
+    index: Int,
+    waiting: Boolean,
     inSidebar: Boolean,
 ) {
     val liveTurn = store.liveTurns[botId] ?: return
@@ -370,6 +374,11 @@ private fun LiveTurnSlot(
         liveTurn = liveTurn,
         inSidebar = inSidebar,
         expandKey = liveTurn.turnId.ifEmpty { "live_$botId" },
+        botId = botId,
+        avatarIndex = index,
+        avatar = bot?.avatar,
+        avatarColor = bot?.color,
+        waiting = waiting,
     )
 }
 
@@ -540,6 +549,7 @@ internal fun ChatMessageList(
     val hasInlineLive = liveAnchor != null && !isCompacting
     val hasInlineDeparting = !hasInlineLive && departingInterim != null && !isCompacting
     val hasInlineFallbackBusy = !hasInlineLive && !hasInlineDeparting && !isCompacting && bot?.isBusy == true
+    val waitingHuman = botApprovals.isNotEmpty() || botQuestions.isNotEmpty() || botSecrets.isNotEmpty()
     val liveInsertIdx = remember(visibleEntries, hasInlineLive, hasInlineDeparting, liveAnchor, departingInterim) {
         when {
             hasInlineLive -> findLiveTurnInsertIndex(
@@ -732,6 +742,9 @@ internal fun ChatMessageList(
                     LiveTurnSlot(
                         store = store,
                         botId = botId,
+                        bot = bot,
+                        index = index,
+                        waiting = waitingHuman,
                         inSidebar = inDesktopSidebar,
                     )
                 }
@@ -772,15 +785,16 @@ internal fun ChatMessageList(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
+                    val tool = store.tools[botId].orEmpty()
                     BotAvatar(
                         id = botId,
                         size = 24.dp,
                         index = index,
                         avatar = bot?.avatar,
                         color = bot?.color,
-                        busy = true,
+                        showBusyDot = false,
+                        mood = pebbleMoodFor(tool, "", waitingHuman),
                     )
-                    val tool = store.tools[botId].orEmpty()
                     Text(
                         text = if (tool.isNotEmpty()) {
                             store.t("callingTool", mapOf("tool" to tool))
@@ -916,6 +930,9 @@ internal fun ChatMessageList(
                         LiveTurnSlot(
                             store = store,
                             botId = botId,
+                            bot = bot,
+                            index = index,
+                            waiting = waitingHuman,
                             inSidebar = inDesktopSidebar,
                         )
                     }
@@ -959,15 +976,16 @@ internal fun ChatMessageList(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
+                    val tool = store.tools[botId].orEmpty()
                     BotAvatar(
                         id = botId,
                         size = 24.dp,
                         index = index,
                         avatar = bot.avatar,
                         color = bot.color,
-                        busy = true,
+                        showBusyDot = false,
+                        mood = pebbleMoodFor(tool, "", waitingHuman),
                     )
-                    val tool = store.tools[botId].orEmpty()
                     Text(
                         text = if (tool.isNotEmpty()) {
                             store.t("callingTool", mapOf("tool" to tool))

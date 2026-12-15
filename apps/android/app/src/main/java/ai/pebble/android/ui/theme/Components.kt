@@ -7,8 +7,8 @@ import android.content.Context
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -45,6 +46,9 @@ import androidx.compose.material3.TopAppBarColors
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -397,6 +401,14 @@ fun pebbleFieldColors() = LocalPalette.current.let { p ->
     )
 }
 
+private const val PEBBLE_CANDIDATE_COUNT = 7
+
+private fun freshPebbleCandidates(keep: String): List<String> {
+    val list = if (keep.isNotEmpty()) mutableListOf(keep) else mutableListOf()
+    while (list.size < PEBBLE_CANDIDATE_COUNT) list.add(randomPebbleAvatar())
+    return list
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun BotAppearancePicker(
@@ -411,9 +423,17 @@ fun BotAppearancePicker(
 ) {
     val p = LocalPalette.current
     val ring = accent ?: p.accent
-    val effectiveAvatar = normalizeBotAvatar(avatar)
+    val effectiveAvatar = normalizePebbleAvatar(avatar)
     val effectiveHex = botColorHex(botId, index, color)
-    val hasCustom = effectiveAvatar != "blob" || normalizeBotHex(color) != null
+    val hasCustom = effectiveAvatar.isNotEmpty() || normalizeBotHex(color) != null
+    var candidates by remember(botId) { mutableStateOf(freshPebbleCandidates(effectiveAvatar)) }
+    val shown = if (effectiveAvatar.isNotEmpty() && effectiveAvatar !in candidates) {
+        listOf(effectiveAvatar) + candidates.take(PEBBLE_CANDIDATE_COUNT - 1)
+    } else {
+        candidates
+    }
+    val options = listOf("") + shown
+    val shapeLabel = L.t("avatarShape")
 
     Column(
         modifier = modifier.fillMaxWidth(),
@@ -424,40 +444,42 @@ fun BotAppearancePicker(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = L.t("avatarShape"),
+                text = shapeLabel,
                 color = p.text2,
                 fontSize = PebbleFont.secondary,
                 modifier = Modifier.weight(1f),
             )
+            TextButton(onClick = { candidates = freshPebbleCandidates(effectiveAvatar) }) {
+                Text(L.t("avShuffle"), color = ring, fontSize = PebbleFont.secondary)
+            }
             if (hasCustom) {
-                Text(
-                    text = L.t("resetDefault"),
-                    color = ring,
-                    fontSize = PebbleFont.secondary,
-                    fontWeight = FontWeight.Medium,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
-                        .clickable {
-                            onAvatarChange("")
-                            onColorChange("")
-                        }
-                        .padding(horizontal = 6.dp, vertical = 2.dp),
-                )
+                TextButton(
+                    onClick = {
+                        onAvatarChange("")
+                        onColorChange("")
+                    },
+                ) {
+                    Text(L.t("resetDefault"), color = ring, fontSize = PebbleFont.secondary)
+                }
             }
         }
 
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            BotAvatars.chunked(4).forEach { rowItems ->
+        Column(
+            modifier = Modifier.selectableGroup().semantics { contentDescription = shapeLabel },
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            options.chunked(4).forEach { rowItems ->
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    rowItems.forEach { kind ->
-                        val active = effectiveAvatar == kind
-                        val avatarLabel = if (kind == "blob") L.t("avBlob") else L.t("av" + kind.replace("pebble-", "Pebble"))
+                    rowItems.forEach { value ->
+                        val active = effectiveAvatar == value
+                        val avatarLabel = L.t(if (value.isEmpty()) "avBlob" else "avGenerated")
                         Box(
                             modifier = Modifier
                                 .weight(1f)
+                                .heightIn(min = 48.dp)
                                 .clip(RoundedCornerShape(10.dp))
                                 .background(p.s1)
                                 .then(
@@ -468,7 +490,7 @@ fun BotAppearancePicker(
                                 .selectable(
                                     selected = active,
                                     role = Role.RadioButton,
-                                    onClick = { onAvatarChange(if (kind == "blob") "" else kind) },
+                                    onClick = { onAvatarChange(value) },
                                 )
                                 .padding(vertical = 8.dp),
                             contentAlignment = Alignment.Center,
@@ -477,7 +499,7 @@ fun BotAppearancePicker(
                                 id = botId,
                                 size = 32.dp,
                                 index = index,
-                                avatar = kind,
+                                avatar = value,
                                 color = effectiveHex,
                             )
                         }

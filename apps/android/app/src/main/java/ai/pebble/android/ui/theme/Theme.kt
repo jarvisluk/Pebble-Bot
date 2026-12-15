@@ -34,50 +34,6 @@ import kotlin.math.roundToInt
 
 const val PEBBLE_COLOR_HEX = "#7aaa98"
 val BotColors = listOf("#d9774b", "#e0a23a", "#7fa14a", PEBBLE_COLOR_HEX, "#5b8bb5", "#9a7bc0", "#c4605e")
-val BotAvatars = listOf("blob", "pebble-1", "pebble-2", "pebble-3", "pebble-4", "pebble-5", "pebble-6", "pebble-7")
-
-private val legacyBotAvatarMap = mapOf(
-    "squircle" to "pebble-1",
-    "cat" to "pebble-2",
-    "bear" to "pebble-3",
-    "cloud" to "pebble-4",
-    "ghost" to "pebble-5",
-    "star" to "pebble-6",
-    "sprout" to "pebble-7",
-)
-
-private val pebbleVariantSeeds = mapOf(
-    "pebble-1" to "pebble-v6",
-    "pebble-2" to "pebble-v1",
-    "pebble-3" to "pebble-v30",
-    "pebble-4" to "pebble-v11",
-    "pebble-5" to "pebble-v21",
-    "pebble-6" to "pebble-v17",
-    "pebble-7" to "pebble-v15",
-)
-
-fun fnv1a(s: String): UInt {
-    var h = 2166136261u
-    for (ch in s) {
-        h = (h xor ch.code.toUInt()) * 16777619u
-    }
-    return h
-}
-
-fun normalizeBotAvatar(raw: String?): String {
-    val s = raw.orEmpty().trim().lowercase()
-    if (s.isEmpty() || s == "blob") return "blob"
-    legacyBotAvatarMap[s]?.let { return it }
-    return if (s in BotAvatars) s else "blob"
-}
-
-fun resolvePebbleSeed(id: String, avatar: String?): String {
-    val kind = normalizeBotAvatar(avatar)
-    if (kind != "blob") {
-        pebbleVariantSeeds[kind]?.let { return it }
-    }
-    return id.ifEmpty { "?" }
-}
 
 fun normalizeBotHex(raw: String?): String? {
     val clean = raw.orEmpty().trim().lowercase()
@@ -89,7 +45,7 @@ fun normalizeBotHex(raw: String?): String? {
 
 fun botColorHex(id: String, index: Int = -1, custom: String? = null): String {
     normalizeBotHex(custom)?.let { return it }
-    val h = fnv1a(id.ifEmpty { "?" })
+    val h = pebbleHash(id.ifEmpty { "?" })
     val idx = if (index >= 0) index % BotColors.size else (h % BotColors.size.toUInt()).toInt()
     return BotColors[idx]
 }

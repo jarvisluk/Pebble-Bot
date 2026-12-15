@@ -93,8 +93,8 @@ import ai.pebble.android.ui.chat.parseChatError
 import ai.pebble.android.ui.chat.renderMathAnnotated
 import ai.pebble.android.ui.theme.PebblePalette
 import ai.pebble.android.ui.theme.botColorHex
-import ai.pebble.android.ui.theme.fnv1a
-import ai.pebble.android.ui.theme.normalizeBotAvatar
+import ai.pebble.android.ui.theme.pebbleHash
+import ai.pebble.android.ui.theme.normalizePebbleAvatar
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -153,8 +153,8 @@ class PebbleCoreTest {
         assertEquals("", resolveDefaultModel("gemini-4-neon-medium", "opencode", "agy"))
         assertEquals(5, countToolCalls(listOf("bash×3", "read_file", "grep")))
         assertEquals("1m 5s", formatDurationMs(65_000.0))
-        assertEquals("pebble-2", normalizeBotAvatar("cat"))
-        assertEquals(fnv1a("assistant"), fnv1a("assistant"))
+        assertEquals("pebble-2", normalizePebbleAvatar("cat"))
+        assertEquals(pebbleHash("assistant"), pebbleHash("assistant"))
         assertEquals("#7aaa98", botColorHex("assistant", 3))
 
         val decoded = HubJson.decodeFromString<BotStatus>("""{"id":"a","name":"Test","unknownField":123}""")

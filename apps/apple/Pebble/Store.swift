@@ -245,7 +245,7 @@ final class HubStore {
             PebbleNotificationBotProfile(
                 id: bot.id,
                 name: bot.displayName,
-                avatar: normalizeBotAvatar(bot.avatar),
+                avatar: normalizePebbleAvatar(bot.avatar),
                 color: botColorHex(bot.id, idx, custom: bot.color),
                 index: idx
             )

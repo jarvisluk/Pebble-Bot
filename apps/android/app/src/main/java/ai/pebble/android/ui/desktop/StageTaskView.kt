@@ -777,6 +777,9 @@ internal fun StageTaskView(
                             ),
                             inSidebar = false,
                             expandKey = "task_live_$taskId",
+                            botId = avatarSeed,
+                            avatarColor = parentColorHex,
+                            subBot = true,
                         )
                     }
                     val bottomPad = if (floatComposer) {

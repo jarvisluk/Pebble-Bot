@@ -55,11 +55,15 @@ export declare function randomPebbleAvatar(random?: () => number): string;
 export declare function pebbleHash(s: string): number;
 export declare function pebbleRandom(seed: number): () => number;
 export declare function pebbleParams(id: string): PebbleParams;
+export type PebbleMood = '' | 'think' | 'read' | 'write' | 'run' | 'reply' | 'wait';
+export declare const PEBBLE_MOODS: Exclude<PebbleMood, ''>[];
+export declare function pebbleMoodFor(tool?: string, interimKind?: string, waiting?: boolean): Exclude<PebbleMood, ''>;
 export declare function pebbleFrame(
   P: PebbleParams,
   t: number,
   busy: boolean,
   g?: PebbleGaze,
-  subBot?: boolean
+  subBot?: boolean,
+  mood?: PebbleMood
 ): PebbleFrameData;
 export declare function pebblePath(corners: PebbleCorner[]): string;

@@ -1,8 +1,9 @@
 import { pebbleFrame } from './pebbleCore.js';
-import type { PebbleEyeRect, PebbleGaze, PebbleParams } from './pebbleCore.js';
+import type { PebbleEyeRect, PebbleGaze, PebbleMood, PebbleParams } from './pebbleCore.js';
 
 export { pebbleFrame, pebbleParams, resolvePebbleSeed } from './pebbleCore.js';
-export type { PebbleEyeRect, PebbleFrameData, PebbleGaze, PebbleParams } from './pebbleCore.js';
+export { pebbleMoodFor } from './pebbleCore.js';
+export type { PebbleEyeRect, PebbleFrameData, PebbleGaze, PebbleMood, PebbleParams } from './pebbleCore.js';
 
 interface CachedRect {
   left: number;
@@ -34,7 +35,12 @@ interface LiveEntry {
   zoneRect: CachedRect | null;
   elRect: CachedRect | null;
   g: PebbleGaze;
+  mood: PebbleMood;
   styleSig?: string;
+}
+
+function moving(a: LiveEntry): boolean {
+  return a.busy || Boolean(a.mood);
 }
 
 interface PressState {
@@ -88,7 +94,7 @@ function getVisibilityObserver(): IntersectionObserver | null {
           width: r.width,
           height: r.height,
         };
-        if (!wasVisible && entry.busy) shouldWake = true;
+        if (!wasVisible && moving(entry)) shouldWake = true;
       } else {
         entry.hovered = false;
         entry.g.k = 0;
@@ -285,7 +291,7 @@ function applyEye(el: SVGRectElement, eye: PebbleEyeRect): void {
 function drawEntry(a: LiveEntry, t: number): void {
   const fx = fxOf(a.key);
   a.g.eye = fx ? fx.eye : 1;
-  const f = pebbleFrame(a.params, t, a.busy, a.g, a.subBot);
+  const f = pebbleFrame(a.params, t, a.busy, a.g, a.subBot, a.mood);
   if (fx) {
     a.fxGroup.setAttribute(
       'transform',
@@ -340,7 +346,7 @@ function hasAnyActiveAnimation(reduce: boolean): boolean {
   if (reduce) return false;
   for (const a of live) {
     if (!a.visible || !a.el.isConnected) continue;
-    if (a.busy || a.hovered || a.g.k > 0) return true;
+    if (moving(a) || a.hovered || a.g.k > 0) return true;
   }
   return false;
 }
@@ -359,7 +365,7 @@ function tick(now: number): void {
   for (const a of live) {
     if (a.visible && a.el.isConnected) {
       visibleEntries.push(a);
-      if (a.busy) anyBusy = true;
+      if (moving(a)) anyBusy = true;
     } else if (a.g.k !== 0 || a.hovered) {
       a.g.k = 0;
       a.hovered = false;
@@ -377,7 +383,7 @@ function tick(now: number): void {
     for (const a of visibleEntries) {
       const isGazingEntry = a.g.k > 0 || hitSet.has(a);
       const isPressedEntry = press.has(a.key);
-      if (isPressedEntry || isGazingEntry || (a.busy && drawBusyThisFrame)) {
+      if (isPressedEntry || isGazingEntry || (moving(a) && drawBusyThisFrame)) {
         drawEntry(a, clock);
       }
     }
@@ -415,11 +421,13 @@ export interface PebbleAvatarRegistration {
   color: string;
   busy: boolean;
   subBot: boolean;
+  mood?: PebbleMood;
 }
 
-export function registerPebbleAvatar(
-  entry: PebbleAvatarRegistration
-): { update: (params: PebbleParams, color: string, busy: boolean, subBot?: boolean) => void; destroy: () => void } {
+export function registerPebbleAvatar(entry: PebbleAvatarRegistration): {
+  update: (params: PebbleParams, color: string, busy: boolean, subBot?: boolean, mood?: PebbleMood) => void;
+  destroy: () => void;
+} {
   bindGlobalListeners();
   const key = `${entry.el.dataset.botId || '?'}|${++seqCounter}`;
   const zoneEl = (
@@ -438,6 +446,7 @@ export function registerPebbleAvatar(
     zoneRect: null,
     elRect: null,
     g: { k: 0, gx: 0, gy: 0, eye: 1 },
+    mood: entry.mood ?? '',
   };
   live.add(full);
   const io = getVisibilityObserver();
@@ -445,26 +454,28 @@ export function registerPebbleAvatar(
     entryByEl.set(full.el, full);
     io.observe(full.el);
   }
-  drawEntry(full, !isReducedMotion() && full.busy ? clock : 0);
+  drawEntry(full, !isReducedMotion() && moving(full) ? clock : 0);
   ensureTick();
 
   return {
-    update(params: PebbleParams, color: string, busy: boolean, subBot = false) {
+    update(params: PebbleParams, color: string, busy: boolean, subBot = false, mood: PebbleMood = '') {
       if (
         full.params === params &&
         full.color === color &&
         full.busy === busy &&
-        full.subBot === subBot
+        full.subBot === subBot &&
+        full.mood === mood
       ) {
         return;
       }
-      const wasBusy = full.busy;
+      const wasMoving = moving(full);
       full.params = params;
       full.color = color;
       full.busy = busy;
       full.subBot = subBot;
-      drawEntry(full, !isReducedMotion() && (busy || full.g.k > 0) ? clock : 0);
-      if (!wasBusy && busy) ensureTick();
+      full.mood = mood;
+      drawEntry(full, !isReducedMotion() && (moving(full) || full.g.k > 0) ? clock : 0);
+      if (!wasMoving && moving(full)) ensureTick();
     },
     destroy() {
       live.delete(full);

@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import {
   PEBBLE_SHAPE,
   normalizePebbleAvatar,
+  pebbleMoodFor,
   pebbleFrame,
   pebbleHash,
   pebbleParams,
@@ -33,6 +34,10 @@ test('avatar values normalize and resolve like the golden data', () => {
   }
 });
 
+test('work moods are classified like the golden data', () => {
+  for (const c of golden.moods) assert.equal(pebbleMoodFor(c.tool, c.interimKind, c.waiting), c.mood, c.tool);
+});
+
 test('generated stones match the golden data', () => {
   for (const c of golden.cases) {
     assert.equal(pebbleHash(c.seed), c.hash, c.seed);
@@ -41,7 +46,7 @@ test('generated stones match the golden data', () => {
     for (const k of ['corner', 'tilt', 'breath', 'blinkEvery', 'blinkOff', 'lookEvery', 'lookOff', 'bob']) near(P[k], c.params[k], `${c.seed} ${k}`);
     nearAll(P.outline, c.params.outline, `${c.seed} outline`);
     for (const f of c.frames) {
-      const got = pebbleFrame(P, f.t, f.busy, f.gaze ?? undefined, f.subBot);
+      const got = pebbleFrame(P, f.t, f.busy, f.gaze ?? undefined, f.subBot, f.mood);
       const label = `${c.seed} t=${f.t} busy=${f.busy} sub=${f.subBot}`;
       nearAll(got.corners, f.corners, `${label} corners`);
       near(got.bodyRotDeg, f.bodyRotDeg, `${label} rot`);
@@ -112,6 +117,30 @@ test('generated outlines stay centered, same size, convex and inside the frame',
     assert.equal(s.concave, 0, `${seed} concave`);
     assert.ok(s.aspect <= 1.36, `${seed} aspect ${s.aspect}`);
     assert.ok(s.margin >= 4, `${seed} margin ${s.margin}`);
+  }
+});
+
+test('every work mood keeps the stone and eyes inside the frame', () => {
+  for (let i = 0; i < 300; i++) {
+    const P = pebbleParams(`bot-${i}`);
+    for (const mood of ['think', 'read', 'write', 'run', 'reply', 'wait']) {
+      for (let t = 0; t < 6; t += 0.13) {
+        const f = pebbleFrame(P, t, true, undefined, false, mood);
+        const r = (f.bodyRotDeg * Math.PI) / 180;
+        for (const [ax, ay, vx, vy, bx, by] of f.corners) {
+          for (let k = 0; k <= 8; k++) {
+            const q = k / 8;
+            const u = 1 - q;
+            const x = u * u * ax + 2 * u * q * vx + q * q * bx - 50;
+            const y = u * u * ay + 2 * u * q * vy + q * q * by - 50;
+            const X = 50 + Math.cos(r) * x - Math.sin(r) * y;
+            const Y = 50 + Math.sin(r) * x + Math.cos(r) * y;
+            assert.ok(X > 0.5 && X < 99.5 && Y > 0.5 && Y < 99.5, `bot-${i} ${mood} t=${t} ${X},${Y}`);
+          }
+        }
+        for (const e of f.eyes) assert.ok(e.y > 15 && e.y + e.height < 85, `bot-${i} ${mood} eyes`);
+      }
+    }
   }
 });
 

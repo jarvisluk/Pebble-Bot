@@ -8,38 +8,6 @@ enum PebbleBrand {
         "#d9774b", "#e0a23a", "#7fa14a", brandHex, "#5b8bb5", "#9a7bc0", "#c4605e",
     ]
 
-    private static let botAvatarKinds = Set([
-        "blob", "pebble-1", "pebble-2", "pebble-3", "pebble-4", "pebble-5", "pebble-6", "pebble-7",
-    ])
-
-    private static let legacyAvatarMap: [String: String] = [
-        "squircle": "pebble-1",
-        "cat": "pebble-2",
-        "bear": "pebble-3",
-        "cloud": "pebble-4",
-        "ghost": "pebble-5",
-        "star": "pebble-6",
-        "sprout": "pebble-7",
-    ]
-
-    private static let variantSeeds: [String: String] = [
-        "pebble-1": "pebble-v6",
-        "pebble-2": "pebble-v1",
-        "pebble-3": "pebble-v30",
-        "pebble-4": "pebble-v11",
-        "pebble-5": "pebble-v21",
-        "pebble-6": "pebble-v17",
-        "pebble-7": "pebble-v15",
-    ]
-
-    static func fnv1a(_ s: String) -> UInt32 {
-        var h: UInt32 = 2166136261
-        for u in s.utf16 {
-            h = (h ^ UInt32(u)) &* 16777619
-        }
-        return h
-    }
-
     static func normalizeHex(_ raw: String?) -> String? {
         let clean = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard clean.count == 7, clean.hasPrefix("#") else { return nil }
@@ -54,24 +22,8 @@ enum PebbleBrand {
         }
         let id = (botId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !id.isEmpty else { return brandHex }
-        let h = fnv1a(id)
+        let h = pebbleHash(id)
         return paletteHexes[Int(h % UInt32(paletteHexes.count))]
-    }
-
-    static func normalizeAvatar(_ raw: String?) -> String {
-        let s = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if s.isEmpty || s == "blob" { return "blob" }
-        if let mapped = legacyAvatarMap[s] { return mapped }
-        return botAvatarKinds.contains(s) ? s : "blob"
-    }
-
-    static func resolveSeed(botId: String?, avatar: String?) -> String {
-        let kind = normalizeAvatar(avatar)
-        if kind != "blob", let seed = variantSeeds[kind] {
-            return seed
-        }
-        let id = (botId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        return id.isEmpty ? "?" : id
     }
 
     static func rgb(_ hex: String) -> (Double, Double, Double) {
@@ -128,179 +80,50 @@ struct PebbleSurfaceTokens {
     var eye: Color { PebbleBrand.color(PebbleBrand.eyeHex) }
 }
 
-private struct PebbleMulberry32 {
-    private var a: UInt32
-    init(seed: UInt32) { self.a = seed }
-    mutating func next() -> Double {
-        a = a &+ 0x6d2b79f5
-        var t = a
-        t = (t ^ (t >> 15)) &* (t | 1)
-        t ^= t &+ ((t ^ (t >> 7)) &* (t | 61))
-        let out = t ^ (t >> 14)
-        return Double(out) / 4294967296.0
-    }
-}
-
-private struct PebbleVertSpec {
-    let s: Double
-    let d: Double
-}
-
-private struct PebbleShapeSpec {
-    let n: Int
-    let verts: [PebbleVertSpec]
-    let rot0: Double
-    let tiltDeg: Double
-    let sx: Double
-    let corner: Double
-    let side: Double
-    let lookX: Double
-    let lookY: Double
-
-    static func build(seed: String) -> PebbleShapeSpec {
-        let key = seed.isEmpty ? "?" : seed
-        var r = PebbleMulberry32(seed: PebbleBrand.fnv1a(key))
-        let q = r.next()
-        let n = q < 0.6 ? 4 : (q < 0.85 ? 5 : 6)
-        var verts: [PebbleVertSpec] = []
-        verts.reserveCapacity(n)
-        for _ in 0..<n {
-            let s = 0.86 + r.next() * 0.24
-            let d = (r.next() - 0.5) * 0.35
-            _ = r.next() // phase
-            verts.append(PebbleVertSpec(s: s, d: d))
-        }
-        _ = r.next()
-        let sign: Double = r.next() < 0.5 ? -1 : 1
-        let tiltDeg = sign * (6.0 + 6.0 * r.next())
-        _ = r.next()
-        let sx = 0.95 + 0.13 * r.next()
-        let corner = 0.36 + 0.08 * r.next()
-        let side = -sign
-
-        var lookR = PebbleMulberry32(seed: PebbleBrand.fnv1a(key + "#l") ^ 2654435761)
-        let r1 = lookR.next()
-        let r2 = lookR.next()
-        let r3 = lookR.next()
-        let lx = side * (3.0 + r1 * 5.0) - (r2 < 0.2 ? side * 6.5 : 0.0)
-        let ly = -1.5 + r3 * 3.0
-
-        return PebbleShapeSpec(
-            n: n,
-            verts: verts,
-            rot0: .pi / 2.0 - .pi / Double(n),
-            tiltDeg: tiltDeg,
-            sx: sx,
-            corner: corner,
-            side: side,
-            lookX: lx,
-            lookY: ly
-        )
-    }
-
-    func bodyPath(in rect: CGRect) -> Path {
-        let sideLen = min(rect.width, rect.height)
-        let k = sideLen / 100.0
-        let circ: Double = switch n {
-        case 3: 54
-        case 4: 49
-        case 5: 46
-        default: 45
-        }
-        let asym = 0.35
-        var rawPts: [CGPoint] = []
-        rawPts.reserveCapacity(n)
-        var minX = Double.infinity, maxX = -Double.infinity
-        var minY = Double.infinity, maxY = -Double.infinity
-        for i in 0..<n {
-            let v = verts[i]
-            let a = rot0 + (Double(i) / Double(n)) * .pi * 2.0 + v.d * asym * 0.5
-            let rr = circ * (1.0 + (v.s - 1.0) * asym)
-            let px = cos(a) * rr * sx
-            let py = sin(a) * rr / sx
-            minX = min(minX, px); maxX = max(maxX, px)
-            minY = min(minY, py); maxY = max(maxY, py)
-            rawPts.append(CGPoint(x: px, y: py))
-        }
-        let ox = 50.0 - (minX + maxX) / 2.0
-        let oy = 50.0 - (minY + maxY) / 2.0
-        let originX = rect.midX - sideLen / 2.0
-        let originY = rect.midY - sideLen / 2.0
-        let pts = rawPts.map {
-            CGPoint(x: originX + ($0.x + ox) * k, y: originY + ($0.y + oy) * k)
-        }
-
-        let c = CGFloat(min(0.5, corner))
-        func cut(_ a: CGPoint, _ b: CGPoint) -> CGPoint {
-            CGPoint(x: a.x + (b.x - a.x) * c, y: a.y + (b.y - a.y) * c)
-        }
-        var path = Path()
-        for i in 0..<n {
-            let prev = pts[(i - 1 + n) % n]
-            let curr = pts[i]
-            let next = pts[(i + 1) % n]
-            let p1 = cut(curr, prev)
-            let p2 = cut(curr, next)
-            if i == 0 {
-                path.move(to: p1)
-            } else {
-                path.addLine(to: p1)
-            }
-            path.addQuadCurve(to: p2, control: curr)
-        }
-        path.closeSubpath()
-
-        let center = CGPoint(x: rect.midX, y: rect.midY)
-        let rad = CGFloat(tiltDeg * .pi / 180.0)
-        var t = CGAffineTransform(translationX: center.x, y: center.y)
-        t = t.rotated(by: rad)
-        t = t.translatedBy(x: -center.x, y: -center.y)
-        return path.applying(t)
-    }
-
-    func eyesPath(in rect: CGRect, compact: Bool) -> Path {
-        let sideLen = min(rect.width, rect.height)
-        let k = sideLen / 100.0
-        let originX = rect.midX - sideLen / 2.0
-        let originY = rect.midY - sideLen / 2.0
-
-        let ew = compact ? 5.8 : 5.0
-        let eh = compact ? 10.6 : 9.5
-        let gap = compact ? 20.5 : 19.0
-        let lean = CGFloat(-side * 14.0 * .pi / 180.0)
-        let ex = 50.0 + (compact ? lookX * 0.55 : lookX)
-        let ey = 47.0 + (compact ? 0.0 : lookY)
-        let rx = min(ew, eh)
-
-        var combined = Path()
-        for cx in [ex - gap / 2.0, ex + gap / 2.0] {
-            let center = CGPoint(x: originX + cx * k, y: originY + ey * k)
-            let pill = Path(
-                roundedRect: CGRect(
-                    x: -ew * k,
-                    y: -eh * k,
-                    width: ew * 2.0 * k,
-                    height: eh * 2.0 * k
-                ),
-                cornerRadius: rx * k
-            )
-            var t = CGAffineTransform(translationX: center.x, y: center.y)
-            t = t.rotated(by: lean)
-            combined.addPath(pill.applying(t))
-        }
-        return combined
-    }
+private func pebbleGlyphTransform(in rect: CGRect) -> CGAffineTransform {
+    let side = min(rect.width, rect.height)
+    let k = side / 100.0
+    return CGAffineTransform(translationX: rect.midX - side / 2.0, y: rect.midY - side / 2.0).scaledBy(x: k, y: k)
 }
 
 private struct ParametricPebbleBody: Shape {
-    let spec: PebbleShapeSpec
-    func path(in rect: CGRect) -> Path { spec.bodyPath(in: rect) }
+    let frame: PebbleFrame
+    func path(in rect: CGRect) -> Path {
+        let rad = frame.bodyRotDeg * .pi / 180.0
+        let rotate = CGAffineTransform(translationX: 50, y: 50).rotated(by: rad).translatedBy(x: -50, y: -50)
+        return Path(pebblePath(frame.corners, transform: rotate.concatenating(pebbleGlyphTransform(in: rect))))
+    }
 }
 
 private struct ParametricPebbleEyes: Shape {
-    let spec: PebbleShapeSpec
+    let frame: PebbleFrame
     let compact: Bool
-    func path(in rect: CGRect) -> Path { spec.eyesPath(in: rect, compact: compact) }
+    func path(in rect: CGRect) -> Path {
+        let t = pebbleGlyphTransform(in: rect)
+        let eyes = compact ? compactEyes() : frame.eyes
+        var combined = Path()
+        for e in eyes {
+            combined.addPath(Path(pebbleEyePath(e, transform: t)))
+        }
+        return combined
+    }
+
+    private func compactEyes() -> [PebbleEye] {
+        guard frame.eyes.count == 2 else { return frame.eyes }
+        let mid = (frame.eyes[0].cx + frame.eyes[1].cx) / 2.0
+        let ex = 50.0 + (mid - 50.0) * 0.55
+        let gap = 20.5
+        return [ex - gap / 2.0, ex + gap / 2.0].map { cx in
+            var e = frame.eyes[0]
+            e.width *= 1.16
+            e.height *= 10.6 / 9.5
+            e.rx = min(e.width, e.height) / 2.0
+            e.cx = cx
+            e.x = cx - e.width / 2.0
+            e.y = e.cy - e.height / 2.0
+            return e
+        }
+    }
 }
 
 /// Iconic Pebble brand silhouette (matches `favicon.svg` / `AppIcon` geometry).
@@ -387,11 +210,11 @@ struct PebbleActivityAvatar: View {
                 BrandPebbleEyes(compact: compact)
                     .fill(PebbleBrand.color(PebbleBrand.eyeHex))
             } else {
-                let seed = PebbleBrand.resolveSeed(botId: botId, avatar: botAvatar)
-                let spec = PebbleShapeSpec.build(seed: seed)
-                ParametricPebbleBody(spec: spec)
+                let id = (botId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let frame = pebbleFrame(pebbleParams(resolvePebbleSeed(id: id, avatar: botAvatar)), t: 0, busy: false)
+                ParametricPebbleBody(frame: frame)
                     .fill(PebbleBrand.color(botColorHex).opacity(isLuminanceReduced ? 0.78 : 1.0))
-                ParametricPebbleEyes(spec: spec, compact: compact)
+                ParametricPebbleEyes(frame: frame, compact: compact)
                     .fill(PebbleBrand.color(PebbleBrand.eyeHex))
             }
         }

@@ -28,12 +28,6 @@ func contrastText(_ hex: String) -> Color {
     return Color(hex: lum > 0.62 ? "#171717" : "#ffffff")
 }
 
-func fnv1a(_ s: String) -> UInt32 {
-    var h: UInt32 = 2166136261
-    for u in s.utf16 { h = (h ^ UInt32(u)) &* 16777619 }
-    return h
-}
-
 let pebbleColor = "#7aaa98"
 let botColors = ["#d9774b", "#e0a23a", "#7fa14a", pebbleColor, "#5b8bb5", "#9a7bc0", "#c4605e"]
 
@@ -51,7 +45,7 @@ func colorToHex(_ c: Color) -> String? {
 
 func botColorHex(_ id: String, _ index: Int = -1, custom: String? = nil) -> String {
     if let c = normalizeBotHex(custom) { return c }
-    let h = fnv1a(id.isEmpty ? "?" : id)
+    let h = pebbleHash(id.isEmpty ? "?" : id)
     return botColors[index >= 0 ? index % botColors.count : Int(h % UInt32(botColors.count))]
 }
 
