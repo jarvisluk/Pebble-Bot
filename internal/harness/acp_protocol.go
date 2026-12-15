@@ -207,6 +207,23 @@ func sendACPPermissionResult(p *lineProc, rawID json.RawMessage, outcome map[str
 
 func acpInitializeParams() map[string]any {
 	return map[string]any{
+		"protocolVersion": 2,
+		"info": map[string]any{
+			"name":    config.MCPServerName,
+			"title":   "Pebble",
+			"version": "1.0.0",
+		},
+		"capabilities":       map[string]any{},
+		"clientCapabilities": map[string]any{},
+		"clientInfo": map[string]any{
+			"name":    config.MCPServerName,
+			"version": "1.0.0",
+		},
+	}
+}
+
+func acpInitializeParamsV1() map[string]any {
+	return map[string]any{
 		"protocolVersion":    1,
 		"clientCapabilities": map[string]any{},
 		"clientInfo": map[string]any{
@@ -216,7 +233,34 @@ func acpInitializeParams() map[string]any {
 	}
 }
 
+func isACPProtocolVersionMismatchError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var rpcErr *acpRPCError
+	if !errors.As(err, &rpcErr) {
+		return false
+	}
+	if rpcErr.code == -32022 || rpcErr.code == -32602 {
+		return true
+	}
+	msg := strings.ToLower(strings.TrimSpace(rpcErr.message))
+	for _, pat := range []string{
+		"protocolversion",
+		"protocol version",
+		"unsupported version",
+		"unsupported protocol",
+		"unknown field",
+	} {
+		if strings.Contains(msg, pat) {
+			return true
+		}
+	}
+	return false
+}
+
 type acpAgentCapabilities struct {
+	ProtocolVersion int
 	LoadSession     bool
 	PromptImage     *bool
 	PromptAudio     bool
@@ -245,9 +289,10 @@ func parseACPCapabilityFlag(raw json.RawMessage) (present bool, enabled bool) {
 
 func parseACPInitializeResult(raw json.RawMessage) acpAgentCapabilities {
 	if len(raw) == 0 {
-		return acpAgentCapabilities{}
+		return acpAgentCapabilities{ProtocolVersion: 1}
 	}
 	var res struct {
+		ProtocolVersion   int `json:"protocolVersion"`
 		AgentCapabilities *struct {
 			LoadSession        bool `json:"loadSession"`
 			PromptCapabilities *struct {
@@ -260,26 +305,71 @@ func parseACPInitializeResult(raw json.RawMessage) acpAgentCapabilities {
 				Close  json.RawMessage `json:"close"`
 			} `json:"sessionCapabilities"`
 		} `json:"agentCapabilities"`
+		Capabilities *struct {
+			Session *struct {
+				Prompt *struct {
+					Image           json.RawMessage `json:"image"`
+					Audio           json.RawMessage `json:"audio"`
+					EmbeddedContext json.RawMessage `json:"embeddedContext"`
+				} `json:"prompt"`
+				Resume json.RawMessage `json:"resume"`
+				Close  json.RawMessage `json:"close"`
+			} `json:"session"`
+		} `json:"capabilities"`
 	}
-	if json.Unmarshal(raw, &res) != nil || res.AgentCapabilities == nil {
-		return acpAgentCapabilities{}
+	if json.Unmarshal(raw, &res) != nil {
+		return acpAgentCapabilities{ProtocolVersion: 1}
 	}
-	ac := res.AgentCapabilities
+	ver := res.ProtocolVersion
+	if ver <= 0 {
+		ver = 1
+	}
 	caps := acpAgentCapabilities{
-		LoadSession: ac.LoadSession,
+		ProtocolVersion: ver,
 	}
-	if ac.PromptCapabilities != nil {
-		caps.PromptImage = ac.PromptCapabilities.Image
-		caps.PromptAudio = ac.PromptCapabilities.Audio
-		caps.EmbeddedContext = ac.PromptCapabilities.EmbeddedContext
+	if ac := res.AgentCapabilities; ac != nil {
+		caps.LoadSession = ac.LoadSession
+		if ac.PromptCapabilities != nil {
+			caps.PromptImage = ac.PromptCapabilities.Image
+			caps.PromptAudio = ac.PromptCapabilities.Audio
+			caps.EmbeddedContext = ac.PromptCapabilities.EmbeddedContext
+		}
+		if ac.SessionCapabilities != nil {
+			if present, enabled := parseACPCapabilityFlag(ac.SessionCapabilities.Resume); present {
+				v := enabled
+				caps.SessionResume = &v
+			}
+			if _, enabled := parseACPCapabilityFlag(ac.SessionCapabilities.Close); enabled {
+				caps.SessionClose = true
+			}
+		}
 	}
-	if ac.SessionCapabilities != nil {
-		if present, enabled := parseACPCapabilityFlag(ac.SessionCapabilities.Resume); present {
+	if ver >= 2 {
+		// ACP v2 baseline session methods include session/resume and session/close.
+		t := true
+		caps.SessionResume = &t
+		caps.SessionClose = true
+	}
+	if res.Capabilities != nil && res.Capabilities.Session != nil {
+		sc := res.Capabilities.Session
+		if sc.Prompt != nil {
+			if present, enabled := parseACPCapabilityFlag(sc.Prompt.Image); present {
+				v := enabled
+				caps.PromptImage = &v
+			}
+			if _, enabled := parseACPCapabilityFlag(sc.Prompt.Audio); enabled {
+				caps.PromptAudio = true
+			}
+			if _, enabled := parseACPCapabilityFlag(sc.Prompt.EmbeddedContext); enabled {
+				caps.EmbeddedContext = true
+			}
+		}
+		if present, enabled := parseACPCapabilityFlag(sc.Resume); present {
 			v := enabled
 			caps.SessionResume = &v
 		}
-		if _, enabled := parseACPCapabilityFlag(ac.SessionCapabilities.Close); enabled {
-			caps.SessionClose = true
+		if present, enabled := parseACPCapabilityFlag(sc.Close); present {
+			caps.SessionClose = enabled
 		}
 	}
 	return caps
@@ -1138,6 +1228,9 @@ type acpSessionUpdate struct {
 	MessageID         string                 `json:"messageId"`
 	ToolCallID        string                 `json:"toolCallId"`
 	Status            string                 `json:"status"`
+	State             string                 `json:"state"`
+	StopReason        string                 `json:"stopReason"`
+	Error             *rpcError              `json:"error"`
 	Title             string                 `json:"title"`
 	Kind              string                 `json:"kind"`
 	ToolName          string                 `json:"toolName"`
@@ -1389,6 +1482,11 @@ type acpTurnAccumulator struct {
 	lastEventAt     time.Time
 	eventCount      int
 	usage           acpUsageTracker
+	v2State         string
+	v2SawActive     bool
+	v2Settled       bool
+	v2StopReason    string
+	v2Err           *rpcError
 }
 
 func (a *acpTurnAccumulator) handleNotification(msg rpcMessage) {
@@ -1424,7 +1522,26 @@ func (a *acpTurnAccumulator) applyUpdate(u acpSessionUpdate) {
 		}
 	case "usage_update":
 		a.usage.applyUsageUpdate(u)
-	case "agent_message_chunk":
+	case "state_update":
+		st := strings.ToLower(strings.TrimSpace(u.State))
+		if st != "" {
+			a.v2State = st
+		}
+		switch st {
+		case "running", "requires_action":
+			a.v2SawActive = true
+			a.v2Settled = false
+		case "idle":
+			a.v2Settled = true
+			if sr := strings.TrimSpace(u.StopReason); sr != "" {
+				a.v2StopReason = sr
+			}
+			if u.Error != nil {
+				cp := *u.Error
+				a.v2Err = &cp
+			}
+		}
+	case "agent_message_chunk", "agent_message":
 		if chunk := extractACPChunkText(u.Content); chunk != "" {
 			if a.textTracker.appendChunk(u.MessageID, chunk) && a.opts.OnTextBreak != nil {
 				a.opts.OnTextBreak()
@@ -1433,7 +1550,7 @@ func (a *acpTurnAccumulator) applyUpdate(u acpSessionUpdate) {
 				a.opts.OnText(chunk)
 			}
 		}
-	case "agent_thought_chunk":
+	case "agent_thought_chunk", "agent_thought":
 		if chunk := extractACPChunkText(u.Content); chunk != "" {
 			if a.textTracker.hasCurrentText() && (u.MessageID == "" || a.textTracker.curID == "" || u.MessageID != a.textTracker.curID) {
 				a.textTracker.markBoundary()
@@ -1442,7 +1559,7 @@ func (a *acpTurnAccumulator) applyUpdate(u acpSessionUpdate) {
 				a.opts.OnThought(chunk)
 			}
 		}
-	case "plan":
+	case "plan", "plan_update":
 		if a.opts.OnPlan != nil {
 			if progress, ok := buildACPPlanProgress(u.Entries); ok {
 				a.opts.OnPlan(progress)
@@ -1791,6 +1908,7 @@ type acpClient struct {
 	sessionID          string
 	envDigest          string
 	nextID             atomic.Int64
+	protocolVersion    int
 	agentCaps          acpAgentCapabilities
 	availableModes     map[string]bool
 	appliedMode        string
@@ -1998,6 +2116,9 @@ func (c *acpClient) initialize(ctx context.Context) error {
 	initCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	raw, err := c.call(initCtx, "initialize", acpInitializeParams(), nil)
+	if err != nil && isACPProtocolVersionMismatchError(err) && ctx.Err() == nil {
+		raw, err = c.call(initCtx, "initialize", acpInitializeParamsV1(), nil)
+	}
 	if err != nil && errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
 		return formatACPTimeoutError(c.logPrefix, "initialize", timeout, c.stderrDetail(), err)
 	}
@@ -2005,6 +2126,10 @@ func (c *acpClient) initialize(ctx context.Context) error {
 		return err
 	}
 	c.agentCaps = parseACPInitializeResult(raw)
+	c.protocolVersion = c.agentCaps.ProtocolVersion
+	if c.protocolVersion <= 0 {
+		c.protocolVersion = 1
+	}
 	return nil
 }
 
@@ -2237,7 +2362,7 @@ func (c *acpClient) openSession(ctx context.Context, workspace string, opts RunO
 }
 
 func (c *acpClient) closeSession(ctx context.Context) error {
-	if c == nil || c.sessionID == "" || !c.alive() || !c.agentCaps.SessionClose {
+	if c == nil || c.sessionID == "" || !c.alive() || (c.protocolVersion < 2 && !c.agentCaps.SessionClose) {
 		return nil
 	}
 	if ctx == nil {
@@ -2301,11 +2426,16 @@ func (c *acpClient) runPrompt(ctx context.Context, promptBlocks []map[string]any
 }
 
 func (c *acpClient) runPromptWithSteer(ctx context.Context, promptBlocks []map[string]any, acc *acpTurnAccumulator, steerCh <-chan SteerRequest, caps MediaCapabilities) (acpPromptResult, error) {
+	isV2 := c.protocolVersion >= 2
 	id := c.nextID.Add(1)
-	if err := sendRPCRequest(c.lineProc, id, "session/prompt", map[string]any{
+	promptParams := map[string]any{
 		"sessionId": c.sessionID,
 		"prompt":    promptBlocks,
-	}); err != nil {
+	}
+	if isV2 {
+		promptParams["idempotencyKey"] = newUUID()
+	}
+	if err := sendRPCRequest(c.lineProc, id, "session/prompt", promptParams); err != nil {
 		return acpPromptResult{}, err
 	}
 	firstID := fmt.Sprintf("%d", id)
@@ -2331,7 +2461,8 @@ func (c *acpClient) runPromptWithSteer(ctx context.Context, promptBlocks []map[s
 	}
 	defer stopSettle()
 	refreshSettle := func() {
-		if acpSilentSettleGrace <= 0 || len(pending) != 1 || c.activeReqs.Load() > 0 || !acc.isSettledSilentReply() {
+		canSettle := (!isV2 && len(pending) == 1) || (isV2 && len(pending) == 0 && (acc == nil || !acc.v2Settled))
+		if acpSilentSettleGrace <= 0 || !canSettle || c.activeReqs.Load() > 0 || !acc.isSettledSilentReply() {
 			stopSettle()
 			return
 		}
@@ -2350,7 +2481,17 @@ func (c *acpClient) runPromptWithSteer(ctx context.Context, promptBlocks []map[s
 		}
 	}
 
-	for len(pending) > 0 {
+	turnDone := func() bool {
+		if len(pending) > 0 {
+			return false
+		}
+		if !isV2 {
+			return true
+		}
+		return acc != nil && acc.v2Settled
+	}
+
+	for !turnDone() {
 		select {
 		case <-ctx.Done():
 			c.cancelAllPerms()
@@ -2363,7 +2504,8 @@ func (c *acpClient) runPromptWithSteer(ctx context.Context, promptBlocks []map[s
 		case <-settleCh:
 			settleTimer = nil
 			settleCh = nil
-			if len(pending) == 1 && c.activeReqs.Load() == 0 && acc.isSettledSilentReply() {
+			canSettle := (!isV2 && len(pending) == 1) || (isV2 && len(pending) == 0 && (acc == nil || !acc.v2Settled))
+			if canSettle && c.activeReqs.Load() == 0 && acc.isSettledSilentReply() {
 				c.cancelAllPerms()
 				if c.sessionID != "" && c.alive() {
 					sendACPCancel(c.lineProc, c.sessionID)
@@ -2393,16 +2535,23 @@ func (c *acpClient) runPromptWithSteer(ctx context.Context, promptBlocks []map[s
 				Attachments: req.Attachments,
 			}, caps, c.agentCaps)
 			steerID := c.nextID.Add(1)
-			sendErr := sendRPCRequest(c.lineProc, steerID, "session/prompt", map[string]any{
+			steerParams := map[string]any{
 				"sessionId": c.sessionID,
 				"prompt":    steerBlocks,
-			})
+			}
+			if isV2 {
+				steerParams["idempotencyKey"] = newUUID()
+			}
+			sendErr := sendRPCRequest(c.lineProc, steerID, "session/prompt", steerParams)
 			if sendErr == nil {
 				sidStr := fmt.Sprintf("%d", steerID)
 				pending[sidStr] = true
 				latestID = sidStr
 				if acc != nil {
 					acc.markBoundary()
+					if isV2 {
+						acc.v2Settled = false
+					}
 				}
 				stopSettle()
 			}
@@ -2443,8 +2592,8 @@ func (c *acpClient) runPromptWithSteer(ctx context.Context, promptBlocks []map[s
 				continue
 			}
 			delete(pending, respID)
-			stopSettle()
 			if msg.Error != nil {
+				stopSettle()
 				if respID == latestID || len(pending) == 0 {
 					return acpPromptResult{}, &acpRPCError{
 						prefix:  c.logPrefix,
@@ -2458,8 +2607,30 @@ func (c *acpClient) runPromptWithSteer(ctx context.Context, promptBlocks []map[s
 			pr := parseACPPromptResult(msg.Result)
 			combined.Usage = mergeACPUsage(combined.Usage, pr.Usage)
 			combined.Cost = mergeACPCost(combined.Cost, pr.Cost)
-			if respID == latestID || len(pending) == 0 {
-				combined.StopReason = pr.StopReason
+			if !isV2 {
+				stopSettle()
+				if respID == latestID || len(pending) == 0 {
+					combined.StopReason = pr.StopReason
+				}
+			} else {
+				refreshSettle()
+			}
+		}
+	}
+	if isV2 && acc != nil {
+		if acc.v2Err != nil {
+			return acpPromptResult{}, &acpRPCError{
+				prefix:  c.logPrefix,
+				method:  "session/prompt",
+				code:    acc.v2Err.Code,
+				message: acc.v2Err.Message,
+			}
+		}
+		if combined.StopReason == "" {
+			if acc.v2StopReason != "" {
+				combined.StopReason = acc.v2StopReason
+			} else {
+				combined.StopReason = "end_turn"
 			}
 		}
 	}

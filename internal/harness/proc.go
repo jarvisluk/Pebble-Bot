@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -33,9 +34,36 @@ type lineProc struct {
 	stopped bool
 	killed  bool
 	reaped  bool
+	waitErr error
 }
 
 const maxLineProcBytes = 16 * 1024 * 1024
+
+var (
+	lineProcKillWait    = 3 * time.Second
+	lineProcPostEOFWait = 5 * time.Second
+)
+
+func waitCmdBounded(cmd *exec.Cmd, timeout time.Duration) (error, bool) {
+	if cmd == nil {
+		return nil, true
+	}
+	waitCh := make(chan error, 1)
+	go func() {
+		waitCh <- cmd.Wait()
+	}()
+	if timeout <= 0 {
+		return <-waitCh, true
+	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case err := <-waitCh:
+		return err, true
+	case <-timer.C:
+		return nil, false
+	}
+}
 
 var errLineTooLong = errors.New("stdout line exceeded maximum allowed length")
 
@@ -137,9 +165,31 @@ func startLineProcWithLimit(cmd *exec.Cmd, maxLineBytes int) (*lineProc, error) 
 		}
 	finish:
 		_ = stdout.Close()
-		_ = cmd.Wait()
 		p.killMu.Lock()
-		p.reaped = true
+		wasKilled := p.killed
+		p.killMu.Unlock()
+
+		waitBudget := lineProcPostEOFWait
+		if wasKilled {
+			waitBudget = lineProcKillWait
+		}
+		waitErr, reaped := waitCmdBounded(cmd, waitBudget)
+		if !reaped {
+			if !wasKilled && cmd.Process != nil {
+				p.kill()
+				waitErr, reaped = waitCmdBounded(cmd, lineProcKillWait)
+			}
+			if !reaped {
+				pid := 0
+				if cmd.Process != nil {
+					pid = cmd.Process.Pid
+				}
+				log.Printf("[harness] process pid=%d did not exit within %s after kill; abandoning wait", pid, lineProcKillWait)
+			}
+		}
+		p.killMu.Lock()
+		p.reaped = reaped
+		p.waitErr = waitErr
 		p.killMu.Unlock()
 		close(p.lines)
 		close(p.done)
@@ -187,10 +237,21 @@ func (p *lineProc) kill() {
 }
 
 func (p *lineProc) exitDetail() string {
-	if s := strings.TrimSpace(p.stderr.String()); s != "" {
-		return s
+	p.killMu.Lock()
+	waitErr := p.waitErr
+	p.killMu.Unlock()
+
+	stderr := redactACPLogText(strings.TrimSpace(p.stderr.String()), 2048)
+	switch {
+	case waitErr != nil && stderr != "":
+		return fmt.Sprintf("%s: %s", waitErr.Error(), stderr)
+	case stderr != "":
+		return stderr
+	case waitErr != nil:
+		return waitErr.Error()
+	default:
+		return "process exited"
 	}
-	return "process exited"
 }
 
 type tailWriter struct {
