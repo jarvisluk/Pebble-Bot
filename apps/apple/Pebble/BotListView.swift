@@ -23,7 +23,7 @@ struct BotListView: View {
                 .refreshable {
                     if hub.isConnected { try? await hub.refreshBots() } else { await hub.reconnect() }
                 }.navigationTitle("").inlineNavTitle()
-                .toolbar { compactToolbar }.navigationDestination(isPresented: Binding(get: { compact && router.inSettings }, set: { if !$0 { router.leaveSettings() } })) { SettingsSidebarView(compact: true) }
+                .toolbar { compactToolbar }
             } else {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 4) { botRows }.padding(.horizontal, 12).padding(.top, 4).padding(.bottom, 8)

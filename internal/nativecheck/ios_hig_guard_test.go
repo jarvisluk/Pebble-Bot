@@ -859,3 +859,16 @@ func TestAndroidTypographyMatchesMaterial3Scale(t *testing.T) {
 		}
 	}
 }
+func TestAppleNoNestedSettingsNavigationDestination(t *testing.T) {
+	t.Parallel()
+	root := repoRoot(t)
+	for _, rel := range []string{"apps/apple/Pebble/BotListView.swift", "apps/apple/Pebble/Settings/SettingsSidebarView.swift"} {
+		raw, err := os.ReadFile(filepath.Join(root, rel))
+		if err != nil {
+			t.Fatalf("read %s: %v", rel, err)
+		}
+		if strings.Contains(string(raw), ".navigationDestination(") {
+			t.Fatalf("%s must not attach .navigationDestination(...) directly; compact Settings must use a dedicated NavigationStack(path:) to avoid SwiftUI NavigationSplitView infinite layout/update loops on iOS", rel)
+		}
+	}
+}
