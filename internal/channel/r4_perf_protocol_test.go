@@ -6,9 +6,12 @@ import (
 	"bot-hub/internal/hub"
 	"bot-hub/internal/protocol"
 	"bot-hub/internal/state"
+	"bot-hub/internal/web"
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -396,6 +399,22 @@ func TestPublicFaviconUnauthenticatedOnLoginPage(t *testing.T) {
 	const tok = "r4-favicon-tok"
 	s, _ := newR4TestServer(t, tok)
 	t.Setenv("PEBBLE_WEB_DIST_DIR", "")
+	if _, err := fs.Stat(web.DistFS(), "favicon.svg"); err != nil {
+		if !errors.Is(err, fs.ErrNotExist) || os.Getenv("PEBBLE_REQUIRE_WEB_DIST") == "1" {
+			t.Fatalf("stat embedded favicon.svg: %v", err)
+		}
+		seedDir := t.TempDir()
+		for name, body := range map[string]string{
+			"favicon.svg":          "<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>",
+			"apple-touch-icon.png": "PNG",
+			"favicon.png":          "PNG",
+		} {
+			if werr := os.WriteFile(filepath.Join(seedDir, name), []byte(body), 0o644); werr != nil {
+				t.Fatal(werr)
+			}
+		}
+		t.Setenv("PEBBLE_WEB_DIST_DIR", seedDir)
+	}
 
 	doUnauth := func(method, reqPath string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(method, reqPath, nil)

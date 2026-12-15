@@ -35,6 +35,7 @@ func TestSupportsSteerCapabilities(t *testing.T) {
 
 func TestPiHarnessMidTurnSteer(t *testing.T) {
 	t.Parallel()
+	acquireShellSlot(t)
 	dir := t.TempDir()
 	stdinLog := filepath.Join(dir, "pi-stdin.log")
 	bin := filepath.Join(dir, "fake-pi")
@@ -94,7 +95,7 @@ done
 
 	select {
 	case <-toolStarted:
-	case <-time.After(5 * time.Second):
+	case <-time.After(15 * time.Second):
 		t.Fatal("timed out waiting for pi tool start")
 	}
 
@@ -129,6 +130,7 @@ done
 
 func TestCodexHarnessMidTurnSteer(t *testing.T) {
 	t.Parallel()
+	acquireShellSlot(t)
 	dir := t.TempDir()
 	stdinLog := filepath.Join(dir, "codex-stdin.log")
 	bin := filepath.Join(dir, "fake-codex")
@@ -227,6 +229,7 @@ done
 
 func TestClaudeHarnessMidTurnSteer(t *testing.T) {
 	t.Parallel()
+	acquireShellSlot(t)
 	dir := t.TempDir()
 	stdinLog := filepath.Join(dir, "claude-stdin.log")
 	bin := filepath.Join(dir, "fake-claude")

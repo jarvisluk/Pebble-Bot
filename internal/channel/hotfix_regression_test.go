@@ -3,6 +3,8 @@ package channel
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -17,10 +19,20 @@ import (
 	"bot-hub/internal/hub"
 	"bot-hub/internal/node"
 	"bot-hub/internal/protocol"
+	"bot-hub/internal/web"
 )
 
 func TestWebUICSPAndScopedDesktopViewerAllowed(t *testing.T) {
-	t.Parallel()
+	if _, err := fs.Stat(web.DistFS(), "index.html"); err != nil {
+		if !errors.Is(err, fs.ErrNotExist) || os.Getenv("PEBBLE_REQUIRE_WEB_DIST") == "1" {
+			t.Fatalf("stat embedded index.html: %v", err)
+		}
+		distDir := t.TempDir()
+		if werr := os.WriteFile(filepath.Join(distDir, "index.html"), []byte("<!doctype html><html><body>ok</body></html>"), 0o644); werr != nil {
+			t.Fatal(werr)
+		}
+		t.Setenv("PEBBLE_WEB_DIST_DIR", distDir)
+	}
 	srv, h := newTestServer(t, `{"http":{"host":"127.0.0.1","port":3789,"apiToken":"master-tok"},"bots":[{"id":"alpha","name":"Alpha"}]}`)
 
 	req := httptest.NewRequest(http.MethodGet, "/", nil)

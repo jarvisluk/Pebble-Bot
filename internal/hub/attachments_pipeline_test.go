@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -176,9 +177,12 @@ func TestMeshRemoteTaskMaterializesAttachmentsOverBlobSync(t *testing.T) {
 	_ = os.MkdirAll(wsA, 0o755)
 	_ = os.MkdirAll(wsB, 0o755)
 
-	var remoteReceived []harness.Attachment
-	var remoteContent []byte
-	var remoteRO []string
+	var (
+		remoteMu       sync.Mutex
+		remoteReceived []harness.Attachment
+		remoteContent  []byte
+		remoteRO       []string
+	)
 	regA := harness.NewRegistry()
 	regA.Register(&fakeCmdHarness{
 		onRun: func(_ context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
@@ -188,11 +192,15 @@ func TestMeshRemoteTaskMaterializesAttachmentsOverBlobSync(t *testing.T) {
 	regB := harness.NewRegistry()
 	regB.Register(&fakeCmdHarness{
 		onRun: func(_ context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+			var content []byte
+			if len(opts.Attachments) > 0 && opts.Attachments[0].Path != "" {
+				content, _ = os.ReadFile(opts.Attachments[0].Path)
+			}
+			remoteMu.Lock()
 			remoteReceived = append([]harness.Attachment(nil), opts.Attachments...)
 			remoteRO = append([]string(nil), opts.ReadOnlyPaths...)
-			if len(opts.Attachments) > 0 && opts.Attachments[0].Path != "" {
-				remoteContent, _ = os.ReadFile(opts.Attachments[0].Path)
-			}
+			remoteContent = content
+			remoteMu.Unlock()
 			return &harness.TurnResult{BotID: opts.Bot.ID, Text: "remote-ok"}, nil
 		},
 	})
@@ -265,10 +273,15 @@ func TestMeshRemoteTaskMaterializesAttachmentsOverBlobSync(t *testing.T) {
 	if res.Text != "remote-ok" {
 		t.Fatalf("remote result text = %q, want remote-ok", res.Text)
 	}
-	if len(remoteReceived) != 1 || !bytes.Equal(remoteContent, payload) {
-		t.Fatalf("remote did not receive materialized bytes: atts=%+v content=%q", remoteReceived, string(remoteContent))
+	remoteMu.Lock()
+	gotAtts := append([]harness.Attachment(nil), remoteReceived...)
+	gotContent := append([]byte(nil), remoteContent...)
+	gotRO := append([]string(nil), remoteRO...)
+	remoteMu.Unlock()
+	if len(gotAtts) != 1 || !bytes.Equal(gotContent, payload) {
+		t.Fatalf("remote did not receive materialized bytes: atts=%+v content=%q", gotAtts, string(gotContent))
 	}
-	if len(remoteRO) != 1 || !strings.HasPrefix(remoteReceived[0].Path, remoteRO[0]) {
-		t.Fatalf("expected remote attachment materialized under ReadOnlyPaths: path=%q ro=%+v", remoteReceived[0].Path, remoteRO)
+	if len(gotRO) != 1 || !strings.HasPrefix(gotAtts[0].Path, gotRO[0]) {
+		t.Fatalf("expected remote attachment materialized under ReadOnlyPaths: path=%q ro=%+v", gotAtts[0].Path, gotRO)
 	}
 }

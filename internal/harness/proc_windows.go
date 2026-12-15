@@ -120,6 +120,10 @@ func terminateProcessGroup(cmd *exec.Cmd, exited <-chan struct{}, grace time.Dur
 	}
 }
 
+func isTextFileBusy(error) bool {
+	return false
+}
+
 func binaryCandidateNames(bin string) []string {
 	if filepath.Ext(bin) != "" {
 		return []string{bin}
