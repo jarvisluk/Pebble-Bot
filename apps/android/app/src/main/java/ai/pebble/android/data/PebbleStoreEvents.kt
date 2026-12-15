@@ -47,7 +47,7 @@ private fun PebbleStore.handleEvent(type: String, p: JsonObject, url: String, to
                 val matchesLive = prevLive != null &&
                     (prevLive.turn == null || prevLive.turn <= 0 || m.turn == null || m.turn <= 0 || m.turn == prevLive.turn) &&
                     (prevLive.sessionId.isNullOrEmpty() || m.sessionId.isNullOrEmpty() || prevLive.sessionId == m.sessionId)
-                if (matchesLive) { val prevKey = prevLive?.turnId?.takeIf { it.isNotEmpty() } ?: "live_$bid"; if (expandedReplyKeys.remove(prevKey) == true && m.id.isNotEmpty()) { expandedReplyKeys[m.id] = true }; clearLiveTurn(bid) }
+                if (matchesLive) { val prevKey = prevLive?.turnId?.takeIf { it.isNotEmpty() } ?: "live_$bid"; if (expandedReplyKeys.remove(prevKey) == true && m.id.isNotEmpty()) { expandedReplyKeys[m.id] = true }; clearLiveTurn(bid); tools.remove(bid) }
             } else if (m.role == "assistant") {
                 val isTurnFinal = (m.durationMs ?: 0.0) > 0.0 ||
                     (m.costUsd ?: 0.0) > 0.0 ||

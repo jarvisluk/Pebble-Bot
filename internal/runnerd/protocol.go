@@ -17,7 +17,7 @@ const ProtocolVersion, maxFrameBytes, frameIOBufSize = 1, 16 << 20, 32 << 10
 var ErrRunDetached, ErrRunNotFound = errors.New("detached from runner daemon"), errors.New("runner run not found")
 
 const FrameHello, FramePing, FramePong, FrameListRuns, FrameRuns, FrameStartRun, FrameAttachRun, FrameSteerRun, FrameSteerResp, FrameCancelRun, FrameAckRun, FrameReloadHarness = "hello", "ping", "pong", "list_runs", "runs", "start_run", "attach_run", "steer_run", "steer_resp", "cancel_run", "ack_run", "reload_harness"
-const FrameCleanupSession, FrameRequestUpgradeDrain, FrameOK, FrameErr, FrameText, FrameTextBreak, FrameThought, FrameToolUse, FramePlan, FrameQuestionReq, FrameQuestionResp, FramePermissionReq = "cleanup_session", "request_upgrade_drain", "ok", "err", "text", "text_break", "thought", "tool_use", "plan", "question_req", "question_resp", "permission_req"
+const FrameCleanupSession, FrameRequestUpgradeDrain, FrameOK, FrameErr, FrameText, FrameTextBreak, FrameThought, FrameToolUse, FramePlan, FrameSteerConsumed, FrameQuestionReq, FrameQuestionResp, FramePermissionReq = "cleanup_session", "request_upgrade_drain", "ok", "err", "text", "text_break", "thought", "tool_use", "plan", "steer_consumed", "question_req", "question_resp", "permission_req"
 const FramePermissionResp, FrameDone, FrameRunError, RunStatusRunning, RunStatusDone, RunStatusError = "permission_resp", "done", "run_error", "running", "done", "error"
 
 type Meta struct {

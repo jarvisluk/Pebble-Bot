@@ -15,3 +15,14 @@ test('orderMessagesForDisplay floats agent_reply above queued user messages and 
 test('findLiveTurnInsertIndex handles same-turn collab and fallback without turn, and findSubBotLiveInsertIndex anchors above queued follow-ups', () => {
   const withCollab = [{ kind: 'msg', msg: { id: 'u1', botId: 'b1', role: 'user', sessionId: 's1', turn: 3, text: 'go', createdAt: '' } }, { kind: 'collab', items: [{ id: 'c1', botId: 'b1', role: 'bot_out', sessionId: 's1', turn: 3, text: 'ask', createdAt: '' }] }, { kind: 'msg', msg: { id: 'uq1', botId: 'b1', role: 'user', sessionId: 's1', turn: 3, text: 'queued', createdAt: '' } }]; assert.equal(findLiveTurnInsertIndex(withCollab, 's1', 3, 1), 1); const noTurnQueued = [{ kind: 'msg', msg: { id: 'u1', botId: 'b1', role: 'user', sessionId: 's1', turn: 0, text: 'first', createdAt: '' } }, { kind: 'msg', msg: { id: 'u2', botId: 'b1', role: 'user', sessionId: 's1', turn: 0, text: 'queued', createdAt: '' } }]; assert.equal(findLiveTurnInsertIndex(noTurnQueued, 's1', 0, 1), 1); assert.equal(findSubBotLiveInsertIndex([{ kind: 'user' }]), 1); assert.equal(findSubBotLiveInsertIndex([{ kind: 'user' }, { kind: 'steps' }, { kind: 'user' }]), 2); assert.equal(findSubBotLiveInsertIndex([{ kind: 'user' }, { kind: 'assistant' }, { kind: 'user' }]), 3); assert.equal(findSubBotLiveInsertIndex([{ kind: 'user' }, { kind: 'error' }, { kind: 'user' }]), 3);
 });
+test('orderMessagesForDisplay keeps pre-steer and post-steer agent_reply on their own sides of a steered user message', () => {
+  const msgs = [
+    { id: 'u1', botId: 'b1', role: 'user', sessionId: 's1', turn: 5, text: 'first', createdAt: '' },
+    { id: 'r_pre', botId: 'b1', role: 'agent_reply', sessionId: 's1', turn: 5, text: 'pre trace', tools: ['shell ×5'], createdAt: '' },
+    { id: 'u2', botId: 'b1', role: 'user', sessionId: 's1', turn: 5, text: 'cache hit', steered: true, createdAt: '' },
+    { id: 'a_post', botId: 'b1', role: 'assistant', sessionId: 's1', turn: 5, text: 'done', createdAt: '' },
+    { id: 'uq', botId: 'b1', role: 'user', sessionId: 's1', turn: 6, text: 'queued next', createdAt: '' },
+    { id: 'r_post', botId: 'b1', role: 'agent_reply', sessionId: 's1', turn: 5, text: 'post trace', tools: ['read_file'], createdAt: '' },
+  ];
+  assert.deepEqual(orderMessagesForDisplay(msgs).map((m) => m.id), ['u1', 'r_pre', 'u2', 'r_post', 'a_post', 'uq']);
+});

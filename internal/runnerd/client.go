@@ -28,9 +28,10 @@ type RunCallbacks struct {
 	OnText       func(chunk string)
 	OnTextBreak  func()
 	OnThought    func(chunk string)
-	OnToolUse    func(toolName string)
-	OnPlan       func(plan harness.PlanProgress)
-	OnQuestion   func(ctx context.Context, req harness.QuestionRequest) (harness.QuestionResponse, error)
+	OnToolUse       func(toolName string)
+	OnPlan          func(plan harness.PlanProgress)
+	OnSteerConsumed func()
+	OnQuestion      func(ctx context.Context, req harness.QuestionRequest) (harness.QuestionResponse, error)
 	OnPermission func(ctx context.Context, req harness.PermissionRequest) (harness.PermissionResponse, error)
 	SteerCh      <-chan harness.SteerRequest
 }
@@ -650,6 +651,10 @@ func (c *Client) consumeRunStream(ctx context.Context, detachCh <-chan struct{},
 		case FramePlan:
 			if cbs.OnPlan != nil && f.Plan != nil {
 				cbs.OnPlan(*f.Plan)
+			}
+		case FrameSteerConsumed:
+			if cbs.OnSteerConsumed != nil {
+				cbs.OnSteerConsumed()
 			}
 		case FrameQuestionReq:
 			if f.QuestionReq != nil {

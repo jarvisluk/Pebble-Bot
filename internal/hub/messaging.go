@@ -358,7 +358,7 @@ func (h *Hub) SendOutboundMessage(botID, text string, images []OutboundImage, fi
 	if lane.turnSteeredByUser.Load() {
 		lane.turnSentAfterUserSteer.Add(1)
 	}
-	h.markLaneSteeredRead(lane)
+	h.markLaneInitialRead(lane)
 	return saved, nil
 }
 func (h *Hub) bumpFallbackMessageVersion(botID string) {

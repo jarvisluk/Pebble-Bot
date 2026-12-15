@@ -1169,6 +1169,22 @@ type acpTurnAccumulator struct {
 	v2SawActive, v2Settled bool
 	v2StopReason           string
 	v2Err                  *rpcError
+	lastMsgID              string
+	steerTracker           steerReadTracker
+}
+
+func (a *acpTurnAccumulator) beginSteerWait() {
+	if a == nil {
+		return
+	}
+	var openIDs []string
+	if len(a.openTools) > 0 {
+		openIDs = make([]string, 0, len(a.openTools))
+		for id := range a.openTools {
+			openIDs = append(openIDs, id)
+		}
+	}
+	a.steerTracker.begin(openIDs, a.lastMsgID)
 }
 
 func (a *acpTurnAccumulator) handleNotification(msg rpcMessage) {
@@ -1203,6 +1219,9 @@ func (a *acpTurnAccumulator) applyUpdate(u acpSessionUpdate) {
 		}
 	case "usage_update":
 		a.usage.applyUsageUpdate(u)
+		a.steerTracker.markStepBoundary()
+	case "user_message_chunk", "user_message":
+		a.steerTracker.confirmConsumed(a.opts.OnSteerConsumed)
 	case "state_update":
 		st := strings.ToLower(strings.TrimSpace(u.State))
 		if st != "" {
@@ -1223,7 +1242,11 @@ func (a *acpTurnAccumulator) applyUpdate(u acpSessionUpdate) {
 			}
 		}
 	case "agent_message_chunk", "agent_message":
+		if mid := strings.TrimSpace(u.MessageID); mid != "" {
+			a.lastMsgID = mid
+		}
 		if chunk := extractACPChunkText(u.Content); chunk != "" {
+			a.steerTracker.onAgentActivity(u.MessageID, a.opts.OnSteerConsumed)
 			if a.textTracker.appendChunk(u.MessageID, chunk) && a.opts.OnTextBreak != nil {
 				a.opts.OnTextBreak()
 			}
@@ -1232,7 +1255,11 @@ func (a *acpTurnAccumulator) applyUpdate(u acpSessionUpdate) {
 			}
 		}
 	case "agent_thought_chunk", "agent_thought":
+		if mid := strings.TrimSpace(u.MessageID); mid != "" {
+			a.lastMsgID = mid
+		}
 		if chunk := extractACPChunkText(u.Content); chunk != "" {
+			a.steerTracker.onAgentActivity(u.MessageID, a.opts.OnSteerConsumed)
 			if a.textTracker.hasCurrentText() && (u.MessageID == "" || a.textTracker.curID == "" || u.MessageID != a.textTracker.curID) {
 				a.textTracker.markBoundary()
 			}
@@ -1254,6 +1281,7 @@ func (a *acpTurnAccumulator) applyUpdate(u acpSessionUpdate) {
 		if u.ToolCallID != "" {
 			if isACPTerminalToolStatus(u.Status) {
 				delete(a.openTools, u.ToolCallID)
+				a.steerTracker.markToolClosed(u.ToolCallID)
 			} else if u.SessionUpdate == "tool_call" || u.Status != "" {
 				if a.openTools == nil {
 					a.openTools = make(map[string]string)
@@ -1262,6 +1290,8 @@ func (a *acpTurnAccumulator) applyUpdate(u acpSessionUpdate) {
 				label = cmp.Or(label, u.ToolCallID)
 				a.openTools[u.ToolCallID] = label
 			}
+		} else if isACPTerminalToolStatus(u.Status) {
+			a.steerTracker.markToolClosed("")
 		}
 		if toolName != "" {
 			if u.ToolCallID != "" {
@@ -1273,6 +1303,7 @@ func (a *acpTurnAccumulator) applyUpdate(u acpSessionUpdate) {
 				}
 				a.seenToolIDs[u.ToolCallID] = true
 			}
+			a.steerTracker.onAgentActivity("", a.opts.OnSteerConsumed)
 			a.textTracker.markBoundary()
 			if a.tools = append(a.tools, toolName); a.opts.OnToolUse != nil {
 				a.opts.OnToolUse(toolName)
@@ -2134,6 +2165,7 @@ func (c *acpClient) runPromptWithSteer(ctx context.Context, promptBlocks []map[s
 				pending[sidStr] = true
 				if latestID = sidStr; acc != nil {
 					acc.markBoundary()
+					acc.beginSteerWait()
 					if isV2 {
 						acc.v2Settled = false
 					}
@@ -2181,6 +2213,9 @@ func (c *acpClient) runPromptWithSteer(ctx context.Context, promptBlocks []map[s
 				if respID == latestID || len(pending) == 0 {
 					return acpPromptResult{}, &acpRPCError{prefix: c.logPrefix, method: "session/prompt", code: msg.Error.Code, message: msg.Error.Message}
 				}
+				if acc != nil {
+					acc.steerTracker.markPriorPromptCompleted()
+				}
 				continue
 			}
 			pr := parseACPPromptResult(msg.Result)
@@ -2189,6 +2224,8 @@ func (c *acpClient) runPromptWithSteer(ctx context.Context, promptBlocks []map[s
 				stopSettle()
 				if respID == latestID || len(pending) == 0 {
 					combined.StopReason = pr.StopReason
+				} else if acc != nil {
+					acc.steerTracker.markPriorPromptCompleted()
 				}
 			} else {
 				refreshSettle()

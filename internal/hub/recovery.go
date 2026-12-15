@@ -233,7 +233,7 @@ func (h *Hub) executeViaRunnerOrLocal(ctx context.Context, runID, ownerKind, own
 				zzIf(tracker != nil, func() { tracker.onTool(toolName) })
 				zzIf(runOpts.OnToolUse != nil, func() { runOpts.OnToolUse(toolName) })
 			},
-			OnPlan: runOpts.OnPlan, OnQuestion: runOpts.OnQuestion, OnPermission: runOpts.OnPermission, SteerCh: runOpts.SteerCh,
+			OnPlan: runOpts.OnPlan, OnSteerConsumed: runOpts.OnSteerConsumed, OnQuestion: runOpts.OnQuestion, OnPermission: runOpts.OnPermission, SteerCh: runOpts.SteerCh,
 		}
 		if attachMode {
 			h.detachedRunnerRuns.Add(1)

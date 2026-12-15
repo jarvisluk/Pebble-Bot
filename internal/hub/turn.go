@@ -73,8 +73,8 @@ type botLane struct {
 	queueHeld, stopRequested                                                                                                         atomic.Bool
 	steer                                                                                                                            activeSteerHandle
 	steerReadMu                                                                                                                      sync.Mutex
-	hasPendingSteers                                                                                                                 atomic.Bool
-	pendingSteerIDs                                                                                                                  []string
+	hasPendingInitial, hasPendingSteers                                                                                              atomic.Bool
+	pendingInitialIDs, pendingSteerIDs                                                                                               []string
 	busy, directUserTurn, compacting, autoCompactQueued                                                                              atomic.Bool
 	queued, queuedUser                                                                                                               atomic.Int64
 	statusEmitMu                                                                                                                     sync.Mutex
@@ -146,6 +146,31 @@ func (l *botLane) projectsContextDeltaNeeded(sessionID, harnessKind, runtimeSess
 	}
 	return l.projCtxDigest != dig
 }
+func (l *botLane) addPendingInitialRead(msgID string) {
+	msgID = strings.TrimSpace(msgID)
+	if l == nil || msgID == "" {
+		return
+	}
+	l.steerReadMu.Lock()
+	l.pendingInitialIDs = append(l.pendingInitialIDs, msgID)
+	l.hasPendingInitial.Store(true)
+	l.steerReadMu.Unlock()
+}
+func (l *botLane) takePendingInitialReads() []string {
+	if l == nil || !l.hasPendingInitial.Load() {
+		return nil
+	}
+	l.steerReadMu.Lock()
+	defer l.steerReadMu.Unlock()
+	if len(l.pendingInitialIDs) == 0 {
+		l.hasPendingInitial.Store(false)
+		return nil
+	}
+	out := l.pendingInitialIDs
+	l.pendingInitialIDs = nil
+	l.hasPendingInitial.Store(false)
+	return out
+}
 func (l *botLane) addPendingSteerRead(msgID string) {
 	msgID = strings.TrimSpace(msgID)
 	if l == nil || msgID == "" {
@@ -171,21 +196,19 @@ func (l *botLane) takePendingSteerReads() []string {
 	l.hasPendingSteers.Store(false)
 	return out
 }
-func (l *botLane) clearPendingSteerReads() {
-	if l == nil || !l.hasPendingSteers.Load() {
+func (l *botLane) clearPendingReads() {
+	if l == nil || (!l.hasPendingInitial.Load() && !l.hasPendingSteers.Load()) {
 		return
 	}
 	l.steerReadMu.Lock()
+	l.pendingInitialIDs = nil
 	l.pendingSteerIDs = nil
+	l.hasPendingInitial.Store(false)
 	l.hasPendingSteers.Store(false)
 	l.steerReadMu.Unlock()
 }
-func (h *Hub) markLaneSteeredRead(lane *botLane) {
-	if h == nil || lane == nil || !lane.hasPendingSteers.Load() {
-		return
-	}
-	ids := lane.takePendingSteerReads()
-	if len(ids) == 0 || h.store == nil {
+func (h *Hub) markLaneMessagesBotRead(ids []string) {
+	if h == nil || len(ids) == 0 || h.store == nil {
 		return
 	}
 	readAt := h.now().UTC().Format(state.FixedWidthUTCFormat)
@@ -196,6 +219,25 @@ func (h *Hub) markLaneSteeredRead(lane *botLane) {
 	for _, msg := range updated {
 		h.broadcast(Event{Type: "message_updated", BotID: msg.BotID, Payload: msg})
 	}
+}
+func (h *Hub) markLaneInitialRead(lane *botLane) {
+	if h == nil || lane == nil || !lane.hasPendingInitial.Load() {
+		return
+	}
+	h.markLaneMessagesBotRead(lane.takePendingInitialReads())
+}
+func (h *Hub) markLaneSteeredRead(lane *botLane) {
+	if h == nil || lane == nil || !lane.hasPendingSteers.Load() {
+		return
+	}
+	h.markLaneMessagesBotRead(lane.takePendingSteerReads())
+}
+func (h *Hub) markLaneAllPendingRead(lane *botLane) {
+	if h == nil || lane == nil || (!lane.hasPendingInitial.Load() && !lane.hasPendingSteers.Load()) {
+		return
+	}
+	ids := append(lane.takePendingInitialReads(), lane.takePendingSteerReads()...)
+	h.markLaneMessagesBotRead(ids)
 }
 func (l *botLane) beginStop(cause error) {
 	l.enqueueMu.Lock()
@@ -1603,9 +1645,9 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			h.emitStatus(lane)
 		}
 		steerAllowed := !isAutoCompact && !isSlashPrompt(prompt) && harness.SupportsSteer(runner)
-		lane.clearPendingSteerReads()
+		lane.clearPendingReads()
 		if !isAutoCompact && userMsgID != "" && opts.FromBotID == "" && !isInternalSystemWakeupSource(opts) {
-			lane.addPendingSteerRead(userMsgID)
+			lane.addPendingInitialRead(userMsgID)
 		}
 		steerCh := lane.steer.begin(steerAllowed, sess.ID, turnNum)
 		turnAttachments, readOnlyPaths := h.MaterializeAttachmentsForBot(bot.ID, attachments)
@@ -1634,7 +1676,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			Bot: runBot, Prompt: effectivePrompt, Attachments: turnAttachments, SessionID: effectiveRuntimeSessionID, WorkspaceSandbox: bot.WorkspaceSandbox, ReadOnlyPaths: readOnlyPaths, PermissionMode: bot.EffectivePermissionMode(), PlatformInstructionsPath: platPath, MCPCommand: mcpCmd, MCPEnv: mcpEnv, ExtraEnv: extraEnv, SteerCh: steerCh,
 			OnText: func(chunk string) {
 				if chunk != "" {
-					h.markLaneSteeredRead(lane)
+					h.markLaneInitialRead(lane)
 					h.liveAppendText(lane, chunk)
 				}
 				if opts.OnText != nil {
@@ -1646,17 +1688,20 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			},
 			OnThought: func(chunk string) {
 				if chunk != "" {
-					h.markLaneSteeredRead(lane)
+					h.markLaneInitialRead(lane)
 					h.liveAppendThought(lane, chunk)
 				}
 			},
 			OnPlan: func(plan harness.PlanProgress) {
 				h.emitLivePlan(lane, plan.Done, plan.Total, plan.Current)
 			},
+			OnSteerConsumed: func() {
+				h.markLaneSteeredRead(lane)
+			},
 			OnQuestion: onQuestion, OnPermission: onPermission,
 			OnToolUse: func(toolName string) {
 				if toolName != "" {
-					h.markLaneSteeredRead(lane)
+					h.markLaneInitialRead(lane)
 					toolMu.Lock()
 					if toolCounts[toolName] == 0 {
 						toolOrder = append(toolOrder, toolName)
@@ -1673,9 +1718,9 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 		res, usedRunnerd, err := h.executeViaRunnerOrLocal(turnCtx, runID, state.InFlightOwnerBot, bot.ID, attachMode, trackInFlight, bot.Harness, runner, runOpts, 0, progressTracker)
 		lane.steer.end()
 		if err == nil {
-			h.markLaneSteeredRead(lane)
+			h.markLaneAllPendingRead(lane)
 		} else {
-			lane.clearPendingSteerReads()
+			lane.clearPendingReads()
 		}
 		clearPauseGroup()
 		lane.turnMu.Lock()
@@ -2053,6 +2098,11 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			lastMsgID, sentTexts := lane.turnLastMsgID, append([]string(nil), lane.turnSentTexts...)
 			lane.turnMu.Unlock()
 			trimmedText := strings.TrimSpace(res.Text)
+			agentReplyTools, agentReplyDurMs := tools, res.DurationMs
+			if liveSnap != nil && liveSnap.hadSteerCheckpoint {
+				agentReplyTools = append([]string(nil), liveSnap.Tools...)
+				agentReplyDurMs = max(int64(0), h.now().UnixMilli()-liveSnap.StartedAt)
+			}
 			if sentCount > 0 && (sentForReply > 0 || !userVisibleTurn || trimmedText == "" || isNoReplyMarker(trimmedText)) {
 				h.updateMessageTurnMeta(lastMsgID, state.MessageTurnMeta{Tools: tools, DurationMs: res.DurationMs, CostUSD: res.Usage.CostUSD, InputTokens: res.Usage.InputTokens, OutputTokens: res.Usage.OutputTokens, CacheReadTokens: res.Usage.CacheReadTokens, CacheWriteTokens: res.Usage.CacheWriteTokens, ContextTokens: actualContextTokens, FirstStepContextTokens: firstStepContextTokens, CacheHitRate: cacheHitRate, Stage: opts.Stage})
 			}
@@ -2070,22 +2120,22 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 								}
 							}
 							if !dupOfOutbound {
-								h.appendMessage(state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Role: "agent_reply", From: "bot:" + bot.ID, Text: res.Text, Tools: tools, DurationMs: res.DurationMs, CostUSD: res.Usage.CostUSD, InputTokens: res.Usage.InputTokens, OutputTokens: res.Usage.OutputTokens, CacheReadTokens: res.Usage.CacheReadTokens, CacheWriteTokens: res.Usage.CacheWriteTokens, ContextTokens: actualContextTokens, FirstStepContextTokens: firstStepContextTokens, CacheHitRate: cacheHitRate})
+								h.appendMessage(state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Role: "agent_reply", From: "bot:" + bot.ID, Text: res.Text, Tools: agentReplyTools, DurationMs: agentReplyDurMs, CostUSD: res.Usage.CostUSD, InputTokens: res.Usage.InputTokens, OutputTokens: res.Usage.OutputTokens, CacheReadTokens: res.Usage.CacheReadTokens, CacheWriteTokens: res.Usage.CacheWriteTokens, ContextTokens: actualContextTokens, FirstStepContextTokens: firstStepContextTokens, CacheHitRate: cacheHitRate})
 							}
 						}
 					} else {
 						if finalText, processTrace := liveSnap.finalizeTurnTexts(res.Text); isNoReplyMarker(finalText) {
 							h.appendInternalMessage(state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, From: "bot:" + bot.ID, Text: res.Text, Tools: tools, DurationMs: res.DurationMs, CostUSD: res.Usage.CostUSD, InputTokens: res.Usage.InputTokens, OutputTokens: res.Usage.OutputTokens, CacheReadTokens: res.Usage.CacheReadTokens, CacheWriteTokens: res.Usage.CacheWriteTokens, ContextTokens: actualContextTokens, FirstStepContextTokens: firstStepContextTokens, CacheHitRate: cacheHitRate})
-							if (len(tools) > 0 || processTrace != "") && !isSlashCmd {
-								h.appendMessage(state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Role: "agent_reply", From: "bot:" + bot.ID, Text: processTrace, Tools: tools, DurationMs: res.DurationMs})
+							if (len(agentReplyTools) > 0 || processTrace != "") && !isSlashCmd {
+								h.appendMessage(state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Role: "agent_reply", From: "bot:" + bot.ID, Text: processTrace, Tools: agentReplyTools, DurationMs: agentReplyDurMs})
 								h.appendMessage(state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Role: "system", From: "system", Text: "No response returned.", Tools: tools, DurationMs: res.DurationMs, CostUSD: res.Usage.CostUSD, InputTokens: res.Usage.InputTokens, OutputTokens: res.Usage.OutputTokens, CacheReadTokens: res.Usage.CacheReadTokens, CacheWriteTokens: res.Usage.CacheWriteTokens, ContextTokens: actualContextTokens, FirstStepContextTokens: firstStepContextTokens, CacheHitRate: cacheHitRate})
 							}
 						} else {
 							if quietMarker {
 								res.Text = finalText
 							}
-							if len(tools) > 0 || processTrace != "" {
-								h.appendMessage(state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Role: "agent_reply", From: "bot:" + bot.ID, Text: processTrace, Tools: tools, DurationMs: res.DurationMs})
+							if len(agentReplyTools) > 0 || processTrace != "" {
+								h.appendMessage(state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Role: "agent_reply", From: "bot:" + bot.ID, Text: processTrace, Tools: agentReplyTools, DurationMs: agentReplyDurMs})
 							}
 							h.appendMessage(state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Role: "assistant", From: "bot:" + bot.ID, Text: finalText, Stage: opts.Stage, Tools: tools, DurationMs: res.DurationMs, CostUSD: res.Usage.CostUSD, InputTokens: res.Usage.InputTokens, OutputTokens: res.Usage.OutputTokens, CacheReadTokens: res.Usage.CacheReadTokens, CacheWriteTokens: res.Usage.CacheWriteTokens, ContextTokens: actualContextTokens, FirstStepContextTokens: firstStepContextTokens, CacheHitRate: cacheHitRate})
 						}

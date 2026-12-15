@@ -98,5 +98,18 @@ class LiveTurnsAndComposerTest {
     @Test fun worklogPillOrdersAboveSameTurnAssistantAndStage() { val msgs = listOf(ChatMessage(id = "u1", role = "user", sessionId = "s1", turn = 1), ChatMessage(id = "a1", role = "assistant", sessionId = "s1", turn = 1), ChatMessage(id = "st1", role = "stage", sessionId = "s1", turn = 1), ChatMessage(id = "r1", role = "agent_reply", sessionId = "s1", turn = 1), ChatMessage(id = "u2", role = "user", sessionId = "s1", turn = 2), ChatMessage(id = "r2", role = "agent_reply", sessionId = "s1", turn = 2), ChatMessage(id = "a2", role = "assistant", sessionId = "s1", turn = 2)); assertEquals(listOf("u1", "r1", "a1", "st1", "u2", "r2", "a2"), orderMessagesForDisplay(msgs).map { it.id }); val entries = listOf(TimelineEntry.Message(ChatMessage(id = "u3", role = "user", sessionId = "s1", turn = 3)), TimelineEntry.Message(ChatMessage(id = "a3", role = "assistant", sessionId = "s1", turn = 3)), TimelineEntry.Message(ChatMessage(id = "st3", role = "stage", sessionId = "s1", turn = 3))); assertEquals(1, findLiveTurnInsertIndex(entries, "s1", 3)); assertEquals(3, findLiveTurnInsertIndex(entries, "s1", 4)) }
     @Test fun reconcileLiveTurnsClearsCompactingAndMissingLiveTurns() {
         val liveTurns = mutableMapOf("idleBot" to LiveTurn(turnId = "t-idle", text = "old"), "compactingBot" to LiveTurn(turnId = "t-compact", text = "old"), "staleLiveBot" to LiveTurn(turnId = "t-stale", text = "old"), "removedBot" to LiveTurn(turnId = "t-removed", text = "old"), "activeBot" to LiveTurn(turnId = "s1:2:100", startedAt = 100L, text = "hello")); val tools = mutableMapOf("idleBot" to "read", "compactingBot" to "bash", "staleLiveBot" to "write", "removedBot" to "grep"); val statuses = listOf(BotStatus(id = "idleBot", busy = false, compacting = false), BotStatus(id = "compactingBot", busy = true, compacting = true, liveTurn = LiveTurn(turnId = "t-compact", startedAt = 200L, text = "should clear")), BotStatus(id = "staleLiveBot", busy = true, compacting = false, liveTurn = null), BotStatus( id = "activeBot", busy = true, compacting = false, liveTurn = LiveTurn(turnId = "s1:2:100", startedAt = 100L, lastTool = "edit", text = "hello world") )); reconcileLiveTurnsFromBots(liveTurns, tools, statuses); assertFalse("idleBot" in liveTurns); assertFalse("idleBot" in tools); assertFalse("compactingBot" in liveTurns); assertFalse("compactingBot" in tools); assertFalse("staleLiveBot" in liveTurns); assertEquals("write", tools["staleLiveBot"]); assertFalse("removedBot" in liveTurns); assertFalse("removedBot" in tools); assertEquals("hello world", liveTurns["activeBot"]?.text); assertEquals("edit", tools["activeBot"])
+        reconcileLiveTurnsFromBots(liveTurns, tools, listOf(BotStatus(id = "activeBot", busy = true, compacting = false, liveTurn = LiveTurn(turnId = "s1:2:200:s1", sessionId = "s1", turn = 2, startedAt = 200L))))
+        assertEquals("s1:2:200:s1", liveTurns["activeBot"]?.turnId); assertFalse("activeBot" in tools)
+    }
+    @Test fun orderMessagesForDisplayKeepsSteeredBoundaryBetweenPreAndPostAgentReplies() {
+        val msgs = listOf(
+            ChatMessage(id = "u1", role = "user", sessionId = "s1", turn = 5),
+            ChatMessage(id = "r_pre", role = "agent_reply", sessionId = "s1", turn = 5),
+            ChatMessage(id = "u2", role = "user", sessionId = "s1", turn = 5, steered = true),
+            ChatMessage(id = "a_post", role = "assistant", sessionId = "s1", turn = 5),
+            ChatMessage(id = "uq", role = "user", sessionId = "s1", turn = 6),
+            ChatMessage(id = "r_post", role = "agent_reply", sessionId = "s1", turn = 5),
+        )
+        assertEquals(listOf("u1", "r_pre", "u2", "r_post", "a_post", "uq"), orderMessagesForDisplay(msgs).map { it.id })
     }
 }

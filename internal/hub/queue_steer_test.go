@@ -20,6 +20,7 @@ type steerTestHarness struct {
 	prompts, steered []string
 	startedCh        chan string
 	releaseCh        chan struct{}
+	customRun        func(ctx context.Context, opts harness.RunOptions) (*harness.TurnResult, error)
 }
 
 func (h *steerTestHarness) Kind() string                             { return h.kind }
@@ -28,6 +29,9 @@ func (h *steerTestHarness) Models(context.Context) ([]string, error) { return ni
 func (h *steerTestHarness) Close()                                   {}
 func (h *steerTestHarness) SupportsSteer() bool                      { return h.supportsSteer }
 func (h *steerTestHarness) RunTurn(ctx context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+	if h.customRun != nil {
+		return h.customRun(ctx, opts)
+	}
 	h.mu.Lock()
 	h.prompts = append(h.prompts, opts.Prompt)
 	h.mu.Unlock()
@@ -510,4 +514,189 @@ func TestIdleWorkerTaskFollowUpNeverEmitsQueuedItem(t *testing.T) {
 doneDrain:
 	tbFailNowIf(t, !sawTaskEvent, "expected immediate task_event broadcast for idle worker follow-up message")
 	close(releaseTurn2)
+}
+
+func TestSteerCheckpointsPreSteerToolsAndAvoidsPrematureRead(t *testing.T) {
+	t.Parallel()
+	preToolsDone := make(chan struct{})
+	allowInFlightChunk := make(chan struct{})
+	inFlightChunkSent := make(chan struct{})
+	allowConsumeSteer := make(chan struct{})
+	releaseTurn := make(chan struct{})
+	th := &steerTestHarness{
+		kind:          "steer-checkpoint",
+		supportsSteer: true,
+		customRun: func(ctx context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+			if opts.OnThought != nil {
+				opts.OnThought("Inspecting cache metrics before steer")
+			}
+			if opts.OnToolUse != nil {
+				opts.OnToolUse("read_file")
+				opts.OnToolUse("shell")
+			}
+			close(preToolsDone)
+			select {
+			case req := <-opts.SteerCh:
+				if req.ResultCh != nil {
+					req.ResultCh <- nil
+				}
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+			<-allowInFlightChunk
+			if opts.OnThought != nil {
+				opts.OnThought("finishing previous step before reading steer")
+			}
+			if opts.OnToolUse != nil {
+				opts.OnToolUse("bash")
+			}
+			close(inFlightChunkSent)
+			<-allowConsumeSteer
+			if opts.OnSteerConsumed != nil {
+				opts.OnSteerConsumed()
+			}
+			<-releaseTurn
+			if opts.OnText != nil {
+				opts.OnText("Final steered answer")
+			}
+			return &harness.TurnResult{Text: "Final steered answer"}, nil
+		},
+	}
+	h, store := newQueueSteerTestHub(t, th, config.RunningSendModeSteer)
+	rec1 := tbVal(h.SendAsyncWithReceipt("alpha", "initial task", SendOptions{Source: "web"}))(t)
+	select {
+	case <-preToolsDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for pre-steer tools")
+	}
+	waitCondition(t, 3*time.Second, "initial user message marked read on first tool", func() bool {
+		m, ok, _ := store.GetMessageByUID(rec1.MessageID)
+		return ok && m.BotReadAt != ""
+	})
+	stBefore, err := h.Status("alpha")
+	tbFailIf(t, err != nil || len(stBefore) != 1 || stBefore[0].LiveTurn == nil, "expected live turn before steer: %+v err=%v", stBefore, err)
+	oldTurnID := stBefore[0].LiveTurn.TurnID
+
+	steerRec, err := h.SendAsyncWithReceipt("alpha", "cache hit rate", SendOptions{Source: "web", DeliveryMode: DeliveryModeSteer})
+	tbFailIf(t, err != nil || steerRec.AppliedMode != AppliedDeliverySteered || steerRec.MessageID == "", "steer failed: rec=%+v err=%v", steerRec, err)
+
+	stAfter, err := h.Status("alpha")
+	tbFailIf(t, err != nil || len(stAfter) != 1 || stAfter[0].LiveTurn == nil, "expected reset live turn after steer: %+v err=%v", stAfter, err)
+	tbFailIf(t, stAfter[0].LiveTurn.TurnID == oldTurnID, "expected new live turnId after steer, still %q", oldTurnID)
+	tbFailIf(t, stAfter[0].LiveTurn.ToolCount != 0 || len(stAfter[0].LiveTurn.Steps) != 0, "expected reset live turn with 0 steps, got %+v", stAfter[0].LiveTurn)
+
+	msgsMid, err := store.ListMessages("alpha", 20)
+	tbFailIf(t, err != nil || len(msgsMid) != 3, "expected [user1, pre-steer agent_reply, steered user2], got %d err=%v: %+v", len(msgsMid), err, msgsMid)
+	tbFailIf(t, msgsMid[0].ID != rec1.MessageID || msgsMid[1].Role != "agent_reply" || msgsMid[2].ID != steerRec.MessageID, "unexpected mid-turn order: %+v", msgsMid)
+	tbFailIf(t, len(msgsMid[1].Tools) != 2 || !strings.Contains(msgsMid[1].Text, "Inspecting cache metrics"), "unexpected pre-steer agent_reply: %+v", msgsMid[1])
+	tbFailIf(t, !msgsMid[2].Steered || msgsMid[2].BotReadAt != "", "expected steered user message unread immediately after steer: %+v", msgsMid[2])
+
+	close(allowInFlightChunk)
+	select {
+	case <-inFlightChunkSent:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for in-flight pre-steer chunk")
+	}
+	mStillUnread, ok, err := store.GetMessageByUID(steerRec.MessageID)
+	tbFailIf(t, err != nil || !ok || mStillUnread.BotReadAt != "", "in-flight pre-steer thought/tool must NOT mark steered message read, got %+v", mStillUnread)
+
+	close(allowConsumeSteer)
+	waitCondition(t, 3*time.Second, "steered message marked read once OnSteerConsumed fires", func() bool {
+		m, ok, _ := store.GetMessageByUID(steerRec.MessageID)
+		return ok && m.BotReadAt != ""
+	})
+
+	close(releaseTurn)
+	waitCondition(t, 4*time.Second, "final assistant reply persisted", func() bool {
+		msgs, _ := store.ListMessages("alpha", 20)
+		for _, m := range msgs {
+			if m.Role == "assistant" && m.Text == "Final steered answer" {
+				return true
+			}
+		}
+		return false
+	})
+	msgsFinal, err := store.ListMessages("alpha", 20)
+	tbFailIf(t, err != nil || len(msgsFinal) != 5, "expected [user1, pre-agent_reply, steered user2, post-agent_reply, assistant], got %d: %+v", len(msgsFinal), msgsFinal)
+	tbFailIf(t, msgsFinal[3].Role != "agent_reply" || len(msgsFinal[3].Tools) != 1 || msgsFinal[3].Tools[0] != "bash", "expected post-steer agent_reply with only post-steer tool [bash], got %+v", msgsFinal[3])
+	tbFailIf(t, msgsFinal[4].Role != "assistant" || len(msgsFinal[4].Tools) != 3, "expected final assistant with all 3 turn tools, got %+v", msgsFinal[4])
+}
+
+func TestTaskSteerAvoidsPrematureRead(t *testing.T) {
+	t.Parallel()
+	taskStarted := make(chan struct{})
+	allowPreChunk := make(chan struct{})
+	preChunkSent := make(chan struct{})
+	allowConsume := make(chan struct{})
+	releaseTask := make(chan struct{})
+	th := &steerTestHarness{
+		kind:          "task-steer-read",
+		supportsSteer: true,
+		customRun: func(ctx context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+			if opts.OnToolUse != nil {
+				opts.OnToolUse("read_file")
+			}
+			close(taskStarted)
+			select {
+			case req := <-opts.SteerCh:
+				if req.ResultCh != nil {
+					req.ResultCh <- nil
+				}
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+			<-allowPreChunk
+			if opts.OnText != nil {
+				opts.OnText("still finishing old task step")
+			}
+			close(preChunkSent)
+			<-allowConsume
+			if opts.OnSteerConsumed != nil {
+				opts.OnSteerConsumed()
+			}
+			<-releaseTask
+			return &harness.TurnResult{Text: "task done"}, nil
+		},
+	}
+	h, store := newTaskTestHub(t, th, nil)
+	tk := tbVal(h.SpawnTask(context.Background(), TaskSpawnRequest{BotID: "ops", Kind: state.TaskKindWorker, Title: "Steer Read Task", Prompt: "start work", Harness: th.Kind(), PermissionMode: config.PermissionModeAuto, Delivery: state.TaskDeliverySilent}))(t)
+	select {
+	case <-taskStarted:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for task start")
+	}
+	_, rec, err := h.SendToTaskWithReceipt(context.Background(), tk.ID, "pivot focus", TaskSendOptions{Mode: DeliveryModeSteer})
+	tbFailIf(t, err != nil || rec.AppliedMode != AppliedDeliverySteered, "expected task steer, got rec=%+v err=%v", rec, err)
+
+	findSteeredReadAt := func() string {
+		evs, _ := store.ListBotTaskEvents(tk.ID, 0, 50)
+		for _, ev := range evs {
+			if ev.EventType == state.TaskEventMessage {
+				if m, ok := ev.Payload.(map[string]any); ok {
+					if intent, _ := m["intent"].(string); intent == "steer" {
+						v, _ := m["botReadAt"].(string)
+						return v
+					}
+				}
+			}
+		}
+		return ""
+	}
+	close(allowPreChunk)
+	select {
+	case <-preChunkSent:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for pre-steer task chunk")
+	}
+	tbFailIf(t, findSteeredReadAt() != "", "expected task steered message unread during pre-steer chunk, got botReadAt=%q", findSteeredReadAt())
+
+	close(allowConsume)
+	waitCondition(t, 3*time.Second, "task steered message marked read on OnSteerConsumed", func() bool {
+		return findSteeredReadAt() != ""
+	})
+	close(releaseTask)
+	waitCondition(t, 4*time.Second, "task completed", func() bool {
+		cur, _ := h.GetTask(tk.ID)
+		return cur != nil && cur.Status == state.TaskStatusCompleted
+	})
 }

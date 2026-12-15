@@ -280,9 +280,9 @@ func (h *Hub) executeRemoteBotTaskTurn(ctx context.Context, task *state.BotTask,
 	if activeRun != nil {
 		activeRun.setActivePauseGroup(pauseGroup)
 		defer activeRun.setActivePauseGroup(nil)
-		activeRun.clearPendingSteerEvents()
+		activeRun.clearPendingReads()
 		for seq := range excludeEventSeqs {
-			activeRun.addPendingSteerEvent(seq)
+			activeRun.addPendingInitialEvent(seq)
 		}
 	}
 	isComputerUse := strings.EqualFold(strings.TrimSpace(req.MCPRole), "computer_use") || strings.EqualFold(strings.TrimSpace(extraEnv["PEBBLE_MCP_ROLE"]), "computer_use")
@@ -329,7 +329,7 @@ func (h *Hub) executeRemoteBotTaskTurn(ctx context.Context, task *state.BotTask,
 		OnText: func(chunk string) {
 			bridge.markStartedOnNode()
 			if chunk != "" {
-				h.markTaskSteeredRead(task, activeRun)
+				h.markTaskInitialRead(task, activeRun)
 				streamer.AppendText(chunk)
 			}
 			if req.OnText != nil {
@@ -339,12 +339,15 @@ func (h *Hub) executeRemoteBotTaskTurn(ctx context.Context, task *state.BotTask,
 		OnToolUse: func(toolName string) {
 			bridge.markStartedOnNode()
 			if toolName != "" {
-				h.markTaskSteeredRead(task, activeRun)
+				h.markTaskInitialRead(task, activeRun)
 				streamer.RecordTool(toolName)
 			}
 			if req.OnToolUse != nil {
 				req.OnToolUse(toolName)
 			}
+		},
+		OnSteerConsumed: func() {
+			h.markTaskSteeredRead(task, activeRun)
 		},
 		OnStatus: func(rawStatus string) {
 			bridge.markStartedOnNode()
@@ -392,9 +395,9 @@ func (h *Hub) executeRemoteBotTaskTurn(ctx context.Context, task *state.BotTask,
 	res, err := remoteExec.RunTurn(turnCtx, turnReq)
 	if activeRun != nil {
 		if err == nil {
-			h.markTaskSteeredRead(task, activeRun)
+			h.markTaskAllPendingRead(task, activeRun)
 		} else {
-			activeRun.clearPendingSteerEvents()
+			activeRun.clearPendingReads()
 		}
 	}
 	tools := streamer.Close()
