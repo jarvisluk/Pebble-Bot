@@ -175,7 +175,34 @@ internal final class HubSelectableNSTextView: NSTextView {
         if invalidateIntrinsic { invalidateIntrinsicContentSize() }
         return true
     }
-    func measureSize(proposedWidth: CGFloat?) -> CGSize { guard let lm = layoutManager, let tc = textContainer else { return .zero }; if let w = proposedWidth, w.isFinite, w <= 0 { return CGSize(width: 1, height: 1) }; let maxW: CGFloat = (proposedWidth.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }) ?? 10_000; tc.containerSize = NSSize(width: maxW, height: .greatestFiniteMagnitude); lm.ensureLayout(for: tc); let used = lm.usedRect(for: tc); let rawW = ceil(used.maxX) + 2; let width = proposedWidth.flatMap { $0.isFinite && $0 > 0 ? min($0, rawW) : nil } ?? rawW; return CGSize(width: max(1, width), height: max(1, ceil(used.height))) }
+    func measureSize(proposedWidth: CGFloat?) -> CGSize {
+        guard let lm = layoutManager, let tc = textContainer else { return .zero }
+        if let w = proposedWidth, w.isFinite, w <= 0 { return CGSize(width: 1, height: 1) }
+        let proposed = proposedWidth.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
+        tc.containerSize = NSSize(width: proposed ?? 10_000, height: .greatestFiniteMagnitude)
+        lm.ensureLayout(for: tc)
+        let used = lm.usedRect(for: tc)
+        let glyphRange = lm.glyphRange(for: tc)
+        var naturalMaxX: CGFloat = 0
+        var fragmentCount = 0
+        if glyphRange.length > 0 {
+            lm.enumerateLineFragments(forGlyphRange: glyphRange) { _, lineUsed, _, _, _ in
+                fragmentCount += 1
+                naturalMaxX = max(naturalMaxX, lineUsed.maxX)
+            }
+        }
+        let naturalW = ceil(naturalMaxX) + 2
+        let width: CGFloat
+        if let proposed {
+            let plain = textStorage?.string ?? ""
+            let newlines = plain.utf16.reduce(0) { $0 + ($1 == 10 ? 1 : 0) }
+            let expectedFragments = newlines == 0 ? 1 : (plain.hasSuffix("\n") ? newlines : newlines + 1)
+            width = fragmentCount > expectedFragments ? proposed : min(proposed, naturalW)
+        } else {
+            width = naturalW
+        }
+        return CGSize(width: max(1, width), height: max(1, ceil(used.height)))
+    }
     var quoteBarColor: NSColor = .separatorColor
     var messageActions: MessageActionCallbacks?; var onOpenURL: ((URL) -> Void)?
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
