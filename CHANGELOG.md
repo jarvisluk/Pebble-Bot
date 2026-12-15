@@ -7,6 +7,72 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.2.153] - 2026-12-15
+
+### Features
+- **deploy**: wait for remote idle state before restarting pebble (`ec4829ad`)
+- **channel**: route main bot turns to warm-cache peer across mesh nodes (`b7cc3a74`)
+- **ui**: show output token speed (TPS) in assistant message footers (`61b1a303`)
+- **chat**: refactor macOS continuous text selection and add structured message reply across Web, Apple, and Android (`4f7fc43b`)
+- **ui**: widen mobile narrow chat bubbles to 94%/82% (`d2253da3`)
+- **chat**: add structured message replyTo persistence, sync, and prompt context (`fab00dc7`)
+
+### Bug Fixes
+- **desktop**: gate QoS ramp on real motion throughput and skip no-op preset upgrades (`cd9a6a1b`)
+- **scheduler**: stabilize mesh leader election and add per-routine targetDevice pinning (`844772f8`)
+- **desktop**: make portrait trackpad pointer isotropic and flush pending moves (`412c6ad4`)
+- **deploy**: expand dotenv placeholders and host/port in idle check (`b61d238b`)
+- **harness**: prevent orphan opencode daemon and wait for subprocess exit on close (`df6ab211`)
+- **apple**: invert macOS remote scroll wheel direction and accumulate sub-pixel deltas (`33c65781`)
+- **hub**: resolve upstream fetch, mirror proxy, local embed, and runnerd scope errors (`7dc08ff1`)
+- **push,native**: preserve sub-bot Live Activity and send sub-bot completion/failure notifications (`bb2c7c22`)
+- **apple**: remove stray semicolons before chained member calls across Swift views (`e81ca755`)
+- **macos**: sync selectable markdown text before sizeThatFits measurement (`367c2479`)
+- **sync**: sync live bot working status and task activity across nodes (`f179190b`)
+- **state**: reconcile duplicate active sessions with cache-hit-first deterministic ordering (`546b9d80`)
+- **hub**: prevent false cross-harness model/provider switches and ACP cache double-counting (`8026c371`)
+- **harness**: preserve composite model ID across ACP config_option_update (`0e564364`)
+- **apple**: draw wrapped inline code backgrounds per line fragment on macOS (`18101952`)
+- **ci**: resolve headless Linux, web dist, Pillow, and race failures (`55691c13`)
+- **macos**: use explicit TextKit 1 stack and optional CGSize? sizeThatFits for selectable chat bubbles (`86440e11`)
+- **ui**: separate macOS collapsed Stage toolbar buttons and restore bot switcher dropdown chevron (`55dd0279`)
+- **sync**: sub-second cross-node pin/message sync, SSE watchdog, and bot preview embedding (`caff9f91`)
+
+### Performance
+- **mesh**: persist stable UDP port and accelerate peer reconnect (`f08bcc28`)
+- **desktop**: optimize WAN/5G streaming and fix idle-to-motion QoS stutter (`36ee095a`)
+- **desktop**: stream mesh peer video over QUIC stream and unlock LAN 4K 60fps (`7ce22b48`)
+- **sync**: dramatically accelerate cross-device sync across mesh, delta, files, vault, and mirrors (`ac9b801d`)
+
+### Refactoring
+- **slim,perf**: cut codebase LOC >50% and accelerate hot paths up to 368x (`4d646b09`)
+
+### Maintenance
+- bump version to 0.2.153 (build 155) (`6d37c2bc`)
+- bump version to 0.2.152 (build 154) (`9fefc00a`)
+- bump version to 0.2.151 (build 153) (`610b4ca8`)
+- bump version to 0.2.150 (build 152) (`67a3e2a7`)
+- bump version to 0.2.149 (`83a70792`)
+- bump version to 0.2.148 (build 150) (`b0473e17`)
+- bump version to 0.2.147 (build 149) (`e5feabb1`)
+- bump version to 0.2.146 (build 148) (`84cdf2ac`)
+- bump version to 0.2.145 (build 147) (`5eef2cf9`)
+- bump version (`f4986c2e`)
+- bump version to 0.2.142 (build 144) (`9b23560f`)
+- bump version to 0.2.141 (build 143) (`c8dbfd5c`)
+- bump version to 0.2.140 (build 142) (`ec2e0261`)
+- bump version to 0.2.139 (build 141) (`ec5938f3`)
+- bump version to 0.2.138 (build 140) (`9d89eedf`)
+- bump version to 0.2.137 (build 139) (`424e726a`)
+- bump version to 0.2.136 (build 138) (`916ced48`)
+- **cli**: disable peer mesh in serve drain tests to avoid Windows CI flake (`7325236f`)
+- bump version to 0.2.135 (build 137) (`4319b49b`)
+- bump version to 0.2.133 (build 135) (`6b92bac9`)
+- bump version to 0.2.132 (build 134) (`0845c0c2`)
+- bump version to (`a0256a7c`)
+- bump version to 0.2.130 (build 132) (`76696cdd`)
+- bump version to 0.2.129 (build 131) (`e7abb084`)
+
 ## [v0.2.128] - 2026-12-15
 
 ### Features
