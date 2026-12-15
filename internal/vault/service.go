@@ -712,6 +712,148 @@ func (s *Service) LoadItemForExecution(idOrQuery, kind, targetNodeID, callerBotI
 func (s *Service) DecryptRecord(rec StoredRecord) (SecretPayload, error) {
 	return s.keyring.DecryptPayload(rec)
 }
+func (s *Service) ResolveEnvRefs(refs []string, targetNodeID, callerBotID string) (map[string]string, []StoredRecord, []string, error) {
+	if len(refs) == 0 {
+		return nil, nil, nil, nil
+	}
+	recs, err := s.store.ListVaultRecords(false)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	wantNode := strings.ToLower(strings.TrimSpace(targetNodeID))
+	if wantNode == "local" {
+		wantNode = strings.ToLower(s.originHost())
+	}
+	eligible := make([]StoredRecord, 0, len(recs))
+	for _, r := range recs {
+		if r.Kind != KindSystemKey || r.Subkind != SubkindAPIEnv {
+			continue
+		}
+		if callerBotID != "" && !botAllowed(r.AllowedBots, callerBotID) {
+			continue
+		}
+		if r.TargetNodeID != "" && wantNode != "" && !strings.EqualFold(r.TargetNodeID, wantNode) && !strings.EqualFold(r.TargetNodeID, targetNodeID) {
+			continue
+		}
+		eligible = append(eligible, r)
+	}
+	pickBest := func(cands []StoredRecord) (StoredRecord, bool) {
+		if len(cands) == 0 {
+			return StoredRecord{}, false
+		}
+		best := cands[0]
+		isNodeMatch := func(r StoredRecord) bool {
+			return wantNode != "" && r.TargetNodeID != "" && (strings.EqualFold(r.TargetNodeID, wantNode) || strings.EqualFold(r.TargetNodeID, targetNodeID))
+		}
+		for _, c := range cands[1:] {
+			bm, cm := isNodeMatch(best), isNodeMatch(c)
+			if cm && !bm {
+				best = c
+				continue
+			}
+			if bm == cm && c.UpdatedAt > best.UpdatedAt {
+				best = c
+			}
+		}
+		return best, true
+	}
+	resolved := make(map[string]string)
+	usedByID := make(map[string]StoredRecord)
+	decrypted := make(map[string]SecretPayload)
+	var missing []string
+	decryptCached := func(rec StoredRecord) (SecretPayload, error) {
+		if sec, ok := decrypted[rec.ID]; ok {
+			return sec, nil
+		}
+		sec, dErr := s.DecryptRecord(rec)
+		if dErr != nil {
+			return SecretPayload{}, dErr
+		}
+		decrypted[rec.ID] = sec
+		return sec, nil
+	}
+	for _, rawRef := range refs {
+		ref := strings.TrimSpace(rawRef)
+		if ref == "" {
+			continue
+		}
+		var byID *StoredRecord
+		for i := range eligible {
+			if eligible[i].ID == ref {
+				byID = &eligible[i]
+				break
+			}
+		}
+		if byID != nil {
+			sec, dErr := decryptCached(*byID)
+			if dErr != nil || len(sec.Env) == 0 {
+				missing = append(missing, ref)
+				continue
+			}
+			added := false
+			for k, v := range sec.Env {
+				if k = strings.TrimSpace(k); k != "" {
+					resolved[k] = v
+					added = true
+				}
+			}
+			if added {
+				usedByID[byID.ID] = *byID
+			} else {
+				missing = append(missing, ref)
+			}
+			continue
+		}
+		var exactCands, foldCands []StoredRecord
+		for _, r := range eligible {
+			for _, ek := range r.EnvKeys {
+				if ek == ref {
+					exactCands = append(exactCands, r)
+					break
+				}
+				if strings.EqualFold(ek, ref) {
+					foldCands = append(foldCands, r)
+					break
+				}
+			}
+		}
+		chosen, ok := pickBest(exactCands)
+		if !ok {
+			chosen, ok = pickBest(foldCands)
+		}
+		if !ok {
+			missing = append(missing, ref)
+			continue
+		}
+		sec, dErr := decryptCached(chosen)
+		if dErr != nil {
+			missing = append(missing, ref)
+			continue
+		}
+		val, found := sec.Env[ref]
+		envKey := ref
+		if !found {
+			for k, v := range sec.Env {
+				if strings.EqualFold(k, ref) {
+					envKey, val, found = k, v, true
+					break
+				}
+			}
+		}
+		if !found {
+			missing = append(missing, ref)
+			continue
+		}
+		resolved[envKey] = val
+		usedByID[chosen.ID] = chosen
+	}
+	used := make([]StoredRecord, 0, len(usedByID))
+	for _, r := range usedByID {
+		used = append(used, r)
+	}
+	sort.Slice(used, func(i, j int) bool { return used[i].ID < used[j].ID })
+	return resolved, used, missing, nil
+}
 func (s *Service) RecordUsage(rec StoredRecord, actorKind, actorID, callerCwd, action string) {
 	nowStr := nowTimestampUTC()
 	_ = s.store.TouchVaultUsage(rec.ID, actorID, nowStr)

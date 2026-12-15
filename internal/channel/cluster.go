@@ -1719,7 +1719,7 @@ func (s *HTTPServer) syncConfiguredPeers(ctx context.Context, direction string) 
 			peerWG.Add(1)
 			go func() {
 				defer peerWG.Done()
-				if s.syncPeerVault(pctx, cli, base, tok, direction) {
+				if s.syncPeerVault(pctx, cli, base, tok, direction, peer.ID) {
 					localMu.Lock()
 					peerOK = true
 					localMu.Unlock()

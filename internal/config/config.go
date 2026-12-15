@@ -36,8 +36,9 @@ type ScheduleConfig struct {
 	OfflinePolicy   string `json:"offlinePolicy,omitempty"`
 	OnError         string `json:"onError,omitempty"`
 	Timezone        string `json:"timezone,omitempty"`
-	PermissionMode  string `json:"permissionMode,omitempty"`
-	Enabled         *bool  `json:"enabled,omitempty"`
+	PermissionMode  string   `json:"permissionMode,omitempty"`
+	EnvRefs         []string `json:"envRefs,omitempty"`
+	Enabled         *bool    `json:"enabled,omitempty"`
 }
 
 func (s ScheduleConfig) EffectiveWatchTimeoutSec() int {
@@ -127,6 +128,7 @@ type BotConfig struct {
 	BrowserMode                      string                `json:"browserMode,omitempty"`
 	CoordinatorCanApprove            *bool                 `json:"coordinatorCanApprove,omitempty"`
 	AllowedProjects                  []string              `json:"allowedProjects,omitempty"`
+	EnvRefs                          []string              `json:"envRefs,omitempty"`
 	SessionContext                   *SessionContextConfig `json:"sessionContext,omitempty"`
 	Env                              map[string]string     `json:"env,omitempty"`
 	Schedules                        []ScheduleConfig      `json:"schedules,omitempty"`
@@ -156,6 +158,84 @@ func NormalizeAllowedProjects(in []string) ([]string, error) {
 	return out, nil
 }
 func CloneAllowedProjects(in []string) []string {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]string, len(in))
+	copy(out, in)
+	return out
+}
+func IsBlockedVaultEnvKey(key string) bool {
+	u := strings.ToUpper(strings.TrimSpace(key))
+	if u == "" {
+		return true
+	}
+	if strings.HasPrefix(u, "PEBBLE_") || strings.HasPrefix(u, "BOT_HUB_") || strings.HasPrefix(u, "LD_") || strings.HasPrefix(u, "DYLD_") {
+		return true
+	}
+	switch u {
+	case "PATH", "HOME", "USER", "SHELL", "IFS", "ENV", "BASH_ENV", "PYTHONPATH", "NODE_OPTIONS":
+		return true
+	}
+	return false
+}
+func IsValidVaultEnvRef(ref string) bool {
+	s := strings.TrimSpace(ref)
+	if s == "" || len(s) > 128 {
+		return false
+	}
+	if strings.HasPrefix(s, "vlt_") {
+		if len(s) < 8 || len(s) > 64 {
+			return false
+		}
+		for i := 4; i < len(s); i++ {
+			c := s[i]
+			if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-') {
+				return false
+			}
+		}
+		return true
+	}
+	if IsBlockedVaultEnvKey(s) {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		isLetter := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'
+		isDigit := c >= '0' && c <= '9'
+		if i == 0 && !isLetter {
+			return false
+		}
+		if !isLetter && !isDigit {
+			return false
+		}
+	}
+	return true
+}
+func NormalizeEnvRefs(in []string) ([]string, error) {
+	if len(in) == 0 {
+		return nil, nil
+	}
+	seen, out := make(map[string]struct{}, len(in)), make([]string, 0, len(in))
+	for _, raw := range in {
+		ref := strings.TrimSpace(raw)
+		if ref == "" {
+			continue
+		}
+		if !IsValidVaultEnvRef(ref) {
+			return nil, fmt.Errorf("invalid envRef %q (expected Vault item ID vlt_... or allowed environment variable name)", raw)
+		}
+		if _, dup := seen[ref]; dup {
+			continue
+		}
+		seen[ref], out = struct{}{}, append(out, ref)
+	}
+	if len(out) == 0 {
+		return nil, nil
+	}
+	return out, nil
+}
+func CloneEnvRefs(in []string) []string {
 	if len(in) == 0 {
 		return nil
 	}

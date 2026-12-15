@@ -622,7 +622,7 @@ func (s *Scheduler) executeReserved(ctx context.Context, botID string, sched con
 	}
 	harnessUsed, modelUsed := s.resolveRoutineTarget(bot, sched)
 	started := s.currentTime()
-	task, err := s.hub.SpawnTask(ctx, hub.TaskSpawnRequest{BotID: botID, Kind: state.TaskKindRoutine, Title: sched.Name, Prompt: prompt, Harness: sched.Harness, Model: sched.Model, PermissionMode: sched.PermissionMode, Delivery: taskDelivery, RoutineID: rid, RoutineName: sched.Name, Trigger: trigger, SlotKey: slotKey, ManagedDelivery: true})
+	task, err := s.hub.SpawnTask(ctx, hub.TaskSpawnRequest{BotID: botID, Kind: state.TaskKindRoutine, Title: sched.Name, Prompt: prompt, Harness: sched.Harness, Model: sched.Model, PermissionMode: sched.PermissionMode, Delivery: taskDelivery, RoutineID: rid, RoutineName: sched.Name, Trigger: trigger, SlotKey: slotKey, EnvRefs: config.CloneEnvRefs(sched.EnvRefs), ManagedDelivery: true})
 	if err != nil {
 		if errors.Is(err, hub.ErrHubDraining) {
 			return nil, err

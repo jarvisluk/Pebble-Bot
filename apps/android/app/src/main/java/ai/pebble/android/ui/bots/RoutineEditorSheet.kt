@@ -4,7 +4,7 @@ import androidx.compose.foundation.layout.Arrangement; import androidx.compose.f
 import androidx.compose.runtime.Composable; import androidx.compose.runtime.LaunchedEffect; import androidx.compose.runtime.derivedStateOf; import androidx.compose.runtime.getValue; import androidx.compose.runtime.mutableStateOf; import androidx.compose.runtime.remember; import androidx.compose.runtime.rememberCoroutineScope; import androidx.compose.runtime.setValue; import androidx.compose.ui.Alignment; import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip; import androidx.compose.ui.res.painterResource; import androidx.compose.ui.text.TextStyle; import androidx.compose.ui.text.font.FontWeight; import androidx.compose.ui.text.input.KeyboardType; import androidx.compose.ui.text.input.PasswordVisualTransformation; import androidx.compose.ui.text.style.TextAlign; import androidx.compose.ui.text.style.TextOverflow; import androidx.compose.ui.unit.dp; import ai.pebble.android.data.PebbleStore; import ai.pebble.android.data.RoutineItem; import ai.pebble.android.data.errText; import ai.pebble.android.data.resolveHarnessDefaultModel; import ai.pebble.android.ui.settings.ModelInputWithMenu; import ai.pebble.android.ui.settings.harnessDisplayLabel; import ai.pebble.android.ui.settings.harnessLabelForSelection; import ai.pebble.android.ui.settings.installedHarnessList; import ai.pebble.android.ui.theme.CardDivider; import ai.pebble.android.ui.theme.LoadingContent; import ai.pebble.android.ui.theme.LocalPalette; import ai.pebble.android.ui.theme.MonoFont; import ai.pebble.android.ui.theme.PebbleDimens; import ai.pebble.android.ui.theme.PebbleFont; import ai.pebble.android.ui.theme.PebbleIcons; import ai.pebble.android.ui.theme.PebbleSwitch; import ai.pebble.android.ui.theme.ScrollEdgeDivider; import ai.pebble.android.ui.theme.SectionCard; import ai.pebble.android.ui.theme.StatusTextBanner; import ai.pebble.android.ui.theme.pebbleFieldColors; import kotlinx.coroutines.launch
 internal enum class RoutineMode { INTERVAL, DAILY, CRON, ONCE, WEBHOOK }
-internal data class RoutineEditorInput(val name: String, val mode: RoutineMode, val every: String, val daily: String, val cron: String, val runAt: String, val timezone: String, val watchCommand: String, val watchTimeoutSec: String, val webhookTrigger: Boolean, val secret: String, val clearSecret: Boolean, val webhookUrl: String, val delivery: String, val permMode: String, val onError: String = "notify", val targetDevice: String = "", val failoverPolicy: String = "auto", val harness: String = "", val model: String = "", val prompt: String, val enabled: Boolean)
+internal data class RoutineEditorInput(val name: String, val mode: RoutineMode, val every: String, val daily: String, val cron: String, val runAt: String, val timezone: String, val watchCommand: String, val watchTimeoutSec: String, val webhookTrigger: Boolean, val secret: String, val clearSecret: Boolean, val webhookUrl: String, val delivery: String, val permMode: String, val onError: String = "notify", val targetDevice: String = "", val failoverPolicy: String = "auto", val envRefs: List<String> = emptyList(), val harness: String = "", val model: String = "", val prompt: String, val enabled: Boolean)
 internal sealed class RoutineSaveValidation {
     data class Valid(val body: Map<String, Any?>) : RoutineSaveValidation()
     data class Invalid(val errorKey: String) : RoutineSaveValidation()
@@ -21,7 +21,7 @@ internal fun validateAndBuildRoutineBody(input: RoutineEditorInput): RoutineSave
     val n = input.name.trim(); val pr = input.prompt.trim(); if (n.isEmpty()) return RoutineSaveValidation.Invalid("rtNameRequired"); if (pr.isEmpty()) return RoutineSaveValidation.Invalid("rtPromptRequired"); val everyMinutes = if (input.mode == RoutineMode.INTERVAL) (input.every.trim().toIntOrNull() ?: 0) else 0; val dailyAt = if (input.mode == RoutineMode.DAILY) input.daily.trim() else ""; val cronExpr = if (input.mode == RoutineMode.CRON) input.cron.trim() else ""; val runAtValue = if (input.mode == RoutineMode.ONCE) input.runAt.trim() else ""; val supportsTimezone = input.mode == RoutineMode.DAILY || input.mode == RoutineMode.CRON || input.mode == RoutineMode.ONCE; val timezoneValue = if (supportsTimezone) input.timezone.trim() else ""; val supportsWatch = input.mode != RoutineMode.WEBHOOK; val watchCommandValue = if (supportsWatch) input.watchCommand.trim() else ""; if (input.mode == RoutineMode.INTERVAL && everyMinutes <= 0) { return RoutineSaveValidation.Invalid("rtEveryPositive") }; if (input.mode == RoutineMode.DAILY && !Regex("^\\d{2}:\\d{2}$").matches(dailyAt)) { return RoutineSaveValidation.Invalid("rtTimeFormatErr") }; if (input.mode == RoutineMode.CRON && cronExpr.isEmpty()) { return RoutineSaveValidation.Invalid("rtCronRequired") }; if (input.mode == RoutineMode.ONCE && runAtValue.isEmpty()) { return RoutineSaveValidation.Invalid("rtRunAtRequired") }; var watchTimeoutValue = 0
     if (watchCommandValue.isNotEmpty()) { val rawTimeout = input.watchTimeoutSec.trim(); if (rawTimeout.isNotEmpty()) { val parsed = if (Regex("^\\d+$").matches(rawTimeout)) rawTimeout.toIntOrNull() else null; if (parsed == null || parsed < 1 || parsed > 300) { return RoutineSaveValidation.Invalid("rtWatchTimeoutRange") }; watchTimeoutValue = parsed } }
     val normalizedFailover = if (input.failoverPolicy.trim().lowercase() == "primary_only") "primary_only" else "auto"
-    val body = mutableMapOf<String, Any?>("name" to n, "everyMinutes" to everyMinutes, "dailyAt" to dailyAt, "cron" to cronExpr, "runAt" to runAtValue, "timezone" to timezoneValue, "webhookTrigger" to (input.mode == RoutineMode.WEBHOOK || input.webhookTrigger), "webhookUrl" to input.webhookUrl.trim(), "watchCommand" to watchCommandValue, "watchTimeoutSec" to watchTimeoutValue, "prompt" to pr, "harness" to input.harness.trim(), "model" to input.model.trim(), "mainDelivery" to input.delivery, "permissionMode" to input.permMode, "onError" to input.onError, "targetDevice" to input.targetDevice.trim(), "failoverPolicy" to normalizedFailover, "enabled" to input.enabled); val sec = input.secret.trim(); if (input.clearSecret) { body["clearWebhookSecret"] = true } else if (sec.isNotEmpty()) { body["webhookSecret"] = sec }; return RoutineSaveValidation.Valid(body)
+    val body = mutableMapOf<String, Any?>("name" to n, "everyMinutes" to everyMinutes, "dailyAt" to dailyAt, "cron" to cronExpr, "runAt" to runAtValue, "timezone" to timezoneValue, "webhookTrigger" to (input.mode == RoutineMode.WEBHOOK || input.webhookTrigger), "webhookUrl" to input.webhookUrl.trim(), "watchCommand" to watchCommandValue, "watchTimeoutSec" to watchTimeoutValue, "prompt" to pr, "harness" to input.harness.trim(), "model" to input.model.trim(), "mainDelivery" to input.delivery, "permissionMode" to input.permMode, "onError" to input.onError, "targetDevice" to input.targetDevice.trim(), "failoverPolicy" to normalizedFailover, "envRefs" to normalizeVaultEnvRefs(input.envRefs), "enabled" to input.enabled); val sec = input.secret.trim(); if (input.clearSecret) { body["clearWebhookSecret"] = true } else if (sec.isNotEmpty()) { body["webhookSecret"] = sec }; return RoutineSaveValidation.Valid(body)
 }
 internal fun routineTargetDeviceOptions(store: PebbleStore, currentTarget: String): List<Pair<String, String>> {
     val out = mutableListOf("" to store.t("rtTargetDeviceAuto"))
@@ -88,6 +88,7 @@ internal fun initialRoutineEditorInput(routine: RoutineItem?): RoutineEditorInpu
         onError = onErr,
         targetDevice = routine?.targetDevice.orEmpty().trim(),
         failoverPolicy = failover,
+        envRefs = normalizeVaultEnvRefs(routine?.envRefs),
         harness = routine?.harness.orEmpty().trim(),
         model = routine?.model.orEmpty().trim(),
         prompt = routine?.prompt.orEmpty(),
@@ -119,6 +120,7 @@ internal fun RoutineEditorSheet(store: PebbleStore, botId: String, routine: Rout
     var onError by remember(routineId) { mutableStateOf(initial.onError) }
     var targetDevice by remember(routineId) { mutableStateOf(initial.targetDevice) }
     var failoverPolicy by remember(routineId) { mutableStateOf(initial.failoverPolicy) }
+    var envRefs by remember(routineId) { mutableStateOf(initial.envRefs) }
     var targetDeviceMenuOpen by remember(routineId) { mutableStateOf(false) }
     var harness by remember(routineId) { mutableStateOf(initial.harness) }
     var model by remember(routineId) { mutableStateOf(initial.model) }
@@ -139,7 +141,7 @@ internal fun RoutineEditorSheet(store: PebbleStore, botId: String, routine: Rout
     fun save() {
         val targetBotId = (if (routine == null && allowBotSelection) selectedBotId else botId).trim()
         if (targetBotId.isEmpty()) { err = store.t("rtBotRequired"); return }
-        val result = validateAndBuildRoutineBody(RoutineEditorInput(name = name, mode = mode, every = every, daily = daily, cron = cron, runAt = runAt, timezone = timezone, watchCommand = watchCommand, watchTimeoutSec = watchTimeoutSec, webhookTrigger = webhookTrigger, secret = secret, clearSecret = clearSecret, webhookUrl = webhookUrl, delivery = delivery, permMode = permMode, onError = onError, targetDevice = targetDevice, failoverPolicy = failoverPolicy, harness = harness, model = model, prompt = prompt, enabled = enabled))
+        val result = validateAndBuildRoutineBody(RoutineEditorInput(name = name, mode = mode, every = every, daily = daily, cron = cron, runAt = runAt, timezone = timezone, watchCommand = watchCommand, watchTimeoutSec = watchTimeoutSec, webhookTrigger = webhookTrigger, secret = secret, clearSecret = clearSecret, webhookUrl = webhookUrl, delivery = delivery, permMode = permMode, onError = onError, targetDevice = targetDevice, failoverPolicy = failoverPolicy, envRefs = envRefs, harness = harness, model = model, prompt = prompt, enabled = enabled))
         when (result) {
             is RoutineSaveValidation.Invalid -> { err = store.t(result.errorKey); return }
             is RoutineSaveValidation.Valid -> {
@@ -313,6 +315,16 @@ internal fun RoutineEditorSheet(store: PebbleStore, botId: String, routine: Rout
                         resolvedDefaultModel = effectiveDefaultRawModel,
                     )
                 }
+            }
+            if (store.supports("vault") || envRefs.isNotEmpty()) {
+                VaultEnvRefsSection(
+                    store = store,
+                    selectedRefs = envRefs,
+                    saving = saving,
+                    onToggleRef = { refId, checked ->
+                        envRefs = if (checked) normalizeVaultEnvRefs(envRefs + refId) else envRefs.filterNot { it == refId }
+                    },
+                )
             }
             OutlinedTextField(value = prompt, onValueChange = { prompt = it }, placeholder = { Text(store.t("rtPromptPh")) }, minLines = 3, maxLines = 10, shape = PebbleDimens.rowShape, colors = pebbleFieldColors(), modifier = Modifier.fillMaxWidth())
             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) { Unit; Text(store.t("rtEnabled"), color = p.text, fontSize = PebbleFont.body, modifier = Modifier.weight(1f)); PebbleSwitch(checked = enabled, onCheckedChange = { enabled = it }) }

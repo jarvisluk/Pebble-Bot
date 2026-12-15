@@ -139,7 +139,19 @@ func truncateWatchOutput(s string, maxBytes int) string {
 	}
 	return strings.TrimRight(s[:cut], "\r\n") + "\n... (truncated)"
 }
-func buildWatchEnv(bot config.BotConfig, hubURL, masterToken, scopedToken string) []string {
+func redactVaultValues(text string, vaultEnv map[string]string) string {
+	if text == "" || len(vaultEnv) == 0 {
+		return text
+	}
+	out := text
+	for _, v := range vaultEnv {
+		if len(v) >= 8 && strings.Contains(out, v) {
+			out = strings.ReplaceAll(out, v, "[REDACTED]")
+		}
+	}
+	return out
+}
+func buildWatchEnv(bot config.BotConfig, hubURL, masterToken, scopedToken string, vaultEnv ...map[string]string) []string {
 	merged, trimmedMaster := make(map[string]string), strings.TrimSpace(masterToken)
 	for _, entry := range os.Environ() {
 		k, v, ok := strings.Cut(entry, "=")
@@ -153,6 +165,14 @@ func buildWatchEnv(bot config.BotConfig, hubURL, masterToken, scopedToken string
 			continue
 		}
 		merged[k] = v
+	}
+	if len(vaultEnv) > 0 {
+		for k, v := range vaultEnv[0] {
+			if k == "" || config.IsBlockedVaultEnvKey(k) {
+				continue
+			}
+			merged[k] = v
+		}
 	}
 	for k, v := range bot.Env {
 		if k == "" {
@@ -220,7 +240,7 @@ func formatWatchProbeErrorMessage(exitCode int, combined string) string {
 	}
 	return fmt.Sprintf("watch probe failed (exit %d): %s", exitCode, detail)
 }
-func runWatchProbe(ctx context.Context, bot config.BotConfig, hubURL, masterToken, scopedToken, command string, timeout time.Duration) (watchProbeResult, error) {
+func runWatchProbe(ctx context.Context, bot config.BotConfig, hubURL, masterToken, scopedToken, command string, timeout time.Duration, vaultEnv ...map[string]string) (watchProbeResult, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -231,7 +251,7 @@ func runWatchProbe(ctx context.Context, bot config.BotConfig, hubURL, masterToke
 		_ = os.MkdirAll(ws, 0o755)
 		cmd.Dir = ws
 	}
-	cmd.Env = buildWatchEnv(bot, hubURL, masterToken, scopedToken)
+	cmd.Env = buildWatchEnv(bot, hubURL, masterToken, scopedToken, vaultEnv...)
 	stdoutBuf, stderrBuf := &limitedBuffer{limit: maxWatchCaptureBytes}, &limitedBuffer{limit: maxWatchCaptureBytes}
 	cmd.Stdout, cmd.Stderr = stdoutBuf, stderrBuf
 	err := cmd.Run()
@@ -270,10 +290,18 @@ func (s *Scheduler) prepareWatchProbe(ctx context.Context, bot config.BotConfig,
 		scopedTok = s.hub.IssueScopedToken(hub.ScopedTokenClaims{BotID: bot.ID, Role: "bot", CanApprove: false})
 		defer s.hub.RevokeScopedToken(scopedTok)
 	}
+	var vaultEnv map[string]string
+	if s.hub != nil && (len(bot.EnvRefs) > 0 || len(sched.EnvRefs) > 0) {
+		vaultEnv, _ = s.hub.ResolveExecutionVaultEnv(bot, sched.EnvRefs, "")
+	}
 	probeStarted := s.currentTime()
-	probe, err := runWatchProbe(ctx, bot, hubURL, masterToken, scopedTok, cmdStr, time.Duration(timeoutSec)*time.Second)
+	probe, err := runWatchProbe(ctx, bot, hubURL, masterToken, scopedTok, cmdStr, time.Duration(timeoutSec)*time.Second, vaultEnv)
 	if err != nil {
 		return watchOutcome{}, err
+	}
+	if len(vaultEnv) > 0 {
+		probe.Stdout = redactVaultValues(probe.Stdout, vaultEnv)
+		probe.Stderr = redactVaultValues(probe.Stderr, vaultEnv)
 	}
 	probeFinished := s.currentTime()
 	probeDurMs := probeFinished.Sub(probeStarted).Milliseconds()

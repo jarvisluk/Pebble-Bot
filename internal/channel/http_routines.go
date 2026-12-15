@@ -48,6 +48,7 @@ type routineDTO struct {
 	TargetDevice     string                   `json:"targetDevice,omitempty"`
 	FailoverPolicy   string                   `json:"failoverPolicy,omitempty"`
 	OnError          string                   `json:"onError,omitempty"`
+	EnvRefs          []string                 `json:"envRefs,omitempty"`
 	Enabled          bool                     `json:"enabled"`
 	Running          bool                     `json:"running"`
 	HasActiveError   bool                     `json:"hasActiveError"`
@@ -64,7 +65,7 @@ func (s *HTTPServer) buildRoutineDTO(botID string, sc config.ScheduleConfig, rt 
 		botName = strings.TrimSpace(b.Name)
 		botName = cmp.Or(botName, b.ID)
 	}
-	dto := routineDTO{ID: rid, BotID: botID, BotName: botName, Name: sc.Name, EveryMinutes: sc.EveryMinutes, DailyAt: sc.DailyAt, Cron: sc.Cron, RunAt: sc.RunAt, Timezone: sc.Timezone, WebhookTrigger: sc.WebhookTrigger, WebhookSecretSet: strings.TrimSpace(sc.WebhookSecret) != "", WebhookURL: sc.WebhookURL, WatchCommand: sc.WatchCommand, WatchTimeoutSec: sc.WatchTimeoutSec, Prompt: sc.Prompt, Harness: sc.Harness, Model: sc.Model, PermissionMode: sc.PermissionMode, MainDelivery: sc.EffectiveMainDelivery(), TargetDevice: strings.TrimSpace(sc.TargetDevice), FailoverPolicy: sc.EffectiveFailoverPolicy(), OnError: sc.EffectiveOnError(), Enabled: sc.IsEnabled()}
+	dto := routineDTO{ID: rid, BotID: botID, BotName: botName, Name: sc.Name, EveryMinutes: sc.EveryMinutes, DailyAt: sc.DailyAt, Cron: sc.Cron, RunAt: sc.RunAt, Timezone: sc.Timezone, WebhookTrigger: sc.WebhookTrigger, WebhookSecretSet: strings.TrimSpace(sc.WebhookSecret) != "", WebhookURL: sc.WebhookURL, WatchCommand: sc.WatchCommand, WatchTimeoutSec: sc.WatchTimeoutSec, Prompt: sc.Prompt, Harness: sc.Harness, Model: sc.Model, PermissionMode: sc.PermissionMode, MainDelivery: sc.EffectiveMainDelivery(), TargetDevice: strings.TrimSpace(sc.TargetDevice), FailoverPolicy: sc.EffectiveFailoverPolicy(), OnError: sc.EffectiveOnError(), EnvRefs: config.CloneEnvRefs(sc.EnvRefs), Enabled: sc.IsEnabled()}
 	if sc.WebhookTrigger {
 		dto.WebhookPath = fmt.Sprintf("/hooks/%s/routines/%s", botID, rid)
 	}

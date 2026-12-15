@@ -6,10 +6,12 @@ import (
 	"bot-hub/internal/harness"
 	"bot-hub/internal/hub"
 	"bot-hub/internal/state"
+	"bot-hub/internal/vault"
 	"context"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
@@ -296,4 +298,50 @@ func TestMeshPeerScheduleLeaderAndTargetDevicePinning(t *testing.T) {
 	tbFailIf(t, err != nil || run != nil, "routine pinned to offline remote device with failoverPolicy=primary_only must skip, got run=%+v err=%v", run, err)
 	run, err = s.executeWithSlot(context.Background(), "ops", remotePinnedAuto, "schedule", "", now)
 	tbFailIf(t, err != nil || run == nil, "routine pinned to offline remote device with failoverPolicy=auto must fail over to next leader, got run=%+v err=%v", run, err)
+}
+type envCaptureHarness struct {
+	fakeSchedHarness
+	seenEnv map[string]string
+}
+func (e *envCaptureHarness) Kind() string { return "envcap" }
+func (e *envCaptureHarness) RunTurn(_ context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+	e.seenEnv = make(map[string]string, len(opts.ExtraEnv))
+	for k, v := range opts.ExtraEnv {
+		e.seenEnv[k] = v
+	}
+	return &harness.TurnResult{Text: "ok"}, nil
+}
+func TestVaultEnvRefsInjectedIntoWatchCommandAndRoutineTask(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	ws := filepath.Join(tmp, "workspaces", "echo")
+	tbMust(t, os.MkdirAll(ws, 0o755))
+	store, err := state.NewStore(filepath.Join(tmp, "sessions.json"))
+	tbMust(t, err)
+	capH := &envCaptureHarness{}
+	reg := harness.NewRegistry()
+	reg.Register(capH)
+	cfg := &config.HubConfig{ProjectRoot: tmp, SharedDir: filepath.Join(tmp, "workspaces", "_shared"), StateFile: filepath.Join(tmp, "sessions.json"), Node: &config.NodeConfig{ID: "predator-a0c1", Name: "predator"}, Bots: []config.BotConfig{{ID: "echo", Name: "Echo", Workspace: ws, Harness: "envcap", EnvRefs: []string{"BOT_VAULT_KEY"}}}}
+	h := hub.New(cfg, store, nil, reg)
+	defer h.Close()
+	svc, err := h.EnsureVault()
+	tbMust(t, err)
+	_, err = svc.UpsertItem(vault.UpsertInput{Kind: vault.KindSystemKey, Subkind: vault.SubkindAPIEnv, Title: "BotKey", Env: map[string]string{"BOT_VAULT_KEY": "sk-bot-secret-1111"}})
+	tbMust(t, err)
+	rtItem, err := svc.UpsertItem(vault.UpsertInput{Kind: vault.KindSystemKey, Subkind: vault.SubkindAPIEnv, Title: "RoutineKey", Env: map[string]string{"SILICONFLOW_API_KEY": "sk-sf-secret-9999"}})
+	tbMust(t, err)
+	s := New(h)
+	sched := config.ScheduleConfig{ID: "live-summary", Name: "Live Summary", EveryMinutes: 10, WatchCommand: "printf 'key=%s' \"$SILICONFLOW_API_KEY\"", Prompt: "summarize", EnvRefs: []string{rtItem.ID}}
+	run, err := s.executeWithSlot(context.Background(), "echo", sched, "manual", "", time.Now())
+	tbMust(t, err)
+	if run == nil || run.Status != "ok" {
+		t.Fatalf("expected routine run ok, got %+v", run)
+	}
+	tbFailIf(t, capH.seenEnv["BOT_VAULT_KEY"] != "sk-bot-secret-1111", "expected bot EnvRefs decrypted into harness ExtraEnv, got %+v", capH.seenEnv)
+	tbFailIf(t, capH.seenEnv["SILICONFLOW_API_KEY"] != "sk-sf-secret-9999", "expected routine EnvRefs decrypted into harness ExtraEnv, got %+v", capH.seenEnv)
+	watchProbeRes, err := runWatchProbe(context.Background(), cfg.Bots[0], "", "", "", "printf 'secret=%s' \"$SILICONFLOW_API_KEY\"", 5*time.Second, map[string]string{"SILICONFLOW_API_KEY": "sk-sf-secret-9999"})
+	tbMust(t, err)
+	tbFailIf(t, watchProbeRes.Stdout != "secret=sk-sf-secret-9999", "expected watchCommand to see vault env, got %q", watchProbeRes.Stdout)
+	redacted := redactVaultValues(watchProbeRes.Stdout, map[string]string{"SILICONFLOW_API_KEY": "sk-sf-secret-9999"})
+	tbFailIf(t, redacted != "secret=[REDACTED]", "expected watch output secret redaction, got %q", redacted)
 }

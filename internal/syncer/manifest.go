@@ -60,7 +60,7 @@ func ShouldSyncPath(relPath string) bool {
 			return false
 		}
 		lowerSeg := strings.ToLower(seg)
-		if lowerSeg == ".git" || lowerSeg == "node_modules" || lowerSeg == ".pebble" || lowerSeg == ".ds_store" {
+		if lowerSeg == ".git" || lowerSeg == "node_modules" || lowerSeg == ".pebble" || lowerSeg == ".ds_store" || lowerSeg == ".venv" || lowerSeg == "venv" || lowerSeg == "__pycache__" || lowerSeg == ".mypy_cache" || lowerSeg == ".pytest_cache" {
 			return false
 		}
 		if lowerSeg == ".env" || strings.HasPrefix(lowerSeg, ".env.") {
@@ -93,7 +93,7 @@ func ShouldSyncPath(relPath string) bool {
 	if strings.Contains(lowerBase, ".conflict-") {
 		return false
 	}
-	for _, ext := range []string{".db", ".db-wal", ".db-shm"} {
+	for _, ext := range []string{".db", ".db-wal", ".db-shm", ".pyc", ".pyo"} {
 		if strings.HasSuffix(lowerBase, ext) {
 			return false
 		}

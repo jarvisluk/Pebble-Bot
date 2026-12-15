@@ -207,3 +207,22 @@ func TestRFC6238TOTPVector(t *testing.T) {
 	code, rem := tbVal2(GenerateTOTP("otpauth://totp/Test?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&digits=8&period=30&algorithm=SHA1", ts))(t, "totp error: %v")
 	tbFailIf(t, code != "94287082" || rem != 1, "expected RFC 6238 vector 94287082 (rem=1), got %q (rem=%d)", code, rem)
 }
+func TestResolveEnvRefsItemIDKeyNameNodePriorityAndBotACL(t *testing.T) {
+	t.Parallel()
+	svc, err := NewService(ServiceOptions{StateDir: t.TempDir(), Store: newMemVaultBackend(), HostIDProvider: func() string { return "predator-a0c1" }})
+	tbFailIf(t, err != nil, "new service: %v", err)
+	defer svc.Close()
+	globalBundle, err := svc.UpsertItem(UpsertInput{Kind: KindSystemKey, Subkind: SubkindAPIEnv, Title: "Echo Global", Env: map[string]string{"SILICONFLOW_API_KEY": "sk-global-111", "TG_API_ID": "12345"}, AllowedBots: []string{"echo"}})
+	tbFailIf(t, err != nil, "upsert global: %v", err)
+	_, err = svc.UpsertItem(UpsertInput{Kind: KindSystemKey, Subkind: SubkindAPIEnv, Title: "Echo Predator", TargetNodeID: "predator-a0c1", Env: map[string]string{"SILICONFLOW_API_KEY": "sk-predator-222"}})
+	tbFailIf(t, err != nil, "upsert node: %v", err)
+	resolved, used, missing, err := svc.ResolveEnvRefs([]string{globalBundle.ID, "SILICONFLOW_API_KEY", "MISSING_KEY"}, "predator-a0c1", "echo")
+	tbFailIf(t, err != nil, "resolve: %v", err)
+	tbFailIf(t, resolved["SILICONFLOW_API_KEY"] != "sk-predator-222", "expected node-specific SILICONFLOW_API_KEY to win, got %+v", resolved)
+	tbFailIf(t, resolved["TG_API_ID"] != "12345", "expected bundle item TG_API_ID resolved, got %+v", resolved)
+	tbFailIf(t, len(used) != 2, "expected 2 vault records used, got %d", len(used))
+	tbFailIf(t, len(missing) != 1 || missing[0] != "MISSING_KEY", "expected MISSING_KEY reported missing, got %+v", missing)
+	denied, _, deniedMissing, err := svc.ResolveEnvRefs([]string{globalBundle.ID}, "predator-a0c1", "other-bot")
+	tbFailIf(t, err != nil, "resolve denied: %v", err)
+	tbFailIf(t, len(denied) != 0 || len(deniedMissing) != 1 || deniedMissing[0] != globalBundle.ID, "expected ACL to block other-bot, got resolved=%+v missing=%+v", denied, deniedMissing)
+}

@@ -1266,6 +1266,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			extraEnv[k] = v
 		}
 	}
+	h.injectVaultEnv(bot, nil, "", extraEnv)
 	h.hopsMu.Lock()
 	h.hops[bot.ID] = opts.Hop
 	h.hopsMu.Unlock()

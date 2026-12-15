@@ -60,6 +60,7 @@ func cloneBotsSlice(bots []config.BotConfig) []config.BotConfig {
 			cp.AutoApprove = &v
 		}
 		cp.AllowedProjects = config.CloneAllowedProjects(b.AllowedProjects)
+		cp.EnvRefs = config.CloneEnvRefs(b.EnvRefs)
 		cp.SessionContext = cloneSessionContextConfig(b.SessionContext)
 		out[i] = cp
 	}
@@ -286,7 +287,7 @@ func (h *Hub) recordPortableEntitiesToEventLog(bots []config.BotConfig, projects
 		if id == "" {
 			continue
 		}
-		snap := config.PortableBotConfig{ID: id, Name: strings.TrimSpace(b.Name), Tag: b.Tag, Description: b.Description, Avatar: b.Avatar, Color: b.Color, PrivateSessions: b.PrivateSessions, WorkspaceSandbox: b.WorkspaceSandbox, ProjectTarget: b.ProjectTarget, AllowedProjects: config.SanitizePortableAllowedProjects(b.AllowedProjects), Schedules: config.SanitizePortableSchedules(b.Schedules)}
+		snap := config.PortableBotConfig{ID: id, Name: strings.TrimSpace(b.Name), Tag: b.Tag, Description: b.Description, Avatar: b.Avatar, Color: b.Color, PrivateSessions: b.PrivateSessions, WorkspaceSandbox: b.WorkspaceSandbox, ProjectTarget: b.ProjectTarget, AllowedProjects: config.SanitizePortableAllowedProjects(b.AllowedProjects), EnvRefs: config.SanitizePortableEnvRefs(b.EnvRefs), Schedules: config.SanitizePortableSchedules(b.Schedules)}
 		data, err := json.Marshal(snap)
 		if err != nil {
 			continue

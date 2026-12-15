@@ -62,6 +62,7 @@ type TaskSpawnRequest struct {
 	SlotKey                                 string                `json:"slotKey,omitempty"`
 	MCPRole                                 string                `json:"mcpRole,omitempty"`
 	TimeoutSec                              int                   `json:"timeoutSec,omitempty"`
+	EnvRefs                                 []string              `json:"envRefs,omitempty"`
 	ExtraEnv                                map[string]string     `json:"-"`
 	Attachments                             []harness.Attachment  `json:"-"`
 	Hop                                     int                   `json:"hop,omitempty"`
@@ -3041,6 +3042,7 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 			extraEnv[k] = v
 		}
 	}
+	h.injectVaultEnv(bot, req.EnvRefs, task.ID, extraEnv)
 	if (task.Kind == state.TaskKindWorker || task.Kind == state.TaskKindRoutine) && task.ID != "" {
 		if strings.TrimSpace(bot.Env["AGENT_BROWSER_SESSION"]) == "" && strings.TrimSpace(req.ExtraEnv["AGENT_BROWSER_SESSION"]) == "" {
 			extraEnv["AGENT_BROWSER_SESSION"] = "task-" + sanitizeTaskPathSegment(task.ID)

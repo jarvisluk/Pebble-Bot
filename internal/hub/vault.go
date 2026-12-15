@@ -1,6 +1,7 @@
 package hub
 
 import (
+	"bot-hub/internal/config"
 	"bot-hub/internal/mesh"
 	"bot-hub/internal/secretstore"
 	"bot-hub/internal/vault"
@@ -8,6 +9,7 @@ import (
 	"crypto/mldsa"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -549,4 +551,70 @@ func MirrorExternalAgentTokenToHome(tokPath string) {
 	dst := filepath.Join(dstDir, "agent-vault.token")
 	_ = os.WriteFile(dst, raw, 0o600)
 	_ = os.Chmod(dst, 0o600)
+}
+func (h *Hub) ResolveExecutionVaultEnv(bot config.BotConfig, extraRefs []string, taskID string) (map[string]string, []string) {
+	if h == nil || (len(bot.EnvRefs) == 0 && len(extraRefs) == 0) {
+		return nil, nil
+	}
+	svc, err := h.EnsureVault()
+	if err != nil {
+		return nil, append(config.CloneEnvRefs(bot.EnvRefs), extraRefs...)
+	}
+	combined := make([]string, 0, len(bot.EnvRefs)+len(extraRefs))
+	combined = append(combined, bot.EnvRefs...)
+	combined = append(combined, extraRefs...)
+	resolved, used, missing, err := svc.ResolveEnvRefs(combined, h.HostID(), bot.ID)
+	if err != nil {
+		log.Printf("[vault] resolve envRefs for bot %s failed: %v", bot.ID, err)
+		return nil, combined
+	}
+	if len(missing) > 0 {
+		log.Printf("[vault] bot %s missing or unauthorized envRefs: %s", bot.ID, strings.Join(missing, ", "))
+	}
+	out := make(map[string]string, len(resolved))
+	for k, v := range resolved {
+		if config.IsBlockedVaultEnvKey(k) {
+			continue
+		}
+		out[k] = v
+	}
+	if len(used) > 0 {
+		auditTaskKey := taskID
+		if auditTaskKey == "" {
+			auditTaskKey = "env_inject"
+		}
+		recorded := false
+		for _, rec := range used {
+			if !h.wasVaultItemRecentlyServed(bot.ID, auditTaskKey, rec.ID) {
+				svc.RecordUsage(rec, "bot", bot.ID, bot.Workspace, "env_inject")
+				h.markVaultItemServed(bot.ID, auditTaskKey, rec.ID)
+				recorded = true
+			}
+		}
+		if recorded {
+			h.BroadcastVaultUpdated()
+		}
+	}
+	if len(out) == 0 {
+		return nil, missing
+	}
+	return out, missing
+}
+func (h *Hub) injectVaultEnv(bot config.BotConfig, extraRefs []string, taskID string, dst map[string]string) {
+	if h == nil || dst == nil || (len(bot.EnvRefs) == 0 && len(extraRefs) == 0) {
+		return
+	}
+	vaultEnv, _ := h.ResolveExecutionVaultEnv(bot, extraRefs, taskID)
+	for k, v := range vaultEnv {
+		if config.IsBlockedVaultEnvKey(k) {
+			continue
+		}
+		if _, hasLocalOverride := bot.Env[k]; hasLocalOverride {
+			continue
+		}
+		if _, alreadySet := dst[k]; alreadySet {
+			continue
+		}
+		dst[k] = v
+	}
 }

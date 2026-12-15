@@ -408,7 +408,48 @@ func maxVaultRecordUpdatedAt(records []vault.StoredRecord, current string) strin
 	}
 	return best
 }
-func (s *HTTPServer) syncPeerVault(ctx context.Context, cli *http.Client, base, tok, direction string) bool {
+func (s *HTTPServer) maybeGrantMissingVaultKeys(ctx context.Context, cli *http.Client, base, tok string, svc *vault.Service, remoteBundle vault.SyncBundle, afterCursor string) {
+	if svc == nil || len(svc.Keyring().KeyIDs()) == 0 {
+		return
+	}
+	if strings.TrimSpace(remoteBundle.KEMPublic.KEMPublic.X25519B64) == "" || strings.TrimSpace(remoteBundle.KEMPublic.KEMPublic.MLKEM1024B64) == "" {
+		return
+	}
+	hasRemoteKey := make(map[string]bool, len(remoteBundle.KeyIDs))
+	for _, k := range remoteBundle.KeyIDs {
+		hasRemoteKey[k] = true
+	}
+	needGrant := false
+	for _, k := range svc.Keyring().KeyIDs() {
+		if !hasRemoteKey[k] {
+			needGrant = true
+			break
+		}
+	}
+	if !needGrant {
+		return
+	}
+	grantBundle, gErr := svc.BuildSyncBundle(afterCursor, &remoteBundle.KEMPublic.KEMPublic, remoteBundle.PeerID, remoteBundle.KeyIDs)
+	if gErr != nil || len(grantBundle.Grants) == 0 {
+		return
+	}
+	rawGrant, gmErr := json.Marshal(grantBundle)
+	if gmErr != nil {
+		return
+	}
+	gReq, grErr := http.NewRequestWithContext(ctx, http.MethodPost, base+"/api/sync/vault", bytes.NewReader(rawGrant))
+	if grErr != nil {
+		return
+	}
+	gReq.Header.Set("Content-Type", "application/json")
+	if tok != "" {
+		gReq.Header.Set("Authorization", "Bearer "+tok)
+	}
+	if gResp, gdErr := cli.Do(gReq); gdErr == nil {
+		_ = gResp.Body.Close()
+	}
+}
+func (s *HTTPServer) syncPeerVault(ctx context.Context, cli *http.Client, base, tok, direction string, peerHint ...string) bool {
 	if s == nil || s.hub == nil || cli == nil {
 		return false
 	}
@@ -417,7 +458,11 @@ func (s *HTTPServer) syncPeerVault(ctx context.Context, cli *http.Client, base, 
 		return false
 	}
 	store := s.hub.Store()
-	peerTag := vaultPeerCursorTag(base, "", "")
+	hint := ""
+	if len(peerHint) > 0 {
+		hint = strings.TrimSpace(peerHint[0])
+	}
+	peerTag := vaultPeerCursorTag(base, hint, "")
 	pullCursorKey := "sync_cursor:vault_pull:" + peerTag
 	pushCursorKey := "sync_cursor:vault_push:" + peerTag
 	pullAfter := ""
@@ -460,34 +505,7 @@ func (s *HTTPServer) syncPeerVault(ctx context.Context, cli *http.Client, base, 
 									if nextPull := maxVaultRecordUpdatedAt(remoteBundle.Records, pullAfter); nextPull > pullAfter {
 										metaUpdates[pullCursorKey] = nextPull
 									}
-									if len(svc.Keyring().KeyIDs()) > 0 {
-										hasRemoteKey := make(map[string]bool, len(remoteBundle.KeyIDs))
-										for _, k := range remoteBundle.KeyIDs {
-											hasRemoteKey[k] = true
-										}
-										needGrant := false
-										for _, k := range svc.Keyring().KeyIDs() {
-											if !hasRemoteKey[k] {
-												needGrant = true
-												break
-											}
-										}
-										if needGrant {
-											if grantBundle, gErr := svc.BuildSyncBundle(maxVaultRecordUpdatedAt(pushBundle.Records, pushAfter), &remoteBundle.KEMPublic.KEMPublic, remoteBundle.PeerID, remoteBundle.KeyIDs); gErr == nil && len(grantBundle.Grants) > 0 {
-												if rawGrant, gmErr := json.Marshal(grantBundle); gmErr == nil {
-													if gReq, grErr := http.NewRequestWithContext(ctx, http.MethodPost, base+"/api/sync/vault", bytes.NewReader(rawGrant)); grErr == nil {
-														gReq.Header.Set("Content-Type", "application/json")
-														if tok != "" {
-															gReq.Header.Set("Authorization", "Bearer "+tok)
-														}
-														if gResp, gdErr := cli.Do(gReq); gdErr == nil {
-															_ = gResp.Body.Close()
-														}
-													}
-												}
-											}
-										}
-									}
+									s.maybeGrantMissingVaultKeys(ctx, cli, base, tok, svc, remoteBundle, maxVaultRecordUpdatedAt(pushBundle.Records, pushAfter))
 								}
 							}
 							if store != nil && len(metaUpdates) > 0 {
@@ -558,12 +576,14 @@ func (s *HTTPServer) syncPeerVault(ctx context.Context, cli *http.Client, base, 
 								metaUpdates[pushCursorKey] = nextPush
 							}
 							if postReply.Bundle != nil {
-								if kCount, mCount, aErr := svc.ApplySyncBundle(*postReply.Bundle); aErr == nil && (kCount > 0 || mCount > 0) {
+								remoteBundle := *postReply.Bundle
+								if kCount, mCount, aErr := svc.ApplySyncBundle(remoteBundle); aErr == nil && (kCount > 0 || mCount > 0) {
 									s.hub.BroadcastVaultUpdated()
 								}
-								if nextPull := maxVaultRecordUpdatedAt(postReply.Bundle.Records, pullAfter); nextPull > pullAfter {
+								if nextPull := maxVaultRecordUpdatedAt(remoteBundle.Records, pullAfter); nextPull > pullAfter {
 									metaUpdates[pullCursorKey] = nextPull
 								}
+								s.maybeGrantMissingVaultKeys(ctx, cli, base, tok, svc, remoteBundle, maxVaultRecordUpdatedAt(pushBundle.Records, pushAfter))
 							}
 							if store != nil && len(metaUpdates) > 0 {
 								_ = store.SetMetaBatch(metaUpdates)
@@ -601,7 +621,7 @@ func (s *HTTPServer) triggerAsyncVaultSync() {
 					return
 				}
 				defer cleanup()
-				_ = s.syncPeerVault(ctx, cli, base, tok, "both")
+				_ = s.syncPeerVault(ctx, cli, base, tok, "both", p.ID)
 			}(peer)
 		}
 		wg.Wait()

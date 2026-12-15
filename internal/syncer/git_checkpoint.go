@@ -16,7 +16,7 @@ import (
 
 const gitIgnoreBegin, gitIgnoreEnd, legacyGitIgnoreBegin, legacyGitIgnoreEnd = "# pebble-sync:begin", "# pebble-sync:end", "# bot-hub-sync:begin", "# bot-hub-sync:end"
 
-var managedIgnoreLines = []string{".env", ".env.*", "config/bots.json", "state/", "*.db", "*.db-wal", "*.db-shm", "media/", "bin/", "**/.pebble/", "**/opencode.json", "**/.agents/mcp_config.json", "**/.pi/mcp.json", "**/PEBBLE.md", "**/BOT_HUB.md", "**/CLAUDE.md", "**/.agents/skills/pebble-setup/SKILL.md", "**/.claude/skills/pebble-setup/SKILL.md", "workspaces/*/_shared", "!workspaces/_shared/", "*.conflict-*"}
+var managedIgnoreLines = []string{".env", ".env.*", "config/bots.json", "state/", "*.db", "*.db-wal", "*.db-shm", "media/", "bin/", "**/.pebble/", "**/.venv/", "**/venv/", "**/__pycache__/", "**/.mypy_cache/", "**/.pytest_cache/", "*.pyc", "*.pyo", "**/opencode.json", "**/.agents/mcp_config.json", "**/.pi/mcp.json", "**/PEBBLE.md", "**/BOT_HUB.md", "**/CLAUDE.md", "**/.agents/skills/pebble-setup/SKILL.md", "**/.claude/skills/pebble-setup/SKILL.md", "workspaces/*/_shared", "!workspaces/_shared/", "*.conflict-*"}
 
 type CheckpointResult struct {
 	Committed bool   `json:"committed"`
@@ -333,11 +333,11 @@ func isSensitiveGitPath(rel string) bool {
 	}
 	parts := strings.Split(lower, "/")
 	for _, seg := range parts {
-		if seg == ".pebble" || seg == ".git" || seg == ".env" || strings.HasPrefix(seg, ".env.") {
+		if seg == ".pebble" || seg == ".git" || seg == ".env" || strings.HasPrefix(seg, ".env.") || seg == ".venv" || seg == "venv" || seg == "__pycache__" || seg == ".mypy_cache" || seg == ".pytest_cache" {
 			return true
 		}
 	}
-	if base := parts[len(parts)-1]; base == "opencode.json" {
+	if base := parts[len(parts)-1]; base == "opencode.json" || strings.HasSuffix(base, ".pyc") || strings.HasSuffix(base, ".pyo") {
 		return true
 	}
 	return zzPick(lower == ".agents/mcp_config.json" || strings.HasSuffix(lower, "/.agents/mcp_config.json") || strings.Contains(lower, "/.agents/mcp_config.json/") || lower == ".pi/mcp.json" || strings.HasSuffix(lower, "/.pi/mcp.json") || strings.Contains(lower, "/.pi/mcp.json/"), true, false)

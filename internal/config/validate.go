@@ -117,6 +117,9 @@ func (s ScheduleConfig) Validate() error {
 			return fmt.Errorf("invalid targetDevice %q (use device id, local, or auto)", s.TargetDevice)
 		}
 	}
+	if _, err := NormalizeEnvRefs(s.EnvRefs); err != nil {
+		return err
+	}
 	switch strings.ToLower(strings.TrimSpace(s.FailoverPolicy)) {
 	case "", RoutineFailoverAuto, RoutineFailoverPrimaryOnly, RoutineFailoverManual:
 	default:
@@ -624,6 +627,9 @@ func NormalizeAndExpandBot(b *BotConfig, cfg *HubConfig) {
 	normalizeBot(b, cfg, true)
 }
 func normalizeBot(b *BotConfig, cfg *HubConfig, expand bool) {
+	if normRefs, err := NormalizeEnvRefs(b.EnvRefs); err == nil {
+		b.EnvRefs = normRefs
+	}
 	b.Name = cmp.Or(b.Name, b.ID)
 	if tag, err := NormalizeBotTag(b.Tag); err == nil {
 		b.Tag = tag

@@ -17,6 +17,7 @@ type IsolatedOptions struct {
 	Source, Harness, Model, PermissionMode, MCPRole string
 	TimeoutSec                                      int
 	TextOnly                                        bool
+	EnvRefs                                         []string
 	ExtraEnv                                        map[string]string
 	OnToolUse                                       func(toolName string)
 }
@@ -40,8 +41,9 @@ type RoutinePatch struct {
 	TargetDevice       *string `json:"targetDevice,omitempty"`
 	FailoverPolicy     *string `json:"failoverPolicy,omitempty"`
 	OnError            *string `json:"onError,omitempty"`
-	PermissionMode     *string `json:"permissionMode,omitempty"`
-	Enabled            *bool   `json:"enabled,omitempty"`
+	PermissionMode     *string   `json:"permissionMode,omitempty"`
+	EnvRefs            *[]string `json:"envRefs,omitempty"`
+	Enabled            *bool     `json:"enabled,omitempty"`
 }
 
 func (h *Hub) RunIsolated(ctx context.Context, botID, prompt string, opts IsolatedOptions) (*harness.TurnResult, error) {
@@ -149,6 +151,7 @@ func (h *Hub) RunIsolated(ctx context.Context, botID, prompt string, opts Isolat
 				extraEnv[k] = v
 			}
 		}
+		h.injectVaultEnv(bot, opts.EnvRefs, "", extraEnv)
 		extraEnv["PEBBLE_URL"], extraEnv["PEBBLE_BOT_ID"], extraEnv["PEBBLE_HOP"] = hubURL, bot.ID, "0"
 		if cfgPath != "" && !isComputerUse {
 			extraEnv["PEBBLE_CONFIG"] = cfgPath
@@ -336,6 +339,9 @@ func (h *Hub) UpdateRoutine(botID, routineID string, patch RoutinePatch) (config
 	}
 	if patch.PermissionMode != nil {
 		base.PermissionMode = strings.TrimSpace(*patch.PermissionMode)
+	}
+	if patch.EnvRefs != nil {
+		base.EnvRefs = config.CloneEnvRefs(*patch.EnvRefs)
 	}
 	if patch.Enabled != nil {
 		v := *patch.Enabled
@@ -544,6 +550,9 @@ func cleanScheduleInput(raw config.ScheduleConfig) config.ScheduleConfig {
 	raw.OnError = raw.EffectiveOnError()
 	if rpm, err := config.NormalizeRoutinePermissionMode(raw.PermissionMode); err == nil {
 		raw.PermissionMode = rpm
+	}
+	if normRefs, err := config.NormalizeEnvRefs(raw.EnvRefs); err == nil {
+		raw.EnvRefs = normRefs
 	}
 	if raw.Enabled == nil {
 		v := true

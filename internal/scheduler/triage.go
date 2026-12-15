@@ -96,7 +96,7 @@ func (s *Scheduler) maybeStartRoutineTriage(botID, rid string, sched config.Sche
 	started := s.hub.GoBackground(func() {
 		triageCtx, cancel := context.WithTimeout(s.rootCtx(), routineTriageTimeout)
 		defer cancel()
-		task, err := s.hub.SpawnTask(triageCtx, hub.TaskSpawnRequest{BotID: botID, Kind: state.TaskKindWorker, Title: title, Prompt: prompt, Harness: sched.Harness, Model: sched.Model, PermissionMode: permMode, Delivery: state.TaskDeliverySilent, RoutineID: rid, RoutineName: sched.Name, Trigger: routineTriageTriggerMarker, ManagedDelivery: true})
+		task, err := s.hub.SpawnTask(triageCtx, hub.TaskSpawnRequest{BotID: botID, Kind: state.TaskKindWorker, Title: title, Prompt: prompt, Harness: sched.Harness, Model: sched.Model, PermissionMode: permMode, Delivery: state.TaskDeliverySilent, RoutineID: rid, RoutineName: sched.Name, Trigger: routineTriageTriggerMarker, EnvRefs: config.CloneEnvRefs(sched.EnvRefs), ManagedDelivery: true})
 		if err != nil {
 			log.Printf("[scheduler] routine triage spawn failed %s/%s: %v", botID, rid, err)
 			s.hub.AppendRoutineErrorWithTask(botID, sched.Name, run.Error, errTaskID)

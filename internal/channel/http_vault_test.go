@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -168,4 +169,44 @@ func TestVaultHTTPPrincipalsAutoCheckoutAndPeerSync(t *testing.T) {
 	svc2, _ := h2.EnsureVault()
 	rev2, err := svc2.RevealItem(created.Item.ID)
 	tbFailIf(t, err != nil || rev2.Secret.Password != "gh_password_top_secret", "expected peer 2 to auto-decrypt synced item via PQC Hybrid KEM grant, got err=%v rev=%+v", err, rev2)
+}
+
+type staticURLRoundTripper struct {
+	target *url.URL
+	inner  http.RoundTripper
+}
+
+func (rt staticURLRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	cp := req.Clone(req.Context())
+	cp.URL.Scheme = rt.target.Scheme
+	cp.URL.Host = rt.target.Host
+	cp.Host = rt.target.Host
+	return rt.inner.RoundTrip(cp)
+}
+
+func TestSyncPeerVaultIsolatesMeshCursorsAndGrantsOnPush(t *testing.T) {
+	t.Parallel()
+	h1, s1, _, _ := newVaultTestServer(t)
+	h2, _, mux2, _ := newVaultTestServer(t)
+	h3, _, mux3, _ := newVaultTestServer(t)
+	svc1, err := h1.EnsureVault()
+	tbMust(t, err)
+	created, err := svc1.UpsertItem(vault.UpsertInput{Kind: vault.KindSystemKey, Subkind: vault.SubkindAPIEnv, Title: "SiliconFlow", Env: map[string]string{"SILICONFLOW_API_KEY": "sk-sf-multi-peer-999"}})
+	tbMust(t, err)
+	srv2 := httptest.NewServer(mux2)
+	defer srv2.Close()
+	srv3 := httptest.NewServer(mux3)
+	defer srv3.Close()
+	u2, _ := url.Parse(srv2.URL)
+	u3, _ := url.Parse(srv3.URL)
+	cli2 := &http.Client{Transport: staticURLRoundTripper{target: u2, inner: srv2.Client().Transport}}
+	cli3 := &http.Client{Transport: staticURLRoundTripper{target: u3, inner: srv3.Client().Transport}}
+	tbFailNowIf(t, !s1.syncPeerVault(t.Context(), cli2, "http://mesh.local", "admin-tok", "push", "predator-a0c1"), "expected push to peer2 to succeed")
+	tbFailNowIf(t, !s1.syncPeerVault(t.Context(), cli3, "http://mesh.local", "admin-tok", "push", "mac-mini-5c08"), "expected push to peer3 to succeed")
+	svc2, _ := h2.EnsureVault()
+	rev2, err2 := svc2.RevealItem(created.ID)
+	tbFailIf(t, err2 != nil || rev2.Secret.Env["SILICONFLOW_API_KEY"] != "sk-sf-multi-peer-999", "peer2 failed to decrypt pushed vault env: err=%v rev=%+v", err2, rev2)
+	svc3, _ := h3.EnsureVault()
+	rev3, err3 := svc3.RevealItem(created.ID)
+	tbFailIf(t, err3 != nil || rev3.Secret.Env["SILICONFLOW_API_KEY"] != "sk-sf-multi-peer-999", "peer3 missed pushed vault env due to shared mesh.local cursor: err=%v rev=%+v", err3, rev3)
 }
