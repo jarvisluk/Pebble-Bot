@@ -164,7 +164,7 @@ func TestHubSecretWaitPausesMainSessionTurnTimeout(t *testing.T) {
 	h.lanesMu.RUnlock()
 	tbFailNowIf(t, lane == nil, "expected ops lane")
 	baseCtx, group := harness.WithTurnTimeoutPauseGroup(context.Background())
-	turnCtx, cancelTurn := harness.NewPausableTimeout(baseCtx, 120*time.Millisecond)
+	turnCtx, cancelTurn := harness.NewPausableTimeout(baseCtx, 400*time.Millisecond)
 	defer cancelTurn()
 	lane.cancelMu.Lock()
 	lane.activePauseGroup = group
@@ -189,7 +189,7 @@ func TestHubSecretWaitPausesMainSessionTurnTimeout(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	tbFailNowIf(t, secretID == "", "expected pending secret")
-	time.Sleep(200 * time.Millisecond)
+	time.Sleep(600 * time.Millisecond)
 	tbMustf(t, turnCtx.Err(), "expected main-session turn timeout to stay paused while waiting on secret card, got %v")
 	tbMustf(t, tbDrop1(h.RespondSecret(context.Background(), secretID, SecretRespondParams{Action: "submit", Value: "pw-ok"})), "RespondSecret: %v")
 	res := <-done

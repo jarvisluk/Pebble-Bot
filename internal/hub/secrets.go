@@ -494,6 +494,10 @@ func (h *Hub) RequestSecret(ctx context.Context, botID string, params SecretRequ
 	item := PendingSecretRequest{ID: id, BotID: botCfg.ID, BotName: botCfg.Name, TaskID: taskID, TaskAlias: taskAlias, TaskTitle: taskTitle, RippleID: rippleID, NodeID: nodeID, NodeName: nodeName, Label: label, Reason: strings.TrimSpace(params.Reason), Preset: preset, Delivery: delivery, URL: normURL, Host: host, Placeholder: strings.TrimSpace(params.Placeholder), Multiline: params.Multiline && len(fields) == 0, Fields: fields, CanTakeover: canTakeover, DefaultSaveToVault: preset != SecretPresetOTP, ProviderMatches: vaultMatches, TTLSec: int(ttl.Seconds()), TimeoutSec: timeoutSec, ExpiresAt: now.Add(time.Duration(timeoutSec) * time.Second).Format(time.RFC3339), CreatedAt: now.Format(time.RFC3339Nano)}
 	waitCh := make(chan SecretRequestResult, 1)
 	entry := &pendingSecretEntry{item: item, clientRequestID: clientReqID, updateVaultItemID: updateVaultItemID, ttl: ttl, waiters: []chan SecretRequestResult{waitCh}}
+	resumeTurnTimeout := harness.PauseTurnTimeout(ctx)
+	defer resumeTurnTimeout()
+	resumeWaitTimeout := h.PauseTurnTimeoutForTakeover(taskID, botCfg.ID)
+	defer resumeWaitTimeout()
 	h.secretsMu.Lock()
 	h.secrets[id] = entry
 	items := h.listSecretsLocked("")
@@ -529,10 +533,6 @@ func (h *Hub) RequestSecret(ctx context.Context, botID string, params SecretRequ
 			h.restoreTaskRunningState(taskID, botCfg.ID, state.TaskStatusWaitingSecret)
 		}
 	}()
-	resumeTurnTimeout := harness.PauseTurnTimeout(ctx)
-	defer resumeTurnTimeout()
-	resumeWaitTimeout := h.PauseTurnTimeoutForTakeover(taskID, botCfg.ID)
-	defer resumeWaitTimeout()
 	timer := time.NewTimer(time.Duration(timeoutSec) * time.Second)
 	defer timer.Stop()
 	select {
