@@ -1057,6 +1057,7 @@
   "msgSelectText": "选择文本",
   "msgSenderYou": "我",
   "msgToolCalls": "调用 {count} 次",
+  "msgTps": "{tps} tok/s",
   "nameRequired": "名称不能为空",
   "needsToken": "需要口令",
   "netTimeout": "连接超时，请检查网络或设备是否在线",

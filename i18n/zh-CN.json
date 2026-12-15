@@ -1630,6 +1630,7 @@
     "msgSelectText": "选择文本",
     "msgSenderYou": "我",
     "msgToolCalls": "调用 {count} 次",
+    "msgTps": "{tps} tok/s",
     "nameRequired": "名称不能为空",
     "networkMeshConnectedPeers": "已连节点",
     "networkMeshEventLogSync": "事件日志同步",

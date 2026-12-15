@@ -607,6 +607,17 @@ fun formatDurationMs(ms: Double?): String {
     return "${mins}m ${rem}s"
 }
 
+fun formatTokenSpeed(outputTokens: Int?, durationMs: Double?): String {
+    if (outputTokens == null || outputTokens <= 0 || durationMs == null || durationMs <= 0.0) return ""
+    val tps = outputTokens.toDouble() / (durationMs / 1000.0)
+    if (!tps.isFinite() || tps < 0.1) return ""
+    return if (tps >= 100.0) {
+        tps.roundToInt().toString()
+    } else {
+        String.format(Locale.US, "%.1f", tps)
+    }
+}
+
 fun formatCacheDurationSec(sec: Int): String {
     if (sec <= 0) return ""
     if (sec < 60) return "${sec}s"

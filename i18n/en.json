@@ -1581,6 +1581,7 @@
     "msgSelectText": "Select Text",
     "msgSenderYou": "You",
     "msgToolCalls": "{count} calls",
+    "msgTps": "{tps} tok/s",
     "nameRequired": "Name is required",
     "networkMeshConnectedPeers": "Connected Peers",
     "networkMeshEventLogSync": "Event Log Sync",

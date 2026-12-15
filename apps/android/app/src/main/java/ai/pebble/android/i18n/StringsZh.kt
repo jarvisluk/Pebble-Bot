@@ -1006,6 +1006,7 @@ internal val zhStrings: Map<String, String> = mapOf(
     "msgSelectText" to "选择文本",
     "msgSenderYou" to "我",
     "msgToolCalls" to "调用 {count} 次",
+    "msgTps" to "{tps} tok/s",
     "nameRequired" to "名称不能为空",
     "needsToken" to "需要口令",
     "netTimeout" to "连接超时，请检查网络或设备是否在线",

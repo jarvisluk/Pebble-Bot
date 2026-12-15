@@ -822,6 +822,13 @@ func formatDurationMs(_ ms: Double?) -> String {
     return "\(mins)m \(rem)s"
 }
 
+func formatTokenSpeed(outputTokens: Int?, durationMs: Double?) -> String {
+    guard let out = outputTokens, out > 0, let ms = durationMs, ms > 0 else { return "" }
+    let tps = Double(out) / (ms / 1000.0)
+    guard tps.isFinite, tps >= 0.1 else { return "" }
+    return tps >= 100.0 ? String(format: "%.0f", tps.rounded()) : String(format: "%.1f", tps)
+}
+
 func isSameTurnAssistant(_ candidate: ChatMessage, for agentReply: ChatMessage) -> Bool {
     guard agentReply.role == "agent_reply", candidate.role == "assistant" else { return false }
     guard let turn = agentReply.turn, turn > 0, candidate.turn == turn else { return false }

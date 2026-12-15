@@ -463,6 +463,7 @@ export interface ChatMessage {
   tools?: string[];
   durationMs?: number;
   costUsd?: number;
+  outputTokens?: number;
   contextTokens?: number;
   cacheReadTokens?: number;
   cacheWriteTokens?: number;

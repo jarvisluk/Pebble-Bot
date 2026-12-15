@@ -1006,6 +1006,7 @@ internal val enStrings: Map<String, String> = mapOf(
     "msgSelectText" to "Select Text",
     "msgSenderYou" to "You",
     "msgToolCalls" to "{count} calls",
+    "msgTps" to "{tps} tok/s",
     "nameRequired" to "Name is required",
     "needsToken" to "Token required",
     "netTimeout" to "Connection timed out. Check the network or whether the device is online.",

@@ -327,6 +327,7 @@ struct MessageBubble: View {
             let clock = formatClockTime(msg.createdAt)
             let toolCalls = countToolCalls(msg.tools)
             let dur = formatDurationMs(msg.durationMs)
+            let tps = formatTokenSpeed(outputTokens: msg.outputTokens, durationMs: msg.durationMs)
             let contextMeta = hub.showContextStatsInChat(for: botId)
                 ? formatAssistantContextFooter(msg: msg, hub: hub)
                 : nil
@@ -334,6 +335,7 @@ struct MessageBubble: View {
                 clock.isEmpty ? nil : clock,
                 toolCalls > 0 ? hub.t("msgToolCalls", ["count": "\(toolCalls)"]) : nil,
                 dur.isEmpty ? nil : hub.t("msgDuration", ["dur": dur]),
+                tps.isEmpty ? nil : hub.t("msgTps", ["tps": tps]),
                 contextMeta,
                 (msg.costUsd ?? 0) > 0 ? String(format: "$%.4f", msg.costUsd!) : nil,
             ].compactMap { $0 }
@@ -598,11 +600,13 @@ struct AgentReplyBubble: View {
 
     private var footerMeta: [String] {
         let clock = formatClockTime(msg.createdAt)
+        let tps = formatTokenSpeed(outputTokens: msg.outputTokens, durationMs: msg.durationMs)
         let contextMeta = hub.showContextStatsInChat(for: botId)
             ? formatAssistantContextFooter(msg: msg, hub: hub)
             : nil
         return [
             clock.isEmpty ? nil : clock,
+            tps.isEmpty ? nil : hub.t("msgTps", ["tps": tps]),
             contextMeta,
         ].compactMap { $0 }
     }

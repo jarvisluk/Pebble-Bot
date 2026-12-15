@@ -907,6 +907,7 @@ struct ChatMessage: Codable, Identifiable, Hashable {
     var tools: [String]?
     var durationMs: Double?
     var costUsd: Double?
+    var outputTokens: Int? = nil
     var contextTokens: Int?
     var cacheReadTokens: Int?
     var cacheWriteTokens: Int?
