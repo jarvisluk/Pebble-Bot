@@ -44,8 +44,7 @@ struct StageDesktopGridView: View {
         }.onChange(of: hideSelfScreens) { _, _ in
             guard isActive, windowVisible else { return }
             reconnectStream()
-        }
-        .onDisappear { client.disconnect() }
+        }.onDisappear { client.disconnect() }
     }
     @ViewBuilder private func gridTopBarControls(showSelfToggle: Bool, showLayoutPicker: Bool) -> some View {
         if showSelfToggle {

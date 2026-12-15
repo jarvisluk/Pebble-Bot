@@ -41,8 +41,7 @@ struct DesktopVirtualCursorOverlay: View {
 struct DesktopTapRippleOverlay: View {
     @Environment(\.palette) private var p; let ripple: DesktopTapRipple; @State private var expanded = false
     var body: some View {
-        Circle().strokeBorder(ripple.isRightClick ? p.busy : p.stageText, lineWidth: ripple.isRightClick ? 2.5 : 2).background(Circle().fill((ripple.isRightClick ? p.busy : p.stageText).opacity(0.18))).frame(width: expanded ? 42 : 14, height: expanded ? 42 : 14).opacity(expanded ? 0 : 0.95).position(ripple.point).allowsHitTesting(false).accessibilityHidden(true)
-            .onAppear { withAnimation(.easeOut(duration: 0.28)) { expanded = true } }
+        Circle().strokeBorder(ripple.isRightClick ? p.busy : p.stageText, lineWidth: ripple.isRightClick ? 2.5 : 2).background(Circle().fill((ripple.isRightClick ? p.busy : p.stageText).opacity(0.18))).frame(width: expanded ? 42 : 14, height: expanded ? 42 : 14).opacity(expanded ? 0 : 0.95).position(ripple.point).allowsHitTesting(false).accessibilityHidden(true).onAppear { withAnimation(.easeOut(duration: 0.28)) { expanded = true } }
     }
 }
 struct DesktopTouchShortcutBar: View {

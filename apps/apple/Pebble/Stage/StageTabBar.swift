@@ -30,8 +30,7 @@ struct StageTabBar<Trailing: View>: View {
                                     onClose(tab.id)
                                 } label: { Image(systemName: "xmark").font(AppFont.font(.caption, weight: .semibold)).dynamicTypeSize(...DynamicTypeSize.xLarge).foregroundStyle(p.text2.opacity(active ? 0.95 : 0.8)).frame(minWidth: closeWidth, minHeight: rowHeight).contentShape(Rectangle()) }.buttonStyle(StageTabTriggerButtonStyle()).layoutPriority(1).accessibilityLabel("\(hub.t("stageCloseTab")): \(tab.title)").help("\(hub.t("stageCloseTab")): \(tab.title)")
                             }
-                        }.frame(maxWidth: inToolbar ? 210 : 230).background(RoundedRectangle(cornerRadius: pillCornerRadius, style: .continuous) .fill(tabFill) .overlay(RoundedRectangle(cornerRadius: pillCornerRadius, style: .continuous) .strokeBorder(tabStroke, lineWidth: tabStrokeWidth)) .padding(.vertical, pillVerticalInset)).hubHoverEffect().animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: active).animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: hovered)
-                        .onHover { over in hoveredTabId = over ? tab.id : (hoveredTabId == tab.id ? nil : hoveredTabId) }.id(tab.id)
+                        }.frame(maxWidth: inToolbar ? 210 : 230).background(RoundedRectangle(cornerRadius: pillCornerRadius, style: .continuous) .fill(tabFill) .overlay(RoundedRectangle(cornerRadius: pillCornerRadius, style: .continuous) .strokeBorder(tabStroke, lineWidth: tabStrokeWidth)) .padding(.vertical, pillVerticalInset)).hubHoverEffect().animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: active).animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: hovered).onHover { over in hoveredTabId = over ? tab.id : (hoveredTabId == tab.id ? nil : hoveredTabId) }.id(tab.id)
                     }
                     addButton
                 }.padding(.horizontal, inToolbar ? 2 : 12).padding(.vertical, inToolbar ? 0 : (platformIsTouch ? 2 : 6)).onGeometryChange(for: CGFloat.self) { $0.size.width } action: { nextWidth in if abs(nextWidth - measuredStripWidth) > 1 { measuredStripWidth = nextWidth } }
@@ -41,10 +40,7 @@ struct StageTabBar<Trailing: View>: View {
             }
         }
         Group {
-            if inToolbar {
-                strip
-                    .frame(minHeight: rowHeight).hubStageToolbarTabFrame(tabCount: tabs.count, maxWidth: maxToolbarWidth, contentWidth: measuredStripWidth)
-            } else {
+            if inToolbar { strip; .frame(minHeight: rowHeight).hubStageToolbarTabFrame(tabCount: tabs.count, maxWidth: maxToolbarWidth, contentWidth: measuredStripWidth) } else {
                 HStack(spacing: 4) {
                     strip
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -55,17 +51,9 @@ struct StageTabBar<Trailing: View>: View {
     }
 }
 private struct StageTabTriggerButtonStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .opacity(configuration.isPressed ? 0.68 : 1).animation(.easeOut(duration: 0.1), value: configuration.isPressed)
-    }
+    func makeBody(configuration: Configuration) -> some View { configuration.label; .opacity(configuration.isPressed ? 0.68 : 1).animation(.easeOut(duration: 0.1), value: configuration.isPressed) }
 }
 private struct StageTabAddButtonStyle: ButtonStyle {
     @Environment(\.palette) private var p; var cornerRadius: CGFloat; var inset: CGFloat; @State private var hovering = false
-    func makeBody(configuration: Configuration) -> some View {
-        let fill: Color = if configuration.isPressed { p.sel } else if hovering { p.s1 } else { p.card }; let stroke: Color = (hovering || configuration.isPressed) ? p.s3 : p.s2
-        configuration.label
-            .background(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous) .fill(fill) .overlay(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous) .strokeBorder(stroke, lineWidth: 0.75)) .padding(inset)).animation(.easeOut(duration: 0.12), value: hovering).animation(.easeOut(duration: 0.1), value: configuration.isPressed)
-            .onHover { hovering = $0 }
-    }
+    func makeBody(configuration: Configuration) -> some View { let fill: Color = if configuration.isPressed { p.sel } else if hovering { p.s1 } else { p.card }; let stroke: Color = (hovering || configuration.isPressed) ? p.s3 : p.s2; configuration.label; .background(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous) .fill(fill) .overlay(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous) .strokeBorder(stroke, lineWidth: 0.75)) .padding(inset)).animation(.easeOut(duration: 0.12), value: hovering).animation(.easeOut(duration: 0.1), value: configuration.isPressed).onHover { hovering = $0 } }
 }

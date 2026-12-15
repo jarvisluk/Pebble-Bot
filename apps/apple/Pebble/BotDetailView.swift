@@ -41,8 +41,7 @@ struct BotDetailView: View {
             try? await Task.sleep(for: .milliseconds(300))
             guard !Task.isCancelled, isPresented else { return }
             previewGrid.connect(request: req, targets: [effectiveTarget], maxDim: 640, maxFps: 2.0)
-        }
-        .onDisappear { previewGrid.disconnect(); let cid = viewerClientId; Task { await hub.reportViewerFocus(clientId: cid, clear: true) } }
+        }.onDisappear { previewGrid.disconnect(); let cid = viewerClientId; Task { await hub.reportViewerFocus(clientId: cid, clear: true) } }
     }
     private var desktopPreviewCard: some View {
         let img = previewImage; let st = previewState; let statusMessage: String? = switch st { case "permission_denied": hub.t("deskScreenRecordingDenied"); case "frozen", "stopped": hub.t("stageScreenFrozen"); case "offline": hub.t("deskTargetOffline"); default: nil }; let cardSurface = p.dark ? p.formCard : p.s1; let shape = RoundedRectangle(cornerRadius: 16, style: .continuous); let badgeSize = min(expandIconSize, 36)

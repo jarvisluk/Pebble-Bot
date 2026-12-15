@@ -51,8 +51,7 @@ struct UnboxPermissionsView: View {
         .task {
             perms.fallbackHub = hub; await perms.refresh()
             perms.startLiveMonitor()
-        }
-        .onDisappear { perms.stopGuidedRemoteAuth(); perms.stopLiveMonitor() }.onChange(of: perms.grantSuccessSeq) { _, _ in successFeedback += 1 }.onChange(of: scenePhase) { _, phase in if phase == .active { Task { await perms.refresh(silent: true) } } }.onChange(of: windowVisible) { _, vis in if vis { Task { await perms.refresh(silent: true) } } }.onReceive(NotificationCenter.default.publisher(for: platformAppDidBecomeActiveNotification)) { _ in Task { await perms.refresh(silent: true) } }
+        }.onDisappear { perms.stopGuidedRemoteAuth(); perms.stopLiveMonitor() }.onChange(of: perms.grantSuccessSeq) { _, _ in successFeedback += 1 }.onChange(of: scenePhase) { _, phase in if phase == .active { Task { await perms.refresh(silent: true) } } }.onChange(of: windowVisible) { _, vis in if vis { Task { await perms.refresh(silent: true) } } }.onReceive(NotificationCenter.default.publisher(for: platformAppDidBecomeActiveNotification)) { _ in Task { await perms.refresh(silent: true) } }
     }
     private var refreshIconButton: some View {
         Button { selectionFeedback += 1; Task { await perms.refresh() } } label: { Image(systemName: "arrow.clockwise").font(AppFont.font(.secondary, weight: .medium)).foregroundStyle(p.text2).hubTouchTarget() }

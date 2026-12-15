@@ -17,19 +17,40 @@ import (
 	"time"
 )
 
-const EventKindMsgAppended, EventKindTaskEvent, EventKindMediaBlob, eventLogDBFilename, eventLogKeyFilename, taskEventMetaPrefix, mediaBlobMetaPrefix, maxEventLogMediaBytes = "msg.appended", "task.event", "media.blob", "eventlog.db", "eventlog-peer.key", "eventlog_task_ev:", "eventlog_media_blob:", 50 << 20
+const (
+	EventKindMsgAppended  = "msg.appended"
+	EventKindTaskEvent    = "task.event"
+	EventKindMediaBlob    = "media.blob"
+	eventLogDBFilename    = "eventlog.db"
+	eventLogKeyFilename   = "eventlog-peer.key"
+	taskEventMetaPrefix   = "eventlog_task_ev:"
+	mediaBlobMetaPrefix   = "eventlog_media_blob:"
+	maxEventLogMediaBytes = 50 << 20
+)
 
 var validEventLogMediaIDRe = regexp.MustCompile(`^med_[0-9]+_[a-f0-9]+(\.[a-z0-9]{1,12})?$`)
 
 func IsSafeMediaBlobID(id string) bool {
-	if id == "" || strings.TrimSpace(id) != id || strings.ContainsAny(id, `/\`) || strings.Contains(id, "..") || filepath.Base(id) != id {
+	if id == "" || strings.TrimSpace(id) != id {
+		return false
+	}
+	if strings.ContainsAny(id, `/\`) || strings.Contains(id, "..") {
+		return false
+	}
+	if filepath.Base(id) != id {
 		return false
 	}
 	return validEventLogMediaIDRe.MatchString(id)
 }
-func MediaStreamID(mediaID string) string { return "media:" + strings.TrimSpace(mediaID) }
-func MessageStreamID(botID string) string { return "msg:" + strings.TrimSpace(botID) }
-func TaskStreamID(taskID string) string   { return "task:" + strings.TrimSpace(taskID) }
+func MediaStreamID(mediaID string) string {
+	return "media:" + strings.TrimSpace(mediaID)
+}
+func MessageStreamID(botID string) string {
+	return "msg:" + strings.TrimSpace(botID)
+}
+func TaskStreamID(taskID string) string {
+	return "task:" + strings.TrimSpace(taskID)
+}
 
 type EventLogOption func(*eventLogBridgeConfig)
 type eventLogBridgeConfig struct {
@@ -40,16 +61,24 @@ type eventLogBridgeConfig struct {
 }
 
 func WithEventLogPrivateKey(priv ed25519.PrivateKey) EventLogOption {
-	return func(c *eventLogBridgeConfig) { c.privKey = priv }
+	return func(c *eventLogBridgeConfig) {
+		c.privKey = priv
+	}
 }
 func WithEventLogOriginHost(host string) EventLogOption {
-	return func(c *eventLogBridgeConfig) { c.originHost = strings.TrimSpace(host) }
+	return func(c *eventLogBridgeConfig) {
+		c.originHost = strings.TrimSpace(host)
+	}
 }
 func WithEventLogDBPath(path string) EventLogOption {
-	return func(c *eventLogBridgeConfig) { c.dbPath = strings.TrimSpace(path) }
+	return func(c *eventLogBridgeConfig) {
+		c.dbPath = strings.TrimSpace(path)
+	}
 }
 func WithEventLogOptions(opts ...eventlog.Option) EventLogOption {
-	return func(c *eventLogBridgeConfig) { c.logOpts = append(c.logOpts, opts...) }
+	return func(c *eventLogBridgeConfig) {
+		c.logOpts = append(c.logOpts, opts...)
+	}
 }
 
 type EventLogBridge struct {
@@ -244,6 +273,8 @@ func (b *EventLogBridge) AppendAndRecordMessage(ctx context.Context, msg ChatMes
 
 type ReplayMessagesResult struct {
 	EventsRead, Imported int
+	Inserted, Updated    []ChatMessage
+	TouchedBots          []string
 	LastHLC              eventlog.HLC
 }
 
@@ -251,8 +282,10 @@ func (b *EventLogBridge) ReplayMessages(ctx context.Context, botID string, after
 	if b == nil || b.store == nil || b.log == nil {
 		return ReplayMessagesResult{}, errors.New("eventlog bridge unavailable")
 	}
-	var events []eventlog.Event
-	var err error
+	var (
+		events []eventlog.Event
+		err    error
+	)
 	if strings.TrimSpace(botID) != "" {
 		events, err = b.log.QueryStream(ctx, MessageStreamID(botID), afterHLC, limit)
 	} else {
@@ -261,8 +294,10 @@ func (b *EventLogBridge) ReplayMessages(ctx context.Context, botID string, after
 	if err != nil {
 		return ReplayMessagesResult{}, err
 	}
-	var res ReplayMessagesResult
-	var rows []SyncMessageRow
+	var (
+		res  ReplayMessagesResult
+		rows []SyncMessageRow
+	)
 	for _, ev := range events {
 		res.LastHLC = ev.HLC
 		if ev.Kind != EventKindMsgAppended {
@@ -291,11 +326,11 @@ func (b *EventLogBridge) ReplayMessages(ctx context.Context, botID string, after
 		rows = append(rows, chatMessageToSyncRow(msg))
 	}
 	if len(rows) > 0 {
-		imported, err := b.store.ImportMessages(rows)
+		impRes, err := b.store.ImportMessagesDetailed(rows)
 		if err != nil {
 			return res, err
 		}
-		res.Imported = imported
+		res.Imported, res.Inserted, res.Updated, res.TouchedBots = impRes.Affected, impRes.Inserted, impRes.Updated, impRes.TouchedBots
 	}
 	return res, nil
 }
@@ -330,11 +365,20 @@ func chatMessageToSyncRow(msg ChatMessage) SyncMessageRow {
 			rotationJSON = string(raw)
 		}
 	}
+	replyToJSON := ""
+	if msg.ReplyTo != nil && strings.TrimSpace(msg.ReplyTo.MessageID) != "" {
+		if raw, err := json.Marshal(msg.ReplyTo); err == nil {
+			replyToJSON = string(raw)
+		}
+	}
 	cacheHitRate := -1.0
 	if msg.CacheHitRate != nil {
 		cacheHitRate = *msg.CacheHitRate
 	}
-	return SyncMessageRow{MsgUID: msg.ID, SessionID: msg.SessionID, BotID: msg.BotID, Turn: msg.Turn, Role: msg.Role, Sender: msg.From, Recipient: msg.To, Text: msg.Text, MediaJSON: mediaJSON, StageJSON: stageJSON, CardJSON: cardJSON, ToolsJSON: toolsJSON, DurationMs: msg.DurationMs, CostUSD: msg.CostUSD, InputTokens: msg.InputTokens, OutputTokens: msg.OutputTokens, CacheReadTokens: msg.CacheReadTokens, CacheWriteTokens: msg.CacheWriteTokens, ContextTokens: msg.ContextTokens, FirstStepContextTokens: msg.FirstStepContextTokens, CacheHitRate: cacheHitRate, RotationJSON: rotationJSON, ClientMsgID: msg.ClientMsgID, OriginHost: msg.OriginHost, CreatedAt: NormalizeTimestampUTC(msg.CreatedAt)}
+	return SyncMessageRow{
+		MsgUID: msg.ID, SessionID: msg.SessionID, BotID: msg.BotID, Turn: msg.Turn, Role: msg.Role, Sender: msg.From, Recipient: msg.To, Text: msg.Text, MediaJSON: mediaJSON, StageJSON: stageJSON, CardJSON: cardJSON, ToolsJSON: toolsJSON, DurationMs: msg.DurationMs, CostUSD: msg.CostUSD, InputTokens: msg.InputTokens, OutputTokens: msg.OutputTokens, CacheReadTokens: msg.CacheReadTokens,
+		CacheWriteTokens: msg.CacheWriteTokens, ContextTokens: msg.ContextTokens, FirstStepContextTokens: msg.FirstStepContextTokens, CacheHitRate: cacheHitRate, RotationJSON: rotationJSON, ReplyToJSON: replyToJSON, ClientMsgID: msg.ClientMsgID, OriginHost: msg.OriginHost, CreatedAt: NormalizeTimestampUTC(msg.CreatedAt),
+	}
 }
 
 type TaskEventRecord struct {
@@ -407,8 +451,10 @@ func (b *EventLogBridge) ReplayTaskEvents(ctx context.Context, taskID string, af
 	if b == nil || b.store == nil || b.log == nil {
 		return ReplayTaskEventsResult{}, errors.New("eventlog bridge unavailable")
 	}
-	var events []eventlog.Event
-	var err error
+	var (
+		events []eventlog.Event
+		err    error
+	)
 	if strings.TrimSpace(taskID) != "" {
 		events, err = b.log.QueryStream(ctx, TaskStreamID(taskID), afterHLC, limit)
 	} else {
@@ -605,8 +651,10 @@ func (b *EventLogBridge) ReplayMediaBlobs(ctx context.Context, mediaDir string, 
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return ReplayMediaBlobsResult{}, err
 	}
-	var res ReplayMediaBlobsResult
-	var hadFailure bool
+	var (
+		res        ReplayMediaBlobsResult
+		hadFailure bool
+	)
 	for _, ev := range events {
 		if ctx.Err() != nil {
 			return res, ctx.Err()

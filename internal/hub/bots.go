@@ -44,6 +44,7 @@ type BotStatus struct {
 	QueuedItems           []state.QueuedItem           `json:"queuedItems,omitempty"`
 	Session               *state.SessionRecord         `json:"session,omitempty"`
 	LatestStage           *state.StageRef              `json:"latestStage,omitempty"`
+	LastMessage           *state.ChatMessage           `json:"lastMessage,omitempty"`
 	RoutineErrorCount     int                          `json:"routineErrorCount,omitempty"`
 }
 type BotDetail struct {
@@ -138,6 +139,8 @@ type botStatusStats struct {
 	profileKey                       string
 	profileFound                     bool
 	profile                          cachewindow.Profile
+	hasLastMessage                   bool
+	lastMessage                      state.ChatMessage
 }
 type botLaneSnapshot struct {
 	bot                             config.BotConfig
@@ -204,14 +207,88 @@ func (h *Hub) updateCachedBotSession(botID string, rec state.SessionRecord, harn
 	h.botStatsGen[botID]++
 	h.botStatsMu.Unlock()
 }
+func truncatePreviewText(text string, maxRunes int) string {
+	if maxRunes <= 0 || len(text) <= maxRunes {
+		return text
+	}
+	count := 0
+	for i := range text {
+		if count == maxRunes {
+			return text[:i]
+		}
+		count++
+	}
+	return text
+}
+func isSameTurnAndSessionMsg(a, b state.ChatMessage) bool {
+	if a.SessionID == "" || a.SessionID != b.SessionID {
+		return false
+	}
+	return a.Turn > 0 && a.Turn == b.Turn
+}
+func hasSameAttemptAssistantMsg(msgs []state.ChatMessage, target state.ChatMessage, beforeIdx int) bool {
+	if beforeIdx >= len(msgs) {
+		beforeIdx = len(msgs) - 1
+	}
+	for i := beforeIdx; i >= 0; i-- {
+		m := msgs[i]
+		if m.ID != "" && target.ID != "" && m.ID == target.ID {
+			continue
+		}
+		if m.Role == "user" || m.Role == "system" || m.Role == "context_rotation" {
+			break
+		}
+		if m.Role == "assistant" && isSameTurnAndSessionMsg(m, target) {
+			return true
+		}
+	}
+	return false
+}
+func pickLastPreviewMessage(msgs []state.ChatMessage) (state.ChatMessage, bool) {
+	for i := len(msgs) - 1; i >= 0; i-- {
+		m := msgs[i]
+		if m.Role == "context_rotation" || m.Role == "system" || m.Role == "internal" {
+			continue
+		}
+		if m.Role == "agent_reply" && hasSameAttemptAssistantMsg(msgs, m, i-1) {
+			continue
+		}
+		m.Text = truncatePreviewText(m.Text, 512)
+		return m, true
+	}
+	return state.ChatMessage{}, false
+}
 func (h *Hub) onSessionMessageAppended(saved state.ChatMessage) {
-	if h == nil || saved.BotID == "" || saved.SessionID == "" || saved.Role != "user" && !(saved.Role == "bot_in" && saved.To == "") || strings.TrimSpace(saved.Text) == "" {
+	if h == nil || saved.BotID == "" {
+		return
+	}
+	updatesSessionTitle, updatesPreview := saved.SessionID != "" && (saved.Role == "user" || (saved.Role == "bot_in" && saved.To == "")) && strings.TrimSpace(saved.Text) != "", saved.Role != "system" && saved.Role != "context_rotation" && saved.Role != "internal"
+	if !updatesSessionTitle && !updatesPreview {
 		return
 	}
 	h.botStatsMu.Lock()
-	if cached, ok := h.botStats[saved.BotID]; ok && cached.hasSession && cached.session.ID == saved.SessionID && cached.session.Title != "" {
-		cached.session.LastActiveAt = saved.CreatedAt
-		h.botStats[saved.BotID] = cached
+	if cached, ok := h.botStats[saved.BotID]; ok {
+		keep := true
+		if updatesSessionTitle {
+			if cached.hasSession && cached.session.ID == saved.SessionID && cached.session.Title != "" {
+				cached.session.LastActiveAt = saved.CreatedAt
+			} else {
+				keep = false
+			}
+		}
+		if keep && updatesPreview {
+			if saved.Role == "agent_reply" && cached.hasLastMessage && cached.lastMessage.Role == "assistant" && isSameTurnAndSessionMsg(cached.lastMessage, saved) {
+			} else {
+				cp := saved
+				cp.Text = truncatePreviewText(cp.Text, 512)
+				cached.hasLastMessage, cached.lastMessage = true, cp
+			}
+		}
+		if keep {
+			h.botStats[saved.BotID] = cached
+		} else {
+			delete(h.botStats, saved.BotID)
+		}
 		if h.botStatsGen == nil {
 			h.botStatsGen = make(map[string]uint64)
 		}
@@ -281,6 +358,11 @@ func (h *Hub) loadBotStatusStats(botID, harnessKind, botModel string, enabledRou
 				}
 			}
 			stats.archivedCount = h.store.ArchivedCount(botID)
+			if recentMsgs, rErr := h.store.ListMessages(botID, 10); rErr == nil {
+				if preview, hasPrev := pickLastPreviewMessage(recentMsgs); hasPrev {
+					stats.hasLastMessage, stats.lastMessage = true, preview
+				}
+			}
 			if len(enabledRoutines) > 0 {
 				routineIDs := make([]string, 0, len(enabledRoutines))
 				var watchIDs []string
@@ -329,14 +411,21 @@ func (h *Hub) snapshotLaneLocked(lane *botLane) botLaneSnapshot {
 }
 func (h *Hub) buildBotStatus(snap botLaneSnapshot) BotStatus {
 	var sessPtr *state.SessionRecord
+	var lastMsgPtr *state.ChatMessage
 	archivedCount, routineErrorCount := 0, 0
 	if h.store != nil {
 		stats := h.loadBotStatusStats(snap.bot.ID, snap.bot.Harness, snap.bot.Model, snap.enabledRoutines)
 		archivedCount, routineErrorCount = stats.archivedCount, stats.routineErrorCount
+		if stats.hasLastMessage {
+			cp := stats.lastMessage
+			lastMsgPtr = &cp
+		}
 		if stats.hasSession {
 			recCopy := stats.session
 			var prof cachewindow.Profile
-			zzSet(stats.profileFound, &prof, stats.profile)
+			if stats.profileFound {
+				prof = stats.profile
+			}
 			target := cachewindow.NormalizeTarget(snap.bot.Harness, recCopy.Provider, recCopy.Model, snap.bot.Model)
 			resolved := cachewindow.ResolveTTL(cachewindow.ResolveTTLInput{Target: target, Profile: prof, SessionCacheTTLSec: recCopy.LastCacheTTLSec, ManualTTLSec: snap.effectiveSC.EffectiveManualTTLForHarness(snap.bot.Harness), FallbackTTLSec: snap.effectiveSC.EffectiveFallbackTTLSec()})
 			recCopy.EffectiveTTLSec, recCopy.EffectiveTTLSource = resolved.TTLSec, resolved.Source
@@ -344,7 +433,10 @@ func (h *Hub) buildBotStatus(snap botLaneSnapshot) BotStatus {
 			sessPtr = &recCopy
 		}
 	}
-	return BotStatus{ID: snap.bot.ID, Name: snap.bot.Name, Tag: snap.bot.Tag, Description: snap.bot.Description, Avatar: snap.bot.Avatar, Color: snap.bot.Color, Workspace: snap.bot.Workspace, Harness: snap.bot.Harness, Model: snap.bot.Model, IsPrimary: snap.isPrimary, ModelInherited: snap.bot.ModelInherited, PrivateSessions: snap.bot.PrivateSessions, DesktopTarget: snap.bot.DesktopTarget, ProjectTarget: snap.bot.ProjectTarget, BrowserMode: snap.bot.BrowserMode, PermissionMode: snap.bot.EffectivePermissionMode(), WorkspaceSandbox: snap.bot.WorkspaceSandbox, CoordinatorCanApprove: snap.bot.CoordinatorCanApprove, AllowedProjects: config.CloneAllowedProjects(snap.bot.AllowedProjects), SessionContext: snap.bot.SessionContext, ArchivedSessions: archivedCount, Busy: snap.busy, Compacting: snap.compacting, SupportsSteer: snap.supportsSteer, Queued: snap.queued, QueueHeld: snap.queueHeld, QueuedItems: snap.queuedItems, LiveTurn: snap.live, Session: sessPtr, LatestStage: h.getBotLatestStage(snap.bot.ID), RoutineErrorCount: routineErrorCount}
+	return BotStatus{
+		ID: snap.bot.ID, Name: snap.bot.Name, Tag: snap.bot.Tag, Description: snap.bot.Description, Avatar: snap.bot.Avatar, Color: snap.bot.Color, Workspace: snap.bot.Workspace, Harness: snap.bot.Harness, Model: snap.bot.Model, IsPrimary: snap.isPrimary, ModelInherited: snap.bot.ModelInherited, PrivateSessions: snap.bot.PrivateSessions, DesktopTarget: snap.bot.DesktopTarget, ProjectTarget: snap.bot.ProjectTarget, BrowserMode: snap.bot.BrowserMode, PermissionMode: snap.bot.EffectivePermissionMode(), WorkspaceSandbox: snap.bot.WorkspaceSandbox, CoordinatorCanApprove: snap.bot.CoordinatorCanApprove,
+		AllowedProjects: config.CloneAllowedProjects(snap.bot.AllowedProjects), SessionContext: snap.bot.SessionContext, ArchivedSessions: archivedCount, Busy: snap.busy, Compacting: snap.compacting, SupportsSteer: snap.supportsSteer, Queued: snap.queued, QueueHeld: snap.queueHeld, QueuedItems: snap.queuedItems, LiveTurn: snap.live, Session: sessPtr, LatestStage: h.getBotLatestStage(snap.bot.ID), LastMessage: lastMsgPtr, RoutineErrorCount: routineErrorCount,
+	}
 }
 func (h *Hub) Status(botID string) ([]BotStatus, error) {
 	h.lanesMu.RLock()
@@ -381,14 +473,12 @@ func (h *Hub) GetBotDetail(botID string) (*BotDetail, error) {
 	return &BotDetail{BotStatus: st, Instructions: string(raw)}, nil
 }
 func (h *Hub) CreateBot(req CreateBotRequest) (*BotStatus, error) {
-	req.ID = strings.TrimSpace(req.ID)
-	req.Name = strings.TrimSpace(req.Name)
+	req.ID, req.Name = strings.TrimSpace(req.ID), strings.TrimSpace(req.Name)
 	tag, err := config.NormalizeBotTag(req.Tag)
 	if err != nil {
 		return nil, err
 	}
-	req.Tag = tag
-	req.Description = strings.TrimSpace(req.Description)
+	req.Tag, req.Description = tag, strings.TrimSpace(req.Description)
 	avatar, err := config.NormalizeBotAvatar(req.Avatar)
 	if err != nil {
 		return nil, err
@@ -398,8 +488,7 @@ func (h *Hub) CreateBot(req CreateBotRequest) (*BotStatus, error) {
 	if err != nil {
 		return nil, err
 	}
-	req.Color = color
-	req.Model = strings.TrimSpace(req.Model)
+	req.Color, req.Model = color, strings.TrimSpace(req.Model)
 	if err := config.ValidateModelID(req.Model); err != nil {
 		return nil, err
 	}
@@ -446,8 +535,7 @@ func (h *Hub) CreateBot(req CreateBotRequest) (*BotStatus, error) {
 	if err != nil {
 		return nil, err
 	}
-	req.AllowedProjects = allowedProjects
-	req.Instructions = strings.TrimSpace(req.Instructions)
+	req.AllowedProjects, req.Instructions = allowedProjects, strings.TrimSpace(req.Instructions)
 	if err := config.ValidateBotID(req.ID); err != nil {
 		return nil, err
 	}
@@ -493,6 +581,7 @@ func (h *Hub) CreateBot(req CreateBotRequest) (*BotStatus, error) {
 	st := h.buildBotStatus(snap)
 	h.broadcast(Event{Type: "bot_created", BotID: bot.ID, Payload: st})
 	h.notifySchedulesChanged()
+	h.notifyLocalSyncChange("portable", "")
 	return &st, nil
 }
 
@@ -787,39 +876,43 @@ func (h *Hub) UpdateBot(botID string, upd BotUpdate) (*BotStatus, error) {
 	}
 	permChanged, modelChanged := bot.EffectivePermissionMode() != prevPermMode, !harnessChanged && strings.TrimSpace(bot.Model) != prevModel
 	if h.cfg.ConfigPath != "" {
-		err := config.UpdateRaw(h.cfg, func(raw *config.HubConfig) error {
-			for i := range raw.Bots {
-				rb := &raw.Bots[i]
-				if rb.ID != botID {
-					continue
-				}
-				rb.Name, rb.Tag, rb.Description, rb.Harness, rb.Avatar, rb.Color = bot.Name, bot.Tag, bot.Description, bot.Harness, bot.Avatar, bot.Color
-				rb.PrivateSessions, rb.DesktopTarget, rb.ProjectTarget, rb.BrowserMode, rb.WorkspaceSandbox = bot.PrivateSessions, bot.DesktopTarget, bot.ProjectTarget, bot.BrowserMode, bot.WorkspaceSandbox
-				if upd.CoordinatorCanApprove != nil {
-					rb.CoordinatorCanApprove = bot.CoordinatorCanApprove
-				}
-				if upd.AllowedProjects != nil {
-					rb.AllowedProjects = config.CloneAllowedProjects(bot.AllowedProjects)
-				}
-				if upd.ClearSessionContext || upd.SessionContext != nil {
-					rb.SessionContext = cloneSessionContextConfig(bot.SessionContext)
-				}
-				if upd.PermissionMode != nil || harnessChanged {
-					rb.PermissionMode = bot.PermissionMode
-					if upd.PermissionMode != nil || rb.PermissionMode != "" {
-						rb.AutoApprove = nil
+		err := config.UpdateRaw(
+			h.cfg,
+			func(raw *config.HubConfig) error {
+				for i := range raw.Bots {
+					rb := &raw.Bots[i]
+					if rb.ID != botID {
+						continue
 					}
-				}
-				if upd.Model != nil || harnessChanged {
-					rb.Model = ""
-					if !bot.ModelInherited {
-						rb.Model = bot.Model
+					rb.Name, rb.Tag, rb.Description, rb.Harness = bot.Name, bot.Tag, bot.Description, bot.Harness
+					rb.Avatar, rb.Color = bot.Avatar, bot.Color
+					rb.PrivateSessions, rb.DesktopTarget, rb.ProjectTarget, rb.BrowserMode, rb.WorkspaceSandbox = bot.PrivateSessions, bot.DesktopTarget, bot.ProjectTarget, bot.BrowserMode, bot.WorkspaceSandbox
+					if upd.CoordinatorCanApprove != nil {
+						rb.CoordinatorCanApprove = bot.CoordinatorCanApprove
 					}
+					if upd.AllowedProjects != nil {
+						rb.AllowedProjects = config.CloneAllowedProjects(bot.AllowedProjects)
+					}
+					if upd.ClearSessionContext || upd.SessionContext != nil {
+						rb.SessionContext = cloneSessionContextConfig(bot.SessionContext)
+					}
+					if upd.PermissionMode != nil || harnessChanged {
+						rb.PermissionMode = bot.PermissionMode
+						if upd.PermissionMode != nil || rb.PermissionMode != "" {
+							rb.AutoApprove = nil
+						}
+					}
+					if upd.Model != nil || harnessChanged {
+						rb.Model = ""
+						if !bot.ModelInherited {
+							rb.Model = bot.Model
+						}
+					}
+					return nil
 				}
-				return nil
-			}
-			return fmt.Errorf("bot %q is not in %s", botID, h.cfg.ConfigPath)
-		})
+				return fmt.Errorf("bot %q is not in %s", botID, h.cfg.ConfigPath)
+			},
+		)
 		if err != nil {
 			h.lanesMu.Unlock()
 			return nil, fmt.Errorf("save config: %w", err)
@@ -881,9 +974,12 @@ func (h *Hub) UpdateBot(botID string, upd BotUpdate) (*BotStatus, error) {
 		h.clearSessionAllow(botID)
 	}
 	h.broadcast(Event{Type: "bot_status", BotID: botID, Payload: st})
+	h.notifyLocalSyncChange("portable", "")
 	return &st, nil
 }
-func (h *Hub) DeleteBot(botID string) error { return h.DeleteBotWithActor(botID, "admin") }
+func (h *Hub) DeleteBot(botID string) error {
+	return h.DeleteBotWithActor(botID, "admin")
+}
 func (h *Hub) statusOne(botID string) (BotStatus, error) {
 	sts, err := h.Status(botID)
 	if err != nil {
@@ -892,7 +988,10 @@ func (h *Hub) statusOne(botID string) (BotStatus, error) {
 	return sts[0], nil
 }
 func cloneSessionContextConfig(sc *config.SessionContextConfig) *config.SessionContextConfig {
-	if sc == nil || sc.AutoRotate == nil && sc.RecentMessages == nil && sc.ShowContextStats == nil && sc.AutoCompact == nil && sc.AutoCompactHarnesses == nil && sc.MinRotateTokens == 0 && sc.SeedMaxChars == 0 && sc.FallbackTTLSec == 0 && sc.ContextWindowTokens == 0 && sc.AutoCompactThresholdPct == 0 {
+	if sc == nil {
+		return nil
+	}
+	if sc.AutoRotate == nil && sc.RecentMessages == nil && sc.ShowContextStats == nil && sc.AutoCompact == nil && sc.AutoCompactHarnesses == nil && sc.MinRotateTokens == 0 && sc.SeedMaxChars == 0 && sc.FallbackTTLSec == 0 && sc.ContextWindowTokens == 0 && sc.AutoCompactThresholdPct == 0 {
 		return nil
 	}
 	cp := *sc

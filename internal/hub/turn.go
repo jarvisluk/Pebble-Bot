@@ -28,7 +28,10 @@ import (
 	"unicode/utf8"
 )
 
-var errTurnUserStopped, errTurnHubShutdown = errors.New("stopped by user"), errors.New("hub shutting down")
+var (
+	errTurnUserStopped = errors.New("stopped by user")
+	errTurnHubShutdown = errors.New("hub shutting down")
+)
 
 type turnRecoveryMeta struct {
 	overridePrompt, attachRunID, inFlightRunID string
@@ -207,7 +210,9 @@ func (l *botLane) beginStop(cause error) {
 		cancel(cause)
 	}
 }
-func (l *botLane) waitStopped() { <-l.stopped }
+func (l *botLane) waitStopped() {
+	<-l.stopped
+}
 func (l *botLane) stop() {
 	l.beginStop(errTurnHubShutdown)
 	l.waitStopped()
@@ -229,7 +234,9 @@ func (h *Hub) emitStatus(lane *botLane) {
 	st := h.buildBotStatus(snap)
 	h.broadcast(Event{Type: "bot_status", BotID: st.ID, Payload: st})
 }
-func (h *Hub) drainQueuedLaneJobs(lane *botLane) { h.drainQueuedLaneJobsWithErr(lane, ErrHubClosed) }
+func (h *Hub) drainQueuedLaneJobs(lane *botLane) {
+	h.drainQueuedLaneJobsWithErr(lane, ErrHubClosed)
+}
 func (h *Hub) drainQueuedLaneJobsWithErr(lane *botLane, drainErr error) {
 	lane.queueMu.Lock()
 	rem := lane.pendingJobs
@@ -382,7 +389,7 @@ func (h *Hub) buildTurnPrompt(bot config.BotConfig, prompt string, isFirstTurn b
 func (h *Hub) buildTurnPromptWithTasks(bot config.BotConfig, prompt string, isFirstTurn bool, platPath string, pendingReceipts []state.RoutineRun, pendingTasks []state.BotTask, memorySnapshot string) string {
 	return h.buildTurnPromptForSession(context.Background(), bot, prompt, isFirstTurn, "", platPath, pendingReceipts, pendingTasks, memorySnapshot)
 }
-func (h *Hub) buildTurnPromptForSession(ctx context.Context, bot config.BotConfig, prompt string, isFirstTurn bool, excludeMsgID, platPath string, pendingReceipts []state.RoutineRun, pendingTasks []state.BotTask, memorySnapshot string) string {
+func (h *Hub) buildTurnPromptForSession(ctx context.Context, bot config.BotConfig, prompt string, isFirstTurn bool, excludeMsgID string, platPath string, pendingReceipts []state.RoutineRun, pendingTasks []state.BotTask, memorySnapshot string) string {
 	if strings.HasPrefix(strings.TrimSpace(prompt), "/") {
 		return prompt
 	}
@@ -508,7 +515,10 @@ func isShortFollowUpPrompt(prompt string) bool {
 	return utf8.RuneCountInString(trimmed) <= 24
 }
 
-const seedMessageMaxRunes, maxHandoffNoteSeedRunes = 2500, 4000
+const (
+	seedMessageMaxRunes     = 2500
+	maxHandoffNoteSeedRunes = 4000
+)
 
 func formatHandoffNoteBlock(note string) string {
 	note = strings.TrimSpace(note)
@@ -622,7 +632,12 @@ const (
 	handoffDelta
 	handoffSeed
 )
-const workspaceGitStatusTimeout, workspaceModifiedMaxFiles, workspaceWalkMaxDepth, workspaceWalkMaxEntries = 2 * time.Second, 30, 4, 500
+const (
+	workspaceGitStatusTimeout = 2 * time.Second
+	workspaceModifiedMaxFiles = 30
+	workspaceWalkMaxDepth     = 4
+	workspaceWalkMaxEntries   = 500
+)
 
 var workspaceMtimeSkipDirs = map[string]bool{".git": true, ".claude": true, ".opencode": true, ".pebble": true, ".venv": true, ".cache": true, "venv": true, "vendor": true, "node_modules": true, "dist": true, "build": true, "target": true, "__pycache__": true}
 
@@ -666,37 +681,46 @@ func mtimeModifiedWorkspaceFiles(workspace string, since time.Time) []string {
 	}
 	var modified []string
 	inspected := 0
-	_ = filepath.WalkDir(workspace, func(p string, d fs.DirEntry, err error) error {
-		if err != nil || p == workspace {
-			return nil
-		}
-		inspected++
-		if inspected > workspaceWalkMaxEntries {
-			return fs.SkipAll
-		}
-		rel, relErr := filepath.Rel(workspace, p)
-		if relErr != nil || rel == "." {
-			return nil
-		}
-		relSlash := filepath.ToSlash(rel)
-		if d.IsDir() {
-			if workspaceMtimeSkipDirs[d.Name()] || strings.Count(relSlash, "/") >= workspaceWalkMaxDepth {
-				return filepath.SkipDir
+	_ = filepath.WalkDir(
+		workspace,
+		func(p string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return nil
+			}
+			if p == workspace {
+				return nil
+			}
+			inspected++
+			if inspected > workspaceWalkMaxEntries {
+				return fs.SkipAll
+			}
+			rel, relErr := filepath.Rel(workspace, p)
+			if relErr != nil || rel == "." {
+				return nil
+			}
+			relSlash := filepath.ToSlash(rel)
+			if d.IsDir() {
+				if workspaceMtimeSkipDirs[d.Name()] {
+					return filepath.SkipDir
+				}
+				if strings.Count(relSlash, "/") >= workspaceWalkMaxDepth {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			if !d.Type().IsRegular() {
+				return nil
+			}
+			info, infoErr := d.Info()
+			if infoErr != nil {
+				return nil
+			}
+			if info.ModTime().After(since) {
+				modified = append(modified, relSlash)
 			}
 			return nil
-		}
-		if !d.Type().IsRegular() {
-			return nil
-		}
-		info, infoErr := d.Info()
-		if infoErr != nil {
-			return nil
-		}
-		if info.ModTime().After(since) {
-			modified = append(modified, relSlash)
-		}
-		return nil
-	})
+		},
+	)
 	sort.Strings(modified)
 	return modified
 }
@@ -723,7 +747,8 @@ func workspaceChangedFilesNote(ctx context.Context, workspace string, since time
 			if _, dup := seenPaths[rel]; dup {
 				continue
 			}
-			seenPaths[rel], entries = struct{}{}, append(entries, rel)
+			seenPaths[rel] = struct{}{}
+			entries = append(entries, rel)
 		}
 	}
 	if len(entries) == 0 {
@@ -733,7 +758,11 @@ func workspaceChangedFilesNote(ctx context.Context, workspace string, since time
 	if len(entries) > workspaceModifiedMaxFiles {
 		omitted, entries = len(entries)-workspaceModifiedMaxFiles, entries[:workspaceModifiedMaxFiles]
 	}
-	header, lines := zzPick(forResume, "[Workspace files modified since your last turn — re-read before editing or assuming prior contents]", "[Workspace modified files]"), make([]string, 0, len(entries)+2)
+	header := "[Workspace modified files]"
+	if forResume {
+		header = "[Workspace files modified since your last turn — re-read before editing or assuming prior contents]"
+	}
+	lines := make([]string, 0, len(entries)+2)
 	lines = append(lines, header)
 	for _, e := range entries {
 		lines = append(lines, "- "+e)
@@ -764,19 +793,23 @@ func (h *Hub) botChangedFilesNote(ctx context.Context, bot config.BotConfig, sin
 					if _, dup := seenPaths[rel]; dup {
 						continue
 					}
-					seenPaths[rel], entries = struct{}{}, append(entries, rel)
+					seenPaths[rel] = struct{}{}
+					entries = append(entries, rel)
 				}
 			}
 		}
 	}
 	if h != nil {
 		localWorkspaces := h.snapshotLocalWorkspaces()
-		sort.Slice(localWorkspaces, func(i, j int) bool {
-			if localWorkspaces[i].ProjectID != localWorkspaces[j].ProjectID {
-				return localWorkspaces[i].ProjectID < localWorkspaces[j].ProjectID
-			}
-			return localWorkspaces[i].Path < localWorkspaces[j].Path
-		})
+		sort.Slice(
+			localWorkspaces,
+			func(i, j int) bool {
+				if localWorkspaces[i].ProjectID != localWorkspaces[j].ProjectID {
+					return localWorkspaces[i].ProjectID < localWorkspaces[j].ProjectID
+				}
+				return localWorkspaces[i].Path < localWorkspaces[j].Path
+			},
+		)
 		for _, ws := range localWorkspaces {
 			projID, dir := strings.TrimSpace(ws.ProjectID), strings.TrimSpace(ws.Path)
 			if projID == "" || dir == "" || !bot.CanAccessProject(projID) {
@@ -807,7 +840,11 @@ func (h *Hub) botChangedFilesNote(ctx context.Context, bot config.BotConfig, sin
 	if len(entries) > workspaceModifiedMaxFiles {
 		omitted, entries = len(entries)-workspaceModifiedMaxFiles, entries[:workspaceModifiedMaxFiles]
 	}
-	header, lines := zzPick(forResume, "[Workspace files modified since your last turn — re-read before editing or assuming prior contents]", "[Workspace modified files]"), make([]string, 0, len(entries)+2)
+	header := "[Workspace modified files]"
+	if forResume {
+		header = "[Workspace files modified since your last turn — re-read before editing or assuming prior contents]"
+	}
+	lines := make([]string, 0, len(entries)+2)
 	lines = append(lines, header)
 	for _, e := range entries {
 		lines = append(lines, "- "+e)
@@ -817,7 +854,7 @@ func (h *Hub) botChangedFilesNote(ctx context.Context, bot config.BotConfig, sin
 	}
 	return strings.Join(lines, "\n")
 }
-func (h *Hub) buildDeltaHandoffPrompt(bot config.BotConfig, sessionID, prompt string, deltaMsgs []state.ChatMessage, maxChars int, workspaceNote string, pendingReceipts []state.RoutineRun, pendingTasks []state.BotTask) string {
+func (h *Hub) buildDeltaHandoffPrompt(bot config.BotConfig, sessionID string, prompt string, deltaMsgs []state.ChatMessage, maxChars int, workspaceNote string, pendingReceipts []state.RoutineRun, pendingTasks []state.BotTask) string {
 	if strings.HasPrefix(strings.TrimSpace(prompt), "/") {
 		return prompt
 	}
@@ -837,7 +874,7 @@ func (h *Hub) buildDeltaHandoffPrompt(bot config.BotConfig, sessionID, prompt st
 	}
 	return strings.Join(prefixParts, "\n\n") + "\n\n" + prompt
 }
-func (h *Hub) buildCrossHarnessSeedPrompt(bot config.BotConfig, sessionID, prompt string, anchorFirst *state.ChatMessage, seedMsgs []state.ChatMessage, totalBefore, maxChars int, workspaceNote, platPath string, pendingReceipts []state.RoutineRun, pendingTasks []state.BotTask, memorySnapshot string, isModelSwitchOnly bool) string {
+func (h *Hub) buildCrossHarnessSeedPrompt(bot config.BotConfig, sessionID string, prompt string, anchorFirst *state.ChatMessage, seedMsgs []state.ChatMessage, totalBefore int, maxChars int, workspaceNote string, platPath string, pendingReceipts []state.RoutineRun, pendingTasks []state.BotTask, memorySnapshot string, isModelSwitchOnly bool) string {
 	if strings.HasPrefix(strings.TrimSpace(prompt), "/") {
 		return prompt
 	}
@@ -915,7 +952,7 @@ func harnessColdStartTokens(harnessKind string) int {
 		return 10000
 	}
 }
-func (h *Hub) estimateSeedTokens(bot config.BotConfig, sc *config.SessionContextConfig, memorySnapshot, excludeMsgID, currentPrompt, platPath string, pendingReceipts []state.RoutineRun, pendingTasks []state.BotTask) (estTokens, seedMsgs, seedChars, memChars int) {
+func (h *Hub) estimateSeedTokens(bot config.BotConfig, sc *config.SessionContextConfig, memorySnapshot string, excludeMsgID string, currentPrompt string, platPath string, pendingReceipts []state.RoutineRun, pendingTasks []state.BotTask) (estTokens, seedMsgs, seedChars, memChars int) {
 	base := 0
 	if h.store != nil {
 		base = h.store.EmpiricalColdStartBaseTokens(bot.ID, bot.Harness)
@@ -1068,7 +1105,10 @@ func isFatalSessionError(err error) bool {
 			return true
 		}
 	}
-	return zzPick(strings.Contains(s, "tool_use") && strings.Contains(s, "tool_result"), true, false)
+	if strings.Contains(s, "tool_use") && strings.Contains(s, "tool_result") {
+		return true
+	}
+	return false
 }
 
 const maxTransientTurnRetries = 2
@@ -1131,7 +1171,16 @@ func sleepWithContext(ctx context.Context, d time.Duration) error {
 	}
 }
 func shouldRetryTransientTurn(ctx context.Context, err error, toolCount int, sentCount int64) bool {
-	if err == nil || toolCount > 0 || sentCount > 0 || ctx != nil && ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || isFatalSessionError(err) {
+	if err == nil || toolCount > 0 || sentCount > 0 {
+		return false
+	}
+	if ctx != nil && ctx.Err() != nil {
+		return false
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	if isFatalSessionError(err) {
 		return false
 	}
 	return harness.ClassifyError(err, "").IsTransientRetryable()
@@ -1278,9 +1327,11 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 		h.lanesMu.RLock()
 		sc := bot.EffectiveSessionContext(h.cfg)
 		h.lanesMu.RUnlock()
-		var binding state.HarnessBinding
-		var hasBinding bool
-		var effectiveRuntimeSessionID string
+		var (
+			binding                   state.HarnessBinding
+			hasBinding                bool
+			effectiveRuntimeSessionID string
+		)
 		if h.store != nil && sess.ID != "" && bot.Harness != "" {
 			binding, hasBinding, _ = h.store.GetHarnessBinding(state.HarnessBindingOwnerSession, sess.ID, bot.Harness)
 			if hasBinding {
@@ -1336,7 +1387,10 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 				laneCompactLowGain := lane.lastCompactSessionID == sess.ID && lane.lastCompactHarness == bot.Harness && (lane.compactLowGain || lane.compactFailures > 0)
 				lane.compactMu.Unlock()
 				supportsCompact := h.HarnessSupportsCompact(bot.Harness) && sc.ShouldAutoCompactHarness(bot.Harness)
-				dec := cachewindow.DecideRotation(cachewindow.RotationInput{Target: target, Profile: prof, IdleSec: idleSec, CurrentContextTokens: curCtx, ContextWindowTokens: effectiveContextWindowTokens(sc, prevContextWindowForSwitch), EstSeedTokens: estSeedTokens, MinRotateTokens: sc.EffectiveMinRotateTokens(), SessionCacheTTLSec: sessionTTL, ManualTTLSec: sc.EffectiveManualTTLForHarness(bot.Harness), FallbackTTLSec: sc.EffectiveFallbackTTLSec(), AutoRotateEnabled: true, WarmBloatRotate: sc.IsWarmBloatRotate(), SupportsCompact: supportsCompact, CompactLowGain: laneCompactLowGain, ExplorationDue: h.shouldExploreCacheWindow(target.Key(), prof), ShortFollowUpGuard: isShortFollowUpPrompt(prompt), ActiveSubtasks: h.hasActiveBotSubtasks(bot.ID)})
+				dec := cachewindow.DecideRotation(cachewindow.RotationInput{
+					Target: target, Profile: prof, IdleSec: idleSec, CurrentContextTokens: curCtx, ContextWindowTokens: effectiveContextWindowTokens(sc, prevContextWindowForSwitch), EstSeedTokens: estSeedTokens, MinRotateTokens: sc.EffectiveMinRotateTokens(), SessionCacheTTLSec: sessionTTL, ManualTTLSec: sc.EffectiveManualTTLForHarness(bot.Harness), FallbackTTLSec: sc.EffectiveFallbackTTLSec(), AutoRotateEnabled: true, WarmBloatRotate: sc.IsWarmBloatRotate(), SupportsCompact: supportsCompact, CompactLowGain: laneCompactLowGain,
+					ExplorationDue: h.shouldExploreCacheWindow(target.Key(), prof), ShortFollowUpGuard: isShortFollowUpPrompt(prompt), ActiveSubtasks: h.hasActiveBotSubtasks(bot.ID),
+				})
 				if dec.ShouldRotate {
 					prevSess := sess
 					if _, archived, _ := h.store.ArchiveSessionByID(prevSess.ID, "cache_rotated", "", ""); archived {
@@ -1365,12 +1419,16 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			}
 		}
 		prevTurnCount, prevContextTokens, prevCacheTouchAt, turnNum := sess.TurnCount, sess.LastContextTokens, sess.LastCacheTouchAt, sess.TurnCount+1
-		var handoffKind = handoffNone
-		var isModelSwitchHandoff, deferHandoffSync bool
-		var deltaMsgs, seedMsgs []state.ChatMessage
-		var anchorFirst *state.ChatMessage
-		var totalBefore int
-		var workspaceNote string
+		var (
+			handoffKind          = handoffNone
+			isModelSwitchHandoff bool
+			deferHandoffSync     bool
+			deltaMsgs            []state.ChatMessage
+			seedMsgs             []state.ChatMessage
+			anchorFirst          *state.ChatMessage
+			totalBefore          int
+			workspaceNote        string
+		)
 		if isAutoCompact && effectiveRuntimeSessionID == "" {
 			return &harness.TurnResult{BotID: bot.ID}, nil
 		}
@@ -1442,6 +1500,9 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 		if strings.TrimSpace(rec.overridePrompt) != "" {
 			promptForModel = rec.overridePrompt
 		}
+		if !isSlashCmd && !isAutoCompact && opts.ReplyTo != nil {
+			promptForModel = h.formatPromptWithReplyTo(bot.ID, promptForModel, opts.ReplyTo)
+		}
 		var effectivePrompt string
 		switch handoffKind {
 		case handoffDelta:
@@ -1470,9 +1531,12 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 				effectivePrompt = projDelta + "\n\n" + effectivePrompt
 			}
 		}
-		var projCtxTracked bool
-		var projCtxTarget, projCtxDigest string
-		var projCtxCleared bool
+		var (
+			projCtxTracked bool
+			projCtxTarget  string
+			projCtxDigest  string
+			projCtxCleared bool
+		)
 		if !isSlashCmd && !isAutoCompact {
 			curTarget, _, _, _ := effectiveBotProjectTargetForSession(bot, lane, sess.ID)
 			lane.projCtxMu.Lock()
@@ -1576,14 +1640,19 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 					opts.OnText(chunk)
 				}
 			},
-			OnTextBreak: func() { h.liveSealProse(lane) },
+			OnTextBreak: func() {
+				h.liveSealProse(lane)
+			},
 			OnThought: func(chunk string) {
 				if chunk != "" {
 					h.markLaneSteeredRead(lane)
 					h.liveAppendThought(lane, chunk)
 				}
 			},
-			OnPlan: func(plan harness.PlanProgress) { h.emitLivePlan(lane, plan.Done, plan.Total, plan.Current) }, OnQuestion: onQuestion, OnPermission: onPermission,
+			OnPlan: func(plan harness.PlanProgress) {
+				h.emitLivePlan(lane, plan.Done, plan.Total, plan.Current)
+			},
+			OnQuestion: onQuestion, OnPermission: onPermission,
 			OnToolUse: func(toolName string) {
 				if toolName != "" {
 					h.markLaneSteeredRead(lane)
@@ -1852,8 +1921,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 		if h.store != nil && sess.ID != "" {
 			turnUpd := state.TurnRecordUpdate{PromptTitle: prompt, CostUSD: res.Usage.CostUSD, TouchAt: touchAtRFC3339, IncrementTurn: !isAutoCompact}
 			if !harnessSwitchedMidFlight {
-				turnUpd.RuntimeSessionID, turnUpd.Harness, turnUpd.Provider, turnUpd.Model, turnUpd.InputTokens, turnUpd.CacheReadTokens, turnUpd.CacheWriteTokens, turnUpd.ContextTokens = res.SessionID, bot.Harness, target.Provider, modelToSave, res.Usage.InputTokens, res.Usage.CacheReadTokens, res.Usage.CacheWriteTokens, actualContextTokens
-				turnUpd.ContextWindowTokens, turnUpd.ContextUnknown, turnUpd.CacheTTLSec = res.Usage.ContextWindowTokens, contextUnknown, detectedCacheTTLSec
+				turnUpd.RuntimeSessionID, turnUpd.Harness, turnUpd.Provider, turnUpd.Model, turnUpd.InputTokens, turnUpd.CacheReadTokens, turnUpd.CacheWriteTokens, turnUpd.ContextTokens, turnUpd.ContextWindowTokens, turnUpd.ContextUnknown, turnUpd.CacheTTLSec = res.SessionID, bot.Harness, target.Provider, modelToSave, res.Usage.InputTokens, res.Usage.CacheReadTokens, res.Usage.CacheWriteTokens, actualContextTokens, res.Usage.ContextWindowTokens, contextUnknown, detectedCacheTTLSec
 				if modelSwitch.ModelChanged && res.Usage.ContextWindowTokens <= 0 {
 					turnUpd.ClearContextWindow = true
 				}

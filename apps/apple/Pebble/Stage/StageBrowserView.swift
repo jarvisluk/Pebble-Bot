@@ -16,10 +16,7 @@ struct StageBrowserView: View {
             Rectangle().fill(p.s2).frame(height: 0.5)
             ZStack {
                 IntranetBrowserSurfaceView(controller: controller, isActive: isActive && reachable).frame(maxWidth: .infinity, maxHeight: .infinity).opacity(reachable ? 1 : 0).allowsHitTesting(reachable)
-                if !reachable {
-                    waitingOrDisabledState
-                        .frame(maxWidth: .infinity, maxHeight: .infinity).background(p.card)
-                }
+                if !reachable { waitingOrDisabledState; .frame(maxWidth: .infinity, maxHeight: .infinity).background(p.card) }
             }
         }.background(p.page).hubIgnoreUndockedKeyboard()
         .sheet(isPresented: $showForwardSheet) {
@@ -61,8 +58,7 @@ struct StageBrowserView: View {
             .buttonStyle(.plain)
             .foregroundStyle(p.text2).accessibilityLabel(hub.t("stageBrowserReload")).help(hub.t("stageBrowserReload"))
             serviceSwitcherMenu
-            TextField(hub.t("stagePathInputPh"), text: $pathInput).font(AppFont.font(.caption, design: .monospaced)).textFieldStyle(.plain).padding(.horizontal, 8).padding(.vertical, 5).background(p.s1, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                .onSubmit { let norm = StageStateOps.normalizeBrowserPath(pathInput); pathInput = norm; activePath = norm; if let urlStr = resolvedLoadURL { controller.forceLoad(urlString: urlStr) } }
+            TextField(hub.t("stagePathInputPh"), text: $pathInput).font(AppFont.font(.caption, design: .monospaced)).textFieldStyle(.plain).padding(.horizontal, 8).padding(.vertical, 5).background(p.s1, in: RoundedRectangle(cornerRadius: 8, style: .continuous)).onSubmit { let norm = StageStateOps.normalizeBrowserPath(pathInput); pathInput = norm; activePath = norm; if let urlStr = resolvedLoadURL { controller.forceLoad(urlString: urlStr) } }
             if platformCanHostLocalDesktop && hub.effectiveClientSameHost == true && !isSelf {
                 Button(activeForward != nil ? "127.0.0.1:\(activeForward!.localPort)" : hub.t("stageBrowserSetupForward")) { openForwardSheet() }.buttonStyle(.bordered)
                 .controlSize(platformControlSize)

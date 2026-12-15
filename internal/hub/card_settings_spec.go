@@ -24,10 +24,19 @@ type cardSettingSpec struct {
 
 func intPtr(v int) *int { return &v }
 
-var permModeChoices, runningSendModeChoices, browserModeChoices = []state.ChatCardChoice{{Value: config.PermissionModeAuto, LabelKey: "permMode_auto"}, {Value: config.PermissionModeAsk, LabelKey: "permMode_ask"}, {Value: config.PermissionModePlan, LabelKey: "permMode_plan"}}, []state.ChatCardChoice{{Value: config.RunningSendModeSteer, LabelKey: "runningSendModeSteer"}, {Value: config.RunningSendModeQueue, LabelKey: "runningSendModeQueue"}}, []state.ChatCardChoice{{Value: "auto", LabelKey: "browserModeAuto"}, {Value: "isolated", LabelKey: "browserModeIsolated"}, {Value: "attach", LabelKey: "browserModeAttach"}}
-var botAvatarChoices, memoryCoexistenceChoices = []state.ChatCardChoice{{Value: "blob", Label: "blob"}, {Value: "pebble-1", Label: "pebble-1"}, {Value: "pebble-2", Label: "pebble-2"}, {Value: "pebble-3", Label: "pebble-3"}, {Value: "pebble-4", Label: "pebble-4"}, {Value: "pebble-5", Label: "pebble-5"}, {Value: "pebble-6", Label: "pebble-6"}, {Value: "pebble-7", Label: "pebble-7"}}, []state.ChatCardChoice{{Value: config.MemoryCoexistenceAuto, LabelKey: "cardSettingMemoryCoexistenceAuto"}, {Value: config.MemoryCoexistenceIsolated, LabelKey: "cardSettingMemoryCoexistenceIsolated"}}
-var memoryEmbedModeChoices, memoryEmbedProviderChoices, memoryEmbedLocalModelChoices = []state.ChatCardChoice{{Value: "off", LabelKey: "memEmbedModeOff"}, {Value: config.MemoryEmbedProviderLocal, LabelKey: "memEmbedModeLocal"}, {Value: config.MemoryEmbedProviderCustom, LabelKey: "memEmbedModeCustom"}}, []state.ChatCardChoice{{Value: config.MemoryEmbedProviderLocal, LabelKey: "memEmbedModeLocal"}, {Value: config.MemoryEmbedProviderCustom, LabelKey: "memEmbedModeCustom"}}, []state.ChatCardChoice{{Value: "embeddinggemma-300m", Label: "EmbeddingGemma 300M (Q8_0)"}, {Value: "qwen3-embedding-0.6b", Label: "Qwen3-Embedding 0.6B (Q8_0)"}}
-var nodePriorityTierChoices, updateIntervalChoices, updateChannelChoices = []state.ChatCardChoice{{Value: protocol.PeerPriorityPrimary, LabelKey: "nodePriorityPrimary"}, {Value: protocol.PeerPriorityStandard, LabelKey: "nodePriorityStandard"}, {Value: protocol.PeerPriorityOnDemand, LabelKey: "nodePriorityOnDemand"}, {Value: protocol.PeerPriorityClientOnly, LabelKey: "nodePriorityClientOnly"}}, []state.ChatCardChoice{{Value: "30m", LabelKey: "updateInterval_30m"}, {Value: "1h", LabelKey: "updateInterval_1h"}, {Value: "6h", LabelKey: "updateInterval_6h"}, {Value: "24h", LabelKey: "updateInterval_24h"}}, []state.ChatCardChoice{{Value: update.ChannelStable, LabelKey: "updateChannel_stable"}, {Value: update.ChannelPrerelease, LabelKey: "updateChannel_prerelease"}}
+var (
+	permModeChoices              = []state.ChatCardChoice{{Value: config.PermissionModeAuto, LabelKey: "permMode_auto"}, {Value: config.PermissionModeAsk, LabelKey: "permMode_ask"}, {Value: config.PermissionModePlan, LabelKey: "permMode_plan"}}
+	runningSendModeChoices       = []state.ChatCardChoice{{Value: config.RunningSendModeSteer, LabelKey: "runningSendModeSteer"}, {Value: config.RunningSendModeQueue, LabelKey: "runningSendModeQueue"}}
+	browserModeChoices           = []state.ChatCardChoice{{Value: "auto", LabelKey: "browserModeAuto"}, {Value: "isolated", LabelKey: "browserModeIsolated"}, {Value: "attach", LabelKey: "browserModeAttach"}}
+	botAvatarChoices             = []state.ChatCardChoice{{Value: "blob", LabelKey: "avBlob"}, {Value: "shuffle", LabelKey: "avShuffle"}}
+	memoryCoexistenceChoices     = []state.ChatCardChoice{{Value: config.MemoryCoexistenceAuto, LabelKey: "cardSettingMemoryCoexistenceAuto"}, {Value: config.MemoryCoexistenceIsolated, LabelKey: "cardSettingMemoryCoexistenceIsolated"}}
+	memoryEmbedModeChoices       = []state.ChatCardChoice{{Value: "off", LabelKey: "memEmbedModeOff"}, {Value: config.MemoryEmbedProviderLocal, LabelKey: "memEmbedModeLocal"}, {Value: config.MemoryEmbedProviderCustom, LabelKey: "memEmbedModeCustom"}}
+	memoryEmbedProviderChoices   = []state.ChatCardChoice{{Value: config.MemoryEmbedProviderLocal, LabelKey: "memEmbedModeLocal"}, {Value: config.MemoryEmbedProviderCustom, LabelKey: "memEmbedModeCustom"}}
+	memoryEmbedLocalModelChoices = []state.ChatCardChoice{{Value: "embeddinggemma-300m", Label: "EmbeddingGemma 300M (Q8_0)"}, {Value: "qwen3-embedding-0.6b", Label: "Qwen3-Embedding 0.6B (Q8_0)"}}
+	nodePriorityTierChoices      = []state.ChatCardChoice{{Value: protocol.PeerPriorityPrimary, LabelKey: "nodePriorityPrimary"}, {Value: protocol.PeerPriorityStandard, LabelKey: "nodePriorityStandard"}, {Value: protocol.PeerPriorityOnDemand, LabelKey: "nodePriorityOnDemand"}, {Value: protocol.PeerPriorityClientOnly, LabelKey: "nodePriorityClientOnly"}}
+	updateIntervalChoices        = []state.ChatCardChoice{{Value: "30m", LabelKey: "updateInterval_30m"}, {Value: "1h", LabelKey: "updateInterval_1h"}, {Value: "6h", LabelKey: "updateInterval_6h"}, {Value: "24h", LabelKey: "updateInterval_24h"}}
+	updateChannelChoices         = []state.ChatCardChoice{{Value: update.ChannelStable, LabelKey: "updateChannel_stable"}, {Value: update.ChannelPrerelease, LabelKey: "updateChannel_prerelease"}}
+)
 
 func sessionContextFieldSpec(field string, botScoped bool) (cardSettingSpec, bool) {
 	switch field {
@@ -331,6 +340,9 @@ func (h *Hub) coerceAndValidateSettingValue(key string, spec cardSettingSpec, ra
 			return "auto", nil
 		}
 		if key == "bot.avatar" {
+			if strings.EqualFold(strings.TrimSpace(s), "shuffle") {
+				return config.RandomBotAvatar(), nil
+			}
 			norm, err := config.NormalizeBotAvatar(s)
 			if err != nil {
 				return nil, fmt.Errorf("%s: %w", key, err)
@@ -356,13 +368,15 @@ func (h *Hub) coerceAndValidateSettingValue(key string, spec cardSettingSpec, ra
 		if err := h.ValidateAutoCompactHarnesses(list); err != nil {
 			return nil, fmt.Errorf("%s: %w", key, err)
 		}
-		out, seen := make([]string, 0, len(list)), make(map[string]bool, len(list))
+		out := make([]string, 0, len(list))
+		seen := make(map[string]bool, len(list))
 		for _, item := range list {
 			norm := strings.ToLower(strings.TrimSpace(item))
 			if norm == "" || seen[norm] {
 				continue
 			}
-			seen[norm], out = true, append(out, norm)
+			seen[norm] = true
+			out = append(out, norm)
 		}
 		return out, nil
 	case "projects":
@@ -428,7 +442,9 @@ func (h *Hub) normalizeCardSettings(botID string, raw []state.ChatCardSetting) (
 	out, seen, presentBySlot := make([]state.ChatCardSetting, 0, len(raw)), make(map[string]bool, len(raw)), make(map[string]bool, len(raw))
 	for _, r := range raw {
 		k, t := strings.TrimSpace(r.Key), strings.TrimSpace(r.Target)
-		zzIf(t == "" && strings.HasPrefix(k, "bot."), func() { t = botID })
+		if t == "" && strings.HasPrefix(k, "bot.") {
+			t = botID
+		}
 		presentBySlot[cardSettingSlotKey(state.ChatCardSetting{Key: k, Target: t})] = true
 	}
 	curDeskHarness, _ := h.DesktopWorkerSnapshot()
@@ -446,7 +462,9 @@ func (h *Hub) normalizeCardSettings(botID string, raw []state.ChatCardSetting) (
 				return nil, fmt.Errorf("bot %q not found: %w", target, ErrBotNotFound)
 			}
 		} else if spec.isNodeScoped {
-			zzIf(strings.EqualFold(target, "local"), func() { target = "" })
+			if strings.EqualFold(target, "local") {
+				target = ""
+			}
 		} else {
 			target = ""
 		}
@@ -460,7 +478,9 @@ func (h *Hub) normalizeCardSettings(botID string, raw []state.ChatCardSetting) (
 			return nil, err
 		}
 		item := state.ChatCardSetting{Key: key, Target: target, Control: spec.control, LabelKey: spec.labelKey, Label: strings.TrimSpace(r.Label), AllowEmpty: spec.allowEmpty, Min: spec.min, Max: spec.max, Unit: spec.unit, Value: val}
-		zzIf(len(spec.choices) > 0, func() { item.Choices = append([]state.ChatCardChoice(nil), spec.choices...) })
+		if len(spec.choices) > 0 {
+			item.Choices = append([]state.ChatCardChoice(nil), spec.choices...)
+		}
 		if spec.harness != "" {
 			item.Harness = spec.harness
 		} else if explicitH := strings.TrimSpace(r.Harness); explicitH != "" && (spec.control == "model" || spec.harnessKey != "") {

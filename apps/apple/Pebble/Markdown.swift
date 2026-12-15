@@ -4,17 +4,46 @@ struct MarkdownText: View {
     var color: Color?
     var isStreaming: Bool = false
     enum TableAlign: Hashable {
-        case left, center, right; var swiftUI: TextAlignment { switch self { case .left: return .leading; case .center: return .center; case .right: return .trailing } }; var frameAlign: Alignment { switch self { case .left: return .leading; case .center: return .center; case .right: return .trailing } }
+        case left, center, right
+        var swiftUI: TextAlignment { switch self { case .left: return .leading; case .center: return .center; case .right: return .trailing } }
+        var frameAlign: Alignment { switch self { case .left: return .leading; case .center: return .center; case .right: return .trailing } }
     }
     struct ListItem: Hashable { let marker: String; let task: Bool; let checked: Bool; let indent: Int; let text: String }
-    indirect enum Block: Hashable { case code(lang: String, body: String); case math(String); case details(summary: String, isOpen: Bool, body: [Block]); case heading(level: Int, text: String); case rule; case quote(level: Int, text: String); case table(headers: [String], aligns: [TableAlign], rows: [[String]]); case list(items: [ListItem]); case footnote(id: String, text: String); case image(alt: String, url: String); case para(String) }
+    indirect enum Block: Hashable {
+        case code(lang: String, body: String)
+        case math(String)
+        case details(summary: String, isOpen: Bool, body: [Block])
+        case heading(level: Int, text: String)
+        case rule
+        case quote(level: Int, text: String)
+        case table(headers: [String], aligns: [TableAlign], rows: [[String]])
+        case list(items: [ListItem])
+        case footnote(id: String, text: String)
+        case image(alt: String, url: String)
+        case para(String)
+    }
     var body: some View {
-        let blocks = Self.parse(text, useCache: !isStreaming); let lastIdx = blocks.count - 1
+        let blocks = Self.parse(text, useCache: !isStreaming); let segments = Self.groupRenderSegments(blocks); let lastSegIdx = segments.count - 1
         VStack(alignment: .leading, spacing: 10) {
-            ForEach(Array(blocks.enumerated()), id: \.offset) { idx, b in block(b, isFirst: idx == 0, useInlineCache: !isStreaming || idx < lastIdx) }
-        }.textSelection(.enabled).environment(\.openURL, OpenURLAction { url in
+            ForEach(Array(segments.enumerated()), id: \.offset) { idx, seg in
+                let useSegCache = !isStreaming || idx < lastSegIdx
+                switch seg {
+                case let .prose(proseBlocks):
+                    HubSelectableMarkdownProse(blocks: proseBlocks, baseColor: color, useInlineCache: useSegCache) {
+                        VStack(alignment: .leading, spacing: 10) {
+                            ForEach(Array(proseBlocks.enumerated()), id: \.offset) { pIdx, b in block(b, isFirst: idx == 0 && pIdx == 0, useInlineCache: useSegCache || pIdx < proseBlocks.count - 1) }
+                        }
+                    }
+                case let .widget(b): block(b, isFirst: idx == 0, useInlineCache: useSegCache)
+                }
+            }
+        }.environment(\.openURL, OpenURLAction { url in
             if let href = WorkspaceLinkResolver.extractInternalFileHref(url) { markdownFileLinkHandler?(href); return .handled }
-            if let loopback = parseLoopbackHttpLink(url.absoluteString), let handler = markdownLoopbackLinkHandler { handler(loopback, markdownMessageContext); return .handled }
+            if let loopback = parseLoopbackHttpLink(url.absoluteString),
+               let handler = markdownLoopbackLinkHandler {
+                handler(loopback, markdownMessageContext)
+                return .handled
+            }
             return .systemAction
         })
     }
@@ -58,5 +87,7 @@ struct MarkdownText: View {
         case let .para(t): inline(t, baseColor: fg, colorTag: fgTag, useCache: useInlineCache).font(AppFont.font(.body)).foregroundStyle(fg).lineSpacing(4)
         }
     }
-    static func compileRegex(_ pattern: String, options: NSRegularExpression.Options = []) -> NSRegularExpression { try! NSRegularExpression(pattern: pattern, options: options) }; static func firstRange(_ rx: NSRegularExpression, in s: String, anchored: Bool = false) -> Range<String.Index>? { let nsRange = NSRange(s.startIndex..., in: s); let opts: NSRegularExpression.MatchingOptions = anchored ? [.anchored] : []; guard let m = rx.firstMatch(in: s, options: opts, range: nsRange) else { return nil }; return Range(m.range, in: s) }; static func hasMatch(_ rx: NSRegularExpression, in s: String) -> Bool { firstRange(rx, in: s) != nil }; private func inline(_ s: String, baseColor: Color, colorTag: UInt8, useCache: Bool) -> Text { let mathSize = AppFont.scaledPointSize(.body, for: dynamicTypeSize); return Text(Self.buildInlineAttributed(s, palette: p, baseColor: baseColor, mathBaseSize: mathSize, colorTag: colorTag, useCache: useCache)) }
+    static func compileRegex(_ pattern: String, options: NSRegularExpression.Options = []) -> NSRegularExpression { try! NSRegularExpression(pattern: pattern, options: options) }
+    static func firstRange(_ rx: NSRegularExpression, in s: String, anchored: Bool = false) -> Range<String.Index>? { let nsRange = NSRange(s.startIndex..., in: s); let opts: NSRegularExpression.MatchingOptions = anchored ? [.anchored] : []; guard let m = rx.firstMatch(in: s, options: opts, range: nsRange) else { return nil }; return Range(m.range, in: s) }
+    static func hasMatch(_ rx: NSRegularExpression, in s: String) -> Bool { firstRange(rx, in: s) != nil }; private func inline(_ s: String, baseColor: Color, colorTag: UInt8, useCache: Bool) -> Text { let mathSize = AppFont.scaledPointSize(.body, for: dynamicTypeSize); return Text(Self.buildInlineAttributed(s, palette: p, baseColor: baseColor, mathBaseSize: mathSize, colorTag: colorTag, useCache: useCache)) }
 }

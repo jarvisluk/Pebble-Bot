@@ -1,30 +1,48 @@
 package ai.pebble.android.ui.chat
 import android.graphics.BitmapFactory; import android.net.Uri; import androidx.compose.animation.AnimatedVisibility; import androidx.compose.animation.expandVertically; import androidx.compose.animation.fadeIn; import androidx.compose.animation.fadeOut; import androidx.compose.animation.shrinkVertically; import androidx.compose.foundation.Canvas; import androidx.compose.foundation.ExperimentalFoundationApi; import androidx.compose.foundation.Image; import androidx.compose.foundation.background; import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.content.ReceiveContentListener; import androidx.compose.foundation.content.consume; import androidx.compose.foundation.content.contentReceiver; import androidx.compose.foundation.horizontalScroll; import androidx.compose.foundation.interaction.MutableInteractionSource; import androidx.compose.foundation.layout.Arrangement; import androidx.compose.foundation.layout.Box; import androidx.compose.foundation.layout.BoxScope; import androidx.compose.foundation.layout.Column; import androidx.compose.foundation.layout.PaddingValues; import androidx.compose.foundation.layout.Row; import androidx.compose.foundation.layout.fillMaxWidth; import androidx.compose.foundation.layout.heightIn; import androidx.compose.foundation.layout.padding; import androidx.compose.foundation.layout.size; import androidx.compose.foundation.layout.widthIn; import androidx.compose.foundation.lazy.LazyColumn; import androidx.compose.foundation.lazy.itemsIndexed; import androidx.compose.foundation.rememberScrollState; import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape; import androidx.compose.foundation.text.BasicTextField; import androidx.compose.foundation.text.input.InputTransformation; import androidx.compose.foundation.text.input.TextFieldLineLimits; import androidx.compose.foundation.text.input.TextFieldState; import androidx.compose.foundation.text.input.maxLengthTrim; import androidx.compose.material3.ButtonDefaults; import androidx.compose.material3.CircularProgressIndicator; import androidx.compose.material3.DropdownMenu; import androidx.compose.material3.DropdownMenuItem; import androidx.compose.material3.FilledIconButton; import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon; import androidx.compose.material3.IconButton; import androidx.compose.material3.IconButtonDefaults; import androidx.compose.material3.Surface; import androidx.compose.material3.Text; import androidx.compose.material3.TextButton; import androidx.compose.runtime.Composable; import androidx.compose.runtime.LaunchedEffect; import androidx.compose.runtime.derivedStateOf; import androidx.compose.runtime.produceState; import androidx.compose.runtime.getValue; import androidx.compose.runtime.mutableStateOf; import androidx.compose.runtime.remember; import androidx.compose.runtime.rememberCoroutineScope; import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.setValue; import androidx.compose.ui.Alignment; import androidx.compose.ui.Modifier; import androidx.compose.ui.layout.onSizeChanged; import androidx.compose.ui.draw.clip; import androidx.compose.ui.draw.shadow; import androidx.compose.ui.focus.FocusRequester; import androidx.compose.ui.focus.focusRequester; import androidx.compose.ui.geometry.Offset; import androidx.compose.ui.geometry.Size; import androidx.compose.ui.graphics.Color; import androidx.compose.ui.graphics.ImageBitmap; import androidx.compose.ui.graphics.SolidColor; import androidx.compose.ui.graphics.StrokeCap; import androidx.compose.ui.graphics.asImageBitmap; import kotlinx.coroutines.Dispatchers; import kotlinx.coroutines.withContext; import androidx.compose.ui.graphics.drawscope.Stroke; import androidx.compose.ui.hapticfeedback.HapticFeedbackType; import androidx.compose.ui.layout.ContentScale; import androidx.compose.ui.layout.onSizeChanged; import androidx.compose.ui.platform.LocalContext; import androidx.compose.ui.platform.LocalHapticFeedback; import androidx.compose.ui.platform.LocalSoftwareKeyboardController
-import androidx.compose.ui.platform.testTag; import androidx.compose.ui.res.painterResource; import androidx.compose.ui.semantics.contentDescription; import androidx.compose.ui.semantics.semantics; import androidx.compose.ui.text.TextStyle; import androidx.compose.ui.text.font.FontWeight; import androidx.compose.ui.text.style.TextOverflow; import androidx.compose.ui.unit.dp; import ai.pebble.android.data.BotStatus; import ai.pebble.android.data.ContextFillLevel; import ai.pebble.android.data.MentionCandidate; import ai.pebble.android.data.PebbleStore; import ai.pebble.android.data.PendingAttachment; import ai.pebble.android.data.SlashCommandItem; import ai.pebble.android.data.computeContextFillState; import ai.pebble.android.data.resolveEffectiveBotModel; import ai.pebble.android.data.splitCompactModelDisplay; import ai.pebble.android.ui.theme.BotAccent; import ai.pebble.android.ui.theme.HarnessIcon; import ai.pebble.android.ui.theme.LocalPalette; import ai.pebble.android.ui.theme.MonoFont; import ai.pebble.android.ui.theme.PebbleDimens; import ai.pebble.android.ui.theme.PebbleFont; import ai.pebble.android.ui.theme.PebbleIcons
-import ai.pebble.android.ui.theme.scaledIconDp; import androidx.compose.ui.input.key.Key; import androidx.compose.ui.input.key.KeyEventType; import androidx.compose.ui.input.key.isCtrlPressed; import androidx.compose.ui.input.key.isMetaPressed; import androidx.compose.ui.input.key.isShiftPressed; import androidx.compose.ui.input.key.key; import androidx.compose.ui.input.key.onPreviewKeyEvent; import androidx.compose.ui.input.key.type; import androidx.compose.ui.input.pointer.PointerEventPass; import androidx.compose.ui.input.pointer.pointerInput; import kotlinx.coroutines.delay; import kotlinx.coroutines.launch; import ai.pebble.android.data.QueuedItem; import ai.pebble.android.ui.theme.TagPill; import ai.pebble.android.ui.theme.bottomFadeScrim
+import androidx.compose.foundation.content.ReceiveContentListener; import androidx.compose.foundation.content.consume; import androidx.compose.foundation.content.contentReceiver; import androidx.compose.foundation.horizontalScroll; import androidx.compose.foundation.interaction.MutableInteractionSource; import androidx.compose.foundation.layout.Arrangement; import androidx.compose.foundation.layout.Box; import androidx.compose.foundation.layout.BoxScope; import androidx.compose.foundation.layout.Column; import androidx.compose.foundation.layout.PaddingValues; import androidx.compose.foundation.layout.Row; import androidx.compose.foundation.layout.fillMaxWidth; import androidx.compose.foundation.layout.heightIn; import androidx.compose.foundation.layout.padding; import androidx.compose.foundation.layout.size; import androidx.compose.foundation.layout.widthIn; import androidx.compose.foundation.lazy.LazyColumn; import androidx.compose.foundation.lazy.itemsIndexed; import androidx.compose.foundation.rememberScrollState; import androidx.compose.foundation.shape.CircleShape; import androidx.compose.foundation.shape.RoundedCornerShape; import androidx.compose.foundation.text.BasicTextField; import androidx.compose.foundation.text.input.InputTransformation; import androidx.compose.foundation.text.input.TextFieldLineLimits; import androidx.compose.foundation.text.input.TextFieldState; import androidx.compose.foundation.text.input.maxLengthTrim
+import androidx.compose.material3.ButtonDefaults; import androidx.compose.material3.CircularProgressIndicator; import androidx.compose.material3.DropdownMenu; import androidx.compose.material3.DropdownMenuItem; import androidx.compose.material3.FilledIconButton; import androidx.compose.material3.HorizontalDivider; import androidx.compose.material3.Icon; import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults; import androidx.compose.material3.Surface; import androidx.compose.material3.Text; import androidx.compose.material3.TextButton; import androidx.compose.runtime.Composable; import androidx.compose.runtime.LaunchedEffect; import androidx.compose.runtime.derivedStateOf; import androidx.compose.runtime.produceState; import androidx.compose.runtime.getValue; import androidx.compose.runtime.mutableStateOf; import androidx.compose.runtime.remember; import androidx.compose.runtime.rememberCoroutineScope; import androidx.compose.runtime.rememberUpdatedState; import androidx.compose.runtime.setValue; import androidx.compose.ui.Alignment; import androidx.compose.ui.Modifier; import androidx.compose.ui.layout.onSizeChanged; import androidx.compose.ui.draw.clip; import androidx.compose.ui.draw.shadow; import androidx.compose.ui.focus.FocusRequester; import androidx.compose.ui.focus.focusRequester; import androidx.compose.ui.geometry.Offset; import androidx.compose.ui.geometry.Size; import androidx.compose.ui.graphics.Color; import androidx.compose.ui.graphics.ImageBitmap; import androidx.compose.ui.graphics.SolidColor; import androidx.compose.ui.graphics.StrokeCap; import androidx.compose.ui.graphics.asImageBitmap; import kotlinx.coroutines.Dispatchers; import kotlinx.coroutines.withContext; import androidx.compose.ui.graphics.drawscope.Stroke; import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.ContentScale; import androidx.compose.ui.layout.onSizeChanged; import androidx.compose.ui.platform.LocalContext; import androidx.compose.ui.platform.LocalHapticFeedback; import androidx.compose.ui.platform.LocalSoftwareKeyboardController; import androidx.compose.ui.platform.testTag; import androidx.compose.ui.res.painterResource; import androidx.compose.ui.semantics.contentDescription; import androidx.compose.ui.semantics.semantics; import androidx.compose.ui.text.TextStyle; import androidx.compose.ui.text.font.FontWeight; import androidx.compose.ui.text.style.TextOverflow; import androidx.compose.ui.unit.dp; import ai.pebble.android.data.BotStatus; import ai.pebble.android.data.ContextFillLevel; import ai.pebble.android.data.MentionCandidate; import ai.pebble.android.data.PebbleStore; import ai.pebble.android.data.PendingAttachment; import ai.pebble.android.data.SlashCommandItem; import ai.pebble.android.data.computeContextFillState; import ai.pebble.android.data.resolveEffectiveBotModel; import ai.pebble.android.data.splitCompactModelDisplay; import ai.pebble.android.ui.theme.BotAccent; import ai.pebble.android.ui.theme.HarnessIcon; import ai.pebble.android.ui.theme.LocalPalette; import ai.pebble.android.ui.theme.MonoFont; import ai.pebble.android.ui.theme.PebbleDimens; import ai.pebble.android.ui.theme.PebbleFont; import ai.pebble.android.ui.theme.PebbleIcons; import ai.pebble.android.ui.theme.scaledIconDp
+import androidx.compose.ui.input.key.Key; import androidx.compose.ui.input.key.KeyEventType; import androidx.compose.ui.input.key.isCtrlPressed; import androidx.compose.ui.input.key.isMetaPressed; import androidx.compose.ui.input.key.isShiftPressed; import androidx.compose.ui.input.key.key; import androidx.compose.ui.input.key.onPreviewKeyEvent; import androidx.compose.ui.input.key.type; import androidx.compose.ui.input.pointer.PointerEventPass; import androidx.compose.ui.input.pointer.pointerInput; import kotlinx.coroutines.delay; import kotlinx.coroutines.launch; import ai.pebble.android.data.QueuedItem; import ai.pebble.android.ui.theme.TagPill; import ai.pebble.android.ui.theme.bottomFadeScrim
 @OptIn(ExperimentalFoundationApi::class) @Composable
-internal fun BoxScope.ChatComposer(store: PebbleStore, botId: String, bot: BotStatus?, botName: String, pal: BotAccent, compact: Boolean, inDesktopSidebar: Boolean, textFieldState: TextFieldState, sending: Boolean, showStop: Boolean, slashQuery: String?, filteredCommands: List<SlashCommandItem>, activeMentionRange: Pair<IntRange, String>?, mentions: List<MentionCandidate>, pendingAttachments: List<PendingAttachment>, onUpdateInput: (String) -> Unit, onDismissAutocomplete: () -> Unit, onRemoveAttachment: (String) -> Unit, onRetryAttachment: ((String) -> Unit)? = null, onPickPhotos: () -> Unit, onPickFiles: () -> Unit, onInterrupt: () -> Unit, onSubmit: (String?) -> Unit, onError: (String) -> Unit, topDock: (@Composable () -> Unit)? = null, placeholderOverride: String? = null, openSettingsTrigger: Int = 0, running: Boolean = bot?.isBusy == true || bot?.compacting == true, supportsSteer: Boolean = bot?.supportsSteer == true, queueHeld: Boolean = bot?.queueHeld == true, queuedCount: Int = (bot?.queued ?: 0).coerceAtLeast(0), queuedItems: List<QueuedItem> = bot?.queuedItems.orEmpty(), onResumeQueue: (suspend () -> Unit)? = null, onSteerQueueItem: (suspend (Long) -> Unit)? = null, onEditQueueItem: (suspend (Long, String) -> Unit)? = null, onDeleteQueueItem: (suspend (Long) -> Unit)? = null, onCustomUpdateRuntime: (suspend (Map<String, Any?>) -> Unit)? = null, onPasteUris: ((List<Uri>) -> Unit)? = null, showContextRing: Boolean = true, onHeightPxChanged: ((Int) -> Unit)? = null) {
-    val p = LocalPalette.current; val context = LocalContext.current; val scope = rememberCoroutineScope(); var attachMenuOpen by remember(botId) { mutableStateOf(false) }; var canPasteClipboard by remember(botId) { mutableStateOf(false) }; var chatSettingsOpen by remember(botId) { mutableStateOf(false) }; var sendModeMenuOpen by remember(botId) { mutableStateOf(false) }; var stopGuardActive by remember(botId) { mutableStateOf(false) }; var prevShowStop by remember(botId) { mutableStateOf(showStop) }; LaunchedEffect(showStop) { if (showStop && !prevShowStop) { stopGuardActive = true; delay(500); stopGuardActive = false } else if (!showStop) { stopGuardActive = false }; prevShowStop = showStop }; LaunchedEffect(openSettingsTrigger) { if (openSettingsTrigger > 0) { chatSettingsOpen = true } }
-    val showSlashAC = slashQuery != null && filteredCommands.isNotEmpty(); val showMentionAC = activeMentionRange != null && mentions.isNotEmpty(); val hasText by remember(textFieldState) { derivedStateOf { textFieldState.text.isNotBlank() } }; val isSlashDraft by remember(textFieldState) { derivedStateOf { textFieldState.text.trimStart().startsWith("/") } }; val hasContent = hasText || pendingAttachments.isNotEmpty(); val hasUploading = pendingAttachments.any { it.uploading }; val effectiveHarness = bot?.harness.orEmpty().trim().ifEmpty { store.settings?.defaultHarness.orEmpty().trim() }; val activePermMode = store.clampPermissionMode(bot?.permissionMode, effectiveHarness); val rawEffectiveModel = resolveEffectiveBotModel(bot, store.settings); val fallbackModelLabel = store.harnessInfo(bot?.harness)?.title?.takeIf { it.isNotBlank() } ?: bot?.harness?.trim()?.takeIf { it.isNotEmpty() } ?: store.t("defaultModelLabel"); val activeCatalog = store.models[effectiveHarness]; val activeModelNames = store.modelNames[effectiveHarness]; val compactDisplay = remember(rawEffectiveModel, activeCatalog, fallbackModelLabel, activeModelNames) { splitCompactModelDisplay(rawEffectiveModel, activeCatalog, fallbackModelLabel, activeModelNames) }
+internal fun BoxScope.ChatComposer(
+    store: PebbleStore, botId: String, bot: BotStatus?, botName: String, pal: BotAccent, compact: Boolean, inDesktopSidebar: Boolean, textFieldState: TextFieldState, sending: Boolean, showStop: Boolean, slashQuery: String?, filteredCommands: List<SlashCommandItem>, activeMentionRange: Pair<IntRange, String>?, mentions: List<MentionCandidate>, pendingAttachments: List<PendingAttachment>, onUpdateInput: (String) -> Unit, onDismissAutocomplete: () -> Unit, onRemoveAttachment: (String) -> Unit, onRetryAttachment: ((String) -> Unit)? = null, onPickPhotos: () -> Unit, onPickFiles: () -> Unit, onInterrupt: () -> Unit, onSubmit: (String?) -> Unit, onError: (String) -> Unit, topDock: (@Composable () -> Unit)? = null, placeholderOverride: String? = null, openSettingsTrigger: Int = 0, running: Boolean = bot?.isBusy == true || bot?.compacting == true, supportsSteer: Boolean = bot?.supportsSteer == true, queueHeld: Boolean = bot?.queueHeld == true, queuedCount: Int = (bot?.queued ?: 0).coerceAtLeast(0), queuedItems: List<QueuedItem> = bot?.queuedItems.orEmpty(), onResumeQueue: (suspend () -> Unit)? = null, onSteerQueueItem: (suspend (Long) -> Unit)? = null, onEditQueueItem: (suspend (Long, String) -> Unit)? = null, onDeleteQueueItem: (suspend (Long) -> Unit)? = null, onCustomUpdateRuntime: (suspend (Map<String, Any?>) -> Unit)? = null, onPasteUris: ((List<Uri>) -> Unit)? = null, showContextRing: Boolean = true, onHeightPxChanged: ((Int) -> Unit)? = null,
+    replyTo: ai.pebble.android.data.MessageReplyTo? = null, onCancelReply: (() -> Unit)? = null
+) {
+    val p = LocalPalette.current; val context = LocalContext.current; val scope = rememberCoroutineScope(); var attachMenuOpen by remember(botId) { mutableStateOf(false) }; var canPasteClipboard by remember(botId) { mutableStateOf(false) }; var chatSettingsOpen by remember(botId) { mutableStateOf(false) }; var sendModeMenuOpen by remember(botId) { mutableStateOf(false) }; var stopGuardActive by remember(botId) { mutableStateOf(false) }; var prevShowStop by remember(botId) { mutableStateOf(showStop) }
+    LaunchedEffect(showStop) { if (showStop && !prevShowStop) { stopGuardActive = true; delay(500); stopGuardActive = false } else if (!showStop) { stopGuardActive = false }; prevShowStop = showStop }
+    LaunchedEffect(openSettingsTrigger) { if (openSettingsTrigger > 0) { chatSettingsOpen = true } }
+    val showSlashAC = slashQuery != null && filteredCommands.isNotEmpty(); val showMentionAC = activeMentionRange != null && mentions.isNotEmpty()
+    val hasText by remember(textFieldState) { derivedStateOf { textFieldState.text.isNotBlank() } }
+    val isSlashDraft by remember(textFieldState) { derivedStateOf { textFieldState.text.trimStart().startsWith("/") } }
+    val hasContent = hasText || pendingAttachments.isNotEmpty(); val hasUploading = pendingAttachments.any { it.uploading }; val effectiveHarness = bot?.harness.orEmpty().trim().ifEmpty { store.settings?.defaultHarness.orEmpty().trim() }; val activePermMode = store.clampPermissionMode(bot?.permissionMode, effectiveHarness); val rawEffectiveModel = resolveEffectiveBotModel(bot, store.settings); val fallbackModelLabel = store.harnessInfo(bot?.harness)?.title?.takeIf { it.isNotBlank() } ?: bot?.harness?.trim()?.takeIf { it.isNotEmpty() } ?: store.t("defaultModelLabel"); val activeCatalog = store.models[effectiveHarness]; val activeModelNames = store.modelNames[effectiveHarness]; val compactDisplay = remember(rawEffectiveModel, activeCatalog, fallbackModelLabel, activeModelNames) { splitCompactModelDisplay(rawEffectiveModel, activeCatalog, fallbackModelLabel, activeModelNames) }
     LaunchedEffect(effectiveHarness, rawEffectiveModel, store.isConnected, store.modelsGeneration) { if (effectiveHarness.isNotEmpty() && store.isConnected && rawEffectiveModel.isNotEmpty() && store.models[effectiveHarness].isNullOrEmpty()) { runCatching { store.loadModels(effectiveHarness) } } }
-    if (chatSettingsOpen) { ChatSettingsSheet(store = store, botId = bot?.id ?: botId, bot = bot, pal = pal, onDismiss = { chatSettingsOpen = false }, onCustomSave = onCustomUpdateRuntime) }; val inputFocus = remember(botId) { FocusRequester() }; val keyboardController = LocalSoftwareKeyboardController.current; val focusComposer = remember(inputFocus, keyboardController) { { runCatching { inputFocus.requestFocus() }; keyboardController?.show(); Unit } }; val latestOnPasteUris by rememberUpdatedState(onPasteUris); val receiveContentListener = remember(botId) { ReceiveContentListener { transferableContent -> val handler = latestOnPasteUris ?: return@ReceiveContentListener transferableContent; val clip = transferableContent.clipEntry.clipData; val uris = mutableListOf<Uri>(); for (i in 0 until clip.itemCount) { clip.getItemAt(i).uri?.let { uris.add(it) } }; if (uris.isEmpty()) { return@ReceiveContentListener transferableContent }; handler(uris); transferableContent.consume { item -> item.uri != null } } }; val hPad = chatHorizontalPadding(compact = compact, inDesktopSidebar = inDesktopSidebar)
-    Column(modifier = Modifier .align(Alignment.BottomCenter) .fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) { Unit;
-        AnimatedVisibility(visible = showSlashAC || showMentionAC, enter = fadeIn() + expandVertically(expandFrom = Alignment.Bottom), exit = fadeOut() + shrinkVertically(shrinkTowards = Alignment.Bottom), modifier = Modifier .padding(horizontal = hPad, vertical = 4.dp) .widthIn(max = ChatThreadMaxWidth) .fillMaxWidth()) { Unit;
-            Surface(color = p.card, shape = RoundedCornerShape(16.dp), modifier = Modifier .fillMaxWidth() .heightIn(max = 220.dp) .border(0.5.dp, p.s2, RoundedCornerShape(16.dp)) .shadow(10.dp, RoundedCornerShape(16.dp))) { Unit;
+    if (chatSettingsOpen) { ChatSettingsSheet(store = store, botId = bot?.id ?: botId, bot = bot, pal = pal, onDismiss = { chatSettingsOpen = false }, onCustomSave = onCustomUpdateRuntime) }
+    val inputFocus = remember(botId) { FocusRequester() }; val keyboardController = LocalSoftwareKeyboardController.current
+    val focusComposer = remember(inputFocus, keyboardController) { { runCatching { inputFocus.requestFocus() }; keyboardController?.show(); Unit } }
+    val latestOnPasteUris by rememberUpdatedState(onPasteUris)
+    val receiveContentListener = remember(botId) { ReceiveContentListener { transferableContent -> val handler = latestOnPasteUris ?: return@ReceiveContentListener transferableContent; val clip = transferableContent.clipEntry.clipData; val uris = mutableListOf<Uri>(); for (i in 0 until clip.itemCount) { clip.getItemAt(i).uri?.let { uris.add(it) } }; if (uris.isEmpty()) { return@ReceiveContentListener transferableContent }; handler(uris); transferableContent.consume { item -> item.uri != null } } }
+    val hPad = chatHorizontalPadding(compact = compact, inDesktopSidebar = inDesktopSidebar)
+    Column(modifier = Modifier .align(Alignment.BottomCenter) .fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+        AnimatedVisibility(visible = showSlashAC || showMentionAC, enter = fadeIn() + expandVertically(expandFrom = Alignment.Bottom), exit = fadeOut() + shrinkVertically(shrinkTowards = Alignment.Bottom), modifier = Modifier .padding(horizontal = hPad, vertical = 4.dp) .widthIn(max = ChatThreadMaxWidth) .fillMaxWidth()) {
+            Surface(color = p.card, shape = RoundedCornerShape(16.dp), modifier = Modifier .fillMaxWidth() .heightIn(max = 220.dp) .border(0.5.dp, p.s2, RoundedCornerShape(16.dp)) .shadow(10.dp, RoundedCornerShape(16.dp))) {
                 LazyColumn(contentPadding = PaddingValues(6.dp)) {
                     if (showSlashAC) {
                         itemsIndexed(filteredCommands.take(12), key = { _, c -> c.id }) { _, cmd -> Row(
                                 modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
-                                    .clickable { val immediate = setOf("status", "bots", "reset", "compact", "clear", "cost", "context"); onDismissAutocomplete(); onUpdateInput(if (cmd.name in immediate && cmd.argumentHint.isNullOrEmpty()) { "/${cmd.name}" } else { "/${cmd.name} " }) }
+                                    .clickable {
+                                        val immediate = setOf("status", "bots", "reset", "compact", "clear", "cost", "context")
+                                        onDismissAutocomplete()
+                                        onUpdateInput(
+                                            if (cmd.name in immediate && cmd.argumentHint.isNullOrEmpty()) { "/${cmd.name}" } else { "/${cmd.name} " },
+                                        )
+                                    }
                                     .padding(horizontal = 12.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            ) { Unit;
+                            ) {
                                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) { val hint = cmd.argumentHint?.takeIf { it.isNotEmpty() }?.let { " $it" }.orEmpty(); Text(text = "/${cmd.name}$hint", fontFamily = MonoFont, fontSize = PebbleFont.body, fontWeight = FontWeight.Medium, color = p.text); if (!cmd.description.isNullOrEmpty()) { Text(cmd.description, color = p.mute, fontSize = PebbleFont.caption, maxLines = 1, overflow = TextOverflow.Ellipsis) } }
                                 TagPill(
                                     text = when (cmd.source) {
@@ -42,11 +60,13 @@ internal fun BoxScope.ChatComposer(store: PebbleStore, botId: String, bot: BotSt
                         val range = activeMentionRange.first
                         itemsIndexed(mentions.take(12), key = { _, m -> m.id }) { _, item -> Row(
                                 modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
-                                    .clickable { onDismissAutocomplete(); val before = textFieldState.text.toString().substring(0, range.first); onUpdateInput("$before@${item.value} ") }
+                                    .clickable { onDismissAutocomplete()
+val before = textFieldState.text.toString().substring(0, range.first)
+onUpdateInput("$before@${item.value} ") }
                                     .padding(horizontal = 12.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            ) { Unit;
+                            ) {
                                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) { Text(text = if (item.kind == "file") item.value else "@${item.value}", fontFamily = MonoFont, fontSize = PebbleFont.body, fontWeight = FontWeight.Medium, color = p.text, maxLines = 1, overflow = TextOverflow.Ellipsis); if (!item.description.isNullOrEmpty() && item.description != item.value) { Text(item.description, color = p.mute, fontSize = PebbleFont.caption, maxLines = 1, overflow = TextOverflow.Ellipsis) } }
                                 TagPill(
                                     text = when (item.kind) {
@@ -63,44 +83,83 @@ internal fun BoxScope.ChatComposer(store: PebbleStore, botId: String, bot: BotSt
                 }
             }
         }
-        Column(modifier = Modifier.fillMaxWidth().onSizeChanged { onHeightPxChanged?.invoke(it.height) } .then(if (inDesktopSidebar) { Modifier.background(p.card) } else { Modifier.bottomFadeScrim(p.page, fadeHeight = 32.dp) }), horizontalAlignment = Alignment.CenterHorizontally) { Unit;
+        Column(modifier = Modifier.fillMaxWidth().onSizeChanged { onHeightPxChanged?.invoke(it.height) } .then(if (inDesktopSidebar) { Modifier.background(p.card) } else { Modifier.bottomFadeScrim(p.page, fadeHeight = 32.dp) }), horizontalAlignment = Alignment.CenterHorizontally) {
             if (inDesktopSidebar) { HorizontalDivider(thickness = 0.5.dp, color = p.s2) }
-            Column(modifier = Modifier .padding(start = hPad, end = hPad, top = if (inDesktopSidebar) 10.dp else 24.dp, bottom = if (inDesktopSidebar) 10.dp else 8.dp) .widthIn(max = ChatThreadMaxWidth) .fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) { Unit;
+            Column(modifier = Modifier .padding(start = hPad, end = hPad, top = if (inDesktopSidebar) 10.dp else 24.dp, bottom = if (inDesktopSidebar) 10.dp else 8.dp) .widthIn(max = ChatThreadMaxWidth) .fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 topDock?.invoke(); val effectiveResume: (suspend () -> Unit) = onResumeQueue ?: { store.resumeBotQueue(botId) }
                 AnimatedVisibility(visible = pendingAttachments.isNotEmpty(), enter = fadeIn() + expandVertically(expandFrom = Alignment.Bottom), exit = fadeOut() + shrinkVertically(shrinkTowards = Alignment.Bottom)) {
                     val imageIds = pendingAttachments.filter { it.isImage }.map { it.id }
-                    Row(modifier = Modifier .fillMaxWidth() .horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) { Unit;
+                    Row(modifier = Modifier .fillMaxWidth() .horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         pendingAttachments.forEach { att -> val imgIdx = if (att.isImage) imageIds.indexOf(att.id) + 1 else 0
-                            Box(modifier = Modifier.padding(top = 6.dp, end = 6.dp)) { Unit;
+                            Box(modifier = Modifier.padding(top = 6.dp, end = 6.dp)) {
                                 val borderColor = if (att.error != null) p.danger else p.s2
                                 if (att.isImage && att.previewBytes != null) {
                                     val thumb by produceState<ImageBitmap?>(initialValue = null, key1 = att.id) { value = withContext(Dispatchers.IO) { runCatching { val bytes = att.previewBytes; val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }; BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds); val maxSide = maxOf(bounds.outWidth, bounds.outHeight).coerceAtLeast(1); var sample = 1; while (maxSide / (sample * 2) >= 192) sample *= 2; val opts = BitmapFactory.Options().apply { inSampleSize = sample }; BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)?.asImageBitmap() }.getOrNull() } }
-                                    Box(modifier = Modifier.size(54.dp).clip(RoundedCornerShape(10.dp)).background(p.s1) .border(1.dp, borderColor, RoundedCornerShape(10.dp))) { Unit;
+                                    Box(modifier = Modifier 
+.size(54.dp) .clip(RoundedCornerShape(10.dp)) .background(p.s1) .border(1.dp, borderColor, RoundedCornerShape(10.dp))) {
                                         if (thumb != null) { Image(bitmap = thumb!!, contentDescription = att.name, contentScale = ContentScale.Crop, modifier = Modifier.size(54.dp)) }
-                                        if (att.uploading) { Box(modifier = Modifier.align(Alignment.Center).clip(RoundedCornerShape(6.dp)) .background(Color.Black.copy(alpha = 0.64f)).padding(horizontal = 4.dp, vertical = 2.dp)) { val pct = att.progress; if (pct != null && pct in 1..99) { Text(text = "$pct%", color = Color.White, fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold) } else { CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 1.5.dp, color = Color.White) } } } else if (att.error != null && att.uploadBytes != null && onRetryAttachment != null) { Unit;
+                                        if (att.uploading) {
+Box(modifier = Modifier .align(Alignment.Center) .clip(RoundedCornerShape(6.dp)) .background(Color.Black.copy(alpha = 0.64f)) .padding(horizontal = 4.dp, vertical = 2.dp)) {
+val pct = att.progress
+if (pct != null && pct in 1..99) {
+Text(text = "$pct%", color = Color.White, fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold) } else { CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 1.5.dp, color = Color.White)
+}
+} } else if (att.error != null && att.uploadBytes != null && onRetryAttachment != null) {
                                             Box(
                                                 modifier = Modifier.align(Alignment.Center).size(48.dp)
-                                                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, role = androidx.compose.ui.semantics.Role.Button, onClickLabel = store.t("retryUpload")) { onRetryAttachment(att.id) },
+                                                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, role = androidx.compose.ui.semantics.Role.Button, onClickLabel = store.t("retryUpload")) {
+onRetryAttachment(att.id) },
                                                 contentAlignment = Alignment.Center,
-                                            ) { Box(modifier = Modifier .size(24.dp) .clip(CircleShape) .background(p.card), contentAlignment = Alignment.Center) { Icon(painterResource(PebbleIcons.Refresh), contentDescription = store.t("retryUpload"), tint = p.danger, modifier = Modifier.size(14.dp)) } }
+                                            ) {
+Box(modifier = Modifier .size(24.dp) .clip(CircleShape) .background(p.card), contentAlignment = Alignment.Center) {
+Icon(
+    painterResource(PebbleIcons.Refresh
+),
+    contentDescription = store.t("retryUpload"
+),
+    tint = p.danger,
+    modifier = Modifier.size(14.dp
+)
+)
+}
+}
                                         }
-                                        if (imgIdx > 0) { Box(modifier = Modifier.align(Alignment.BottomStart).padding(3.dp).clip(RoundedCornerShape(5.dp)) .background(Color.Black.copy(alpha = 0.64f)).padding(horizontal = 4.dp, vertical = 1.dp)) { Text(text = "#$imgIdx", color = Color.White, fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold) } }
+                                        if (imgIdx > 0) { Box(modifier = Modifier .align(Alignment.BottomStart) .padding(3.dp) .clip(RoundedCornerShape(5.dp)) .background(Color.Black.copy(alpha = 0.64f)) .padding(horizontal = 4.dp, vertical = 1.dp)) { Text(text = "#$imgIdx", color = Color.White, fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold) } }
                                     }
                                 } else {
-                                    Row(modifier = Modifier .widthIn(max = 180.dp) .clip(RoundedCornerShape(12.dp)) .background(p.card) .border(1.dp, borderColor, RoundedCornerShape(12.dp)) .padding(horizontal = 10.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) { Unit;
-                                        Icon(painterResource(PebbleIcons.Description), contentDescription = null, tint = p.text2, modifier = Modifier.size(15.dp)); Text(att.name, color = p.text, fontSize = PebbleFont.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-                                        if (att.uploading) { val pct = att.progress; if (pct != null && pct in 1..99) { Text(text = "$pct%", color = p.text2, fontSize = PebbleFont.caption) } else { CircularProgressIndicator(modifier = Modifier.size(12.dp), strokeWidth = 1.5.dp, color = p.accent) } } else if (att.error != null && att.uploadBytes != null && onRetryAttachment != null) { Unit;
+                                    Row(modifier = Modifier .widthIn(max = 180.dp) .clip(RoundedCornerShape(12.dp)) .background(p.card) .border(1.dp, borderColor, RoundedCornerShape(12.dp)) .padding(horizontal = 10.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Icon(
+    painterResource(PebbleIcons.Description
+),
+    contentDescription = null,
+    tint = p.text2,
+    modifier = Modifier.size(15.dp
+)
+)
+Text(att.name, color = p.text, fontSize = PebbleFont.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                                        if (att.uploading) { val pct = att.progress; if (pct != null && pct in 1..99) { Text(text = "$pct%", color = p.text2, fontSize = PebbleFont.caption) } else { CircularProgressIndicator(modifier = Modifier.size(12.dp), strokeWidth = 1.5.dp, color = p.accent) } } else if (att.error != null && att.uploadBytes != null && onRetryAttachment != null) {
                                             Box(
                                                 modifier = Modifier.size(48.dp)
-                                                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, role = androidx.compose.ui.semantics.Role.Button, onClickLabel = store.t("retryUpload")) { onRetryAttachment(att.id) },
+                                                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, role = androidx.compose.ui.semantics.Role.Button, onClickLabel = store.t("retryUpload")) {
+onRetryAttachment(att.id) },
                                                 contentAlignment = Alignment.Center,
-                                            ) { Icon(painterResource(PebbleIcons.Refresh), contentDescription = store.t("retryUpload"), tint = p.danger, modifier = Modifier.size(16.dp)) }
+                                            ) {
+Icon(
+    painterResource(PebbleIcons.Refresh
+),
+    contentDescription = store.t("retryUpload"
+),
+    tint = p.danger,
+    modifier = Modifier.size(16.dp
+)
+) }
                                         }
                                     }
                                 }
                                 Box(
                                     modifier = Modifier.align(Alignment.TopEnd).size(48.dp)
-                                        .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, role = androidx.compose.ui.semantics.Role.Button, onClickLabel = store.t("removeBtn")) { onRemoveAttachment(att.id) },
+                                        .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, role = androidx.compose.ui.semantics.Role.Button, onClickLabel = store.t("removeBtn")) {
+onRemoveAttachment(att.id) },
                                     contentAlignment = Alignment.TopEnd,
                                 ) { Box(modifier = Modifier .size(20.dp) .clip(CircleShape) .background(p.text), contentAlignment = Alignment.Center) { Icon(painterResource(PebbleIcons.Close), contentDescription = store.t("close"), tint = p.card, modifier = Modifier.size(12.dp)) } }
                             }
@@ -108,11 +167,12 @@ internal fun BoxScope.ChatComposer(store: PebbleStore, botId: String, bot: BotSt
                     }
                 }
             val defaultRunningMode = if (store.settings?.defaultRunningSendMode == "queue") "queue" else "steer"; val runningWithContent = running && hasContent; val effectiveRunningMode = if (isSlashDraft) "queue" else defaultRunningMode; val canFlipMode = runningWithContent && !isSlashDraft; val showResume = !running && queueHeld && !hasContent && (queuedItems.isNotEmpty() || queuedCount > 0); val floatBg = if (inDesktopSidebar) p.s1 else if (p.dark) p.card else Color.White; val cardTapInteraction = remember { MutableInteractionSource() }
-            Surface(color = floatBg, shape = PebbleDimens.composerShape, shadowElevation = if (inDesktopSidebar) 0.dp else 3.dp, modifier = Modifier.fillMaxWidth()) { Unit;
+            Surface(color = floatBg, shape = PebbleDimens.composerShape, shadowElevation = if (inDesktopSidebar) 0.dp else 3.dp, modifier = Modifier.fillMaxWidth()) {
                 Column(
                     modifier = Modifier.fillMaxWidth()
                         .clickable(interactionSource = cardTapInteraction, indication = null, onClick = focusComposer),
-                ) { Unit;
+                ) {
+                    if (replyTo != null && onCancelReply != null) { ComposerReplyPreviewBar(store = store, reply = replyTo, botName = botName, accentColor = pal.accent, onCancel = onCancelReply) }
                     BasicTextField(
                         state = textFieldState,
                         textStyle = TextStyle(color = p.text, fontSize = PebbleFont.body, lineHeight = PebbleFont.body * 1.45f),
@@ -148,16 +208,41 @@ internal fun BoxScope.ChatComposer(store: PebbleStore, botId: String, bot: BotSt
                             }
                             .testTag("chat.composer.input"),
                     )
-                    Row(modifier = Modifier .fillMaxWidth() .padding(start = 8.dp, end = 8.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) { Unit;
+                    Row(modifier = Modifier .fillMaxWidth() .padding(start = 8.dp, end = 8.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         val haptic = LocalHapticFeedback.current
                         Box {
-                            IconButton(onClick = { canPasteClipboard = onPasteUris != null && hasClipboardAttachment(context); attachMenuOpen = true }) { Icon(painter = painterResource(PebbleIcons.Add), contentDescription = store.t("attachFile"), tint = p.text2, modifier = Modifier.size(scaledIconDp(20.dp))) }
-                            if (attachMenuOpen) { DropdownMenu(expanded = true, onDismissRequest = { attachMenuOpen = false }, containerColor = p.card) { DropdownMenuItem(text = { Text(store.t("photoLibrary"), color = p.text, fontSize = PebbleFont.body) }, leadingIcon = { Icon(painterResource(PebbleIcons.PhotoLibrary), contentDescription = null, tint = p.text2) }, onClick = { attachMenuOpen = false; onPickPhotos() }); DropdownMenuItem(text = { Text(store.t("chooseFile"), color = p.text, fontSize = PebbleFont.body) }, leadingIcon = { Icon(painterResource(PebbleIcons.Description), contentDescription = null, tint = p.text2) }, onClick = { attachMenuOpen = false; onPickFiles() }); if (canPasteClipboard && onPasteUris != null) { DropdownMenuItem(text = { Text(store.t("pasteClipboard"), color = p.text, fontSize = PebbleFont.body) }, leadingIcon = { Icon(painterResource(PebbleIcons.ContentPaste), contentDescription = null, tint = p.text2) }, onClick = { attachMenuOpen = false; val uris = readClipboardUris(context); if (uris.isNotEmpty()) { onPasteUris(uris) } }) } } }
+                            IconButton(
+                                onClick = { canPasteClipboard = onPasteUris != null && hasClipboardAttachment(context); attachMenuOpen = true },
+                            ) { Icon(painter = painterResource(PebbleIcons.Add), contentDescription = store.t("attachFile"), tint = p.text2, modifier = Modifier.size(scaledIconDp(20.dp))) }
+                            if (attachMenuOpen) {
+                                DropdownMenu(expanded = true, onDismissRequest = { attachMenuOpen = false }, containerColor = p.card) {
+                                    DropdownMenuItem(
+                                        text = { Text(store.t("photoLibrary"), color = p.text, fontSize = PebbleFont.body) },
+                                        leadingIcon = { Icon(painterResource(PebbleIcons.PhotoLibrary), contentDescription = null, tint = p.text2) },
+                                        onClick = { attachMenuOpen = false; onPickPhotos() },
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text(store.t("chooseFile"), color = p.text, fontSize = PebbleFont.body) },
+                                        leadingIcon = { Icon(painterResource(PebbleIcons.Description), contentDescription = null, tint = p.text2) },
+                                        onClick = { attachMenuOpen = false; onPickFiles() },
+                                    )
+                                    if (canPasteClipboard && onPasteUris != null) {
+                                        DropdownMenuItem(
+                                            text = { Text(store.t("pasteClipboard"), color = p.text, fontSize = PebbleFont.body) },
+                                            leadingIcon = { Icon(painterResource(PebbleIcons.ContentPaste), contentDescription = null, tint = p.text2) },
+                                            onClick = { attachMenuOpen = false; val uris = readClipboardUris(context); if (uris.isNotEmpty()) { onPasteUris(uris) } },
+                                        )
+                                    }
+                                }
+                            }
                         }
-                        Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp, Alignment.End)) { Unit;
+                        Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp, Alignment.End)) {
                             if (showContextRing) { ComposerContextRing(store = store, botId = botId, bot = bot) }
-                            TextButton(onClick = { chatSettingsOpen = true }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp), colors = ButtonDefaults.textButtonColors(contentColor = p.text), modifier = Modifier .weight(1f, fill = false) .heightIn(min = 40.dp) .testTag("chat.composer.modelTrigger")) { Unit;
-                                if (effectiveHarness.isNotEmpty()) { HarnessIcon(id = effectiveHarness, size = 16.dp, modifier = Modifier.padding(end = 6.dp)) }; Text(text = compactDisplay.label, color = p.text, fontSize = PebbleFont.secondary, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false)); if (compactDisplay.thinkingLevel != null) { Text(text = store.t("thinkingLevel_${compactDisplay.thinkingLevel}"), color = p.mute, fontSize = PebbleFont.caption, fontWeight = FontWeight.Medium, maxLines = 1, modifier = Modifier.padding(start = 6.dp)) }; if (activePermMode == "plan") { Surface(color = p.lilac, shape = CircleShape, modifier = Modifier.padding(start = 6.dp)) { Text(text = store.t("permMode_plan"), color = p.lilacInk, fontSize = PebbleFont.caption, fontWeight = FontWeight.Medium, maxLines = 1, modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)) } }; Icon(painter = painterResource(PebbleIcons.ExpandMore), contentDescription = store.t("chatSettings"), tint = p.mute, modifier = Modifier .padding(start = 2.dp) .size(scaledIconDp(16.dp)))
+                            TextButton(onClick = { chatSettingsOpen = true }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp), colors = ButtonDefaults.textButtonColors(contentColor = p.text), modifier = Modifier .weight(1f, fill = false) .heightIn(min = 40.dp) .testTag("chat.composer.modelTrigger")) {
+                                if (effectiveHarness.isNotEmpty()) { HarnessIcon(id = effectiveHarness, size = 16.dp, modifier = Modifier.padding(end = 6.dp)) }; Text(text = compactDisplay.label, color = p.text, fontSize = PebbleFont.secondary, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                                if (compactDisplay.thinkingLevel != null) { Text(text = store.t("thinkingLevel_${compactDisplay.thinkingLevel}"), color = p.mute, fontSize = PebbleFont.caption, fontWeight = FontWeight.Medium, maxLines = 1, modifier = Modifier.padding(start = 6.dp)) }
+                                if (activePermMode == "plan") { Surface(color = p.lilac, shape = CircleShape, modifier = Modifier.padding(start = 6.dp)) { Text(text = store.t("permMode_plan"), color = p.lilacInk, fontSize = PebbleFont.caption, fontWeight = FontWeight.Medium, maxLines = 1, modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)) } }
+                                Icon(painter = painterResource(PebbleIcons.ExpandMore), contentDescription = store.t("chatSettings"), tint = p.mute, modifier = Modifier .padding(start = 2.dp) .size(scaledIconDp(16.dp)))
                             }
                         }
                         val sendEnabled = if (showStop) !stopGuardActive else (showResume || (hasContent && !hasUploading && !sending))
@@ -199,9 +284,26 @@ internal fun BoxScope.ChatComposer(store: PebbleStore, botId: String, bot: BotSt
                                 enabled = sendEnabled,
                                 shape = CircleShape,
                                 colors = IconButtonDefaults.filledIconButtonColors(containerColor = btnBg, contentColor = btnFg, disabledContainerColor = btnBg, disabledContentColor = btnFg),
-                                modifier = Modifier.testTag("chat.composer.send").pointerInput(canFlipMode) { if (!canFlipMode) return@pointerInput; awaitPointerEventScope { while (true) { val down = awaitPointerEvent(PointerEventPass.Initial); if (down.changes.any { it.pressed }) { val longPress = withTimeoutOrNull(420L) { while (true) { val ev = awaitPointerEvent(PointerEventPass.Initial); if (ev.changes.all { !it.pressed }) break } }; if (longPress == null) { haptic.performHapticFeedback(HapticFeedbackType.LongPress); sendModeMenuOpen = true } } } } },
+                                modifier = Modifier.testTag("chat.composer.send")
+                                    .pointerInput(canFlipMode) {
+                                        if (!canFlipMode) return@pointerInput
+                                        awaitPointerEventScope { while (true) { val down = awaitPointerEvent(PointerEventPass.Initial); if (down.changes.any { it.pressed }) { val longPress = withTimeoutOrNull(420L) { while (true) { val ev = awaitPointerEvent(PointerEventPass.Initial); if (ev.changes.all { !it.pressed }) break } }; if (longPress == null) { haptic.performHapticFeedback(HapticFeedbackType.LongPress); sendModeMenuOpen = true } } } }
+                                    },
                             ) { Icon(painter = painterResource(sendIcon), contentDescription = sendDesc, modifier = Modifier.size(scaledIconDp(if (showStop) 16.dp else 20.dp))) }
-                            if (sendModeMenuOpen && canFlipMode) { DropdownMenu(expanded = true, onDismissRequest = { sendModeMenuOpen = false }, containerColor = p.card) { DropdownMenuItem(text = { Text(store.t(if (supportsSteer) "sendSteer" else "sendSteerQueuedFront"), color = p.text, fontSize = PebbleFont.body) }, leadingIcon = { Icon(painterResource(PebbleIcons.ArrowUpward), contentDescription = null, tint = p.text2) }, onClick = { sendModeMenuOpen = false; onSubmit("steer") }); DropdownMenuItem(text = { Text(store.t("sendQueue"), color = p.text, fontSize = PebbleFont.body) }, leadingIcon = { Icon(painterResource(PebbleIcons.Schedule), contentDescription = null, tint = p.text2) }, onClick = { sendModeMenuOpen = false; onSubmit("queue") }) } }
+                            if (sendModeMenuOpen && canFlipMode) {
+                                DropdownMenu(expanded = true, onDismissRequest = { sendModeMenuOpen = false }, containerColor = p.card) {
+                                    DropdownMenuItem(
+                                        text = { Text(store.t(if (supportsSteer) "sendSteer" else "sendSteerQueuedFront"), color = p.text, fontSize = PebbleFont.body) },
+                                        leadingIcon = { Icon(painterResource(PebbleIcons.ArrowUpward), contentDescription = null, tint = p.text2) },
+                                        onClick = { sendModeMenuOpen = false; onSubmit("steer") },
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text(store.t("sendQueue"), color = p.text, fontSize = PebbleFont.body) },
+                                        leadingIcon = { Icon(painterResource(PebbleIcons.Schedule), contentDescription = null, tint = p.text2) },
+                                        onClick = { sendModeMenuOpen = false; onSubmit("queue") },
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -211,7 +313,9 @@ internal fun BoxScope.ChatComposer(store: PebbleStore, botId: String, bot: BotSt
     }
 }
 @Composable internal fun ComposerContextRing(store: PebbleStore, botId: String, bot: BotStatus?) {
-    val p = LocalPalette.current; val fill = remember(bot?.session, bot?.sessionContext, store.settings) { computeContextFillState(session = bot?.session, fallbackWindowTokens = store.effectiveContextWindowTokensFor(botId, bot?.sessionContext)) } ?: return; val thermal = if (store.showContextStatsInChatFor(botId, bot?.sessionContext)) { rememberContextThermal(session = bot?.session, fallbackTtlSec = store.effectiveFallbackTtlSecFor(botId, bot?.sessionContext)) } else { null }; var menuOpen by remember(botId) { mutableStateOf(false) }; val ringColor = when (fill.level) { ContextFillLevel.HIGH -> p.danger; ContextFillLevel.WARN -> p.busy; ContextFillLevel.NORMAL -> p.text2 }; val ratio = if (fill.usedTokens > 0) fill.fillRatio.coerceAtLeast(0.04f) else 0f; val desc = "${store.t("ctxUsageLabel")} ${formatContextFillText(fill)}"
+    val p = LocalPalette.current; val fill = remember(bot?.session, bot?.sessionContext, store.settings) { computeContextFillState(session = bot?.session, fallbackWindowTokens = store.effectiveContextWindowTokensFor(botId, bot?.sessionContext)) } ?: return; val thermal = if (store.showContextStatsInChatFor(botId, bot?.sessionContext)) { rememberContextThermal(session = bot?.session, fallbackTtlSec = store.effectiveFallbackTtlSecFor(botId, bot?.sessionContext)) } else { null }; var menuOpen by remember(botId) { mutableStateOf(false) }
+    val ringColor = when (fill.level) { ContextFillLevel.HIGH -> p.danger; ContextFillLevel.WARN -> p.busy; ContextFillLevel.NORMAL -> p.text2 }
+    val ratio = if (fill.usedTokens > 0) fill.fillRatio.coerceAtLeast(0.04f) else 0f; val desc = "${store.t("ctxUsageLabel")} ${formatContextFillText(fill)}"
     Box {
         IconButton(onClick = { menuOpen = true }, modifier = Modifier .semantics { contentDescription = desc } .testTag("chat.composer.contextRing")) { Canvas(modifier = Modifier.size(18.dp)) { val stroke = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round); val radius = (size.minDimension - stroke.width) / 2f; val arcSize = radius * 2f; val topLeft = Offset((size.width - arcSize) / 2f, (size.height - arcSize) / 2f); val arcDimensions = Size(arcSize, arcSize); drawArc(color = p.s2, startAngle = -90f, sweepAngle = 360f, useCenter = false, topLeft = topLeft, size = arcDimensions, style = stroke); if (ratio > 0f) { drawArc(color = ringColor, startAngle = -90f, sweepAngle = 360f * ratio, useCenter = false, topLeft = topLeft, size = arcDimensions, style = stroke) } } }
         if (menuOpen) { DropdownMenu(expanded = true, onDismissRequest = { menuOpen = false }, containerColor = p.card) { ContextUsageDetailBlock(store = store, fill = fill, thermal = thermal, modifier = Modifier .widthIn(min = 220.dp, max = 260.dp) .padding(horizontal = 14.dp, vertical = 10.dp)) } }

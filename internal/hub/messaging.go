@@ -20,6 +20,7 @@ type SendOptions struct {
 	MediaIDs          []string
 	DeliveryMode      string
 	Stage             *state.StageRef
+	ReplyTo           *state.MessageReplyTo
 	OnText            func(chunk string)
 	OnToolUse         func(toolName string)
 	autoCompact       bool
@@ -127,7 +128,9 @@ func (h *Hub) effectiveCallerHop(fromBotID, callerTaskID string, suppliedHop int
 		}
 		if callerTaskID == "" {
 			for _, th := range h.botTaskHops[fromBotID] {
-				zzSet(th > hop, &hop, th)
+				if th > hop {
+					hop = th
+				}
 			}
 		}
 	}
@@ -152,7 +155,8 @@ func (h *Hub) enterSyncCall(fromBotID, toBotID string) error {
 				return fmt.Errorf("synchronous bot-to-bot cycle detected (%s <-> %s); use async=true to avoid deadlock", fromBotID, toBotID)
 			}
 			if !visited[next] {
-				visited[next], queue = true, append(queue, next)
+				visited[next] = true
+				queue = append(queue, next)
 			}
 		}
 	}
@@ -183,8 +187,10 @@ func (h *Hub) leaveSyncCall(fromBotID, toBotID string) {
 	h.hopsMu.Unlock()
 }
 func (h *Hub) currentMessageTurnContext(botID string) (string, int) {
-	var sessID string
-	var turn int
+	var (
+		sessID string
+		turn   int
+	)
 	h.lanesMu.RLock()
 	lane := h.lanes[botID]
 	h.lanesMu.RUnlock()
@@ -204,8 +210,10 @@ func (h *Hub) appendMessage(msg state.ChatMessage) state.ChatMessage {
 	if strings.TrimSpace(msg.OriginHost) == "" {
 		msg.OriginHost = h.HostID()
 	}
-	var saved state.ChatMessage
-	var err error
+	var (
+		saved state.ChatMessage
+		err   error
+	)
 	if h.store != nil {
 		saved, err = h.store.AppendMessage(msg)
 		if err == nil {
@@ -235,6 +243,9 @@ func (h *Hub) appendMessage(msg state.ChatMessage) state.ChatMessage {
 		return msg
 	}
 	h.broadcast(Event{Type: "message", BotID: saved.BotID, Payload: saved})
+	if saved.Role != "internal" && strings.EqualFold(strings.TrimSpace(saved.OriginHost), strings.TrimSpace(h.HostID())) {
+		h.notifyLocalSyncChange("messages", saved.ID)
+	}
 	return saved
 }
 func (h *Hub) updateMessageMeta(msgID string, tools []string, durationMs int64, costUSD float64, inTok, outTok int, cacheToks ...int) {
@@ -245,12 +256,14 @@ func (h *Hub) updateMessageMeta(msgID string, tools []string, durationMs int64, 
 	if err != nil || !ok {
 		return
 	}
+	h.InvalidateBotStatusCache(updated.BotID)
 	if bridge := h.EventLogBridge(); bridge != nil {
 		evCtx, evCancel := context.WithTimeout(context.Background(), 2*time.Second)
 		_, _ = bridge.RecordMessage(evCtx, updated)
 		evCancel()
 	}
 	h.broadcast(Event{Type: "message_updated", BotID: updated.BotID, Payload: updated})
+	h.notifyLocalSyncChange("messages", updated.ID)
 }
 func (h *Hub) updateMessageTurnMeta(msgID string, meta state.MessageTurnMeta) {
 	if msgID == "" || h.store == nil {
@@ -260,12 +273,14 @@ func (h *Hub) updateMessageTurnMeta(msgID string, meta state.MessageTurnMeta) {
 	if err != nil || !ok {
 		return
 	}
+	h.InvalidateBotStatusCache(updated.BotID)
 	if bridge := h.EventLogBridge(); bridge != nil {
 		evCtx, evCancel := context.WithTimeout(context.Background(), 2*time.Second)
 		_, _ = bridge.RecordMessage(evCtx, updated)
 		evCancel()
 	}
 	h.broadcast(Event{Type: "message_updated", BotID: updated.BotID, Payload: updated})
+	h.notifyLocalSyncChange("messages", updated.ID)
 }
 func (h *Hub) appendInternalMessage(msg state.ChatMessage) state.ChatMessage {
 	msg.Role = "internal"
@@ -423,12 +438,17 @@ func (h *Hub) handleInstantInput(botID, input string, opts SendOptions) (*harnes
 		if err != nil {
 			return nil, true, err
 		}
-		st, sessID, turns, cost := sts[0], "(not started yet)", 0, 0.0
+		st := sts[0]
+		sessID := "(not started yet)"
+		turns := 0
+		cost := 0.0
 		if st.Session != nil {
 			sessID, turns, cost = st.Session.SessionID, st.Session.TurnCount, st.Session.TotalCostUSD
 		}
 		stateStr := "idle"
-		zzSet(st.Busy, &stateStr, "busy")
+		if st.Busy {
+			stateStr = "busy"
+		}
 		modelStr := st.Model
 		modelStr = cmp.Or(modelStr, "(opencode default)")
 		projLine := ""
@@ -513,7 +533,10 @@ func (h *Hub) handleInstantInput(botID, input string, opts SendOptions) (*harnes
 				for _, pv := range projs {
 					var mountDescs []string
 					for _, m := range pv.Mounts {
-						stateLabel := zzPick(m.Online, "online", "offline")
+						stateLabel := "offline"
+						if m.Online {
+							stateLabel = "online"
+						}
 						mountDescs = append(mountDescs, fmt.Sprintf("%s (%s)", m.NodeID, stateLabel))
 					}
 					if len(mountDescs) > 0 {
@@ -549,7 +572,10 @@ func (h *Hub) handleInstantInput(botID, input string, opts SendOptions) (*harnes
 		if err != nil {
 			return nil, true, err
 		}
-		scopeNote := zzPick(scope == ProjectFocusScopeSession, " (current session only)", "")
+		scopeNote := ""
+		if scope == ProjectFocusScopeSession {
+			scopeNote = " (current session only)"
+		}
 		return &harness.TurnResult{BotID: botID, SessionID: rec.SessionID, Text: fmt.Sprintf("Focused %s on project %s%s. Project rules and context will be injected on the next turn.", bot.Name, focus.EffectiveTarget, scopeNote)}, true, nil
 	}
 	if input == "/ripple" {
@@ -873,7 +899,9 @@ func (h *Hub) Interrupt(botID string) (bool, error) {
 		cancel(errTurnUserStopped)
 		interrupted = true
 	}
-	zzSet(h.cancelDesktopTasksByBot(botID) > 0, &interrupted, true)
+	if h.cancelDesktopTasksByBot(botID) > 0 {
+		interrupted = true
+	}
 	if interrupted {
 		if h.desktop != nil {
 			h.desktop.CancelMainSessionTakeoversByBot(botID)

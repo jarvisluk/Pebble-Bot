@@ -1,24 +1,86 @@
 import SwiftUI; import UniformTypeIdentifiers
 struct ChatComposerView: View {
-    @Environment(HubStore.self) private var hub; @Environment(\.palette) private var p; @Environment(\.hubCompact) private var compact; @ScaledMetric(relativeTo: .subheadline) private var fileChipMaxWidth: CGFloat = 180; var botId: String; var name: String; var isBusy: Bool; var inDesktopSidebar: Bool; var pal: (accent: Color, text: Color, soft: Color)
-    var commands: [SlashCommandItem]; var pendingDrop: (seq: Int, urls: [URL])?
-    @Binding var sendErr: String; var runtimeOverride: ChatRuntimeOverride? = nil; var draftKeyOverride: String? = nil; var placeholderOverride: String? = nil; var openSettingsTrigger: Int = 0; var supportsSteerOverride: Bool? = nil; var queuedCountOverride: Int? = nil; var queueHeldOverride: Bool? = nil; var queuedItemsOverride: [QueuedItem]? = nil; var onCustomSend: ((String, [String], String?) async throws -> Void)? = nil; var onCustomStop: (() async throws -> Void)? = nil; var onCustomResumeQueue: (() async throws -> Void)? = nil; var onCustomSteerQueueItem: ((Int64) async throws -> Void)? = nil; var onCustomEditQueueItem: ((Int64, String) async throws -> Void)? = nil; var onCustomDeleteQueueItem: ((Int64) async throws -> Void)? = nil; var onCustomUpdateRuntime: (([String: Any]) async throws -> Void)? = nil; var onWillSend: (() -> Void)? = nil; @State private var input = ""; @State private var hydratedDraftKey = ""; @State private var sending = false; @State private var mentions: [MentionCandidate] = []
+    @Environment(HubStore.self) private var hub; @Environment(\.palette) private var p; @Environment(\.hubCompact) private var compact
+    @ScaledMetric(relativeTo: .subheadline) private var fileChipMaxWidth: CGFloat = 180
+    var botId: String; var name: String; var isBusy: Bool; var inDesktopSidebar: Bool; var pal: (accent: Color, text: Color, soft: Color); var commands: [SlashCommandItem]
+    var pendingDrop: (seq: Int, urls: [URL])?
+    @Binding var sendErr: String
+    @Binding var replyTo: MessageReplyTo?
+    var runtimeOverride: ChatRuntimeOverride? = nil; var draftKeyOverride: String? = nil; var placeholderOverride: String? = nil; var openSettingsTrigger: Int = 0; var supportsSteerOverride: Bool? = nil; var queuedCountOverride: Int? = nil; var queueHeldOverride: Bool? = nil; var queuedItemsOverride: [QueuedItem]? = nil; var onCustomSend: ((String, [String], String?) async throws -> Void)? = nil; var onCustomStop: (() async throws -> Void)? = nil; var onCustomResumeQueue: (() async throws -> Void)? = nil; var onCustomSteerQueueItem: ((Int64) async throws -> Void)? = nil; var onCustomEditQueueItem: ((Int64, String) async throws -> Void)? = nil; var onCustomDeleteQueueItem: ((Int64) async throws -> Void)? = nil; var onCustomUpdateRuntime: (([String: Any]) async throws -> Void)? = nil; var onWillSend: (() -> Void)? = nil; @State private var input = ""; @State private var hydratedDraftKey = ""; @State private var sending = false
+    @State private var mentions: [MentionCandidate] = []
     @State private var mentionTask: Task<Void, Never>?
     @State private var acDismissed = false; @State private var pendingAttachments: [PendingAttachment] = []; @State private var loadTasks: [String: Task<Void, Never>] = [:]; @State private var uploadTasks: [String: Task<Void, Never>] = [:]; @State private var showChatSettings = false; @State private var composerDropTargeted = false; @State private var focusRequestSeq = 0; @State private var pendingCursorOffset: Int? = nil; @State private var sendFeedbackSeq = 0; @State private var stopFeedbackSeq = 0; @State private var stopGuardActive = false
     @State private var stopGuardTask: Task<Void, Never>?
     @State private var draftSyncTask: Task<Void, Never>?
-    @State private var commandModifierHeld = false; private var resolvedDraftKey: String { if let override = draftKeyOverride, !override.isEmpty { return override }; return HubStore.botDraftKey(botId) }; private var effectiveSupportsSteer: Bool { supportsSteerOverride ?? (currentBot?.supportsSteer == true) }; private var effectiveQueuedItems: [QueuedItem] { queuedItemsOverride ?? (currentBot?.queuedItems ?? []) }; private var effectiveQueuedCount: Int { queuedCountOverride ?? (currentBot?.queued ?? effectiveQueuedItems.count) }; private var effectiveQueueHeld: Bool { queueHeldOverride ?? (currentBot?.queueHeld == true) }; private var defaultRunningSendMode: String { hub.settings?.defaultRunningSendMode == "queue" ? "queue" : "steer" }; private var isSlashDraft: Bool { input.trimmingCharacters(in: .whitespaces).hasPrefix("/") }; private var effectiveRunningMode: String { if isSlashDraft { return "queue" }; if commandModifierHeld { return defaultRunningSendMode == "steer" ? "queue" : "steer" }; return defaultRunningSendMode }; private var showResume: Bool { !isBusy && effectiveQueueHeld && input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && pendingAttachments.isEmpty && (effectiveQueuedCount > 0 || !effectiveQueuedItems.isEmpty) }; private var currentBot: BotStatus? { hub.bots.first(where: { $0.id == botId }) }
+    @State private var commandModifierHeld = false
+    init(
+        botId: String, name: String, isBusy: Bool, inDesktopSidebar: Bool, pal: (accent: Color, text: Color, soft: Color), commands: [SlashCommandItem], pendingDrop: (seq: Int, urls: [URL])?, sendErr: Binding<String>, replyTo: Binding<MessageReplyTo?> = .constant(nil), runtimeOverride: ChatRuntimeOverride? = nil, draftKeyOverride: String? = nil, placeholderOverride: String? = nil, openSettingsTrigger: Int = 0, supportsSteerOverride: Bool? = nil, queuedCountOverride: Int? = nil, queueHeldOverride: Bool? = nil, queuedItemsOverride: [QueuedItem]? = nil, onCustomSend: ((String, [String], String?) async throws -> Void)? = nil, onCustomStop: (() async throws -> Void)? = nil, onCustomResumeQueue: (() async throws -> Void)? = nil, onCustomSteerQueueItem: ((Int64) async throws -> Void)? = nil, onCustomEditQueueItem: ((Int64, String) async throws -> Void)? = nil, onCustomDeleteQueueItem: ((Int64) async throws -> Void)? = nil,
+        onCustomUpdateRuntime: (([String: Any]) async throws -> Void)? = nil, onWillSend: (() -> Void)? = nil
+    ) {
+        self.botId = botId; self.name = name; self.isBusy = isBusy; self.inDesktopSidebar = inDesktopSidebar; self.pal = pal; self.commands = commands; self.pendingDrop = pendingDrop; self._sendErr = sendErr; self._replyTo = replyTo; self.runtimeOverride = runtimeOverride; self.draftKeyOverride = draftKeyOverride; self.placeholderOverride = placeholderOverride; self.openSettingsTrigger = openSettingsTrigger; self.supportsSteerOverride = supportsSteerOverride; self.queuedCountOverride = queuedCountOverride; self.queueHeldOverride = queueHeldOverride; self.queuedItemsOverride = queuedItemsOverride; self.onCustomSend = onCustomSend; self.onCustomStop = onCustomStop; self.onCustomResumeQueue = onCustomResumeQueue; self.onCustomSteerQueueItem = onCustomSteerQueueItem; self.onCustomEditQueueItem = onCustomEditQueueItem; self.onCustomDeleteQueueItem = onCustomDeleteQueueItem; self.onCustomUpdateRuntime = onCustomUpdateRuntime
+        self.onWillSend = onWillSend
+    }
+    private var resolvedDraftKey: String {
+        if let override = draftKeyOverride, !override.isEmpty { return override }
+        return HubStore.botDraftKey(botId)
+    }
+    private var effectiveSupportsSteer: Bool { supportsSteerOverride ?? (currentBot?.supportsSteer == true) }; private var effectiveQueuedItems: [QueuedItem] { queuedItemsOverride ?? (currentBot?.queuedItems ?? []) }; private var effectiveQueuedCount: Int { queuedCountOverride ?? (currentBot?.queued ?? effectiveQueuedItems.count) }; private var effectiveQueueHeld: Bool { queueHeldOverride ?? (currentBot?.queueHeld == true) }; private var defaultRunningSendMode: String { hub.settings?.defaultRunningSendMode == "queue" ? "queue" : "steer" }
+    private var isSlashDraft: Bool {
+        input.trimmingCharacters(in: .whitespaces).hasPrefix("/")
+    }
+    private var effectiveRunningMode: String {
+        if isSlashDraft { return "queue" }
+        if commandModifierHeld { return defaultRunningSendMode == "steer" ? "queue" : "steer" }
+        return defaultRunningSendMode
+    }
+    private var showResume: Bool { !isBusy && effectiveQueueHeld && input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && pendingAttachments.isEmpty && (effectiveQueuedCount > 0 || !effectiveQueuedItems.isEmpty) }
+    private var currentBot: BotStatus? {
+        hub.bots.first(where: { $0.id == botId })
+    }
     private var effectiveHarnessId: String {
-        let ovHarness = (runtimeOverride?.harness ?? "").trimmingCharacters(in: .whitespacesAndNewlines); if !ovHarness.isEmpty { return ovHarness }; let botHarness = (currentBot?.harness ?? "").trimmingCharacters(in: .whitespacesAndNewlines); return botHarness.isEmpty
+        let ovHarness = (runtimeOverride?.harness ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !ovHarness.isEmpty { return ovHarness }
+        let botHarness = (currentBot?.harness ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return botHarness.isEmpty
             ? (hub.settings?.defaultHarness ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             : botHarness
     }
     private var effectiveRawModel: String {
-        if let ov = runtimeOverride { let explicit = (ov.modelInherited ? "" : (ov.model ?? "")).trimmingCharacters(in: .whitespacesAndNewlines); if !explicit.isEmpty { return explicit }; let inherited = (ov.model ?? currentBot?.model ?? "").trimmingCharacters(in: .whitespacesAndNewlines); if !inherited.isEmpty { return inherited }; return resolveHarnessDefaultModel(effectiveHarnessId, settings: hub.settings) }; guard let bot = currentBot else { return "" }; return resolveEffectiveBotModel(bot, settings: hub.settings)
+        if let ov = runtimeOverride {
+            let explicit = (ov.modelInherited ? "" : (ov.model ?? "")).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !explicit.isEmpty { return explicit }
+            let inherited = (ov.model ?? currentBot?.model ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !inherited.isEmpty { return inherited }
+            return resolveHarnessDefaultModel(effectiveHarnessId, settings: hub.settings)
+        }
+        guard let bot = currentBot else { return "" }; return resolveEffectiveBotModel(bot, settings: hub.settings)
     }
-    private var compactModelDisplay: (label: String, thinkingLevel: String?) { let fallback = hub.t("defaultModelLabel"); guard currentBot != nil || runtimeOverride != nil else { return (fallback, nil) }; return hub.cachedCompactModelDisplay(rawModel: effectiveRawModel, harnessId: effectiveHarnessId, fallback: fallback) }; private var ringFillState: ContextFillState? { guard runtimeOverride == nil, currentBot != nil else { return nil }; return computeContextFillState(session: currentBot?.session, fallbackWindowTokens: hub.effectiveContextWindowTokens(for: botId)) }; private var showStop: Bool { isBusy && input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && pendingAttachments.isEmpty }; private var slashQuery: String? { guard !acDismissed, input.hasPrefix("/") else { return nil }; let rest = String(input.dropFirst()); if rest.contains(where: { $0.isWhitespace }) { return nil }; return rest }; private var filteredCommands: [SlashCommandItem] { guard let q = slashQuery?.lowercased() else { return [] }; if q.isEmpty { return commands }; return commands.filter { $0.name.lowercased().contains(q) || ($0.description?.lowercased().contains(q) ?? false) } }
+    private var compactModelDisplay: (label: String, thinkingLevel: String?) {
+        let fallback = hub.t("defaultModelLabel"); guard currentBot != nil || runtimeOverride != nil else { return (fallback, nil) }; return hub.cachedCompactModelDisplay(rawModel: effectiveRawModel, harnessId: effectiveHarnessId, fallback: fallback)
+    }
+    private var ringFillState: ContextFillState? {
+        guard runtimeOverride == nil, currentBot != nil else { return nil }; return computeContextFillState(session: currentBot?.session, fallbackWindowTokens: hub.effectiveContextWindowTokens(for: botId))
+    }
+    private var showStop: Bool { isBusy && input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && pendingAttachments.isEmpty }
+    private var slashQuery: String? {
+        guard !acDismissed, input.hasPrefix("/") else { return nil }; let rest = String(input.dropFirst())
+        if rest.contains(where: { $0.isWhitespace }) { return nil }
+        return rest
+    }
+    private var filteredCommands: [SlashCommandItem] {
+        guard let q = slashQuery?.lowercased() else { return [] }
+        if q.isEmpty { return commands }
+        return commands.filter { $0.name.lowercased().contains(q) || ($0.description?.lowercased().contains(q) ?? false) }
+    }
     private var activeMentionRange: (range: Range<String.Index>, query: String)? {
-        guard !acDismissed, slashQuery == nil else { return nil }; guard let atIdx = input.lastIndex(of: "@") else { return nil }; if atIdx != input.startIndex { let prev = input[input.index(before: atIdx)]; if !prev.isWhitespace { return nil } }; let after = input[input.index(after: atIdx)...]; if after.contains(where: { $0.isWhitespace }) { return nil }; return (atIdx..<input.endIndex, String(after))
+        guard !acDismissed, slashQuery == nil else { return nil }; guard let atIdx = input.lastIndex(of: "@") else { return nil }
+        if atIdx != input.startIndex {
+            let prev = input[input.index(before: atIdx)]
+            if !prev.isWhitespace { return nil }
+        }
+        let after = input[input.index(after: atIdx)...]
+        if after.contains(where: { $0.isWhitespace }) { return nil }
+        return (atIdx..<input.endIndex, String(after))
     }
     var body: some View {
         let readyMediaIds = pendingAttachments.compactMap { (!$0.uploading && $0.error == nil) ? $0.media?.id : nil }; let hasUploading = pendingAttachments.contains { $0.uploading }; let hasText = !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty; let hasContent = hasText || !readyMediaIds.isEmpty; let showSlashAC = slashQuery != nil && !filteredCommands.isEmpty; let showMentionAC = activeMentionRange != nil && !mentions.isEmpty
@@ -78,7 +140,9 @@ struct ChatComposerView: View {
                                             }.frame(width: 52, height: 52).clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                                             .overlay {
                                                 if att.uploading {
-                                                    if let pct = att.progress, pct > 0, pct < 100 { Text("\(Int(pct))%").font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(Color.white).padding(.horizontal, 4).padding(.vertical, 2).background(Color.black.opacity(0.64), in: RoundedRectangle(cornerRadius: 5, style: .continuous)) } else { ProgressView().controlSize(platformInlineProgressControlSize) }
+                                                    if let pct = att.progress, pct > 0, pct < 100 { Text("\(Int(pct))%").font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(Color.white).padding(.horizontal, 4).padding(.vertical, 2).background(Color.black.opacity(0.64), in: RoundedRectangle(cornerRadius: 5, style: .continuous)) } else {
+                                                        ProgressView().controlSize(platformInlineProgressControlSize)
+                                                    }
                                                 } else if att.error != nil, att.uploadData != nil {
                                                     Button { retryUpload(att.id) } label: { Image(systemName: "arrow.clockwise.circle.fill").font(AppFont.font(.cardTitle)).foregroundStyle(p.danger, p.card).frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget).contentShape(Circle()) }
                                                     .buttonStyle(.plain)
@@ -94,7 +158,9 @@ struct ChatComposerView: View {
                                             Image(systemName: att.error != nil ? "exclamationmark.triangle.fill" : "doc").font(AppFont.font(.secondary)).foregroundStyle(att.error != nil ? p.danger : p.text2).accessibilityHidden(true)
                                             Text(att.name).font(AppFont.font(.secondary)).foregroundStyle(p.text).lineLimit(1)
                                             if att.uploading {
-                                                if let pct = att.progress, pct > 0, pct < 100 { Text("\(Int(pct))%").font(AppFont.font(.caption)).foregroundStyle(p.text2).monospacedDigit() } else { ProgressView().controlSize(platformInlineProgressControlSize) }
+                                                if let pct = att.progress, pct > 0, pct < 100 { Text("\(Int(pct))%").font(AppFont.font(.caption)).foregroundStyle(p.text2).monospacedDigit() } else {
+                                                    ProgressView().controlSize(platformInlineProgressControlSize)
+                                                }
                                             } else if att.error != nil, att.uploadData != nil {
                                                 Button { retryUpload(att.id) } label: { Image(systemName: "arrow.clockwise").font(AppFont.font(.secondary, weight: .semibold)).foregroundStyle(p.danger).frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget).contentShape(Circle()) }
                                                 .buttonStyle(.plain)
@@ -111,8 +177,24 @@ struct ChatComposerView: View {
                     }
                 }.transition(.opacity.combined(with: .move(edge: .bottom)))
             }
+            if let reply = replyTo {
+                ComposerReplyPreviewBar(
+                    reply: reply,
+                    botName: name,
+                    accentColor: pal.accent,
+                    onCancel: {
+                        withAnimation(.easeOut(duration: 0.14)) { replyTo = nil }
+                    }
+                ).transition(.opacity.combined(with: .move(edge: .bottom)))
+            }
             composerInputBar(hasContent: hasContent, hasUploading: hasUploading)
-        }.animation(.easeOut(duration: 0.15), value: showSlashAC || showMentionAC).animation(.easeOut(duration: 0.16), value: pendingAttachments.map(\.id)).frame(maxWidth: ChatThreadMetrics.maxContentWidth).padding(.horizontal, ChatThreadMetrics.horizontalPadding(compact: compact, inSidebar: inDesktopSidebar)).padding(.top, inDesktopSidebar ? 8 : 6).padding(.bottom, inDesktopSidebar ? 10 : 8).frame(maxWidth: .infinity)
+        }.animation(.easeOut(duration: 0.15), value: showSlashAC || showMentionAC).animation(.easeOut(duration: 0.16), value: pendingAttachments.map(\.id)).animation(.easeOut(duration: 0.14), value: replyTo?.messageId).onChange(of: replyTo) { _, next in
+            if next != nil { focusRequestSeq += 1 }
+        }
+        .onKeyPress(.escape) {
+            if replyTo != nil { replyTo = nil; return .handled }
+            return .ignored
+        }.frame(maxWidth: ChatThreadMetrics.maxContentWidth).padding(.horizontal, ChatThreadMetrics.horizontalPadding(compact: compact, inSidebar: inDesktopSidebar)).padding(.top, inDesktopSidebar ? 8 : 6).padding(.bottom, inDesktopSidebar ? 10 : 8).frame(maxWidth: .infinity)
         .task(id: resolvedDraftKey) {
             draftSyncTask?.cancel()
             draftSyncTask = nil
@@ -242,7 +324,11 @@ struct ChatComposerView: View {
                     }
                 }.composerModelTriggerButton(onCard: inDesktopSidebar).help(hub.t("chatSettings")).accessibilityLabel(hub.t("chatSettings")).accessibilityValue(modelDisplay.label).accessibilityIdentifier("chat.composer.modelTrigger")
                 .task(id: "\(effectiveHarness)|\(effectiveRawModel)") {
-                    guard hub.isConnected, !effectiveHarness.isEmpty, !effectiveRawModel.isEmpty, (hub.models[effectiveHarness] ?? []).isEmpty else { return }; _ = try? await hub.loadModels(effectiveHarness)
+                    guard hub.isConnected,
+                          !effectiveHarness.isEmpty,
+                          !effectiveRawModel.isEmpty,
+                          (hub.models[effectiveHarness] ?? []).isEmpty else { return }
+                    _ = try? await hub.loadModels(effectiveHarness)
                 }
                 .popover(isPresented: $showChatSettings, arrowEdge: .bottom) {
                     ChatSettingsSheet(botId: botId, sendErr: $sendErr, runtimeOverride: runtimeOverride, onCustomSave: onCustomUpdateRuntime).environment(\.palette, p).environment(\.colorScheme, p.dark ? .dark : .light).environment(\.hubCompact, compact)
@@ -300,23 +386,53 @@ struct ChatComposerView: View {
         }
     }
     private func sourceLabel(_ source: String?) -> String {
-        switch source { case "hub": return hub.t("cmdSourceHub"); case "skill": return hub.t("cmdSourceSkill"); case "workflow": return hub.t("cmdSourceWorkflow"); default: return hub.t("cmdSourceHarness") }
+        switch source {
+        case "hub": return hub.t("cmdSourceHub")
+        case "skill": return hub.t("cmdSourceSkill")
+        case "workflow": return hub.t("cmdSourceWorkflow")
+        default: return hub.t("cmdSourceHarness")
+        }
     }
     private func mentionLabel(_ kind: String) -> String {
-        switch kind { case "bot": return hub.t("mentionBot"); case "agent": return hub.t("mentionAgent"); default: return hub.t("mentionFile") }
+        switch kind {
+        case "bot": return hub.t("mentionBot")
+        case "agent": return hub.t("mentionAgent")
+        default: return hub.t("mentionFile")
+        }
     }
-    private static let maxAttachmentBytes = 50 * 1024 * 1024; @MainActor private func syncDraftAttachments() { guard hydratedDraftKey == resolvedDraftKey, !resolvedDraftKey.isEmpty else { return }; hub.setChatDraftAttachments(pendingAttachments, for: resolvedDraftKey) }; private func pasteFromClipboard() { guard let (urls, images) = hubExtractPasteboardAttachments() else { return }; if !urls.isEmpty { importFileURLs(urls) }; if !images.isEmpty { uploadPastedImages(images, atOffset: nil) } }
+    private static let maxAttachmentBytes = 50 * 1024 * 1024
+    @MainActor private func syncDraftAttachments() {
+        guard hydratedDraftKey == resolvedDraftKey, !resolvedDraftKey.isEmpty else { return }
+        hub.setChatDraftAttachments(pendingAttachments, for: resolvedDraftKey)
+    }
+    private func pasteFromClipboard() {
+        guard let (urls, images) = hubExtractPasteboardAttachments() else { return }
+        if !urls.isEmpty { importFileURLs(urls) }
+        if !images.isEmpty { uploadPastedImages(images, atOffset: nil) }
+    }
     private func uploadPastedImages(_ images: [HubPasteboardImageInput], atOffset: Int?) {
         let ts = Int(Date().timeIntervalSince1970); var cursor = atOffset
         for (idx, imageInput) in images.enumerated() {
             let base = "clipboard-\(ts)\(idx > 0 ? "-\(idx)" : "")"; let localId = UUID().uuidString; cursor = enqueuePlaceholder(localId: localId, filename: "\(base).png", mimeType: "image/png", isImage: true, atOffset: cursor)
             let loadTask = Task {
-                let normalized = await Task.detached(priority: .userInitiated) { hubNormalizePasteboardImage(imageInput, filenameBase: base) }.value; guard !Task.isCancelled else { return }; await MainActor.run { loadTasks.removeValue(forKey: localId); if let normalized { completeLoadedAttachment(localId: localId, data: normalized.data, filename: normalized.filename, mimeType: normalized.mimeType, preview: normalized.preview) } else { failLoadedAttachment(localId: localId, message: hub.t("uploadFailed")) } }
+                let normalized = await Task.detached(priority: .userInitiated) { hubNormalizePasteboardImage(imageInput, filenameBase: base) }.value; guard !Task.isCancelled else { return }
+                await MainActor.run {
+                    loadTasks.removeValue(forKey: localId)
+                    if let normalized { completeLoadedAttachment(localId: localId, data: normalized.data, filename: normalized.filename, mimeType: normalized.mimeType, preview: normalized.preview) } else { failLoadedAttachment(localId: localId, message: hub.t("uploadFailed")) }
+                }
             }
             loadTasks[localId] = loadTask
         }
     }
-    private func isConnectedToLocalHub() -> Bool { guard let host = URL(string: hub.baseURL)?.host?.lowercased() else { return false }; return host == "127.0.0.1" || host == "localhost" || host == "::1" }; private func workspaceRelativePath(for url: URL) -> String? { guard isConnectedToLocalHub(), let rawWs = currentBot?.workspace?.trimmingCharacters(in: .whitespacesAndNewlines), !rawWs.isEmpty else { return nil }; let wsReal = URL(fileURLWithPath: rawWs).resolvingSymlinksInPath().standardizedFileURL.path; let fileReal = url.resolvingSymlinksInPath().standardizedFileURL.path; let prefix = wsReal.hasSuffix("/") ? wsReal : wsReal + "/"; guard fileReal.hasPrefix(prefix) else { return nil }; let rel = String(fileReal.dropFirst(prefix.count)); guard !rel.isEmpty, !rel.hasPrefix(".git/"), rel != ".git" else { return nil }; return rel }
+    private func isConnectedToLocalHub() -> Bool {
+        guard let host = URL(string: hub.baseURL)?.host?.lowercased() else { return false }; return host == "127.0.0.1" || host == "localhost" || host == "::1"
+    }
+    private func workspaceRelativePath(for url: URL) -> String? {
+        guard isConnectedToLocalHub(),
+              let rawWs = currentBot?.workspace?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !rawWs.isEmpty else { return nil }
+        let wsReal = URL(fileURLWithPath: rawWs).resolvingSymlinksInPath().standardizedFileURL.path; let fileReal = url.resolvingSymlinksInPath().standardizedFileURL.path; let prefix = wsReal.hasSuffix("/") ? wsReal : wsReal + "/"; guard fileReal.hasPrefix(prefix) else { return nil }; let rel = String(fileReal.dropFirst(prefix.count)); guard !rel.isEmpty, !rel.hasPrefix(".git/"), rel != ".git" else { return nil }; return rel
+    }
     private func importFileURLs(_ urls: [URL]) {
         let tempRoot = FileManager.default.temporaryDirectory.standardizedFileURL.path
         for url in urls {
@@ -325,79 +441,182 @@ struct ChatComposerView: View {
                 var collected: [(URL, String)] = []; let rootName = url.lastPathComponent
                 if let enumerator = FileManager.default.enumerator(at: url, includingPropertiesForKeys: [.isRegularFileKey], options: [.skipsHiddenFiles]) {
                     for case let child as URL in enumerator {
-                        if collected.count >= 50 { break }; if let rv = try? child.resourceValues(forKeys: [.isRegularFileKey]), rv.isRegularFile == true { let childRel = child.path.replacingOccurrences(of: url.path + "/", with: ""); let flatName = "\(rootName)__\(childRel.replacingOccurrences(of: "/", with: "__"))"; collected.append((child, flatName)) }
+                        if collected.count >= 50 { break }
+                        if let rv = try? child.resourceValues(forKeys: [.isRegularFileKey]), rv.isRegularFile == true {
+                            let childRel = child.path.replacingOccurrences(of: url.path + "/", with: ""); let flatName = "\(rootName)__\(childRel.replacingOccurrences(of: "/", with: "__"))"
+                            collected.append((child, flatName))
+                        }
                     }
                 }
-                if accessed { url.stopAccessingSecurityScopedResource() }; for (childURL, flatName) in collected { importSingleFileURL(childURL, displayNameOverride: flatName, tempRoot: tempRoot) }; continue
+                if accessed { url.stopAccessingSecurityScopedResource() }
+                for (childURL, flatName) in collected { importSingleFileURL(childURL, displayNameOverride: flatName, tempRoot: tempRoot) }
+                continue
             }
-            if accessed { url.stopAccessingSecurityScopedResource() }; if let relPath = workspaceRelativePath(for: url) { let mention = "@\(relPath) "; if input.isEmpty || input.last?.isWhitespace == true { input += mention } else { input += " " + mention }; continue }; importSingleFileURL(url, displayNameOverride: nil, tempRoot: tempRoot)
+            if accessed { url.stopAccessingSecurityScopedResource() }
+            if let relPath = workspaceRelativePath(for: url) {
+                let mention = "@\(relPath) "
+                if input.isEmpty || input.last?.isWhitespace == true { input += mention } else { input += " " + mention }
+                continue
+            }
+            importSingleFileURL(url, displayNameOverride: nil, tempRoot: tempRoot)
         }
     }
     private func importSingleFileURL(_ url: URL, displayNameOverride: String?, tempRoot: String) {
         let name = displayNameOverride ?? url.lastPathComponent; let mime = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream"; let isImg = mime.hasPrefix("image/"); let maxBytes = Self.maxAttachmentBytes; let isDropTemp = url.standardizedFileURL.path.hasPrefix(tempRoot) && url.deletingLastPathComponent().lastPathComponent.hasPrefix("hub-drop-"); let localId = UUID().uuidString; _ = enqueuePlaceholder(localId: localId, filename: name, mimeType: mime, isImage: isImg)
         let loadTask = Task {
             let result: Result<(Data, String, String, PlatformImage?), Error> = await Task.detached(priority: .userInitiated) {
-                let accessed = url.startAccessingSecurityScopedResource(); defer { if accessed { url.stopAccessingSecurityScopedResource() }; if isDropTemp { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) } }
-                do { let raw = try hubCoordinatedReadBoundedFile(url: url, maxBytes: maxBytes); if isImg { let norm = hubNormalizeWebImageData(raw, filename: name, mimeType: mime); let preview = hubDecodePreviewImageSync(from: norm.data, maxPixelSize: 160); return .success((norm.data, norm.filename, norm.mimeType, preview)) }; return .success((raw, name, mime, nil)) } catch HubAttachmentReadError.tooLarge { return .failure(HubError(message: L.t("uploadFailed"))) } catch { return .failure(error) }
+                let accessed = url.startAccessingSecurityScopedResource()
+                defer {
+                    if accessed { url.stopAccessingSecurityScopedResource() }
+                    if isDropTemp { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+                }
+                do {
+                    let raw = try hubCoordinatedReadBoundedFile(url: url, maxBytes: maxBytes)
+                    if isImg { let norm = hubNormalizeWebImageData(raw, filename: name, mimeType: mime); let preview = hubDecodePreviewImageSync(from: norm.data, maxPixelSize: 160); return .success((norm.data, norm.filename, norm.mimeType, preview)) }
+                    return .success((raw, name, mime, nil))
+                } catch HubAttachmentReadError.tooLarge { return .failure(HubError(message: L.t("uploadFailed"))) } catch { return .failure(error) }
             }.value
             guard !Task.isCancelled else { return }
             await MainActor.run {
-                loadTasks.removeValue(forKey: localId); switch result { case let .success((data, finalName, finalMime, preview)): completeLoadedAttachment(localId: localId, data: data, filename: finalName, mimeType: finalMime, preview: preview); case let .failure(error): failLoadedAttachment(localId: localId, message: errText(error, hub.t("uploadFailed"))) }
+                loadTasks.removeValue(forKey: localId)
+                switch result {
+                case let .success((data, finalName, finalMime, preview)): completeLoadedAttachment(localId: localId, data: data, filename: finalName, mimeType: finalMime, preview: preview)
+                case let .failure(error): failLoadedAttachment(localId: localId, message: errText(error, hub.t("uploadFailed")))
+                }
             }
         }
         loadTasks[localId] = loadTask
     }
-    @MainActor private func cancelAllUploadTasks() { for task in loadTasks.values { task.cancel() }; loadTasks.removeAll(); for task in uploadTasks.values { task.cancel() }; uploadTasks.removeAll() }
-    @MainActor private func removePendingAttachment(_ id: String, imgIdx: Int) {
-        if let loadTask = loadTasks.removeValue(forKey: id) { loadTask.cancel() }; if let task = uploadTasks.removeValue(forKey: id) { task.cancel() }; if let mediaId = pendingAttachments.first(where: { $0.id == id })?.media?.id { let targetBot = botId; Task { await hub.deleteStagedAttachment(targetBot, attachmentId: mediaId) } }; if imgIdx > 0 { input = removeImageTokenFromDraft(input, removedIndex: imgIdx) }; pendingAttachments.removeAll { $0.id == id }; syncDraftAttachments()
+    @MainActor private func cancelAllUploadTasks() {
+        for task in loadTasks.values { task.cancel() }
+        loadTasks.removeAll()
+        for task in uploadTasks.values { task.cancel() }
+        uploadTasks.removeAll()
     }
-    @MainActor private func retryUpload(_ localId: String) { guard let idx = pendingAttachments.firstIndex(where: { $0.id == localId }), let data = pendingAttachments[idx].uploadData else { return }; let filename = pendingAttachments[idx].name; let mimeType = pendingAttachments[idx].mimeType; pendingAttachments[idx].uploading = true; pendingAttachments[idx].progress = 0; pendingAttachments[idx].error = nil; syncDraftAttachments(); startUploadTask(localId: localId, data: data, filename: filename, mimeType: mimeType) }
+    @MainActor private func removePendingAttachment(_ id: String, imgIdx: Int) {
+        if let loadTask = loadTasks.removeValue(forKey: id) { loadTask.cancel() }
+        if let task = uploadTasks.removeValue(forKey: id) { task.cancel() }
+        if let mediaId = pendingAttachments.first(where: { $0.id == id })?.media?.id {
+            let targetBot = botId; Task { await hub.deleteStagedAttachment(targetBot, attachmentId: mediaId) }
+        }
+        if imgIdx > 0 { input = removeImageTokenFromDraft(input, removedIndex: imgIdx) }
+        pendingAttachments.removeAll { $0.id == id }
+        syncDraftAttachments()
+    }
+    @MainActor private func retryUpload(_ localId: String) {
+        guard let idx = pendingAttachments.firstIndex(where: { $0.id == localId }),
+              let data = pendingAttachments[idx].uploadData else { return }
+        let filename = pendingAttachments[idx].name; let mimeType = pendingAttachments[idx].mimeType
+        pendingAttachments[idx].uploading = true
+        pendingAttachments[idx].progress = 0
+        pendingAttachments[idx].error = nil
+        syncDraftAttachments()
+        startUploadTask(localId: localId, data: data, filename: filename, mimeType: mimeType)
+    }
     @MainActor private func startUploadTask(localId: String, data: Data, filename: String, mimeType: String) {
-        uploadTasks[localId]?.cancel(); let targetBot = botId
+        uploadTasks[localId]?.cancel()
+        let targetBot = botId
         let task = Task {
             do {
                 let res = try await hub.uploadAttachment(targetBot, data: data, filename: filename, mimeType: mimeType) { pct in
                     Task { @MainActor in
-                        if let idx = pendingAttachments.firstIndex(where: { $0.id == localId }) { let prev = pendingAttachments[idx].progress ?? -10; if abs(pct - prev) >= 2.0 || pct >= 99.0 { pendingAttachments[idx].progress = pct } }
+                        if let idx = pendingAttachments.firstIndex(where: { $0.id == localId }) {
+                            let prev = pendingAttachments[idx].progress ?? -10
+                            if abs(pct - prev) >= 2.0 || pct >= 99.0 { pendingAttachments[idx].progress = pct }
+                        }
                     }
                 }
                 guard !Task.isCancelled else { return }
                 await MainActor.run {
-                    uploadTasks.removeValue(forKey: localId); if let idx = pendingAttachments.firstIndex(where: { $0.id == localId }) { pendingAttachments[idx].media = res.media; pendingAttachments[idx].uploading = false; pendingAttachments[idx].progress = 100; pendingAttachments[idx].error = nil; syncDraftAttachments() }
+                    uploadTasks.removeValue(forKey: localId)
+                    if let idx = pendingAttachments.firstIndex(where: { $0.id == localId }) {
+                        pendingAttachments[idx].media = res.media
+                        pendingAttachments[idx].uploading = false
+                        pendingAttachments[idx].progress = 100
+                        pendingAttachments[idx].error = nil
+                        syncDraftAttachments()
+                    }
                 }
             } catch {
                 guard !Task.isCancelled else { return }
                 await MainActor.run {
-                    uploadTasks.removeValue(forKey: localId); if let idx = pendingAttachments.firstIndex(where: { $0.id == localId }) { pendingAttachments[idx].uploading = false; pendingAttachments[idx].progress = nil; pendingAttachments[idx].error = errText(error, hub.t("uploadFailed")); syncDraftAttachments() }
+                    uploadTasks.removeValue(forKey: localId)
+                    if let idx = pendingAttachments.firstIndex(where: { $0.id == localId }) {
+                        pendingAttachments[idx].uploading = false
+                        pendingAttachments[idx].progress = nil
+                        pendingAttachments[idx].error = errText(error, hub.t("uploadFailed"))
+                        syncDraftAttachments()
+                    }
                 }
             }
         }
         uploadTasks[localId] = task
     }
     @MainActor private func beginPickedPhotoPlaceholders(_ placeholders: [HubPickedPhotoPlaceholder]) {
-        guard !placeholders.isEmpty else { return }; let startImgIndex = pendingAttachments.filter(\.isImage).count + 1; for placeholder in placeholders { pendingAttachments.append(PendingAttachment(id: placeholder.localId, name: placeholder.filename, isImage: true, mimeType: "image/jpeg", imageData: nil, uploadData: nil, previewImage: nil, uploading: true, progress: nil)) }; input = insertImageTokensIntoDraft(input, startIndex: startImgIndex, count: placeholders.count); pendingCursorOffset = (input as NSString).length; syncDraftAttachments()
+        guard !placeholders.isEmpty else { return }; let startImgIndex = pendingAttachments.filter(\.isImage).count + 1
+        for placeholder in placeholders {
+            pendingAttachments.append(PendingAttachment(id: placeholder.localId, name: placeholder.filename, isImage: true, mimeType: "image/jpeg", imageData: nil, uploadData: nil, previewImage: nil, uploading: true, progress: nil))
+        }
+        input = insertImageTokensIntoDraft(input, startIndex: startImgIndex, count: placeholders.count); pendingCursorOffset = (input as NSString).length
+        syncDraftAttachments()
     }
     @MainActor @discardableResult
     private func enqueuePlaceholder(localId: String, filename: String, mimeType: String, isImage: Bool, atOffset: Int? = nil) -> Int? {
-        let nextImgIndex = pendingAttachments.filter(\.isImage).count + 1; pendingAttachments.append(PendingAttachment(id: localId, name: filename, isImage: isImage, mimeType: mimeType, imageData: nil, uploadData: nil, previewImage: nil, uploading: true, progress: nil)); var nextCursor = atOffset
+        let nextImgIndex = pendingAttachments.filter(\.isImage).count + 1
+        pendingAttachments.append(PendingAttachment(id: localId, name: filename, isImage: isImage, mimeType: mimeType, imageData: nil, uploadData: nil, previewImage: nil, uploading: true, progress: nil))
+        var nextCursor = atOffset
         if isImage {
-            if let atOffset { let res = insertImageTokenInDraftWithCursor(input, atUTF16Offset: atOffset, index: nextImgIndex); input = res.text; pendingCursorOffset = res.nextOffset; nextCursor = res.nextOffset } else { input = insertImageTokensIntoDraft(input, startIndex: nextImgIndex, count: 1); let end = (input as NSString).length; pendingCursorOffset = end; nextCursor = end }
+            if let atOffset {
+                let res = insertImageTokenInDraftWithCursor(input, atUTF16Offset: atOffset, index: nextImgIndex); input = res.text; pendingCursorOffset = res.nextOffset
+                nextCursor = res.nextOffset
+            } else { input = insertImageTokensIntoDraft(input, startIndex: nextImgIndex, count: 1); let end = (input as NSString).length; pendingCursorOffset = end; nextCursor = end }
         }
-        syncDraftAttachments(); return nextCursor
+        syncDraftAttachments()
+        return nextCursor
     }
-    @MainActor private func completeLoadedAttachment(localId: String, data: Data, filename: String, mimeType: String, preview: PlatformImage?) { guard let idx = pendingAttachments.firstIndex(where: { $0.id == localId }) else { return }; pendingAttachments[idx].name = filename; pendingAttachments[idx].mimeType = mimeType; pendingAttachments[idx].uploadData = data; if let preview { pendingAttachments[idx].previewImage = preview }; pendingAttachments[idx].uploading = true; pendingAttachments[idx].progress = 0; pendingAttachments[idx].error = nil; syncDraftAttachments(); startUploadTask(localId: localId, data: data, filename: filename, mimeType: mimeType) }
+    @MainActor private func completeLoadedAttachment(localId: String, data: Data, filename: String, mimeType: String, preview: PlatformImage?) {
+        guard let idx = pendingAttachments.firstIndex(where: { $0.id == localId }) else { return }
+        pendingAttachments[idx].name = filename
+        pendingAttachments[idx].mimeType = mimeType
+        pendingAttachments[idx].uploadData = data
+        if let preview { pendingAttachments[idx].previewImage = preview }
+        pendingAttachments[idx].uploading = true
+        pendingAttachments[idx].progress = 0
+        pendingAttachments[idx].error = nil
+        syncDraftAttachments()
+        startUploadTask(localId: localId, data: data, filename: filename, mimeType: mimeType)
+    }
     @MainActor private func failLoadedAttachment(localId: String, message: String) {
-        if let idx = pendingAttachments.firstIndex(where: { $0.id == localId }) { pendingAttachments[idx].uploading = false; pendingAttachments[idx].progress = nil; pendingAttachments[idx].error = message; syncDraftAttachments() }; sendErr = message
+        if let idx = pendingAttachments.firstIndex(where: { $0.id == localId }) {
+            pendingAttachments[idx].uploading = false
+            pendingAttachments[idx].progress = nil
+            pendingAttachments[idx].error = message
+            syncDraftAttachments()
+        }
+        sendErr = message
     }
-    private func submit(mode: String? = nil) { let hasUploading = pendingAttachments.contains { $0.uploading }; guard !hasUploading, !sending else { return }; let text = input; let sentAttachments = pendingAttachments; let readyMediaIds = sentAttachments.compactMap { (!$0.uploading && $0.error == nil) ? $0.media?.id : nil }; let hasText = !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty; guard hasText || !readyMediaIds.isEmpty else { return }; let resolvedMode: String? = isBusy ? (mode ?? effectiveRunningMode) : nil; input = ""; pendingAttachments = []; syncDraftAttachments(); sendFeedbackSeq += 1; onWillSend?(); send(text, mediaIds: readyMediaIds, mode: resolvedMode, restore: true, restoreAttachments: sentAttachments) }
-    private func send(_ raw: String, mediaIds: [String] = [], mode: String? = nil, restore: Bool = false, restoreAttachments: [PendingAttachment] = []) {
+    private func submit(mode: String? = nil) {
+        let hasUploading = pendingAttachments.contains { $0.uploading }; guard !hasUploading, !sending else { return }; let text = input; let sentAttachments = pendingAttachments; let readyMediaIds = sentAttachments.compactMap { (!$0.uploading && $0.error == nil) ? $0.media?.id : nil }; let hasText = !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty; guard hasText || !readyMediaIds.isEmpty else { return }; let resolvedMode: String? = isBusy ? (mode ?? effectiveRunningMode) : nil; let sentReply = replyTo; input = ""; pendingAttachments = []; replyTo = nil
+        syncDraftAttachments()
+        sendFeedbackSeq += 1
+        onWillSend?()
+        send(text, mediaIds: readyMediaIds, mode: resolvedMode, replyTo: sentReply, restore: true, restoreAttachments: sentAttachments)
+    }
+    private func send(_ raw: String, mediaIds: [String] = [], mode: String? = nil, replyTo sentReply: MessageReplyTo? = nil, restore: Bool = false, restoreAttachments: [PendingAttachment] = []) {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines); guard !trimmed.isEmpty || !mediaIds.isEmpty else { return }; sendErr = ""; sending = true
         Task {
-            do { if let onCustomSend { try await onCustomSend(trimmed, mediaIds, mode) } else { _ = try await hub.sendMessage(botId, trimmed, mediaIds: mediaIds, mode: mode) } } catch {
+            do {
+                if let onCustomSend { try await onCustomSend(trimmed, mediaIds, mode) } else { _ = try await hub.sendMessage(botId, trimmed, mediaIds: mediaIds, mode: mode, replyTo: sentReply) }
+            } catch {
                 let msg = errText(error, hub.t("sendFailed"))
                 if !msg.hasSuffix("interrupted") {
                     if restore {
-                        if input.isEmpty { input = raw }; if pendingAttachments.isEmpty && !restoreAttachments.isEmpty { pendingAttachments = restoreAttachments; syncDraftAttachments() }
+                        if input.isEmpty { input = raw }
+                        if replyTo == nil, let sentReply { replyTo = sentReply }
+                        if pendingAttachments.isEmpty && !restoreAttachments.isEmpty {
+                            pendingAttachments = restoreAttachments
+                            syncDraftAttachments()
+                        }
                     }
                     sendErr = msg
                 }
@@ -408,13 +627,17 @@ struct ChatComposerView: View {
     private func resumeQueue() {
         sendErr = ""
         Task {
-            do { if let onCustomResumeQueue { try await onCustomResumeQueue() } else { try await hub.resumeBotQueue(botId) } } catch { sendErr = errText(error, hub.t("sendFailed")) }
+            do {
+                if let onCustomResumeQueue { try await onCustomResumeQueue() } else { try await hub.resumeBotQueue(botId) }
+            } catch { sendErr = errText(error, hub.t("sendFailed")) }
         }
     }
     private func interrupt() {
         stopFeedbackSeq += 1
         Task {
-            do { if let onCustomStop { try await onCustomStop() } else { _ = try await hub.interruptBot(botId) } } catch { sendErr = errText(error, hub.t("stopFailed")) }
+            do {
+                if let onCustomStop { try await onCustomStop() } else { _ = try await hub.interruptBot(botId) }
+            } catch { sendErr = errText(error, hub.t("stopFailed")) }
         }
     }
 }

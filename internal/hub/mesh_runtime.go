@@ -88,7 +88,9 @@ func (h *Hub) MeshTurnServer() *execplane.MeshTurnServer {
 	defer h.meshMu.Unlock()
 	return h.meshTurnSrv
 }
-func (h *Hub) IsMeshPeerRevoked(peer mesh.PeerID) bool { return h.isMeshPeerRevoked(peer) }
+func (h *Hub) IsMeshPeerRevoked(peer mesh.PeerID) bool {
+	return h.isMeshPeerRevoked(peer)
+}
 func (h *Hub) RegisterDeviceMeshPeer(deviceID string, peer mesh.PeerID, addrs ...string) {
 	if h == nil || peer.IsZero() {
 		return
@@ -128,7 +130,10 @@ func (h *Hub) ResolveDeviceMeshPeer(deviceID string) (mesh.PeerID, bool) {
 		if p.IsZero() {
 			return false
 		}
-		return !(mn != nil && p == mn.PeerID())
+		if mn != nil && p == mn.PeerID() {
+			return false
+		}
+		return true
 	}
 	if parsed, err := mesh.ParsePeerID(id); err == nil && notSelf(parsed) {
 		return parsed, true
@@ -290,8 +295,10 @@ func (h *Hub) StartMesh() error {
 	manifest := h.meshManifest
 	h.meshMu.Unlock()
 	stateDir := h.meshStateDir()
-	var id *mesh.Identity
-	var err error
+	var (
+		id  *mesh.Identity
+		err error
+	)
 	if stateDir != "" {
 		id, err = mesh.LoadOrCreateIdentity(stateDir)
 	} else {
@@ -304,7 +311,9 @@ func (h *Hub) StartMesh() error {
 	evLog, openedEvLog := h.EventLog(), false
 	if evLog == nil {
 		evPath := ":memory:"
-		zzSet(stateDir != "", &evPath, filepath.Join(stateDir, "eventlog.db"))
+		if stateDir != "" {
+			evPath = filepath.Join(stateDir, "eventlog.db")
+		}
 		evLog, err = h.OpenEventLog(evPath, id.PrivateKey)
 		if err != nil {
 			h.setMeshStartError(err)
@@ -339,9 +348,10 @@ func (h *Hub) StartMesh() error {
 	}
 	ms, err := eventlog.NewMeshSync(
 		mn, evLog, eventlog.WithGitPackAuthorizer(h.authorizeMeshGitPack),
-		eventlog.WithEventSyncHook(func(_ mesh.PeerID, stats eventlog.ReconcileStats) {
+		eventlog.WithEventSyncHook(func(peer mesh.PeerID, stats eventlog.ReconcileStats) {
 			if stats.Received > 0 {
 				h.ReconcileMeshEmbeddingPolicy()
+				h.notifyMeshEventSync(peer, stats)
 			}
 		}),
 	)

@@ -11,22 +11,89 @@ import (
 	"strings"
 )
 
-const CurrentProtocol, MinClientProtocol, MinNodeProtocol = 2, 2, 2
+const (
+	CurrentProtocol   = 2
+	MinClientProtocol = 2
+	MinNodeProtocol   = 2
+)
 
-var AppVersion = "0.2.126"
-var MinPeerVersion = "0.2.0"
-var MinNodeVersion = "0.2.0"
-var MinClientVersion = "0.2.0"
-var BuildCommit, BuildDate = "", ""
+var AppVersion = "0.2.132"
+var (
+	MinPeerVersion   = "0.2.0"
+	MinNodeVersion   = "0.2.0"
+	MinClientVersion = "0.2.0"
+)
+var (
+	BuildCommit = ""
+	BuildDate   = ""
+)
 
-const HeaderProtocol, HeaderClient, HeaderVersion = "X-Pebble-Protocol", "X-Pebble-Client", "X-Pebble-Version"
-const ErrCodeClientUpgradeRequired, ErrCodeNodeUpgradeRequired, ErrCodeProtocolUpgradeRequired, ErrCodeCapabilityUnsupported, ErrCodePeerVersionTooOld, ErrCodeLocalVersionTooOld, ErrCodeNodeVersionTooOld, ErrCodeClientVersionTooOld = "client_upgrade_required", "node_upgrade_required", "protocol_upgrade_required", "capability_unsupported", "peer_version_too_old", "local_version_too_old", "node_version_too_old", "client_version_too_old"
-const CapBotDesktopBinding, CapBotBrowserIsolation, CapDesktopVirtualSlots, CapDesktopPermissions, CapDesktopWSH264, CapDesktopWSHEVC, CapDesktopFramePolling, CapDesktopDirectoryV2, CapDesktopGridWS, CapDesktopControlV2, CapDesktopRemoteWSVideo, CapDesktopV2 = "bot.desktop_binding", "bot.browser_isolation", "desktop.virtual_slots", "desktop.permissions", "desktop.ws_h264", "desktop.ws_hevc", "desktop.frame_polling", "desktop.directory_v2", "desktop.grid_ws", "desktop.control_v2", "desktop.remote_ws_video", "desktop.v2"
-const CapDesktopV2HEVC, CapDesktopV2RemoteVideo, CapClusterFleet, CapClusterAutoUpdate, CapSyncV2, CapStageFiles, CapStageTabs, CapStageTerminal, CapQuestions, CapRoutines, CapProjects, CapVault = "desktop.v2_hevc", "desktop.v2_remote_video", "cluster.fleet", "cluster.auto_update", "sync.v2", "stage.files", "stage.tabs", "stage.terminal", "questions", "routines", "projects", "vault"
-const CapExecPlane, CapUpdateCheck, CapUpdateApply, CapDebugLogs = "execplane", "update.check", "update.apply", "debug.logs"
-const CapNodeExecEnv, CapNodeBrowserProfile, CapNodeDesktopPermissions, CapNodeDesktopPower, CapNodeDesktopV2Video, CapNodeVirtualSlots, CapNodeWS, CapNodeAgentExec, CapNodeWorkspaces, CapNodeEmbedding, CapNodeProjectSync, CapNodeWorktrees = "node.exec_env", "node.browser_profile", "node.desktop_permissions", "node.desktop_power", "node.desktop_v2_video", "node.virtual_slots", "node.ws", "node.agent_exec", "node.workspaces", "node.embedding", "node.project_sync", "node.worktrees"
-const CapNodeExecPlane, CapNodeSelfUpdate = "node.execplane", "node.self_update"
-const CapDaemonLocalNode, CapDaemonFailover, CapDaemonTailscale = "daemon.local_node", "daemon.failover", "daemon.tailscale"
+const (
+	HeaderProtocol = "X-Pebble-Protocol"
+	HeaderClient   = "X-Pebble-Client"
+	HeaderVersion  = "X-Pebble-Version"
+)
+const (
+	ErrCodeClientUpgradeRequired   = "client_upgrade_required"
+	ErrCodeNodeUpgradeRequired     = "node_upgrade_required"
+	ErrCodeProtocolUpgradeRequired = "protocol_upgrade_required"
+	ErrCodeCapabilityUnsupported   = "capability_unsupported"
+	ErrCodePeerVersionTooOld       = "peer_version_too_old"
+	ErrCodeLocalVersionTooOld      = "local_version_too_old"
+	ErrCodeNodeVersionTooOld       = "node_version_too_old"
+	ErrCodeClientVersionTooOld     = "client_version_too_old"
+)
+const (
+	CapBotDesktopBinding    = "bot.desktop_binding"
+	CapBotBrowserIsolation  = "bot.browser_isolation"
+	CapDesktopVirtualSlots  = "desktop.virtual_slots"
+	CapDesktopPermissions   = "desktop.permissions"
+	CapDesktopWSH264        = "desktop.ws_h264"
+	CapDesktopWSHEVC        = "desktop.ws_hevc"
+	CapDesktopFramePolling  = "desktop.frame_polling"
+	CapDesktopDirectoryV2   = "desktop.directory_v2"
+	CapDesktopGridWS        = "desktop.grid_ws"
+	CapDesktopControlV2     = "desktop.control_v2"
+	CapDesktopRemoteWSVideo = "desktop.remote_ws_video"
+	CapDesktopV2            = "desktop.v2"
+	CapDesktopV2HEVC        = "desktop.v2_hevc"
+	CapDesktopV2RemoteVideo = "desktop.v2_remote_video"
+	CapClusterFleet         = "cluster.fleet"
+	CapClusterAutoUpdate    = "cluster.auto_update"
+	CapSyncV2               = "sync.v2"
+	CapStageFiles           = "stage.files"
+	CapStageTabs            = "stage.tabs"
+	CapStageTerminal        = "stage.terminal"
+	CapQuestions            = "questions"
+	CapRoutines             = "routines"
+	CapProjects             = "projects"
+	CapVault                = "vault"
+	CapExecPlane            = "execplane"
+	CapUpdateCheck          = "update.check"
+	CapUpdateApply          = "update.apply"
+	CapDebugLogs            = "debug.logs"
+)
+const (
+	CapNodeExecEnv            = "node.exec_env"
+	CapNodeBrowserProfile     = "node.browser_profile"
+	CapNodeDesktopPermissions = "node.desktop_permissions"
+	CapNodeDesktopPower       = "node.desktop_power"
+	CapNodeDesktopV2Video     = "node.desktop_v2_video"
+	CapNodeVirtualSlots       = "node.virtual_slots"
+	CapNodeWS                 = "node.ws"
+	CapNodeAgentExec          = "node.agent_exec"
+	CapNodeWorkspaces         = "node.workspaces"
+	CapNodeEmbedding          = "node.embedding"
+	CapNodeProjectSync        = "node.project_sync"
+	CapNodeWorktrees          = "node.worktrees"
+	CapNodeExecPlane          = "node.execplane"
+	CapNodeSelfUpdate         = "node.self_update"
+)
+const (
+	CapDaemonLocalNode = "daemon.local_node"
+	CapDaemonFailover  = "daemon.failover"
+	CapDaemonTailscale = "daemon.tailscale"
+)
 
 type ServerInfo struct {
 	ProtocolVersion   int      `json:"protocolVersion"`
@@ -101,7 +168,8 @@ func NormalizeCapabilities(in []string) []string {
 		if _, ok := seen[c]; ok {
 			continue
 		}
-		seen[c], out = struct{}{}, append(out, c)
+		seen[c] = struct{}{}
+		out = append(out, c)
 	}
 	if len(out) == 0 {
 		return nil
@@ -116,7 +184,9 @@ func HasCapability(caps []string, capName string) bool {
 	}
 	return slices.Contains(caps, want)
 }
-func HostSupportsDesktopWSHEVC() bool { return hostSupportsDesktopWSHEVC() }
+func HostSupportsDesktopWSHEVC() bool {
+	return hostSupportsDesktopWSHEVC()
+}
 func DesktopV2Enabled() bool {
 	v := strings.ToLower(strings.TrimSpace(os.Getenv("PEBBLE_DESKTOP_V2")))
 	return v != "0" && v != "false" && v != "off"

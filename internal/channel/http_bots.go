@@ -4,6 +4,7 @@ import (
 	"bot-hub/internal/config"
 	"bot-hub/internal/harness"
 	"bot-hub/internal/hub"
+	"bot-hub/internal/state"
 	"bytes"
 	"cmp"
 	"compress/gzip"
@@ -28,11 +29,11 @@ func (s *HTTPServer) handleStatus(w http.ResponseWriter, r *http.Request) {
 	if p := authPrincipalFromRequest(r); p.Kind == principalScoped {
 		for i := range sts {
 			if s.hub.IsPrivateFor(sts[i].ID, p.BotID) {
-				sts[i].LatestStage, sts[i].LiveTurn = nil, nil
+				sts[i].LatestStage, sts[i].LiveTurn, sts[i].LastMessage = nil, nil, nil
 			}
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"bots": sts, "server": s.serverInfoForRequest(r)})
+	writeJSON(w, http.StatusOK, map[string]any{"bots": sts, "server": s.serverInfoForRequest(r), "botPreviewsIncluded": true})
 }
 func (s *HTTPServer) handleCreateBot(w http.ResponseWriter, r *http.Request) {
 	var req hub.CreateBotRequest
@@ -251,14 +252,15 @@ func (s *HTTPServer) handleOutboundMessage(w http.ResponseWriter, r *http.Reques
 }
 
 type messageReq struct {
-	Message    string   `json:"message"`
-	FromBotID  string   `json:"fromBotId,omitempty"`
-	FromTaskID string   `json:"fromTaskId,omitempty"`
-	Hop        int      `json:"hop,omitempty"`
-	Source     string   `json:"source,omitempty"`
-	MediaIDs   []string `json:"mediaIds,omitempty"`
-	Async      bool     `json:"async,omitempty"`
-	Mode       string   `json:"mode,omitempty"`
+	Message    string                `json:"message"`
+	FromBotID  string                `json:"fromBotId,omitempty"`
+	FromTaskID string                `json:"fromTaskId,omitempty"`
+	Hop        int                   `json:"hop,omitempty"`
+	Source     string                `json:"source,omitempty"`
+	MediaIDs   []string              `json:"mediaIds,omitempty"`
+	Async      bool                  `json:"async,omitempty"`
+	Mode       string                `json:"mode,omitempty"`
+	ReplyTo    *state.MessageReplyTo `json:"replyTo,omitempty"`
 }
 
 func runDetached[T any](h *hub.Hub, reqCtx, workCtx context.Context, fn func(context.Context) (T, error)) (res T, err error, disconnected bool) {
@@ -288,11 +290,14 @@ func runDetached[T any](h *hub.Hub, reqCtx, workCtx context.Context, fn func(con
 	}
 }
 func runDetachedWithTimeout[T any](h *hub.Hub, reqCtx, baseCtx context.Context, timeout time.Duration, fn func(context.Context) (T, error)) (T, error, bool) {
-	return runDetached(h, reqCtx, baseCtx, func(ctx context.Context) (T, error) {
-		tctx, cancel := context.WithTimeout(ctx, timeout)
-		defer cancel()
-		return fn(tctx)
-	})
+	return runDetached(
+		h, reqCtx, baseCtx,
+		func(ctx context.Context) (T, error) {
+			tctx, cancel := context.WithTimeout(ctx, timeout)
+			defer cancel()
+			return fn(tctx)
+		},
+	)
 }
 func (s *HTTPServer) handleMessage(w http.ResponseWriter, r *http.Request) {
 	botID := r.PathValue("id")
@@ -373,7 +378,7 @@ func (s *HTTPServer) handleMessage(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid source"})
 		return
 	}
-	opts := hub.SendOptions{Source: src, MediaIDs: req.MediaIDs, DeliveryMode: req.Mode}
+	opts := hub.SendOptions{Source: src, MediaIDs: req.MediaIDs, DeliveryMode: req.Mode, ReplyTo: req.ReplyTo}
 	if req.Async {
 		res, receipt, accepted, err := s.hub.HandleInputAsyncWithReceipt(botID, req.Message, opts)
 		if err != nil {

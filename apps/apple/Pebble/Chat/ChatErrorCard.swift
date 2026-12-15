@@ -23,11 +23,7 @@ private enum ChatErrorParser {
     static func firstMatch(_ re: NSRegularExpression, in text: String) -> NSTextCheckingResult? { let ns = text as NSString; return re.firstMatch(in: text, range: NSRange(location: 0, length: ns.length)) }; static func group(_ match: NSTextCheckingResult, _ idx: Int, in text: String) -> String? { guard idx < match.numberOfRanges else { return nil }; let range = match.range(at: idx); guard range.location != NSNotFound, let r = Range(range, in: text) else { return nil }; return String(text[r]) }
     static func extractJsonErrorMessage(_ text: String) -> String? {
         guard let start = text.firstIndex(of: "{"), let end = text.lastIndex(of: "}"), end > start else { return nil }; let slice = String(text[start...end]); if let data = slice.data(using: .utf8), let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] { if let errDict = obj["error"] as? [String: Any], let msg = errDict["message"] as? String { let clean = msg.trimmingCharacters(in: .whitespacesAndNewlines); if !clean.isEmpty { return clean } }; for key in ["error", "message", "detail", "error_description"] { if let msg = obj[key] as? String { let clean = msg.trimmingCharacters(in: .whitespacesAndNewlines); if !clean.isEmpty { return clean } } } }
-        if let m = firstMatch(jsonMessageFallback, in: slice), let rawMsg = group(m, 1, in: slice) {
-            let unescaped = rawMsg
-                .replacingOccurrences(of: "\\\"", with: "\"").replacingOccurrences(of: "\\n", with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
-            if unescaped.count >= 4 { return unescaped }
-        }
+        if let m = firstMatch(jsonMessageFallback, in: slice), let rawMsg = group(m, 1, in: slice) { let unescaped = rawMsg; .replacingOccurrences(of: "\\\"", with: "\"").replacingOccurrences(of: "\\n", with: " ").trimmingCharacters(in: .whitespacesAndNewlines); if unescaped.count >= 4 { return unescaped } }
         return nil
     }
     static func shortenSingleLine(_ text: String) -> (summary: String, truncated: Bool) {
@@ -41,18 +37,11 @@ private enum ChatErrorParser {
 }
 func parseChatError(_ input: String) -> ParsedChatError {
     let raw = input.trimmingCharacters(in: .whitespacesAndNewlines); if raw.isEmpty { return ParsedChatError(source: nil, code: nil, summary: "", raw: "", hasDetails: false) }; var rest = raw; var strippedContext = false; if let m = ChatErrorParser.firstMatch(ChatErrorParser.enExecPrefix, in: rest), let fullRange = Range(m.range, in: rest) { if let ctx = ChatErrorParser.group(m, 1, in: rest), !ctx.isEmpty { strippedContext = true }; rest = String(rest[fullRange.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines) } else if let m = ChatErrorParser.firstMatch(ChatErrorParser.zhExecPrefix, in: rest), let fullRange = Range(m.range, in: rest) { if let ctx = ChatErrorParser.group(m, 1, in: rest), !ctx.isEmpty { strippedContext = true }; rest = String(rest[fullRange.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines) }; var source: String? = nil; if let m = ChatErrorParser.firstMatch(ChatErrorParser.harnessPrefix, in: rest), let fullRange = Range(m.range, in: rest), let src = ChatErrorParser.group(m, 1, in: rest) { source = src.lowercased(); rest = String(rest[fullRange.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines) }; var code: String? = nil; var hadTrailingSubcode = false
-    if let m = ChatErrorParser.firstMatch(ChatErrorParser.trailingHTTP, in: rest), let fullRange = Range(m.range, in: rest), let httpPart = ChatErrorParser.group(m, 1, in: rest) {
-        let normNS = httpPart as NSString
-        code = ChatErrorParser.collapseWS
-            .stringByReplacingMatches(in: httpPart, range: NSRange(location: 0, length: normNS.length), withTemplate: " ").uppercased()
-        if let sub = ChatErrorParser.group(m, 2, in: rest)?.trimmingCharacters(in: .whitespacesAndNewlines), !sub.isEmpty { hadTrailingSubcode = true }; let stripped = String(rest[..<fullRange.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines); if !stripped.isEmpty { rest = stripped }
-    } else if let m = ChatErrorParser.firstMatch(ChatErrorParser.inlineHTTP, in: rest) ?? ChatErrorParser.firstMatch(ChatErrorParser.phraseHTTP, in: rest),
+    if let m = ChatErrorParser.firstMatch(ChatErrorParser.trailingHTTP, in: rest), let fullRange = Range(m.range, in: rest), let httpPart = ChatErrorParser.group(m, 1, in: rest) { let normNS = httpPart as NSString; code = ChatErrorParser.collapseWS; .stringByReplacingMatches(in: httpPart, range: NSRange(location: 0, length: normNS.length), withTemplate: " ").uppercased(); if let sub = ChatErrorParser.group(m, 2, in: rest)?.trimmingCharacters(in: .whitespacesAndNewlines), !sub.isEmpty { hadTrailingSubcode = true }; let stripped = String(rest[..<fullRange.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines); if !stripped.isEmpty { rest = stripped } } else if let m = ChatErrorParser.firstMatch(ChatErrorParser.inlineHTTP, in: rest) ?? ChatErrorParser.firstMatch(ChatErrorParser.phraseHTTP, in: rest),
               let status = ChatErrorParser.group(m, 1, in: rest) { code = "HTTP \(status)" }
     var candidate = rest; var transformed = false; if let jsonMsg = ChatErrorParser.extractJsonErrorMessage(candidate) { candidate = jsonMsg; transformed = true }
     let lines = candidate
-        .components(separatedBy: .newlines)
-        .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-        .filter { !$0.isEmpty }
+        .components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
     if lines.count > 1 { transformed = true; if ChatErrorParser.firstMatch(ChatErrorParser.genericFirstLine, in: lines[0]) != nil { candidate = lines.dropFirst().first(where: { !$0.hasPrefix("at ") }) ?? lines[1] } else { candidate = lines[0] } } else if let only = lines.first { candidate = only }; let shortened = ChatErrorParser.shortenSingleLine(candidate); if shortened.truncated { transformed = true }; let summary = shortened.summary.isEmpty ? raw : shortened.summary; let hasDetails = transformed || raw.contains("\n") || strippedContext || hadTrailingSubcode; return ParsedChatError(source: source, code: code, summary: summary, raw: raw, hasDetails: hasDetails)
 }
 struct ChatErrorCard: View {

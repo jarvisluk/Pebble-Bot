@@ -43,82 +43,87 @@ type RoutineScheduler interface {
 	TriggerWebhook(ctx context.Context, botID, routineID, payload string) (*state.RoutineRun, error)
 }
 type HTTPServer struct {
-	hub                        *hub.Hub
-	cfgMu                      sync.RWMutex
-	cfg                        config.HTTPConfig
-	srv                        *http.Server
-	schedMu                    sync.RWMutex
-	sched                      RoutineScheduler
-	updaterMu                  sync.RWMutex
-	updater                    *update.Manager
-	bundleSem                  chan struct{}
-	peerAutoUpdateIdleOverride time.Duration
-	tailcat                    tailcatServe
-	tailscale                  tailscaleServe
-	meshHTTP                   meshHTTPServe
-	nodesOnce                  sync.Once
-	fallbackNodes              *node.Registry
-	deskCoordOnce              sync.Once
-	fallbackDesk               *desktop.Coordinator
-	deskPoolOnce               sync.Once
-	fallbackEngineMu           sync.Mutex
-	fallbackEngine             *desktop.EnginePool
-	syncOnce                   sync.Once
-	syncSvc                    *syncer.Syncer
-	gitHandlerOnce             sync.Once
-	gitHandler                 *project.SmartHTTPHandler
-	fleetOnce                  sync.Once
-	fleetRt                    *cluster.FleetRuntime
-	fleetObsMu                 sync.Mutex
-	fleetPeerObs               map[string]cluster.PeerObservation
-	clusterMu                  sync.Mutex
-	hostIdentity               *cluster.HostIdentity
-	manifestState              *cluster.ClusterManifest
-	autoSyncMu                 sync.Mutex
-	autoSyncRunning            bool
-	autoSyncInFlight           atomic.Bool
-	autoSyncIntervalOverride   time.Duration
-	mediaTicketsMu             sync.Mutex
-	mediaTickets               map[string]mediaTicket
-	fileTicketsMu              sync.Mutex
-	fileTickets                map[string]fileTicket
-	baseMu                     sync.Mutex
-	baseCtx                    context.Context
-	baseCancel                 context.CancelFunc
-	wsWG, bgWG                 sync.WaitGroup
-	sseResetMu                 sync.Mutex
-	sseReset                   chan struct{}
-	sseClosed                  bool
-	sseConns                   map[uint64]*sseDeadlineGuard
-	sseConnSeq                 uint64
-	virtualSupOnce             sync.Once
-	virtualSup                 bool
-	hevcSupportedOverride      *bool
-	v2ViewersMu                sync.Mutex
-	v2Viewers                  map[string]int
-	v2MaxViewers               int
-	v2LocalHooks               *desktopV2LocalHooks
-	nodeVideoMu                sync.Mutex
-	nodeVideoPending           map[string]*nodeVideoRendezvousEntry
-	diagLogsOnce               sync.Once
-	fallbackDiagLogs           *diaglog.Store
-	meshBridgeMu               sync.Mutex
-	meshBridgeClosed           bool
-	meshBridge                 *DesktopMeshBridge
-	peerMeshMu                 sync.Mutex
-	peerMeshEndpoints          map[string]peerMeshEndpoint
-	lastMeshSync               *MeshSyncSnapshot
-	meshOnboard                meshOnboardingState
-	intranetOnce               sync.Once
-	intranetScanner            *intranet.Scanner
-	intranetSessions           *intranet.SessionManager
-	intranetForwards           *intranet.ForwardManager
-	intranetMesh               *intranet.MeshServer
-	startedAt                  time.Time
-	healthNowFn                func() time.Time
-	healthHarnessesFn          func(context.Context) []hub.HarnessInfo
-	botMsgHTTPMu               sync.RWMutex
-	botMsgHTTPCache            map[botMsgHTTPCacheKey]botMsgHTTPCacheEntry
+	hub                                                 *hub.Hub
+	cfgMu                                               sync.RWMutex
+	cfg                                                 config.HTTPConfig
+	srv                                                 *http.Server
+	schedMu                                             sync.RWMutex
+	sched                                               RoutineScheduler
+	updaterMu                                           sync.RWMutex
+	updater                                             *update.Manager
+	bundleSem                                           chan struct{}
+	peerAutoUpdateIdleOverride                          time.Duration
+	tailcat                                             tailcatServe
+	tailscale                                           tailscaleServe
+	meshHTTP                                            meshHTTPServe
+	nodesOnce                                           sync.Once
+	fallbackNodes                                       *node.Registry
+	deskCoordOnce                                       sync.Once
+	fallbackDesk                                        *desktop.Coordinator
+	deskPoolOnce                                        sync.Once
+	fallbackEngineMu                                    sync.Mutex
+	fallbackEngine                                      *desktop.EnginePool
+	syncOnce                                            sync.Once
+	syncSvc                                             *syncer.Syncer
+	gitHandlerOnce                                      sync.Once
+	gitHandler                                          *project.SmartHTTPHandler
+	fleetOnce                                           sync.Once
+	fleetRt                                             *cluster.FleetRuntime
+	fleetObsMu                                          sync.Mutex
+	fleetPeerObs                                        map[string]cluster.PeerObservation
+	clusterMu                                           sync.Mutex
+	hostIdentity                                        *cluster.HostIdentity
+	manifestState                                       *cluster.ClusterManifest
+	autoSyncMu                                          sync.Mutex
+	autoSyncRunning                                     bool
+	autoSyncInFlight                                    atomic.Bool
+	autoSyncIntervalOverride                            time.Duration
+	fastSyncMu                                          sync.Mutex
+	fastSyncTimer                                       *time.Timer
+	fastSyncRunning, fastSyncPortable, fastSyncMessages bool
+	fastSyncMsgUIDs                                     map[string]struct{}
+	fastSyncDebounceOverride                            time.Duration
+	meshReplayMu, mediaTicketsMu                        sync.Mutex
+	mediaTickets                                        map[string]mediaTicket
+	fileTicketsMu                                       sync.Mutex
+	fileTickets                                         map[string]fileTicket
+	baseMu                                              sync.Mutex
+	baseCtx                                             context.Context
+	baseCancel                                          context.CancelFunc
+	wsWG, bgWG                                          sync.WaitGroup
+	sseResetMu                                          sync.Mutex
+	sseReset                                            chan struct{}
+	sseClosed                                           bool
+	sseConns                                            map[uint64]*sseDeadlineGuard
+	sseConnSeq                                          uint64
+	virtualSupOnce                                      sync.Once
+	virtualSup                                          bool
+	hevcSupportedOverride                               *bool
+	v2ViewersMu                                         sync.Mutex
+	v2Viewers                                           map[string]int
+	v2MaxViewers                                        int
+	v2LocalHooks                                        *desktopV2LocalHooks
+	nodeVideoMu                                         sync.Mutex
+	nodeVideoPending                                    map[string]*nodeVideoRendezvousEntry
+	diagLogsOnce                                        sync.Once
+	fallbackDiagLogs                                    *diaglog.Store
+	meshBridgeMu                                        sync.Mutex
+	meshBridgeClosed                                    bool
+	meshBridge                                          *DesktopMeshBridge
+	peerMeshMu                                          sync.Mutex
+	peerMeshEndpoints                                   map[string]peerMeshEndpoint
+	lastMeshSync                                        *MeshSyncSnapshot
+	meshOnboard                                         meshOnboardingState
+	intranetOnce                                        sync.Once
+	intranetScanner                                     *intranet.Scanner
+	intranetSessions                                    *intranet.SessionManager
+	intranetForwards                                    *intranet.ForwardManager
+	intranetMesh                                        *intranet.MeshServer
+	startedAt                                           time.Time
+	healthNowFn                                         func() time.Time
+	healthHarnessesFn                                   func(context.Context) []hub.HarnessInfo
+	botMsgHTTPMu                                        sync.RWMutex
+	botMsgHTTPCache                                     map[botMsgHTTPCacheKey]botMsgHTTPCacheEntry
 }
 type botMsgHTTPCacheKey struct {
 	botID string
@@ -551,6 +556,8 @@ func NewHTTPServer(h *hub.Hub, cfg config.HTTPConfig) *HTTPServer {
 	s.srv = &http.Server{Addr: fmt.Sprintf("%s:%d", cfg.Host, cfg.Port), Handler: s.guard(withGzip(mux)), ReadHeaderTimeout: 10 * time.Second, BaseContext: func(net.Listener) context.Context { return s.serverBaseContext() }}
 	if h != nil {
 		h.SetStandbyMirrorSyncFunc(s.syncStandbyProjectMirrors)
+		h.SetOnLocalSyncChange(s.scheduleFastPeerSync)
+		h.SetOnMeshEventSync(s.onPassiveMeshEventSync)
 		h.SyncPortableMetaSnapshot()
 		h.SetMeshRevocationChecker(s.isMeshPeerRevoked)
 		h.OnMeshReady(s.attachDesktopMeshBridge)
@@ -691,6 +698,11 @@ func (s *HTTPServer) closeAllSSE(permanent bool) {
 	}
 }
 func (s *HTTPServer) Shutdown(ctx context.Context) error {
+	s.stopFastPeerSync()
+	if s.hub != nil {
+		s.hub.SetOnLocalSyncChange(nil)
+		s.hub.SetOnMeshEventSync(nil)
+	}
 	s.stopLANDiscoveryAdvertiser()
 	s.closeDesktopMeshBridge()
 	s.closeIntranet()

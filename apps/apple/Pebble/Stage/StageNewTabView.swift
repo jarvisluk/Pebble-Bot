@@ -90,10 +90,8 @@ struct StageNewTabView: View {
         .controlSize(platformControlSize)
     }
     @ViewBuilder private func manualPortAndPathFields(curTarget: String, curDeviceName: String) -> some View {
-        TextField(hub.t("stagePortInputPh"), text: $manualPort).monoInput().textFieldStyle(.plain).frame(width: 84).padding(.horizontal, 8).padding(.vertical, 6).background(inWideStage ? p.card : p.s1, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .onSubmit { submitManualBrowser(curTarget: curTarget, curDeviceName: curDeviceName) }
-        TextField(hub.t("stagePathInputPh"), text: $manualPath).monoInput().textFieldStyle(.plain).padding(.horizontal, 8).padding(.vertical, 6).background(inWideStage ? p.card : p.s1, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .onSubmit { submitManualBrowser(curTarget: curTarget, curDeviceName: curDeviceName) }
+        TextField(hub.t("stagePortInputPh"), text: $manualPort).monoInput().textFieldStyle(.plain).frame(width: 84).padding(.horizontal, 8).padding(.vertical, 6).background(inWideStage ? p.card : p.s1, in: RoundedRectangle(cornerRadius: 8, style: .continuous)).onSubmit { submitManualBrowser(curTarget: curTarget, curDeviceName: curDeviceName) }
+        TextField(hub.t("stagePathInputPh"), text: $manualPath).monoInput().textFieldStyle(.plain).padding(.horizontal, 8).padding(.vertical, 6).background(inWideStage ? p.card : p.s1, in: RoundedRectangle(cornerRadius: 8, style: .continuous)).onSubmit { submitManualBrowser(curTarget: curTarget, curDeviceName: curDeviceName) }
         Button(hub.t("stageOpenPortLabel")) { submitManualBrowser(curTarget: curTarget, curDeviceName: curDeviceName) }.buttonStyle(.borderedProminent).tint(p.accent).hubProminentForeground(disabled: parsedManualPort == nil)
         .controlSize(platformControlSize)
         .disabled(parsedManualPort == nil)
@@ -197,8 +195,7 @@ struct StageNewTabView: View {
                         ForEach(orderedTasks) { task in
                             let vis = taskStatusVisual(task.status, palette: p); let routing = taskRoutingDisplay(for: task.placement, nodes: hub.nodes, hub: hub); let dev = taskDeviceLabel(task.deviceId, nodes: hub.nodes) ?? hub.t("taskDeviceLocal")
                             let meta = [routing?.isSplit == true ? nil : dev, task.harness]
-                                .compactMap { $0 }
-                                .filter { !$0.isEmpty }.joined(separator: " · ")
+                                .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
                             Button { onOpenTask(task) } label: {
                                 HStack(spacing: 12) {
                                     Image(systemName: "terminal").font(AppFont.font(.cardTitle, weight: .medium)).dynamicTypeSize(...DynamicTypeSize.xLarge).foregroundStyle(p.text).frame(width: iconBox, height: iconBox).background(inWideStage ? p.card : p.s1, in: RoundedRectangle(cornerRadius: 10, style: .continuous)).accessibilityHidden(true)

@@ -50,8 +50,7 @@ struct SettingsMemoryTab: View {
         let kindFilterOptions: [(String, String)] = [("", hub.t("memKindAll"))] + MemoryKindConstants.all.map { ($0, localizedMemoryKind($0, hub: hub)) }; let items = mem?.items ?? []
         return Section {
             MemoryStatusFilterBar(selection: memStatusFilter, statuses: Self.statusFilters, candidateCount: candidateCount) { next in memStatusFilter = next; editingId = nil; Task { await loadMem(memQuery, status: next) } }; HubSegmentedPicker(selection: Binding(get: { memScope }, set: { next in memScope = next; editingId = nil; Task { await loadMem(memQuery, scope: next) } }), options: [("global", hub.t("memScopeGlobal")), ("all", hub.t("memScopeAll"))]); HubMenuPicker(title: hub.t("memType"), selection: Binding(get: { memFilterKind }, set: { next in memFilterKind = next; Task { await loadMem(memQuery, kind: next) } }), options: kindFilterOptions)
-            HubSearchBar(text: $memQuery, placeholder: hub.t(effectiveSemantic?.active == true ? "searchSemanticMemPh" : "searchGlobalMemPh"))
-            .onSubmit { Task { await loadMem(memQuery) } }
+            HubSearchBar(text: $memQuery, placeholder: hub.t(effectiveSemantic?.active == true ? "searchSemanticMemPh" : "searchGlobalMemPh")).onSubmit { Task { await loadMem(memQuery) } }
             if memLoading && mem == nil {
                 ProgressView().controlSize(platformInlineProgressControlSize)
             } else if mem?.available == false { let detail = (mem?.error ?? "").trimmingCharacters(in: .whitespacesAndNewlines); Text(detail.isEmpty ? hub.t("memUnavailable") : "\(hub.t("memUnavailable")): \(detail)").foregroundStyle(p.danger) } else if items.isEmpty { Text(hub.t(memStatusFilter == "active" && memQuery.isEmpty && memFilterKind.isEmpty ? "noGlobalMem" : "memNoItems")).foregroundStyle(.secondary) } else {

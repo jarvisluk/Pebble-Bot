@@ -110,12 +110,7 @@ private struct IOSComposerModelTriggerButtonStyle: ButtonStyle {
 }
 private struct IOSComposerInlineSendButtonStyle: ButtonStyle {
     @Environment(\.palette) private var p; @Environment(\.isEnabled) private var isEnabled; var accent: Color
-    func makeBody(configuration: Configuration) -> some View {
-        let fg: Color = isEnabled ? contrastText(colorToHex(accent) ?? "#171717") : p.mute; let bg: Color = isEnabled ? (configuration.isPressed ? accent.opacity(0.82) : accent) : p.s2
-        let base = configuration.label
-            .frame(width: composerInlineActionSize, height: composerInlineActionSize).foregroundStyle(fg)
-        Group { if #available(iOS 26.0, *) { if isEnabled { base.glassEffect(.regular.tint(bg).interactive(), in: Circle()) } else { base.background(Circle().fill(p.s2)) } } else { base.background(Circle().fill(bg)) } }.frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget).contentShape(Rectangle())
-    }
+    func makeBody(configuration: Configuration) -> some View { let fg: Color = isEnabled ? contrastText(colorToHex(accent) ?? "#171717") : p.mute; let bg: Color = isEnabled ? (configuration.isPressed ? accent.opacity(0.82) : accent) : p.s2; let base = configuration.label; .frame(width: composerInlineActionSize, height: composerInlineActionSize).foregroundStyle(fg); Group { if #available(iOS 26.0, *) { if isEnabled { base.glassEffect(.regular.tint(bg).interactive(), in: Circle()) } else { base.background(Circle().fill(p.s2)) } } else { base.background(Circle().fill(bg)) } }.frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget).contentShape(Rectangle()) }
 }
 private struct IOSComposerCircleButtonStyle: ButtonStyle {
     @Environment(\.palette) private var p; var onCard: Bool = false; func makeBody(configuration: Configuration) -> some View { let styled = configuration.label; .foregroundStyle(p.text).frame(width: composerControlHeight, height: composerControlHeight).contentShape(Circle()).opacity(configuration.isPressed ? 0.82 : 1); if #available(iOS 26.0, *) { styled.glassEffect(.regular.interactive(), in: Circle()) } else { styled; .background(onCard ? AnyShapeStyle(p.s1) : AnyShapeStyle(.regularMaterial), in: Circle()).overlay(Circle().stroke(p.s2, lineWidth: 0.5)) } }

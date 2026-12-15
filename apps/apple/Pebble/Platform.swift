@@ -28,7 +28,12 @@ extension Image {
 }
 enum AppFont {
     enum Role {
-        case caption; case secondary; case body; case cardTitle; case title; case hero
+        case caption
+        case secondary
+        case body
+        case cardTitle
+        case title
+        case hero
     }
     #if os(macOS)
     static let caption: CGFloat = 11; static let secondary: CGFloat = 12; static let body: CGFloat = 13; static let cardTitle: CGFloat = 13; static let title: CGFloat = 15
@@ -39,13 +44,23 @@ enum AppFont {
     #endif
     static func pointSize(for role: Role) -> CGFloat {
         switch role {
-        case .caption: return caption; case .secondary: return secondary; case .body: return body; case .cardTitle: return cardTitle; case .title: return title; case .hero: return hero
+        case .caption: return caption
+        case .secondary: return secondary
+        case .body: return body
+        case .cardTitle: return cardTitle
+        case .title: return title
+        case .hero: return hero
         }
     }
     #if !os(macOS)
     static func textStyle(for role: Role) -> Font.TextStyle {
         switch role {
-        case .caption: return .caption; case .secondary: return .subheadline; case .body: return .body; case .cardTitle: return .headline; case .title: return .title3; case .hero: return .title2
+        case .caption: return .caption
+        case .secondary: return .subheadline
+        case .body: return .body
+        case .cardTitle: return .headline
+        case .title: return .title3
+        case .hero: return .title2
         }
     }
     #endif
@@ -66,15 +81,27 @@ enum AppFont {
     #if canImport(UIKit)
     static func uiTextStyle(for role: Role) -> UIFont.TextStyle {
         switch role {
-        case .caption: return .caption1; case .secondary: return .subheadline; case .body: return .body; case .cardTitle: return .headline; case .title: return .title3; case .hero: return .title2
+        case .caption: return .caption1
+        case .secondary: return .subheadline
+        case .body: return .body
+        case .cardTitle: return .headline
+        case .title: return .title3
+        case .hero: return .title2
         }
     }
     static func platformFont(_ role: Role, weight: UIFont.Weight = .regular, for dynamicTypeSize: DynamicTypeSize? = nil) -> UIFont {
-        let base = UIFont.systemFont(ofSize: pointSize(for: role), weight: weight); let metrics = UIFontMetrics(forTextStyle: uiTextStyle(for: role)); if let dynamicTypeSize { let traits = UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(dynamicTypeSize)); return metrics.scaledFont(for: base, compatibleWith: traits) }; return metrics.scaledFont(for: base)
+        let base = UIFont.systemFont(ofSize: pointSize(for: role), weight: weight); let metrics = UIFontMetrics(forTextStyle: uiTextStyle(for: role))
+        if let dynamicTypeSize { let traits = UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(dynamicTypeSize)); return metrics.scaledFont(for: base, compatibleWith: traits) }
+        return metrics.scaledFont(for: base)
+    }
+    static func platformMonospacedFont(_ role: Role, weight: UIFont.Weight = .regular, for dynamicTypeSize: DynamicTypeSize? = nil) -> UIFont {
+        let base = UIFont.monospacedSystemFont(ofSize: pointSize(for: role), weight: weight); let metrics = UIFontMetrics(forTextStyle: uiTextStyle(for: role))
+        if let dynamicTypeSize { let traits = UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(dynamicTypeSize)); return metrics.scaledFont(for: base, compatibleWith: traits) }
+        return metrics.scaledFont(for: base)
     }
     static func scaledPointSize(_ role: Role, for dynamicTypeSize: DynamicTypeSize) -> CGFloat { let traits = UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(dynamicTypeSize)); return UIFontMetrics(forTextStyle: uiTextStyle(for: role)).scaledValue(for: pointSize(for: role), compatibleWith: traits) }
     #elseif canImport(AppKit)
-    static func platformFont(_ role: Role, weight: NSFont.Weight = .regular, for _: DynamicTypeSize? = nil) -> NSFont { NSFont.systemFont(ofSize: pointSize(for: role), weight: weight) }
+    static func platformFont(_ role: Role, weight: NSFont.Weight = .regular, for _: DynamicTypeSize? = nil) -> NSFont { NSFont.systemFont(ofSize: pointSize(for: role), weight: weight) }; static func platformMonospacedFont(_ role: Role, weight: NSFont.Weight = .regular, for _: DynamicTypeSize? = nil) -> NSFont { NSFont.monospacedSystemFont(ofSize: pointSize(for: role), weight: weight) }
     static func scaledPointSize(_ role: Role, for _: DynamicTypeSize) -> CGFloat { pointSize(for: role) }
     #endif
 }
@@ -101,7 +128,8 @@ func copyToClipboard(_ s: String) {
     #if canImport(UIKit)
     UIPasteboard.general.string = s
     #elseif canImport(AppKit)
-    let pb = NSPasteboard.general; pb.clearContents()
+    let pb = NSPasteboard.general
+    pb.clearContents()
     pb.setString(s, forType: .string)
     #endif
 }
@@ -184,7 +212,12 @@ func openSystemSettingsURL(_ url: URL) {
     #endif
 }
 func decodePlatformImageSync(from data: Data, maxPixelSize: Int? = nil) -> PlatformImage? {
-    guard !data.isEmpty else { return nil }; guard let src = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }; var opts: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true, kCGImageSourceShouldCacheImmediately: true]; if let maxPixelSize, maxPixelSize > 0 { opts[kCGImageSourceThumbnailMaxPixelSize] = maxPixelSize } else if let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any], let w = props[kCGImagePropertyPixelWidth] as? Int, let h = props[kCGImagePropertyPixelHeight] as? Int, max(w, h) > 0 { opts[kCGImageSourceThumbnailMaxPixelSize] = max(w, h) }; let cgImage = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary) ?? CGImageSourceCreateImageAtIndex(src, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
+    guard !data.isEmpty else { return nil }; guard let src = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }; var opts: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true, kCGImageSourceShouldCacheImmediately: true]
+    if let maxPixelSize, maxPixelSize > 0 { opts[kCGImageSourceThumbnailMaxPixelSize] = maxPixelSize } else if let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any],
+              let w = props[kCGImagePropertyPixelWidth] as? Int,
+              let h = props[kCGImagePropertyPixelHeight] as? Int,
+              max(w, h) > 0 { opts[kCGImageSourceThumbnailMaxPixelSize] = max(w, h) }
+    let cgImage = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary) ?? CGImageSourceCreateImageAtIndex(src, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
     guard let cgImage else { return nil }
     #if canImport(UIKit)
     return UIImage(cgImage: cgImage)
@@ -214,7 +247,8 @@ enum AuthMediaImageCache {
         cache.setObject(image, forKey: key as NSString, cost: cost)
     }
 }
-private struct HubCompactKey: EnvironmentKey { static let defaultValue = false }; private struct HubWindowVisibleKey: EnvironmentKey { static let defaultValue = true }
+private struct HubCompactKey: EnvironmentKey { static let defaultValue = false }
+private struct HubWindowVisibleKey: EnvironmentKey { static let defaultValue = true }
 extension EnvironmentValues {
     var hubCompact: Bool {
         get { self[HubCompactKey.self] }
@@ -336,29 +370,58 @@ var platformNotificationSectionTitleKey: String {
     #endif
 }
 func normalizeShortGitCommit(_ raw: String?) -> String {
-    let s = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines); if s.isEmpty || s == "unknown" || s.hasPrefix("$(") { return "" }; return String(s.prefix(8))
+    let s = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    if s.isEmpty || s == "unknown" || s.hasPrefix("$(") { return "" }
+    return String(s.prefix(8))
 }
 func formatVersionWithCommit(_ version: String?, commit: String?) -> String {
     let ver = (version ?? "").trimmingCharacters(in: .whitespacesAndNewlines); guard !ver.isEmpty else { return "—" }; let sha = normalizeShortGitCommit(commit); return sha.isEmpty ? ver : "\(ver) (\(sha))"
 }
 var platformAppVersionString: String {
-    let info = Bundle.main.infoDictionary; let ver = (info?["CFBundleShortVersionString"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""; let build = (info?["CFBundleVersion"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""; let sha = normalizeShortGitCommit(info?["PebbleGitCommit"] as? String); if ver.isEmpty { return "1.0.0" }; var meta: [String] = []; if !build.isEmpty && build != ver { meta.append(build) }; if !sha.isEmpty { meta.append(sha) }; if !meta.isEmpty { return "\(ver) (\(meta.joined(separator: " · ")))" }; return ver
+    let info = Bundle.main.infoDictionary; let ver = (info?["CFBundleShortVersionString"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""; let build = (info?["CFBundleVersion"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""; let sha = normalizeShortGitCommit(info?["PebbleGitCommit"] as? String)
+    if ver.isEmpty { return "1.0.0" }
+    var meta: [String] = []
+    if !build.isEmpty && build != ver { meta.append(build) }
+    if !sha.isEmpty { meta.append(sha) }
+    if !meta.isEmpty { return "\(ver) (\(meta.joined(separator: " · ")))" }
+    return ver
 }
 var platformCurrentShortVersion: String { let info = Bundle.main.infoDictionary; let ver = (info?["CFBundleShortVersionString"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""; return ver.isEmpty ? "0.1.0" : ver }
 func isSemVerNewer(_ candidate: String, than current: String) -> Bool {
     func parse(_ raw: String) -> (Int, Int, Int, [String])? {
-        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines); if s.hasPrefix("v") || s.hasPrefix("V") { s.removeFirst() }; if s.isEmpty { return nil }; if let plus = s.firstIndex(of: "+") { s = String(s[..<plus]) }; let core: String; let pre: [String]
+        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if s.hasPrefix("v") || s.hasPrefix("V") { s.removeFirst() }
+        if s.isEmpty { return nil }
+        if let plus = s.firstIndex(of: "+") { s = String(s[..<plus]) }
+        let core: String; let pre: [String]
         if let dash = s.firstIndex(of: "-") {
-            core = String(s[..<dash]); let p = String(s[s.index(after: dash)...]); if p.isEmpty { return nil }; pre = p.split(separator: ".", omittingEmptySubsequences: false).map(String.init)
+            core = String(s[..<dash]); let p = String(s[s.index(after: dash)...])
+            if p.isEmpty { return nil }
+            pre = p.split(separator: ".", omittingEmptySubsequences: false).map(String.init)
             if pre.contains(where: { $0.isEmpty }) { return nil }
         } else { core = s; pre = [] }
-        let nums = core.split(separator: ".", omittingEmptySubsequences: false); guard nums.count == 3, let maj = Int(nums[0]), let min = Int(nums[1]), let pat = Int(nums[2]), maj >= 0, min >= 0, pat >= 0 else { return nil }; return (maj, min, pat, pre)
+        let nums = core.split(separator: ".", omittingEmptySubsequences: false)
+        guard nums.count == 3,
+              let maj = Int(nums[0]), let min = Int(nums[1]), let pat = Int(nums[2]),
+              maj >= 0, min >= 0, pat >= 0 else { return nil }
+        return (maj, min, pat, pre)
     }
-    guard let a = parse(candidate), let b = parse(current) else { return false }; if a.0 != b.0 { return a.0 > b.0 }; if a.1 != b.1 { return a.1 > b.1 }; if a.2 != b.2 { return a.2 > b.2 }; if a.3.isEmpty && b.3.isEmpty { return false }; if a.3.isEmpty != b.3.isEmpty { return a.3.isEmpty }; let limit = min(a.3.count, b.3.count)
+    guard let a = parse(candidate), let b = parse(current) else { return false }
+    if a.0 != b.0 { return a.0 > b.0 }
+    if a.1 != b.1 { return a.1 > b.1 }
+    if a.2 != b.2 { return a.2 > b.2 }
+    if a.3.isEmpty && b.3.isEmpty { return false }
+    if a.3.isEmpty != b.3.isEmpty { return a.3.isEmpty }
+    let limit = min(a.3.count, b.3.count)
     for i in 0..<limit {
-        let ai = a.3[i], bi = b.3[i]; if ai == bi { continue }; let an = Int(ai), bn = Int(bi)
+        let ai = a.3[i], bi = b.3[i]
+        if ai == bi { continue }
+        let an = Int(ai), bn = Int(bi)
         switch (an, bn) {
-        case let (x?, y?): return x > y; case (_?, nil): return false; case (nil, _?): return true; default: return ai > bi
+        case let (x?, y?): return x > y
+        case (_?, nil): return false
+        case (nil, _?): return true
+        default: return ai > bi
         }
     }
     return a.3.count > b.3.count
@@ -367,7 +430,11 @@ func isSemVerNewer(_ candidate: String, than current: String) -> Bool {
     #if os(macOS)
     guard hub.managedMode else { return nil }; let label = hub.t("macModeLocalTag")
     switch hub.connState {
-    case .connecting: return "\(label) · \(hub.t("connectingShort"))"; case .unauthorized: return "\(label) · \(hub.t("needsToken"))"; case .error: return "\(label) · \(hub.t("connLost"))"; case .connected: return hub.online ? label : "\(label) · \(hub.t("reconnecting"))"; case .idle: return hub.t("disconnected")
+    case .connecting: return "\(label) · \(hub.t("connectingShort"))"
+    case .unauthorized: return "\(label) · \(hub.t("needsToken"))"
+    case .error: return "\(label) · \(hub.t("connLost"))"
+    case .connected: return hub.online ? label : "\(label) · \(hub.t("reconnecting"))"
+    case .idle: return hub.t("disconnected")
     }
     #else
     return nil
@@ -386,7 +453,9 @@ struct PlatformNotificationExtrasRows: View {
     }
     private func pushModeLabel(_ mode: String) -> String {
         switch mode {
-        case "direct": return hub.t("pushModeDirect"); case "relay": return hub.t("pushModeRelay"); default: return hub.t("pushModeDisabled")
+        case "direct": return hub.t("pushModeDirect")
+        case "relay": return hub.t("pushModeRelay")
+        default: return hub.t("pushModeDisabled")
         }
     }
 }
@@ -439,7 +508,8 @@ struct PlatformDesktopHostModeSection: View {
 private final class MacSeamlessTitlebarView: NSView {
     weak var appliedWindow: NSWindow?
     override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow(); applyIfNeeded()
+        super.viewDidMoveToWindow()
+        applyIfNeeded()
     }
     func applyIfNeeded() {
         guard let window, appliedWindow !== window else { return }; appliedWindow = window
@@ -487,15 +557,20 @@ private struct MacTopScrollFadeModifier: ViewModifier {
     }
 }
 private struct MacClearInitialFocusBridge: NSViewRepresentable {
-    final class Coordinator { var didClear = false }; func makeCoordinator() -> Coordinator { Coordinator() }
+    final class Coordinator { var didClear = false }
+    func makeCoordinator() -> Coordinator { Coordinator() }
     func makeNSView(context: Context) -> NSView {
-        let view = NSView(); scheduleClear(for: view, coordinator: context.coordinator); return view
+        let view = NSView()
+        scheduleClear(for: view, coordinator: context.coordinator)
+        return view
     }
     func updateNSView(_ nsView: NSView, context: Context) { scheduleClear(for: nsView, coordinator: context.coordinator) }
     private func scheduleClear(for view: NSView, coordinator: Coordinator) {
         guard !coordinator.didClear else { return }
         DispatchQueue.main.async { [weak view] in
-            guard let window = view?.window, !coordinator.didClear else { return }; coordinator.didClear = true; window.makeFirstResponder(nil); DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak window] in window?.makeFirstResponder(nil) }
+            guard let window = view?.window, !coordinator.didClear else { return }; coordinator.didClear = true
+            window.makeFirstResponder(nil)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak window] in window?.makeFirstResponder(nil) }
         }
     }
 }
@@ -505,20 +580,31 @@ private final class MacWindowObserverView: NSView {
     private var tokens: [NSObjectProtocol] = []
     deinit { removeObservers() }
     override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow(); bindWindow(window); DispatchQueue.main.async { [weak self] in self?.evaluateVisibility() }
+        super.viewDidMoveToWindow()
+        bindWindow(window)
+        DispatchQueue.main.async { [weak self] in self?.evaluateVisibility() }
     }
     private func removeObservers() {
-        let nc = NotificationCenter.default; for t in tokens { nc.removeObserver(t) }; tokens.removeAll(); observedWindow = nil
+        let nc = NotificationCenter.default
+        for t in tokens { nc.removeObserver(t) }
+        tokens.removeAll()
+        observedWindow = nil
     }
     private func bindWindow(_ win: NSWindow?) {
-        guard win !== observedWindow || tokens.isEmpty else { return }; removeObservers(); observedWindow = win; let nc = NotificationCenter.default; tokens.append(nc.addObserver(forName: NSApplication.didHideNotification, object: NSApp, queue: .main) { [weak self] _ in self?.evaluateVisibility() }); tokens.append(nc.addObserver(forName: NSApplication.didUnhideNotification, object: NSApp, queue: .main) { [weak self] _ in self?.evaluateVisibility() }); guard let win else { return }; let names: [Notification.Name] = [NSWindow.didChangeOcclusionStateNotification, NSWindow.didMiniaturizeNotification, NSWindow.didDeminiaturizeNotification]
+        guard win !== observedWindow || tokens.isEmpty else { return }
+        removeObservers()
+        observedWindow = win; let nc = NotificationCenter.default
+        tokens.append(nc.addObserver(forName: NSApplication.didHideNotification, object: NSApp, queue: .main) { [weak self] _ in self?.evaluateVisibility() })
+        tokens.append(nc.addObserver(forName: NSApplication.didUnhideNotification, object: NSApp, queue: .main) { [weak self] _ in self?.evaluateVisibility() })
+        guard let win else { return }; let names: [Notification.Name] = [NSWindow.didChangeOcclusionStateNotification, NSWindow.didMiniaturizeNotification, NSWindow.didDeminiaturizeNotification]
         for name in names {
             tokens.append(nc.addObserver(forName: name, object: win, queue: .main) { [weak self] _ in self?.evaluateVisibility() })
         }
         tokens.append(nc.addObserver(forName: NSWindow.willCloseNotification, object: win, queue: .main) { [weak self] _ in self?.onVisibilityChange?(false) })
     }
     func evaluateVisibility() {
-        guard let win = window else { return }; let isVisible = !(NSApp?.isHidden ?? false) && win.isVisible && !win.isMiniaturized && win.occlusionState.contains(.visible); onVisibilityChange?(isVisible)
+        guard let win = window else { return }; let isVisible = !(NSApp?.isHidden ?? false) && win.isVisible && !win.isMiniaturized && win.occlusionState.contains(.visible)
+        onVisibilityChange?(isVisible)
     }
 }
 private struct MacWindowVisibilityBridge: NSViewRepresentable {
@@ -599,7 +685,10 @@ struct HubLeadingToolbarSpacer: ToolbarContent {
     }
 }
 struct HubSidebarStageToolbar<Back: View, Switcher: View, Toggle: View>: ToolbarContent {
-    var visible: Bool; var hasSwitcher: Bool; @ViewBuilder var back: () -> Back; @ViewBuilder var switcher: () -> Switcher; @ViewBuilder var toggle: () -> Toggle
+    var visible: Bool; var hasSwitcher: Bool
+    @ViewBuilder var back: () -> Back
+    @ViewBuilder var switcher: () -> Switcher
+    @ViewBuilder var toggle: () -> Toggle
     var body: some ToolbarContent {
         if visible {
             #if os(iOS)
@@ -622,21 +711,37 @@ struct HubSidebarStageToolbar<Back: View, Switcher: View, Toggle: View>: Toolbar
     }
 }
 struct HubSplitLeadingToolbar<First: View, Second: View, Third: View>: ToolbarContent {
-    @ViewBuilder var first: () -> First; @ViewBuilder var second: () -> Second; @ViewBuilder var third: () -> Third
+    @ViewBuilder var first: () -> First
+    @ViewBuilder var second: () -> Second
+    @ViewBuilder var third: () -> Third
     init(@ViewBuilder first: @escaping () -> First, @ViewBuilder second: @escaping () -> Second, @ViewBuilder third: @escaping () -> Third) { self.first = first; self.second = second; self.third = third }
     init(@ViewBuilder first: @escaping () -> First, @ViewBuilder second: @escaping () -> Second) where Third == EmptyView {
         self.first = first; self.second = second; self.third = { EmptyView() }
     }
     var body: some ToolbarContent {
         #if os(iOS)
-        ToolbarItem(placement: .topBarLeading) { first() }; if #available(iOS 26.0, *) { ToolbarSpacer(.fixed, placement: .topBarLeading) }; ToolbarItem(placement: .topBarLeading) { second() }
+        ToolbarItem(placement: .topBarLeading) { first() }
+        if #available(iOS 26.0, *) { ToolbarSpacer(.fixed, placement: .topBarLeading) }
+        ToolbarItem(placement: .topBarLeading) { second() }
         if Third.self != EmptyView.self {
-            if #available(iOS 26.0, *) { ToolbarSpacer(.fixed, placement: .topBarLeading) }; ToolbarItem(placement: .topBarLeading) { third() }
+            if #available(iOS 26.0, *) { ToolbarSpacer(.fixed, placement: .topBarLeading) }
+            ToolbarItem(placement: .topBarLeading) { third() }
         }
         #elseif os(macOS)
-        ToolbarItem(placement: .navigation) { first() }; if #available(macOS 26.0, *) { ToolbarSpacer(.fixed, placement: .navigation) }; ToolbarItem(placement: .navigation) { second() }
-        if Third.self != EmptyView.self {
-            if #available(macOS 26.0, *) { ToolbarSpacer(.fixed, placement: .navigation) }; ToolbarItem(placement: .navigation) { third() }
+        if #available(macOS 26.0, *) {
+            ToolbarItem(placement: .navigation) {
+                HStack(spacing: 8) {
+                    first().buttonStyle(.glass).buttonBorderShape(.circle)
+                    second().menuStyle(.borderlessButton).padding(.horizontal, 6).frame(height: 28).glassEffect(.regular.interactive(), in: Capsule())
+                    if Third.self != EmptyView.self { third().buttonStyle(.glass).buttonBorderShape(.circle) }
+                }
+            }.sharedBackgroundVisibility(.hidden)
+        } else {
+            ToolbarItem(placement: .navigation) { first() }
+            ToolbarItem(placement: .navigation) { second() }
+            if Third.self != EmptyView.self {
+                ToolbarItem(placement: .navigation) { third() }
+            }
         }
         #endif
     }
@@ -656,19 +761,21 @@ extension ToolbarContent {
 struct HubToolbarImageMenu<MenuContent: View>: View {
     let title: String
     let image: PlatformImage?
-    let fallbackSystemImage: String; let helpText: String; @ViewBuilder var content: () -> MenuContent
+    let fallbackSystemImage: String; let helpText: String
+    @ViewBuilder var content: () -> MenuContent
     var body: some View {
         #if os(macOS)
         Menu { content() } label: {
             Label { Text(title) } icon: {
                 if let image { Image(platform: image).renderingMode(.original) } else { Image(systemName: fallbackSystemImage) }
             }.labelStyle(.iconOnly)
-        }.menuIndicator(.hidden).help("\(helpText): \(title)").accessibilityLabel(helpText).accessibilityValue(title)
+        }.menuIndicator(.visible).help("\(helpText): \(title)").accessibilityLabel(helpText).accessibilityValue(title)
         #else
         Menu { content() } label: {
-            Label { Text(title) } icon: {
+            HStack(spacing: 3) {
                 if let image { Image(platform: image).renderingMode(.original) } else { Image(systemName: fallbackSystemImage) }
-            }.labelStyle(.iconOnly)
+                Image(systemName: "chevron.down").font(AppFont.font(.caption, weight: .semibold)).dynamicTypeSize(...DynamicTypeSize.large).foregroundStyle(.secondary)
+            }
         }.accessibilityLabel(helpText).accessibilityValue(title)
         #endif
     }
@@ -932,13 +1039,18 @@ private final class MacWindowFullscreenObserverView: NSView {
     private var desiredFullScreen: Bool?
     private var transitionFallbackWork: DispatchWorkItem?
     deinit {
-        transitionFallbackWork?.cancel(); removeObservers()
+        transitionFallbackWork?.cancel()
+        removeObservers()
     }
     override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow(); bindWindow(window); bindController(); let current = isWindowFullScreen
+        super.viewDidMoveToWindow()
+        bindWindow(window)
+        bindController()
+        let current = isWindowFullScreen
         DispatchQueue.main.async { [weak self] in
             MainActor.assumeIsolated {
-                self?.controller?.syncFromWindow(current); self?.reconcileDesiredIfNeeded()
+                self?.controller?.syncFromWindow(current)
+                self?.reconcileDesiredIfNeeded()
             }
         }
     }
@@ -946,25 +1058,34 @@ private final class MacWindowFullscreenObserverView: NSView {
         guard let win = window else { return false }; return win.styleMask.contains(.fullScreen)
     }
     private var effectiveWindowFullScreen: Bool {
-        if isTransitioning { return isEnteringFullScreen }; return isWindowFullScreen
+        if isTransitioning { return isEnteringFullScreen }
+        return isWindowFullScreen
     }
     private func bindController() {
-        guard let controller else { return }; controller.onApply = { [weak self] want in self?.applyDesiredFullScreen(want) }; controller.readWindowFullscreen = { [weak self] in self?.effectiveWindowFullScreen ?? false }; controller.syncFromWindow(isWindowFullScreen)
+        guard let controller else { return }; controller.onApply = { [weak self] want in self?.applyDesiredFullScreen(want) }; controller.readWindowFullscreen = { [weak self] in self?.effectiveWindowFullScreen ?? false }
+        controller.syncFromWindow(isWindowFullScreen)
     }
     private func removeObservers() {
-        let nc = NotificationCenter.default; for t in tokens { nc.removeObserver(t) }; tokens.removeAll(); observedWindow = nil
+        let nc = NotificationCenter.default
+        for t in tokens { nc.removeObserver(t) }
+        tokens.removeAll()
+        observedWindow = nil
     }
     private func scheduleTransitionFallback() {
         transitionFallbackWork?.cancel()
         let item = DispatchWorkItem { [weak self] in
             MainActor.assumeIsolated {
-                guard let self, self.isTransitioning else { return }; self.isTransitioning = false; self.isEnteringFullScreen = false; self.desiredFullScreen = nil; let active = self.isWindowFullScreen; self.controller?.syncFromWindow(active); self.onSystemChange?(active)
+                guard let self, self.isTransitioning else { return }; self.isTransitioning = false; self.isEnteringFullScreen = false; self.desiredFullScreen = nil; let active = self.isWindowFullScreen
+                self.controller?.syncFromWindow(active)
+                self.onSystemChange?(active)
             }
         }
         transitionFallbackWork = item; DispatchQueue.main.asyncAfter(deadline: .now() + 1.5, execute: item)
     }
     private func bindWindow(_ win: NSWindow?) {
-        guard win !== observedWindow || tokens.isEmpty else { return }; removeObservers(); observedWindow = win; guard let win else { return }; let nc = NotificationCenter.default
+        guard win !== observedWindow || tokens.isEmpty else { return }
+        removeObservers()
+        observedWindow = win; guard let win else { return }; let nc = NotificationCenter.default
         tokens.append(nc.addObserver(forName: NSWindow.willEnterFullScreenNotification, object: win, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
@@ -1007,14 +1128,22 @@ private final class MacWindowFullscreenObserverView: NSView {
         })
     }
     private func applyDesiredFullScreen(_ want: Bool) {
-        desiredFullScreen = want; reconcileDesiredIfNeeded()
+        desiredFullScreen = want
+        reconcileDesiredIfNeeded()
     }
     private func reconcileDesiredIfNeeded() {
-        guard let want = desiredFullScreen, let win = window else { return }; if isTransitioning { return }; let current = win.styleMask.contains(.fullScreen)
+        guard let want = desiredFullScreen, let win = window else { return }
+        if isTransitioning { return }
+        let current = win.styleMask.contains(.fullScreen)
         if current == want {
-            desiredFullScreen = nil; controller?.syncFromWindow(current); return
+            desiredFullScreen = nil
+            controller?.syncFromWindow(current)
+            return
         }
-        desiredFullScreen = nil; isTransitioning = true; isEnteringFullScreen = want; scheduleTransitionFallback(); if want && !win.collectionBehavior.contains(.fullScreenPrimary) && !win.collectionBehavior.contains(.fullScreenAuxiliary) { win.collectionBehavior.insert(.fullScreenPrimary) }; win.toggleFullScreen(nil)
+        desiredFullScreen = nil; isTransitioning = true; isEnteringFullScreen = want
+        scheduleTransitionFallback()
+        if want && !win.collectionBehavior.contains(.fullScreenPrimary) && !win.collectionBehavior.contains(.fullScreenAuxiliary) { win.collectionBehavior.insert(.fullScreenPrimary) }
+        win.toggleFullScreen(nil)
     }
 }
 private struct MacWindowFullscreenBridge: NSViewRepresentable {
@@ -1048,7 +1177,8 @@ extension View {
 }
 func normalizeThemePref(_ raw: String?) -> String {
     switch raw {
-    case "light", "dark": return raw!; default: return "system"
+    case "light", "dark": return raw!
+    default: return "system"
     }
 }
 @MainActor @Observable
@@ -1062,7 +1192,8 @@ final class PlatformAppearance {
         systemDark = Self.readSystemDark()
         themeNotificationToken = DistributedNotificationCenter.default().addObserver(forName: Notification.Name("AppleInterfaceThemeChangedNotification"), object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor [weak self] in
-                guard let self else { return }; let dark = Self.readSystemDark(); if self.systemDark != dark { self.systemDark = dark }
+                guard let self else { return }; let dark = Self.readSystemDark()
+                if self.systemDark != dark { self.systemDark = dark }
             }
         }
         installAppObserverIfNeeded()
@@ -1071,55 +1202,67 @@ final class PlatformAppearance {
         guard appearanceObservation == nil, let app = NSApp else { return }
         appearanceObservation = app.observe(\.effectiveAppearance, options: [.new]) { [weak self] app, _ in
             Task { @MainActor [weak self] in
-                guard let self, app.appearance == nil else { return }; let dark = app.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua; if self.systemDark != dark { self.systemDark = dark }
+                guard let self, app.appearance == nil else { return }; let dark = app.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+                if self.systemDark != dark { self.systemDark = dark }
             }
         }
     }
     func applyNativeAppearance(themePref: String) {
-        installAppObserverIfNeeded(); guard let app = NSApp else { return }
+        installAppObserverIfNeeded()
+        guard let app = NSApp else { return }
         let desired: NSAppearance?
         switch normalizeThemePref(themePref) {
-        case "light": desired = NSAppearance(named: .aqua); case "dark": desired = NSAppearance(named: .darkAqua); default: desired = nil
+        case "light": desired = NSAppearance(named: .aqua)
+        case "dark": desired = NSAppearance(named: .darkAqua)
+        default: desired = nil
         }
         if app.appearance?.name != desired?.name { app.appearance = desired }
     }
     func apply(themePref: String) {
         applyNativeAppearance(themePref: themePref)
         if normalizeThemePref(themePref) == "system" {
-            let dark = Self.readSystemDark(); if systemDark != dark { systemDark = dark }
+            let dark = Self.readSystemDark()
+            if systemDark != dark { systemDark = dark }
         }
     }
     func updateSystemDark(_ dark: Bool) {
         if systemDark != dark { systemDark = dark }
     }
     private static func readSystemDark() -> Bool {
-        if let app = NSApp, app.appearance == nil { return app.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua }; return UserDefaults.standard.string(forKey: "AppleInterfaceStyle") == "Dark"
+        if let app = NSApp, app.appearance == nil { return app.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua }
+        return UserDefaults.standard.string(forKey: "AppleInterfaceStyle") == "Dark"
     }
     #elseif os(iOS)
     private init() { systemDark = Self.readSystemDark() }
     func applyNativeAppearance(themePref: String, window: UIWindow? = nil) {
         let style: UIUserInterfaceStyle
         switch normalizeThemePref(themePref) {
-        case "light": style = .light; case "dark": style = .dark; default: style = .unspecified
+        case "light": style = .light
+        case "dark": style = .dark
+        default: style = .unspecified
         }
         if let window, window.overrideUserInterfaceStyle != style { window.overrideUserInterfaceStyle = style }
         for scene in UIApplication.shared.connectedScenes {
-            guard let windowScene = scene as? UIWindowScene else { continue }; for win in windowScene.windows where win.overrideUserInterfaceStyle != style { win.overrideUserInterfaceStyle = style }
+            guard let windowScene = scene as? UIWindowScene else { continue }
+            for win in windowScene.windows where win.overrideUserInterfaceStyle != style { win.overrideUserInterfaceStyle = style }
         }
     }
     func apply(themePref: String) {
         applyNativeAppearance(themePref: themePref)
         if normalizeThemePref(themePref) == "system" {
-            let dark = Self.readSystemDark(); if systemDark != dark { systemDark = dark }
+            let dark = Self.readSystemDark()
+            if systemDark != dark { systemDark = dark }
         }
     }
     func syncSystemDark(from window: UIWindow? = nil) {
-        let dark = Self.readSystemDark(preferredWindow: window); if systemDark != dark { systemDark = dark }
+        let dark = Self.readSystemDark(preferredWindow: window)
+        if systemDark != dark { systemDark = dark }
     }
     private static func readSystemDark(preferredWindow: UIWindow? = nil) -> Bool {
         if let style = preferredWindow?.windowScene?.traitCollection.userInterfaceStyle, style != .unspecified { return style == .dark }
         for scene in UIApplication.shared.connectedScenes {
-            guard let windowScene = scene as? UIWindowScene else { continue }; let style = windowScene.traitCollection.userInterfaceStyle; if style != .unspecified { return style == .dark }
+            guard let windowScene = scene as? UIWindowScene else { continue }; let style = windowScene.traitCollection.userInterfaceStyle
+            if style != .unspecified { return style == .dark }
         }
         return UITraitCollection.current.userInterfaceStyle == .dark
     }
@@ -1130,7 +1273,9 @@ final class PlatformAppearance {
     func resolvedDark(themePref: String, forceDark: Bool = false) -> Bool {
         if forceDark { return true }
         switch normalizeThemePref(themePref) {
-        case "dark": return true; case "light": return false; default: return systemDark
+        case "dark": return true
+        case "light": return false
+        default: return systemDark
         }
     }
 }
@@ -1138,26 +1283,37 @@ final class PlatformAppearance {
 private final class MacThemeObserverView: NSView {
     var themePref: String = "system"; var forceDark: Bool = false
     override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow(); apply(themePref: themePref, forceDark: forceDark); syncSystemDarkIfFollowing()
+        super.viewDidMoveToWindow()
+        apply(themePref: themePref, forceDark: forceDark)
+        syncSystemDarkIfFollowing()
     }
     override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance(); syncSystemDarkIfFollowing()
+        super.viewDidChangeEffectiveAppearance()
+        syncSystemDarkIfFollowing()
     }
     func apply(themePref: String, forceDark: Bool) {
-        self.themePref = themePref; self.forceDark = forceDark; PlatformAppearance.shared.applyNativeAppearance(themePref: themePref)
+        self.themePref = themePref; self.forceDark = forceDark
+        PlatformAppearance.shared.applyNativeAppearance(themePref: themePref)
         if let win = window {
-            let desired: NSAppearance? = forceDark ? NSAppearance(named: .darkAqua) : nil; if win.appearance?.name != desired?.name { win.appearance = desired }
+            let desired: NSAppearance? = forceDark ? NSAppearance(named: .darkAqua) : nil
+            if win.appearance?.name != desired?.name { win.appearance = desired }
         }
         syncSystemDarkIfFollowing()
     }
     private func syncSystemDarkIfFollowing() {
-        guard !forceDark, normalizeThemePref(themePref) == "system", NSApp?.appearance == nil, window?.appearance == nil else { return }; let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua; DispatchQueue.main.async { PlatformAppearance.shared.updateSystemDark(dark) }
+        guard !forceDark,
+              normalizeThemePref(themePref) == "system",
+              NSApp?.appearance == nil,
+              window?.appearance == nil else { return }
+        let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua; DispatchQueue.main.async { PlatformAppearance.shared.updateSystemDark(dark) }
     }
 }
 private struct MacThemeObserverBridge: NSViewRepresentable {
     var themePref: String; var forceDark: Bool
     func makeNSView(context: Context) -> MacThemeObserverView {
-        let view = MacThemeObserverView(); view.apply(themePref: themePref, forceDark: forceDark); return view
+        let view = MacThemeObserverView()
+        view.apply(themePref: themePref, forceDark: forceDark)
+        return view
     }
     func updateNSView(_ nsView: MacThemeObserverView, context: Context) { nsView.apply(themePref: themePref, forceDark: forceDark) }
 }
@@ -1166,23 +1322,29 @@ private final class IOSThemeObserverView: UIView {
     var themePref: String = "system"
     private var traitRegistration: (any UITraitChangeRegistration)?
     override init(frame: CGRect) {
-        super.init(frame: frame); isHidden = true; isUserInteractionEnabled = false
+        super.init(frame: frame)
+        isHidden = true; isUserInteractionEnabled = false
         traitRegistration = registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (view: IOSThemeObserverView, _) in
             DispatchQueue.main.async { [weak view] in PlatformAppearance.shared.syncSystemDark(from: view?.window) }
         }
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     override func didMoveToWindow() {
-        super.didMoveToWindow(); PlatformAppearance.shared.applyNativeAppearance(themePref: themePref, window: window); DispatchQueue.main.async { [weak self] in PlatformAppearance.shared.syncSystemDark(from: self?.window) }
+        super.didMoveToWindow()
+        PlatformAppearance.shared.applyNativeAppearance(themePref: themePref, window: window)
+        DispatchQueue.main.async { [weak self] in PlatformAppearance.shared.syncSystemDark(from: self?.window) }
     }
     func apply(themePref: String) {
-        self.themePref = themePref; PlatformAppearance.shared.applyNativeAppearance(themePref: themePref, window: window)
+        self.themePref = themePref
+        PlatformAppearance.shared.applyNativeAppearance(themePref: themePref, window: window)
     }
 }
 private struct IOSThemeObserverBridge: UIViewRepresentable {
     var themePref: String
     func makeUIView(context: Context) -> IOSThemeObserverView {
-        let view = IOSThemeObserverView(); view.apply(themePref: themePref); return view
+        let view = IOSThemeObserverView()
+        view.apply(themePref: themePref)
+        return view
     }
     func updateUIView(_ uiView: IOSThemeObserverView, context: Context) { uiView.apply(themePref: themePref) }
 }
@@ -1274,10 +1436,15 @@ var platformCanHostLocalDesktop: Bool {
 final class PlatformDesktopIdentityStore: @unchecked Sendable {
     static let shared = PlatformDesktopIdentityStore(); private let lock = NSLock(); private var _hostId = ""; private var _nodeId = ""
     func update(hostId: String, nodeId: String) {
-        lock.lock(); _hostId = hostId.trimmingCharacters(in: .whitespacesAndNewlines); _nodeId = nodeId.trimmingCharacters(in: .whitespacesAndNewlines); lock.unlock()
+        lock.lock()
+        _hostId = hostId.trimmingCharacters(in: .whitespacesAndNewlines); _nodeId = nodeId.trimmingCharacters(in: .whitespacesAndNewlines)
+        lock.unlock()
     }
     func snapshot() -> (hostId: String, nodeId: String) {
-        lock.lock(); let pair = (_hostId, _nodeId); lock.unlock(); return pair
+        lock.lock()
+        let pair = (_hostId, _nodeId)
+        lock.unlock()
+        return pair
     }
 }
 @MainActor func platformOpenDesktopPrivacySettings(permission: String, hub: HubStore, target: String) {
@@ -1287,7 +1454,8 @@ final class PlatformDesktopIdentityStore: @unchecked Sendable {
     if isThisMac {
         let pane: String
         switch permission {
-        case "accessibility": pane = "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"; default: pane = "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
+        case "accessibility": pane = "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+        default: pane = "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
         }
         if let url = URL(string: pane) { openSystemSettingsURL(url) }
     }
@@ -1295,7 +1463,10 @@ final class PlatformDesktopIdentityStore: @unchecked Sendable {
 }
 @MainActor func platformRelaunchPebbleApp() {
     #if os(macOS)
-    let bundlePath = Bundle.main.bundleURL.path; DesktopHostManager.shared.shutdown(); let proc = Process(); proc.executableURL = URL(fileURLWithPath: "/bin/sh"); proc.arguments = ["-c", "sleep 0.4; /usr/bin/open -n \"$1\"", "_", bundlePath]; try? proc.run()
+    let bundlePath = Bundle.main.bundleURL.path
+    DesktopHostManager.shared.shutdown()
+    let proc = Process(); proc.executableURL = URL(fileURLWithPath: "/bin/sh"); proc.arguments = ["-c", "sleep 0.4; /usr/bin/open -n \"$1\"", "_", bundlePath]
+    try? proc.run()
     NSApp.terminate(nil)
     #endif
 }
@@ -1370,13 +1541,17 @@ private struct HubMacComposerText: NSViewRepresentable {
     @Binding var pendingCursorOffset: Int?
     var font: NSFont; var color: NSColor; var focusTrigger: Int; var minHeight: CGFloat; var maxHeight: CGFloat; var canSubmit: () -> Bool; var onSubmit: (Bool) -> Void
     var onPasteAttachments: (([URL], [HubPasteboardImageInput], Int?) -> Void)?
-    var onMarkedTextChange: (Bool) -> Void; var onHeightChange: (CGFloat) -> Void; final class Coordinator { var lastFocusTrigger: Int = 0 }; func makeCoordinator() -> Coordinator { Coordinator() }; func makeNSView(context: Context) -> HubComposerTextContainer { HubComposerTextContainer() }
+    var onMarkedTextChange: (Bool) -> Void; var onHeightChange: (CGFloat) -> Void
+    final class Coordinator { var lastFocusTrigger: Int = 0 }
+    func makeCoordinator() -> Coordinator { Coordinator() }; func makeNSView(context: Context) -> HubComposerTextContainer { HubComposerTextContainer() }
     func updateNSView(_ container: HubComposerTextContainer, context: Context) {
         container.minHeight = minHeight; container.maxHeight = maxHeight; container.onHeightChange = onHeightChange; container.onMarkedTextChange = onMarkedTextChange
         container.onTextChange = { next in
             if text != next { text = next }
         }
-        let tv = container.textView; tv.canSubmit = canSubmit; tv.onSubmit = onSubmit; tv.onPasteAttachments = onPasteAttachments; if tv.font != font { tv.font = font }; tv.textColor = color; tv.insertionPointColor = color
+        let tv = container.textView; tv.canSubmit = canSubmit; tv.onSubmit = onSubmit; tv.onPasteAttachments = onPasteAttachments
+        if tv.font != font { tv.font = font }
+        tv.textColor = color; tv.insertionPointColor = color
         if !tv.hasMarkedText(), tv.string != text {
             tv.string = text; let len = (text as NSString).length; let desired: Int
             if let req = pendingCursorOffset {
@@ -1388,12 +1563,14 @@ private struct HubMacComposerText: NSViewRepresentable {
             tv.setSelectedRange(NSRange(location: desired, length: 0))
             tv.scrollRangeToVisible(NSRange(location: desired, length: 0))
         } else if let req = pendingCursorOffset, !tv.hasMarkedText() {
-            let len = (tv.string as NSString).length; let clamped = max(0, min(req, len)); tv.setSelectedRange(NSRange(location: clamped, length: 0))
+            let len = (tv.string as NSString).length; let clamped = max(0, min(req, len))
+            tv.setSelectedRange(NSRange(location: clamped, length: 0))
             DispatchQueue.main.async {
                 if pendingCursorOffset == req { pendingCursorOffset = nil }
             }
         }
-        container.syncMarkedTextState(async: true); container.recomputeHeight(async: true)
+        container.syncMarkedTextState(async: true)
+        container.recomputeHeight(async: true)
         if focusTrigger != context.coordinator.lastFocusTrigger {
             context.coordinator.lastFocusTrigger = focusTrigger
             DispatchQueue.main.async {
@@ -1409,11 +1586,23 @@ final class HubComposerTextContainer: NSView, NSTextViewDelegate {
     var onMarkedTextChange: ((Bool) -> Void)?
     var minHeight: CGFloat = composerControlHeight; var maxHeight: CGFloat = hubComposerMaxInputHeight; private var lastHeight: CGFloat = 0; private var lastMeasuredWidth: CGFloat = 0; private var lastMeasuredLen: Int = -1; private var lastMeasuredText: String = ""; private var lastMeasuredFont: NSFont? = nil; private var lastReportedMarkedText: Bool = false
     init() {
-        super.init(frame: .zero); scrollView.borderType = .noBorder; scrollView.hasVerticalScroller = false; scrollView.hasHorizontalScroller = false; scrollView.drawsBackground = false; scrollView.translatesAutoresizingMaskIntoConstraints = false; addSubview(scrollView); NSLayoutConstraint.activate([scrollView.leadingAnchor.constraint(equalTo: leadingAnchor), scrollView.trailingAnchor.constraint(equalTo: trailingAnchor), scrollView.topAnchor.constraint(equalTo: topAnchor), scrollView.bottomAnchor.constraint(equalTo: bottomAnchor)]); textView.delegate = self; textView.onCompositionChange = { [weak self] in self?.handleCompositionChange() }; textView.isRichText = false; textView.allowsUndo = true; textView.isAutomaticQuoteSubstitutionEnabled = false; textView.isAutomaticDashSubstitutionEnabled = false; textView.isAutomaticTextReplacementEnabled = false; textView.drawsBackground = false; textView.isVerticallyResizable = true; textView.isHorizontallyResizable = false; textView.textContainer?.widthTracksTextView = true; textView.textContainerInset = NSSize(width: 16, height: 12); textView.textContainer?.lineFragmentPadding = 0; textView.autoresizingMask = [.width]; textView.unregisterDraggedTypes(); scrollView.unregisterDraggedTypes(); scrollView.documentView = textView
+        super.init(frame: .zero)
+        scrollView.borderType = .noBorder; scrollView.hasVerticalScroller = false; scrollView.hasHorizontalScroller = false; scrollView.drawsBackground = false; scrollView.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(scrollView)
+        NSLayoutConstraint.activate([scrollView.leadingAnchor.constraint(equalTo: leadingAnchor), scrollView.trailingAnchor.constraint(equalTo: trailingAnchor), scrollView.topAnchor.constraint(equalTo: topAnchor), scrollView.bottomAnchor.constraint(equalTo: bottomAnchor)])
+        textView.delegate = self; textView.onCompositionChange = { [weak self] in self?.handleCompositionChange() }; textView.isRichText = false; textView.allowsUndo = true; textView.isAutomaticQuoteSubstitutionEnabled = false; textView.isAutomaticDashSubstitutionEnabled = false; textView.isAutomaticTextReplacementEnabled = false; textView.drawsBackground = false; textView.isVerticallyResizable = true; textView.isHorizontallyResizable = false
+        textView.textContainer?.widthTracksTextView = true
+        textView.textContainerInset = NSSize(width: 16, height: 12)
+        textView.textContainer?.lineFragmentPadding = 0
+        textView.autoresizingMask = [.width]
+        textView.unregisterDraggedTypes()
+        scrollView.unregisterDraggedTypes()
+        scrollView.documentView = textView
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
     override func layout() {
-        super.layout(); recomputeHeight(async: true)
+        super.layout()
+        recomputeHeight(async: true)
     }
     func recomputeHeight(async: Bool = false) {
         let curText = textView.string; let strLen = (curText as NSString).length; let curWidth = bounds.width; let curFont = textView.font
@@ -1427,12 +1616,16 @@ final class HubComposerTextContainer: NSView, NSTextViewDelegate {
             }
             return
         }
-        if strLen == lastMeasuredLen && abs(curWidth - lastMeasuredWidth) <= 0.5 && lastHeight > 0 && curFont == lastMeasuredFont && curText == lastMeasuredText { return }; lastMeasuredWidth = curWidth; lastMeasuredLen = strLen; lastMeasuredText = curText; lastMeasuredFont = curFont; var textHeight: CGFloat = ceil(textView.font?.boundingRectForFont.height ?? 17)
+        if strLen == lastMeasuredLen && abs(curWidth - lastMeasuredWidth) <= 0.5 && lastHeight > 0 && curFont == lastMeasuredFont && curText == lastMeasuredText { return }
+        lastMeasuredWidth = curWidth; lastMeasuredLen = strLen; lastMeasuredText = curText; lastMeasuredFont = curFont; var textHeight: CGFloat = ceil(textView.font?.boundingRectForFont.height ?? 17)
         if let lm = textView.layoutManager, let container = textView.textContainer {
             if curWidth > 0 {
-                let targetWidth = max(1, curWidth - textView.textContainerInset.width * 2); if abs(container.containerSize.width - targetWidth) > 0.5 { container.containerSize = NSSize(width: targetWidth, height: .greatestFiniteMagnitude) }
+                let targetWidth = max(1, curWidth - textView.textContainerInset.width * 2)
+                if abs(container.containerSize.width - targetWidth) > 0.5 { container.containerSize = NSSize(width: targetWidth, height: .greatestFiniteMagnitude) }
             }
-            lm.ensureLayout(for: container); let used = ceil(lm.usedRect(for: container).height); if used > 0 { textHeight = max(textHeight, used) }
+            lm.ensureLayout(for: container)
+            let used = ceil(lm.usedRect(for: container).height)
+            if used > 0 { textHeight = max(textHeight, used) }
         }
         let total = textHeight + textView.textContainerInset.height * 2; let h = min(max(total, minHeight), maxHeight); scrollView.hasVerticalScroller = total > maxHeight + 1
         if abs(h - lastHeight) > 0.5 {
@@ -1449,10 +1642,13 @@ final class HubComposerTextContainer: NSView, NSTextViewDelegate {
         } else { onMarkedTextChange?(hasMarked) }
     }
     func handleCompositionChange() {
-        syncMarkedTextState(async: false); recomputeHeight(async: false)
+        syncMarkedTextState(async: false)
+        recomputeHeight(async: false)
     }
     func textDidChange(_ notification: Notification) {
-        onTextChange?(textView.string); syncMarkedTextState(async: false); recomputeHeight(async: false)
+        onTextChange?(textView.string)
+        syncMarkedTextState(async: false)
+        recomputeHeight(async: false)
     }
 }
 final class HubNSComposerTextView: NSTextView {
@@ -1460,30 +1656,41 @@ final class HubNSComposerTextView: NSTextView {
     var onPasteAttachments: (([URL], [HubPasteboardImageInput], Int?) -> Void)?
     var onCompositionChange: (() -> Void)?
     override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
-        super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange); onCompositionChange?()
+        super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
+        onCompositionChange?()
     }
     override func unmarkText() {
-        super.unmarkText(); onCompositionChange?()
+        super.unmarkText()
+        onCompositionChange?()
     }
     override func insertText(_ string: Any, replacementRange: NSRange) {
-        super.insertText(string, replacementRange: replacementRange); onCompositionChange?()
+        super.insertText(string, replacementRange: replacementRange)
+        onCompositionChange?()
     }
     override func resignFirstResponder() -> Bool {
-        let result = super.resignFirstResponder(); onCompositionChange?(); return result
+        let result = super.resignFirstResponder()
+        onCompositionChange?()
+        return result
     }
     override func keyDown(with event: NSEvent) {
         let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask); let isReturn = event.keyCode == 36 || event.keyCode == 76
-        if isReturn, !hasMarkedText(), !modifiers.contains(.shift), !modifiers.contains(.option), !modifiers.contains(.control) {
-            if canSubmit() { onSubmit(modifiers.contains(.command)) }; return
+        if isReturn, !hasMarkedText(),
+           !modifiers.contains(.shift),
+           !modifiers.contains(.option),
+           !modifiers.contains(.control) {
+            if canSubmit() { onSubmit(modifiers.contains(.command)) }
+            return
         }
         super.keyDown(with: event)
     }
     override func validateUserInterfaceItem(_ item: NSValidatedUserInterfaceItem) -> Bool {
-        if item.action == #selector(NSText.paste(_:)), hubPasteboardHasAttachments() { return true }; return super.validateUserInterfaceItem(item)
+        if item.action == #selector(NSText.paste(_:)), hubPasteboardHasAttachments() { return true }
+        return super.validateUserInterfaceItem(item)
     }
     override func paste(_ sender: Any?) {
         if let onPasteAttachments, let (urls, images) = hubExtractPasteboardAttachments() {
-            onPasteAttachments(urls, images, selectedRange().location); return
+            onPasteAttachments(urls, images, selectedRange().location)
+            return
         }
         super.paste(sender)
     }
@@ -1494,13 +1701,17 @@ private struct HubIOSComposerText: UIViewRepresentable {
     @Binding var pendingCursorOffset: Int?
     var font: UIFont; var color: UIColor; var focusTrigger: Int; var minHeight: CGFloat; var maxHeight: CGFloat; var canSubmit: () -> Bool; var onSubmit: (Bool) -> Void
     var onPasteAttachments: (([URL], [HubPasteboardImageInput], Int?) -> Void)?
-    var onHeightChange: (CGFloat) -> Void; final class Coordinator { var lastFocusTrigger: Int = 0 }; func makeCoordinator() -> Coordinator { Coordinator() }; func makeUIView(context: Context) -> HubUIComposerContainer { HubUIComposerContainer() }
+    var onHeightChange: (CGFloat) -> Void
+    final class Coordinator { var lastFocusTrigger: Int = 0 }
+    func makeCoordinator() -> Coordinator { Coordinator() }; func makeUIView(context: Context) -> HubUIComposerContainer { HubUIComposerContainer() }
     func updateUIView(_ container: HubUIComposerContainer, context: Context) {
         container.minHeight = minHeight; container.maxHeight = maxHeight; container.onHeightChange = onHeightChange
         container.onTextChange = { next in
             if text != next { text = next }
         }
-        let tv = container.textView; tv.canSubmit = canSubmit; tv.onSubmit = onSubmit; tv.onPasteAttachments = onPasteAttachments; if tv.font != font { tv.font = font }; tv.textColor = color
+        let tv = container.textView; tv.canSubmit = canSubmit; tv.onSubmit = onSubmit; tv.onPasteAttachments = onPasteAttachments
+        if tv.font != font { tv.font = font }
+        tv.textColor = color
         if tv.markedTextRange == nil, tv.text != text {
             tv.text = text; let len = (text as NSString).length; let desired: Int
             if let req = pendingCursorOffset {
@@ -1531,14 +1742,27 @@ final class HubUIComposerContainer: UIView, UITextViewDelegate {
     var onTextChange: ((String) -> Void)?
     var minHeight: CGFloat = composerControlHeight; var maxHeight: CGFloat = hubComposerMaxInputHeight; private var lastHeight: CGFloat = 0; private var lastMeasuredWidth: CGFloat = 0; private var lastMeasuredLen: Int = -1; private var lastMeasuredText: String = ""; private var lastMeasuredFont: UIFont? = nil
     init() {
-        super.init(frame: .zero); textView.translatesAutoresizingMaskIntoConstraints = false; addSubview(textView); NSLayoutConstraint.activate([textView.leadingAnchor.constraint(equalTo: leadingAnchor), textView.trailingAnchor.constraint(equalTo: trailingAnchor), textView.topAnchor.constraint(equalTo: topAnchor), textView.bottomAnchor.constraint(equalTo: bottomAnchor)]); textView.delegate = self; textView.isScrollEnabled = false; textView.backgroundColor = .clear; textView.textContainer.lineFragmentPadding = 0; textView.textContainerInset = UIEdgeInsets(top: 12, left: 16, bottom: 8, right: 16)
+        super.init(frame: .zero)
+        textView.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(textView)
+        NSLayoutConstraint.activate([textView.leadingAnchor.constraint(equalTo: leadingAnchor), textView.trailingAnchor.constraint(equalTo: trailingAnchor), textView.topAnchor.constraint(equalTo: topAnchor), textView.bottomAnchor.constraint(equalTo: bottomAnchor)])
+        textView.delegate = self; textView.isScrollEnabled = false; textView.backgroundColor = .clear; textView.textContainer.lineFragmentPadding = 0; textView.textContainerInset = UIEdgeInsets(top: 12, left: 16, bottom: 8, right: 16)
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
     override func layoutSubviews() {
-        super.layoutSubviews(); recomputeHeight(async: true)
+        super.layoutSubviews()
+        recomputeHeight(async: true)
     }
     func recomputeHeight(async: Bool = false) {
-        let curText = textView.text ?? ""; let strLen = (curText as NSString).length; let width = bounds.width > 1 ? bounds.width : UIScreen.main.bounds.width; let curFont = textView.font; if lastHeight > 0, strLen == lastMeasuredLen, abs(width - lastMeasuredWidth) <= 0.5, curFont == lastMeasuredFont, curText == lastMeasuredText { return }; lastMeasuredWidth = width; lastMeasuredLen = strLen; lastMeasuredText = curText; lastMeasuredFont = curFont; let fit = textView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)); let singleLine = ceil((textView.font?.lineHeight ?? 20) + textView.textContainerInset.top + textView.textContainerInset.bottom); let needed = max(fit.height, singleLine); let capped = needed > maxHeight + 1; if textView.isScrollEnabled != capped { textView.isScrollEnabled = capped }; let h = min(max(needed, minHeight), maxHeight)
+        let curText = textView.text ?? ""; let strLen = (curText as NSString).length; let width = bounds.width > 1 ? bounds.width : UIScreen.main.bounds.width; let curFont = textView.font
+        if lastHeight > 0,
+           strLen == lastMeasuredLen,
+           abs(width - lastMeasuredWidth) <= 0.5,
+           curFont == lastMeasuredFont,
+           curText == lastMeasuredText { return }
+        lastMeasuredWidth = width; lastMeasuredLen = strLen; lastMeasuredText = curText; lastMeasuredFont = curFont; let fit = textView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)); let singleLine = ceil((textView.font?.lineHeight ?? 20) + textView.textContainerInset.top + textView.textContainerInset.bottom); let needed = max(fit.height, singleLine); let capped = needed > maxHeight + 1
+        if textView.isScrollEnabled != capped { textView.isScrollEnabled = capped }
+        let h = min(max(needed, minHeight), maxHeight)
         if abs(h - lastHeight) > 0.5 {
             lastHeight = h
             if async {
@@ -1547,14 +1771,19 @@ final class HubUIComposerContainer: UIView, UITextViewDelegate {
         }
     }
     func textViewDidChange(_ textView: UITextView) {
-        onTextChange?(textView.text); recomputeHeight(async: false)
+        onTextChange?(textView.text)
+        recomputeHeight(async: false)
     }
 }
 final class HubUIComposerTextView: UITextView {
     var canSubmit: () -> Bool = { false }; var onSubmit: (Bool) -> Void = { _ in }
     var onPasteAttachments: (([URL], [HubPasteboardImageInput], Int?) -> Void)?
     override var keyCommands: [UIKeyCommand]? {
-        var cmds = super.keyCommands ?? []; let sendCmd = UIKeyCommand(input: "\r", modifierFlags: .command, action: #selector(handleCmdReturn)); sendCmd.wantsPriorityOverSystemBehavior = true; cmds.append(sendCmd); let altSendCmd = UIKeyCommand(input: "\r", modifierFlags: [.command, .alternate], action: #selector(handleAltCmdReturn)); altSendCmd.wantsPriorityOverSystemBehavior = true; cmds.append(altSendCmd); return cmds
+        var cmds = super.keyCommands ?? []; let sendCmd = UIKeyCommand(input: "\r", modifierFlags: .command, action: #selector(handleCmdReturn)); sendCmd.wantsPriorityOverSystemBehavior = true
+        cmds.append(sendCmd)
+        let altSendCmd = UIKeyCommand(input: "\r", modifierFlags: [.command, .alternate], action: #selector(handleAltCmdReturn)); altSendCmd.wantsPriorityOverSystemBehavior = true
+        cmds.append(altSendCmd)
+        return cmds
     }
     @objc private func handleCmdReturn() {
         if canSubmit() { onSubmit(false) }
@@ -1563,11 +1792,13 @@ final class HubUIComposerTextView: UITextView {
         if canSubmit() { onSubmit(true) }
     }
     override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
-        if action == #selector(UIResponderStandardEditActions.paste(_:)), hubPasteboardHasAttachments() { return true }; return super.canPerformAction(action, withSender: sender)
+        if action == #selector(UIResponderStandardEditActions.paste(_:)), hubPasteboardHasAttachments() { return true }
+        return super.canPerformAction(action, withSender: sender)
     }
     override func paste(_ sender: Any?) {
         if let onPasteAttachments, let (urls, images) = hubExtractPasteboardAttachments() {
-            onPasteAttachments(urls, images, selectedRange.location); return
+            onPasteAttachments(urls, images, selectedRange.location)
+            return
         }
         super.paste(sender)
     }
@@ -1592,7 +1823,8 @@ private struct MacCommandModifierTracker: ViewModifier {
             }
             .onDisappear {
                 if let m = monitor {
-                    NSEvent.removeMonitor(m); monitor = nil
+                    NSEvent.removeMonitor(m)
+                    monitor = nil
                 }
                 isHeld = false
             }
@@ -1616,12 +1848,18 @@ struct ShareSheet: UIViewControllerRepresentable {
 }
 #endif
 enum DesktopHapticKind {
-    case tap; case rightClick; case dragStart; case selection
+    case tap
+    case rightClick
+    case dragStart
+    case selection
 }
 @MainActor func platformTriggerDesktopHaptic(_ kind: DesktopHapticKind) {
     #if os(iOS)
     switch kind {
-    case .tap: UIImpactFeedbackGenerator(style: .light).impactOccurred(); case .rightClick: UIImpactFeedbackGenerator(style: .medium).impactOccurred(); case .dragStart: UIImpactFeedbackGenerator(style: .rigid).impactOccurred(); case .selection: UISelectionFeedbackGenerator().selectionChanged()
+    case .tap: UIImpactFeedbackGenerator(style: .light).impactOccurred()
+    case .rightClick: UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+    case .dragStart: UIImpactFeedbackGenerator(style: .rigid).impactOccurred()
+    case .selection: UISelectionFeedbackGenerator().selectionChanged()
     }
     #endif
 }
@@ -1629,7 +1867,9 @@ enum DesktopHapticKind {
 private final class BackspaceDetectingUITextField: UITextField {
     var onEmptyBackspace: (() -> Void)?
     override func deleteBackward() {
-        let isEmpty = (text ?? "").isEmpty && markedTextRange == nil; super.deleteBackward(); if isEmpty { onEmptyBackspace?() }
+        let isEmpty = (text ?? "").isEmpty && markedTextRange == nil
+        super.deleteBackward()
+        if isEmpty { onEmptyBackspace?() }
     }
 }
 struct DesktopBackspaceTextField: UIViewRepresentable {
@@ -1639,7 +1879,12 @@ struct DesktopBackspaceTextField: UIViewRepresentable {
         tf.onEmptyBackspace = { [weak coord = context.coordinator] in
             coord?.parent.onEmptyBackspace()
         }
-        tf.addTarget(context.coordinator, action: #selector(Coordinator.textChanged(_:)), for: .editingChanged); tf.setContentCompressionResistancePriority(.defaultLow, for: .horizontal); tf.setContentHuggingPriority(.defaultLow, for: .horizontal); tf.setContentCompressionResistancePriority(.required, for: .vertical); tf.setContentHuggingPriority(.required, for: .vertical); return tf
+        tf.addTarget(context.coordinator, action: #selector(Coordinator.textChanged(_:)), for: .editingChanged)
+        tf.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        tf.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        tf.setContentCompressionResistancePriority(.required, for: .vertical)
+        tf.setContentHuggingPriority(.required, for: .vertical)
+        return tf
     }
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: UITextField, context: Context) -> CGSize? { let intrinsic = uiView.intrinsicContentSize; let width = proposal.width ?? max(120, intrinsic.width); let height = max(24, ceil(intrinsic.height)); return CGSize(width: width, height: height) }
     func updateUIView(_ uiView: UITextField, context: Context) {
@@ -1649,7 +1894,8 @@ struct DesktopBackspaceTextField: UIViewRepresentable {
                 coord?.parent.onEmptyBackspace()
             }
         }
-        if uiView.markedTextRange == nil, (uiView.text ?? "") != text { uiView.text = text }; uiView.textColor = UIColor(textColor); uiView.tintColor = UIColor(textColor); uiView.attributedPlaceholder = NSAttributedString(string: placeholder, attributes: [.foregroundColor: UIColor(textColor).withAlphaComponent(0.55)])
+        if uiView.markedTextRange == nil, (uiView.text ?? "") != text { uiView.text = text }
+        uiView.textColor = UIColor(textColor); uiView.tintColor = UIColor(textColor); uiView.attributedPlaceholder = NSAttributedString(string: placeholder, attributes: [.foregroundColor: UIColor(textColor).withAlphaComponent(0.55)])
         if isFocused && !uiView.isFirstResponder {
             DispatchQueue.main.async {
                 if self.isFocused && !uiView.isFirstResponder && uiView.window != nil { uiView.becomeFirstResponder() }
@@ -1664,7 +1910,8 @@ struct DesktopBackspaceTextField: UIViewRepresentable {
         var parent: DesktopBackspaceTextField
         init(_ parent: DesktopBackspaceTextField) { self.parent = parent }
         @objc func textChanged(_ sender: UITextField) {
-            let next = sender.text ?? ""; if parent.text != next { parent.text = next }
+            let next = sender.text ?? ""
+            if parent.text != next { parent.text = next }
         }
         func textFieldDidBeginEditing(_ textField: UITextField) {
             if !parent.isFocused {
@@ -1677,7 +1924,8 @@ struct DesktopBackspaceTextField: UIViewRepresentable {
             }
         }
         func textFieldShouldReturn(_ textField: UITextField) -> Bool {
-            parent.onSubmit(); return false
+            parent.onSubmit()
+            return false
         }
     }
 }

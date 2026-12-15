@@ -32,7 +32,10 @@ func TestDefaultModelFor(t *testing.T) {
 		name, defaultModel string
 		perHarness         map[string]string
 		harness, want      string
-	}{{"empty", "", nil, "opencode", ""}, {"provider/model on opencode", "anthropic/claude-sonnet-4-5", nil, "opencode", "anthropic/claude-sonnet-4-5"}, {"provider/model on pi", "anthropic/claude-sonnet-4-5", nil, "pi", "anthropic/claude-sonnet-4-5"}, {"provider/model ignored on claude", "anthropic/claude-sonnet-4-5", nil, "claude", ""}, {"provider/model ignored on dsh", "anthropic/claude-sonnet-4-5", nil, "dsh", ""}, {"bare alias on claude", "sonnet", nil, "claude", "sonnet"}, {"bare alias on dsh", "sonnet", nil, "dsh", "sonnet"}, {"bare alias on opencode", "sonnet", nil, "opencode", "sonnet"}, {"per harness override wins", "sonnet", map[string]string{"claude": "opus"}, "claude", "opus"}}
+	}{
+		{"empty", "", nil, "opencode", ""}, {"provider/model on opencode", "anthropic/claude-sonnet-4-5", nil, "opencode", "anthropic/claude-sonnet-4-5"}, {"provider/model on pi", "anthropic/claude-sonnet-4-5", nil, "pi", "anthropic/claude-sonnet-4-5"}, {"provider/model ignored on claude", "anthropic/claude-sonnet-4-5", nil, "claude", ""}, {"provider/model ignored on dsh", "anthropic/claude-sonnet-4-5", nil, "dsh", ""}, {"bare alias on claude", "sonnet", nil, "claude", "sonnet"}, {"bare alias on dsh", "sonnet", nil, "dsh", "sonnet"}, {"bare alias on opencode", "sonnet", nil, "opencode", "sonnet"},
+		{"per harness override wins", "sonnet", map[string]string{"claude": "opus"}, "claude", "opus"},
+	}
 	for _, tc := range cases {
 		cfg := &HubConfig{DefaultModel: tc.defaultModel, DefaultModels: tc.perHarness}
 		if got := cfg.DefaultModelFor(tc.harness); got != tc.want {
@@ -66,11 +69,19 @@ func TestAPITokenHelpers(t *testing.T) {
 	tbMust(t, os.MkdirAll(filepath.Dir(cfgPath), 0o755))
 	tbMust(t, os.WriteFile(cfgPath, []byte(`{"http":{"apiToken":"${TEST_BOT_HUB_TOK}"},"bots":[{"id":"a"}]}`), 0o600))
 	t.Setenv("TEST_BOT_HUB_TOK", "resolved-secret")
-	tbGotEq(t, RawAPITokenEnvRef(cfgPath), "${TEST_BOT_HUB_TOK}", "RawAPITokenEnvRef = %q")
-	tbGotEq(t, ReadAPIToken(cfgPath), "resolved-secret", "ReadAPIToken = %q")
+	if ref := RawAPITokenEnvRef(cfgPath); ref != "${TEST_BOT_HUB_TOK}" {
+		t.Fatalf("RawAPITokenEnvRef = %q", ref)
+	}
+	if got := ReadAPIToken(cfgPath); got != "resolved-secret" {
+		t.Fatalf("ReadAPIToken = %q", got)
+	}
 	tbMust(t, os.WriteFile(cfgPath, []byte(`{"http":{"apiToken":"literal-tok"},"bots":[{"id":"a"}]}`), 0o600))
-	tbGotEq(t, RawAPITokenEnvRef(cfgPath), "", "expected empty env ref for literal token, got %q")
-	tbGotEq(t, ReadAPIToken(cfgPath), "literal-tok", "ReadAPIToken literal = %q")
+	if ref := RawAPITokenEnvRef(cfgPath); ref != "" {
+		t.Fatalf("expected empty env ref for literal token, got %q", ref)
+	}
+	if got := ReadAPIToken(cfgPath); got != "literal-tok" {
+		t.Fatalf("ReadAPIToken literal = %q", got)
+	}
 }
 func TestPlatformInstructionsAndOpenCodeSync(t *testing.T) {
 	root := t.TempDir()
@@ -153,20 +164,29 @@ func TestScheduleConfigNormalizationAndValidation(t *testing.T) {
 	tbFailIf(t, loaded.Bots[0].Schedules[0].Model != "openai/gpt-4o-mini", "Load should expand disk schedule Model, got %q", loaded.Bots[0].Schedules[0].Model)
 	invalid := []ScheduleConfig{{Name: "", EveryMinutes: 10, Prompt: "x"}, {Name: "a", EveryMinutes: 10, Prompt: ""}, {ID: "bad id!", Name: "a", EveryMinutes: 10, Prompt: "x"}, {Name: "a", Prompt: "x"}, {Name: "a", DailyAt: "25:00", Prompt: "x"}, {Name: "a", Cron: "not a cron", Prompt: "x"}, {Name: "a", WebhookTrigger: true, WebhookURL: "ftp://bad.example/hook", Prompt: "x"}, {Name: "a", EveryMinutes: 5, MainDelivery: "bogus", Prompt: "x"}, {Name: "a", EveryMinutes: 5, Model: "bad model", Prompt: "x"}}
 	for i, s := range invalid {
-		tbFailIf(t, (s.Validate()) == nil, "invalid case %d (%+v) should have failed Validate", i, s)
+		if err := s.Validate(); err == nil {
+			t.Fatalf("invalid case %d (%+v) should have failed Validate", i, s)
+		}
 	}
-	validCronAndWebhook := []ScheduleConfig{{Name: "five", Cron: "0 9 * * 1-5", Prompt: "x"}, {Name: "six-sec", Cron: "*/15 * * * * *", Prompt: "x"}, {Name: "every-sec", Cron: "@every 30s", Prompt: "x"}, {Name: "hook-only", WebhookTrigger: true, WebhookURL: "https://hooks.example.com/notify", Prompt: "x"}, {Name: "once-rfc3339", RunAt: "2026-12-13T02:30:00+08:00", Prompt: "remind"}, {Name: "once-local", RunAt: "2026-12-13 02:30", Timezone: "Asia/Shanghai", Prompt: "remind"}, {Name: "once-iso-local", RunAt: "2026-12-13T02:30", Timezone: "America/New_York", Prompt: "remind"}, {Name: "watch-valid", EveryMinutes: 5, WatchCommand: "echo ${HOME}", WatchTimeoutSec: 45, Prompt: "check"}}
+	validCronAndWebhook := []ScheduleConfig{
+		{Name: "five", Cron: "0 9 * * 1-5", Prompt: "x"}, {Name: "six-sec", Cron: "*/15 * * * * *", Prompt: "x"}, {Name: "every-sec", Cron: "@every 30s", Prompt: "x"}, {Name: "hook-only", WebhookTrigger: true, WebhookURL: "https://hooks.example.com/notify", Prompt: "x"}, {Name: "once-rfc3339", RunAt: "2026-12-13T02:30:00+08:00", Prompt: "remind"}, {Name: "once-local", RunAt: "2026-12-13 02:30", Timezone: "Asia/Shanghai", Prompt: "remind"}, {Name: "once-iso-local", RunAt: "2026-12-13T02:30", Timezone: "America/New_York", Prompt: "remind"},
+		{Name: "watch-valid", EveryMinutes: 5, WatchCommand: "echo ${HOME}", WatchTimeoutSec: 45, Prompt: "check"},
+	}
 	for i, s := range validCronAndWebhook {
 		tbMustf(t, s.Validate(), "valid case %d (%+v) unexpectedly failed: %v", i, s)
 	}
 	extraInvalid := []ScheduleConfig{{Name: "bad-tz", DailyAt: "09:00", Timezone: "Mars/Olympus", Prompt: "x"}, {Name: "bad-runat", RunAt: "tomorrow morning", Prompt: "x"}, {Name: "neg-watch-timeout", EveryMinutes: 5, WatchCommand: "echo hi", WatchTimeoutSec: -1, Prompt: "x"}, {Name: "over-watch-timeout", EveryMinutes: 5, WatchCommand: "echo hi", WatchTimeoutSec: 301, Prompt: "x"}}
 	for i, s := range extraInvalid {
-		tbFailIf(t, (s.Validate()) == nil, "extra invalid case %d (%+v) should have failed Validate", i, s)
+		if err := s.Validate(); err == nil {
+			t.Fatalf("extra invalid case %d (%+v) should have failed Validate", i, s)
+		}
 	}
 	if got := (ScheduleConfig{}).EffectiveWatchTimeoutSec(); got != DefaultRoutineWatchTimeoutSec {
 		t.Fatalf("default EffectiveWatchTimeoutSec = %d, want %d", got, DefaultRoutineWatchTimeoutSec)
 	}
-	tbGotEq(t, (ScheduleConfig{WatchTimeoutSec: 12}).EffectiveWatchTimeoutSec(), 12, "explicit EffectiveWatchTimeoutSec = %d, want 12")
+	if got := (ScheduleConfig{WatchTimeoutSec: 12}).EffectiveWatchTimeoutSec(); got != 12 {
+		t.Fatalf("explicit EffectiveWatchTimeoutSec = %d, want 12", got)
+	}
 	if got := (ScheduleConfig{WatchTimeoutSec: 999}).EffectiveWatchTimeoutSec(); got != MaxRoutineWatchTimeoutSec {
 		t.Fatalf("clamped EffectiveWatchTimeoutSec = %d, want %d", got, MaxRoutineWatchTimeoutSec)
 	}
@@ -220,6 +240,20 @@ func TestBotAvatarAndColorValidation(t *testing.T) {
 		tbFailIf(t, av == "sprout" && got != "pebble-7", "expected pebble-7, got %q", got)
 	}
 	tbFailNowIf(t, tbDrop1(NormalizeBotAvatar("robot")) == nil, "expected invalid avatar to fail")
+	if got, err := NormalizeBotAvatar(" Pebble:K3F9A2QZ "); err != nil || got != "pebble:k3f9a2qz" {
+		t.Fatalf("generated avatar = %q, %v", got, err)
+	}
+	for _, bad := range []string{"pebble:abc", "pebble:abc!def", "pebble:" + strings.Repeat("a", 25)} {
+		if _, err := NormalizeBotAvatar(bad); err == nil {
+			t.Fatalf("expected %q to fail", bad)
+		}
+	}
+	for i := 0; i < 20; i++ {
+		av := RandomBotAvatar()
+		if got, err := NormalizeBotAvatar(av); err != nil || got != av {
+			t.Fatalf("RandomBotAvatar() = %q is not valid: %q, %v", av, got, err)
+		}
+	}
 	for _, c := range []string{"", " #D9774B ", "#10b981"} {
 		got, err := NormalizeBotColor(c)
 		tbFailIf(t, err != nil, "NormalizeBotColor(%q) unexpected error: %v", c, err)
@@ -238,7 +272,9 @@ func TestBotAvatarAndColorValidation(t *testing.T) {
 	tbFailNowIf(t, tbDrop2(Load(root, badCfg)) == nil, "expected Load to fail on invalid bot avatar")
 	for _, tc := range []struct {
 		in, want string
-	}{{"", ""}, {"  Architect  ", "Architect"}, {"AI   Ops", "AI Ops"}, {"\u67b6\u6784\u5e08", "\u67b6\u6784\u5e08"}, {"1234567890123456", "1234567890123456"}} {
+	}{
+		{"", ""}, {"  Architect  ", "Architect"}, {"AI   Ops", "AI Ops"}, {"\u67b6\u6784\u5e08", "\u67b6\u6784\u5e08"}, {"1234567890123456", "1234567890123456"},
+	} {
 		if got, err := NormalizeBotTag(tc.in); err != nil || got != tc.want {
 			t.Fatalf("NormalizeBotTag(%q) = (%q, %v), want (%q, nil)", tc.in, got, err, tc.want)
 		}
@@ -252,7 +288,9 @@ func TestBotAvatarAndColorValidation(t *testing.T) {
 func TestBotDesktopTargetAndBrowserModeValidation(t *testing.T) {
 	validTargets := []struct {
 		in, want string
-	}{{"", ""}, {" LOCAL ", "local"}, {"virtual:bot1", "virtual:bot1"}, {"local:virtual:bot_2", "virtual:bot_2"}, {"macbook-1", "macbook-1"}, {"linux-node.local:virtual:slot_a", "linux-node.local:virtual:slot_a"}}
+	}{
+		{"", ""}, {" LOCAL ", "local"}, {"virtual:bot1", "virtual:bot1"}, {"local:virtual:bot_2", "virtual:bot_2"}, {"macbook-1", "macbook-1"}, {"linux-node.local:virtual:slot_a", "linux-node.local:virtual:slot_a"},
+	}
 	for _, tc := range validTargets {
 		got, err := NormalizeDesktopTarget(tc.in)
 		if err != nil {
@@ -267,7 +305,9 @@ func TestBotDesktopTargetAndBrowserModeValidation(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		in, want string
-	}{{"", ""}, {"AUTO", ""}, {" isolated ", "isolated"}, {"Attach", "attach"}} {
+	}{
+		{"", ""}, {"AUTO", ""}, {" isolated ", "isolated"}, {"Attach", "attach"},
+	} {
 		got, err := NormalizeBrowserMode(tc.in)
 		if err != nil {
 			t.Fatalf("NormalizeBrowserMode(%q) unexpected error: %v", tc.in, err)
@@ -286,7 +326,9 @@ func TestBotDesktopTargetAndBrowserModeValidation(t *testing.T) {
 func TestPermissionModeValidationAndCompatibility(t *testing.T) {
 	for _, tc := range []struct {
 		in, want string
-	}{{"", ""}, {" AUTO ", "auto"}, {"Edit", "ask"}, {"edit", "ask"}, {"ASK", "ask"}, {"plan", "plan"}} {
+	}{
+		{"", ""}, {" AUTO ", "auto"}, {"Edit", "ask"}, {"edit", "ask"}, {"ASK", "ask"}, {"plan", "plan"},
+	} {
 		if got, err := NormalizePermissionMode(tc.in); err != nil || got != tc.want {
 			t.Fatalf("NormalizePermissionMode(%q) = (%q, %v), want (%q, nil)", tc.in, got, err, tc.want)
 		}
@@ -354,15 +396,21 @@ func TestWorkspaceSkillProvisioningAndValidateModelID(t *testing.T) {
 		tbMustf(t, ValidateModelID(valid), "ValidateModelID(%q) unexpected error: %v", valid)
 	}
 	for _, invalid := range []string{"bad model", "bad\nmodel", "bad\tmodel", "bad\x00model", strings.Repeat("a", 257)} {
-		tbFailIf(t, (ValidateModelID(invalid)) == nil, "expected ValidateModelID(%q) to fail", invalid)
+		if err := ValidateModelID(invalid); err == nil {
+			t.Fatalf("expected ValidateModelID(%q) to fail", invalid)
+		}
 	}
 }
 func TestLegacyMigrationLookupEnvAndResolveBinary(t *testing.T) {
 	t.Setenv("PEBBLE_TEST_KEY", "")
 	t.Setenv("BOT_HUB_TEST_KEY", "legacy-val")
-	tbGotEq(t, LookupEnv("PEBBLE_TEST_KEY", "BOT_HUB_TEST_KEY"), "legacy-val", "LookupEnv fallback = %q, want legacy-val")
+	if got := LookupEnv("PEBBLE_TEST_KEY", "BOT_HUB_TEST_KEY"); got != "legacy-val" {
+		t.Fatalf("LookupEnv fallback = %q, want legacy-val", got)
+	}
 	t.Setenv("PEBBLE_TEST_KEY", "new-val")
-	tbGotEq(t, LookupEnv("PEBBLE_TEST_KEY", "BOT_HUB_TEST_KEY"), "new-val", "LookupEnv primary = %q, want new-val")
+	if got := LookupEnv("PEBBLE_TEST_KEY", "BOT_HUB_TEST_KEY"); got != "new-val" {
+		t.Fatalf("LookupEnv primary = %q, want new-val", got)
+	}
 	binRoot := t.TempDir()
 	binDir := filepath.Join(binRoot, "bin")
 	tbMust(t, os.MkdirAll(binDir, 0o755))

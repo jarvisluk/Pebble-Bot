@@ -4,6 +4,7 @@ import (
 	"bot-hub/internal/project"
 	"bot-hub/internal/protocol"
 	"cmp"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"github.com/robfig/cron/v3"
@@ -19,7 +20,9 @@ import (
 
 var cronParser = cron.NewParser(cron.SecondOptional | cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow | cron.Descriptor)
 
-func ParseCron(expr string) (cron.Schedule, error) { return cronParser.Parse(strings.TrimSpace(expr)) }
+func ParseCron(expr string) (cron.Schedule, error) {
+	return cronParser.Parse(strings.TrimSpace(expr))
+}
 func ResolveLocation(tz string) (*time.Location, error) {
 	tz = strings.TrimSpace(tz)
 	if tz == "" {
@@ -36,7 +39,9 @@ func ParseRunAt(raw string, loc *time.Location) (time.Time, error) {
 	if v == "" {
 		return time.Time{}, errors.New("runAt is empty")
 	}
-	zzSet(loc == nil, &loc, time.Local)
+	if loc == nil {
+		loc = time.Local
+	}
 	if t, err := time.Parse(time.RFC3339Nano, v); err == nil {
 		return t, nil
 	}
@@ -147,9 +152,18 @@ func slugifyRoutineID(name string) string {
 	return cmp.Or(slug, "routine")
 }
 
-var envRefRe, botIDRe, botColorRe, nodeIDRe, deskSlotRe = regexp.MustCompile(`\$\{([A-Z0-9_]+)\}`), regexp.MustCompile(`^[a-zA-Z0-9_-]+$`), regexp.MustCompile(`^#[0-9a-fA-F]{6}$`), regexp.MustCompile(`^[a-zA-Z0-9._-]+$`), regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
+var (
+	envRefRe   = regexp.MustCompile(`\$\{([A-Z0-9_]+)\}`)
+	botIDRe    = regexp.MustCompile(`^[a-zA-Z0-9_-]+$`)
+	botColorRe = regexp.MustCompile(`^#[0-9a-fA-F]{6}$`)
+	nodeIDRe   = regexp.MustCompile(`^[a-zA-Z0-9._-]+$`)
+	deskSlotRe = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
+)
 var ValidBotAvatars = []string{"blob", "pebble-1", "pebble-2", "pebble-3", "pebble-4", "pebble-5", "pebble-6", "pebble-7"}
 var legacyBotAvatarAliases = map[string]string{"squircle": "pebble-1", "cat": "pebble-2", "bear": "pebble-3", "cloud": "pebble-4", "ghost": "pebble-5", "star": "pebble-6", "sprout": "pebble-7"}
+var generatedBotAvatarRe = regexp.MustCompile(`^pebble:[a-z0-9]{4,24}$`)
+
+const generatedBotAvatarChars = "abcdefghijklmnopqrstuvwxyz0123456789"
 
 func NormalizeBotAvatar(v string) (string, error) {
 	s := strings.ToLower(strings.TrimSpace(v))
@@ -159,12 +173,23 @@ func NormalizeBotAvatar(v string) (string, error) {
 	if mapped, ok := legacyBotAvatarAliases[s]; ok {
 		return mapped, nil
 	}
+	if generatedBotAvatarRe.MatchString(s) {
+		return s, nil
+	}
 	for _, valid := range ValidBotAvatars {
 		if s == valid {
 			return s, nil
 		}
 	}
-	return "", fmt.Errorf("invalid bot avatar %q (expected one of %s)", v, strings.Join(ValidBotAvatars, ", "))
+	return "", fmt.Errorf("invalid bot avatar %q (expected blob, pebble:<4-24 lowercase letters or digits>, or one of %s)", v, strings.Join(ValidBotAvatars[1:], ", "))
+}
+func RandomBotAvatar() string {
+	buf := make([]byte, 8)
+	rand.Read(buf)
+	for i, b := range buf {
+		buf[i] = generatedBotAvatarChars[int(b)%len(generatedBotAvatarChars)]
+	}
+	return "pebble:" + string(buf)
 }
 
 const MaxBotTagRunes = 16
@@ -278,7 +303,9 @@ func ParseProjectTarget(v string) (projectID, nodeID string) {
 		return projectID, ""
 	}
 	nodeID = strings.TrimSpace(right)
-	zzSet(strings.EqualFold(nodeID, "local"), &nodeID, "local")
+	if strings.EqualFold(nodeID, "local") {
+		nodeID = "local"
+	}
 	return projectID, nodeID
 }
 func NormalizeProjectTarget(v string) (string, error) {
@@ -335,8 +362,12 @@ func NormalizePermissionMode(v string) (string, error) {
 		return "", fmt.Errorf("invalid permissionMode %q (expected auto, ask, or plan)", v)
 	}
 }
-func NormalizePriorityTier(v string) (string, error) { return protocol.NormalizePriorityTier(v) }
-func ValidatePriorityWeight(weight int) error        { return protocol.ValidatePriorityWeight(weight) }
+func NormalizePriorityTier(v string) (string, error) {
+	return protocol.NormalizePriorityTier(v)
+}
+func ValidatePriorityWeight(weight int) error {
+	return protocol.ValidatePriorityWeight(weight)
+}
 func NormalizeRoutinePermissionMode(v string) (string, error) {
 	s := strings.ToLower(strings.TrimSpace(v))
 	switch s {
@@ -540,7 +571,10 @@ func ValidateProjectConfig(p project.ProjectConfig) error {
 	if p.Sync.IntervalSec < 0 {
 		return &project.Error{Code: project.ErrCodeInvalidConfig, Message: "sync.intervalSec must be >= 0"}
 	}
-	return project.ValidateAutoFastForward(p.Sync.AutoFastForward)
+	if err := project.ValidateAutoFastForward(p.Sync.AutoFastForward); err != nil {
+		return err
+	}
+	return nil
 }
 func ValidateProjects(projects []project.ProjectConfig) error {
 	seen := make(map[string]struct{}, len(projects))
@@ -576,8 +610,12 @@ func ValidateNodeWorkspaceConfig(ws NodeWorkspaceConfig) error {
 	}
 	return nil
 }
-func NormalizeBot(b *BotConfig, cfg *HubConfig)          { normalizeBot(b, cfg, false) }
-func NormalizeAndExpandBot(b *BotConfig, cfg *HubConfig) { normalizeBot(b, cfg, true) }
+func NormalizeBot(b *BotConfig, cfg *HubConfig) {
+	normalizeBot(b, cfg, false)
+}
+func NormalizeAndExpandBot(b *BotConfig, cfg *HubConfig) {
+	normalizeBot(b, cfg, true)
+}
 func normalizeBot(b *BotConfig, cfg *HubConfig, expand bool) {
 	b.Name = cmp.Or(b.Name, b.ID)
 	if tag, err := NormalizeBotTag(b.Tag); err == nil {
@@ -621,8 +659,12 @@ func normalizeBot(b *BotConfig, cfg *HubConfig, expand bool) {
 		b.Model = cfg.DefaultModelFor(b.Harness)
 	}
 	b.TimeoutInherited = b.TimeoutSec <= 0
-	zzSet(b.TimeoutInherited, &b.TimeoutSec, DefaultBotTimeoutSec)
-	zzSet(b.Workspace == "", &b.Workspace, filepath.Join("./workspaces", b.ID))
+	if b.TimeoutInherited {
+		b.TimeoutSec = DefaultBotTimeoutSec
+	}
+	if b.Workspace == "" {
+		b.Workspace = filepath.Join("./workspaces", b.ID)
+	}
 	b.Workspace = absFrom(cfg.ProjectRoot, b.Workspace)
 	if expand {
 		for k, v := range b.Env {
@@ -631,28 +673,22 @@ func normalizeBot(b *BotConfig, cfg *HubConfig, expand bool) {
 	}
 	b.Schedules = normalizeSchedules(b.Schedules, expand)
 }
-func NormalizeSchedules(in []ScheduleConfig) []ScheduleConfig { return normalizeSchedules(in, false) }
+func NormalizeSchedules(in []ScheduleConfig) []ScheduleConfig {
+	return normalizeSchedules(in, false)
+}
 func normalizeSchedules(in []ScheduleConfig, expand bool) []ScheduleConfig {
 	if len(in) == 0 {
 		return nil
 	}
 	out, usedIDs := make([]ScheduleConfig, len(in)), make(map[string]int, len(in))
 	for j, sc := range in {
-		sc.Name = strings.TrimSpace(sc.Name)
-		sc.DailyAt = strings.TrimSpace(sc.DailyAt)
-		sc.Cron = strings.TrimSpace(sc.Cron)
-		sc.RunAt = strings.TrimSpace(sc.RunAt)
-		sc.Timezone = strings.TrimSpace(sc.Timezone)
-		sc.WatchCommand = strings.TrimSpace(sc.WatchCommand)
-		sc.Harness = strings.TrimSpace(sc.Harness)
+		sc.Name, sc.DailyAt, sc.Cron, sc.RunAt, sc.Timezone, sc.WatchCommand, sc.Harness = strings.TrimSpace(sc.Name), strings.TrimSpace(sc.DailyAt), strings.TrimSpace(sc.Cron), strings.TrimSpace(sc.RunAt), strings.TrimSpace(sc.Timezone), strings.TrimSpace(sc.WatchCommand), strings.TrimSpace(sc.Harness)
 		if expand {
 			sc.WebhookSecret = strings.TrimSpace(expandEnv(sc.WebhookSecret))
 			sc.WebhookURL = strings.TrimSpace(expandEnv(sc.WebhookURL))
 			sc.Model = strings.TrimSpace(expandEnv(sc.Model))
 		} else {
-			sc.WebhookSecret = strings.TrimSpace(sc.WebhookSecret)
-			sc.WebhookURL = strings.TrimSpace(sc.WebhookURL)
-			sc.Model = strings.TrimSpace(sc.Model)
+			sc.WebhookSecret, sc.WebhookURL, sc.Model = strings.TrimSpace(sc.WebhookSecret), strings.TrimSpace(sc.WebhookURL), strings.TrimSpace(sc.Model)
 		}
 		sc.MainDelivery = sc.EffectiveMainDelivery()
 		if rpm, err := NormalizeRoutinePermissionMode(sc.PermissionMode); err == nil {
@@ -668,7 +704,8 @@ func normalizeSchedules(in []ScheduleConfig, expand bool) []ScheduleConfig {
 				baseID = fmt.Sprintf("%s-%d", sc.EffectiveID(), n)
 			}
 		}
-		usedIDs[baseID], sc.ID = 1, baseID
+		usedIDs[baseID] = 1
+		sc.ID = baseID
 		out[j] = sc
 	}
 	return out

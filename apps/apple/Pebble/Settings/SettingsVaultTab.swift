@@ -221,8 +221,7 @@ private struct VaultEditorSheet: View {
                         .controlSize(platformSwitchControlSize)
                 } footer: { Text(hub.t("vaultAutoApproveDesc")) }
             }.hubForm()
-        }
-        .task { await populateInitial() }
+        }.task { await populateInitial() }
     }
     private func populateInitial() async { guard let item = editingItem else { category = initialCategory; return }; switch item.kind { case "ssh_key": category = .ssh_key; case "website_login": category = .website_login; default: category = item.subkind == "os_password" ? .os_password : .api_env }; title = item.title; url = item.url ?? ""; username = item.username ?? ""; sshGenerate = false; sshHost = item.sshHost ?? ""; sshPort = String(item.sshPort ?? 22); targetNodeId = item.targetNodeId ?? ""; autoApprove = item.autoApprove; if let rev = try? await hub.revealVaultItem(id: item.id) { password = rev.secret.password ?? ""; totpSecret = rev.secret.totpSecret ?? ""; envText = formatVaultEnvLines(rev.secret.env); privateKey = rev.secret.privateKey ?? ""; passphrase = rev.secret.passphrase ?? ""; note = rev.secret.note ?? "" } }
     private func save() async {

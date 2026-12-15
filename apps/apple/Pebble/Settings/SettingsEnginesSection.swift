@@ -31,8 +31,7 @@ struct DeviceHarnessesSection: View {
             guard hub.isConnected else { return }
             if hub.settings == nil { _ = try? await hub.loadSettings() }
             peerErr = ""; guard isRemotePeer, let peer = activePeer, !remoteOffline, !remoteUnsupported else { remoteHarnesses = nil; return }; await loadRemoteHarnesses(peer.id, fresh: false)
-        }
-        .onDisappear { for (_, t) in pollTasks { t.cancel() }; pollTasks.removeAll() }.sensoryFeedback(.success, trigger: copyFeedbackSeq)
+        }.onDisappear { for (_, t) in pollTasks { t.cancel() }; pollTasks.removeAll() }.sensoryFeedback(.success, trigger: copyFeedbackSeq)
     }
     @ViewBuilder private var allDevicesContent: some View {
         let installedAny = baseHarnesses.filter { !($0.meshInstalledPeers ?? []).isEmpty }; let uninstalledAll = baseHarnesses.filter { ($0.meshInstalledPeers ?? []).isEmpty }

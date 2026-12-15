@@ -41,7 +41,12 @@ type StageRef struct {
 	CreatedAt   string         `json:"createdAt,omitempty"`
 }
 
-const ChatCardStatusPending, ChatCardStatusConfirmed, ChatCardStatusDismissed, ChatCardStatusFailed = "pending", "confirmed", "dismissed", "failed"
+const (
+	ChatCardStatusPending   = "pending"
+	ChatCardStatusConfirmed = "confirmed"
+	ChatCardStatusDismissed = "dismissed"
+	ChatCardStatusFailed    = "failed"
+)
 
 type ChatCardField struct {
 	Label string `json:"label"`
@@ -103,6 +108,13 @@ type ChatCard struct {
 	WakeOnResolve    bool              `json:"wakeOnResolve,omitempty"`
 	ContinuePrompt   string            `json:"continuePrompt,omitempty"`
 }
+type MessageReplyTo struct {
+	MessageID  string `json:"messageId"`
+	Role       string `json:"role,omitempty"`
+	SenderName string `json:"senderName,omitempty"`
+	Excerpt    string `json:"excerpt,omitempty"`
+	Quote      string `json:"quote,omitempty"`
+}
 type ChatMessage struct {
 	ID                     string                 `json:"id"`
 	BotID                  string                 `json:"botId"`
@@ -113,6 +125,7 @@ type ChatMessage struct {
 	Media                  []MessageMedia         `json:"media,omitempty"`
 	Stage                  *StageRef              `json:"stage,omitempty"`
 	Card                   *ChatCard              `json:"card,omitempty"`
+	ReplyTo                *MessageReplyTo        `json:"replyTo,omitempty"`
 	SessionID              string                 `json:"sessionId,omitempty"`
 	Turn                   int                    `json:"turn,omitempty"`
 	Tools                  []string               `json:"tools,omitempty"`
@@ -144,13 +157,17 @@ func NewMessageStore(dir string) (*MessageStore, error) {
 	}
 	return &MessageStore{dir: dir}, nil
 }
-func (s *MessageStore) fileFor(botID string) string { return filepath.Join(s.dir, botID+".jsonl") }
+func (s *MessageStore) fileFor(botID string) string {
+	return filepath.Join(s.dir, botID+".jsonl")
+}
 func (s *MessageStore) Append(msg ChatMessage) (ChatMessage, error) {
 	if msg.ID == "" {
 		n := s.seq.Add(1)
 		msg.ID = fmt.Sprintf("msg_%d_%d_%s", time.Now().UTC().UnixMilli(), n, randomIDSuffix(4))
 	}
-	zzIf(msg.CreatedAt == "", func() { msg.CreatedAt = formatFixedUTC(time.Now()) })
+	if msg.CreatedAt == "" {
+		msg.CreatedAt = formatFixedUTC(time.Now())
+	}
 	line, err := json.Marshal(msg)
 	if err != nil {
 		return msg, err
@@ -196,7 +213,9 @@ func (s *MessageStore) List(botID string, limit int) ([]ChatMessage, error) {
 		}
 		all = append(all, m)
 	}
-	zzIf(limit > 0 && len(all) > limit, func() { all = all[len(all)-limit:] })
+	if limit > 0 && len(all) > limit {
+		all = all[len(all)-limit:]
+	}
 	return all, nil
 }
 func (s *MessageStore) ListCollab(botID, peerID string, limit int) ([]ChatMessage, error) {
@@ -221,8 +240,12 @@ func (s *MessageStore) ListCollab(botID, peerID string, limit int) ([]ChatMessag
 		if err := json.Unmarshal(raw, &m); err != nil {
 			continue
 		}
-		zzIf((m.Role == "bot_out" || m.Role == "bot_in") && (m.From == peerTag || m.To == peerTag), func() { out = append(out, m) })
+		if (m.Role == "bot_out" || m.Role == "bot_in") && (m.From == peerTag || m.To == peerTag) {
+			out = append(out, m)
+		}
 	}
-	zzIf(limit > 0 && len(out) > limit, func() { out = out[len(out)-limit:] })
+	if limit > 0 && len(out) > limit {
+		out = out[len(out)-limit:]
+	}
 	return out, nil
 }

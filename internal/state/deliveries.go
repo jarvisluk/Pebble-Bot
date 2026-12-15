@@ -26,17 +26,18 @@ type AgentDelivery struct {
 	UpdatedAt   string `json:"updatedAt,omitempty"`
 }
 type QueuedItem struct {
-	ID        int64          `json:"id"`
-	Text      string         `json:"text"`
-	Preview   string         `json:"preview"`
-	Kind      string         `json:"kind,omitempty"`
-	Editable  bool           `json:"editable"`
-	Source    string         `json:"source,omitempty"`
-	FromBotID string         `json:"fromBotId,omitempty"`
-	Mode      string         `json:"mode"`
-	Priority  int            `json:"priority,omitempty"`
-	Media     []MessageMedia `json:"media,omitempty"`
-	CreatedAt string         `json:"createdAt"`
+	ID        int64           `json:"id"`
+	Text      string          `json:"text"`
+	Preview   string          `json:"preview"`
+	Kind      string          `json:"kind,omitempty"`
+	Editable  bool            `json:"editable"`
+	Source    string          `json:"source,omitempty"`
+	FromBotID string          `json:"fromBotId,omitempty"`
+	Mode      string          `json:"mode"`
+	Priority  int             `json:"priority,omitempty"`
+	Media     []MessageMedia  `json:"media,omitempty"`
+	ReplyTo   *MessageReplyTo `json:"replyTo,omitempty"`
+	CreatedAt string          `json:"createdAt"`
 }
 
 func ClassifyQueuedItem(source, fromBotID string) (string, bool) {

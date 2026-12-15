@@ -27,9 +27,13 @@ func TestChatCardSettingsDesktopOverrideAndUnblock(t *testing.T) {
 	}
 	msg := tbVal(h.CreateChatCard("slate", ChatCardCreateRequest{Title: "Configure browser submodel", Settings: []state.ChatCardSetting{{Key: "desktop.harness", Value: "agy"}, {Key: "desktop.model", Value: "gemini-flash"}}, WakeOnResolve: boolPtr(false)}))(t, "CreateChatCard settings failed: %v")
 	tbFailIf(t, msg.Card == nil || msg.Card.Kind != "settings", "expected auto-defaulted kind=settings, got %+v", msg.Card)
-	tbLazyF(t, len(msg.Card.Settings) != 2, "expected 2 settings, got %d", func() []any { return []any{len(msg.Card.Settings)} })
+	if len(msg.Card.Settings) != 2 {
+		t.Fatalf("expected 2 settings, got %d", len(msg.Card.Settings))
+	}
 	tbFailIf(t, msg.Card.Settings[0].Control != "harness" || msg.Card.Settings[1].Control != "model" || msg.Card.Settings[1].HarnessKey != "desktop.harness", "unexpected enriched setting metadata: %+v", msg.Card.Settings)
-	tbLazyF(t, len(msg.Card.Actions) != 2 || msg.Card.Actions[0].Kind != "dismiss" || msg.Card.Actions[1].Kind != "apply_settings", "expected auto default [dismiss, apply_settings] actions, got %+v", func() []any { return []any{msg.Card.Actions} })
+	if len(msg.Card.Actions) != 2 || msg.Card.Actions[0].Kind != "dismiss" || msg.Card.Actions[1].Kind != "apply_settings" {
+		t.Fatalf("expected auto default [dismiss, apply_settings] actions, got %+v", msg.Card.Actions)
+	}
 	res := tbVal(h.RespondChatCard(context.Background(), msg.Card.ID, ChatCardRespondRequest{ActionID: "apply", Values: map[string]any{"desktop.harness": "agy", "desktop.model": "gemini-lite"}}))(t, "RespondChatCard failed: %v")
 	tbFailIf(t, res.Message.Card.Status != state.ChatCardStatusConfirmed, "expected confirmed status, got %q", res.Message.Card.Status)
 	tbFailIf(t, res.ResultSummary != "agy / gemini-lite", "expected concise summary agy / gemini-lite, got %q", res.ResultSummary)
@@ -50,7 +54,9 @@ func TestChatCardSettingsAllDomainsAndRetryOnValidationError(t *testing.T) {
 	origDetect, origAuth := detectHarnessFunc, detectHarnessAuthFunc
 	detectHarnessFunc = func(kind string) (bool, string) { return true, "/usr/bin/" + kind }
 	detectHarnessAuthFunc = func(ctx context.Context, kind string) (string, string) { return "ready", "" }
-	t.Cleanup(func() { detectHarnessFunc, detectHarnessAuthFunc = origDetect, origAuth })
+	t.Cleanup(func() {
+		detectHarnessFunc, detectHarnessAuthFunc = origDetect, origAuth
+	})
 	h, _ := newCardTestHub(t, []string{"gemini-pro", "gemini-flash"})
 	h.registry.Register(&cardTestCompactHarness{cardTestFakeHarness: &cardTestFakeHarness{kind: "claude", models: []string{"claude-sonnet-4", "claude-haiku-4"}}})
 	var capturedUpdate update.ConfigPatch
@@ -62,8 +68,12 @@ func TestChatCardSettingsAllDomainsAndRetryOnValidationError(t *testing.T) {
 	var remoteNodeWeight int
 	h.SetRemoteNodePriorityHook(func(nodeID string, tier *string, weight *int) error {
 		remoteNodeID = nodeID
-		tbIf(tier != nil, func() { remoteNodeTier = *tier })
-		tbIf(weight != nil, func() { remoteNodeWeight = *weight })
+		if tier != nil {
+			remoteNodeTier = *tier
+		}
+		if weight != nil {
+			remoteNodeWeight = *weight
+		}
 		return nil
 	})
 	preRotate, preRecent := true, 12
@@ -82,13 +92,17 @@ func TestChatCardSettingsAllDomainsAndRetryOnValidationError(t *testing.T) {
 	_, failErr := h.RespondChatCard(context.Background(), msg.Card.ID, ChatCardRespondRequest{ActionID: "apply", Values: map[string]any{"defaults.model": "nonexistent-model-xyz"}})
 	tbFailNowIf(t, failErr == nil, "expected error for unknown model override")
 	storedFailed, found, err := h.store.GetMessageByUID(msg.Card.ID)
-	tbLazyF(t, err != nil || !found || storedFailed.Card == nil || storedFailed.Card.Status != state.ChatCardStatusFailed, "expected failed retryable card status in store, got found=%v card=%+v err=%v", func() []any { return []any{found, storedFailed.Card, err} })
+	if err != nil || !found || storedFailed.Card == nil || storedFailed.Card.Status != state.ChatCardStatusFailed {
+		t.Fatalf("expected failed retryable card status in store, got found=%v card=%+v err=%v", found, storedFailed.Card, err)
+	}
 	okRes, err := h.RespondChatCard(context.Background(), msg.Card.ID, ChatCardRespondRequest{ActionID: "apply"})
 	tbFailIf(t, err != nil, "retry RespondChatCard failed: %v", err)
 	tbFailIf(t, okRes.Message.Card.Status != state.ChatCardStatusConfirmed, "expected confirmed after retry, got %q", okRes.Message.Card.Status)
 	defModel, perHarness := h.DefaultModelsSnapshot()
 	tbFailIf(t, defModel != "gemini-flash" || perHarness["agy"] != "gemini-flash", "unexpected defaults models: %q %+v", defModel, perHarness)
-	tbLazyF(t, h.DefaultPermissionMode() != "ask", "expected defaults.permissionMode=ask, got %q", func() []any { return []any{h.DefaultPermissionMode()} })
+	if h.DefaultPermissionMode() != "ask" {
+		t.Fatalf("expected defaults.permissionMode=ask, got %q", h.DefaultPermissionMode())
+	}
 	bot, ok := h.GetBot("slate")
 	tbFailNowIf(t, !ok, "expected slate bot")
 	tbFailIf(t, bot.Harness != "claude" || bot.Model != "claude-haiku-4" || bot.PermissionMode != "plan" || bot.BrowserMode != "isolated" || !bot.WorkspaceSandbox || !bot.PrivateSessions, "unexpected bot fields: %+v", bot)
@@ -97,7 +111,9 @@ func TestChatCardSettingsAllDomainsAndRetryOnValidationError(t *testing.T) {
 	if detail, err := h.GetBotDetail("slate"); err != nil || !strings.Contains(detail.Instructions, "Always reply concisely.") {
 		t.Fatalf("expected updated bot instructions, got err=%v detail=%+v", err, detail)
 	}
-	tbLazyF(t, len(bot.AllowedProjects) != 0, "expected cleared AllowedProjects, got %+v", func() []any { return []any{bot.AllowedProjects} })
+	if len(bot.AllowedProjects) != 0 {
+		t.Fatalf("expected cleared AllowedProjects, got %+v", bot.AllowedProjects)
+	}
 	tbFailIf(t, bot.SessionContext == nil || bot.SessionContext.AutoCompact == nil || !*bot.SessionContext.AutoCompact || bot.SessionContext.AutoCompactThresholdPct != 75, "unexpected bot.SessionContext: %+v", bot.SessionContext)
 	tbFailIf(t, bot.SessionContext.RecentMessages == nil || *bot.SessionContext.RecentMessages != 12, "expected existing bot.SessionContext.RecentMessages=12 preserved, got %+v", bot.SessionContext)
 	sc := h.SessionContextConfig()
@@ -109,7 +125,9 @@ func TestChatCardSettingsAllDomainsAndRetryOnValidationError(t *testing.T) {
 	nodeSnap := h.NodeSettings()
 	tbFailIf(t, nodeSnap.PriorityTier != "primary" || nodeSnap.PriorityWeight != 250, "unexpected node priority: %+v", nodeSnap)
 	tbFailIf(t, remoteNodeID != "mac-mini" || remoteNodeTier != "on_demand" || remoteNodeWeight != 50, "unexpected remote node priority hook call: id=%q tier=%q weight=%d", remoteNodeID, remoteNodeTier, remoteNodeWeight)
-	tbLazyF(t, strings.TrimSpace(h.SharedUserMD()) != "Prefer concise replies.", "unexpected sharedUserMd: %q", func() []any { return []any{h.SharedUserMD()} })
+	if strings.TrimSpace(h.SharedUserMD()) != "Prefer concise replies." {
+		t.Fatalf("unexpected sharedUserMd: %q", h.SharedUserMD())
+	}
 	tbFailIf(t, capturedUpdate.AutoCheck == nil || *capturedUpdate.AutoCheck != false || capturedUpdate.AutoFollowPeers == nil || *capturedUpdate.AutoFollowPeers != false || capturedUpdate.Interval == nil || *capturedUpdate.Interval != "6h" || capturedUpdate.Channel == nil || *capturedUpdate.Channel != "prerelease" || capturedUpdate.Proxy == nil || *capturedUpdate.Proxy != "http://127.0.0.1:7890", "unexpected update patch forwarded to hook: %+v", capturedUpdate)
 }
 func TestCardSettingCatalogSyncAndRunningSendMode(t *testing.T) {
@@ -125,5 +143,19 @@ func TestCardSettingCatalogSyncAndRunningSendMode(t *testing.T) {
 	tbFailIf(t, res.Message.Card == nil || res.Message.Card.Status != state.ChatCardStatusConfirmed, "expected confirmed card, got %+v", res.Message.Card)
 	if got := h.DefaultRunningSendMode(); got != config.RunningSendModeQueue {
 		t.Fatalf("DefaultRunningSendMode = %q, want %q", got, config.RunningSendModeQueue)
+	}
+}
+func TestCardSettingAvatarShuffleGeneratesStone(t *testing.T) {
+	h := &Hub{}
+	spec, err := h.resolveCardSettingSpec("bot.avatar")
+	tbMust(t, err)
+	got, err := h.coerceAndValidateSettingValue("bot.avatar", spec, "Shuffle")
+	tbMust(t, err)
+	av, _ := got.(string)
+	if norm, err := config.NormalizeBotAvatar(av); err != nil || norm != av || !strings.HasPrefix(av, "pebble:") {
+		t.Fatalf("shuffle produced %q (%q, %v)", av, norm, err)
+	}
+	if got, err := h.coerceAndValidateSettingValue("bot.avatar", spec, "pebble:K3F9A2QZ"); err != nil || got != "pebble:k3f9a2qz" {
+		t.Fatalf("generated avatar = %v, %v", got, err)
 	}
 }

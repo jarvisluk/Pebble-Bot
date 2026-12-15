@@ -1,10 +1,7 @@
 import SwiftUI
 struct PressStyle: ButtonStyle {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .scaleEffect(!reduceMotion && configuration.isPressed ? 0.97 : 1).animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: configuration.isPressed)
-    }
+    func makeBody(configuration: Configuration) -> some View { configuration.label; .scaleEffect(!reduceMotion && configuration.isPressed ? 0.97 : 1).animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: configuration.isPressed) }
 }
 struct Tag: View {
     var text: String; var bg: Color; var fg: Color; var body: some View { Text(text).font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(fg).lineLimit(1).fixedSize(horizontal: true, vertical: false).padding(.horizontal, 8).padding(.vertical, 3).background(bg, in: Capsule()) }
@@ -155,8 +152,7 @@ struct HubScrollPrependAnchor: Equatable { var seq: Int; var prevContentHeight: 
     func body(content: Content) -> some View {
         content
             .scrollPosition($scrollPosition).onScrollGeometryChange(for: Double.self) { geo in let contentH = Double(geo.contentSize.height); let targetY = ChatSearchLogic.bottomScrollTargetY(contentSizeHeight: contentH, containerHeight: Double(geo.containerSize.height)); geoBox.targetY = targetY; geoBox.contentHeight = contentH; geoBox.distanceToBottom = ChatSearchLogic.distanceToBottom(contentSizeHeight: contentH, visibleRectMaxY: Double(geo.visibleRect.maxY), bottomInset: Double(geo.contentInsets.bottom)); geoBox.hasContainer = geo.containerSize.height > 0; return prependAnchor != nil ? (contentH / 2.0).rounded() : 0 } action: { _, _ in applyPrependIfReady(contentHeight: geoBox.contentHeight) }
-            .onAppear { controller?.onScrollEdge = { edge, animated, force in scrollToEdge(edge, animated: animated, force: force) } }
-            .onDisappear { controller?.onScrollEdge = nil }.onChange(of: trigger) { _, next in guard next > 0 else { return }; scrollToEdge(.bottom, animated: true, force: true) }.onChange(of: edgeCommand) { _, next in guard let next else { return }; scrollToEdge(next.edge, animated: next.animated, force: false) }.onChange(of: prependAnchor) { _, _ in applyPrependIfReady(contentHeight: geoBox.contentHeight) }
+            .onAppear { controller?.onScrollEdge = { edge, animated, force in scrollToEdge(edge, animated: animated, force: force) } }.onDisappear { controller?.onScrollEdge = nil }.onChange(of: trigger) { _, next in guard next > 0 else { return }; scrollToEdge(.bottom, animated: true, force: true) }.onChange(of: edgeCommand) { _, next in guard let next else { return }; scrollToEdge(next.edge, animated: next.animated, force: false) }.onChange(of: prependAnchor) { _, _ in applyPrependIfReady(contentHeight: geoBox.contentHeight) }
     }
 }
 private struct HubLegacySmoothScrollToBottomModifier: ViewModifier {
@@ -164,21 +160,14 @@ private struct HubLegacySmoothScrollToBottomModifier: ViewModifier {
     var edgeCommand: HubScrollEdgeCommand?
     var controller: HubChatScrollController?
     var reduceMotion: Bool; var bottomId: String; var proxy: ScrollViewProxy; private func scrollToEdge(_ edge: Edge, animated: Bool) { let targetId = edge == .top ? "top" : bottomId; let anchor: UnitPoint = edge == .top ? .top : .bottom; if !animated || reduceMotion { proxy.scrollTo(targetId, anchor: anchor) } else { withAnimation(.easeOut(duration: 0.28)) { proxy.scrollTo(targetId, anchor: anchor) } } }
-    func body(content: Content) -> some View {
-        content
-            .onAppear { controller?.onScrollEdge = { edge, animated, _ in scrollToEdge(edge, animated: animated) } }
-            .onDisappear { controller?.onScrollEdge = nil }.onChange(of: trigger) { _, next in guard next > 0 else { return }; scrollToEdge(.bottom, animated: true) }.onChange(of: edgeCommand) { _, next in guard let next else { return }; scrollToEdge(next.edge, animated: next.animated) }
-    }
+    func body(content: Content) -> some View { content; .onAppear { controller?.onScrollEdge = { edge, animated, _ in scrollToEdge(edge, animated: animated) } }.onDisappear { controller?.onScrollEdge = nil }.onChange(of: trigger) { _, next in guard next > 0 else { return }; scrollToEdge(.bottom, animated: true) }.onChange(of: edgeCommand) { _, next in guard let next else { return }; scrollToEdge(next.edge, animated: next.animated) } }
 }
 extension View {
     func hubChatScrollObserver(onPinChanged: @escaping (Bool) -> Void, onContentHeightChanged: @escaping () -> Void, onScrollZoneChanged: ((ChatSearchLogic.ScrollZone) -> Void)? = nil, onUserScrollStart: (() -> Void)? = nil, onUserScrollStateChanged: ((Bool) -> Void)? = nil, onNearTop: ((Double, Double) -> Void)? = nil, isProgrammaticSettling: (() -> Bool)? = nil) -> some View { modifier(HubChatScrollObserverModifier(onPinChanged: onPinChanged, onContentHeightChanged: onContentHeightChanged, onScrollZoneChanged: onScrollZoneChanged, onUserScrollStart: onUserScrollStart, onUserScrollStateChanged: onUserScrollStateChanged, onNearTop: onNearTop, isProgrammaticSettling: isProgrammaticSettling)) }; @ViewBuilder func hubSmoothScrollToBottom(trigger: Int, edgeCommand: HubScrollEdgeCommand? = nil, controller: HubChatScrollController? = nil, prependAnchor: HubScrollPrependAnchor? = nil, reduceMotion: Bool, bottomId: String = "bottom", fallbackProxy: ScrollViewProxy) -> some View { if #available(iOS 18.0, macOS 15.0, *) { modifier(HubSmoothScrollToBottomModifier(trigger: trigger, edgeCommand: edgeCommand, controller: controller, prependAnchor: prependAnchor, reduceMotion: reduceMotion)) } else { modifier(HubLegacySmoothScrollToBottomModifier(trigger: trigger, edgeCommand: edgeCommand, controller: controller, reduceMotion: reduceMotion, bottomId: bottomId, proxy: fallbackProxy)) } }
     @ViewBuilder func hubSafeAreaBar<Bar: View>(edge: VerticalEdge, fadeColor: Color? = nil, @ViewBuilder content: () -> Bar) -> some View {
         let edgeSet: Edge.Set = edge == .top ? .top : .bottom
         let base = Group {
-            if #available(iOS 26.0, macOS 26.0, *) {
-                self
-                    .scrollEdgeEffectStyle(.soft, for: edgeSet).safeAreaBar(edge: edge, spacing: 0) { content() }
-            } else {
+            if #available(iOS 26.0, macOS 26.0, *) { self; .scrollEdgeEffectStyle(.soft, for: edgeSet).safeAreaBar(edge: edge, spacing: 0) { content() } } else {
                 self.safeAreaInset(edge: edge, spacing: 0) {
                     if let fadeColor { content().background(LinearGradient(stops: [.init(color: fadeColor, location: 0), .init(color: fadeColor, location: 0.78), .init(color: fadeColor.opacity(0), location: 1)], startPoint: edge == .top ? .top : .bottom, endPoint: edge == .top ? .bottom : .top) .ignoresSafeArea(edges: edgeSet)) } else { content() }
                 }
@@ -189,10 +178,7 @@ extension View {
     @ViewBuilder func hubFloatingComposerBar<Bar: View>(fadeColor: Color, @ViewBuilder content: () -> Bar) -> some View {
         #if os(iOS)
         Group {
-            if #available(iOS 26.0, *) {
-                self
-                    .scrollEdgeEffectStyle(.soft, for: .bottom).safeAreaBar(edge: .bottom, spacing: 0) { content() }
-            } else { self.safeAreaInset(edge: .bottom, spacing: 0) { content().background(LinearGradient(stops: [.init(color: fadeColor.opacity(0), location: 0), .init(color: fadeColor.opacity(0.65), location: 0.36), .init(color: fadeColor, location: 0.72), .init(color: fadeColor, location: 1)], startPoint: .top, endPoint: .bottom) .ignoresSafeArea(edges: .bottom) .allowsHitTesting(false)) } }
+            if #available(iOS 26.0, *) { self; .scrollEdgeEffectStyle(.soft, for: .bottom).safeAreaBar(edge: .bottom, spacing: 0) { content() } } else { self.safeAreaInset(edge: .bottom, spacing: 0) { content().background(LinearGradient(stops: [.init(color: fadeColor.opacity(0), location: 0), .init(color: fadeColor.opacity(0.65), location: 0.36), .init(color: fadeColor, location: 0.72), .init(color: fadeColor, location: 1)], startPoint: .top, endPoint: .bottom) .ignoresSafeArea(edges: .bottom) .allowsHitTesting(false)) } }
         }.hubIgnoreUndockedKeyboard()
         #else
         self.safeAreaInset(edge: .bottom, spacing: 0) { content().background(LinearGradient(stops: [.init(color: fadeColor.opacity(0), location: 0), .init(color: fadeColor.opacity(0.45), location: 0.22), .init(color: fadeColor.opacity(0.90), location: 0.50), .init(color: fadeColor, location: 0.72), .init(color: fadeColor, location: 1)], startPoint: .top, endPoint: .bottom) .ignoresSafeArea(edges: .bottom) .allowsHitTesting(false)) }
@@ -211,8 +197,7 @@ struct HubSearchBar: View {
     var body: some View {
         let field = HStack(spacing: 6) {
             Image(systemName: "magnifyingglass").font(AppFont.font(.secondary)).foregroundStyle(.secondary)
-            TextField(placeholder, text: $text).textFieldStyle(.plain).font(AppFont.font(.secondary)).autocorrectionDisabled().noAutocap().focused($isFocused)
-                .onSubmit { onSubmit?() }
+            TextField(placeholder, text: $text).textFieldStyle(.plain).font(AppFont.font(.secondary)).autocorrectionDisabled().noAutocap().focused($isFocused).onSubmit { onSubmit?() }
                 .onKeyPress(.escape) {
                     if let onEscape { onEscape(); return .handled }
                     if !text.isEmpty { text = ""; return .handled }
@@ -233,12 +218,7 @@ struct HubSearchBar: View {
 }
 struct HubListRowButtonStyle: ButtonStyle {
     @Environment(\.palette) private var p; var selected: Bool = false; var cornerRadius: CGFloat = 12; var fullWidth: Bool = true; @State private var hovering = false
-    func makeBody(configuration: Configuration) -> some View {
-        let fill: Color = if selected { Color.primary.opacity(p.dark ? 0.14 : 0.08) } else if configuration.isPressed { Color.primary.opacity(p.dark ? 0.12 : 0.07) } else if hovering { Color.primary.opacity(p.dark ? 0.06 : 0.04) } else { Color.clear }
-        configuration.label
-            .frame(maxWidth: fullWidth ? .infinity : nil, alignment: .leading).background(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous) .fill(fill)).contentShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)).animation(.easeOut(duration: 0.12), value: hovering).animation(.easeOut(duration: 0.10), value: configuration.isPressed)
-            .onHover { hovering = $0 }
-    }
+    func makeBody(configuration: Configuration) -> some View { let fill: Color = if selected { Color.primary.opacity(p.dark ? 0.14 : 0.08) } else if configuration.isPressed { Color.primary.opacity(p.dark ? 0.12 : 0.07) } else if hovering { Color.primary.opacity(p.dark ? 0.06 : 0.04) } else { Color.clear }; configuration.label; .frame(maxWidth: fullWidth ? .infinity : nil, alignment: .leading).background(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous) .fill(fill)).contentShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)).animation(.easeOut(duration: 0.12), value: hovering).animation(.easeOut(duration: 0.10), value: configuration.isPressed).onHover { hovering = $0 } }
 }
 struct HubLoadingLabel<Label: View>: View {
     var loading: Bool; @ViewBuilder var label: () -> Label

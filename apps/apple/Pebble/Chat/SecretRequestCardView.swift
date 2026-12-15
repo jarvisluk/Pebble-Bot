@@ -59,8 +59,7 @@ struct SecretRequestCardView: View {
                     }
                 }
             }.padding(.top, 2)
-        }.padding(.horizontal, 14).padding(.vertical, 12).frame(maxWidth: inSidebar ? .infinity : 400, alignment: .leading).background(cardSurface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .onAppear { saveToVault = request.defaultSaveToVault ?? true }.onChange(of: request.id) { _, _ in resetDraft() }.sensoryFeedback(.impact(weight: .medium), trigger: submitFeedbackSeq).fileImporter(isPresented: $showFileImporter, allowedContentTypes: [.data, .plainText, .item]) { result in
+        }.padding(.horizontal, 14).padding(.vertical, 12).frame(maxWidth: inSidebar ? .infinity : 400, alignment: .leading).background(cardSurface, in: RoundedRectangle(cornerRadius: 16, style: .continuous)).onAppear { saveToVault = request.defaultSaveToVault ?? true }.onChange(of: request.id) { _, _ in resetDraft() }.sensoryFeedback(.impact(weight: .medium), trigger: submitFeedbackSeq).fileImporter(isPresented: $showFileImporter, allowedContentTypes: [.data, .plainText, .item]) { result in
             guard case let .success(url) = result else { return }; let scoped = url.startAccessingSecurityScopedResource(); defer { if scoped { url.stopAccessingSecurityScopedResource() } }
             if let text = try? String(contentsOf: url, encoding: .utf8) { singleValue = text; localError = "" }
         }

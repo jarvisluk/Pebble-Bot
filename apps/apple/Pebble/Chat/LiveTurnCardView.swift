@@ -1,10 +1,29 @@
-import SwiftUI; struct DepartingInterimSnapshot: Equatable, Identifiable { var id: String; var kind: String; var text: String; var plan: LiveTurnPlan?; var shimmer: String; var sessionId: String? = nil; var turn: Int? = nil; var startedAt: Int64? = nil }; private struct DisplayedInterimState: Equatable { var seq: Int; var kind: String; var text: String; var plan: LiveTurnPlan? }; private struct DustParticleSpec { var nx: CGFloat; var ny: CGFloat; var vx: CGFloat; var vy: CGFloat; var curlFreq: CGFloat; var curlAmp: CGFloat; var curlPhase: CGFloat; var size: CGFloat; var delay: Double; var life: Double; var alpha0: Double; var isTextMote: Bool }
-private struct SplitMix64 {
-    var state: UInt64; mutating func next() -> UInt64 { state &+= 0x9e3779b97f4a7c15; var z = state; z = (z ^ (z >> 30)) &* 0xbf58476d1ce4e5b9; z = (z ^ (z >> 27)) &* 0x94d049bb133111eb; return z ^ (z >> 31) }; mutating func nextUnit() -> Double { Double(next() & 0x1FFFFFFFFFFFFF) / Double(0x1FFFFFFFFFFFFF) }
+import SwiftUI
+struct DepartingInterimSnapshot: Equatable, Identifiable {
+    var id: String; var kind: String; var text: String
+    var plan: LiveTurnPlan?
+    var shimmer: String; var sessionId: String? = nil; var turn: Int? = nil; var startedAt: Int64? = nil
 }
-private func buildBubbleDustParticles(seed: UInt64, count: Int = 220) -> [DustParticleSpec] { var rng = SplitMix64(state: seed == 0 ? 0x517cc1b727220a95 : seed); var specs: [DustParticleSpec] = []; specs.reserveCapacity(count); for idx in 0..<count { let lineSlot = CGFloat(idx % 3); let nx = CGFloat(0.03 + rng.nextUnit() * 0.92); let ny = CGFloat(0.18 + lineSlot * 0.25 + (rng.nextUnit() - 0.5) * 0.14); let delay = max(0.0, min(0.46, Double(nx) * 0.36 + (rng.nextUnit() - 0.5) * 0.11 + Double(ny) * 0.04)); let speed = 16.0 + rng.nextUnit() * 26.0; let angle = -0.30 - rng.nextUnit() * 0.70; specs.append(DustParticleSpec(nx: nx, ny: ny, vx: CGFloat(cos(angle) * speed + (rng.nextUnit() - 0.3) * 6.0), vy: CGFloat(sin(angle) * speed - 3.0 - rng.nextUnit() * 9.0), curlFreq: CGFloat(2.2 + rng.nextUnit() * 4.0), curlAmp: CGFloat(1.4 + rng.nextUnit() * 3.2), curlPhase: CGFloat(rng.nextUnit() * .pi * 2.0), size: CGFloat(1.25 + rng.nextUnit() * 1.15), delay: delay, life: 0.45 + rng.nextUnit() * 0.24, alpha0: 0.68 + rng.nextUnit() * 0.26, isTextMote: true)) }; return specs }
+private struct DisplayedInterimState: Equatable {
+    var seq: Int; var kind: String; var text: String
+    var plan: LiveTurnPlan?
+}
+private struct DustParticleSpec { var nx: CGFloat; var ny: CGFloat; var vx: CGFloat; var vy: CGFloat; var curlFreq: CGFloat; var curlAmp: CGFloat; var curlPhase: CGFloat; var size: CGFloat; var delay: Double; var life: Double; var alpha0: Double; var isTextMote: Bool }
+private struct SplitMix64 {
+    var state: UInt64
+    mutating func next() -> UInt64 { state &+= 0x9e3779b97f4a7c15; var z = state; z = (z ^ (z >> 30)) &* 0xbf58476d1ce4e5b9; z = (z ^ (z >> 27)) &* 0x94d049bb133111eb; return z ^ (z >> 31) }
+    mutating func nextUnit() -> Double { Double(next() & 0x1FFFFFFFFFFFFF) / Double(0x1FFFFFFFFFFFFF) }
+}
+private func buildBubbleDustParticles(seed: UInt64, count: Int = 220) -> [DustParticleSpec] {
+    var rng = SplitMix64(state: seed == 0 ? 0x517cc1b727220a95 : seed); var specs: [DustParticleSpec] = []
+    specs.reserveCapacity(count)
+    for idx in 0..<count { let lineSlot = CGFloat(idx % 3); let nx = CGFloat(0.03 + rng.nextUnit() * 0.92); let ny = CGFloat(0.18 + lineSlot * 0.25 + (rng.nextUnit() - 0.5) * 0.14); let delay = max(0.0, min(0.46, Double(nx) * 0.36 + (rng.nextUnit() - 0.5) * 0.11 + Double(ny) * 0.04)); let speed = 16.0 + rng.nextUnit() * 26.0; let angle = -0.30 - rng.nextUnit() * 0.70; specs.append(DustParticleSpec(nx: nx, ny: ny, vx: CGFloat(cos(angle) * speed + (rng.nextUnit() - 0.3) * 6.0), vy: CGFloat(sin(angle) * speed - 3.0 - rng.nextUnit() * 9.0), curlFreq: CGFloat(2.2 + rng.nextUnit() * 4.0), curlAmp: CGFloat(1.4 + rng.nextUnit() * 3.2), curlPhase: CGFloat(rng.nextUnit() * .pi * 2.0), size: CGFloat(1.25 + rng.nextUnit() * 1.15), delay: delay, life: 0.45 + rng.nextUnit() * 0.24, alpha0: 0.68 + rng.nextUnit() * 0.26, isTextMote: true)) }
+    return specs
+}
 private struct VaporizingInterimBubble<Content: View>: View {
-    @Environment(\.palette) private var p; @Environment(\.colorScheme) private var colorScheme; @Environment(\.accessibilityReduceMotion) private var reduceMotion; var vaporizeToken: Int; var duration: Double = 0.60; var swapAt: Double = 0.90; var breathMs: Int = 90; var collapseOnExit: Bool = false; var onSwap: () -> Void; var onFinish: () -> Void; @ViewBuilder var content: () -> Content; @State private var startedAt: Date? = nil; @State private var particles: [DustParticleSpec] = []; @State private var didSwap = false; @State private var inBreath = false
+    @Environment(\.palette) private var p; @Environment(\.colorScheme) private var colorScheme; @Environment(\.accessibilityReduceMotion) private var reduceMotion; var vaporizeToken: Int; var duration: Double = 0.60; var swapAt: Double = 0.90; var breathMs: Int = 90; var collapseOnExit: Bool = false; var onSwap: () -> Void; var onFinish: () -> Void
+    @ViewBuilder var content: () -> Content
+    @State private var startedAt: Date? = nil; @State private var particles: [DustParticleSpec] = []; @State private var didSwap = false; @State private var inBreath = false
     var body: some View {
         Group {
             if let startedAt, !reduceMotion {
@@ -17,10 +36,11 @@ private struct VaporizingInterimBubble<Content: View>: View {
             } else if startedAt != nil { content().opacity(didSwap ? 0 : 1).animation(.easeOut(duration: 0.16), value: didSwap) } else { content() }
         }
         .task(id: vaporizeToken) {
-            guard vaporizeToken > 0 else { return }; let seed = UInt64(bitPattern: Int64(vaporizeToken)) &* 0x9e3779b97f4a7c15
-            await runVaporize(seed: seed)
+            guard vaporizeToken > 0 else { return }; let seed = UInt64(bitPattern: Int64(vaporizeToken)) &* 0x9e3779b97f4a7c15; await runVaporize(seed: seed)
         }
-        .onDisappear { if startedAt != nil { let needSwap = !didSwap; startedAt = nil; didSwap = false; inBreath = false; if needSwap { onSwap() }; onFinish() } }
+        .onDisappear {
+            if startedAt != nil { let needSwap = !didSwap; startedAt = nil; didSwap = false; inBreath = false; if needSwap { onSwap() }; onFinish() }
+        }
     }
     @ViewBuilder private func vaporFrame(progress: Double) -> some View {
         let front = min(1.18, (progress / 0.44) * 1.18); let stopClear = max(0.0, min(1.0, front - 0.20)); let stopSolid = max(stopClear, min(1.0, front))
@@ -39,7 +59,12 @@ private struct SettleRevealModifier: ViewModifier {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion; var trigger: Int; var delay: Double = 0; @State private var revealed = false
     func body(content: Content) -> some View {
         content
-            .opacity(reduceMotion || revealed ? 1 : 0).offset(y: reduceMotion || revealed ? 0 : 6).task(id: trigger) { if reduceMotion { revealed = true; return }; revealed = false; await Task.yield(); guard !Task.isCancelled else { return }; withAnimation(.timingCurve(0.22, 1.0, 0.36, 1.0, duration: 0.44).delay(delay)) { revealed = true } }
+            .opacity(reduceMotion || revealed ? 1 : 0).offset(y: reduceMotion || revealed ? 0 : 6)
+            .task(id: trigger) {
+                if reduceMotion { revealed = true; return }
+                revealed = false; await Task.yield(); guard !Task.isCancelled else { return }
+                withAnimation(.timingCurve(0.22, 1.0, 0.36, 1.0, duration: 0.44).delay(delay)) { revealed = true }
+            }
     }
 }
 private struct InterimShimmerFooter: View {
@@ -49,15 +74,10 @@ private struct InterimShimmerFooter: View {
         Text(text).font(AppFont.font(.caption)).foregroundStyle(p.mute).lineLimit(1).truncationMode(.tail).opacity(active ? (pulse ? 0.42 : 0.96) : 0.82).animation(active ? .easeInOut(duration: 1.1).repeatForever(autoreverses: true) : nil, value: pulse).task(id: active) { pulse = active }
     }
 }
-private struct LivePulseDot: View {
-    @Environment(\.palette) private var p; @Environment(\.hubWindowVisible) private var windowVisible; @Environment(\.accessibilityReduceMotion) private var reduceMotion; @ScaledMetric(relativeTo: .caption) private var dotSize: CGFloat = 7; @State private var dim = false
-    var body: some View {
-        let active = windowVisible && !reduceMotion; let d = min(dotSize, 12)
-        Circle().fill(p.busy).frame(width: d, height: d).accessibilityHidden(true).opacity(active ? (dim ? 0.35 : 1) : 1).scaleEffect(active ? (dim ? 0.85 : 1) : 1).animation(active ? .easeInOut(duration: 0.75).repeatForever(autoreverses: true) : nil, value: dim).task(id: active) { dim = active }
-    }
-}
 private struct InterimBubbleContentView: View {
-    @Environment(\.palette) private var p; var hub: HubStore; var kind: String; var text: String; var plan: LiveTurnPlan?; var shimmer: String; var inSidebar: Bool; var revealToken: Int = 0
+    @Environment(\.palette) private var p; @Environment(\.hubCompact) private var compact; var hub: HubStore; var kind: String; var text: String
+    var plan: LiveTurnPlan?
+    var shimmer: String; var inSidebar: Bool; var revealToken: Int = 0
     private var thoughtLines: [String] {
         text.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: "\n", omittingEmptySubsequences: true)
             .map { String($0).trimmingCharacters(in: .whitespaces) }
@@ -71,7 +91,7 @@ private struct InterimBubbleContentView: View {
                 if let plan, plan.total > 0 { planHeader(plan) }
                 MarkdownText(text: trimmed, isStreaming: true).frame(maxWidth: .infinity, alignment: .leading)
                 InterimShimmerFooter(text: shimmer)
-            }.padding(.horizontal, inSidebar ? 12 : 16).padding(.vertical, inSidebar ? 9 : 10).background(fill, in: RoundedRectangle(cornerRadius: radius, style: .continuous)).modifier(SettleRevealModifier(trigger: revealToken, delay: 0))
+            }.padding(.horizontal, inSidebar ? 12 : (compact ? 14 : 16)).padding(.vertical, inSidebar ? 9 : 10).background(fill, in: RoundedRectangle(cornerRadius: radius, style: .continuous)).modifier(SettleRevealModifier(trigger: revealToken, delay: 0))
         } else {
             let lines = thoughtLines; let baseOffset = (plan?.total ?? 0) > 0 ? 1 : 0
             VStack(alignment: .leading, spacing: 5) {
@@ -91,8 +111,13 @@ private struct InterimBubbleContentView: View {
 }
 private struct ElapsedTimerLabel: View {
     @Environment(\.palette) private var p; @Environment(\.hubWindowVisible) private var windowVisible
-    var startedDate: Date?; var turnId: String; var startedAt: Int64?
-    @State private var tick = Date(); private var text: String { guard let started = startedDate else { return "" }; let elapsed = max(0, tick.timeIntervalSince(started) * 1000); return elapsed >= 1000 ? formatDurationMs(elapsed) : "" }
+    var startedDate: Date?
+    var turnId: String
+    var startedAt: Int64?
+    @State private var tick = Date()
+    private var text: String {
+        guard let started = startedDate else { return "" }; let elapsed = max(0, tick.timeIntervalSince(started) * 1000); return elapsed >= 1000 ? formatDurationMs(elapsed) : ""
+    }
     var body: some View {
         Group {
             let t = text
@@ -106,19 +131,31 @@ private struct ElapsedTimerLabel: View {
     }
 }
 struct LiveTurnCardView: View {
-    @Environment(HubStore.self) private var hub; @Environment(\.palette) private var p; var botId: String; var avatarIndex: Int = -1; var avatar: String? = nil; var avatarColor: String? = nil; var inSidebar: Bool = false; @State private var displayed = DisplayedInterimState(seq: 0, kind: "", text: "", plan: nil); @State private var vaporizeToken = 0; @State private var revealToken = 0; @State private var isVaporizing = false; private var channel: BotLiveChannel { hub.botLiveChannel(botId) }; private var live: LiveTurn? { channel.liveTurn }; private var activeTool: String { channel.activeTool }; private func toolChips(for live: LiveTurn) -> [String] { aggregateToolChips(steps: live.sortedSteps, fallbackTools: live.tools) }; private func pillLabel(for live: LiveTurn) -> String { let chips = toolChips(for: live); let semantic = formatToolSummary(chips) { k, vars in hub.t(k, vars) }; if !semantic.isEmpty { return semantic }; if !activeTool.isEmpty { return hub.t("callingTool", ["tool": activeTool]) }; return hub.t("processing") }; private var shimmerLabel: String { if !activeTool.isEmpty { return hub.t("callingTool", ["tool": activeTool]) }; return hub.t("thinking") }
-    private func isExpanded(for live: LiveTurn) -> Bool { let key = live.turnId.isEmpty ? "bot:\(botId)" : live.turnId; return hub.expandedLiveTurnIds.contains(key) }; private func toggleExpanded(for live: LiveTurn) { let key = live.turnId.isEmpty ? "bot:\(botId)" : live.turnId; if hub.expandedLiveTurnIds.contains(key) { hub.expandedLiveTurnIds.remove(key) } else { hub.expandedLiveTurnIds.insert(key) } }; private func latestInterimState(from live: LiveTurn) -> DisplayedInterimState { DisplayedInterimState(seq: live.segmentSeq ?? 0, kind: live.interimKind ?? "", text: (live.interimText ?? "").trimmingCharacters(in: .whitespacesAndNewlines), plan: live.plan) }; private func syncDisplayedInterim(for live: LiveTurn) { let incoming = latestInterimState(from: live); guard !isVaporizing else { return }; if incoming.seq > displayed.seq && !displayed.text.isEmpty { isVaporizing = true; vaporizeToken += 1; return }; if incoming != displayed { displayed = incoming } }
+    @Environment(HubStore.self) private var hub; @Environment(\.palette) private var p; @Environment(\.hubCompact) private var compact; var botId: String; var avatarIndex: Int = -1; var avatar: String? = nil; var avatarColor: String? = nil; var inSidebar: Bool = false; @State private var displayed = DisplayedInterimState(seq: 0, kind: "", text: "", plan: nil); @State private var vaporizeToken = 0; @State private var revealToken = 0; @State private var isVaporizing = false; private var channel: BotLiveChannel { hub.botLiveChannel(botId) }; private var live: LiveTurn? { channel.liveTurn }; private var activeTool: String { channel.activeTool }
+    private var waitingHuman: Bool {
+        hub.approvals.contains { $0.botId == botId } || hub.questions.contains { $0.botId == botId } || hub.secrets.contains { $0.botId == botId }
+    }
+    private func toolChips(for live: LiveTurn) -> [String] { aggregateToolChips(steps: live.sortedSteps, fallbackTools: live.tools) }
+    private func pillLabel(for live: LiveTurn) -> String { let chips = toolChips(for: live); let semantic = formatToolSummary(chips) { k, vars in hub.t(k, vars) }; if !semantic.isEmpty { return semantic }; if !activeTool.isEmpty { return hub.t("callingTool", ["tool": activeTool]) }; return hub.t("processing") }
+    private var shimmerLabel: String {
+        if !activeTool.isEmpty { return hub.t("callingTool", ["tool": activeTool]) }
+        return hub.t("thinking")
+    }
+    private func isExpanded(for live: LiveTurn) -> Bool { let key = live.turnId.isEmpty ? "bot:\(botId)" : live.turnId; return hub.expandedLiveTurnIds.contains(key) }
+    private func toggleExpanded(for live: LiveTurn) { let key = live.turnId.isEmpty ? "bot:\(botId)" : live.turnId; if hub.expandedLiveTurnIds.contains(key) { hub.expandedLiveTurnIds.remove(key) } else { hub.expandedLiveTurnIds.insert(key) } }
+    private func latestInterimState(from live: LiveTurn) -> DisplayedInterimState { DisplayedInterimState(seq: live.segmentSeq ?? 0, kind: live.interimKind ?? "", text: (live.interimText ?? "").trimmingCharacters(in: .whitespacesAndNewlines), plan: live.plan) }
+    private func syncDisplayedInterim(for live: LiveTurn) { let incoming = latestInterimState(from: live); guard !isVaporizing else { return }; if incoming.seq > displayed.seq && !displayed.text.isEmpty { isVaporizing = true; vaporizeToken += 1; return }; if incoming != displayed { displayed = incoming } }
     var body: some View {
         if let live {
-            let expanded = isExpanded(for: live); let chips = toolChips(for: live); let label = pillLabel(for: live); let liveText = (live.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let drawerSegments = buildDrawerSegments(for: live); let showInterim = !displayed.text.isEmpty || (displayed.plan?.total ?? 0) > 0
-            ChatBubbleRowLayout(alignment: .leading, maxWidthFraction: ChatThreadMetrics.bubbleMaxWidthFraction(inSidebar: inSidebar), maxBubbleWidth: ChatThreadMetrics.bubbleMaxWidthCap(inSidebar: inSidebar)) {
+            let expanded = isExpanded(for: live); let chips = toolChips(for: live); let label = pillLabel(for: live); let liveText = (live.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let drawerSegments = buildDrawerSegments(for: live); let showInterim = !displayed.text.isEmpty || (displayed.plan?.total ?? 0) > 0; let mood = pebbleMoodFor(tool: (live.lastTool ?? "").isEmpty ? activeTool : live.lastTool, interimKind: displayed.kind.isEmpty ? live.interimKind : displayed.kind, waiting: waitingHuman)
+            ChatBubbleRowLayout(alignment: .leading, maxWidthFraction: ChatThreadMetrics.bubbleMaxWidthFraction(inSidebar: inSidebar, compact: compact, isUser: false), maxBubbleWidth: ChatThreadMetrics.bubbleMaxWidthCap(inSidebar: inSidebar)) {
                 VStack(alignment: .leading, spacing: 6) {
                     Button {
                         withAnimation(.easeOut(duration: 0.18)) { toggleExpanded(for: live) }
                     } label: {
                         HStack(spacing: 6) {
                             Image(systemName: "chevron.right").font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(p.mute).rotationEffect(.degrees(expanded ? 90 : 0)).fixedSize()
-                            LivePulseDot().fixedSize()
+                            BotAvatar(id: botId, size: 20, index: avatarIndex, avatar: avatar, color: avatarColor, showBusyDot: false, mood: mood).fixedSize()
                             Text(label).font(AppFont.font(.caption, weight: .medium)).foregroundStyle(p.text2).lineLimit(1).truncationMode(.tail)
                             ElapsedTimerLabel(startedDate: live.startedDate, turnId: live.turnId, startedAt: live.startedAt)
                         }.padding(.vertical, 4).hubCompactPillHitTarget()
@@ -157,11 +194,18 @@ struct LiveTurnCardView: View {
                     }
                 }
             }
-            .onAppear { displayed = latestInterimState(from: live) }.onChange(of: botId) { _, _ in isVaporizing = false; if let latest = hub.botLiveChannel(botId).liveTurn { displayed = latestInterimState(from: latest) } else { displayed = DisplayedInterimState(seq: 0, kind: "", text: "", plan: nil) } }.onChange(of: live.turnId) { _, _ in isVaporizing = false; displayed = latestInterimState(from: live) }.onChange(of: live.segmentSeq) { _, _ in syncDisplayedInterim(for: live) }.onChange(of: live.interimText) { _, _ in syncDisplayedInterim(for: live) }.onChange(of: live.plan) { _, _ in syncDisplayedInterim(for: live) }
+            .onAppear { displayed = latestInterimState(from: live) }.onChange(of: botId) { _, _ in
+                isVaporizing = false
+                if let latest = hub.botLiveChannel(botId).liveTurn { displayed = latestInterimState(from: latest) } else { displayed = DisplayedInterimState(seq: 0, kind: "", text: "", plan: nil) }
+            }.onChange(of: live.turnId) { _, _ in
+                isVaporizing = false
+                displayed = latestInterimState(from: live)
+            }.onChange(of: live.segmentSeq) { _, _ in syncDisplayedInterim(for: live) }.onChange(of: live.interimText) { _, _ in syncDisplayedInterim(for: live) }.onChange(of: live.plan) { _, _ in syncDisplayedInterim(for: live) }
         } else {
-            ChatBubbleRowLayout(alignment: .leading, maxWidthFraction: ChatThreadMetrics.bubbleMaxWidthFraction(inSidebar: inSidebar), maxBubbleWidth: ChatThreadMetrics.bubbleMaxWidthCap(inSidebar: inSidebar)) {
+            let mood = pebbleMoodFor(tool: activeTool, interimKind: nil, waiting: waitingHuman)
+            ChatBubbleRowLayout(alignment: .leading, maxWidthFraction: ChatThreadMetrics.bubbleMaxWidthFraction(inSidebar: inSidebar, compact: compact, isUser: false), maxBubbleWidth: ChatThreadMetrics.bubbleMaxWidthCap(inSidebar: inSidebar)) {
                 HStack(spacing: 6) {
-                    LivePulseDot().fixedSize()
+                    BotAvatar(id: botId, size: 20, index: avatarIndex, avatar: avatar, color: avatarColor, showBusyDot: false, mood: mood).fixedSize()
                     Text(activeTool.isEmpty ? hub.t("processing") : hub.t("callingTool", ["tool": activeTool])).font(AppFont.font(.caption, weight: .medium)).foregroundStyle(p.text2).lineLimit(1).truncationMode(.tail)
                 }.padding(.vertical, 4).accessibilityIdentifier("chat.liveTurn.card")
             }
@@ -170,11 +214,13 @@ struct LiveTurnCardView: View {
     private func buildDrawerSegments(for live: LiveTurn) -> [LiveTurnSegment] { var items = live.sortedSegments; let active = (live.interimText ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let kind = (live.interimKind ?? "").trimmingCharacters(in: .whitespacesAndNewlines); if !active.isEmpty && !kind.isEmpty && items.last?.text != active { items.append(LiveTurnSegment(seq: max(live.segmentSeq ?? 1, (items.last?.seq ?? 0) + 1), kind: kind, text: active, createdAt: live.startedAt)) }; return items }
 }
 struct DepartingInterimVaporView: View {
-    @Environment(HubStore.self) private var hub; var snapshot: DepartingInterimSnapshot; var inSidebar: Bool = false; var onSwap: () -> Void; var onDone: () -> Void; @State private var token = 0
+    @Environment(HubStore.self) private var hub; @Environment(\.hubCompact) private var compact; var snapshot: DepartingInterimSnapshot; var inSidebar: Bool = false; var onSwap: () -> Void; var onDone: () -> Void; @State private var token = 0
     var body: some View {
-        ChatBubbleRowLayout(alignment: .leading, maxWidthFraction: ChatThreadMetrics.bubbleMaxWidthFraction(inSidebar: inSidebar), maxBubbleWidth: ChatThreadMetrics.bubbleMaxWidthCap(inSidebar: inSidebar)) {
+        ChatBubbleRowLayout(alignment: .leading, maxWidthFraction: ChatThreadMetrics.bubbleMaxWidthFraction(inSidebar: inSidebar, compact: compact, isUser: false), maxBubbleWidth: ChatThreadMetrics.bubbleMaxWidthCap(inSidebar: inSidebar)) {
             VaporizingInterimBubble(vaporizeToken: token, collapseOnExit: true, onSwap: onSwap, onFinish: onDone) { InterimBubbleContentView(hub: hub, kind: snapshot.kind, text: snapshot.text, plan: snapshot.plan, shimmer: snapshot.shimmer, inSidebar: inSidebar) }
         }
-        .onAppear { if token == 0 { token = 1 } }
+        .onAppear {
+            if token == 0 { token = 1 }
+        }
     }
 }

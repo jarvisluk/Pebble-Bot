@@ -42,7 +42,9 @@ func TestSyncCursorMessagesAndRoutineRuns(t *testing.T) {
 	tbFailIf(t, err != nil || len(handoff) != 2, "expected 2 handoff messages, got %d (%v)", len(handoff), err)
 	tbFailIf(t, handoff[0].Role != "user" || handoff[1].Role != "assistant", "unexpected handoff order: %+v", handoff)
 	tbMust(t, s2.SetMeta("sync_cursor:test", "42"))
-	tbGotEq(t, s2.GetMeta("sync_cursor:test"), "42", "expected meta 42, got %q")
+	if got := s2.GetMeta("sync_cursor:test"); got != "42" {
+		t.Fatalf("expected meta 42, got %q", got)
+	}
 }
 func TestExportRoutineRunsSinceFixedWidthAndCompositeCursor(t *testing.T) {
 	t.Parallel()
@@ -52,7 +54,9 @@ func TestExportRoutineRunsSinceFixedWidthAndCompositeCursor(t *testing.T) {
 	tbMust(t, err)
 	legacyRows := []struct {
 		id, startedAt string
-	}{{"run_a", "2026-11-24T10:00:00Z"}, {"run_b", "2026-11-24T10:00:00.12Z"}, {"run_c", "2026-11-24T10:00:00.120000000Z"}, {"run_d", "2026-11-24T10:00:00.121Z"}}
+	}{
+		{"run_a", "2026-11-24T10:00:00Z"}, {"run_b", "2026-11-24T10:00:00.12Z"}, {"run_c", "2026-11-24T10:00:00.120000000Z"}, {"run_d", "2026-11-24T10:00:00.121Z"},
+	}
 	for _, r := range legacyRows {
 		if _, err := st.DB().Exec(`
 			INSERT INTO routine_runs(id, bot_id, routine_id, routine_name, trigger, status, delivery, model, output, error, duration_ms, cost_usd, input_tokens, output_tokens, started_at, finished_at, injected_at, slot_key)
@@ -71,7 +75,9 @@ func TestExportRoutineRunsSinceFixedWidthAndCompositeCursor(t *testing.T) {
 		if len(batch) == 0 {
 			break
 		}
-		tbLazyF(t, len(batch[0].StartedAt) != len(FixedWidthUTCFormat), "expected fixed-width UTC timestamp on exported run, got %q", func() []any { return []any{batch[0].StartedAt} })
+		if len(batch[0].StartedAt) != len(FixedWidthUTCFormat) {
+			t.Fatalf("expected fixed-width UTC timestamp on exported run, got %q", batch[0].StartedAt)
+		}
 		tbFailIf(t, CompareRoutineRunCursor(next, cursor) <= 0, "cursor did not advance: prev=%q next=%q", cursor, next)
 		gotIDs, cursor = append(gotIDs, batch[0].ID), next
 	}
@@ -96,12 +102,14 @@ func TestSyncMessageClientMsgIDOriginHostAndRandomIDs(t *testing.T) {
 	s2, err := NewStore(filepath.Join(dir, "s2", "sessions.json"))
 	tbMust(t, err)
 	defer s2.Close()
-	msg, err := s1.AppendMessage(ChatMessage{BotID: "dev", Role: "user", Text: "deploy build", ClientMsgID: "cli-req-99", OriginHost: "host-macbook"})
+	msg, err := s1.AppendMessage(ChatMessage{BotID: "dev", Role: "user", Text: "deploy build", ClientMsgID: "cli-req-99", OriginHost: "host-macbook", ReplyTo: &MessageReplyTo{MessageID: "msg_target_1", Role: "assistant", Excerpt: "previous reply", Quote: "quoted span"}})
 	tbMust(t, err)
-	tbLazyF(t, !strings.HasPrefix(msg.ID, "msg_") || len(strings.Split(msg.ID, "_")) < 4, "expected crypto/rand entropy suffix on generated msg_uid, got %q", func() []any { return []any{msg.ID} })
+	if !strings.HasPrefix(msg.ID, "msg_") || len(strings.Split(msg.ID, "_")) < 4 {
+		t.Fatalf("expected crypto/rand entropy suffix on generated msg_uid, got %q", msg.ID)
+	}
 	exported, _, err := s1.ExportMessagesSince(0, 10)
 	tbFailIf(t, err != nil || len(exported) != 1, "ExportMessagesSince: len=%d err=%v", len(exported), err)
-	tbFailIf(t, exported[0].ClientMsgID != "cli-req-99" || exported[0].OriginHost != "host-macbook", "expected client_msg_id and origin_host exported, got %+v", exported[0])
+	tbFailIf(t, exported[0].ClientMsgID != "cli-req-99" || exported[0].OriginHost != "host-macbook" || !strings.Contains(exported[0].ReplyToJSON, "msg_target_1"), "expected client_msg_id, origin_host, and reply_to_json exported, got %+v", exported[0])
 	ins, err := s2.ImportMessages(exported)
 	tbFailIf(t, err != nil || ins != 1, "ImportMessages: ins=%d err=%v", ins, err)
 	if foundUID, ok := s2.FindMessageByClientMsgID("dev", "cli-req-99"); !ok || foundUID != msg.ID {
@@ -109,6 +117,7 @@ func TestSyncMessageClientMsgIDOriginHostAndRandomIDs(t *testing.T) {
 	}
 	listed, err := s2.ListMessages("dev", 10)
 	tbFailIf(t, err != nil || len(listed) != 1 || listed[0].ClientMsgID != "cli-req-99" || listed[0].OriginHost != "host-macbook", "ListMessages lost client_msg_id/origin_host: %+v err=%v", listed, err)
+	tbFailIf(t, listed[0].ReplyTo == nil || listed[0].ReplyTo.MessageID != "msg_target_1" || listed[0].ReplyTo.Quote != "quoted span", "ListMessages lost replyTo: %+v", listed[0].ReplyTo)
 	if rr := tbVal(s1.RecordRoutineRun(RoutineRun{BotID: "dev", RoutineID: "r1"}))(t); !strings.HasPrefix(rr.ID, "run_") || len(strings.Split(rr.ID, "_")) < 4 {
 		t.Fatalf("expected random suffix on generated routine run ID, got %q", rr.ID)
 	}

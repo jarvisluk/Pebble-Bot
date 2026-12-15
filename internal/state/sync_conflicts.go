@@ -24,6 +24,26 @@ type SyncConflict struct {
 	ResolvedAt   string `json:"resolvedAt,omitempty"`
 }
 
+func ensureMessagesSyncColumns(db *sql.DB) error {
+	for _, col := range []struct {
+		name, ddl string
+	}{
+		{"client_msg_id", "ALTER TABLE messages ADD COLUMN client_msg_id TEXT NOT NULL DEFAULT ''"}, {"origin_host", "ALTER TABLE messages ADD COLUMN origin_host TEXT NOT NULL DEFAULT ''"}, {"steered", "ALTER TABLE messages ADD COLUMN steered INTEGER NOT NULL DEFAULT 0"}, {"bot_read_at", "ALTER TABLE messages ADD COLUMN bot_read_at TEXT NOT NULL DEFAULT ''"}, {"reply_to_json", "ALTER TABLE messages ADD COLUMN reply_to_json TEXT NOT NULL DEFAULT ''"},
+	} {
+		var exists int
+		err := db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('messages') WHERE name = ?`, col.name).Scan(&exists)
+		if err != nil {
+			return err
+		}
+		if exists == 0 {
+			if _, err := db.Exec(col.ddl); err != nil {
+				return err
+			}
+		}
+	}
+	_, err := db.Exec(`CREATE INDEX IF NOT EXISTS idx_messages_client_msg ON messages(bot_id, client_msg_id) WHERE client_msg_id != ''`)
+	return err
+}
 func DeterministicConflictID(relPath, winnerSHA, conflictSHA string) string {
 	h := sha256.Sum256([]byte(strings.TrimSpace(relPath) + "|" + strings.TrimSpace(winnerSHA) + "|" + strings.TrimSpace(conflictSHA)))
 	return "cf_" + hex.EncodeToString(h[:8])
@@ -32,9 +52,15 @@ func (s *Store) RecordSyncConflict(c SyncConflict) (SyncConflict, error) {
 	if s == nil || s.db == nil {
 		return c, nil
 	}
-	zzIf(strings.TrimSpace(c.ConflictID) == "", func() { c.ConflictID = DeterministicConflictID(c.Path, c.WinnerSHA, c.ConflictSHA) })
-	zzIf(strings.TrimSpace(c.Status) == "", func() { c.Status = "unresolved" })
-	zzIf(strings.TrimSpace(c.CreatedAt) == "", func() { c.CreatedAt = time.Now().UTC().Format(time.RFC3339) })
+	if strings.TrimSpace(c.ConflictID) == "" {
+		c.ConflictID = DeterministicConflictID(c.Path, c.WinnerSHA, c.ConflictSHA)
+	}
+	if strings.TrimSpace(c.Status) == "" {
+		c.Status = "unresolved"
+	}
+	if strings.TrimSpace(c.CreatedAt) == "" {
+		c.CreatedAt = time.Now().UTC().Format(time.RFC3339)
+	}
 	_, err := s.db.Exec(
 		`
 		INSERT INTO sync_conflicts(
@@ -58,7 +84,9 @@ func (s *Store) ListSyncConflicts(includeResolved bool) ([]SyncConflict, error) 
 		       conflict_path, status, resolution, created_at, resolved_at
 		FROM sync_conflicts
 	`
-	zzIf(!includeResolved, func() { q += ` WHERE status = 'unresolved'` })
+	if !includeResolved {
+		q += ` WHERE status = 'unresolved'`
+	}
 	q += ` ORDER BY created_at DESC`
 	rows, err := s.reader().Query(q)
 	if err != nil {
@@ -167,8 +195,12 @@ type PortableMetaState struct {
 }
 
 func (st *PortableMetaState) ensureMaps() {
-	zzIf(st.Bots == nil, func() { st.Bots = make(map[string]PortableBotMeta) })
-	zzIf(st.Projects == nil, func() { st.Projects = make(map[string]PortableProjectMeta) })
+	if st.Bots == nil {
+		st.Bots = make(map[string]PortableBotMeta)
+	}
+	if st.Projects == nil {
+		st.Projects = make(map[string]PortableProjectMeta)
+	}
 }
 func (s *Store) LoadPortableMeta() (PortableMetaState, error) {
 	out := PortableMetaState{Bots: make(map[string]PortableBotMeta)}
@@ -219,7 +251,9 @@ func (s *Store) UpdatePortableMeta(fn func(st *PortableMetaState) error) (Portab
 	if qerr := tx.QueryRow(`SELECT value FROM meta WHERE key = ?`, portableMetaKey).Scan(&raw); qerr != nil && qerr != sql.ErrNoRows {
 		return out, qerr
 	}
-	zzIf(strings.TrimSpace(raw) != "", func() { _ = json.Unmarshal([]byte(raw), &out) })
+	if strings.TrimSpace(raw) != "" {
+		_ = json.Unmarshal([]byte(raw), &out)
+	}
 	out.ensureMaps()
 	if fn != nil {
 		if err := fn(&out); err != nil {
@@ -247,7 +281,9 @@ func (s *Store) RecordBotTombstone(botID, hostID string, at time.Time) error {
 	if s == nil || botID == "" {
 		return nil
 	}
-	zzIf(at.IsZero(), func() { at = time.Now() })
+	if at.IsZero() {
+		at = time.Now()
+	}
 	ts := formatFixedUTC(at)
 	hostID = strings.TrimSpace(hostID)
 	_, err := s.UpdatePortableMeta(func(st *PortableMetaState) error {
@@ -263,13 +299,18 @@ func (s *Store) RecordScheduleTombstone(botID, scheduleID, hostID string, at tim
 	if s == nil || botID == "" || scheduleID == "" {
 		return nil
 	}
-	zzIf(at.IsZero(), func() { at = time.Now() })
+	if at.IsZero() {
+		at = time.Now()
+	}
 	ts := formatFixedUTC(at)
 	hostID = strings.TrimSpace(hostID)
 	_, err := s.UpdatePortableMeta(func(st *PortableMetaState) error {
 		cur := st.Bots[botID]
-		zzIf(cur.Schedules == nil, func() { cur.Schedules = make(map[string]PortableScheduleMeta) })
-		cur.Schedules[scheduleID], cur.UpdatedAt, cur.UpdatedBy = PortableScheduleMeta{UpdatedAt: ts, UpdatedBy: hostID, Deleted: true, DeletedAt: ts}, ts, hostID
+		if cur.Schedules == nil {
+			cur.Schedules = make(map[string]PortableScheduleMeta)
+		}
+		cur.Schedules[scheduleID] = PortableScheduleMeta{UpdatedAt: ts, UpdatedBy: hostID, Deleted: true, DeletedAt: ts}
+		cur.UpdatedAt, cur.UpdatedBy = ts, hostID
 		st.Bots[botID] = cur
 		return nil
 	})
@@ -280,7 +321,9 @@ func (s *Store) RecordProjectTombstone(projectID, hostID string, at time.Time) e
 	if s == nil || projectID == "" {
 		return nil
 	}
-	zzIf(at.IsZero(), func() { at = time.Now() })
+	if at.IsZero() {
+		at = time.Now()
+	}
 	ts := formatFixedUTC(at)
 	hostID = strings.TrimSpace(hostID)
 	_, err := s.UpdatePortableMeta(func(st *PortableMetaState) error {
@@ -315,6 +358,5 @@ func (s *Store) ReassignBotData(oldBotID, newBotID string) error {
 	s.invalidateHistoryIndex()
 	s.bumpBotMessageVersion(oldBotID)
 	s.bumpBotMessageVersion(newBotID)
-	s.bumpTaskVersion()
 	return nil
 }

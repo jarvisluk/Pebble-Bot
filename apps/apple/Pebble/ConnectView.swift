@@ -5,13 +5,7 @@ struct ConnectView: View {
     @State private var manualOpen = false; @State private var manualAdvOpen = false; @State private var lanBrowser = LANDiscoveryBrowser(); @State private var lanShowAll = false; @State private var lanPending: (pending: LANJoinPending, nonce: String, tunnelUrl: String)? = nil; @State private var lanPollTask: Task<Void, Never>? = nil; private let perms = PermissionsManager.shared; private var isFreshOnboarding: Bool { isGate && hub.servers.isEmpty && hub.activeServer == nil }; private var showFreshHero: Bool { isFreshOnboarding && !manualOpen }; private var isConnectingGate: Bool { isGate && hub.activeServer != nil && hub.connState == .connecting && hub.bots.isEmpty && !showFormWhileConnecting && !submitting }
     var body: some View {
         ZStack {
-            if isConnectingGate {
-                connectingGateContent
-                    .frame(maxWidth: .infinity, maxHeight: .infinity).background(p.page).transition(.opacity)
-            } else if showFreshHero {
-                freshHeroContent
-                    .frame(maxWidth: .infinity, maxHeight: .infinity).background(p.page).transition(reduceMotion ? .opacity : .asymmetric(insertion: .move(edge: .leading).combined(with: .opacity), removal: .move(edge: .leading).combined(with: .opacity)))
-            } else {
+            if isConnectingGate { connectingGateContent; .frame(maxWidth: .infinity, maxHeight: .infinity).background(p.page).transition(.opacity) } else if showFreshHero { freshHeroContent; .frame(maxWidth: .infinity, maxHeight: .infinity).background(p.page).transition(reduceMotion ? .opacity : .asymmetric(insertion: .move(edge: .leading).combined(with: .opacity), removal: .move(edge: .leading).combined(with: .opacity))) } else {
                 let inner = formContent
                     .frame(maxWidth: isGate ? 560 : .infinity).frame(maxWidth: .infinity, maxHeight: .infinity).background(p.page)
                 if isGate { HubSheetScaffold(title: "Pebble", closeTitle: hub.t("backBtn"), onClose: (isFreshOnboarding && manualOpen) ? { withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) { manualOpen = false } } : nil, enableCancelShortcut: false, actionTitle: hub.t("connect"), loading: submitting, onAction: { submit() }) { inner }.transition(reduceMotion ? .opacity : .asymmetric(insertion: .move(edge: .trailing).combined(with: .opacity), removal: .move(edge: .trailing).combined(with: .opacity))) } else {
@@ -65,10 +59,7 @@ struct ConnectView: View {
                 VStack(spacing: 0) {
                     if !scanning { Spacer(minLength: 24); VStack(spacing: 16) { BotAvatar(id: "assistant", size: 104, color: pebbleColor, busy: submitting || lanPending != nil, interactive: true); Text("Pebble").font(AppFont.font(.hero, weight: .bold)).foregroundStyle(p.text); Text(hub.t("onboardHeroSub")).font(AppFont.font(.body)).foregroundStyle(p.text2).multilineTextAlignment(.center) }.transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.92))); Spacer(minLength: 20) } else { Spacer().frame(height: 12) }
                     if let pending = lanPending { lanPendingCard(pending.pending).padding(.bottom, 16) } else {
-                        if !scanning && !lanBrowser.groups.isEmpty {
-                            lanNearbyHeroCard
-                                .padding(.bottom, 14)
-                        }
+                        if !scanning && !lanBrowser.groups.isEmpty { lanNearbyHeroCard; .padding(.bottom, 14) }
                         if platformSupportsQRScanner && scanning { QRScannerBox(onCode: { onScanned($0) }, onMessage: { err = $0 }).frame(height: heroScannerHeight).clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous)).padding(.bottom, 14).transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.96))) }
                         VStack(spacing: 10) {
                             if platformSupportsQRScanner {

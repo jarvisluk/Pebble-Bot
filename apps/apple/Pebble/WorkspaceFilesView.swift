@@ -43,8 +43,7 @@ struct WorkspaceFilesView: View {
                             }
                         }.padding(.vertical, inCard ? 8 : 2).background(inCard ? Color.clear : p.card, in: RoundedRectangle(cornerRadius: inCard ? 0 : 18, style: .continuous)).padding(inCard ? 0 : 12)
                     }
-                }.scrollDismissesKeyboard(.interactively)
-                .refreshable { await loadDir(dirPath) }
+                }.scrollDismissesKeyboard(.interactively).refreshable { await loadDir(dirPath) }
             }
         }
     }

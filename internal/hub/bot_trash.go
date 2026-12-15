@@ -17,7 +17,10 @@ import (
 const BotTrashRetention = 7 * 24 * time.Hour
 const botTrashGCInterval = time.Hour
 
-var ErrCannotDeletePrimaryBot, ErrTrashedBotNotFound = errors.New("cannot delete the primary bot; assign another primary bot first"), errors.New("trashed bot not found")
+var (
+	ErrCannotDeletePrimaryBot = errors.New("cannot delete the primary bot; assign another primary bot first")
+	ErrTrashedBotNotFound     = errors.New("trashed bot not found")
+)
 
 type TrashedBotSummary struct {
 	ID              string `json:"id"`
@@ -111,6 +114,7 @@ func (h *Hub) SetPrimaryBotID(botID string) error {
 		st := h.buildBotStatus(snap)
 		h.broadcast(Event{Type: "bot_status", BotID: st.ID, Payload: st})
 	}
+	h.notifyLocalSyncChange("portable", "")
 	return nil
 }
 func (h *Hub) canBotManageBotsNow(botID string) bool {
@@ -165,7 +169,9 @@ func summarizeTrashedBot(rec state.TrashedBotRecord, now time.Time) (TrashedBotS
 	if strings.TrimSpace(b.ID) == "" {
 		b.ID = rec.ID
 	}
-	zzSet(strings.TrimSpace(b.Name) == "", &b.Name, b.ID)
+	if strings.TrimSpace(b.Name) == "" {
+		b.Name = b.ID
+	}
 	var remSec int64
 	if exp, err := time.Parse(time.RFC3339Nano, rec.ExpiresAt); err == nil {
 		if d := exp.Sub(now); d > 0 {
@@ -206,29 +212,32 @@ func (h *Hub) DeleteBotWithActor(botID, deletedBy string) error {
 		nextPinnedAt = now.Format(state.FixedWidthUTCFormat)
 	}
 	if h.cfg.ConfigPath != "" {
-		err := config.UpdateRaw(h.cfg, func(raw *config.HubConfig) error {
-			filtered, found := make([]config.BotConfig, 0, len(raw.Bots)), false
-			for _, rb := range raw.Bots {
-				if rb.ID == botID {
-					rawBotSnapshot, found = rb, true
-					continue
+		err := config.UpdateRaw(
+			h.cfg,
+			func(raw *config.HubConfig) error {
+				filtered, found := make([]config.BotConfig, 0, len(raw.Bots)), false
+				for _, rb := range raw.Bots {
+					if rb.ID == botID {
+						rawBotSnapshot, found = rb, true
+						continue
+					}
+					filtered = append(filtered, rb)
 				}
-				filtered = append(filtered, rb)
-			}
-			if !found {
-				return fmt.Errorf("bot %q is not in %s", botID, h.cfg.ConfigPath)
-			}
-			raw.Bots = filtered
-			if pinnedChanged {
-				if len(nextPinned) > 0 {
-					raw.PinnedBots = append([]string(nil), nextPinned...)
-				} else {
-					raw.PinnedBots = nil
+				if !found {
+					return fmt.Errorf("bot %q is not in %s", botID, h.cfg.ConfigPath)
 				}
-				raw.PinnedBotsUpdatedAt = nextPinnedAt
-			}
-			return nil
-		})
+				raw.Bots = filtered
+				if pinnedChanged {
+					if len(nextPinned) > 0 {
+						raw.PinnedBots = append([]string(nil), nextPinned...)
+					} else {
+						raw.PinnedBots = nil
+					}
+					raw.PinnedBotsUpdatedAt = nextPinnedAt
+				}
+				return nil
+			},
+		)
 		if err != nil {
 			h.lanesMu.Unlock()
 			return fmt.Errorf("save config: %w", err)
@@ -305,6 +314,7 @@ func (h *Hub) DeleteBotWithActor(botID, deletedBy string) error {
 		h.broadcast(Event{Type: "settings_changed"})
 	}
 	h.notifySchedulesChanged()
+	h.notifyLocalSyncChange("portable", "")
 	return nil
 }
 func (h *Hub) ListTrashedBots() ([]TrashedBotSummary, error) {
@@ -362,7 +372,9 @@ func (h *Hub) RestoreTrashedBot(botID string) (*BotStatus, error) {
 		return nil, fmt.Errorf("decode trashed bot %q: %w", id, err)
 	}
 	rawBot.ID = id
-	zzSet(strings.TrimSpace(rawBot.Name) == "", &rawBot.Name, id)
+	if strings.TrimSpace(rawBot.Name) == "" {
+		rawBot.Name = id
+	}
 	if strings.TrimSpace(rawBot.Harness) == "" {
 		rawBot.Harness = h.DefaultHarness()
 	}
@@ -398,15 +410,18 @@ func (h *Hub) RestoreTrashedBot(botID string) (*BotStatus, error) {
 		return nil, fmt.Errorf("restore workspace for %q: %w", id, err)
 	}
 	if h.cfg.ConfigPath != "" {
-		if err := config.UpdateRaw(h.cfg, func(raw *config.HubConfig) error {
-			for _, existing := range raw.Bots {
-				if existing.ID == id {
-					return fmt.Errorf("bot %q already exists", id)
+		if err := config.UpdateRaw(
+			h.cfg,
+			func(raw *config.HubConfig) error {
+				for _, existing := range raw.Bots {
+					if existing.ID == id {
+						return fmt.Errorf("bot %q already exists", id)
+					}
 				}
-			}
-			raw.Bots = append(raw.Bots, rawBot)
-			return nil
-		}); err != nil {
+				raw.Bots = append(raw.Bots, rawBot)
+				return nil
+			},
+		); err != nil {
 			h.RevokeBotToken(runtimeBot.ID)
 			h.lanesMu.Unlock()
 			return nil, fmt.Errorf("save config: %w", err)
@@ -433,7 +448,9 @@ func (h *Hub) isManagedBotWorkspacePath(workspacePath string) (string, bool) {
 	if root == "" || ws == "" {
 		return "", false
 	}
-	zzSet(!filepath.IsAbs(ws), &ws, filepath.Join(root, ws))
+	if !filepath.IsAbs(ws) {
+		ws = filepath.Join(root, ws)
+	}
 	wsAbs, err := filepath.Abs(ws)
 	if err != nil {
 		return "", false

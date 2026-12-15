@@ -1,11 +1,7 @@
 package ai.pebble.android.data
 import kotlinx.coroutines.async; import kotlinx.coroutines.delay; import kotlinx.coroutines.launch; import java.time.Instant
-internal suspend fun PebbleStore.refreshBotsImpl() {
-    if (baseURL.isEmpty()) return; val d = api.call<BotsResp>("/api/bots"); serverInfo = d.server; val list = d.bots.orEmpty(); bots = list
-    list.forEach { cloneActivity.setMainBusy(it.id, it.isBusy) }
-    syncLiveTurnsFromBots(list); scheduleBotSnapshotPersist()
-    list.forEach { b -> scope.launch { runCatching { fetchBotTasks(b.id, limit = 30) }; runCatching { fetchBotRipples(b.id, limit = 20) } } }
-}
+internal fun PebbleStore.applyBotPreviews(list: List<BotStatus>): Boolean { var changed = false; for (b in list) { val m = b.lastMessage ?: continue; val cur = last[b.id]; if (cur == m) continue; val curTs = cur?.createdAt.orEmpty(); val mTs = m.createdAt.orEmpty(); val existingIsNewer = curTs.isNotEmpty() && mTs.isNotEmpty() && curTs > mTs; if (!existingIsNewer) { last[b.id] = m; changed = true } }; return changed }
+internal suspend fun PebbleStore.refreshBotsImpl() { if (baseURL.isEmpty()) return; val seq = connSeq; val d = api.call<BotsResp>("/api/bots"); if (seq != connSeq) return; serverInfo = d.server; val list = d.bots.orEmpty(); bots = list; applyBotPreviews(list); list.forEach { cloneActivity.setMainBusy(it.id, it.isBusy) }; syncLiveTurnsFromBots(list); scheduleBotSnapshotPersist(); scope.launch { if (seq == connSeq) { runCatching { loadSettings() } } }; list.forEach { b -> scope.launch { runCatching { fetchBotTasks(b.id, limit = 30) }; runCatching { fetchBotRipples(b.id, limit = 20) } } } }
 internal fun isSameTurnSession(a: ChatMessage, b: ChatMessage): Boolean { val aTurn = a.turn ?: return false; val bTurn = b.turn ?: return false; if (aTurn <= 0 || aTurn != bTurn) return false; val aSid = a.sessionId?.trim().orEmpty(); val bSid = b.sessionId?.trim().orEmpty(); return aSid.isNotEmpty() && aSid == bSid }
 internal fun hasSameAttemptAssistant(messages: List<ChatMessage>, target: ChatMessage, beforeIndex: Int = messages.lastIndex): Boolean { if (messages.isEmpty()) return false; val start = beforeIndex.coerceAtMost(messages.lastIndex); for (i in start downTo 0) { val other = messages[i]; if (other.id.isNotEmpty() && other.id == target.id) continue; if (other.role == "user" || other.role == "system" || other.role == "context_rotation") { break }; if (other.role == "assistant" && isSameTurnSession(other, target)) { return true } }; return false }
 internal fun shouldSuppressAgentReplyPreview(incoming: ChatMessage, currentLast: ChatMessage?, history: List<ChatMessage>): Boolean { if (incoming.role != "agent_reply") return false; if (history.isNotEmpty()) { return hasSameAttemptAssistant(history, incoming) }; if (currentLast != null && currentLast.role == "assistant" && isSameTurnSession(currentLast, incoming)) { return true }; return false }
@@ -34,30 +30,9 @@ internal suspend fun PebbleStore.loadMessagesImpl(botId: String, force: Boolean 
     }
 }
 internal suspend fun PebbleStore.loadCollabMessagesImpl(botId: String, peerId: String, limit: Int = 200): List<ChatMessage> { if (baseURL.isEmpty()) return emptyList(); return api.call<MessagesResp>("/api/bots/${encodeURIComponent(botId)}/collab/${encodeURIComponent(peerId)}?limit=$limit").messages.orEmpty() }
-internal suspend fun PebbleStore.fetchMediaBytesImpl(path: String): ByteArray {
-    val client = api; val target = client.resolveRequestTarget(path, requireSameOrigin = true); val key = target.url
-    synchronized(mediaCache) { mediaCache[key]?.let { return it } }
-    val bytes = client.rawBytes(target.url, requireSameOrigin = true); val maxEntries = 64; val maxBytes = 32L * 1024L * 1024L
-    synchronized(mediaCache) {
-        mediaCache.remove(key)?.let { mediaCacheBytes -= it.size }
-        while (mediaCache.isNotEmpty() && (mediaCache.size >= maxEntries || mediaCacheBytes + bytes.size > maxBytes)) { val it = mediaCache.entries.iterator(); val eldest = it.next(); mediaCacheBytes -= eldest.value.size; it.remove() }
-        mediaCache[key] = bytes
-        mediaCacheBytes += bytes.size
-    }
-    return bytes
-}
+internal suspend fun PebbleStore.fetchMediaBytesImpl(path: String): ByteArray { val client = api; val target = client.resolveRequestTarget(path, requireSameOrigin = true); val key = target.url; synchronized(mediaCache) { mediaCache[key]?.let { return it } }; val bytes = client.rawBytes(target.url, requireSameOrigin = true); val maxEntries = 64; val maxBytes = 32L * 1024L * 1024L; synchronized(mediaCache) { mediaCache.remove(key)?.let { mediaCacheBytes -= it.size }; while (mediaCache.isNotEmpty() && (mediaCache.size >= maxEntries || mediaCacheBytes + bytes.size > maxBytes)) { val it = mediaCache.entries.iterator(); val eldest = it.next(); mediaCacheBytes -= eldest.value.size; it.remove() }; mediaCache[key] = bytes; mediaCacheBytes += bytes.size }; return bytes }
 private const val BOT_COMMANDS_CACHE_TTL_MS = 15_000L; private const val BOT_SUBRESOURCE_COALESCE_TTL_MS = 2_500L
-internal suspend fun PebbleStore.fetchCommandsImpl(botId: String, force: Boolean = false): List<SlashCommandItem> {
-    if (botId.isBlank() || baseURL.isEmpty()) return emptyList(); val now = android.os.SystemClock.elapsedRealtime()
-    if (!force) {
-        commandsCache[botId]?.let { (cachedAt, cachedList) -> if (now - cachedAt < BOT_COMMANDS_CACHE_TTL_MS) { return cachedList }
-        }
-        commandLoadJobs[botId]?.let { inflight -> if (inflight.isActive) return inflight.await() }
-    }
-    val job = scope.async { val list = api.call<CommandsResp>("/api/bots/${encodeURIComponent(botId)}/commands").commands.orEmpty(); commandsCache[botId] = android.os.SystemClock.elapsedRealtime() to list; list }
-    commandLoadJobs[botId] = job
-    return try { job.await() } finally { if (commandLoadJobs[botId] === job) { commandLoadJobs.remove(botId) } }
-}
+internal suspend fun PebbleStore.fetchCommandsImpl(botId: String, force: Boolean = false): List<SlashCommandItem> { if (botId.isBlank() || baseURL.isEmpty()) return emptyList(); val now = android.os.SystemClock.elapsedRealtime(); if (!force) { commandsCache[botId]?.let { (cachedAt, cachedList) -> if (now - cachedAt < BOT_COMMANDS_CACHE_TTL_MS) { return cachedList } }; commandLoadJobs[botId]?.let { inflight -> if (inflight.isActive) return inflight.await() } }; val job = scope.async { val list = api.call<CommandsResp>("/api/bots/${encodeURIComponent(botId)}/commands").commands.orEmpty(); commandsCache[botId] = android.os.SystemClock.elapsedRealtime() to list; list }; commandLoadJobs[botId] = job; return try { job.await() } finally { if (commandLoadJobs[botId] === job) { commandLoadJobs.remove(botId) } } }
 internal suspend fun PebbleStore.fetchMentionsImpl(botId: String, query: String): List<MentionCandidate> = api.call<MentionsResp>("/api/bots/${encodeURIComponent(botId)}/mentions?q=${encodeURIComponent(query)}").items.orEmpty()
 internal fun historySearchPath(botId: String, query: String, limit: Int = 50, maxChars: Int = 160): String =
     "/api/bots/${encodeURIComponent(botId)}/history?query=${encodeURIComponent(query)}&limit=$limit&maxChars=$maxChars"
@@ -65,7 +40,11 @@ internal suspend fun PebbleStore.searchHistoryImpl(botId: String, query: String)
 internal suspend fun PebbleStore.uploadAttachmentImpl(botId: String, bytes: ByteArray, filename: String, mimeType: String, onProgress: ((Int) -> Unit)? = null): InboundAttachmentResponse =
     api.uploadAttachmentSmart(botId, bytes, filename, mimeType, onProgress)
 internal suspend fun PebbleStore.deleteStagedAttachmentImpl(botId: String, attachmentId: String) = api.deleteStagedAttachment(botId, attachmentId)
-internal suspend fun PebbleStore.sendMessageImpl(botId: String, text: String, mediaIds: List<String> = emptyList(), mode: String? = null): String? { if (!isConnected || baseURL.isEmpty()) { throw HubException(t(if (connState == ConnState.CONNECTING) "connectingHost" else "connFailed")) }; val body = mutableMapOf<String, Any?>("message" to text, "source" to "mobile", "async" to true); if (mediaIds.isNotEmpty()) body["mediaIds"] = mediaIds; if (!mode.isNullOrBlank()) body["mode"] = mode; val d = api.call<TextResp>("/api/bots/${encodeURIComponent(botId)}/message", method = "POST", body = body, longTimeout = true); val trimmed = text.trim(); if ((trimmed in listOf("/bots", "/status", "/reset", "/mode", "/project") || trimmed.startsWith("/mode ") || trimmed.startsWith("/project ")) && !d.text.isNullOrEmpty()) { pushIncoming(botId, ChatMessage(id = "cmd_${System.currentTimeMillis()}", botId = botId, role = "system", from = "command", text = d.text, createdAt = Instant.now().toString())) }; if (trimmed == "/reset" || trimmed.startsWith("/mode ") || trimmed.startsWith("/project ")) refreshBots(); return d.appliedMode }
+internal suspend fun PebbleStore.sendMessageImpl(botId: String, text: String, mediaIds: List<String> = emptyList(), mode: String? = null, replyTo: MessageReplyTo? = null): String? {
+    if (!isConnected || baseURL.isEmpty()) { throw HubException(t(if (connState == ConnState.CONNECTING) "connectingHost" else "connFailed")) }; val body = mutableMapOf<String, Any?>("message" to text, "source" to "mobile", "async" to true); if (mediaIds.isNotEmpty()) body["mediaIds"] = mediaIds; if (!mode.isNullOrBlank()) body["mode"] = mode; if (replyTo != null && replyTo.messageId.isNotBlank()) { body["replyTo"] = replyTo.toBodyMap() }; val d = api.call<TextResp>("/api/bots/${encodeURIComponent(botId)}/message", method = "POST", body = body, longTimeout = true); val trimmed = text.trim()
+    if ((trimmed in listOf("/bots", "/status", "/reset", "/mode", "/project") || trimmed.startsWith("/mode ") || trimmed.startsWith("/project ")) && !d.text.isNullOrEmpty()) { pushIncoming(botId, ChatMessage(id = "cmd_${System.currentTimeMillis()}", botId = botId, role = "system", from = "command", text = d.text, createdAt = Instant.now().toString())) }
+    if (trimmed == "/reset" || trimmed.startsWith("/mode ") || trimmed.startsWith("/project ")) refreshBots(); return d.appliedMode
+}
 internal suspend fun PebbleStore.deleteBotQueueItemImpl(botId: String, itemId: Long) { api.rawText("/api/bots/${encodeURIComponent(botId)}/queue/$itemId", method = "DELETE") }
 internal suspend fun PebbleStore.updateBotQueueItemImpl(botId: String, itemId: Long, text: String) { api.rawText("/api/bots/${encodeURIComponent(botId)}/queue/$itemId", method = "PATCH", body = mapOf("text" to text)) }
 internal suspend fun PebbleStore.steerBotQueueItemImpl(botId: String, itemId: Long): String? = api.call<TextResp>("/api/bots/${encodeURIComponent(botId)}/queue/$itemId/steer", method = "POST").appliedMode
@@ -90,15 +69,8 @@ internal suspend fun PebbleStore.restoreTrashedBotImpl(botId: String): BotStatus
 internal suspend fun PebbleStore.purgeTrashedBotImpl(botId: String) { api.rawText("/api/bots/trash/${encodeURIComponent(botId)}", method = "DELETE"); trashedBots = trashedBots.filterNot { it.id == botId } }
 internal val PebbleStore.totalRoutineErrors: Int
     get() = bots.sumOf { it.routineErrorCount }
-internal fun PebbleStore.syncBotRoutineErrorCount(botId: String) {
-    val idx = bots.indexOfFirst { it.id == botId }; if (idx < 0) return; val items = routines[botId].orEmpty(); val count = items.count { rt -> rt.enabled != false && rt.isErrorActive }
-    if (bots[idx].routineErrorCount != count) { bots = bots.toMutableList().also { it[idx] = it[idx].copy(routineErrorCount = count) } }
-}
-internal suspend fun PebbleStore.fetchRoutinesImpl(botId: String): List<RoutineItem> {
-    val list = api.call<RoutinesResp>("/api/bots/${encodeURIComponent(botId)}/routines").routines.orEmpty().map { item -> if (item.botId.isNullOrBlank()) item.copy(botId = botId) else item }
-    routines[botId] = list
-    syncBotRoutineErrorCount(botId); return list
-}
+internal fun PebbleStore.syncBotRoutineErrorCount(botId: String) { val idx = bots.indexOfFirst { it.id == botId }; if (idx < 0) return; val items = routines[botId].orEmpty(); val count = items.count { rt -> rt.enabled != false && rt.isErrorActive }; if (bots[idx].routineErrorCount != count) { bots = bots.toMutableList().also { it[idx] = it[idx].copy(routineErrorCount = count) } } }
+internal suspend fun PebbleStore.fetchRoutinesImpl(botId: String): List<RoutineItem> { val list = api.call<RoutinesResp>("/api/bots/${encodeURIComponent(botId)}/routines").routines.orEmpty().map { item -> if (item.botId.isNullOrBlank()) item.copy(botId = botId) else item }; routines[botId] = list; syncBotRoutineErrorCount(botId); return list }
 internal suspend fun PebbleStore.fetchAllRoutinesImpl(): List<RoutineItem> { return try { val list = api.call<RoutinesResp>("/api/routines").routines.orEmpty(); val grouped = LinkedHashMap<String, MutableList<RoutineItem>>(); for (b in bots) { grouped[b.id] = mutableListOf() }; for (item in list) { val bid = item.botId?.trim().orEmpty(); if (bid.isEmpty()) continue; grouped.getOrPut(bid) { mutableListOf() }.add(item) }; for ((bid, items) in grouped) { routines[bid] = items; syncBotRoutineErrorCount(bid) }; list } catch (e: HubException) { if (!e.isUnsupportedCapability) throw e; val all = mutableListOf<RoutineItem>(); for (b in bots) { runCatching { fetchRoutines(b.id) }.onSuccess { all.addAll(it) } }; all } }
 internal suspend fun PebbleStore.createRoutineImpl(botId: String, body: Map<String, Any?>) { api.rawText("/api/bots/${encodeURIComponent(botId)}/routines", method = "POST", body = body); fetchRoutines(botId) }
 internal suspend fun PebbleStore.updateRoutineImpl(botId: String, rid: String, body: Map<String, Any?>) { api.rawText("/api/bots/${encodeURIComponent(botId)}/routines/${encodeURIComponent(rid)}", method = "PATCH", body = body); fetchRoutines(botId) }
@@ -112,27 +84,14 @@ internal fun PebbleStore.hydrateTaskLiveState(task: BotTask) { if (task.status =
 internal fun PebbleStore.upsertBotTaskImpl(task: BotTask) { val list = tasks[task.botId].orEmpty().toMutableList(); val idx = list.indexOfFirst { it.id == task.id }; val merged = if (idx >= 0 && task.placement == null && list[idx].placement != null) { task.copy(placement = list[idx].placement) } else { task }; if (idx >= 0) { list[idx] = merged } else { list.add(0, merged) }; tasks[task.botId] = list; hydrateTaskLiveState(merged); cloneActivity.onTaskUpserted(merged) }
 internal suspend fun PebbleStore.fetchBotTasksImpl(botId: String, kind: String? = null, status: String? = null, limit: Int = 50): List<BotTask> {
     val isUnfiltered = kind.isNullOrBlank() && status.isNullOrBlank()
-    if (isUnfiltered && limit == 50) {
-        val now = android.os.SystemClock.elapsedRealtime(); val lastAt = tasksFetchedAtMs[botId] ?: 0L; val existing = tasks[botId]; if (existing != null && now - lastAt < BOT_SUBRESOURCE_COALESCE_TTL_MS) { return existing }
-        taskLoadJobs[botId]?.let { inflight -> if (inflight.isActive) return inflight.await() }
-        val seq = (taskLoadSeq[botId] ?: 0) + 1
-        taskLoadSeq[botId] = seq
-        val job = scope.async { val list = api.call<TasksResp>("/api/bots/${encodeURIComponent(botId)}/tasks?limit=$limit").tasks.orEmpty(); if (taskLoadSeq[botId] == seq) { tasksFetchedAtMs[botId] = android.os.SystemClock.elapsedRealtime(); tasks[botId] = list; list.forEach { hydrateTaskLiveState(it) }; cloneActivity.syncTasksForBot(botId, list); syncBackgroundService() }; list }
-        taskLoadJobs[botId] = job
-        return try { job.await() } finally { if (taskLoadJobs[botId] === job) { taskLoadJobs.remove(botId) } }
-    }
+    if (isUnfiltered && limit == 50) { val now = android.os.SystemClock.elapsedRealtime(); val lastAt = tasksFetchedAtMs[botId] ?: 0L; val existing = tasks[botId]; if (existing != null && now - lastAt < BOT_SUBRESOURCE_COALESCE_TTL_MS) { return existing }; taskLoadJobs[botId]?.let { inflight -> if (inflight.isActive) return inflight.await() }; val seq = (taskLoadSeq[botId] ?: 0) + 1; taskLoadSeq[botId] = seq; val job = scope.async { val list = api.call<TasksResp>("/api/bots/${encodeURIComponent(botId)}/tasks?limit=$limit").tasks.orEmpty(); if (taskLoadSeq[botId] == seq) { tasksFetchedAtMs[botId] = android.os.SystemClock.elapsedRealtime(); tasks[botId] = list; list.forEach { hydrateTaskLiveState(it) }; cloneActivity.syncTasksForBot(botId, list); syncBackgroundService() }; list }; taskLoadJobs[botId] = job; return try { job.await() } finally { if (taskLoadJobs[botId] === job) { taskLoadJobs.remove(botId) } } }
     val params = mutableListOf("limit=$limit"); if (!kind.isNullOrBlank()) params.add("kind=${encodeURIComponent(kind)}"); if (!status.isNullOrBlank()) params.add("status=${encodeURIComponent(status)}"); return api.call<TasksResp>("/api/bots/${encodeURIComponent(botId)}/tasks?${params.joinToString("&")}").tasks.orEmpty()
 }
 internal suspend fun PebbleStore.spawnBotTaskImpl(botId: String, title: String? = null, prompt: String, kind: String = "worker", deviceId: String = "local", harness: String? = null, model: String? = null, permissionMode: String? = null, workdir: String? = null, delivery: String = "receipt"): BotTask { val body = mutableMapOf<String, Any?>("prompt" to prompt, "kind" to kind.ifBlank { "worker" }, "deviceId" to deviceId.ifBlank { "local" }, "delivery" to delivery.ifBlank { "receipt" }); title?.trim()?.takeIf { it.isNotEmpty() }?.let { body["title"] = it }; harness?.trim()?.takeIf { it.isNotEmpty() }?.let { body["harness"] = it }; model?.trim()?.takeIf { it.isNotEmpty() }?.let { body["model"] = it }; permissionMode?.trim()?.takeIf { it.isNotEmpty() }?.let { body["permissionMode"] = it }; workdir?.trim()?.takeIf { it.isNotEmpty() }?.let { body["workdir"] = it }; val created = api.call<BotTask>("/api/bots/${encodeURIComponent(botId)}/tasks", method = "POST", body = body); upsertBotTask(created); return created }
 internal suspend fun PebbleStore.fetchTaskEventsImpl(taskId: String, afterSeq: Long = 0L, limit: Int = 200): List<BotTaskEvent> {
     val qs = buildString { append("?limit=").append(limit); if (afterSeq > 0L) append("&afterSeq=").append(afterSeq); append("&excludeChunks=1") }
     val incoming = api.call<TaskEventsResp>("/api/tasks/${encodeURIComponent(taskId)}/events$qs").events.orEmpty(); val maxIncomingSeq = incoming.maxOfOrNull { it.seq } ?: 0L
-    if (afterSeq <= 0L) {
-        val trailingSse = taskEvents[taskId].orEmpty().filter { ev -> ev.eventType == "tool_use" && ev.seq > maxIncomingSeq }
-        val merged = if (trailingSse.isEmpty()) { incoming } else { (incoming + trailingSse).sortedBy { it.seq } }
-        taskEvents[taskId] = merged
-        if (maxIncomingSeq > 0L) taskFetchedSeq[taskId] = maxIncomingSeq; return merged
-    }
+    if (afterSeq <= 0L) { val trailingSse = taskEvents[taskId].orEmpty().filter { ev -> ev.eventType == "tool_use" && ev.seq > maxIncomingSeq }; val merged = if (trailingSse.isEmpty()) { incoming } else { (incoming + trailingSse).sortedBy { it.seq } }; taskEvents[taskId] = merged; if (maxIncomingSeq > 0L) taskFetchedSeq[taskId] = maxIncomingSeq; return merged }
     if (incoming.isNotEmpty()) { val bySeq = LinkedHashMap<Long, BotTaskEvent>(); for (ev in taskEvents[taskId].orEmpty()) { bySeq[ev.seq] = ev }; for (ev in incoming) { bySeq[ev.seq] = ev }; val merged = bySeq.values.sortedBy { it.seq }; taskEvents[taskId] = merged; if (maxIncomingSeq > (taskFetchedSeq[taskId] ?: 0L)) { taskFetchedSeq[taskId] = maxIncomingSeq } }
     return taskEvents[taskId].orEmpty()
 }
@@ -149,15 +108,7 @@ internal suspend fun PebbleStore.landTaskImpl(taskId: String, removeWorktree: Bo
 internal fun PebbleStore.upsertRippleImpl(ripple: Ripple) { val list = ripples[ripple.botId].orEmpty().toMutableList(); val idx = list.indexOfFirst { it.id == ripple.id }; if (idx >= 0) { list[idx] = ripple } else { list.add(0, ripple) }; ripples[ripple.botId] = list }
 internal suspend fun PebbleStore.fetchBotRipplesImpl(botId: String, status: String? = null, limit: Int = 30): List<Ripple> {
     val isUnfiltered = status.isNullOrBlank()
-    if (isUnfiltered && limit == 30) {
-        val now = android.os.SystemClock.elapsedRealtime(); val lastAt = ripplesFetchedAtMs[botId] ?: 0L; val existing = ripples[botId]; if (existing != null && now - lastAt < BOT_SUBRESOURCE_COALESCE_TTL_MS) { return existing }
-        rippleLoadJobs[botId]?.let { inflight -> if (inflight.isActive) return inflight.await() }
-        val seq = (rippleLoadSeq[botId] ?: 0) + 1
-        rippleLoadSeq[botId] = seq
-        val job = scope.async { val list = api.call<RipplesResp>("/api/bots/${encodeURIComponent(botId)}/ripples?limit=$limit").ripples.orEmpty(); if (rippleLoadSeq[botId] == seq) { ripplesFetchedAtMs[botId] = android.os.SystemClock.elapsedRealtime(); ripples[botId] = list }; list }
-        rippleLoadJobs[botId] = job
-        return try { job.await() } finally { if (rippleLoadJobs[botId] === job) { rippleLoadJobs.remove(botId) } }
-    }
+    if (isUnfiltered && limit == 30) { val now = android.os.SystemClock.elapsedRealtime(); val lastAt = ripplesFetchedAtMs[botId] ?: 0L; val existing = ripples[botId]; if (existing != null && now - lastAt < BOT_SUBRESOURCE_COALESCE_TTL_MS) { return existing }; rippleLoadJobs[botId]?.let { inflight -> if (inflight.isActive) return inflight.await() }; val seq = (rippleLoadSeq[botId] ?: 0) + 1; rippleLoadSeq[botId] = seq; val job = scope.async { val list = api.call<RipplesResp>("/api/bots/${encodeURIComponent(botId)}/ripples?limit=$limit").ripples.orEmpty(); if (rippleLoadSeq[botId] == seq) { ripplesFetchedAtMs[botId] = android.os.SystemClock.elapsedRealtime(); ripples[botId] = list }; list }; rippleLoadJobs[botId] = job; return try { job.await() } finally { if (rippleLoadJobs[botId] === job) { rippleLoadJobs.remove(botId) } } }
     val params = mutableListOf("limit=$limit"); if (!status.isNullOrBlank()) params.add("status=${encodeURIComponent(status)}"); return api.call<RipplesResp>("/api/bots/${encodeURIComponent(botId)}/ripples?${params.joinToString("&")}").ripples.orEmpty()
 }
 internal suspend fun PebbleStore.fetchRippleImpl(rippleId: String): Ripple { val r = api.call<Ripple>("/api/ripples/${encodeURIComponent(rippleId)}"); upsertRipple(r); return r }

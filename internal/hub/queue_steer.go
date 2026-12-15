@@ -16,9 +16,21 @@ import (
 	"time"
 )
 
-const DeliveryModeAuto, DeliveryModeSteer, DeliveryModeQueue, AppliedDeliveryStarted, AppliedDeliverySteered, AppliedDeliveryQueued, AppliedDeliveryQueuedFront, defaultTaskWakeCoalesceWindow = "auto", "steer", "queue", "started", "steered", "queued", "queued_front", 600 * time.Millisecond
+const (
+	DeliveryModeAuto              = "auto"
+	DeliveryModeSteer             = "steer"
+	DeliveryModeQueue             = "queue"
+	AppliedDeliveryStarted        = "started"
+	AppliedDeliverySteered        = "steered"
+	AppliedDeliveryQueued         = "queued"
+	AppliedDeliveryQueuedFront    = "queued_front"
+	defaultTaskWakeCoalesceWindow = 600 * time.Millisecond
+)
 
-var ErrQueueItemNotFound, ErrQueueItemNotEditable = errors.New("queued item not found"), errors.New("queued item cannot be edited")
+var (
+	ErrQueueItemNotFound    = errors.New("queued item not found")
+	ErrQueueItemNotEditable = errors.New("queued item cannot be edited")
+)
 
 type SendReceipt struct {
 	MessageID   string `json:"messageId,omitempty"`
@@ -38,7 +50,9 @@ func normalizeDeliveryMode(raw string) string {
 		return ""
 	}
 }
-func isSlashPrompt(prompt string) bool { return strings.HasPrefix(strings.TrimSpace(prompt), "/") }
+func isSlashPrompt(prompt string) bool {
+	return strings.HasPrefix(strings.TrimSpace(prompt), "/")
+}
 func deliveryPriorityForBot(opts SendOptions, mode string) int {
 	if mode == state.DeliveryModeQueuedFront {
 		return state.DeliveryPriorityFront
@@ -130,14 +144,15 @@ func (a *activeSteerHandle) trySteer(ctx context.Context, prompt string, atts []
 }
 
 type botQueuePayload struct {
-	Prompt      string               `json:"prompt"`
-	DisplayText string               `json:"displayText,omitempty"`
-	Source      string               `json:"source,omitempty"`
-	FromBotID   string               `json:"fromBotId,omitempty"`
-	Hop         int                  `json:"hop,omitempty"`
-	Media       []state.MessageMedia `json:"media,omitempty"`
-	Attachments []harness.Attachment `json:"attachments,omitempty"`
-	Stage       *state.StageRef      `json:"stage,omitempty"`
+	Prompt      string                `json:"prompt"`
+	DisplayText string                `json:"displayText,omitempty"`
+	Source      string                `json:"source,omitempty"`
+	FromBotID   string                `json:"fromBotId,omitempty"`
+	Hop         int                   `json:"hop,omitempty"`
+	Media       []state.MessageMedia  `json:"media,omitempty"`
+	Attachments []harness.Attachment  `json:"attachments,omitempty"`
+	Stage       *state.StageRef       `json:"stage,omitempty"`
+	ReplyTo     *state.MessageReplyTo `json:"replyTo,omitempty"`
 }
 
 func encodeBotQueuePayload(p botQueuePayload) string {
@@ -183,7 +198,7 @@ func (q *queuedBotJob) toQueuedItem() state.QueuedItem {
 	}
 	kind, editable := state.ClassifyQueuedItem(q.job.opts.Source, q.job.opts.FromBotID)
 	display := state.FormatQueuedDisplayText(kind, txt)
-	return state.QueuedItem{ID: q.id, Text: display, Preview: firstLineSummary(display, 140), Kind: kind, Editable: editable, Source: q.job.opts.Source, FromBotID: q.job.opts.FromBotID, Mode: q.mode, Priority: q.priority, Media: append([]state.MessageMedia(nil), q.media...), CreatedAt: q.createdAt}
+	return state.QueuedItem{ID: q.id, Text: display, Preview: firstLineSummary(display, 140), Kind: kind, Editable: editable, Source: q.job.opts.Source, FromBotID: q.job.opts.FromBotID, Mode: q.mode, Priority: q.priority, Media: append([]state.MessageMedia(nil), q.media...), ReplyTo: cloneReplyTo(q.job.opts.ReplyTo), CreatedAt: q.createdAt}
 }
 func (l *botLane) signalWake() {
 	select {
@@ -193,12 +208,15 @@ func (l *botLane) signalWake() {
 }
 func (l *botLane) pushQueuedLocked(item *queuedBotJob) {
 	l.pendingJobs = append(l.pendingJobs, item)
-	sort.SliceStable(l.pendingJobs, func(i, j int) bool {
-		if l.pendingJobs[i].priority != l.pendingJobs[j].priority {
-			return l.pendingJobs[i].priority < l.pendingJobs[j].priority
-		}
-		return l.pendingJobs[i].id < l.pendingJobs[j].id
-	})
+	sort.SliceStable(
+		l.pendingJobs,
+		func(i, j int) bool {
+			if l.pendingJobs[i].priority != l.pendingJobs[j].priority {
+				return l.pendingJobs[i].priority < l.pendingJobs[j].priority
+			}
+			return l.pendingJobs[i].id < l.pendingJobs[j].id
+		},
+	)
 	l.queued.Store(int64(len(l.pendingJobs)))
 }
 func (l *botLane) popNextQueuedLocked() *queuedBotJob {
@@ -239,7 +257,16 @@ func (h *Hub) botSupportsSteer(bot config.BotConfig) bool {
 	return harness.SupportsSteer(runner)
 }
 func (h *Hub) taskSupportsSteer(t state.BotTask) bool {
-	if h == nil || h.registry == nil || t.Kind != state.TaskKindWorker && t.Kind != state.TaskKindDesktop || t.Kind == state.TaskKindDesktop && state.IsTaskTerminalStatus(t.Status) || h.isRemoteBrainTask(&t) {
+	if h == nil || h.registry == nil {
+		return false
+	}
+	if t.Kind != state.TaskKindWorker && t.Kind != state.TaskKindDesktop {
+		return false
+	}
+	if t.Kind == state.TaskKindDesktop && state.IsTaskTerminalStatus(t.Status) {
+		return false
+	}
+	if h.isRemoteBrainTask(&t) {
 		return false
 	}
 	hk := h.resolveTaskHarness(t)
@@ -266,7 +293,7 @@ func (h *Hub) hydrateLanePendingFromStore(lane *botLane) {
 		if strings.TrimSpace(p.Prompt) == "" && len(p.Attachments) == 0 {
 			continue
 		}
-		opts, mode := SendOptions{Source: p.Source, FromBotID: p.FromBotID, Hop: p.Hop, Stage: p.Stage, displayText: p.DisplayText}, d.Mode
+		opts, mode := SendOptions{Source: p.Source, FromBotID: p.FromBotID, Hop: p.Hop, Stage: p.Stage, ReplyTo: cloneReplyTo(p.ReplyTo), displayText: p.DisplayText}, d.Mode
 		mode = cmp.Or(mode, state.DeliveryModeQueue)
 		prio := d.Priority
 		if prio <= 0 {
@@ -293,13 +320,15 @@ func (h *Hub) persistUserMessageForTurn(botID string, bot config.BotConfig, prom
 		}
 	}
 	persistedText := prompt
-	zzSet(strings.TrimSpace(opts.displayText) != "", &persistedText, opts.displayText)
+	if strings.TrimSpace(opts.displayText) != "" {
+		persistedText = opts.displayText
+	}
 	internalWakeup := isInternalSystemWakeupSource(opts)
 	var userMsg state.ChatMessage
 	if internalWakeup {
 		userMsg = h.appendInternalMessage(state.ChatMessage{BotID: botID, SessionID: sessID, Turn: turnNum, From: from, To: to, Text: persistedText, Media: media})
 	} else {
-		userMsg = h.appendMessage(state.ChatMessage{BotID: botID, SessionID: sessID, Turn: turnNum, Role: role, From: from, To: to, Text: persistedText, Media: media, Steered: opts.steered})
+		userMsg = h.appendMessage(state.ChatMessage{BotID: botID, SessionID: sessID, Turn: turnNum, Role: role, From: from, To: to, Text: persistedText, Media: media, ReplyTo: cloneReplyTo(opts.ReplyTo), Steered: opts.steered})
 	}
 	if len(opts.MediaIDs) > 0 {
 		h.commitInboundAttachments(opts.MediaIDs, sessID, userMsg.ID)
@@ -337,6 +366,7 @@ func (h *Hub) enqueueOrSteerBot(ctx context.Context, botID, prompt string, opts 
 	default:
 	}
 	media, atts := h.resolveInboundAttachments(opts.MediaIDs)
+	opts.ReplyTo = h.resolveReplyTo(botID, opts.ReplyTo)
 	reqMode := normalizeDeliveryMode(opts.DeliveryMode)
 	if reqMode == DeliveryModeAuto {
 		if opts.FromBotID != "" || isInternalSystemWakeupSource(opts) {
@@ -349,7 +379,8 @@ func (h *Hub) enqueueOrSteerBot(ctx context.Context, botID, prompt string, opts 
 	wantsSteer := !withResp && !opts.autoCompact && !slash && reqMode == DeliveryModeSteer
 	if wantsSteer && lane.busy.Load() && !lane.compacting.Load() && !lane.stopRequested.Load() {
 		if h.botSupportsSteer(laneBot) {
-			if steered, sessID, turnNum, _ := lane.steer.trySteer(ctx, prompt, atts); steered {
+			steerPrompt := h.formatPromptWithReplyTo(botID, prompt, opts.ReplyTo)
+			if steered, sessID, turnNum, _ := lane.steer.trySteer(ctx, steerPrompt, atts); steered {
 				steeredOpts := opts
 				steeredOpts.steered = true
 				userMsg, _, internalWakeup := h.persistUserMessageForTurn(botID, laneBot, prompt, media, steeredOpts, sessID, turnNum)
@@ -421,8 +452,11 @@ func (h *Hub) enqueueOrSteerBot(ctx context.Context, botID, prompt string, opts 
 		deliveryMode, appliedMode = state.DeliveryModeQueuedFront, AppliedDeliveryQueuedFront
 	}
 	priority := deliveryPriorityForBot(opts, deliveryMode)
-	var userMsgID, queuedSessID string
-	var msgPersisted bool
+	var (
+		userMsgID    string
+		queuedSessID string
+		msgPersisted bool
+	)
 	if fastStart {
 		userMsg, sessID, internalWakeup := h.persistUserMessageForTurn(botID, laneBot, prompt, media, opts, "", 0)
 		queuedSessID = sessID
@@ -439,7 +473,7 @@ func (h *Hub) enqueueOrSteerBot(ctx context.Context, botID, prompt string, opts 
 	var itemID int64
 	persisted := false
 	if !fastStart && h.store != nil && !opts.autoCompact {
-		d, enqErr := h.store.EnqueueAgentDelivery(state.AgentDelivery{TargetKind: state.DeliveryTargetBot, TargetID: botID, Source: opts.Source, Priority: priority, Mode: deliveryMode, PayloadJSON: encodeBotQueuePayload(botQueuePayload{Prompt: prompt, DisplayText: opts.displayText, Source: opts.Source, FromBotID: opts.FromBotID, Hop: opts.Hop, Media: media, Attachments: atts, Stage: opts.Stage})})
+		d, enqErr := h.store.EnqueueAgentDelivery(state.AgentDelivery{TargetKind: state.DeliveryTargetBot, TargetID: botID, Source: opts.Source, Priority: priority, Mode: deliveryMode, PayloadJSON: encodeBotQueuePayload(botQueuePayload{Prompt: prompt, DisplayText: opts.displayText, Source: opts.Source, FromBotID: opts.FromBotID, Hop: opts.Hop, Media: media, Attachments: atts, Stage: opts.Stage, ReplyTo: cloneReplyTo(opts.ReplyTo)})})
 		if enqErr != nil {
 			lane.queueMu.Unlock()
 			lane.enqueueMu.Unlock()
@@ -545,7 +579,7 @@ func (h *Hub) UpdateBotQueueItem(botID string, itemID int64, text string) (state
 	if strings.TrimSpace(target.job.opts.displayText) != "" {
 		target.job.opts.displayText = text
 	}
-	persisted, payload, item := target.persisted, encodeBotQueuePayload(botQueuePayload{Prompt: target.job.prompt, DisplayText: target.job.opts.displayText, Source: target.job.opts.Source, FromBotID: target.job.opts.FromBotID, Hop: target.job.opts.Hop, Media: target.media, Attachments: target.job.attachments, Stage: target.job.opts.Stage}), target.toQueuedItem()
+	persisted, payload, item := target.persisted, encodeBotQueuePayload(botQueuePayload{Prompt: target.job.prompt, DisplayText: target.job.opts.displayText, Source: target.job.opts.Source, FromBotID: target.job.opts.FromBotID, Hop: target.job.opts.Hop, Media: target.media, Attachments: target.job.attachments, Stage: target.job.opts.Stage, ReplyTo: cloneReplyTo(target.job.opts.ReplyTo)}), target.toQueuedItem()
 	lane.queueMu.Unlock()
 	if persisted && h.store != nil {
 		if _, _, err := h.store.UpdatePendingDeliveryPayload(state.DeliveryTargetBot, botID, itemID, payload); err != nil {
@@ -582,12 +616,15 @@ func (h *Hub) SteerBotQueueItem(ctx context.Context, botID string, itemID int64)
 	slash := isSlashPrompt(target.job.prompt)
 	if canTrySteer := !slash && lane.busy.Load() && !lane.compacting.Load() && !lane.stopRequested.Load() && h.botSupportsSteer(laneBot); !canTrySteer {
 		target.priority, target.mode = state.DeliveryPriorityFront, state.DeliveryModeQueuedFront
-		sort.SliceStable(lane.pendingJobs, func(i, j int) bool {
-			if lane.pendingJobs[i].priority != lane.pendingJobs[j].priority {
-				return lane.pendingJobs[i].priority < lane.pendingJobs[j].priority
-			}
-			return lane.pendingJobs[i].id < lane.pendingJobs[j].id
-		})
+		sort.SliceStable(
+			lane.pendingJobs,
+			func(i, j int) bool {
+				if lane.pendingJobs[i].priority != lane.pendingJobs[j].priority {
+					return lane.pendingJobs[i].priority < lane.pendingJobs[j].priority
+				}
+				return lane.pendingJobs[i].id < lane.pendingJobs[j].id
+			},
+		)
 		persisted := target.persisted
 		if !lane.busy.Load() && lane.queueHeld.Load() {
 			lane.queueHeld.Store(false)
@@ -603,7 +640,8 @@ func (h *Hub) SteerBotQueueItem(ctx context.Context, botID string, itemID int64)
 	lane.pendingJobs = append(lane.pendingJobs[:idx], lane.pendingJobs[idx+1:]...)
 	lane.queued.Store(int64(len(lane.pendingJobs)))
 	lane.queueMu.Unlock()
-	if steered, sessID, turnNum, _ := lane.steer.trySteer(ctx, target.job.prompt, target.job.attachments); steered {
+	steerPrompt := h.formatPromptWithReplyTo(botID, target.job.prompt, target.job.opts.ReplyTo)
+	if steered, sessID, turnNum, _ := lane.steer.trySteer(ctx, steerPrompt, target.job.attachments); steered {
 		if !isAutoCompactSource(target.job.opts) && lane.slots != nil {
 			select {
 			case <-lane.slots:
@@ -676,14 +714,22 @@ func applyTaskPendingDeliveries(t *state.BotTask, pending []state.AgentDelivery,
 		txt := strings.TrimSpace(p.Text)
 		if txt == "" && strings.HasPrefix(d.Source, "ripple:") && d.BoardSeq > 0 {
 			if grp, ok := rippleGroups[d.Source]; ok {
-				zzSet(d.BoardSeq < grp.minSeq, &grp.minSeq, d.BoardSeq)
-				zzSet(d.BoardSeq > grp.maxSeq, &grp.maxSeq, d.BoardSeq)
+				if d.BoardSeq < grp.minSeq {
+					grp.minSeq = d.BoardSeq
+				}
+				if d.BoardSeq > grp.maxSeq {
+					grp.maxSeq = d.BoardSeq
+				}
 				grp.count++
 				label := fmt.Sprintf("Board update #%d..#%d (%d)", grp.minSeq, grp.maxSeq, grp.count)
-				items[grp.idx].ID, items[grp.idx].Text, items[grp.idx].Preview, items[grp.idx].CreatedAt = d.ID, label, label, d.CreatedAt
+				items[grp.idx].ID = d.ID
+				items[grp.idx].Text = label
+				items[grp.idx].Preview = label
+				items[grp.idx].CreatedAt = d.CreatedAt
 				continue
 			}
-			txt, rippleGroups[d.Source] = fmt.Sprintf("Board update #%d", d.BoardSeq), &rippleBoardGroup{idx: len(items), minSeq: d.BoardSeq, maxSeq: d.BoardSeq, count: 1}
+			txt = fmt.Sprintf("Board update #%d", d.BoardSeq)
+			rippleGroups[d.Source] = &rippleBoardGroup{idx: len(items), minSeq: d.BoardSeq, maxSeq: d.BoardSeq, count: 1}
 		}
 		mode := d.Mode
 		mode = cmp.Or(mode, state.DeliveryModeQueue)
@@ -702,7 +748,10 @@ func applyTaskPendingDeliveries(t *state.BotTask, pending []state.AgentDelivery,
 	}
 }
 func skipTaskPendingDeliveriesLookup(t *state.BotTask) bool {
-	if t == nil || t.Kind != state.TaskKindWorker && t.Kind != state.TaskKindDesktop {
+	if t == nil {
+		return true
+	}
+	if t.Kind != state.TaskKindWorker && t.Kind != state.TaskKindDesktop {
 		return true
 	}
 	return state.IsTaskTerminalStatus(t.Status) && strings.TrimSpace(t.RippleID) == ""
@@ -750,7 +799,8 @@ func (h *Hub) hydrateTasksQueueState(tasks []state.BotTask) {
 	if err != nil {
 		for i := range tasks {
 			if !skipTaskPendingDeliveriesLookup(&tasks[i]) {
-				tasks[i].Queued, tasks[i].QueuedItems = 0, nil
+				tasks[i].Queued = 0
+				tasks[i].QueuedItems = nil
 			}
 		}
 		return
@@ -947,7 +997,9 @@ type pendingTaskWakeBatch struct {
 
 func (b *pendingTaskWakeBatch) cancel() {
 	if b != nil {
-		b.cancelOnce.Do(func() { close(b.cancelCh) })
+		b.cancelOnce.Do(func() {
+			close(b.cancelCh)
+		})
 	}
 }
 
@@ -957,8 +1009,10 @@ type taskWakeCoalescer struct {
 	window  time.Duration
 }
 
-var taskWakeCoalescersMu sync.Mutex
-var taskWakeCoalescers = make(map[*Hub]*taskWakeCoalescer)
+var (
+	taskWakeCoalescersMu sync.Mutex
+	taskWakeCoalescers   = make(map[*Hub]*taskWakeCoalescer)
+)
 
 func (h *Hub) taskWakeReg(create bool) *taskWakeCoalescer {
 	if h == nil {
@@ -1012,7 +1066,9 @@ func (h *Hub) enqueueTaskWakeCoalesced(task state.BotTask, summary string, nextH
 	reg := h.taskWakeReg(true)
 	reg.mu.Lock()
 	delay := reg.window
-	zzSet(delay == 0, &delay, defaultTaskWakeCoalesceWindow)
+	if delay == 0 {
+		delay = defaultTaskWakeCoalesceWindow
+	}
 	if delay < 0 {
 		reg.mu.Unlock()
 		h.flushTaskWakeEntries(task.BotID, []pendingTaskWakeEntry{entry})
@@ -1065,7 +1121,10 @@ func (h *Hub) enqueueTaskWakeCoalesced(task state.BotTask, summary string, nextH
 	}
 }
 func (h *Hub) flushTaskWakeEntries(botID string, entries []pendingTaskWakeEntry) {
-	if len(entries) == 0 || h.isClosed() || h.IsDraining() || !h.tryAddTask() {
+	if len(entries) == 0 || h.isClosed() || h.IsDraining() {
+		return
+	}
+	if !h.tryAddTask() {
 		return
 	}
 	go func() {
@@ -1074,10 +1133,13 @@ func (h *Hub) flushTaskWakeEntries(botID string, entries []pendingTaskWakeEntry)
 		if ctx == nil {
 			ctx = context.Background()
 		}
-		var prompt, source string
-		var stage *state.StageRef
-		var maxHop int
-		var taskIDs = make([]string, 0, len(entries))
+		var (
+			prompt  string
+			source  string
+			stage   *state.StageRef
+			maxHop  int
+			taskIDs = make([]string, 0, len(entries))
+		)
 		if len(entries) == 1 {
 			prompt, source, stage, maxHop, taskIDs = entries[0].summary, "task:"+entries[0].taskID, entries[0].stage, entries[0].hop, append(taskIDs, entries[0].taskID)
 		} else {
@@ -1085,8 +1147,12 @@ func (h *Hub) flushTaskWakeEntries(botID string, entries []pendingTaskWakeEntry)
 			parts = append(parts, fmt.Sprintf("[Coalesced task completions (%d)]", len(entries)))
 			for _, e := range entries {
 				parts, taskIDs = append(parts, e.summary), append(taskIDs, e.taskID)
-				zzSet(e.hop > maxHop, &maxHop, e.hop)
-				zzSet(e.stage != nil, &stage, e.stage)
+				if e.hop > maxHop {
+					maxHop = e.hop
+				}
+				if e.stage != nil {
+					stage = e.stage
+				}
 			}
 			prompt, source = strings.Join(parts, "\n\n"), "task:batch"
 		}

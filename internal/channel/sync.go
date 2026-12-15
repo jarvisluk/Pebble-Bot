@@ -274,8 +274,10 @@ func (s *HTTPServer) handleSyncDeltaGet(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
-	var sessions []state.SyncSessionRow
-	var nextSession string
+	var (
+		sessions    []state.SyncSessionRow
+		nextSession string
+	)
 	if hasSessionParam || afterMsgID == 0 {
 		sessions, nextSession, err = store.ExportSessionsSince(afterSessionAt, limit)
 		if err != nil {
@@ -292,7 +294,8 @@ func (s *HTTPServer) handleSyncDeltaGet(w http.ResponseWriter, r *http.Request) 
 		for _, m := range msgs {
 			sid := strings.TrimSpace(m.SessionID)
 			if sid != "" && !haveSess[sid] {
-				haveSess[sid], missingIDs = true, append(missingIDs, sid)
+				haveSess[sid] = true
+				missingIDs = append(missingIDs, sid)
 			}
 		}
 		if len(missingIDs) > 0 {
@@ -322,11 +325,12 @@ func (s *HTTPServer) handleSyncDeltaPost(w http.ResponseWriter, r *http.Request)
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
-	msgIns, err := store.ImportMessages(delta.Messages)
+	msgRes, err := store.ImportMessagesDetailed(delta.Messages)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
+	msgIns := msgRes.Affected
 	runIns, err := store.ImportRoutineRuns(delta.RoutineRuns)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
@@ -339,6 +343,9 @@ func (s *HTTPServer) handleSyncDeltaPost(w http.ResponseWriter, r *http.Request)
 	}
 	if msgIns > 0 || runIns > 0 || sessIns > 0 || ackIns > 0 {
 		s.hub.InvalidateBotStatusCache("")
+	}
+	if msgIns > 0 {
+		s.broadcastSyncedMessages(msgRes.Inserted, msgRes.Updated, msgRes.TouchedBots, msgIns)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "messagesInserted": msgIns, "routineRunsInserted": runIns, "routineAcksSynced": ackIns, "sessionsSynced": sessIns})
 }
@@ -415,8 +422,12 @@ func (s *HTTPServer) handleSyncPeer(w http.ResponseWriter, r *http.Request, pull
 	_, _, cfgPeerURL, cfgPeerToken := s.hub.ClusterSyncSnapshot()
 	reqPeerURL := strings.TrimSpace(body.PeerURL)
 	peerURL, peerToken := reqPeerURL, strings.TrimSpace(body.PeerToken)
-	zzSet(peerURL == "", &peerURL, strings.TrimSpace(cfgPeerURL))
-	zzSet(peerToken == "" && (reqPeerURL == "" || samePeerOrigin(reqPeerURL, cfgPeerURL)), &peerToken, cfgPeerToken)
+	if peerURL == "" {
+		peerURL = strings.TrimSpace(cfgPeerURL)
+	}
+	if peerToken == "" && (reqPeerURL == "" || samePeerOrigin(reqPeerURL, cfgPeerURL)) {
+		peerToken = cfgPeerToken
+	}
 	cli := &http.Client{Timeout: 30 * time.Second}
 	var rawMeshLink string
 	if strings.HasPrefix(strings.ToLower(peerURL), "mesh://") {
@@ -479,8 +490,10 @@ func (s *HTTPServer) handleSyncPeer(w http.ResponseWriter, r *http.Request, pull
 		}
 	}
 	svc := s.syncService()
-	var summary syncer.SyncSummary
-	var err error
+	var (
+		summary syncer.SyncSummary
+		err     error
+	)
 	if pull {
 		summary, err = svc.PullFromPeer(r.Context(), cli, peerURL, peerToken)
 	} else {
@@ -508,7 +521,10 @@ func (s *HTTPServer) mountWebDAVIfEnabled(mux *http.ServeMux) {
 	mux.Handle(prefix, http.StripPrefix(prefix, dav))
 }
 
-const defaultAutoSyncInterval, minAutoSyncInterval = 60 * time.Second, 10 * time.Second
+const (
+	defaultAutoSyncInterval = 60 * time.Second
+	minAutoSyncInterval     = 10 * time.Second
+)
 
 func effectiveAutoSyncInterval(intervalSec int) time.Duration {
 	if intervalSec <= 0 {
@@ -610,7 +626,9 @@ func (w *statusCaptureWriter) Write(p []byte) (int, error) {
 	}
 	return w.ResponseWriter.Write(p)
 }
-func (w *statusCaptureWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+func (w *statusCaptureWriter) Unwrap() http.ResponseWriter {
+	return w.ResponseWriter
+}
 func (s *HTTPServer) handleCreateBotWithMeta(w http.ResponseWriter, r *http.Request) {
 	cw := &statusCaptureWriter{ResponseWriter: w}
 	s.handleCreateBot(cw, r)
