@@ -27,3 +27,11 @@ struct SSECursorTracker {
         guard !rawId.isEmpty, let parsed = Self.parseCursor(rawId), parsed.seq > 0 else { return false }; let epochChanged = !parsed.epoch.isEmpty && !lastEpoch.isEmpty && parsed.epoch != lastEpoch; let regressed = lastSeq > 0 && parsed.seq < lastSeq; let skipped = lastSeq > 0 && parsed.seq > lastSeq + 1; let needsResync = epochChanged || regressed || skipped; lastEventId = rawId; if !parsed.epoch.isEmpty { lastEpoch = parsed.epoch }; lastSeq = parsed.seq; return needsResync
     }
 }
+enum MessageLoadRetryPolicy {
+    static let maxRetries = 3
+    static let delaysNanoseconds: [UInt64] = [1_000_000_000, 2_000_000_000, 4_000_000_000]
+    static func delayNanoseconds(forAttempt attempt: Int) -> UInt64? {
+        guard attempt >= 0, attempt < maxRetries, attempt < delaysNanoseconds.count else { return nil }
+        return delaysNanoseconds[attempt]
+    }
+}

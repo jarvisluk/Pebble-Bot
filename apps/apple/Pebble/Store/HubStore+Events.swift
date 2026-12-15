@@ -33,7 +33,7 @@ extension HubStore {
         if (unread[id] ?? 0) > 0 { unread[id] = nil } else { unread[id] = 1 }
     }
     func removeBotState(_ id: String) {
-        pendingTurnChunks.removeValue(forKey: id); bots.removeAll { $0.id == id }; msgs[id] = nil; messageSyncSeq[id] = nil; loadingMessageBots.remove(id); last[id] = nil; unread[id] = nil; setBotTool(id, nil); if let old = removeLiveTurn(id) { expandedLiveTurnIds.remove(liveTurnExpandKey(botId: id, turnId: old.turnId)) }; cancelPersistTask(for: id); hydratedMessageBots.remove(id); syncedMessageBots.remove(id); messageEtags.removeValue(forKey: id); derivedCache.removeBot(id)
+        pendingTurnChunks.removeValue(forKey: id); bots.removeAll { $0.id == id }; msgs[id] = nil; messageSyncSeq[id] = nil; loadingMessageBots.remove(id); last[id] = nil; unread[id] = nil; setBotTool(id, nil); if let old = removeLiveTurn(id) { expandedLiveTurnIds.remove(liveTurnExpandKey(botId: id, turnId: old.turnId)) }; cancelPersistTask(for: id); cancelMessageRetry(for: id); hydratedMessageBots.remove(id); syncedMessageBots.remove(id); messageGapBots.remove(id); messageEtags.removeValue(forKey: id); derivedCache.removeBot(id)
         if canPersistChatCache, let scope = activeCacheScope, !scope.isEmpty {
             let cache = chatCache; Task { await cache.deleteBot(scope: scope, botId: id) }; scheduleBotSnapshotPersist()
         }
@@ -172,13 +172,18 @@ extension HubStore {
                          if !ok {
                              self.sseGen += 1
                              self.invalidateSyncedMessages()
+                             self.cancelAllMessageRetries()
                          }
                          if self.online != ok { self.online = ok }
+                         if ok {
+                             self.ensureActiveChatSynced()
+                         }
                      },
                      onUnauthorized: { [weak self] in
                          guard let self, self.connSeq == seq else { return }
                          self.sseGen += 1
                          self.invalidateSyncedMessages()
+                         self.cancelAllMessageRetries()
                          #if os(macOS)
                          if self.managedMode && DesktopHostManager.shared.ready {
                              Task { @MainActor [weak self] in
@@ -213,7 +218,7 @@ extension HubStore {
                      onResyncNeeded: { [weak self] in
                          guard let self, self.connSeq == seq else { return }
                          self.sseGen += 1
-                         self.invalidateSyncedMessages()
+                         self.invalidateSyncedMessages(clearEtags: true)
                          Task { [weak self] in
                              guard let self, self.connSeq == seq else { return }
                              await self.resyncSnapshot()
@@ -489,16 +494,18 @@ extension HubStore {
                 let seq = connSeq; let targeted = Set(botIds.filter { !$0.isEmpty })
                 if targeted.isEmpty {
                     sseGen += 1
-                    invalidateSyncedMessages()
+                    invalidateSyncedMessages(clearEtags: true)
                 } else {
-                    for bid in targeted { syncedMessageBots.remove(bid); messageEtags.removeValue(forKey: bid) }
+                    for bid in targeted { syncedMessageBots.remove(bid); messageGapBots.insert(bid); messageEtags.removeValue(forKey: bid) }
                 }
                 Task { [weak self] in
-                    guard let self, self.connSeq == seq else { return }; if let bid = self.activeChat, targeted.isEmpty || targeted.contains(bid) { try? await self.loadMessages(bid, force: true) }; try? await self.refreshBots()
+                    guard let self, self.connSeq == seq else { return }
+                    if let bid = self.activeChat, targeted.isEmpty || targeted.contains(bid) { self.scheduleMessageLoadWithRetry(bid, force: true) }
+                    try? await self.refreshBots()
                 }
             }
         case .resyncRequired:
-            let seq = connSeq; sseGen += 1; invalidateSyncedMessages()
+            let seq = connSeq; sseGen += 1; invalidateSyncedMessages(clearEtags: true)
             Task { [weak self] in
                 guard let self, self.connSeq == seq else { return }; await self.resyncSnapshot()
             }

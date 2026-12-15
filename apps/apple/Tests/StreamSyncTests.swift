@@ -11,5 +11,10 @@ enum StreamSyncTests {
             expect(cursor.observe(event: "bot_status", eventId: "ep2:4", payloadSeq: 4), "epoch change triggers resync even with +1 seq"); expectEqual(cursor.lastEpoch, "ep2", "updates lastEpoch on epoch change"); expect(!cursor.observe(event: "resync_required", eventId: "ep3:120", payloadSeq: nil, payloadEpoch: "ep3", payloadLatestSeq: 120), "resync_required itself returns false"); expectEqual(cursor.lastEventId, "ep3:120", "resync_required updates lastEventId"); expectEqual(cursor.lastEpoch, "ep3", "resync_required updates lastEpoch"); expectEqual(cursor.lastSeq, UInt64(120), "resync_required updates lastSeq"); expect(!cursor.observe(event: "bot_status", eventId: "ep3:121", payloadSeq: 121), "next event after resync_required does not false-trigger")
         }
         do { var cursor = SSECursorTracker(); expect(!cursor.observe(event: "resync_required", eventId: "", payloadSeq: nil, payloadEpoch: "ep4", payloadLatestSeq: 0), "resync_required with payload fallback at seq 0"); expectEqual(cursor.lastEventId, "ep4:0", "payload fallback cursor at seq 0"); expect(!cursor.observe(event: "message", eventId: "ep4:1", payloadSeq: 1), "first event after seq 0 resync does not trigger") }
+        expectEqual(MessageLoadRetryPolicy.delayNanoseconds(forAttempt: 0), 1_000_000_000, "retry attempt 0 backoff 1s")
+        expectEqual(MessageLoadRetryPolicy.delayNanoseconds(forAttempt: 1), 2_000_000_000, "retry attempt 1 backoff 2s")
+        expectEqual(MessageLoadRetryPolicy.delayNanoseconds(forAttempt: 2), 4_000_000_000, "retry attempt 2 backoff 4s")
+        expectEqual(MessageLoadRetryPolicy.delayNanoseconds(forAttempt: 3), nil, "retry stops after maxRetries")
+        expectEqual(MessageLoadRetryPolicy.delayNanoseconds(forAttempt: -1), nil, "negative attempt returns nil")
     }
 }

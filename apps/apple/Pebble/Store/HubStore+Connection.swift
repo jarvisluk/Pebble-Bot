@@ -1,8 +1,8 @@
 import Foundation
 extension HubStore {
     func connectProfile(_ profile: ServerProfile) async {
-        connSeq += 1; let seq = connSeq; stream.stop(); desktopStream.stopNow(); desktopStream.clearFallbackCache(); online = false; usingStandby = false; let targetScope: String? = (ephemeralPrefs || ephemeralServer != nil) ? nil : "profile:\(profile.id)"
-        if targetScope != activeCacheScope { cancelAllPersistTasks(); derivedCache.resetAll(); bots = []; msgs = [:]; messageSyncSeq = [:]; loadingMessageBots = []; last = [:]; hydratedMessageBots = []; syncedMessageBots = []; messageEtags = [:]; unread = [:]; routines = [:]; tasks = [:]; taskUnsequencedToolTick = [:]; taskFetchedMaxSeq = [:]; clearPendingStreamChunks(); clearAllBotLiveChannels(); clearAllTaskLiveChannels(includeEvents: true); expandedLiveTurnIds = []; expandedAgentReplyIds = []; ripples = [:]; ripplePosts = [:]; rippleEventSeq = [:]; activeCacheScope = targetScope; if let targetScope { prehydrateCachedScope(targetScope) } }
+        connSeq += 1; let seq = connSeq; cancelAllMessageRetries(); stream.stop(); desktopStream.stopNow(); desktopStream.clearFallbackCache(); online = false; usingStandby = false; let targetScope: String? = (ephemeralPrefs || ephemeralServer != nil) ? nil : "profile:\(profile.id)"
+        if targetScope != activeCacheScope { cancelAllPersistTasks(); derivedCache.resetAll(); bots = []; msgs = [:]; messageSyncSeq = [:]; loadingMessageBots = []; last = [:]; hydratedMessageBots = []; syncedMessageBots = []; messageGapBots = []; messageEtags = [:]; unread = [:]; routines = [:]; tasks = [:]; taskUnsequencedToolTick = [:]; taskFetchedMaxSeq = [:]; clearPendingStreamChunks(); clearAllBotLiveChannels(); clearAllTaskLiveChannels(includeEvents: true); expandedLiveTurnIds = []; expandedAgentReplyIds = []; ripples = [:]; ripplePosts = [:]; rippleEventSeq = [:]; activeCacheScope = targetScope; if let targetScope { prehydrateCachedScope(targetScope) } }
         connState = .connecting; connError = ""; serverInfo = nil; clusterActiveHostId = ""; desktopClientSameHost = nil; unsupportedCaps = []; dismissedCompatProto = 0; updateStatus = nil; updateChecking = false; localEmbedStatus = nil; meshStatus = nil; clusterStatus = nil
         do { try await connectEndpoint(profile: profile, rawAddress: profile.address, rawToken: profile.token, isStandby: false, seq: seq) } catch {
             guard seq == connSeq else { return }; if (error as? HubError)?.unauthorized == true { handleConnectError(error); return }; var candidates: [(String, String)] = []; let sbAddr = (profile.standbyAddress ?? "").trimmingCharacters(in: .whitespacesAndNewlines); if !sbAddr.isEmpty { candidates.append((sbAddr, profile.standbyToken ?? "")) }
@@ -16,8 +16,13 @@ extension HubStore {
     private func fetchBootstrapOrBots(client: APIClient, targetScope: String?) async throws -> (BotsResp, BootstrapResp?) {
         let activeBot = activeChat.flatMap { $0.isEmpty ? nil : $0 }
         let sameCachedScope = targetScope != nil && targetScope == activeCacheScope
-        let etag = (activeBot != nil && sameCachedScope) ? (messageEtags[activeBot!] ?? "") : ""
-        let afterId = (activeBot != nil && sameCachedScope && !etag.isEmpty && hydratedMessageBots.contains(activeBot!)) ? ((msgs[activeBot!] ?? []).last { !$0.id.isEmpty && !isSyntheticLocalMessage($0) }?.id ?? "") : ""
+        let hasSyncGap = activeBot.map { messageGapBots.contains($0) } ?? false
+        let etag = (activeBot != nil && sameCachedScope && !hasSyncGap) ? (messageEtags[activeBot!] ?? "") : ""
+        let afterId = activeBot.map { bid in
+            sameCachedScope
+                ? resolveMessageDeltaAfterId(etag: etag, isHydrated: hydratedMessageBots.contains(bid), hasSyncGap: hasSyncGap, messages: msgs[bid] ?? [])
+                : ""
+        } ?? ""
         do {
             let boot = try await client.fetchBootstrap(activeBot: activeBot, messagesLimit: 200, activeBotEtag: etag, activeBotAfterId: afterId)
             return (BotsResp(bots: boot.bots, server: boot.server, botPreviewsIncluded: boot.botPreviewsIncluded), boot)
@@ -61,6 +66,8 @@ extension HubStore {
         if let activeBot = boot.activeBotId, !activeBot.isEmpty, activeBot == activeChat, validIds.contains(activeBot) {
             let etag = boot.activeMessagesEtag ?? ""
             if boot.activeMessagesNotModified == true {
+                messageGapBots.remove(activeBot)
+                cancelMessageRetry(for: activeBot)
                 hydratedMessageBots.insert(activeBot)
                 if online { syncedMessageBots.insert(activeBot) }
                 if !etag.isEmpty { messageEtags[activeBot] = etag }
@@ -73,6 +80,8 @@ extension HubStore {
                 let (merged, hasConcurrent) = mergeFetchedMessages(fetched: base, current: cur, preFetchIds: preIds)
                 let effectiveEtag = hasConcurrent ? "" : etag
                 if !effectiveEtag.isEmpty { messageEtags[activeBot] = effectiveEtag } else { messageEtags.removeValue(forKey: activeBot) }
+                messageGapBots.remove(activeBot)
+                cancelMessageRetry(for: activeBot)
                 hydratedMessageBots.insert(activeBot)
                 if online { syncedMessageBots.insert(activeBot) }
                 if msgs[activeBot] != merged { msgs[activeBot] = merged }
@@ -93,7 +102,7 @@ extension HubStore {
             if !isStandby, tok != profile.token || norm.cleanAddress != profile.address { if ephemeralServer?.id == profile.id { ephemeralServer?.address = norm.cleanAddress; ephemeralServer?.token = tok } else if !ephemeralPrefs, let i = servers.firstIndex(where: { $0.id == profile.id }) { servers[i].address = norm.cleanAddress; servers[i].token = tok; persistServers() } }
             isTailcat = norm.isTailcat; isTailscale = norm.isTailscale; baseURL = url; authToken = tok; let client = APIClient(base: url, token: tok); let nextScope: String? = (ephemeralPrefs || ephemeralServer != nil) ? nil : "profile:\(profile.id)"; let (data, boot) = try await fetchBootstrapOrBots(client: client, targetScope: nextScope); guard seq == connSeq else { return }; serverInfo = data.server; unsupportedCaps = []; let list = data.bots ?? []; let prevScope = activeCacheScope; let sameScope = (nextScope != nil && nextScope == prevScope); let switchingScope = (prevScope != nil && prevScope != nextScope); let validIds = Set(list.map(\.id)); bots = list
             if switchingScope { pendingPinnedSync = nil; pinnedSyncTask?.cancel(); pinnedSyncTask = nil; pinnedBotIds = []; settings = nil } else if let s = settings { reconcilePinnedBotsFromSettings(s) }
-            if !sameScope { cancelAllPersistTasks(); derivedCache.resetAll(); msgs = [:]; messageSyncSeq = [:]; loadingMessageBots = []; last = [:]; hydratedMessageBots = []; messageEtags = [:] } else { for key in Array(msgs.keys) where !validIds.contains(key) { msgs.removeValue(forKey: key) }; for key in Array(messageSyncSeq.keys) where !validIds.contains(key) { messageSyncSeq.removeValue(forKey: key) }; loadingMessageBots = loadingMessageBots.intersection(validIds); for key in Array(last.keys) where !validIds.contains(key) { last.removeValue(forKey: key) }; hydratedMessageBots = hydratedMessageBots.intersection(validIds); messageEtags = messageEtags.filter { validIds.contains($0.key) } }
+            if !sameScope { cancelAllPersistTasks(); derivedCache.resetAll(); msgs = [:]; messageSyncSeq = [:]; loadingMessageBots = []; last = [:]; hydratedMessageBots = []; messageGapBots = []; messageEtags = [:] } else { for key in Array(msgs.keys) where !validIds.contains(key) { msgs.removeValue(forKey: key) }; for key in Array(messageSyncSeq.keys) where !validIds.contains(key) { messageSyncSeq.removeValue(forKey: key) }; loadingMessageBots = loadingMessageBots.intersection(validIds); for key in Array(last.keys) where !validIds.contains(key) { last.removeValue(forKey: key) }; hydratedMessageBots = hydratedMessageBots.intersection(validIds); messageGapBots = messageGapBots.intersection(validIds); messageEtags = messageEtags.filter { validIds.contains($0.key) } }
             sseGen += 1; syncedMessageBots = []; activeCacheScope = nextScope
             if !sameScope { unread = [:] } else { unread = unread.filter { validIds.contains($0.key) } }
             routines = [:]; tasks = [:]; taskUnsequencedToolTick = [:]; taskFetchedMaxSeq = [:]; clearPendingStreamChunks(); clearAllBotLiveChannels(); clearAllTaskLiveChannels(includeEvents: true); expandedLiveTurnIds = []; expandedAgentReplyIds = []; syncLiveTurns(from: list); ripples = [:]; ripplePosts = [:]; rippleEventSeq = [:]; rippleFetchedMaxSeq = [:]; cacheWindowProfiles = []; activeCacheProbes = []; contextStats = nil; projects = []; projectStatuses = [:]; projectsLoading = false; projectsSyncingIds = []; projectsSyncingAll = false; vaultStatus = nil; vaultItems = []; vaultLoading = false; resetModelsCache(); await hydrateChatCache(scope: nextScope, bots: list, seq: seq); guard seq == connSeq else { return }; persistBotSnapshotImmediate(); usingStandby = isStandby; connState = .connected; connError = ""; ClientDiagnosticsLogger.shared.attach(hub: self)
@@ -101,9 +110,9 @@ extension HubStore {
             applyBotPreviews(from: list)
             if let boot {
                 let activeHandled = applyBootstrapSecondary(boot, bots: list, validIds: validIds, seq: seq)
-                if !activeHandled, let bid = activeChat, validIds.contains(bid) { Task { [weak self] in guard let self, self.connSeq == seq else { return }; try? await self.loadMessages(bid, force: true) } }
+                if !activeHandled, let bid = activeChat, validIds.contains(bid) { scheduleMessageLoadWithRetry(bid, force: true) }
             } else {
-                if let bid = activeChat, validIds.contains(bid) { Task { [weak self] in guard let self, self.connSeq == seq else { return }; try? await self.loadMessages(bid, force: true) } }
+                if let bid = activeChat, validIds.contains(bid) { scheduleMessageLoadWithRetry(bid, force: true) }
                 refreshSecondaryState(bots: list, seq: seq, skipPreviewFor: activeChat, previewsIncluded: data.botPreviewsIncluded == true)
             }
             if !ephemeralPrefs { PushManager.shared.activeChatBotId = { [weak self] in self?.activeChat }; PushManager.shared.configureConnection(base: url, token: tok); LiveActivityManager.shared.startObservingTokens(); LiveActivityManager.shared.syncBots(list, deferIdleEnd: true) }
@@ -176,14 +185,21 @@ extension HubStore {
         repeat {
             resyncPending = false; guard !baseURL.isEmpty, connState == .connected else { break }; let seq = connSeq
             let client = APIClient(base: baseURL, token: authToken)
-            guard let (d, boot) = try? await fetchBootstrapOrBots(client: client, targetScope: activeCacheScope) else { continue }
+            guard let (d, boot) = try? await fetchBootstrapOrBots(client: client, targetScope: activeCacheScope) else {
+                if seq == connSeq, let bid = activeChat, !bid.isEmpty {
+                    messageGapBots.insert(bid)
+                    messageEtags.removeValue(forKey: bid)
+                    scheduleMessageLoadWithRetry(bid, force: true)
+                }
+                continue
+            }
             guard seq == connSeq else { break }
             serverInfo = d.server; let list = d.bots ?? []; let validIds = Set(list.map(\.id)); bots = list; applyBotPreviews(from: list); syncLiveTurns(from: list); LiveActivityManager.shared.syncBots(list, deferIdleEnd: true); sseGen += 1; invalidateSyncedMessages()
             if let boot {
                 let activeHandled = applyBootstrapSecondary(boot, bots: list, validIds: validIds, seq: seq)
-                if !activeHandled, let bid = activeChat { try? await loadMessages(bid, force: true); guard seq == connSeq else { break } }
+                if !activeHandled, let bid = activeChat { await loadMessagesWithRetry(bid, force: true); guard seq == connSeq else { break } }
             } else {
-                if let bid = activeChat { try? await loadMessages(bid, force: true); guard seq == connSeq else { break } }
+                if let bid = activeChat { await loadMessagesWithRetry(bid, force: true); guard seq == connSeq else { break } }
                 refreshSecondaryState(bots: list, seq: seq, skipPreviewFor: activeChat, previewsIncluded: d.botPreviewsIncluded == true)
             }
         } while resyncPending && connState == .connected && !baseURL.isEmpty
@@ -211,18 +227,18 @@ extension HubStore {
     func removeServer(_ id: String) async {
         servers.removeAll { $0.id == id }; let cache = chatCache; Task { await cache.removeScope("profile:\(id)") }; let removingActive = activeServerId == id; if removingActive { activeServerId = servers.first?.id }; persistServers(); guard removingActive else { return }; LiveActivityManager.shared.endAll()
         if let next = servers.first { await connectProfile(next) } else {
-            connSeq += 1; sseGen += 1; cancelAllPersistTasks(); derivedCache.resetAll(); activeCacheScope = nil; hydratedMessageBots = []; syncedMessageBots = []; messageEtags = [:]; stream.stop(); desktopStream.stopNow(); desktopStream.clearFallbackCache(); await Tunnel.stop(); baseURL = ""; authToken = ""; PushManager.shared.configureConnection(base: "", token: ""); bots = []; msgs = [:]; messageSyncSeq = [:]; loadingMessageBots = []; last = [:]; clearPendingStreamChunks(); clearAllBotLiveChannels(); clearAllTaskLiveChannels(includeEvents: false); expandedLiveTurnIds = []; expandedAgentReplyIds = []; taskUnsequencedToolTick = [:]; taskFetchedMaxSeq = [:]; cacheWindowProfiles = []; activeCacheProbes = []; contextStats = nil; projects = []; projectStatuses = [:]; projectsLoading = false; projectsSyncingIds = []; projectsSyncingAll = false; vaultStatus = nil; vaultItems = []; vaultLoading = false
+            connSeq += 1; sseGen += 1; cancelAllMessageRetries(); cancelAllPersistTasks(); derivedCache.resetAll(); activeCacheScope = nil; hydratedMessageBots = []; syncedMessageBots = []; messageGapBots = []; messageEtags = [:]; stream.stop(); desktopStream.stopNow(); desktopStream.clearFallbackCache(); await Tunnel.stop(); baseURL = ""; authToken = ""; PushManager.shared.configureConnection(base: "", token: ""); bots = []; msgs = [:]; messageSyncSeq = [:]; loadingMessageBots = []; last = [:]; clearPendingStreamChunks(); clearAllBotLiveChannels(); clearAllTaskLiveChannels(includeEvents: false); expandedLiveTurnIds = []; expandedAgentReplyIds = []; taskUnsequencedToolTick = [:]; taskFetchedMaxSeq = [:]; cacheWindowProfiles = []; activeCacheProbes = []; contextStats = nil; projects = []; projectStatuses = [:]; projectsLoading = false; projectsSyncingIds = []; projectsSyncingAll = false; vaultStatus = nil; vaultItems = []; vaultLoading = false
             pendingPinnedSync = nil; pinnedSyncTask?.cancel(); pinnedSyncTask = nil; settings = nil; pinnedBotIds = []; serverInfo = nil; desktopClientSameHost = nil; unsupportedCaps = []; dismissedCompatProto = 0; connState = .idle; connError = ""
         }
     }
     func connectManagedEndpoint(url rawURL: String, token: String, isRemote: Bool) async {
         let cleanURL = normalizeEndpointURL(rawURL); guard !cleanURL.isEmpty else { disconnectManagedEndpoint(); return }
         if managedMode && connState == .connected && cleanURL == baseURL && managedIsRemote == isRemote { if token != authToken { let seq = connSeq; authToken = token; if !ephemeralPrefs { PushManager.shared.configureConnection(base: cleanURL, token: token) }; startStream(cleanURL, token); Task { try? await self.refreshBots(); guard seq == self.connSeq else { return }; self.refreshSecondaryState(bots: self.bots, seq: seq) } }; return }
-        connSeq += 1; let seq = connSeq; stream.stop(); desktopStream.stopNow(); desktopStream.clearFallbackCache(); managedMode = true; managedIsRemote = isRemote; desktopClientSameHost = nil; online = false; usingStandby = false; isTailcat = false; isTailscale = false; connState = .connecting; connError = ""; baseURL = cleanURL; authToken = token
+        connSeq += 1; let seq = connSeq; cancelAllMessageRetries(); stream.stop(); desktopStream.stopNow(); desktopStream.clearFallbackCache(); managedMode = true; managedIsRemote = isRemote; desktopClientSameHost = nil; online = false; usingStandby = false; isTailcat = false; isTailscale = false; connState = .connecting; connError = ""; baseURL = cleanURL; authToken = token
         do {
             let client = APIClient(base: cleanURL, token: token); let (data, boot) = try await fetchBootstrapOrBots(client: client, targetScope: activeCacheScope); guard seq == connSeq else { return }; serverInfo = data.server; unsupportedCaps = []; let list = data.bots ?? []; let nextScope: String? = ephemeralPrefs ? nil : resolveManagedCacheScope(serverInfo: data.server, baseURL: cleanURL, isRemote: isRemote); let prevScope = activeCacheScope; let sameScope = (nextScope != nil && nextScope == prevScope); let switchingScope = (prevScope != nil && prevScope != nextScope); let validIds = Set(list.map(\.id)); bots = list
             if switchingScope { pendingPinnedSync = nil; pinnedSyncTask?.cancel(); pinnedSyncTask = nil; pinnedBotIds = []; settings = nil } else if let s = settings { reconcilePinnedBotsFromSettings(s) }
-            if !sameScope { cancelAllPersistTasks(); derivedCache.resetAll(); msgs = [:]; messageSyncSeq = [:]; loadingMessageBots = []; last = [:]; hydratedMessageBots = []; messageEtags = [:] } else { for key in Array(msgs.keys) where !validIds.contains(key) { msgs.removeValue(forKey: key) }; for key in Array(messageSyncSeq.keys) where !validIds.contains(key) { messageSyncSeq.removeValue(forKey: key) }; loadingMessageBots = loadingMessageBots.intersection(validIds); for key in Array(last.keys) where !validIds.contains(key) { last.removeValue(forKey: key) }; hydratedMessageBots = hydratedMessageBots.intersection(validIds); messageEtags = messageEtags.filter { validIds.contains($0.key) } }
+            if !sameScope { cancelAllPersistTasks(); derivedCache.resetAll(); msgs = [:]; messageSyncSeq = [:]; loadingMessageBots = []; last = [:]; hydratedMessageBots = []; messageGapBots = []; messageEtags = [:] } else { for key in Array(msgs.keys) where !validIds.contains(key) { msgs.removeValue(forKey: key) }; for key in Array(messageSyncSeq.keys) where !validIds.contains(key) { messageSyncSeq.removeValue(forKey: key) }; loadingMessageBots = loadingMessageBots.intersection(validIds); for key in Array(last.keys) where !validIds.contains(key) { last.removeValue(forKey: key) }; hydratedMessageBots = hydratedMessageBots.intersection(validIds); messageGapBots = messageGapBots.intersection(validIds); messageEtags = messageEtags.filter { validIds.contains($0.key) } }
             sseGen += 1; syncedMessageBots = []; activeCacheScope = nextScope
             if !sameScope { unread = [:] } else { unread = unread.filter { validIds.contains($0.key) } }
             routines = [:]; tasks = [:]; taskUnsequencedToolTick = [:]; taskFetchedMaxSeq = [:]; clearPendingStreamChunks(); clearAllBotLiveChannels(); clearAllTaskLiveChannels(includeEvents: true); expandedLiveTurnIds = []; expandedAgentReplyIds = []; syncLiveTurns(from: list); ripples = [:]; ripplePosts = [:]; rippleEventSeq = [:]; rippleFetchedMaxSeq = [:]; cacheWindowProfiles = []; activeCacheProbes = []; contextStats = nil; projects = []; projectStatuses = [:]; projectsLoading = false; projectsSyncingIds = []; projectsSyncingAll = false; vaultStatus = nil; vaultItems = []; vaultLoading = false; resetModelsCache(); await hydrateChatCache(scope: nextScope, bots: list, seq: seq); guard seq == connSeq else { return }; persistBotSnapshotImmediate()
@@ -231,9 +247,9 @@ extension HubStore {
             applyBotPreviews(from: list)
             if let boot {
                 let activeHandled = applyBootstrapSecondary(boot, bots: list, validIds: validIds, seq: seq)
-                if !activeHandled, let bid = activeChat, validIds.contains(bid) { Task { [weak self] in guard let self, self.connSeq == seq else { return }; try? await self.loadMessages(bid, force: true) } }
+                if !activeHandled, let bid = activeChat, validIds.contains(bid) { scheduleMessageLoadWithRetry(bid, force: true) }
             } else {
-                if let bid = activeChat, validIds.contains(bid) { Task { [weak self] in guard let self, self.connSeq == seq else { return }; try? await self.loadMessages(bid, force: true) } }
+                if let bid = activeChat, validIds.contains(bid) { scheduleMessageLoadWithRetry(bid, force: true) }
                 refreshSecondaryState(bots: list, seq: seq, skipPreviewFor: activeChat, previewsIncluded: data.botPreviewsIncluded == true)
             }
             if !ephemeralPrefs { PushManager.shared.activeChatBotId = { [weak self] in self?.activeChat }; PushManager.shared.configureConnection(base: cleanURL, token: token) }
@@ -241,7 +257,7 @@ extension HubStore {
         } catch { guard seq == connSeq else { return }; handleConnectError(error) }
     }
     func disconnectManagedEndpoint() {
-        connSeq += 1; sseGen += 1; cancelAllPersistTasks(); derivedCache.resetAll(); activeCacheScope = nil; hydratedMessageBots = []; syncedMessageBots = []; messageEtags = [:]; stream.stop(); desktopStream.stopNow(); desktopStream.clearFallbackCache(); online = false; managedIsRemote = false; baseURL = ""; authToken = ""; PushManager.shared.configureConnection(base: "", token: ""); LiveActivityManager.shared.endAll(); bots = []; msgs = [:]; messageSyncSeq = [:]; loadingMessageBots = []; last = [:]; unread = [:]; resetModelsCache(); routines = [:]; tasks = [:]; taskUnsequencedToolTick = [:]; taskFetchedMaxSeq = [:]; rippleFetchedMaxSeq = [:]; clearPendingStreamChunks(); clearAllBotLiveChannels(); clearAllTaskLiveChannels(includeEvents: true); expandedLiveTurnIds = []; expandedAgentReplyIds = []; ripples = [:]; ripplePosts = [:]; rippleEventSeq = [:]; takeovers = []; questions = []; secrets = []; approvals = []
+        connSeq += 1; sseGen += 1; cancelAllMessageRetries(); cancelAllPersistTasks(); derivedCache.resetAll(); activeCacheScope = nil; hydratedMessageBots = []; syncedMessageBots = []; messageGapBots = []; messageEtags = [:]; stream.stop(); desktopStream.stopNow(); desktopStream.clearFallbackCache(); online = false; managedIsRemote = false; baseURL = ""; authToken = ""; PushManager.shared.configureConnection(base: "", token: ""); LiveActivityManager.shared.endAll(); bots = []; msgs = [:]; messageSyncSeq = [:]; loadingMessageBots = []; last = [:]; unread = [:]; resetModelsCache(); routines = [:]; tasks = [:]; taskUnsequencedToolTick = [:]; taskFetchedMaxSeq = [:]; rippleFetchedMaxSeq = [:]; clearPendingStreamChunks(); clearAllBotLiveChannels(); clearAllTaskLiveChannels(includeEvents: true); expandedLiveTurnIds = []; expandedAgentReplyIds = []; ripples = [:]; ripplePosts = [:]; rippleEventSeq = [:]; takeovers = []; questions = []; secrets = []; approvals = []
         syncAppBadge(force: true); cacheWindowProfiles = []; activeCacheProbes = []; contextStats = nil; projects = []; projectStatuses = [:]; projectsLoading = false; projectsSyncingIds = []; projectsSyncingAll = false; vaultStatus = nil; vaultItems = []; vaultLoading = false; pendingPinnedSync = nil; pinnedSyncTask?.cancel(); pinnedSyncTask = nil; settings = nil; meshStatus = nil; clusterStatus = nil; serverInfo = nil; clusterActiveHostId = ""; desktopClientSameHost = nil; unsupportedCaps = []; dismissedCompatProto = 0; updateStatus = nil; updateChecking = false; localEmbedStatus = nil; managedStatusText = ""; connState = .idle; connError = ""
     }
     func reconnect() async { if managedMode { if !baseURL.isEmpty { await connectManagedEndpoint(url: baseURL, token: authToken, isRemote: managedIsRemote) } else { connState = .connecting; connError = ""; await onManagedRetry?() }; return }; if let s = activeServer { await connectProfile(s) } }
