@@ -450,6 +450,7 @@ func (a *Agent) serveDesktopVideoTunnel(parentCtx context.Context, req DesktopVi
 			return writeJSONMsg(map[string]any{"type": "video_ready", "streamEpoch": ep, "codec": c, "preset": preset, "fps": fps, "bitrateKbps": qos.CurrentBitrateKbps(), "backend": backend, "transportClass": string(transportClass)})
 		}
 		subErr := subscribeV2(sctx, preset, reqCodec, func(meta desktop.H264Meta) error {
+			qos.SetSourceMaxDim(max(meta.Width, meta.Height))
 			if lastMeta = meta; !subEpochMapped && !readySentThisSub {
 				ep := nextWireEpoch()
 				readySentThisSub = true
@@ -501,7 +502,12 @@ func (a *Agent) serveDesktopVideoTunnel(parentCtx context.Context, req DesktopVi
 					return werr
 				}
 				if pkt.Kind == desktop.PacketVideoFrame {
-					action := qos.OnFrameWrite(writeDur, pkt.Flags&desktop.FlagIDR != 0, len(wireBytes))
+					var action desktop.QoSAction
+					if pkt.Flags&desktop.FlagDiscontinuity != 0 {
+						action = qos.OnCongestionSignal()
+					} else {
+						action = qos.OnFrameWriteEx(writeDur, pkt.Flags&desktop.FlagIDR != 0, len(wireBytes), pkt.Flags&desktop.FlagIdleHeartbeat != 0)
+					}
 					if action.PresetChanged {
 						mu.Lock()
 						reconfigure = true

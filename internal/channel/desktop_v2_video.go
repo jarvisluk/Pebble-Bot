@@ -453,6 +453,7 @@ func (s *HTTPServer) serveLocalDesktopV2VideoWS(parentCtx context.Context, conn 
 			return writeJSONMsg(V2VideoReadyMsg{Type: "video_ready", StreamEpoch: ep, Codec: c, Preset: preset, FPS: fps, BitrateKbps: qos.CurrentBitrateKbps(), Backend: meta.Backend, TransportClass: string(transportClass)})
 		}
 		subErr := subscribeV2(sctx, preset, reqCodec, func(meta desktop.H264Meta) error {
+			qos.SetSourceMaxDim(max(meta.Width, meta.Height))
 			if lastMeta = meta; !subEpochMapped && !readySentThisSub {
 				ep := nextWireEpoch()
 				readySentThisSub = true

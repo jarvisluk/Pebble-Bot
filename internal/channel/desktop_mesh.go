@@ -384,6 +384,7 @@ func (b *DesktopMeshBridge) StartVideoStreamWithOptions(peer mesh.PeerID, displa
 			subCtx, subCancel := context.WithCancel(sctx)
 			var reconfigure bool
 			_ = subscribeV2(subCtx, curPreset, func(meta desktop.H264Meta) error {
+				qos.SetSourceMaxDim(max(meta.Width, meta.Height))
 				metaMu.Lock()
 				lastMeta = meta
 				metaMu.Unlock()
@@ -429,7 +430,12 @@ func (b *DesktopMeshBridge) StartVideoStreamWithOptions(peer mesh.PeerID, displa
 					sess.lastActive.Store(time.Now().UnixNano())
 					b.framesSent.Add(1)
 					if pkt.Kind == desktop.PacketVideoFrame {
-						action := qos.OnFrameWrite(sendDur, pkt.Flags&desktop.FlagIDR != 0, len(wireBytes))
+						var action desktop.QoSAction
+						if pkt.Flags&desktop.FlagDiscontinuity != 0 {
+							action = qos.OnCongestionSignal()
+						} else {
+							action = qos.OnFrameWriteEx(sendDur, pkt.Flags&desktop.FlagIDR != 0, len(wireBytes), pkt.Flags&desktop.FlagIdleHeartbeat != 0)
+						}
 						if action.PresetChanged {
 							reconfigure = true
 							subCancel()

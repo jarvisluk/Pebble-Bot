@@ -96,7 +96,9 @@ func TestQoSControllerCellularInitialAndSevereBackoff(t *testing.T) {
 	cell := NewQoSController(QoSOptions{RequestedPreset: "auto", Transport: TransportCellular, MaxViewportDim: 1080, Now: clock})
 	tbLazyF(t, cell.CurrentPreset() != "high" || cell.CurrentBitrateKbps() != 5000, "Cellular 1080p auto initial = (%s, %d), want (high, 5000)", func() []any { return []any{cell.CurrentPreset(), cell.CurrentBitrateKbps()} })
 	_ = cell.OnFrameWrite(15*time.Millisecond, true, 30_000)
-	now = now.Add(2200 * time.Millisecond)
+	now = now.Add(100 * time.Millisecond)
+	_ = cell.OnFrameWrite(12*time.Millisecond, false, 18_000)
+	now = now.Add(2100 * time.Millisecond)
 	rampAct := cell.OnClientFeedback(QoSFeedback{RTTMs: 110, DecodedFPS: 30, DroppedFrames: 0})
 	tbFailIf(t, !rampAct.BitrateChanged || rampAct.NewBitrateKbps <= 5000, "expected cellular 110ms RTT to ramp up bitrate above 5000, got act=%+v", rampAct)
 	now = now.Add(1 * time.Second)
@@ -177,11 +179,53 @@ func TestQoSControllerBaselineRTTInflationAndHighBaselineWAN(t *testing.T) {
 	now2 := time.Date(2026, 12, 3, 1, 0, 0, 0, time.UTC)
 	wan := NewQoSController(QoSOptions{RequestedPreset: "auto", Transport: TransportWAN, MaxViewportDim: 1920, Now: func() time.Time { return now2 }})
 	_ = wan.OnFrameWriteEx(15*time.Millisecond, true, 50_000, false)
+	now2 = now2.Add(50 * time.Millisecond)
+	_ = wan.OnFrameWriteEx(15*time.Millisecond, false, 20_000, false)
 	now2 = now2.Add(1 * time.Second)
 	_ = wan.OnClientFeedback(QoSFeedback{RTTMs: 190, DecodedFPS: 60, DroppedFrames: 0})
 	now2 = now2.Add(1200 * time.Millisecond)
 	ramp := wan.OnClientFeedback(QoSFeedback{RTTMs: 205, DecodedFPS: 60, DroppedFrames: 0})
 	if !ramp.BitrateChanged || ramp.NewBitrateKbps <= 8000 {
 		t.Fatalf("expected stable high-baseline WAN (190->205ms, +15ms) to ramp up bitrate, got %+v", ramp)
+	}
+}
+func TestQoSControllerStatic60FPSPeriodicIDRAndNoOpPresetUpgrade(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 3, 1, 0, 0, 0, time.UTC)
+	qos := NewQoSController(QoSOptions{RequestedPreset: "auto", Transport: TransportCellular, MaxViewportDim: 2560, Now: func() time.Time { return now }})
+	qos.SetSourceMaxDim(1920)
+	for sec := 0; sec < 20; sec++ {
+		for f := 0; f < 60; f++ {
+			now = now.Add(16 * time.Millisecond)
+			isKey := sec%5 == 0 && f == 0
+			size := 500
+			if isKey {
+				size = 65_000
+			}
+			if act := qos.OnFrameWriteEx(4*time.Millisecond, isKey, size, false); act.BitrateChanged || act.PresetChanged {
+				t.Fatalf("static 60fps stream with periodic 5s IDR must not ramp at sec=%d: %+v", sec, act)
+			}
+		}
+		if act := qos.OnClientFeedback(QoSFeedback{RTTMs: 55, DecodedFPS: 60, DroppedFrames: 0}); act.BitrateChanged || act.PresetChanged {
+			t.Fatalf("static 60fps client feedback must not ramp at sec=%d: %+v", sec, act)
+		}
+	}
+	if qos.CurrentPreset() != "high" || qos.CurrentBitrateKbps() != 6000 {
+		t.Fatalf("static screen should stay at (high, 6000), got (%s, %d)", qos.CurrentPreset(), qos.CurrentBitrateKbps())
+	}
+	for sec := 0; sec < 15; sec++ {
+		for f := 0; f < 60; f++ {
+			now = now.Add(16 * time.Millisecond)
+			act := qos.OnFrameWriteEx(4*time.Millisecond, false, 35_000, false)
+			if act.PresetChanged {
+				t.Fatalf("1080p source (1920 < high.MaxDim=2560) must not perform no-op high->ultra restart: %+v", act)
+			}
+		}
+		if act := qos.OnClientFeedback(QoSFeedback{RTTMs: 55, DecodedFPS: 60, DroppedFrames: 0}); act.PresetChanged {
+			t.Fatalf("1080p source feedback must not perform no-op high->ultra restart: %+v", act)
+		}
+	}
+	if qos.CurrentPreset() != "high" || qos.CurrentBitrateKbps() < 18000 {
+		t.Fatalf("active 1080p motion on 5G should ramp bitrate high while staying in high preset, got (%s, %d)", qos.CurrentPreset(), qos.CurrentBitrateKbps())
 	}
 }

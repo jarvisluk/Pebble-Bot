@@ -413,6 +413,7 @@ func (b *DesktopMeshBridge) handleInboundVideoStream(connCtx context.Context, pe
 		}
 
 		subErr := subscribeV2(sctx, preset, reqCodec, func(meta desktop.H264Meta) error {
+			qos.SetSourceMaxDim(max(meta.Width, meta.Height))
 			lastMeta = meta
 			if !subEpochMapped && !readySentThisSub {
 				ep := nextWireEpoch()
