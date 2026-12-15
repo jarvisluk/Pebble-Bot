@@ -54,22 +54,35 @@ func newMeshStreamWriter(w io.Writer, writeTimeout time.Duration) *meshStreamWri
 }
 
 func writeMeshVideoFrameRaw(w io.Writer, dl meshStreamDeadliner, timeout time.Duration, kind byte, payload []byte) error {
-	var hdr [meshVideoStreamHeaderLen]byte
-	hdr[0] = kind
-	binary.BigEndian.PutUint32(hdr[1:5], uint32(len(payload)))
 	if dl != nil && timeout > 0 {
 		_ = dl.SetWriteDeadline(time.Now().Add(timeout))
 		defer func() { _ = dl.SetWriteDeadline(time.Time{}) }()
 	}
+	// Coalesce header + payload into a single Write for packets <= 64 KiB so
+	// QUIC emits one STREAM frame instead of splitting the 5-byte header.
+	if len(payload) <= 64<<10 {
+		var stackBuf [4096]byte
+		total := meshVideoStreamHeaderLen + len(payload)
+		var buf []byte
+		if total <= len(stackBuf) {
+			buf = stackBuf[:total]
+		} else {
+			buf = make([]byte, total)
+		}
+		buf[0] = kind
+		binary.BigEndian.PutUint32(buf[1:5], uint32(len(payload)))
+		copy(buf[meshVideoStreamHeaderLen:], payload)
+		_, err := w.Write(buf)
+		return err
+	}
+	var hdr [meshVideoStreamHeaderLen]byte
+	hdr[0] = kind
+	binary.BigEndian.PutUint32(hdr[1:5], uint32(len(payload)))
 	if _, err := w.Write(hdr[:]); err != nil {
 		return err
 	}
-	if len(payload) > 0 {
-		if _, err := w.Write(payload); err != nil {
-			return err
-		}
-	}
-	return nil
+	_, err := w.Write(payload)
+	return err
 }
 
 func readMeshVideoFrameRaw(r io.Reader, dl meshStreamDeadliner, timeout time.Duration) (byte, []byte, error) {

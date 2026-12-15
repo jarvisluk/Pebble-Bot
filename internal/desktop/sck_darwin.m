@@ -6,6 +6,7 @@
 #import <CoreMedia/CoreMedia.h>
 #import <CoreVideo/CoreVideo.h>
 #import <CoreGraphics/CoreGraphics.h>
+#include <os/lock.h>
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
@@ -15,6 +16,49 @@ extern void goSCKOnConfig(uintptr_t handle, void *descPtr, int descLen, void *ps
 extern void goSCKOnFrame(uintptr_t handle, void *data, int len, int isKey, int64_t ptsUs, int idleHeartbeat);
 extern void goSCKOnError(uintptr_t handle, char *msg, int errCode);
 static const void *kBHSampleQueueKey = &kBHSampleQueueKey;
+
+static os_unfair_lock gBHDisplayCacheLock = OS_UNFAIR_LOCK_INIT;
+static NSArray<SCDisplay *> *gBHCachedDisplays = nil;
+static double gBHCachedDisplaysAt = 0.0;
+static BOOL gBHDisplayReconfigRegistered = NO;
+static const double kBHDisplayCacheTTLSec = 30.0;
+
+static void bh_invalidate_display_cache(void) {
+    os_unfair_lock_lock(&gBHDisplayCacheLock);
+    gBHCachedDisplays = nil;
+    gBHCachedDisplaysAt = 0.0;
+    os_unfair_lock_unlock(&gBHDisplayCacheLock);
+}
+
+static void bh_display_reconfig_cb(CGDirectDisplayID display, CGDisplayChangeSummaryFlags flags, void *userInfo) {
+    (void)display;
+    (void)userInfo;
+    if (flags & (kCGDisplayAddFlag | kCGDisplayRemoveFlag | kCGDisplayEnabledFlag | kCGDisplayDisabledFlag | kCGDisplayDesktopShapeChangedFlag)) {
+        bh_invalidate_display_cache();
+    }
+}
+
+static NSArray<SCDisplay *> *bh_cached_displays_copy(double nowSec) {
+    os_unfair_lock_lock(&gBHDisplayCacheLock);
+    if (!gBHDisplayReconfigRegistered) {
+        gBHDisplayReconfigRegistered = YES;
+        CGDisplayRegisterReconfigurationCallback(bh_display_reconfig_cb, NULL);
+    }
+    NSArray<SCDisplay *> *res = nil;
+    if (gBHCachedDisplays.count > 0 && gBHCachedDisplaysAt > 0.0 && (nowSec - gBHCachedDisplaysAt) < kBHDisplayCacheTTLSec) {
+        res = gBHCachedDisplays;
+    }
+    os_unfair_lock_unlock(&gBHDisplayCacheLock);
+    return res;
+}
+
+static void bh_store_cached_displays(NSArray<SCDisplay *> *displays, double nowSec) {
+    if (displays.count == 0) return;
+    os_unfair_lock_lock(&gBHDisplayCacheLock);
+    gBHCachedDisplays = [displays copy];
+    gBHCachedDisplaysAt = nowSec;
+    os_unfair_lock_unlock(&gBHDisplayCacheLock);
+}
 static void bh_set_err(char **errOut, NSString *msg) {
     if (!errOut) return;
     const char *utf8 = msg.UTF8String ?: "unknown ScreenCaptureKit error";
@@ -462,18 +506,24 @@ static void bh_sck_teardown(BHScreenCapturer *cap) {
 }
 void *bh_sck_start(uintptr_t handle, uint32_t displayID, int width, int height, int fps, int bitrateKbps, int isHEVC, char **errOut) {
     if (@available(macOS 12.3, *)) {
+        // Use cached SCDisplay list when fresh (30s TTL, invalidated on display
+        // reconfig) to skip the 50-150ms WindowServer enumeration IPC; otherwise
+        // kick off enumeration immediately so it overlaps VTCompressionSession setup.
+        double nowSec = bh_host_now_sec();
+        NSArray<SCDisplay *> *cachedDisplays = bh_cached_displays_copy(nowSec);
         __block SCShareableContent *content = nil;
         __block NSError *scErr = nil;
-        dispatch_semaphore_t sem = dispatch_semaphore_create(0);
-        // Kick off WindowServer display enumeration asynchronously while we
-        // allocate and prepare the VideoToolbox encoder in parallel.
-        [SCShareableContent getShareableContentExcludingDesktopWindows:NO
-                                                  onScreenWindowsOnly:YES
-                                                    completionHandler:^(SCShareableContent *shareableContent, NSError *error) {
-            content = shareableContent;
-            scErr = error;
-            dispatch_semaphore_signal(sem);
-        }];
+        dispatch_semaphore_t sem = nil;
+        if (!cachedDisplays) {
+            sem = dispatch_semaphore_create(0);
+            [SCShareableContent getShareableContentExcludingDesktopWindows:NO
+                                                      onScreenWindowsOnly:YES
+                                                        completionHandler:^(SCShareableContent *shareableContent, NSError *error) {
+                content = shareableContent;
+                scErr = error;
+                dispatch_semaphore_signal(sem);
+            }];
+        }
         BHScreenCapturer *cap = [[BHScreenCapturer alloc] init];
         atomic_init(&cap->_goHandle, handle);
         atomic_init(&cap->_forceKey, true);
@@ -577,20 +627,26 @@ void *bh_sck_start(uintptr_t handle, uint32_t displayID, int width, int height, 
         VTCompressionSessionPrepareToEncodeFrames(vt);
         cap.vtSession = vt;
 
-        dispatch_time_t waitRes = dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC));
-        if (waitRes != 0) {
-            bh_sck_teardown(cap);
-            bh_set_err(errOut, @"timed out listing ScreenCaptureKit displays");
-            return NULL;
-        }
-        if (scErr || !content || content.displays.count == 0) {
-            bh_sck_teardown(cap);
-            bh_set_err(errOut, scErr ? scErr.localizedDescription : @"no capturable display found");
-            return NULL;
+        NSArray<SCDisplay *> *displays = cachedDisplays;
+        BOOL usedCachedDisplays = (displays != nil);
+        if (!displays) {
+            dispatch_time_t waitRes = dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC));
+            if (waitRes != 0) {
+                bh_sck_teardown(cap);
+                bh_set_err(errOut, @"timed out listing ScreenCaptureKit displays");
+                return NULL;
+            }
+            if (scErr || !content || content.displays.count == 0) {
+                bh_sck_teardown(cap);
+                bh_set_err(errOut, scErr ? scErr.localizedDescription : @"no capturable display found");
+                return NULL;
+            }
+            displays = content.displays;
+            bh_store_cached_displays(displays, bh_host_now_sec());
         }
         CGDirectDisplayID wantedID = displayID != 0 ? (CGDirectDisplayID)displayID : CGMainDisplayID();
-        SCDisplay *targetDisplay = content.displays.firstObject;
-        for (SCDisplay *d in content.displays) {
+        SCDisplay *targetDisplay = displays.firstObject;
+        for (SCDisplay *d in displays) {
             if (d.displayID == wantedID) {
                 targetDisplay = d;
                 break;
@@ -614,11 +670,68 @@ void *bh_sck_start(uintptr_t handle, uint32_t displayID, int width, int height, 
         NSError *addErr = nil;
         SCStream *stream = [[SCStream alloc] initWithFilter:filter configuration:cfg delegate:cap];
         if (![stream addStreamOutput:cap type:SCStreamOutputTypeScreen sampleHandlerQueue:cap.sampleQueue error:&addErr]) {
+            bh_invalidate_display_cache();
             bh_sck_teardown(cap);
             bh_set_err(errOut, addErr ? addErr.localizedDescription : @"SCStream addStreamOutput failed");
             return NULL;
         }
         cap.stream = stream;
+        __weak BHScreenCapturer *weakCap = cap;
+        // On macOS 14+, fire a zero-copy GPU IOSurface screenshot seed in parallel
+        // with startCapture so static displays produce their first IDR without
+        // waiting for a ScreenCaptureKit damage event or CPU CGBitmapContext redraw.
+        if (@available(macOS 14.0, *)) {
+            SCContentFilter *seedFilter = filter;
+            SCStreamConfiguration *seedCfg = cfg;
+            [SCScreenshotManager captureSampleBufferWithFilter:seedFilter
+                                                 configuration:seedCfg
+                                             completionHandler:^(CMSampleBufferRef _Nullable sampleBuffer, NSError * _Nullable error) {
+                (void)error;
+                BHScreenCapturer *strongCap = weakCap;
+                if (!strongCap || atomic_load(&strongCap->_stopped)) {
+                    return;
+                }
+                CVPixelBufferRef pb = sampleBuffer ? CMSampleBufferGetImageBuffer(sampleBuffer) : NULL;
+                if (pb) {
+                    CVPixelBufferRetain(pb);
+                    dispatch_async(strongCap.sampleQueue, ^{
+                        if (!atomic_load(&strongCap->_stopped) && !strongCap->_receivedAnyFrame && strongCap.vtSession) {
+                            if (strongCap->_lastPixelBuffer) {
+                                CVPixelBufferRelease(strongCap->_lastPixelBuffer);
+                            }
+                            strongCap->_lastPixelBuffer = pb;
+                            strongCap->_receivedAnyFrame = YES;
+                            [strongCap encodePixelBuffer:pb pts:kCMTimeInvalid forceKey:YES idleHeartbeat:YES];
+                        } else {
+                            CVPixelBufferRelease(pb);
+                        }
+                    });
+                    return;
+                }
+                // Fallback to CGImage path if IOSurface sampleBuffer was unavailable.
+                [SCScreenshotManager captureImageWithFilter:seedFilter
+                                              configuration:seedCfg
+                                          completionHandler:^(CGImageRef _Nullable sampleImage, NSError * _Nullable imgErr) {
+                    (void)imgErr;
+                    if (!sampleImage) return;
+                    CGImageRetain(sampleImage);
+                    dispatch_async(strongCap.sampleQueue, ^{
+                        if (!atomic_load(&strongCap->_stopped) && !strongCap->_receivedAnyFrame && strongCap.vtSession) {
+                            CVPixelBufferRef fallbackPB = bh_pixel_buffer_from_cgimage(sampleImage, strongCap.targetWidth, strongCap.targetHeight);
+                            if (fallbackPB) {
+                                if (strongCap->_lastPixelBuffer) {
+                                    CVPixelBufferRelease(strongCap->_lastPixelBuffer);
+                                }
+                                strongCap->_lastPixelBuffer = fallbackPB;
+                                strongCap->_receivedAnyFrame = YES;
+                                [strongCap encodePixelBuffer:fallbackPB pts:kCMTimeInvalid forceKey:YES idleHeartbeat:YES];
+                            }
+                        }
+                        CGImageRelease(sampleImage);
+                    });
+                }];
+            }];
+        }
         __block NSError *startErr = nil;
         dispatch_semaphore_t startSem = dispatch_semaphore_create(0);
         [stream startCaptureWithCompletionHandler:^(NSError *error) {
@@ -627,48 +740,23 @@ void *bh_sck_start(uintptr_t handle, uint32_t displayID, int width, int height, 
         }];
         dispatch_time_t startWait = dispatch_semaphore_wait(startSem, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC));
         if (startWait != 0 || startErr != nil) {
+            if (usedCachedDisplays) {
+                bh_invalidate_display_cache();
+                bh_sck_teardown(cap);
+                return bh_sck_start(handle, displayID, width, height, fps, bitrateKbps, isHEVC, errOut);
+            }
             bh_sck_teardown(cap);
             bh_set_err(errOut, startErr ? startErr.localizedDescription : @"SCStream startCapture timeout");
             return NULL;
         }
-        __weak BHScreenCapturer *weakCap = cap;
-        // Wait just one 60Hz frame interval (16ms) before seeding a static-screen
-        // first IDR via SCScreenshotManager so idle displays render immediately.
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 16 * NSEC_PER_MSEC), cap.sampleQueue, ^{
-            BHScreenCapturer *strongCap = weakCap;
-            if (!strongCap || atomic_load(&strongCap->_stopped) || strongCap->_receivedAnyFrame) {
-                return;
-            }
-            if (@available(macOS 14.0, *)) {
-                SCContentFilter *seedFilter = strongCap.contentFilter;
-                SCStreamConfiguration *seedCfg = strongCap.streamConfig;
-                if (!seedFilter || !seedCfg) {
+        if (@available(macOS 14.0, *)) {
+            // Zero-copy seed already dispatched in parallel above.
+        } else {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 16 * NSEC_PER_MSEC), cap.sampleQueue, ^{
+                BHScreenCapturer *strongCap = weakCap;
+                if (!strongCap || atomic_load(&strongCap->_stopped) || strongCap->_receivedAnyFrame) {
                     return;
                 }
-                [SCScreenshotManager captureImageWithFilter:seedFilter
-                                              configuration:seedCfg
-                                          completionHandler:^(CGImageRef _Nullable sampleImage, NSError * _Nullable error) {
-                    (void)error;
-                    if (!sampleImage) {
-                        return;
-                    }
-                    CGImageRetain(sampleImage);
-                    dispatch_async(strongCap.sampleQueue, ^{
-                        if (!atomic_load(&strongCap->_stopped) && !strongCap->_receivedAnyFrame && strongCap.vtSession) {
-                            CVPixelBufferRef pb = bh_pixel_buffer_from_cgimage(sampleImage, strongCap.targetWidth, strongCap.targetHeight);
-                            if (pb) {
-                                if (strongCap->_lastPixelBuffer) {
-                                    CVPixelBufferRelease(strongCap->_lastPixelBuffer);
-                                }
-                                strongCap->_lastPixelBuffer = pb;
-                                strongCap->_receivedAnyFrame = YES;
-                                [strongCap encodePixelBuffer:pb pts:kCMTimeInvalid forceKey:YES idleHeartbeat:YES];
-                            }
-                        }
-                        CGImageRelease(sampleImage);
-                    });
-                }];
-            } else {
                 SCStream *s = strongCap.stream;
                 SCStreamConfiguration *c = strongCap.streamConfig;
                 if (s && c) {
@@ -676,8 +764,8 @@ void *bh_sck_start(uintptr_t handle, uint32_t displayID, int width, int height, 
                         (void)error;
                     }];
                 }
-            }
-        });
+            });
+        }
         return (void *)CFBridgingRetain(cap);
     } else {
         bh_set_err(errOut, @"macOS 12.3+ is required for ScreenCaptureKit");
