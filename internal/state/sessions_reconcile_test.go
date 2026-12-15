@@ -1,0 +1,303 @@
+package state
+
+import (
+	"path/filepath"
+	"testing"
+)
+
+func TestReconcileActiveSessionsPrefersWarmTurnsOverEmptyShell(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	hostA, err := NewStore(filepath.Join(dir, "a", "hub.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hostA.Close()
+	hostB, err := NewStore(filepath.Join(dir, "b", "hub.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hostB.Close()
+
+	warmSess := SyncSessionRow{
+		ID:           "ses_warm_main",
+		BotID:        "pebble",
+		Title:        "Active warm conversation",
+		Status:       "active",
+		CreatedAt:    "2026-12-14T13:08:44.563096149Z",
+		LastActiveAt: "2026-12-14T13:27:59.864179585Z",
+		TurnCount:    3,
+		Harness:      "agy",
+		Model:        "gemini-4-neon-medium",
+	}
+	emptyShell := SyncSessionRow{
+		ID:           "ses_empty_shell",
+		BotID:        "pebble",
+		Title:        "Failed empty turn",
+		Status:       "active",
+		CreatedAt:    "2026-12-14T13:30:49.809679000Z",
+		LastActiveAt: "2026-12-14T13:30:49.809919000Z",
+		TurnCount:    0,
+		Harness:      "agy",
+		Model:        "gemini-4-neon-medium",
+	}
+
+	if _, err := hostA.ImportSessions([]SyncSessionRow{warmSess}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := hostA.ImportSessions([]SyncSessionRow{emptyShell}); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := hostB.ImportSessions([]SyncSessionRow{emptyShell}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := hostB.ImportSessions([]SyncSessionRow{warmSess}); err != nil {
+		t.Fatal(err)
+	}
+
+	gotA, okA := hostA.Get("pebble")
+	gotB, okB := hostB.Get("pebble")
+	if !okA || !okB {
+		t.Fatalf("expected active session on both hosts: okA=%v okB=%v", okA, okB)
+	}
+	if gotA.ID != warmSess.ID || gotB.ID != warmSess.ID {
+		t.Fatalf("expected both hosts to keep warm session %q over newer 0-turn shell, got A=%q B=%q", warmSess.ID, gotA.ID, gotB.ID)
+	}
+
+	shellA, ok := hostA.GetSessionByID(emptyShell.ID)
+	if !ok || shellA.Status != "superseded" {
+		t.Fatalf("expected empty shell superseded on hostA, got ok=%v rec=%+v", ok, shellA)
+	}
+	if shellA.EndedAt <= emptyShell.LastActiveAt {
+		t.Fatalf("expected superseded ended_at (%q) > loser last_active_at (%q) so sync propagates archival", shellA.EndedAt, emptyShell.LastActiveAt)
+	}
+	shellB, ok := hostB.GetSessionByID(emptyShell.ID)
+	if !ok || shellB.Status != "superseded" {
+		t.Fatalf("expected empty shell superseded on hostB, got ok=%v rec=%+v", ok, shellB)
+	}
+
+	exported, _, err := hostA.ExportSessionsSince(FormatSessionSyncCursor(emptyShell.LastActiveAt, emptyShell.ID), 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundShell := false
+	for _, r := range exported {
+		if r.ID == emptyShell.ID && r.Status == "superseded" {
+			foundShell = true
+		}
+	}
+	if !foundShell {
+		t.Fatalf("expected ExportSessionsSince after old shell watermark to re-export superseded shell, got %+v", exported)
+	}
+}
+
+func TestReconcileActiveSessionsBidirectionalConvergenceNoOscillation(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	hostA, err := NewStore(filepath.Join(dir, "a", "hub.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hostA.Close()
+	hostB, err := NewStore(filepath.Join(dir, "b", "hub.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hostB.Close()
+
+	olderWarm := SyncSessionRow{
+		ID:           "ses_1797255049809_2f0126",
+		BotID:        "pebble",
+		Title:        "Older warm session",
+		Status:       "active",
+		CreatedAt:    "2026-12-14T13:30:49.809679000Z",
+		LastActiveAt: "2026-12-15T08:16:46.000000000Z",
+		TurnCount:    1,
+	}
+	fresherWarm := SyncSessionRow{
+		ID:           "ses_1797253724563_e80fbf",
+		BotID:        "pebble",
+		Title:        "Fresher warm session",
+		Status:       "active",
+		CreatedAt:    "2026-12-14T13:08:44.563096149Z",
+		LastActiveAt: "2026-12-15T08:19:52.000000000Z",
+		TurnCount:    7,
+	}
+
+	if _, err := hostA.ImportSessions([]SyncSessionRow{fresherWarm}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := hostB.ImportSessions([]SyncSessionRow{olderWarm}); err != nil {
+		t.Fatal(err)
+	}
+
+	for round := 0; round < 3; round++ {
+		expA, _, err := hostA.ExportSessionsSince("", 100)
+		if err != nil {
+			t.Fatal(err)
+		}
+		expB, _, err := hostB.ExportSessionsSince("", 100)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := hostB.ImportSessions(expA); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := hostA.ImportSessions(expB); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	gotA, okA := hostA.Get("pebble")
+	gotB, okB := hostB.Get("pebble")
+	if !okA || !okB {
+		t.Fatalf("expected active session on both hosts after bidirectional sync: okA=%v okB=%v", okA, okB)
+	}
+	if gotA.ID != fresherWarm.ID || gotB.ID != fresherWarm.ID {
+		t.Fatalf("expected both hosts to converge on fresher active session %q, got A=%q B=%q", fresherWarm.ID, gotA.ID, gotB.ID)
+	}
+
+	var activeA, activeB int
+	if err := hostA.DB().QueryRow(`SELECT COUNT(*) FROM sessions WHERE bot_id='pebble' AND status='active'`).Scan(&activeA); err != nil {
+		t.Fatal(err)
+	}
+	if err := hostB.DB().QueryRow(`SELECT COUNT(*) FROM sessions WHERE bot_id='pebble' AND status='active'`).Scan(&activeB); err != nil {
+		t.Fatal(err)
+	}
+	if activeA != 1 || activeB != 1 {
+		t.Fatalf("expected exactly 1 active session per host, got A=%d B=%d", activeA, activeB)
+	}
+}
+
+func TestOpenSQLiteHealsDuplicateActiveSessionsAndLegacyTimestamps(t *testing.T) {
+	t.Parallel()
+	dbPath := filepath.Join(t.TempDir(), "hub.db")
+
+	st, err := NewStore(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.DB().Exec(`DELETE FROM meta WHERE key = ?`, metaKeyMigrationSessionsNormTS); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.DB().Exec(`
+		INSERT INTO sessions(id, bot_id, runtime_session_id, harness, model, status, title, turn_count, total_cost_usd, created_at, last_active_at, ended_at)
+		VALUES
+			('ses_fresher', 'pebble', '', 'agy', 'gemini-4-neon-medium', 'active', 'Fresher', 6, 0, '2026-12-14T13:08:44.563096149Z', '2026-12-15T08:18:09Z', ''),
+			('ses_stale_higher_rowid', 'pebble', '', 'agy', 'gemini-4-neon-medium', 'active', 'Stale', 1, 0, '2026-12-14T13:30:49Z', '2026-12-15T08:16:46Z', '')
+	`); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	reopened, err := NewStore(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+
+	active, ok := reopened.Get("pebble")
+	if !ok {
+		t.Fatal("expected active session after reopen")
+	}
+	if active.ID != "ses_fresher" {
+		t.Fatalf("expected startup reconciliation to pick fresher session ses_fresher despite lower rowid, got %q", active.ID)
+	}
+	if len(active.LastActiveAt) != len(FixedWidthUTCFormat) {
+		t.Fatalf("expected normalized 30-char last_active_at, got %q", active.LastActiveAt)
+	}
+
+	stale, ok := reopened.GetSessionByID("ses_stale_higher_rowid")
+	if !ok || stale.Status != "superseded" {
+		t.Fatalf("expected stale duplicate active session to be superseded, got ok=%v rec=%+v", ok, stale)
+	}
+
+	var activeCount int
+	if err := reopened.DB().QueryRow(`SELECT COUNT(*) FROM sessions WHERE bot_id='pebble' AND status='active'`).Scan(&activeCount); err != nil {
+		t.Fatal(err)
+	}
+	if activeCount != 1 {
+		t.Fatalf("expected exactly 1 active session after startup healing, got %d", activeCount)
+	}
+}
+
+func TestArchiveActiveDoesNotResurrectZombieActiveSession(t *testing.T) {
+	t.Parallel()
+	st, err := NewStore(filepath.Join(t.TempDir(), "hub.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	if _, err := st.DB().Exec(`
+		INSERT INTO sessions(id, bot_id, runtime_session_id, harness, model, status, title, turn_count, total_cost_usd, created_at, last_active_at, ended_at)
+		VALUES
+			('ses_zombie', 'pebble', '', 'agy', 'gemini-4-neon-medium', 'active', 'Zombie', 0, 0, '2026-12-14T13:30:49.000000000Z', '2026-12-14T13:30:49.000000000Z', ''),
+			('ses_main', 'pebble', '', 'agy', 'gemini-4-neon-medium', 'active', 'Main', 5, 0, '2026-12-14T13:08:44.000000000Z', '2026-12-15T08:18:09.000000000Z', '')
+	`); err != nil {
+		t.Fatal(err)
+	}
+
+	prev, existed, err := st.ArchiveActive("pebble", "reset", "", "")
+	if err != nil || !existed {
+		t.Fatalf("ArchiveActive failed: existed=%v err=%v", existed, err)
+	}
+	if prev.ID != "ses_main" {
+		t.Fatalf("expected ArchiveActive to return primary warm session ses_main, got %q", prev.ID)
+	}
+	if leftover, ok := st.Get("pebble"); ok {
+		t.Fatalf("ArchiveActive must leave 0 active sessions, but zombie session resurrected: %+v", leftover)
+	}
+}
+
+func TestImportSessionsPreservesArchiveWhenRemoteResetAndNewActiveArriveTogether(t *testing.T) {
+	t.Parallel()
+	st, err := NewStore(filepath.Join(t.TempDir(), "hub.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	oldWarm := SyncSessionRow{
+		ID:           "ses_old_warm",
+		BotID:        "pebble",
+		Status:       "active",
+		CreatedAt:    "2026-12-15T08:00:00.000000000Z",
+		LastActiveAt: "2026-12-15T08:10:00.000000000Z",
+		TurnCount:    4,
+	}
+	if _, err := st.ImportSessions([]SyncSessionRow{oldWarm}); err != nil {
+		t.Fatal(err)
+	}
+
+	batch := []SyncSessionRow{
+		{
+			ID:           "ses_old_warm",
+			BotID:        "pebble",
+			Status:       "reset",
+			CreatedAt:    "2026-12-15T08:00:00.000000000Z",
+			LastActiveAt: "2026-12-15T08:10:00.000000000Z",
+			EndedAt:      "2026-12-15T08:15:00.000000000Z",
+			TurnCount:    4,
+		},
+		{
+			ID:           "ses_new_after_reset",
+			BotID:        "pebble",
+			Status:       "active",
+			CreatedAt:    "2026-12-15T08:15:00.000000000Z",
+			LastActiveAt: "2026-12-15T08:15:00.000000000Z",
+			TurnCount:    0,
+		},
+	}
+	if _, err := st.ImportSessions(batch); err != nil {
+		t.Fatal(err)
+	}
+
+	got, ok := st.Get("pebble")
+	if !ok || got.ID != "ses_new_after_reset" {
+		t.Fatalf("expected new session after explicit reset to remain active, got ok=%v rec=%+v", ok, got)
+	}
+}

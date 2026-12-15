@@ -159,7 +159,9 @@ func flattenStringExpr(expr ast.Expr, consts map[string]string) (string, bool) {
 
 var (
 	reFromMessages       = regexp.MustCompile(`(?i)\bFROM\s+messages\b`)
+	reFromSessions       = regexp.MustCompile(`(?i)\bFROM\s+sessions\b`)
 	reOrderByLocalID     = regexp.MustCompile(`(?i)\bORDER\s+BY\s+(?:[a-zA-Z_][a-zA-Z0-9_]*\.)?(?:id|_row_id|rowid)\b`)
+	reOrderByRowID       = regexp.MustCompile(`(?i)\bORDER\s+BY\s+[^;]*\b(?:[a-zA-Z_][a-zA-Z0-9_]*\.)?rowid\b`)
 	reSharedMediaPathSym = regexp.MustCompile(`(?i)(?:media(?:rel|sync|sub)?(?:dir|path|root|prefix)|syncmedia(?:dir|path|root|prefix))`)
 )
 var allowedMessagesLocalIDOrderFuncs = map[string]bool{"ExportMessagesSince": true}
@@ -257,6 +259,87 @@ func checkMessagesQueriesNotOrderedByLocalIDOnly(rel, src string) []string {
 			return false
 		})
 	}
+	for _, decl := range file.Decls {
+		walkNode(decl, nil, false)
+	}
+	return violations
+}
+func checkSessionsQueriesNotOrderedByRowID(rel, src string) []string {
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, rel, src, parser.ParseComments)
+	if err != nil {
+		return []string{fmt.Sprintf("%s: failed to parse Go source: %v", rel, err)}
+	}
+	rawLines := strings.Split(src, "\n")
+	consts := collectFileStringConsts(file)
+
+	var violations []string
+	var walkNode func(n ast.Node, curFunc *ast.FuncDecl, inAddParent bool)
+	walkNode = func(n ast.Node, curFunc *ast.FuncDecl, inAddParent bool) {
+		if n == nil {
+			return
+		}
+		if fn, ok := n.(*ast.FuncDecl); ok {
+			if funcHasArchCheckAllow(fset, rawLines, fn) {
+				return
+			}
+			curFunc = fn
+		}
+
+		isStringRoot := false
+		switch e := n.(type) {
+		case *ast.BinaryExpr:
+			if e.Op == token.ADD && !inAddParent {
+				isStringRoot = true
+			}
+		case *ast.BasicLit:
+			if e.Kind == token.STRING && !inAddParent {
+				isStringRoot = true
+			}
+		}
+
+		if isStringRoot {
+			expr := n.(ast.Expr)
+			if sqlText, ok := flattenStringExpr(expr, consts); ok &&
+				reFromSessions.MatchString(sqlText) &&
+				reOrderByRowID.MatchString(sqlText) {
+				startLine := fset.Position(expr.Pos()).Line
+				endLine := fset.Position(expr.End()).Line
+				if !hasArchCheckAllow(rawLines, startLine, endLine) {
+					reportLine := startLine
+					for ln := startLine; ln <= endLine && ln <= len(rawLines); ln++ {
+						if reOrderByRowID.MatchString(rawLines[ln-1]) {
+							reportLine = ln
+							break
+						}
+					}
+					fnName := "<package>"
+					if curFunc != nil {
+						fnName = curFunc.Name.Name
+					}
+					snippet := strings.TrimSpace(rawLines[reportLine-1])
+					violations = append(violations, fmt.Sprintf(
+						"%s:%d (%s): SQL query on sessions orders by host-local rowid (must use deterministic cross-host ordering): %s",
+						rel, reportLine, fnName, snippet,
+					))
+				}
+			}
+			return
+		}
+
+		nextInAdd := false
+		if bin, ok := n.(*ast.BinaryExpr); ok && bin.Op == token.ADD {
+			nextInAdd = true
+		}
+		ast.Inspect(n, func(child ast.Node) bool {
+			if child == n {
+				return true
+			}
+			walkNode(child, curFunc, nextInAdd)
+			return false
+		})
+	}
+
 	for _, decl := range file.Decls {
 		walkNode(decl, nil, false)
 	}
@@ -604,6 +687,26 @@ func TestMessagesQueriesNotOrderedByLocalIDOnly(t *testing.T) {
 		t.Fatalf("found messages queries ordered primarily by local SQLite id (corrupts cross-host chronological ordering; order by created_at with id tie-breaker):\n%s", strings.Join(violations, "\n"))
 	}
 }
+func TestSessionsQueriesNotOrderedByRowID(t *testing.T) {
+	t.Parallel()
+	root := repoRoot(t)
+	targets := []string{
+		"internal/state/sessions.go",
+		"internal/state/sessions_reconcile.go",
+		"internal/state/recall.go",
+	}
+	var violations []string
+	for _, rel := range targets {
+		raw, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
+		if err != nil {
+			t.Fatalf("read %s: %v", rel, err)
+		}
+		violations = append(violations, checkSessionsQueriesNotOrderedByRowID(rel, string(raw))...)
+	}
+	if len(violations) > 0 {
+		t.Fatalf("found sessions queries ordered by host-local SQLite rowid (causes cross-host active session split; use deterministic cache-priority ordering):\n%s", strings.Join(violations, "\n"))
+	}
+}
 func TestMediaDirSingleSource(t *testing.T) {
 	t.Parallel()
 	root := repoRoot(t)
@@ -943,6 +1046,24 @@ func (s *Store) CustomCursorQuery() {
 `
 	if got := checkMessagesQueriesNotOrderedByLocalIDOnly("internal/state/store_messages.go", goodMessagesQueries); len(got) != 0 {
 		t.Fatalf("expected 0 violations for chronological ordering + ExportMessagesSince + archcheck:allow, got %v", got)
+	}
+	badSessionsRowID := `package state
+func (s *Store) Get() {
+	_ = "SELECT id FROM sessions WHERE bot_id = ? AND status = 'active' ORDER BY rowid DESC LIMIT 1"
+}
+`
+	if got := checkSessionsQueriesNotOrderedByRowID("internal/state/sessions.go", badSessionsRowID); len(got) != 1 {
+		t.Fatalf("expected 1 sessions rowid ordering violation, got %v", got)
+	}
+
+	goodSessionsOrder := `package state
+const activeOrder = "CASE WHEN turn_count > 0 THEN 1 ELSE 0 END DESC, last_active_at DESC, turn_count DESC, created_at DESC, id DESC"
+func (s *Store) Get() {
+	_ = "SELECT id FROM sessions WHERE bot_id = ? AND status = 'active' ORDER BY " + activeOrder + " LIMIT 1"
+}
+`
+	if got := checkSessionsQueriesNotOrderedByRowID("internal/state/sessions.go", goodSessionsOrder); len(got) != 0 {
+		t.Fatalf("expected 0 violations for deterministic active session ordering, got %v", got)
 	}
 	// 2. Syncer manifest media directory single-source guard.
 	badManifest := `package syncer

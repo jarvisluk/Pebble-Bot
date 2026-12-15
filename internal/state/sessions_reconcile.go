@@ -1,0 +1,246 @@
+package state
+
+import (
+	"database/sql"
+	"sort"
+	"strings"
+	"time"
+)
+
+const (
+	activeSessionOrderSQL = `CASE WHEN turn_count > 0 THEN 1 ELSE 0 END DESC, last_active_at DESC, turn_count DESC, created_at DESC, id DESC`
+
+	runtimeSessionOrderSQL = `CASE WHEN status = 'active' THEN 1 ELSE 0 END DESC, last_active_at DESC, created_at DESC, id DESC`
+
+	metaKeyMigrationSessionsNormTS = "migration_sessions_norm_ts_v1"
+)
+
+type activeSessionCand struct {
+	id           string
+	turnCount    int
+	createdAt    string
+	lastActiveAt string
+}
+
+func isBetterActiveSession(a, b activeSessionCand) bool {
+	aHasTurns := a.turnCount > 0
+	bHasTurns := b.turnCount > 0
+	if aHasTurns != bHasTurns {
+		return aHasTurns
+	}
+	if a.lastActiveAt != b.lastActiveAt {
+		return a.lastActiveAt > b.lastActiveAt
+	}
+	if a.turnCount != b.turnCount {
+		return a.turnCount > b.turnCount
+	}
+	if a.createdAt != b.createdAt {
+		return a.createdAt > b.createdAt
+	}
+	return a.id > b.id
+}
+
+func bumpTimestampUTCBy1ns(ts string) string {
+	norm := NormalizeTimestampUTC(ts)
+	if norm == "" {
+		return ""
+	}
+	parsed, err := time.Parse(time.RFC3339Nano, norm)
+	if err != nil {
+		return norm
+	}
+	return formatFixedUTC(parsed.Add(time.Nanosecond))
+}
+
+func supersededEndedAt(winnerLastActive, loserCreated, loserLastActive, now string) string {
+	wTS := NormalizeTimestampUTC(winnerLastActive)
+	lCreated := NormalizeTimestampUTC(loserCreated)
+	lLast := NormalizeTimestampUTC(loserLastActive)
+
+	loserWatermark := lCreated
+	if lLast > loserWatermark {
+		loserWatermark = lLast
+	}
+
+	ended := wTS
+	if loserWatermark > ended {
+		ended = loserWatermark
+	}
+	if ended == "" {
+		ended = NormalizeTimestampUTC(now)
+	}
+	if loserWatermark != "" && ended <= loserWatermark {
+		if bumped := bumpTimestampUTCBy1ns(loserWatermark); bumped != "" {
+			ended = bumped
+		}
+	}
+	return ended
+}
+
+func reconcileActiveSessionsTx(tx *sql.Tx, botID, now string) (int, error) {
+	botID = strings.TrimSpace(botID)
+	if tx == nil || botID == "" {
+		return 0, nil
+	}
+	rows, err := tx.Query(`
+		SELECT id, turn_count, created_at, last_active_at
+		FROM sessions
+		WHERE bot_id = ? AND status = 'active'
+	`, botID)
+	if err != nil {
+		return 0, err
+	}
+	var cands []activeSessionCand
+	for rows.Next() {
+		var c activeSessionCand
+		var rawCreated, rawLast string
+		if err := rows.Scan(&c.id, &c.turnCount, &rawCreated, &rawLast); err != nil {
+			_ = rows.Close()
+			return 0, err
+		}
+		c.createdAt = NormalizeTimestampUTC(rawCreated)
+		c.lastActiveAt = NormalizeTimestampUTC(rawLast)
+		if c.lastActiveAt == "" {
+			c.lastActiveAt = c.createdAt
+		}
+		cands = append(cands, c)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return 0, err
+	}
+	_ = rows.Close()
+
+	if len(cands) <= 1 {
+		return 0, nil
+	}
+
+	sort.Slice(cands, func(i, j int) bool {
+		return isBetterActiveSession(cands[i], cands[j])
+	})
+
+	winner := cands[0]
+	superseded := 0
+	for _, loser := range cands[1:] {
+		ended := supersededEndedAt(winner.lastActiveAt, loser.createdAt, loser.lastActiveAt, now)
+		res, err := tx.Exec(`
+			UPDATE sessions
+			SET status = 'superseded', ended_at = ?
+			WHERE id = ? AND status = 'active'
+		`, ended, loser.id)
+		if err != nil {
+			return superseded, err
+		}
+		if n, err := res.RowsAffected(); err == nil && n > 0 {
+			superseded += int(n)
+		}
+	}
+	return superseded, nil
+}
+
+func normalizeLegacySessionTimestamps(db *sql.DB) error {
+	if hasMetaMarker(db, metaKeyMigrationSessionsNormTS) {
+		return nil
+	}
+	if !tableHasAnyRow(db, "sessions") {
+		return nil
+	}
+	rows, err := db.Query(`
+		SELECT id, created_at, last_active_at, ended_at
+		FROM sessions
+		WHERE LENGTH(created_at) != ?
+		   OR LENGTH(last_active_at) != ?
+		   OR (ended_at != '' AND LENGTH(ended_at) != ?)
+	`, len(FixedWidthUTCFormat), len(FixedWidthUTCFormat), len(FixedWidthUTCFormat))
+	if err != nil {
+		return err
+	}
+	type tsRow struct {
+		id, createdAt, lastActiveAt, endedAt string
+	}
+	var updates []tsRow
+	for rows.Next() {
+		var r tsRow
+		if err := rows.Scan(&r.id, &r.createdAt, &r.lastActiveAt, &r.endedAt); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		nc := NormalizeTimestampUTC(r.createdAt)
+		nl := NormalizeTimestampUTC(r.lastActiveAt)
+		ne := NormalizeTimestampUTC(r.endedAt)
+		if nc != r.createdAt || nl != r.lastActiveAt || ne != r.endedAt {
+			updates = append(updates, tsRow{id: r.id, createdAt: nc, lastActiveAt: nl, endedAt: ne})
+		}
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return err
+	}
+	_ = rows.Close()
+	if len(updates) == 0 {
+		return setMetaMarker(db, metaKeyMigrationSessionsNormTS)
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	stmt, err := tx.Prepare(`UPDATE sessions SET created_at = ?, last_active_at = ?, ended_at = ? WHERE id = ?`)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+	for _, u := range updates {
+		if _, err := stmt.Exec(u.createdAt, u.lastActiveAt, u.endedAt, u.id); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec(`INSERT OR REPLACE INTO meta(key, value) VALUES (?, '1')`, metaKeyMigrationSessionsNormTS); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func reconcileDuplicateActiveSessions(db *sql.DB) error {
+	rows, err := db.Query(`
+		SELECT bot_id
+		FROM sessions
+		WHERE status = 'active'
+		GROUP BY bot_id
+		HAVING COUNT(*) > 1
+	`)
+	if err != nil {
+		return err
+	}
+	var botIDs []string
+	for rows.Next() {
+		var botID string
+		if err := rows.Scan(&botID); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		if strings.TrimSpace(botID) != "" {
+			botIDs = append(botIDs, botID)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return err
+	}
+	_ = rows.Close()
+	if len(botIDs) == 0 {
+		return nil
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	now := formatFixedUTC(time.Now())
+	for _, botID := range botIDs {
+		if _, err := reconcileActiveSessionsTx(tx, botID, now); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}

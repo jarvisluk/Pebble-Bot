@@ -20,7 +20,8 @@ func (s *Store) Get(botID string) (SessionRecord, bool) {
 		SELECT `+sessionSelectCols+`
 		FROM sessions
 		WHERE bot_id = ? AND status = 'active'
-		ORDER BY rowid DESC LIMIT 1
+		ORDER BY `+activeSessionOrderSQL+`
+		LIMIT 1
 	`, botID)
 	rec, err := scanSessionRow(row)
 	if err != nil {
@@ -45,7 +46,8 @@ func (s *Store) GetSessionByID(sessionID string) (SessionRecord, bool) {
 		SELECT `+sessionSelectCols+`
 		FROM sessions
 		WHERE runtime_session_id = ?
-		ORDER BY rowid DESC LIMIT 1
+		ORDER BY `+runtimeSessionOrderSQL+`
+		LIMIT 1
 	`, sessionID)
 	if rec, err := scanSessionRow(row); err == nil {
 		return rec, true
@@ -164,11 +166,15 @@ func (s *Store) SwitchActiveSessionHarness(botID, prevHarness, nextHarness, next
 		return SessionRecord{}, false, err
 	}
 	defer func() { _ = tx.Rollback() }()
+	if _, err := reconcileActiveSessionsTx(tx, botID, now); err != nil {
+		return SessionRecord{}, false, err
+	}
 	row := tx.QueryRow(`
 		SELECT `+sessionSelectCols+`
 		FROM sessions
 		WHERE bot_id = ? AND status = 'active'
-		ORDER BY rowid DESC LIMIT 1
+		ORDER BY `+activeSessionOrderSQL+`
+		LIMIT 1
 	`, botID)
 	existing, err := scanSessionRow(row)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -251,11 +257,15 @@ func (s *Store) EnsureActiveSession(botID, harness, model string) (SessionRecord
 		return SessionRecord{}, err
 	}
 	defer func() { _ = tx.Rollback() }()
+	if _, err := reconcileActiveSessionsTx(tx, botID, now); err != nil {
+		return SessionRecord{}, err
+	}
 	row := tx.QueryRow(`
 		SELECT `+sessionSelectCols+`
 		FROM sessions
 		WHERE bot_id = ? AND status = 'active'
-		ORDER BY rowid DESC LIMIT 1
+		ORDER BY `+activeSessionOrderSQL+`
+		LIMIT 1
 	`, botID)
 	existing, err := scanSessionRow(row)
 	if err == nil {
@@ -303,7 +313,7 @@ func (s *Store) LatestArchivedSession(botID string) (SessionRecord, bool) {
 		SELECT `+sessionSelectCols+`
 		FROM sessions
 		WHERE bot_id = ? AND status != 'active'
-		ORDER BY CASE WHEN ended_at != '' THEN ended_at ELSE last_active_at END DESC, rowid DESC
+		ORDER BY CASE WHEN ended_at != '' THEN ended_at ELSE last_active_at END DESC, id DESC
 		LIMIT 1
 	`, botID)
 	rec, err := scanSessionRow(row)
@@ -324,11 +334,15 @@ func (s *Store) RecordTurn(botID, runtimeSessionID string, costUSD float64) (Ses
 		return SessionRecord{}, err
 	}
 	defer func() { _ = tx.Rollback() }()
+	if _, err := reconcileActiveSessionsTx(tx, botID, now); err != nil {
+		return SessionRecord{}, err
+	}
 	row := tx.QueryRow(`
 		SELECT `+sessionSelectCols+`
 		FROM sessions
 		WHERE bot_id = ? AND status = 'active'
-		ORDER BY rowid DESC LIMIT 1
+		ORDER BY `+activeSessionOrderSQL+`
+		LIMIT 1
 	`, botID)
 	existing, err := scanSessionRow(row)
 	if err == nil {
@@ -357,8 +371,8 @@ func (s *Store) RecordTurn(botID, runtimeSessionID string, costUSD float64) (Ses
 		if _, err := tx.Exec(`
 			UPDATE sessions
 			SET status = 'superseded', ended_at = ?
-			WHERE id = ?
-		`, now, existing.ID); err != nil {
+			WHERE bot_id = ? AND status = 'active'
+		`, now, botID); err != nil {
 			return SessionRecord{}, err
 		}
 	} else if !errors.Is(err, sql.ErrNoRows) {
@@ -516,7 +530,8 @@ func (s *Store) ArchiveActive(botID, status, lastError, handoffNote string) (Ses
 		SELECT `+sessionSelectCols+`
 		FROM sessions
 		WHERE bot_id = ? AND status = 'active'
-		ORDER BY rowid DESC LIMIT 1
+		ORDER BY `+activeSessionOrderSQL+`
+		LIMIT 1
 	`, botID)
 	prev, err := scanSessionRow(row)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -532,6 +547,13 @@ func (s *Store) ArchiveActive(botID, status, lastError, handoffNote string) (Ses
 		    ended_at = ?
 		WHERE id = ?
 	`, status, lastError, lastError, handoffNote, handoffNote, now, prev.ID); err != nil {
+		return SessionRecord{}, false, err
+	}
+	if _, err := tx.Exec(`
+		UPDATE sessions
+		SET status = 'superseded', ended_at = ?
+		WHERE bot_id = ? AND status = 'active' AND id != ?
+	`, now, botID, prev.ID); err != nil {
 		return SessionRecord{}, false, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -836,6 +858,7 @@ func (s *Store) ImportSessions(rows []SyncSessionRow) (int, error) {
 	defer updStmt.Close()
 	now := formatFixedUTC(time.Now())
 	applied := 0
+	touchedActiveBots := make(map[string]struct{})
 	for _, r := range rows {
 		id := strings.TrimSpace(r.ID)
 		botID := strings.TrimSpace(r.BotID)
@@ -845,6 +868,9 @@ func (s *Store) ImportSessions(rows []SyncSessionRow) (int, error) {
 		rStatus := strings.TrimSpace(r.Status)
 		if rStatus == "" {
 			rStatus = "active"
+		}
+		if rStatus == "active" {
+			touchedActiveBots[botID] = struct{}{}
 		}
 		rCreated := NormalizeTimestampUTC(r.CreatedAt)
 		if rCreated == "" {
@@ -948,7 +974,22 @@ func (s *Store) ImportSessions(rows []SyncSessionRow) (int, error) {
 		if _, err := updStmt.Exec(nextHarness, nextModel, nextStatus, nextTitle, nextLastErr, nextHandoff, nextTurns, nextCost, nextCreated, nextLast, nextEnded, id); err != nil {
 			return 0, err
 		}
+		if nextStatus == "active" {
+			touchedActiveBots[botID] = struct{}{}
+		}
 		applied++
+	}
+	if len(touchedActiveBots) > 0 {
+		bots := make([]string, 0, len(touchedActiveBots))
+		for botID := range touchedActiveBots {
+			bots = append(bots, botID)
+		}
+		sort.Strings(bots)
+		for _, botID := range bots {
+			if _, err := reconcileActiveSessionsTx(tx, botID, now); err != nil {
+				return 0, err
+			}
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return 0, err

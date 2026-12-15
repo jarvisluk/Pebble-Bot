@@ -31,7 +31,7 @@ func (s *Store) ListSessions(opts SessionListOptions) ([]SessionSummary, error) 
 			WHERE ` + strings.Join(where, " AND ") + `
 			ORDER BY CASE WHEN s.status = 'active' THEN 1 ELSE 0 END ASC,
 			         CASE WHEN s.ended_at != '' THEN s.ended_at ELSE s.last_active_at END DESC,
-			         s.rowid DESC
+			         s.id DESC
 			LIMIT ?
 		`
 		args = append(args, limit)
@@ -73,7 +73,7 @@ func (s *Store) ListSessions(opts SessionListOptions) ([]SessionSummary, error) 
 		        AND ` + matchedMsgCond + `
 		    )
 		  )
-		ORDER BY s.last_active_at DESC, s.rowid DESC
+		ORDER BY s.last_active_at DESC, s.id DESC
 		LIMIT ?
 	`
 	rows, err := s.reader().Query(sqlStr, qArgs...)
@@ -96,7 +96,7 @@ func (s *Store) ListSessions(opts SessionListOptions) ([]SessionSummary, error) 
 			        AND ` + matchedMsgCond + `
 			    )
 			  )
-			ORDER BY s.last_active_at DESC, s.rowid DESC
+			ORDER BY s.last_active_at DESC, s.id DESC
 			LIMIT ?
 		`
 		rows, err = s.reader().Query(sqlStr, qArgs...)
@@ -235,7 +235,7 @@ func (s *Store) RecallSession(opts RecallOptions) (*RecallResult, error) {
 				q += ` AND bot_id = ?`
 				args = append(args, botID)
 			}
-			q += ` ORDER BY rowid DESC LIMIT 1`
+			q += ` ORDER BY ` + runtimeSessionOrderSQL + ` LIMIT 1`
 			if r, err := scanSessionRow(s.reader().QueryRow(q, args...)); err == nil {
 				sess, found = r, true
 			}

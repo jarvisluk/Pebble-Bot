@@ -693,6 +693,14 @@ func openSQLite(dbPath string) (*sql.DB, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("repair unmeasured cache_hit_rate: %w", err)
 	}
+	if err := normalizeLegacySessionTimestamps(db); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("normalize sessions timestamps: %w", err)
+	}
+	if err := reconcileDuplicateActiveSessions(db); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("reconcile duplicate active sessions: %w", err)
+	}
 	return db, nil
 }
 

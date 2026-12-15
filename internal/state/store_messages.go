@@ -163,11 +163,9 @@ func (s *Store) AppendMessage(msg ChatMessage) (ChatMessage, error) {
 				`
 				UPDATE sessions
 				SET title = CASE WHEN title = '' THEN ? ELSE title END,
-				    last_active_at = ?
+				    last_active_at = CASE WHEN last_active_at = '' OR ? > last_active_at THEN ? ELSE last_active_at END
 				WHERE id = ?
-			`,
-				summary, msg.CreatedAt, msg.SessionID,
-			)
+			`, summary, msg.CreatedAt, msg.CreatedAt, msg.SessionID)
 		}
 		if err := tx.Commit(); err != nil {
 			return msg, err
@@ -201,11 +199,9 @@ func (s *Store) ReassignMessageSession(msgID, sessionID string, turn int) error 
 			`
 			UPDATE sessions
 			SET title = CASE WHEN title = '' THEN ? ELSE title END,
-			    last_active_at = ?
+			    last_active_at = CASE WHEN last_active_at = '' OR ? > last_active_at THEN ? ELSE last_active_at END
 			WHERE id = ?
-		`,
-			summary, createdAt, sessionID,
-		)
+		`, summary, createdAt, createdAt, sessionID)
 	}
 	if err := tx.Commit(); err != nil {
 		return err
