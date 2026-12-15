@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -20,11 +21,17 @@ import (
 )
 
 const (
-	acpControlRPCTimeout  = 30 * time.Second
-	acpSessionOpenTimeout = 60 * time.Second
-	acpCloseRPCTimeout    = 3 * time.Second
-	acpMaxInlineAudioSize = 10 << 20
-	acpMaxFSReadBytes     = 4 << 20
+	acpControlRPCTimeout      = 30 * time.Second
+	acpSessionOpenTimeout     = 60 * time.Second
+	acpCloseRPCTimeout        = 3 * time.Second
+	acpMaxInlineAudioSize     = 10 << 20
+	acpMaxFSReadBytes         = 4 << 20
+	acpStopReasonSilentSettle = "silent_settle_fallback"
+)
+
+var (
+	acpSilentSettleGrace = 30 * time.Second
+	acpSecretRedactRE    = regexp.MustCompile(`(?i)(bearer\s+[A-Za-z0-9._~+/=-]+|(?:api[_-]?key|token|secret|password|authorization)\s*[:=]\s*[^\s,;'"}\]]+)`)
 )
 
 func formatACPTimeoutError(prefix, method string, timeout time.Duration, stderr string, err error) error {
@@ -1377,6 +1384,10 @@ type acpTurnAccumulator struct {
 	textTracker     stepTextTracker
 	tools           []string
 	seenToolIDs     map[string]bool
+	openTools       map[string]string
+	lastUpdateKind  string
+	lastEventAt     time.Time
+	eventCount      int
 	usage           acpUsageTracker
 }
 
@@ -1389,6 +1400,11 @@ func (a *acpTurnAccumulator) handleNotification(msg rpcMessage) {
 }
 
 func (a *acpTurnAccumulator) applyUpdate(u acpSessionUpdate) {
+	a.eventCount++
+	a.lastEventAt = time.Now()
+	if kind := strings.TrimSpace(u.SessionUpdate); kind != "" {
+		a.lastUpdateKind = kind
+	}
 	switch u.SessionUpdate {
 	case "available_commands_update":
 		if a.onCommands != nil {
@@ -1436,7 +1452,22 @@ func (a *acpTurnAccumulator) applyUpdate(u acpSessionUpdate) {
 		if u.SessionUpdate == "tool_call" || (isACPTerminalToolStatus(u.Status) && a.textTracker.hasCurrentText()) {
 			a.textTracker.markBoundary()
 		}
-		if toolName := u.toolDisplayName(); toolName != "" {
+		toolName := u.toolDisplayName()
+		if u.ToolCallID != "" {
+			if isACPTerminalToolStatus(u.Status) {
+				delete(a.openTools, u.ToolCallID)
+			} else if u.SessionUpdate == "tool_call" || u.Status != "" {
+				if a.openTools == nil {
+					a.openTools = make(map[string]string)
+				}
+				label := toolName
+				if label == "" {
+					label = u.ToolCallID
+				}
+				a.openTools[u.ToolCallID] = label
+			}
+		}
+		if toolName != "" {
 			if u.ToolCallID != "" {
 				if a.seenToolIDs == nil {
 					a.seenToolIDs = make(map[string]bool)
@@ -1452,6 +1483,100 @@ func (a *acpTurnAccumulator) applyUpdate(u acpSessionUpdate) {
 				a.opts.OnToolUse(toolName)
 			}
 		}
+	}
+}
+
+func isSilentSentinelText(text string) bool {
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "" {
+		return false
+	}
+	clean := strings.Trim(trimmed, " \t\r\n`\"'.")
+	return strings.EqualFold(clean, "NO_REPLY")
+}
+
+func (a *acpTurnAccumulator) isSettledSilentReply() bool {
+	if a == nil || !a.opts.Ephemeral {
+		return false
+	}
+	return len(a.openTools) == 0 && isSilentSentinelText(a.text())
+}
+
+func (a *acpTurnAccumulator) openToolSummary() string {
+	if a == nil || len(a.openTools) == 0 {
+		return "none"
+	}
+	names := make([]string, 0, len(a.openTools))
+	for id, name := range a.openTools {
+		if strings.TrimSpace(name) != "" {
+			names = append(names, name)
+		} else {
+			names = append(names, id)
+		}
+	}
+	sort.Strings(names)
+	if len(names) > 4 {
+		names = append(names[:4], fmt.Sprintf("+%d", len(names)-4))
+	}
+	return strings.Join(names, ",")
+}
+
+func (a *acpTurnAccumulator) diagnosticSummary(now time.Time) string {
+	if a == nil {
+		return "events=0"
+	}
+	lastKind := a.lastUpdateKind
+	if lastKind == "" {
+		lastKind = "none"
+	}
+	ageStr := "n/a"
+	if !a.lastEventAt.IsZero() {
+		ageStr = now.Sub(a.lastEventAt).Round(time.Millisecond).String()
+	}
+	txt := strings.TrimSpace(a.text())
+	tail := txt
+	if len(tail) > 80 {
+		tail = "..." + tail[len(tail)-80:]
+	}
+	tail = strings.Join(strings.Fields(tail), " ")
+	return fmt.Sprintf("events=%d lastUpdate=%s lastEventAge=%s openTools=[%s] tools=%d textBytes=%d textTail=%q",
+		a.eventCount, lastKind, ageStr, a.openToolSummary(), len(a.tools), len(txt), tail)
+}
+
+func redactACPLogText(s string, maxBytes int) string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return ""
+	}
+	s = acpSecretRedactRE.ReplaceAllString(s, "[REDACTED]")
+	if maxBytes > 0 && len(s) > maxBytes {
+		s = "..." + s[len(s)-maxBytes:]
+	}
+	return s
+}
+
+func logACPPromptDiagnostic(prefix, reason, botID, sessionID string, started time.Time, acc *acpTurnAccumulator, stderrDetail, extraLogTail string) {
+	if prefix == "" {
+		prefix = "acp"
+	}
+	now := time.Now()
+	elapsed := now.Sub(started).Round(time.Millisecond)
+	diag := acc.diagnosticSummary(now)
+	stderr := redactACPLogText(strings.Join(strings.Fields(stderrDetail), " "), 400)
+	extra := redactACPLogText(extraLogTail, 1500)
+	switch {
+	case stderr != "" && extra != "":
+		log.Printf("[%s] prompt %s bot=%q session=%q elapsed=%s %s stderr=%q agyLogTail=%q",
+			prefix, reason, botID, sessionID, elapsed, diag, stderr, extra)
+	case stderr != "":
+		log.Printf("[%s] prompt %s bot=%q session=%q elapsed=%s %s stderr=%q",
+			prefix, reason, botID, sessionID, elapsed, diag, stderr)
+	case extra != "":
+		log.Printf("[%s] prompt %s bot=%q session=%q elapsed=%s %s agyLogTail=%q",
+			prefix, reason, botID, sessionID, elapsed, diag, extra)
+	default:
+		log.Printf("[%s] prompt %s bot=%q session=%q elapsed=%s %s",
+			prefix, reason, botID, sessionID, elapsed, diag)
 	}
 }
 
@@ -1679,6 +1804,7 @@ type acpClient struct {
 	sessionTitle       string
 	sessionOpenTimeout time.Duration
 	controlRPCTimeout  time.Duration
+	activeReqs         atomic.Int32
 }
 
 func (c *acpClient) effectiveSessionOpenTimeout() time.Duration {
@@ -1807,7 +1933,11 @@ func (c *acpClient) call(ctx context.Context, method string, params any, onMsg f
 				continue
 			}
 			if msg.isRequest() {
-				go c.handleServerRequest(msg)
+				c.activeReqs.Add(1)
+				go func(m rpcMessage) {
+					defer c.activeReqs.Add(-1)
+					c.handleServerRequest(m)
+				}(msg)
 				continue
 			}
 			if msg.Method != "" {
@@ -2167,20 +2297,10 @@ func (c *acpClient) setConfigOption(ctx context.Context, configID, value string)
 }
 
 func (c *acpClient) runPrompt(ctx context.Context, promptBlocks []map[string]any, acc *acpTurnAccumulator) (acpPromptResult, error) {
-	rawRes, err := c.call(ctx, "session/prompt", map[string]any{
-		"sessionId": c.sessionID,
-		"prompt":    promptBlocks,
-	}, acc.handleNotification)
-	if err != nil {
-		return acpPromptResult{}, err
-	}
-	return parseACPPromptResult(rawRes), nil
+	return c.runPromptWithSteer(ctx, promptBlocks, acc, nil, MediaCapabilities{})
 }
 
 func (c *acpClient) runPromptWithSteer(ctx context.Context, promptBlocks []map[string]any, acc *acpTurnAccumulator, steerCh <-chan SteerRequest, caps MediaCapabilities) (acpPromptResult, error) {
-	if steerCh == nil {
-		return c.runPrompt(ctx, promptBlocks, acc)
-	}
 	id := c.nextID.Add(1)
 	if err := sendRPCRequest(c.lineProc, id, "session/prompt", map[string]any{
 		"sessionId": c.sessionID,
@@ -2193,6 +2313,43 @@ func (c *acpClient) runPromptWithSteer(ctx context.Context, promptBlocks []map[s
 	latestID := firstID
 	var combined acpPromptResult
 
+	var (
+		settleTimer *time.Timer
+		settleCh    <-chan time.Time
+	)
+	stopSettle := func() {
+		if settleTimer != nil {
+			if !settleTimer.Stop() {
+				select {
+				case <-settleTimer.C:
+				default:
+				}
+			}
+			settleTimer = nil
+			settleCh = nil
+		}
+	}
+	defer stopSettle()
+	refreshSettle := func() {
+		if acpSilentSettleGrace <= 0 || len(pending) != 1 || c.activeReqs.Load() > 0 || !acc.isSettledSilentReply() {
+			stopSettle()
+			return
+		}
+		if settleTimer == nil {
+			settleTimer = time.NewTimer(acpSilentSettleGrace)
+			settleCh = settleTimer.C
+		} else {
+			if !settleTimer.Stop() {
+				select {
+				case <-settleTimer.C:
+				default:
+				}
+			}
+			settleTimer.Reset(acpSilentSettleGrace)
+			settleCh = settleTimer.C
+		}
+	}
+
 	for len(pending) > 0 {
 		select {
 		case <-ctx.Done():
@@ -2202,6 +2359,20 @@ func (c *acpClient) runPromptWithSteer(ctx context.Context, promptBlocks []map[s
 				drainCancelAcks(c.lines, pending, 150*time.Millisecond)
 			}
 			return acpPromptResult{}, ctx.Err()
+
+		case <-settleCh:
+			settleTimer = nil
+			settleCh = nil
+			if len(pending) == 1 && c.activeReqs.Load() == 0 && acc.isSettledSilentReply() {
+				c.cancelAllPerms()
+				if c.sessionID != "" && c.alive() {
+					sendACPCancel(c.lineProc, c.sessionID)
+					drainCancelAcks(c.lines, pending, 150*time.Millisecond)
+				}
+				combined.StopReason = acpStopReasonSilentSettle
+				return combined, nil
+			}
+			refreshSettle()
 
 		case req, ok := <-steerCh:
 			if !ok {
@@ -2233,6 +2404,7 @@ func (c *acpClient) runPromptWithSteer(ctx context.Context, promptBlocks []map[s
 				if acc != nil {
 					acc.markBoundary()
 				}
+				stopSettle()
 			}
 			if req.ResultCh != nil {
 				select {
@@ -2251,13 +2423,19 @@ func (c *acpClient) runPromptWithSteer(ctx context.Context, promptBlocks []map[s
 				continue
 			}
 			if msg.isRequest() {
-				go c.handleServerRequest(msg)
+				stopSettle()
+				c.activeReqs.Add(1)
+				go func(m rpcMessage) {
+					defer c.activeReqs.Add(-1)
+					c.handleServerRequest(m)
+				}(msg)
 				continue
 			}
 			if msg.Method != "" {
 				if acc != nil {
 					acc.handleNotification(msg)
 				}
+				refreshSettle()
 				continue
 			}
 			respID := strings.TrimSpace(string(msg.ID))
@@ -2265,6 +2443,7 @@ func (c *acpClient) runPromptWithSteer(ctx context.Context, promptBlocks []map[s
 				continue
 			}
 			delete(pending, respID)
+			stopSettle()
 			if msg.Error != nil {
 				if respID == latestID || len(pending) == 0 {
 					return acpPromptResult{}, &acpRPCError{
