@@ -437,6 +437,12 @@ func chatMessageToSyncRow(msg ChatMessage) SyncMessageRow {
 			rotationJSON = string(raw)
 		}
 	}
+	replyToJSON := ""
+	if msg.ReplyTo != nil && strings.TrimSpace(msg.ReplyTo.MessageID) != "" {
+		if raw, err := json.Marshal(msg.ReplyTo); err == nil {
+			replyToJSON = string(raw)
+		}
+	}
 	cacheHitRate := -1.0
 	if msg.CacheHitRate != nil {
 		cacheHitRate = *msg.CacheHitRate
@@ -464,6 +470,7 @@ func chatMessageToSyncRow(msg ChatMessage) SyncMessageRow {
 		FirstStepContextTokens: msg.FirstStepContextTokens,
 		CacheHitRate:           cacheHitRate,
 		RotationJSON:           rotationJSON,
+		ReplyToJSON:            replyToJSON,
 		ClientMsgID:            msg.ClientMsgID,
 		OriginHost:             msg.OriginHost,
 		CreatedAt:              NormalizeTimestampUTC(msg.CreatedAt),

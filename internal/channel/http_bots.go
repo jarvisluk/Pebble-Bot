@@ -4,6 +4,7 @@ import (
 	"bot-hub/internal/config"
 	"bot-hub/internal/harness"
 	"bot-hub/internal/hub"
+	"bot-hub/internal/state"
 	"context"
 	"crypto/subtle"
 	"encoding/json"
@@ -207,9 +208,10 @@ type messageReq struct {
 	FromTaskID string   `json:"fromTaskId,omitempty"`
 	Hop        int      `json:"hop,omitempty"`
 	Source     string   `json:"source,omitempty"`
-	MediaIDs   []string `json:"mediaIds,omitempty"`
-	Async      bool     `json:"async,omitempty"`
-	Mode       string   `json:"mode,omitempty"`
+	MediaIDs   []string              `json:"mediaIds,omitempty"`
+	Async      bool                  `json:"async,omitempty"`
+	Mode       string                `json:"mode,omitempty"`
+	ReplyTo    *state.MessageReplyTo `json:"replyTo,omitempty"`
 }
 
 func runDetached[T any](h *hub.Hub, reqCtx, workCtx context.Context, fn func(context.Context) (T, error)) (res T, err error, disconnected bool) {
@@ -335,6 +337,7 @@ func (s *HTTPServer) handleMessage(w http.ResponseWriter, r *http.Request) {
 		Source:       src,
 		MediaIDs:     req.MediaIDs,
 		DeliveryMode: req.Mode,
+		ReplyTo:      req.ReplyTo,
 	}
 	if req.Async {
 		res, receipt, accepted, err := s.hub.HandleInputAsyncWithReceipt(botID, req.Message, opts)

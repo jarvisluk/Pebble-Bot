@@ -30,6 +30,7 @@ type SyncMessageRow struct {
 	FirstStepContextTokens int     `json:"firstStepContextTokens,omitempty"`
 	CacheHitRate           float64 `json:"cacheHitRate,omitempty"`
 	RotationJSON     string  `json:"rotationJson,omitempty"`
+	ReplyToJSON      string  `json:"replyToJson,omitempty"`
 	ClientMsgID      string  `json:"clientMsgId,omitempty"`
 	OriginHost   string  `json:"originHost,omitempty"`
 	CreatedAt    string  `json:"createdAt"`
@@ -141,7 +142,7 @@ func (s *Store) ExportMessagesSinceExcludingOrigin(afterRowID int64, limit int, 
 			SELECT id, msg_uid, session_id, bot_id, turn, role, sender, recipient,
 			       text, media_json, stage_json, card_json, tools_json, duration_ms, cost_usd,
 			       input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
-			       context_tokens, first_step_context_tokens, cache_hit_rate, rotation_json, client_msg_id, origin_host, created_at
+			       context_tokens, first_step_context_tokens, cache_hit_rate, rotation_json, reply_to_json, client_msg_id, origin_host, created_at
 			FROM messages
 			WHERE id > ?
 			ORDER BY id ASC -- archcheck:allow
@@ -160,7 +161,7 @@ func (s *Store) ExportMessagesSinceExcludingOrigin(afterRowID int64, limit int, 
 				&r.RowID, &r.MsgUID, &r.SessionID, &r.BotID, &r.Turn, &r.Role,
 				&r.Sender, &r.Recipient, &r.Text, &r.MediaJSON, &r.StageJSON, &r.CardJSON, &r.ToolsJSON,
 				&r.DurationMs, &r.CostUSD, &r.InputTokens, &r.OutputTokens,
-				&r.CacheReadTokens, &r.CacheWriteTokens, &r.ContextTokens, &r.FirstStepContextTokens, &r.CacheHitRate, &r.RotationJSON,
+				&r.CacheReadTokens, &r.CacheWriteTokens, &r.ContextTokens, &r.FirstStepContextTokens, &r.CacheHitRate, &r.RotationJSON, &r.ReplyToJSON,
 				&r.ClientMsgID, &r.OriginHost, &r.CreatedAt,
 			); err != nil {
 				return nil, afterRowID, err
@@ -192,7 +193,7 @@ func (s *Store) ExportMessagesSinceExcludingOrigin(afterRowID int64, limit int, 
 		SELECT id, msg_uid, session_id, bot_id, turn, role, sender, recipient,
 		       text, media_json, stage_json, card_json, tools_json, duration_ms, cost_usd,
 		       input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
-		       context_tokens, first_step_context_tokens, cache_hit_rate, rotation_json, client_msg_id, origin_host, created_at
+		       context_tokens, first_step_context_tokens, cache_hit_rate, rotation_json, reply_to_json, client_msg_id, origin_host, created_at
 		FROM messages
 		WHERE id > ? AND id <= ? AND LOWER(TRIM(origin_host)) != LOWER(?)
 		ORDER BY id ASC -- archcheck:allow
@@ -211,7 +212,7 @@ func (s *Store) ExportMessagesSinceExcludingOrigin(afterRowID int64, limit int, 
 			&r.RowID, &r.MsgUID, &r.SessionID, &r.BotID, &r.Turn, &r.Role,
 			&r.Sender, &r.Recipient, &r.Text, &r.MediaJSON, &r.StageJSON, &r.CardJSON, &r.ToolsJSON,
 			&r.DurationMs, &r.CostUSD, &r.InputTokens, &r.OutputTokens,
-			&r.CacheReadTokens, &r.CacheWriteTokens, &r.ContextTokens, &r.FirstStepContextTokens, &r.CacheHitRate, &r.RotationJSON,
+			&r.CacheReadTokens, &r.CacheWriteTokens, &r.ContextTokens, &r.FirstStepContextTokens, &r.CacheHitRate, &r.RotationJSON, &r.ReplyToJSON,
 			&r.ClientMsgID, &r.OriginHost, &r.CreatedAt,
 		); err != nil {
 			return nil, afterRowID, err
@@ -246,8 +247,8 @@ func (s *Store) ImportMessages(rows []SyncMessageRow) (int, error) {
 			msg_uid, session_id, bot_id, turn, role, sender, recipient,
 			text, media_json, stage_json, card_json, tools_json, duration_ms, cost_usd,
 			input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
-			context_tokens, first_step_context_tokens, cache_hit_rate, rotation_json, client_msg_id, origin_host, created_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			context_tokens, first_step_context_tokens, cache_hit_rate, rotation_json, reply_to_json, client_msg_id, origin_host, created_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(msg_uid) DO UPDATE SET
 			stage_json                = CASE WHEN messages.stage_json = '' AND excluded.stage_json != '' THEN excluded.stage_json ELSE messages.stage_json END,
 			tools_json                = CASE WHEN messages.tools_json IN ('', '[]') AND excluded.tools_json NOT IN ('', '[]') THEN excluded.tools_json ELSE messages.tools_json END,
@@ -264,7 +265,8 @@ func (s *Store) ImportMessages(rows []SyncMessageRow) (int, error) {
 				WHEN messages.cache_hit_rate = 0 AND messages.cache_read_tokens = 0 AND messages.cache_write_tokens = 0 AND messages.context_tokens = 0 AND messages.first_step_context_tokens = 0 AND excluded.cache_hit_rate != 0 THEN excluded.cache_hit_rate
 				ELSE messages.cache_hit_rate
 			END,
-			rotation_json             = CASE WHEN messages.rotation_json = '' AND excluded.rotation_json != '' THEN excluded.rotation_json ELSE messages.rotation_json END
+			rotation_json             = CASE WHEN messages.rotation_json = '' AND excluded.rotation_json != '' THEN excluded.rotation_json ELSE messages.rotation_json END,
+			reply_to_json             = CASE WHEN messages.reply_to_json = '' AND excluded.reply_to_json != '' THEN excluded.reply_to_json ELSE messages.reply_to_json END
 		WHERE
 			(messages.stage_json = '' AND excluded.stage_json != '') OR
 			(messages.tools_json IN ('', '[]') AND excluded.tools_json NOT IN ('', '[]')) OR
@@ -278,7 +280,8 @@ func (s *Store) ImportMessages(rows []SyncMessageRow) (int, error) {
 			(messages.first_step_context_tokens = 0 AND excluded.first_step_context_tokens > 0) OR
 			(messages.cache_hit_rate < 0 AND excluded.cache_hit_rate >= 0) OR
 			(messages.cache_hit_rate = 0 AND messages.cache_read_tokens = 0 AND messages.cache_write_tokens = 0 AND messages.context_tokens = 0 AND messages.first_step_context_tokens = 0 AND excluded.cache_hit_rate != 0) OR
-			(messages.rotation_json = '' AND excluded.rotation_json != '')
+			(messages.rotation_json = '' AND excluded.rotation_json != '') OR
+			(messages.reply_to_json = '' AND excluded.reply_to_json != '')
 	`)
 	if err != nil {
 		return 0, err
@@ -308,7 +311,7 @@ func (s *Store) ImportMessages(rows []SyncMessageRow) (int, error) {
 			uid, r.SessionID, r.BotID, r.Turn, r.Role, r.Sender, r.Recipient,
 			r.Text, mediaJSON, r.StageJSON, r.CardJSON, toolsJSON, r.DurationMs, r.CostUSD,
 			r.InputTokens, r.OutputTokens, r.CacheReadTokens, r.CacheWriteTokens,
-			r.ContextTokens, r.FirstStepContextTokens, cacheHitRate, r.RotationJSON, r.ClientMsgID, r.OriginHost, NormalizeTimestampUTC(r.CreatedAt),
+			r.ContextTokens, r.FirstStepContextTokens, cacheHitRate, r.RotationJSON, r.ReplyToJSON, r.ClientMsgID, r.OriginHost, NormalizeTimestampUTC(r.CreatedAt),
 		)
 		if err != nil {
 			return 0, err

@@ -20,6 +20,7 @@ type SendOptions struct {
 	MediaIDs     []string
 	DeliveryMode string
 	Stage        *state.StageRef
+	ReplyTo      *state.MessageReplyTo
 	OnText       func(chunk string)
 	OnToolUse    func(toolName string)
 
