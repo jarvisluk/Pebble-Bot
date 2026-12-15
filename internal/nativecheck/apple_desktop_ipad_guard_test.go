@@ -23,7 +23,9 @@ var (
 	reHasImageExpr            = regexp.MustCompile(`\bImage\s*\(|\bHubLoadingLabel\b|\.labelStyle\s*\(\s*\.iconOnly\s*\)`)
 	reHasAccessibilityLabel   = regexp.MustCompile(`\.accessibilityLabel\s*\(`)
 	reHasHelpModifier         = regexp.MustCompile(`\.help\s*\(`)
-	rePopoverCompactAdaptCall = regexp.MustCompile(`\.presentationCompactAdaptation\s*\(`)
+	rePopoverCompactAdaptCall    = regexp.MustCompile(`\.presentationCompactAdaptation\s*\(`)
+	rePopoverCompactAdaptPopover = regexp.MustCompile(`\.presentationCompactAdaptation\s*\(\s*\.popover\s*\)`)
+	reSheetPopoverContent        = regexp.MustCompile(`\b(?:CollabSheetView|ChatSettingsSheet|ModelPickerSheet|HubSheetScaffold)\s*\(`)
 	reIfOSIOSOnly             = regexp.MustCompile(`^\s*#if\s+os\s*\(\s*iOS\s*\)`)
 	reIfOSMacOnly             = regexp.MustCompile(`^\s*#(?:if|elseif)\s+os\s*\(\s*macOS\s*\)`)
 	reViewThatFitsCall        = regexp.MustCompile(`\bViewThatFits\b`)
@@ -230,13 +232,16 @@ func checkApplePopoversAdaptToCompact(rel, src string) []string {
 			continue
 		}
 		block := linesRange(lines, i, 0, end-i)
+		if reSheetPopoverContent.MatchString(block) {
+			if rePopoverCompactAdaptPopover.MatchString(block) {
+				violations = append(violations, fmt.Sprintf("%s:%d: sheet-style .popover(...) must not use .presentationCompactAdaptation(.popover) (use .sheet or omit so iOS Compact adapts to sheet): %s", rel, i+1, strings.TrimSpace(line)))
+			}
+			continue
+		}
 		if rePopoverCompactAdaptCall.MatchString(block) {
 			continue
 		}
-		if strings.Contains(block, "ModelPickerSheet(") || strings.Contains(block, "HubSheetScaffold(") {
-			continue
-		}
-		violations = append(violations, fmt.Sprintf("%s:%d: HUD .popover(...) missing explicit .presentationCompactAdaptation(.popover) for iOS/iPadOS Compact: %s", rel, i+1, strings.TrimSpace(line)))
+		violations = append(violations, fmt.Sprintf("%s:%d: HUD .popover(...) missing explicit .presentationCompactAdaptation(.popover) for iOS/iPadOS Compact (sheet-like popovers should use .sheet or omit it): %s", rel, i+1, strings.TrimSpace(line)))
 	}
 	return violations
 }
@@ -676,6 +681,20 @@ func TestAppleDesktopIPadMatchersCatchRegressions(t *testing.T) {
 	}
 	if got := checkApplePopoversAdaptToCompact("apps/apple/Pebble/Chat/Foo.swift", "Badge()\n.popover(isPresented: $open) {\n  SmallInfo()\n  .presentationCompactAdaptation(.popover)\n}"); len(got) != 0 {
 		t.Fatalf("expected adapted HUD popover pass, got %v", got)
+	}
+	for _, sheetCall := range []string{"CollabSheetView()", "ChatSettingsSheet()", "ModelPickerSheet()", "HubSheetScaffold()"} {
+		badSheet := fmt.Sprintf("Badge()\n.popover(isPresented: $open) {\n  %s\n  .presentationCompactAdaptation(.popover)\n}", sheetCall)
+		if got := checkApplePopoversAdaptToCompact("apps/apple/Pebble/Chat/Foo.swift", badSheet); len(got) != 1 {
+			t.Fatalf("expected sheet-style popover with .presentationCompactAdaptation(.popover) catch for %s, got %v", sheetCall, got)
+		}
+		goodSheet := fmt.Sprintf("Badge()\n.popover(isPresented: $open) {\n  %s\n  .presentationCompactAdaptation(.sheet)\n}", sheetCall)
+		if got := checkApplePopoversAdaptToCompact("apps/apple/Pebble/Chat/Foo.swift", goodSheet); len(got) != 0 {
+			t.Fatalf("expected sheet-style popover with .presentationCompactAdaptation(.sheet) pass for %s, got %v", sheetCall, got)
+		}
+		omittedSheet := fmt.Sprintf("Badge()\n.popover(isPresented: $open) {\n  %s\n}", sheetCall)
+		if got := checkApplePopoversAdaptToCompact("apps/apple/Pebble/Chat/Foo.swift", omittedSheet); len(got) != 0 {
+			t.Fatalf("expected sheet-style popover without .presentationCompactAdaptation pass for %s, got %v", sheetCall, got)
+		}
 	}
 	if got := checkAppleIconButtonsHaveA11yAndHelp("apps/apple/Pebble/Stage/Foo.swift", "Button {\n} label: {\n  Image(systemName: \"xmark\")\n}\n.accessibilityLabel(\"Close\")"); len(got) != 1 {
 		t.Fatalf("expected missing .help tooltip catch, got %v", got)

@@ -14,7 +14,7 @@ struct CollabPillRow: View {
         }.buttonStyle(PressStyle()).accessibilityIdentifier("chat.collab.pill.\(peerId)")
         .popover(isPresented: $showDetail) {
             CollabSheetView(botId: botId, peerId: peerId, initialItems: items, onExpandedChange: { hasExpandedItem = $0 }, onClose: { showDetail = false }).frame(width: compact ? nil : 480, height: compact ? nil : popoverHeight).animation(.easeOut(duration: 0.2), value: hasExpandedItem).environment(hub)
-            .environment(\.palette, p).environment(\.hubCompact, compact).environment(\.colorScheme, p.dark ? .dark : .light).presentationCompactAdaptation(.popover)
+            .environment(\.palette, p).environment(\.hubCompact, compact).environment(\.colorScheme, p.dark ? .dark : .light).presentationCompactAdaptation(.sheet)
         }.onChange(of: showDetail) { _, open in if !open { hasExpandedItem = false } }
     }
 }
