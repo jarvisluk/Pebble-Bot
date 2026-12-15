@@ -14,7 +14,7 @@ internal fun PebbleStore.startStreamImpl(url: String, tok: String) {
 }
 internal fun PebbleStore.appendTaskToolStep(taskId: String, p: JsonObject) { val current = taskEvents[taskId].orEmpty(); val next = mergeTaskToolEvent(current, taskId, p); if (next !== current) { taskEvents[taskId] = next } }
 private fun recentToolsForTurn(turn: LiveTurn?, fallbackTool: String? = null): List<String> { val out = mutableListOf<String>(); fun append(raw: String?) { val t = raw?.trim().orEmpty(); if (t.isEmpty()) return; val compact = if (t.length > 32) t.take(31) + "…" else t; if (out.lastOrNull() != compact) { out.add(compact); if (out.size > 5) out.removeAt(0) } }; turn?.steps?.sortedBy { it.seq }?.forEach { append(it.tool) }; append(turn?.lastTool); append(fallbackTool); return out }
-internal fun PebbleStore.syncBotActivityNotification(botId: String, preferredCloneTaskId: String? = null, completedSteps: Int = 0) {
+internal fun PebbleStore.syncBotActivityNotification(botId: String, preferredCloneTaskId: String? = null, completedSteps: Int = 0, completedSummary: String? = null) {
     if (botId.isBlank()) return; val botIdx = bots.indexOfFirst { it.id == botId }; val bot = bots.getOrNull(botIdx); val botName = bot?.displayName ?: botId
     val plan = cloneActivity.resolveNotificationPlan(
         botId = botId,
@@ -24,8 +24,10 @@ internal fun PebbleStore.syncBotActivityNotification(botId: String, preferredClo
         mainSteps = botSteps[botId] ?: 0,
         preferredCloneTaskId = preferredCloneTaskId,
         summaryProvider = {
+            val custom = completedSummary?.trim().orEmpty()
             val preview = last[botId]?.let { formatLastMessagePreview(it) { key -> L.t(key) } }.orEmpty()
             when {
+                custom.isNotEmpty() -> custom.take(90)
                 preview.isNotEmpty() -> preview.take(90)
                 completedSteps == 1 -> L.t("notifStepDoneOne")
                 completedSteps > 1 -> L.t("notifStepsDone", mapOf("n" to completedSteps))
@@ -101,7 +103,22 @@ private fun PebbleStore.handleEvent(type: String, p: JsonObject, url: String, to
         "task_created" -> { val task = runCatching { HubJson.decodeFromJsonElement<BotTask>(p) }.getOrNull() ?: return; taskStreamText[task.id] = task.liveText.orEmpty(); upsertBotTask(task); syncBotActivityNotification(task.botId, preferredCloneTaskId = task.id); syncBackgroundService() }
         "task_updated" -> { val task = runCatching { HubJson.decodeFromJsonElement<BotTask>(p) }.getOrNull() ?: return; val prevStatus = tasks[task.botId]?.firstOrNull { it.id == task.id }?.status; val wasRunning = prevStatus == "running"; if (!task.isActive || task.status != "running") { taskTools.remove(task.id); taskStreamText.remove(task.id) } else if (!wasRunning && task.status == "running") { taskStreamText[task.id] = task.liveText.orEmpty() }; upsertBotTask(task); syncBotActivityNotification(task.botId, preferredCloneTaskId = task.id); syncBackgroundService() }
         "task_event" -> { val ev = runCatching { HubJson.decodeFromJsonElement<BotTaskEvent>(p) }.getOrNull() ?: return; if (ev.taskId.isBlank()) return; val existing = taskEvents[ev.taskId].orEmpty().toMutableList(); val lastSeq = existing.lastOrNull()?.seq; if (lastSeq != null && ev.seq > lastSeq) { existing.add(ev) } else { val idx = existing.indexOfFirst { it.seq == ev.seq }; if (idx >= 0) { existing[idx] = ev } else { existing.add(ev); if (existing.size > 1) existing.sortBy { it.seq } } }; taskEvents[ev.taskId] = existing; if (ev.seq > (taskFetchedSeq[ev.taskId] ?: 0L)) { taskFetchedSeq[ev.taskId] = ev.seq } }
-        "task_completed" -> { val task = runCatching { HubJson.decodeFromJsonElement<BotTask>(p) }.getOrNull() ?: return; upsertBotTask(task); cloneActivity.onTaskCompleted(task); taskTools.remove(task.id); taskStreamText.remove(task.id); syncBotActivityNotification(task.botId); syncBackgroundService() }
+        "task_completed" -> {
+            val task = runCatching { HubJson.decodeFromJsonElement<BotTask>(p) }.getOrNull() ?: return
+            upsertBotTask(task); cloneActivity.onTaskCompleted(task); taskTools.remove(task.id); taskStreamText.remove(task.id)
+            val taskLabel = task.alias?.trim()?.takeIf { it.isNotEmpty() }?.let { if (it.startsWith("@")) it else "@$it" } ?: task.title?.trim().orEmpty()
+            val rawTaskBody = if (task.status == "failed") plainPreview(task.error.orEmpty().trim()) else plainPreview(task.output.orEmpty().trim())
+            val finishedSummary = if (rawTaskBody.isNotEmpty()) (if (taskLabel.isNotEmpty()) "$taskLabel: $rawTaskBody" else rawTaskBody) else null
+            syncBotActivityNotification(task.botId, completedSummary = finishedSummary); syncBackgroundService()
+            val shouldNotifyFailed = task.status == "failed" && task.delivery != "receipt"
+            val shouldNotifySilentDone = task.status == "completed" && task.delivery == "silent"
+            if ((shouldNotifyFailed || shouldNotifySilentDone) && task.botId.isNotEmpty() && (!inForeground || activeChat != task.botId)) {
+                val botIdx = bots.indexOfFirst { it.id == task.botId }; val botObj = bots.getOrNull(botIdx); val botName = botObj?.displayName ?: task.botId
+                val title = if (taskLabel.isEmpty()) botName else "$botName · $taskLabel"
+                val fallbackBody = if (shouldNotifyFailed) L.t("taskStatus_failed") else L.t("taskStatus_completed")
+                NotificationHelper.showBotMessageAlert(context = appContext, id = "task-${task.id}", botId = task.botId, title = title, body = rawTaskBody.ifEmpty { fallbackBody }, botName = botName, botAvatar = botObj?.avatar, botColor = botObj?.color, botIndex = botIdx, subtitle = taskLabel.ifEmpty { null })
+            }
+        }
         "task_chunk" -> { val taskId = p["taskId"]?.asDisplayString() ?: return; val chunk = p["chunk"]?.asDisplayString().orEmpty(); if (chunk.isNotEmpty()) { taskStreamText[taskId] = ((taskStreamText[taskId] ?: "") + chunk).takeLast(MAX_LIVE_TEXT_CHARS) } }
         "turn_chunk" -> { val bid = p["botId"]?.asDisplayString() ?: return; applyTurnChunkEvent(bid, p) }
         "turn_plan" -> { val bid = p["botId"]?.asDisplayString() ?: return; applyTurnPlanEvent(bid, p) }

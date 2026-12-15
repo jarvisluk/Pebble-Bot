@@ -102,6 +102,7 @@ type Manager struct {
 	activeTakeover                                                   map[string]string
 	knownQuestions, knownApprovals, knownSecrets, activeApprovalBots map[string]bool
 	approvalSummary, botNames                                        map[string]string
+	recentTaskDoneAt                                                 map[string]time.Time
 	nowFunc                                                          func() time.Time
 	botProfiles                                                      map[string]BotProfile
 	botLookup                                                        BotLookupFunc
@@ -158,7 +159,7 @@ func NewManager(cfg *config.HubConfig, store *state.Store) *Manager {
 }
 func NewManagerWithSender(store *state.Store, sender Sender) *Manager {
 	ctx, cancel := context.WithCancel(context.Background())
-	m := &Manager{store: store, sender: sender, botRuns: make(map[string]*botRunState), activeClones: make(map[string]map[string]*activeCloneInfo), activeTakeover: make(map[string]string), knownQuestions: make(map[string]bool), knownApprovals: make(map[string]bool), knownSecrets: make(map[string]bool), activeApprovalBots: make(map[string]bool), approvalSummary: make(map[string]string), botNames: make(map[string]string), botProfiles: make(map[string]BotProfile), lastStartSentAt: make(map[string]time.Time), startDebounceDelay: defaultStartDebounceDelay, idleEndDelay: defaultIdleEndDelay, eventCh: make(chan rawEvent, eventQueueSize), timerCh: make(chan func(), 32), stopCh: make(chan struct{}), ctx: ctx, cancel: cancel}
+	m := &Manager{store: store, sender: sender, botRuns: make(map[string]*botRunState), activeClones: make(map[string]map[string]*activeCloneInfo), activeTakeover: make(map[string]string), knownQuestions: make(map[string]bool), knownApprovals: make(map[string]bool), knownSecrets: make(map[string]bool), activeApprovalBots: make(map[string]bool), approvalSummary: make(map[string]string), botNames: make(map[string]string), recentTaskDoneAt: make(map[string]time.Time), botProfiles: make(map[string]BotProfile), lastStartSentAt: make(map[string]time.Time), startDebounceDelay: defaultStartDebounceDelay, idleEndDelay: defaultIdleEndDelay, eventCh: make(chan rawEvent, eventQueueSize), timerCh: make(chan func(), 32), stopCh: make(chan struct{}), ctx: ctx, cancel: cancel}
 	if sender != nil {
 		m.wg.Add(1)
 		go m.worker()
@@ -483,6 +484,7 @@ func (m *Manager) handleBotDeleted(botID string, payload any) {
 	delete(m.activeClones, botID)
 	delete(m.activeApprovalBots, botID)
 	delete(m.approvalSummary, botID)
+	delete(m.recentTaskDoneAt, botID)
 	m.mu.Unlock()
 	if wasBusy {
 		m.syncUnifiedBotActivity(false, botID, name, startedAt, steps, "")
@@ -553,7 +555,7 @@ func (m *Manager) handleBotStatus(botID string, payload any) {
 			if wasMainBusy && !m.activeApprovalBots[botID] {
 				run.LastPushAt = now
 				m.mu.Unlock()
-				m.syncUnifiedBotActivity(false, "", "", time.Time{}, 0, "")
+				m.syncUnifiedBotActivity(true, "", "", time.Time{}, 0, "")
 				return
 			}
 			m.mu.Unlock()
@@ -570,12 +572,15 @@ func (m *Manager) handleBotStatus(botID string, payload any) {
 }
 func (m *Manager) handleTaskLifecycle(evtType, botID string, payload any) {
 	var t struct {
-		ID     string `json:"id"`
-		TaskID string `json:"taskId"`
-		BotID  string `json:"botId"`
-		Status string `json:"status"`
-		Alias  string `json:"alias"`
-		Title  string `json:"title"`
+		ID       string `json:"id"`
+		TaskID   string `json:"taskId"`
+		BotID    string `json:"botId"`
+		Status   string `json:"status"`
+		Alias    string `json:"alias"`
+		Title    string `json:"title"`
+		Delivery string `json:"delivery"`
+		Output   string `json:"output"`
+		Error    string `json:"error"`
 	}
 	if !decodePayload(payload, &t) {
 		return
@@ -587,9 +592,10 @@ func (m *Manager) handleTaskLifecycle(evtType, botID string, payload any) {
 	if botID == "" || taskID == "" {
 		return
 	}
+	status := strings.ToLower(strings.TrimSpace(t.Status))
+	delivery := strings.ToLower(strings.TrimSpace(t.Delivery))
 	active := false
 	if evtType != "task_completed" {
-		status := strings.ToLower(strings.TrimSpace(t.Status))
 		zzSet(status == "" && evtType == "task_created", &status, state.TaskStatusQueued)
 		active = isActiveCloneStatus(status)
 	}
@@ -598,8 +604,7 @@ func (m *Manager) handleTaskLifecycle(evtType, botID string, payload any) {
 	if m.activeClones == nil {
 		m.activeClones = make(map[string]map[string]*activeCloneInfo)
 	}
-	name := m.botNames[botID]
-	name = cmp.Or(name, botID)
+	name := cmp.Or(m.botNames[botID], botID)
 	clones := m.activeClones[botID]
 	if prevCount := len(clones); active {
 		if clones == nil {
@@ -629,48 +634,90 @@ func (m *Manager) handleTaskLifecycle(evtType, botID string, payload any) {
 		if !run.MainBusy && newCount != prevCount && !m.activeApprovalBots[botID] {
 			run.LastPushAt = now
 			m.mu.Unlock()
-			m.syncUnifiedBotActivity(false, "", "", time.Time{}, 0, "")
+			m.syncUnifiedBotActivity(newCount > prevCount, "", "", time.Time{}, 0, "")
 			return
 		}
 		m.mu.Unlock()
 		return
 	}
-	if clones == nil {
-		m.mu.Unlock()
-		return
+	if evtType == "task_completed" {
+		if m.recentTaskDoneAt == nil {
+			m.recentTaskDoneAt = make(map[string]time.Time)
+		}
+		m.recentTaskDoneAt[botID] = now
 	}
-	if _, existed := clones[taskID]; !existed {
-		m.mu.Unlock()
-		return
+	var removedInfo *activeCloneInfo
+	var existed bool
+	if clones != nil {
+		removedInfo, existed = clones[taskID]
 	}
-	delete(clones, taskID)
+	if existed {
+		delete(clones, taskID)
+	}
 	remaining := len(clones)
-	if remaining == 0 {
+	if clones != nil && remaining == 0 {
 		delete(m.activeClones, botID)
 	}
-	run, exists := m.botRuns[botID]
-	if !exists || !run.Busy || run.MainBusy {
-		m.mu.Unlock()
-		return
+	taskLabel := cloneDisplayName(&activeCloneInfo{TaskID: taskID, Alias: strings.TrimSpace(t.Alias), Title: strings.TrimSpace(t.Title)})
+	if taskLabel == "" && removedInfo != nil {
+		taskLabel = cloneDisplayName(removedInfo)
 	}
-	if run.ActiveCloneTaskID == taskID {
-		run.ActiveCloneTaskID, run.LastCloneTool = "", ""
+	taskBody := compactPreview(t.Output, 120)
+	if status == state.TaskStatusFailed {
+		taskBody = compactPreview(t.Error, 120)
 	}
-	if remaining == 0 {
-		run.Busy, run.Queued, run.RecentTools, run.ActiveCloneTaskID, run.LastCloneTool = false, 0, nil, "", ""
-		startedAt, steps, replyPreview := run.StartedAt, run.StepCount, run.LastReplyPreview
-		run.LastReplyPreview = ""
-		m.mu.Unlock()
-		m.syncUnifiedBotActivity(false, botID, name, startedAt, steps, replyPreview)
-		return
+	taskSummary := taskBody
+	if taskSummary != "" && taskLabel != "" {
+		taskSummary = compactPreview(fmt.Sprintf("%s: %s", taskLabel, taskSummary), 90)
 	}
-	if !m.activeApprovalBots[botID] {
-		run.LastPushAt = now
-		m.mu.Unlock()
-		m.syncUnifiedBotActivity(false, "", "", time.Time{}, 0, "")
-		return
+	var shouldSyncEnd, shouldSyncRemaining bool
+	var startedAt time.Time
+	var steps int
+	var replyPreview string
+	if existed {
+		if run, exists := m.botRuns[botID]; exists && run.Busy && !run.MainBusy {
+			if run.ActiveCloneTaskID == taskID {
+				run.ActiveCloneTaskID, run.LastCloneTool = "", ""
+			}
+			if remaining == 0 {
+				run.Busy, run.Queued, run.RecentTools, run.ActiveCloneTaskID, run.LastCloneTool = false, 0, nil, "", ""
+				startedAt, steps, replyPreview = run.StartedAt, run.StepCount, cmp.Or(taskSummary, run.LastReplyPreview)
+				run.LastReplyPreview = ""
+				shouldSyncEnd = true
+			} else if !m.activeApprovalBots[botID] {
+				run.LastPushAt = now
+				shouldSyncRemaining = true
+			}
+		}
 	}
 	m.mu.Unlock()
+	if shouldSyncEnd {
+		m.syncUnifiedBotActivity(false, botID, name, startedAt, steps, replyPreview)
+	} else if shouldSyncRemaining {
+		m.syncUnifiedBotActivity(false, "", "", time.Time{}, 0, "")
+	}
+	if evtType == "task_completed" {
+		m.maybeAlertTaskCompleted(botID, taskID, taskLabel, status, delivery, taskBody)
+	}
+}
+func (m *Manager) maybeAlertTaskCompleted(botID, taskID, taskLabel, status, delivery, body string) {
+	shouldNotifyFailed := status == state.TaskStatusFailed && delivery != state.TaskDeliveryReceipt
+	shouldNotifySilentDone := status == state.TaskStatusCompleted && delivery == state.TaskDeliverySilent
+	if !shouldNotifyFailed && !shouldNotifySilentDone {
+		return
+	}
+	title := m.resolveBotProfile(botID, "").Name
+	if taskLabel != "" {
+		title = fmt.Sprintf("%s · %s", title, taskLabel)
+	}
+	kind := "task_completed"
+	if shouldNotifyFailed {
+		kind = "task_failed"
+		body = cmp.Or(body, "Task failed")
+	} else {
+		body = cmp.Or(body, "Task completed")
+	}
+	m.pushAlert(APSAlert{Title: title, Body: body}, "active", "task-"+taskID, "pebble://bot/"+url.PathEscape(botID), botID, "", kind)
 }
 func (m *Manager) handleTaskToolUse(botID string, payload any) {
 	var p struct {
@@ -797,9 +844,16 @@ func (m *Manager) handleMessage(botID string, payload any) {
 			run.LastReplyPreview = compactPreview(preview, 90)
 		}
 	}
+	recentTaskWake := false
+	if doneAt, ok := m.recentTaskDoneAt[botID]; ok {
+		if now.Sub(doneAt) <= 60*time.Second {
+			recentTaskWake = true
+		}
+		delete(m.recentTaskDoneAt, botID)
+	}
 	m.mu.Unlock()
 	name, from := m.resolveBotProfile(botID, "").Name, strings.ToLower(strings.TrimSpace(msg.From))
-	if isAutomatedReceipt := strings.HasPrefix(from, "routine:") || strings.HasPrefix(from, "task:") || strings.HasPrefix(from, "schedule") || strings.HasPrefix(from, "webhook"); dur < alertMinRunDuration && !isAutomatedReceipt {
+	if isAutomatedReceipt := strings.HasPrefix(from, "routine:") || strings.HasPrefix(from, "task:") || strings.HasPrefix(from, "schedule") || strings.HasPrefix(from, "webhook"); dur < alertMinRunDuration && !isAutomatedReceipt && !recentTaskWake {
 		return
 	}
 	preview = cmp.Or(preview, "New reply")

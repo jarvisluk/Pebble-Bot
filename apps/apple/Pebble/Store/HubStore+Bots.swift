@@ -263,13 +263,13 @@ extension HubStore {
         if let live = task.liveText, !live.isEmpty,
            live.count > (taskStreamText[task.id]?.count ?? 0) { setTaskStreamText(task.id, live) }
     }
-    func upsertBotTask(_ task: BotTask) {
+    func upsertBotTask(_ task: BotTask, finishedSummary: String? = nil) {
         var list = tasks[task.botId] ?? []; var merged = task
         if let idx = list.firstIndex(where: { $0.id == task.id }) {
             if merged.placement == nil { merged.placement = list[idx].placement }; let prevStatus = list[idx].status; list[idx] = merged
             if prevStatus != "running" && merged.status == "running" { setTaskStreamText(merged.id, merged.liveText ?? ""); setTaskTool(merged.id, nil) }
         } else { list.insert(merged, at: 0) }
-        tasks[merged.botId] = list; syncTaskLiveState(merged); let botName = bots.first(where: { $0.id == merged.botId })?.displayName; LiveActivityManager.shared.handleTasks(botId: merged.botId, tasks: list, botName: botName)
+        tasks[merged.botId] = list; syncTaskLiveState(merged); let botName = bots.first(where: { $0.id == merged.botId })?.displayName; LiveActivityManager.shared.handleTasks(botId: merged.botId, tasks: list, botName: botName, finishedSummary: finishedSummary)
     }
     @discardableResult func fetchBotTasks(_ botId: String, kind: String? = nil, status: String? = nil, limit: Int = 50) async throws -> [BotTask] {
         let isUnfiltered = (kind ?? "").isEmpty && (status ?? "").isEmpty

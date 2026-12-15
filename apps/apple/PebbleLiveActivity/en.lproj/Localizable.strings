@@ -26,3 +26,9 @@
 "la.recentTools" = "Recent";
 "la.multi.working" = "%d bots working";
 "la.multi.more" = "+%d more working";
+"la.status.subBotOne" = "1 sub-bot working";
+"la.status.subBotOneNamed" = "1 sub-bot working (%@)";
+"la.status.subBotMany" = "%d sub-bots working";
+"la.status.subBotNamedTool" = "%@: Running %@";
+"la.status.subBotManyNamedTool" = "%d sub-bots · %@: %@";
+"la.status.subBotManyTool" = "%d sub-bots · Running %@";
