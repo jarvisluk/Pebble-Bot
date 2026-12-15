@@ -49,8 +49,7 @@ let hubAPISession: URLSession = { let cfg = URLSessionConfiguration.default; cfg
 let hubEventSession: URLSession = { let cfg = URLSessionConfiguration.ephemeral; cfg.httpShouldSetCookies = false; cfg.httpCookieAcceptPolicy = .never; cfg.httpCookieStorage = nil; cfg.urlCache = nil; cfg.urlCredentialStorage = nil; cfg.httpMaximumConnectionsPerHost = 4; cfg.timeoutIntervalForRequest = 50; return URLSession(configuration: cfg) }()
 let hubWebSocketSession: URLSession = { let cfg = URLSessionConfiguration.ephemeral; cfg.httpShouldSetCookies = false; cfg.httpCookieAcceptPolicy = .never; cfg.httpCookieStorage = nil; cfg.urlCache = nil; cfg.urlCredentialStorage = nil; return URLSession(configuration: cfg) }()
 final class HubWebSocketTaskDelegate: NSObject, URLSessionWebSocketDelegate, @unchecked Sendable {
-    private let onOpenHandler: @Sendable () -> Void
-    private let onCloseHandler: (@Sendable (URLSessionWebSocketTask.CloseCode, String?) -> Void)?
+    private let onOpenHandler: @Sendable () -> Void; private let onCloseHandler: (@Sendable (URLSessionWebSocketTask.CloseCode, String?) -> Void)?
     init(onOpen: @escaping @Sendable () -> Void, onClose: (@Sendable (URLSessionWebSocketTask.CloseCode, String?) -> Void)? = nil) { self.onOpenHandler = onOpen; self.onCloseHandler = onClose }
     func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask, didOpenWithProtocol protocol: String?) { onOpenHandler() }
     func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask, didCloseWith closeCode: URLSessionWebSocketTask.CloseCode, reason: Data?) { let reasonStr = reason.flatMap { String(data: $0, encoding: .utf8) }; onCloseHandler?(closeCode, reasonStr) }

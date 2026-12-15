@@ -20,9 +20,19 @@ import (
 	"time"
 )
 
-const acpControlRPCTimeout, acpSessionOpenTimeout, acpCloseRPCTimeout, acpMaxInlineAudioSize, acpMaxFSReadBytes, acpStopReasonSilentSettle = 30 * time.Second, 60 * time.Second, 3 * time.Second, 10 << 20, 4 << 20, "silent_settle_fallback"
+const (
+	acpControlRPCTimeout      = 30 * time.Second
+	acpSessionOpenTimeout     = 60 * time.Second
+	acpCloseRPCTimeout        = 3 * time.Second
+	acpMaxInlineAudioSize     = 10 << 20
+	acpMaxFSReadBytes         = 4 << 20
+	acpStopReasonSilentSettle = "silent_settle_fallback"
+)
 
-var acpSilentSettleGrace, acpSecretRedactRE = 30 * time.Second, regexp.MustCompile(`(?i)(bearer\s+[A-Za-z0-9._~+/=-]+|(?:api[_-]?key|token|secret|password|authorization)\s*[:=]\s*[^\s,;'"}\]]+)`)
+var (
+	acpSilentSettleGrace = 30 * time.Second
+	acpSecretRedactRE    = regexp.MustCompile(`(?i)(bearer\s+[A-Za-z0-9._~+/=-]+|(?:api[_-]?key|token|secret|password|authorization)\s*[:=]\s*[^\s,;'"}\]]+)`)
+)
 
 func formatACPTimeoutError(prefix, method string, timeout time.Duration, stderr string, err error) error {
 	prefix = cmp.Or(prefix, "acp")
@@ -226,7 +236,9 @@ func parseACPInitializeResult(raw json.RawMessage) acpAgentCapabilities {
 		return acpAgentCapabilities{ProtocolVersion: 1}
 	}
 	ver := res.ProtocolVersion
-	zzSet(ver <= 0, &ver, 1)
+	if ver <= 0 {
+		ver = 1
+	}
 	caps := acpAgentCapabilities{ProtocolVersion: ver}
 	if ac := res.AgentCapabilities; ac != nil {
 		caps.LoadSession = ac.LoadSession
@@ -291,7 +303,9 @@ func acpMCPServers(opts RunOptions) []any {
 }
 func acpPromptBlocks(opts RunOptions, includeImages bool) []map[string]any {
 	caps := MediaCapabilities{ImageDelivery: ImageDeliveryNone}
-	zzSet(includeImages, &caps, MediaCapabilities{ImageDelivery: ImageDeliveryInlineBase64, MaxInlineImageBytes: defaultMaxInlineImageBytes, MaxImageDimension: defaultMaxImageDimension, MaxImagesPerTurn: defaultMaxImagesPerTurn})
+	if includeImages {
+		caps = MediaCapabilities{ImageDelivery: ImageDeliveryInlineBase64, MaxInlineImageBytes: defaultMaxInlineImageBytes, MaxImageDimension: defaultMaxImageDimension, MaxImagesPerTurn: defaultMaxImagesPerTurn}
+	}
 	return acpPromptBlocksWithCaps(opts, caps)
 }
 func acpPromptBlocksWithCaps(opts RunOptions, caps MediaCapabilities) []map[string]any {
@@ -325,7 +339,8 @@ func acpPromptBlocksWithAgentCaps(opts RunOptions, caps MediaCapabilities, agent
 			if err != nil || len(raw) == 0 {
 				continue
 			}
-			mime := cmp.Or(strings.TrimSpace(att.MimeType), "audio/mpeg")
+			mime := strings.TrimSpace(att.MimeType)
+			mime = cmp.Or(mime, "audio/mpeg")
 			blocks = append(blocks, map[string]any{"type": "audio", "data": base64.StdEncoding.EncodeToString(raw), "mimeType": mime})
 			inlinedAudio[i] = true
 		}
@@ -336,7 +351,9 @@ func acpPromptBlocksWithAgentCaps(opts RunOptions, caps MediaCapabilities, agent
 				continue
 			}
 			filePath := strings.TrimSpace(att.WorkspacePath)
-			zzSet(filePath == "", &filePath, strings.TrimSpace(att.Path))
+			if filePath == "" {
+				filePath = strings.TrimSpace(att.Path)
+			}
 			if filePath == "" {
 				continue
 			}
@@ -344,7 +361,9 @@ func acpPromptBlocksWithAgentCaps(opts RunOptions, caps MediaCapabilities, agent
 				filePath = abs
 			}
 			name := strings.TrimSpace(att.Name)
-			zzSet(name == "", &name, filepath.Base(filePath))
+			if name == "" {
+				name = filepath.Base(filePath)
+			}
 			link := map[string]any{"type": "resource_link", "uri": (&url.URL{Scheme: "file", Path: filepath.ToSlash(filePath)}).String(), "name": name}
 			if mt := strings.TrimSpace(att.MimeType); mt != "" {
 				link["mimeType"] = mt
@@ -499,17 +518,25 @@ func buildACPQuestionRequest(method string, raw json.RawMessage) (string, Questi
 	}
 	_ = json.Unmarshal(raw, &params)
 	title := strings.TrimSpace(params.Title)
-	zzSet(title == "", &title, strings.TrimSpace(params.Message))
+	if title == "" {
+		title = strings.TrimSpace(params.Message)
+	}
 	if title == "" && params.RequestedSchema != nil {
 		title = strings.TrimSpace(params.RequestedSchema.Title)
 	}
 	var fields []QuestionField
 	for i, f := range params.Fields {
 		key := strings.TrimSpace(f.Key)
-		zzSet(key == "", &key, strings.TrimSpace(f.ID))
-		zzSet(key == "", &key, fmt.Sprintf("field_%d", i+1))
+		if key == "" {
+			key = strings.TrimSpace(f.ID)
+		}
+		if key == "" {
+			key = fmt.Sprintf("field_%d", i+1)
+		}
 		fTitle := strings.TrimSpace(f.Title)
-		zzSet(fTitle == "", &fTitle, strings.TrimSpace(f.Question))
+		if fTitle == "" {
+			fTitle = strings.TrimSpace(f.Question)
+		}
 		fType := strings.TrimSpace(f.Type)
 		var opts []QuestionOption
 		for _, o := range f.Options {
@@ -561,11 +588,14 @@ func buildACPQuestionRequest(method string, raw json.RawMessage) (string, Questi
 					fType = "number"
 				}
 			}
-			fTitle := cmp.Or(strings.TrimSpace(prop.Title), k)
+			fTitle := strings.TrimSpace(prop.Title)
+			fTitle = cmp.Or(fTitle, k)
 			fields = append(fields, QuestionField{Key: k, Title: fTitle, Description: strings.TrimSpace(prop.Description), Type: fType, Required: reqSet[k], Default: prop.Default, Options: opts})
 		}
 	}
-	zzSet(len(fields) == 0, &fields, []QuestionField{{Key: "answer", Title: title, Type: "text", Required: true}})
+	if len(fields) == 0 {
+		fields = []QuestionField{{Key: "answer", Title: title, Type: "text", Required: true}}
+	}
 	return params.SessionID, QuestionRequest{ID: strings.TrimSpace(params.ID), Title: title, Fields: fields}, isElicitation
 }
 func buildACPQuestionResult(resp QuestionResponse, err error, isElicitation bool) map[string]any {
@@ -576,7 +606,9 @@ func buildACPQuestionResult(resp QuestionResponse, err error, isElicitation bool
 		return map[string]any{"outcome": "cancelled"}
 	}
 	answers := resp.Answers
-	zzSet(answers == nil, &answers, map[string]any{})
+	if answers == nil {
+		answers = map[string]any{}
+	}
 	if isElicitation {
 		return map[string]any{"action": "accept", "content": answers}
 	}
@@ -675,12 +707,16 @@ func handleACPFSReadTextFile(workspace string, readOnlyPaths []string, raw json.
 	content := string(data)
 	if params.Line > 0 || params.Limit > 0 {
 		lines, start := strings.Split(content, "\n"), 0
-		zzSet(params.Line > 1, &start, params.Line-1)
+		if params.Line > 1 {
+			start = params.Line - 1
+		}
 		if start >= len(lines) {
 			content = ""
 		} else {
 			end := len(lines)
-			zzSet(params.Limit > 0 && start+params.Limit < end, &end, start+params.Limit)
+			if params.Limit > 0 && start+params.Limit < end {
+				end = start + params.Limit
+			}
 			content = strings.Join(lines[start:end], "\n")
 		}
 	}
@@ -757,7 +793,9 @@ func buildACPPermissionRequest(raw json.RawMessage) (string, PermissionRequest, 
 	kind := NormalizeToolKind(rawKind, toolName)
 	sumTitle, summary := SummarizeToolCall(toolName, rawInput)
 	title = cmp.Or(title, sumTitle)
-	zzSet(summary == "" && title != "" && title != toolName, &summary, title)
+	if summary == "" && title != "" && title != toolName {
+		summary = title
+	}
 	var opts []PermissionOption
 	hasAllowOnce, hasAllowAlways, hasReject := false, false, false
 	for _, o := range params.Options {
@@ -987,9 +1025,13 @@ func buildACPPlanProgress(entries []acpPlanEntry) (PlanProgress, bool) {
 		case "completed", "done":
 			done++
 		case "in_progress", "inprogress", "active":
-			zzSet(current == "" && label != "", &current, label)
+			if current == "" && label != "" {
+				current = label
+			}
 		default:
-			zzSet(firstPending == "" && label != "", &firstPending, label)
+			if firstPending == "" && label != "" {
+				firstPending = label
+			}
 		}
 	}
 	current = cmp.Or(current, firstPending)
@@ -1058,14 +1100,18 @@ func (t *acpUsageTracker) applyUsageUpdate(u acpSessionUpdate) {
 		t.costUSD = c
 	}
 	cacheWrite := tu.CachedWriteTokens
-	zzSet(cacheWrite == 0 && tu.CacheCreationTokens > 0, &cacheWrite, tu.CacheCreationTokens)
+	if cacheWrite == 0 && tu.CacheCreationTokens > 0 {
+		cacheWrite = tu.CacheCreationTokens
+	}
 	if acpInputIncludesCache(tu.TotalTokens, tu.InputTokens, tu.OutputTokens, tu.CachedReadTokens, cacheWrite, tu.ThoughtTokens) {
 		t.sawInputInclCache = true
 	}
 	dIn, dOut, dRead, dWrite := tu.InputTokens, tu.OutputTokens, tu.CachedReadTokens, cacheWrite
 	if prev := t.prevTurnUsage; prev != nil {
 		prevWrite := prev.CachedWriteTokens
-		zzSet(prevWrite == 0 && prev.CacheCreationTokens > 0, &prevWrite, prev.CacheCreationTokens)
+		if prevWrite == 0 && prev.CacheCreationTokens > 0 {
+			prevWrite = prev.CacheCreationTokens
+		}
 		if tu.InputTokens >= prev.InputTokens && tu.OutputTokens >= prev.OutputTokens && tu.CachedReadTokens >= prev.CachedReadTokens && cacheWrite >= prevWrite {
 			dIn, dOut, dRead, dWrite = tu.InputTokens-prev.InputTokens, tu.OutputTokens-prev.OutputTokens, tu.CachedReadTokens-prev.CachedReadTokens, cacheWrite-prevWrite
 		}
@@ -1102,7 +1148,9 @@ func (t *acpUsageTracker) toUsage(r acpPromptResult, sawTools bool) Usage {
 		}
 		usage.InputIncludesCache = acpInputIncludesCache(t.prevTurnUsage.TotalTokens, usage.InputTokens, usage.OutputTokens, usage.CacheReadTokens, usage.CacheWriteTokens, t.prevTurnUsage.ThoughtTokens)
 	}
-	zzSet(!usage.InputIncludesCache && t.sawInputInclCache && usage.CacheReadTokens == 0 && usage.CacheWriteTokens == 0, &usage.InputIncludesCache, true)
+	if !usage.InputIncludesCache && t.sawInputInclCache && usage.CacheReadTokens == 0 && usage.CacheWriteTokens == 0 {
+		usage.InputIncludesCache = true
+	}
 	if t.firstStep != nil {
 		first := *t.firstStep
 		usage.FirstStep = &first
@@ -1171,7 +1219,8 @@ func (a *acpTurnAccumulator) applyUpdate(u acpSessionUpdate) {
 		}
 		switch st {
 		case "running", "requires_action":
-			a.v2SawActive, a.v2Settled = true, false
+			a.v2SawActive = true
+			a.v2Settled = false
 		case "idle":
 			a.v2Settled = true
 			if sr := strings.TrimSpace(u.StopReason); sr != "" {
@@ -1317,8 +1366,12 @@ func logACPPromptDiagnostic(prefix, reason, botID, sessionID string, started tim
 		log.Printf("[%s] prompt %s bot=%q session=%q elapsed=%s %s", prefix, reason, botID, sessionID, elapsed, diag)
 	}
 }
-func (a *acpTurnAccumulator) markBoundary() { a.textTracker.markBoundary() }
-func (a *acpTurnAccumulator) text() string  { return a.textTracker.finalText() }
+func (a *acpTurnAccumulator) markBoundary() {
+	a.textTracker.markBoundary()
+}
+func (a *acpTurnAccumulator) text() string {
+	return a.textTracker.finalText()
+}
 func (a *acpTurnAccumulator) partialResult(botID, sessionID string) *TurnResult {
 	return &TurnResult{BotID: botID, SessionID: sessionID, Text: a.text(), Tools: a.tools}
 }
@@ -1495,7 +1548,7 @@ type acpClient struct {
 	availableModes                                           map[string]bool
 	appliedMode                                              string
 	bypassSession                                            bool
-	appliedModel                                             string
+	appliedModel, appliedThoughtLevel                        string
 	advertisesModels                                         bool
 	availableModels                                          map[string]bool
 	modelConfigID, agentConfigID, appliedAgent, sessionTitle string
@@ -1535,13 +1588,61 @@ func (c *acpClient) applyModeUpdate(modeID string) {
 		c.bypassSession = true
 	}
 }
+func matchAvailableACPModel(available map[string]bool, candidate string) (string, bool) {
+	candidate = strings.TrimSpace(candidate)
+	if candidate == "" || len(available) == 0 {
+		return "", false
+	}
+	if available[candidate] {
+		return candidate, true
+	}
+	for k := range available {
+		if strings.EqualFold(k, candidate) {
+			return k, true
+		}
+	}
+	return "", false
+}
+func resolveACPConfigModel(currentModel, modelVal, thoughtVal string, available map[string]bool) string {
+	currentModel, modelVal, thoughtVal = strings.TrimSpace(currentModel), strings.TrimSpace(modelVal), strings.TrimSpace(thoughtVal)
+	if modelVal != "" {
+		if thoughtVal != "" {
+			if m, ok := matchAvailableACPModel(available, modelVal+"-"+thoughtVal); ok {
+				return m
+			}
+			if currentModel != "" && strings.HasPrefix(strings.ToLower(currentModel), strings.ToLower(modelVal)+"-") {
+				return modelVal + "-" + thoughtVal
+			}
+		}
+		if thoughtVal == "" && currentModel != "" && strings.HasPrefix(strings.ToLower(currentModel), strings.ToLower(modelVal)+"-") {
+			if m, ok := matchAvailableACPModel(available, currentModel); ok {
+				return m
+			}
+		}
+		return modelVal
+	}
+	if thoughtVal != "" && currentModel != "" {
+		if m, ok := matchAvailableACPModel(available, currentModel+"-"+thoughtVal); ok {
+			return m
+		}
+		if idx := strings.LastIndex(currentModel, "-"); idx > 0 {
+			if m, ok := matchAvailableACPModel(available, currentModel[:idx]+"-"+thoughtVal); ok {
+				return m
+			}
+		}
+	}
+	return currentModel
+}
 func (c *acpClient) applyConfigOptions(opts []acpConfigOptionEntry) {
+	var modelVal, thoughtVal string
 	for _, opt := range opts {
 		id, cat, val := strings.TrimSpace(opt.ID), strings.ToLower(strings.TrimSpace(opt.Category)), strings.TrimSpace(opt.CurrentValue)
 		if id == "model" || cat == "model" {
-			zzSet(c.modelConfigID == "" && id != "", &c.modelConfigID, id)
+			if c.modelConfigID == "" && id != "" {
+				c.modelConfigID = id
+			}
 			if val != "" {
-				c.appliedModel = val
+				modelVal = val
 			}
 			for _, o := range opt.Options {
 				if v := strings.TrimSpace(o.Value); v != "" {
@@ -1560,16 +1661,35 @@ func (c *acpClient) applyConfigOptions(opts []acpConfigOptionEntry) {
 				}
 			}
 		}
+		if id == "thought_level" || cat == "thought_level" {
+			if val != "" {
+				thoughtVal = val
+			}
+		}
 		if id == "mode" || cat == "mode" {
 			if val != "" {
 				c.applyModeUpdate(val)
 			}
 		}
 		if id == "agent" || cat == "agent" {
-			zzSet(c.agentConfigID == "" && id != "", &c.agentConfigID, id)
+			if c.agentConfigID == "" && id != "" {
+				c.agentConfigID = id
+			}
 			if val != "" {
 				c.appliedAgent = val
 			}
+		}
+	}
+	if thoughtVal != "" {
+		c.appliedThoughtLevel = thoughtVal
+	}
+	if modelVal != "" || thoughtVal != "" {
+		effectiveThought := thoughtVal
+		if effectiveThought == "" && modelVal != "" && !strings.HasPrefix(strings.ToLower(strings.TrimSpace(c.appliedModel)), strings.ToLower(modelVal)+"-") {
+			effectiveThought = c.appliedThoughtLevel
+		}
+		if resolved := resolveACPConfigModel(c.appliedModel, modelVal, effectiveThought, c.availableModels); resolved != "" {
+			c.appliedModel = resolved
 		}
 	}
 }
@@ -1677,7 +1797,9 @@ func (c *acpClient) initialize(ctx context.Context) error {
 	}
 	c.agentCaps = parseACPInitializeResult(raw)
 	c.protocolVersion = c.agentCaps.ProtocolVersion
-	zzSet(c.protocolVersion <= 0, &c.protocolVersion, 1)
+	if c.protocolVersion <= 0 {
+		c.protocolVersion = 1
+	}
 	return nil
 }
 func (c *acpClient) openSession(ctx context.Context, workspace string, opts RunOptions, tryResume bool, fallbackPrefix string, onMsg func(rpcMessage)) (acpSessionInfo, error) {
@@ -1701,10 +1823,12 @@ func (c *acpClient) openSession(ctx context.Context, workspace string, opts RunO
 			onMsg(msg)
 		}
 	}
-	var res json.RawMessage
-	var err error
-	var sid string
-	var resumed bool
+	var (
+		res     json.RawMessage
+		err     error
+		sid     string
+		resumed bool
+	)
 	if tryResume && !opts.Ephemeral && opts.SessionID != "" {
 		skipResume := c.agentCaps.SessionResume != nil && !*c.agentCaps.SessionResume && c.agentCaps.LoadSession
 		if !skipResume {
@@ -1772,7 +1896,9 @@ func (c *acpClient) openSession(ctx context.Context, workspace string, opts RunO
 		ConfigOptions []acpConfigOptionEntry `json:"configOptions"`
 	}
 	_ = json.Unmarshal(res, &out)
-	zzSet(out.SessionID != "", &sid, out.SessionID)
+	if out.SessionID != "" {
+		sid = out.SessionID
+	}
 	if sid == "" {
 		sid = fmt.Sprintf("%s-%d", fallbackPrefix, time.Now().UnixNano())
 	}
@@ -1803,12 +1929,16 @@ func (c *acpClient) openSession(ctx context.Context, workspace string, opts RunO
 			}
 		}
 	}
-	var modelConfigID, agentConfigID, currentAgent string
+	var modelConfigID, agentConfigID, currentAgent, configModelVal, currentThoughtLevel string
 	for _, opt := range out.ConfigOptions {
 		id, cat, val := strings.TrimSpace(opt.ID), strings.ToLower(strings.TrimSpace(opt.Category)), strings.TrimSpace(opt.CurrentValue)
 		if id == "model" || cat == "model" {
-			zzSet(modelConfigID == "" && id != "", &modelConfigID, id)
-			zzSet(currentModel == "" && val != "", &currentModel, val)
+			if modelConfigID == "" && id != "" {
+				modelConfigID = id
+			}
+			if val != "" {
+				configModelVal = val
+			}
 			for _, o := range opt.Options {
 				if v := strings.TrimSpace(o.Value); v != "" {
 					if availModels == nil {
@@ -1826,11 +1956,25 @@ func (c *acpClient) openSession(ctx context.Context, workspace string, opts RunO
 				}
 			}
 		}
-		zzSet((id == "mode" || cat == "mode") && currentMode == "" && val != "", &currentMode, val)
-		if id == "agent" || cat == "agent" {
-			zzSet(agentConfigID == "" && id != "", &agentConfigID, id)
-			zzSet(currentAgent == "" && val != "", &currentAgent, val)
+		if id == "thought_level" || cat == "thought_level" {
+			if val != "" {
+				currentThoughtLevel = val
+			}
 		}
+		if (id == "mode" || cat == "mode") && currentMode == "" && val != "" {
+			currentMode = val
+		}
+		if id == "agent" || cat == "agent" {
+			if agentConfigID == "" && id != "" {
+				agentConfigID = id
+			}
+			if currentAgent == "" && val != "" {
+				currentAgent = val
+			}
+		}
+	}
+	if currentModel == "" && configModelVal != "" {
+		currentModel = resolveACPConfigModel("", configModelVal, currentThoughtLevel, availModels)
 	}
 	c.sessionID, c.availableModes = sid, modes
 	if currentMode != "" {
@@ -1841,6 +1985,9 @@ func (c *acpClient) openSession(ctx context.Context, workspace string, opts RunO
 	}
 	if currentModel != "" {
 		c.appliedModel = currentModel
+	}
+	if currentThoughtLevel != "" {
+		c.appliedThoughtLevel = currentThoughtLevel
 	}
 	c.advertisesModels = advertisesModels
 	if len(availModels) > 0 {
@@ -1918,8 +2065,10 @@ func (c *acpClient) runPromptWithSteer(ctx context.Context, promptBlocks []map[s
 	firstID := fmt.Sprintf("%d", id)
 	pending, latestID := map[string]bool{firstID: true}, firstID
 	var combined acpPromptResult
-	var settleTimer *time.Timer
-	var settleCh <-chan time.Time
+	var (
+		settleTimer *time.Timer
+		settleCh    <-chan time.Time
+	)
 	stopSettle := func() {
 		if settleTimer != nil {
 			if !settleTimer.Stop() {
@@ -1970,7 +2119,8 @@ func (c *acpClient) runPromptWithSteer(ctx context.Context, promptBlocks []map[s
 			}
 			return acpPromptResult{}, ctx.Err()
 		case <-settleCh:
-			settleTimer, settleCh = nil, nil
+			settleTimer = nil
+			settleCh = nil
 			canSettle := (!isV2 && len(pending) == 1) || (isV2 && len(pending) == 0 && (acc == nil || !acc.v2Settled))
 			if canSettle && c.activeReqs.Load() == 0 && acc.isSettledSilentReply() {
 				c.cancelAllPerms()
@@ -1996,7 +2146,8 @@ func (c *acpClient) runPromptWithSteer(ctx context.Context, promptBlocks []map[s
 				}
 				continue
 			}
-			steerBlocks, steerID := acpPromptBlocksWithAgentCaps(RunOptions{Prompt: req.Prompt, Attachments: req.Attachments}, caps, c.agentCaps), c.nextID.Add(1)
+			steerBlocks := acpPromptBlocksWithAgentCaps(RunOptions{Prompt: req.Prompt, Attachments: req.Attachments}, caps, c.agentCaps)
+			steerID := c.nextID.Add(1)
 			steerParams := map[string]any{"sessionId": c.sessionID, "prompt": steerBlocks}
 			if isV2 {
 				steerParams["idempotencyKey"] = newUUID()
@@ -2004,7 +2155,8 @@ func (c *acpClient) runPromptWithSteer(ctx context.Context, promptBlocks []map[s
 			sendErr := sendRPCRequest(c.lineProc, steerID, "session/prompt", steerParams)
 			if sendErr == nil {
 				sidStr := fmt.Sprintf("%d", steerID)
-				pending[sidStr], latestID = true, sidStr
+				pending[sidStr] = true
+				latestID = sidStr
 				if acc != nil {
 					acc.markBoundary()
 					if isV2 {

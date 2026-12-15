@@ -34,14 +34,19 @@ type lineProc struct {
 
 const maxLineProcBytes = 16 * 1024 * 1024
 
-var lineProcKillWait, lineProcPostEOFWait = 3 * time.Second, 5 * time.Second
+var (
+	lineProcKillWait    = 3 * time.Second
+	lineProcPostEOFWait = 5 * time.Second
+)
 
 func waitCmdBounded(cmd *exec.Cmd, timeout time.Duration) (error, bool) {
 	if cmd == nil {
 		return nil, true
 	}
 	waitCh := make(chan error, 1)
-	go func() { waitCh <- cmd.Wait() }()
+	go func() {
+		waitCh <- cmd.Wait()
+	}()
 	if timeout <= 0 {
 		return <-waitCh, true
 	}
@@ -58,7 +63,9 @@ func waitCmdBounded(cmd *exec.Cmd, timeout time.Duration) (error, bool) {
 var errLineTooLong = errors.New("stdout line exceeded maximum allowed length")
 
 func readBoundedLine(r *bufio.Reader, maxBytes int) ([]byte, error) {
-	zzSet(maxBytes <= 0, &maxBytes, maxLineProcBytes)
+	if maxBytes <= 0 {
+		maxBytes = maxLineProcBytes
+	}
 	var buf []byte
 	for {
 		frag, err := r.ReadSlice('\n')
@@ -94,21 +101,44 @@ func startLineProc(cmd *exec.Cmd) (*lineProc, error) {
 	return startLineProcWithLimit(cmd, maxLineProcBytes)
 }
 func startLineProcWithLimit(cmd *exec.Cmd, maxLineBytes int) (*lineProc, error) {
-	zzSet(maxLineBytes <= 0, &maxLineBytes, maxLineProcBytes)
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		return nil, err
+	if maxLineBytes <= 0 {
+		maxLineBytes = maxLineProcBytes
 	}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
+	var (
+		p      *lineProc
+		stdout io.ReadCloser
+		cur    = cmd
+	)
+	for attempt := 0; ; attempt++ {
+		stdin, err := cur.StdinPipe()
+		if err != nil {
+			return nil, err
+		}
+		stdout, err = cur.StdoutPipe()
+		if err != nil {
+			_ = stdin.Close()
+			return nil, err
+		}
+		p = &lineProc{cmd: cur, stdin: stdin, lines: make(chan []byte, 1024), done: make(chan struct{}), stop: make(chan struct{}), stderr: &tailWriter{}}
+		cur.Stderr = p.stderr
+		configureProcessGroup(cur)
+		err = cur.Start()
+		if err == nil {
+			break
+		}
 		_ = stdin.Close()
-		return nil, err
-	}
-	p := &lineProc{cmd: cmd, stdin: stdin, lines: make(chan []byte, 1024), done: make(chan struct{}), stop: make(chan struct{}), stderr: &tailWriter{}}
-	cmd.Stderr = p.stderr
-	configureProcessGroup(cmd)
-	if err := cmd.Start(); err != nil {
-		return nil, fmt.Errorf("start %s: %w", cmd.Path, err)
+		_ = stdout.Close()
+		if isTextFileBusy(err) && attempt < 5 {
+			time.Sleep(time.Duration(10*(1<<attempt)) * time.Millisecond)
+			var args []string
+			if len(cur.Args) > 1 {
+				args = append([]string(nil), cur.Args[1:]...)
+			}
+			next := exec.Command(cur.Path, args...)
+			next.Dir, next.Env, cur = cur.Dir, cur.Env, next
+			continue
+		}
+		return nil, fmt.Errorf("start %s: %w", cur.Path, err)
 	}
 	go func() {
 		r := bufio.NewReaderSize(stdout, 64*1024)
@@ -146,7 +176,9 @@ func startLineProcWithLimit(cmd *exec.Cmd, maxLineBytes int) (*lineProc, error) 
 		wasKilled := p.killed
 		p.killMu.Unlock()
 		waitBudget := lineProcPostEOFWait
-		zzSet(wasKilled, &waitBudget, lineProcKillWait)
+		if wasKilled {
+			waitBudget = lineProcKillWait
+		}
 		waitErr, reaped := waitCmdBounded(cmd, waitBudget)
 		if !reaped {
 			if !wasKilled && cmd.Process != nil {
@@ -364,7 +396,9 @@ func upsertMCPConfigWithTimeout(path string, opts RunOptions, timeoutSeconds int
 		_ = json.Unmarshal(raw, &doc)
 	}
 	servers, _ := doc["mcpServers"].(map[string]any)
-	zzSet(servers == nil, &servers, map[string]any{})
+	if servers == nil {
+		servers = map[string]any{}
+	}
 	delete(servers, config.LegacyMCPServerName)
 	server := map[string]any{"command": opts.MCPCommand[0], "args": opts.MCPCommand[1:]}
 	if len(opts.MCPEnv) > 0 {
@@ -394,7 +428,10 @@ func upsertMCPConfigWithTimeout(path string, opts RunOptions, timeoutSeconds int
 	return os.Rename(tmp, path)
 }
 
-const defaultProcIdleTTL, defaultProcReapInterval = 0, 5 * time.Minute
+const (
+	defaultProcIdleTTL      = 0
+	defaultProcReapInterval = 5 * time.Minute
+)
 
 func configuredProcIdleTTL() time.Duration {
 	if raw := config.LookupEnv("PEBBLE_HARNESS_IDLE_MINUTES", "BOT_HUB_HARNESS_IDLE_MINUTES"); raw != "" {

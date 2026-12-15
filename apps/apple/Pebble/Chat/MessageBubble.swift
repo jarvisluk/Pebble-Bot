@@ -73,11 +73,11 @@ struct MessageBubble: View {
                 }.padding(.trailing, 4).frame(maxWidth: .infinity, alignment: .trailing)
             }
         case "assistant":
-            let clock = formatClockTime(msg.createdAt); let toolCalls = countToolCalls(msg.tools); let dur = formatDurationMs(msg.durationMs)
+            let clock = formatClockTime(msg.createdAt); let toolCalls = countToolCalls(msg.tools); let dur = formatDurationMs(msg.durationMs); let tps = formatTokenSpeed(outputTokens: msg.outputTokens, durationMs: msg.durationMs)
             let contextMeta = hub.showContextStatsInChat(for: botId)
                 ? formatAssistantContextFooter(msg: msg, hub: hub)
                 : nil
-            let meta = [clock.isEmpty ? nil : clock, toolCalls > 0 ? hub.t("msgToolCalls", ["count": "\(toolCalls)"]) : nil, dur.isEmpty ? nil : hub.t("msgDuration", ["dur": dur]), contextMeta, (msg.costUsd ?? 0) > 0 ? String(format: "$%.4f", msg.costUsd!) : nil].compactMap { $0 }; let actions = makeActionCallbacks()
+            let meta = [clock.isEmpty ? nil : clock, toolCalls > 0 ? hub.t("msgToolCalls", ["count": "\(toolCalls)"]) : nil, dur.isEmpty ? nil : hub.t("msgDuration", ["dur": dur]), tps.isEmpty ? nil : hub.t("msgTps", ["tps": tps]), contextMeta, (msg.costUsd ?? 0) > 0 ? String(format: "$%.4f", msg.costUsd!) : nil].compactMap { $0 }; let actions = makeActionCallbacks()
             ChatBubbleSurface(alignment: .leading, inSidebar: inSidebar, fill: inSidebar ? p.s1 : p.card, cornerRadius: radius, hPad: hPad, vPad: vPad) {
                 VStack(alignment: .leading, spacing: 6) {
                     if let from = msg.from, from.hasPrefix("routine:") { Text(hub.t("routineReceiptFrom", ["name": String(from.dropFirst(8))])).font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(p.accent) }
@@ -160,11 +160,11 @@ struct AgentReplyBubble: View {
         let semantic = formatToolSummary(msg.tools) { k, vars in hub.t(k, vars) }; let toolCalls = countToolCalls(msg.tools); let dur = (msg.durationMs ?? 0) >= 1000 ? formatDurationMs(msg.durationMs) : ""; let parts: [String] = [semantic.isEmpty && toolCalls > 0 ? hub.t("msgToolCalls", ["count": "\(toolCalls)"]) : nil, dur.isEmpty ? nil : dur].compactMap { $0 }; return parts.joined(separator: " · ")
     }
     private var footerMeta: [String] {
-        let clock = formatClockTime(msg.createdAt)
+        let clock = formatClockTime(msg.createdAt); let tps = formatTokenSpeed(outputTokens: msg.outputTokens, durationMs: msg.durationMs)
         let contextMeta = hub.showContextStatsInChat(for: botId)
             ? formatAssistantContextFooter(msg: msg, hub: hub)
             : nil
-        return [clock.isEmpty ? nil : clock, contextMeta].compactMap { $0 }
+        return [clock.isEmpty ? nil : clock, tps.isEmpty ? nil : hub.t("msgTps", ["tps": tps]), contextMeta].compactMap { $0 }
     }
     var body: some View {
         let label = pillLabel; let meta = pillMeta; let accessibilityTitle = meta.isEmpty ? label : "\(label), \(meta)"

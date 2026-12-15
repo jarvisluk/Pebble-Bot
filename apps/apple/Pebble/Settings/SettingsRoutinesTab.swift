@@ -1,7 +1,6 @@
 import SwiftUI; private enum RoutineStatusFilter: String, CaseIterable, Hashable { case all; case enabled; case error; case disabled }
 private struct RoutineEditTarget: Identifiable {
-    let botId: String
-    let routine: RoutineItem?
+    let botId: String; let routine: RoutineItem?
     let allowBotSelection: Bool; var id: String { if let routine { return "edit-\(botId)-\(routine.id)" }; return "create-\(botId)-\(allowBotSelection)" }
 }
 private struct RoutineHistoryTarget: Identifiable {
@@ -11,9 +10,7 @@ private struct BotRoutineEntry: Identifiable {
     let botId: String; let botName: String; let routine: RoutineItem; var id: String { "\(botId)/\(routine.id)" }
 }
 private struct BotRoutineGroup: Identifiable {
-    let botId: String; let botName: String; let botIndex: Int
-    let avatar: String?
-    let color: String?
+    let botId: String; let botName: String; let botIndex: Int; let avatar: String?; let color: String?
     let items: [RoutineItem]; var id: String { botId }
 }
 struct SettingsRoutinesTab: View {

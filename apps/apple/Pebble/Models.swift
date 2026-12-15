@@ -11,9 +11,7 @@ struct SessionContextConfig: Codable, Equatable, Hashable {
     var autoRotate: Bool?; var warmBloatRotate: Bool?; var recentMessages: Int?; var minRotateTokens: Int?; var seedMaxChars: Int?; var fallbackTtlSec: Int?; var harnessDefaultTtlSec: [String: Int]?; var showContextStats: Bool?; var contextWindowTokens: Int?; var autoCompact: Bool?; var autoCompactThresholdPct: Int?; var autoCompactHarnesses: [String]?
     var hasAnyField: Bool { autoRotate != nil || warmBloatRotate != nil || recentMessages != nil || minRotateTokens != nil || seedMaxChars != nil || fallbackTtlSec != nil || harnessDefaultTtlSec != nil || showContextStats != nil || contextWindowTokens != nil || autoCompact != nil || autoCompactThresholdPct != nil || autoCompactHarnesses != nil }
 }
-struct SessionRecord: Codable, Hashable {
-    var sessionId: String?; var turnCount: Int?; var totalCostUsd: Double?; var lastCacheReadTokens: Int?; var lastCacheWriteTokens: Int?; var lastContextTokens: Int?; var lastContextWindowTokens: Int?; var contextWindowTokens: Int?; var lastCacheTouchAt: String?; var effectiveTtlSec: Int?; var effectiveTtlSource: String?; var provider: String?
-}
+struct SessionRecord: Codable, Hashable { var sessionId: String?; var turnCount: Int?; var totalCostUsd: Double?; var lastCacheReadTokens: Int?; var lastCacheWriteTokens: Int?; var lastContextTokens: Int?; var lastContextWindowTokens: Int?; var contextWindowTokens: Int?; var lastCacheTouchAt: String?; var effectiveTtlSec: Int?; var effectiveTtlSource: String?; var provider: String? }
 struct ContextRotationRecord: Codable, Equatable, Hashable, Identifiable {
     var id: String; var botId: String; var oldSessionId: String?; var newSessionId: String?; var harness: String?; var provider: String?; var model: String?; var reason: String; var ttlSource: String?; var idleSec: Int; var effectiveTtlSec: Int; var hitProb: Double; var prevContextTokens: Int; var seedMessages: Int; var seedChars: Int; var memorySnapshotChars: Int; var estSeedTokens: Int; var actualFirstTurnContextTokens: Int; var savedTokens: Int
     var warmHit: Bool?; var recalledAfter: Bool; var createdAt: String; var completedAt: String?
@@ -53,8 +51,7 @@ struct ContextRotationDiagnostic: Codable, Equatable, Hashable, Identifiable {
     init(from decoder: Decoder) throws { let c = try decoder.container(keyedBy: CodingKeys.self); code = (try? c.decodeIfPresent(String.self, forKey: .code)) ?? ""; severity = (try? c.decodeIfPresent(String.self, forKey: .severity)) ?? "info"; count = (try? c.decodeIfPresent(Int.self, forKey: .count)) ?? 0; rate = (try? c.decodeIfPresent(Double.self, forKey: .rate)) ?? 0; tokens = (try? c.decodeIfPresent(Int.self, forKey: .tokens)) ?? 0 }
 }
 struct ContextStatsSummary: Codable, Equatable {
-    var days: Int; var botId: String?
-    var totalCacheHitRate: Double; var cacheHitCount: Int; var cacheEvalCount: Int; var rotationCount: Int; var completedRotationCount: Int; var avgFirstTurnContextTokens: Int; var totalSavedTokens: Int; var platformPromptChars: Int; var platformPromptEstTokens: Int; var harnessEvaluations: [HarnessCacheEval]; var effectiveSavingsRatio: Double; var missedColdTurns: Int; var missedColdTokens: Int; var prematureRotationCount: Int; var warmActionCount: Int; var warmTooLateCount: Int; var warmHitRate: Double; var postRotationRecallCount: Int; var postRotationRecallRate: Double; var negativeSavingsCount: Int; var diagnostics: [ContextRotationDiagnostic]; var recentRotations: [ContextRotationRecord]
+    var days: Int; var botId: String?; var totalCacheHitRate: Double; var cacheHitCount: Int; var cacheEvalCount: Int; var rotationCount: Int; var completedRotationCount: Int; var avgFirstTurnContextTokens: Int; var totalSavedTokens: Int; var platformPromptChars: Int; var platformPromptEstTokens: Int; var harnessEvaluations: [HarnessCacheEval]; var effectiveSavingsRatio: Double; var missedColdTurns: Int; var missedColdTokens: Int; var prematureRotationCount: Int; var warmActionCount: Int; var warmTooLateCount: Int; var warmHitRate: Double; var postRotationRecallCount: Int; var postRotationRecallRate: Double; var negativeSavingsCount: Int; var diagnostics: [ContextRotationDiagnostic]; var recentRotations: [ContextRotationRecord]
     init(days: Int = 30, botId: String? = nil, totalCacheHitRate: Double = 0, cacheHitCount: Int = 0, cacheEvalCount: Int = 0, rotationCount: Int = 0, completedRotationCount: Int = 0, avgFirstTurnContextTokens: Int = 0, totalSavedTokens: Int = 0, platformPromptChars: Int = 0, platformPromptEstTokens: Int = 0, harnessEvaluations: [HarnessCacheEval] = [], effectiveSavingsRatio: Double = 0, missedColdTurns: Int = 0, missedColdTokens: Int = 0, prematureRotationCount: Int = 0, warmActionCount: Int = 0, warmTooLateCount: Int = 0, warmHitRate: Double = 0, postRotationRecallCount: Int = 0, postRotationRecallRate: Double = 0, negativeSavingsCount: Int = 0, diagnostics: [ContextRotationDiagnostic] = [], recentRotations: [ContextRotationRecord] = []) {
         self.days = days; self.botId = botId; self.totalCacheHitRate = totalCacheHitRate; self.cacheHitCount = cacheHitCount; self.cacheEvalCount = cacheEvalCount; self.rotationCount = rotationCount; self.completedRotationCount = completedRotationCount; self.avgFirstTurnContextTokens = avgFirstTurnContextTokens; self.totalSavedTokens = totalSavedTokens; self.platformPromptChars = platformPromptChars; self.platformPromptEstTokens = platformPromptEstTokens; self.harnessEvaluations = harnessEvaluations; self.effectiveSavingsRatio = effectiveSavingsRatio; self.missedColdTurns = missedColdTurns; self.missedColdTokens = missedColdTokens; self.prematureRotationCount = prematureRotationCount; self.warmActionCount = warmActionCount; self.warmTooLateCount = warmTooLateCount; self.warmHitRate = warmHitRate; self.postRotationRecallCount = postRotationRecallCount; self.postRotationRecallRate = postRotationRecallRate
         self.negativeSavingsCount = negativeSavingsCount; self.diagnostics = diagnostics; self.recentRotations = recentRotations
@@ -155,22 +152,14 @@ struct MessageMedia: Codable, Identifiable, Hashable {
     var isImage: Bool { if kind == "image" { return true }; if kind == "file" { return false }; return mimeType?.hasPrefix("image/") ?? false }
     func thumbURL(_ size: Int = 480) -> String { guard url.hasPrefix("/api/media/") else { return url }; let sep = url.contains("?") ? "&" : "?"; return "\(url)\(sep)thumb=\(size)" }
 }
-struct ChatCardField: Codable, Hashable {
-    var label: String; var value: String; var mono: Bool?
-}
-struct ChatCardOption: Codable, Identifiable, Hashable {
-    var id: String; var label: String; var description: String?; var badge: String?
-}
-struct ChatCardChoice: Codable, Hashable {
-    var value: String; var labelKey: String?; var label: String?
-}
+struct ChatCardField: Codable, Hashable { var label: String; var value: String; var mono: Bool? }
+struct ChatCardOption: Codable, Identifiable, Hashable { var id: String; var label: String; var description: String?; var badge: String? }
+struct ChatCardChoice: Codable, Hashable { var value: String; var labelKey: String?; var label: String? }
 struct ChatCardSetting: Codable, Hashable, Identifiable {
     var key: String; var target: String?; var control: String?; var labelKey: String?; var label: String?; var harnessKey: String?; var harness: String?; var allowEmpty: Bool?; var min: Int?; var max: Int?; var unit: String?; var choices: [ChatCardChoice]?; var value: JSONValue?; var applied: JSONValue?
     var slotKey: String { let t = (target ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let k = key.trimmingCharacters(in: .whitespacesAndNewlines); return t.isEmpty ? k : "\(t)::\(k)" }; var id: String { slotKey }
 }
-struct ChatCardAction: Codable, Identifiable, Hashable {
-    var id: String; var label: String; var style: String?; var kind: String?
-}
+struct ChatCardAction: Codable, Identifiable, Hashable { var id: String; var label: String; var style: String?; var kind: String? }
 struct ChatCard: Codable, Identifiable, Hashable {
     var id: String; var kind: String?; var badge: String?; var title: String; var description: String?; var fields: [ChatCardField]?; var settings: [ChatCardSetting]?; var options: [ChatCardOption]?; var selectedOption: String?; var actions: [ChatCardAction]?; var status: String; var resolvedActionId: String?; var resolvedLabel: String?; var resultSummary: String?; var errorText: String?; var resolvedAt: String?; var wakeOnResolve: Bool?
     var continuePrompt: String?
@@ -183,7 +172,9 @@ struct MessageReplyTo: Codable, Hashable {
 struct ChatMessage: Codable, Identifiable, Hashable {
     var id: String; var botId: String?; var sessionId: String?; var turn: Int?; var role: String; var from: String?; var to: String?; var text: String?; var media: [MessageMedia]?; var stage: StageRef?
     var card: ChatCard? = nil; var replyTo: MessageReplyTo? = nil
-    var createdAt: String?; var tools: [String]?; var durationMs: Double?; var costUsd: Double?; var contextTokens: Int?; var cacheReadTokens: Int?; var cacheWriteTokens: Int?; var cacheHitRate: Double?; var rotation: ContextRotationRecord?
+    var createdAt: String?; var tools: [String]?; var durationMs: Double?; var costUsd: Double?
+    var outputTokens: Int? = nil
+    var contextTokens: Int?; var cacheReadTokens: Int?; var cacheWriteTokens: Int?; var cacheHitRate: Double?; var rotation: ContextRotationRecord?
     var steered: Bool? = nil; var botReadAt: String? = nil; var originHost: String? = nil; var body: String { text ?? "" }
 }
 struct MemoryItem: Codable, Identifiable, Hashable {
@@ -193,25 +184,15 @@ struct MemoryItem: Codable, Identifiable, Hashable {
     var displayBody: String { let t = (text ?? "").trimmingCharacters(in: .whitespacesAndNewlines); if !t.isEmpty { return t }; return (snippet ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
     var visibleTags: [String] { (tags ?? []).filter { !$0.isEmpty && !$0.hasPrefix("bot:") } }
 }
-struct MemoryMagpieStatus: Codable, Hashable {
-    var installed: Bool?; var hasLegacyItems: Bool?; var legacyCount: Int?; var injectedHarnesses: [String]?
-}
-struct MemoryCounts: Codable, Hashable {
-    var active: Int?; var candidate: Int?; var superseded: Int?; var archived: Int?
-}
+struct MemoryMagpieStatus: Codable, Hashable { var installed: Bool?; var hasLegacyItems: Bool?; var legacyCount: Int?; var injectedHarnesses: [String]? }
+struct MemoryCounts: Codable, Hashable { var active: Int?; var candidate: Int?; var superseded: Int?; var archived: Int? }
 struct LocalEmbedModelInfo: Codable, Identifiable, Equatable, Hashable {
     var id: String; var name: String?; var filename: String?; var sizeBytes: Int64?; var dims: Int?; var contextLen: Int?; var recommended: Bool?; var installed: Bool?; var active: Bool?
     var displayName: String { let n = (name ?? "").trimmingCharacters(in: .whitespacesAndNewlines); return n.isEmpty ? id : n }
 }
-struct LocalEmbedInstallState: Codable, Equatable, Hashable {
-    var active: Bool?; var modelId: String?; var stage: String?; var bytesDone: Int64?; var bytesTotal: Int64?; var error: String?
-}
-struct LocalEmbedStatus: Codable, Equatable, Hashable {
-    var supported: Bool?; var platform: String?; var runtimeTag: String?; var runtimeInstalled: Bool?; var runtimeBytes: Int64?; var running: Bool?; var runningModel: String?; var idleTimeoutSec: Int?; var install: LocalEmbedInstallState?; var models: [LocalEmbedModelInfo]?
-}
-struct LocalEmbedActionResp: Codable {
-    var ok: Bool?; var cancelled: Bool?; var stopped: Bool?; var status: LocalEmbedStatus?; var error: String?
-}
+struct LocalEmbedInstallState: Codable, Equatable, Hashable { var active: Bool?; var modelId: String?; var stage: String?; var bytesDone: Int64?; var bytesTotal: Int64?; var error: String? }
+struct LocalEmbedStatus: Codable, Equatable, Hashable { var supported: Bool?; var platform: String?; var runtimeTag: String?; var runtimeInstalled: Bool?; var runtimeBytes: Int64?; var running: Bool?; var runningModel: String?; var idleTimeoutSec: Int?; var install: LocalEmbedInstallState?; var models: [LocalEmbedModelInfo]? }
+struct LocalEmbedActionResp: Codable { var ok: Bool?; var cancelled: Bool?; var stopped: Bool?; var status: LocalEmbedStatus?; var error: String? }
 struct MeshEmbedPeerInfo: Codable, Hashable, Identifiable {
     var peerId: String; var name: String; var isLocal: Bool?; var warm: Bool?; var models: [String]?
     var id: String { peerId }
@@ -230,38 +211,20 @@ struct MemorySemanticStatus: Codable, Hashable {
     }
     func installedDeviceLabels(forModel modelId: String, localReady: Bool, thisDeviceLabel: String) -> [String] { var out: [String] = []; if localReady && !thisDeviceLabel.isEmpty { out.append(thisDeviceLabel) }; for peer in remotePeers(forModel: modelId) { let label = (peer.name.isEmpty ? peer.peerId : peer.name).trimmingCharacters(in: .whitespacesAndNewlines); if !label.isEmpty && !out.contains(label) { out.append(label) } }; return out }
 }
-struct MemoryList: Codable {
-    var backend: String?; var installed: Bool?; var available: Bool?; var error: String?; var magpie: MemoryMagpieStatus?; var semantic: MemorySemanticStatus?; var counts: MemoryCounts?; var items: [MemoryItem]?
-}
-struct MemoryIndexDoc: Codable, Hashable {
-    var ok: Bool?; var path: String?; var content: String?; var lines: Int?; var maxLines: Int?
-}
-struct MemoryDreamConfig: Codable, Equatable, Hashable {
-    var enabled: Bool?; var dailyAt: String?; var model: String?; var minNewMessages: Int?
-}
-struct MemoryEmbeddingConfig: Codable, Equatable, Hashable {
-    var enabled: Bool?; var provider: String?; var localModel: String?; var idleTimeoutSec: Int?; var mirrorUrl: String?; var baseUrl: String?; var apiKey: String?; var hasApiKey: Bool?; var apiKeyEnvRef: String?; var model: String?
-}
-struct MemoryConfig: Codable, Equatable, Hashable {
-    var enabled: Bool?; var coexistence: String?; var snapshotMaxChars: Int?; var disableClaudeAutoMemory: Bool?; var dream: MemoryDreamConfig?; var embedding: MemoryEmbeddingConfig?
-}
+struct MemoryList: Codable { var backend: String?; var installed: Bool?; var available: Bool?; var error: String?; var magpie: MemoryMagpieStatus?; var semantic: MemorySemanticStatus?; var counts: MemoryCounts?; var items: [MemoryItem]? }
+struct MemoryIndexDoc: Codable, Hashable { var ok: Bool?; var path: String?; var content: String?; var lines: Int?; var maxLines: Int? }
+struct MemoryDreamConfig: Codable, Equatable, Hashable { var enabled: Bool?; var dailyAt: String?; var model: String?; var minNewMessages: Int? }
+struct MemoryEmbeddingConfig: Codable, Equatable, Hashable { var enabled: Bool?; var provider: String?; var localModel: String?; var idleTimeoutSec: Int?; var mirrorUrl: String?; var baseUrl: String?; var apiKey: String?; var hasApiKey: Bool?; var apiKeyEnvRef: String?; var model: String? }
+struct MemoryConfig: Codable, Equatable, Hashable { var enabled: Bool?; var coexistence: String?; var snapshotMaxChars: Int?; var disableClaudeAutoMemory: Bool?; var dream: MemoryDreamConfig?; var embedding: MemoryEmbeddingConfig? }
 struct MemoryDreamRecord: Codable, Identifiable, Hashable {
     var botId: String?; var date: String?; var path: String?; var summary: String?; var updatedAt: String?
     var id: String { "\(botId ?? "global")|\(date ?? "")|\(path ?? "")|\(updatedAt ?? "")" }
     enum CodingKeys: String, CodingKey { case botId, date, path, summary, updatedAt }
 }
-struct MemoryStatusResp: Codable {
-    var backend: String?; var config: MemoryConfig?; var docCount: Int?; var chunkCount: Int?; var counts: MemoryCounts?; var semantic: MemorySemanticStatus?; var localEmbed: LocalEmbedStatus?; var magpie: MemoryMagpieStatus?; var recentDreams: [MemoryDreamRecord]?
-}
-struct MemoryDreamResp: Codable {
-    var ok: Bool?; var botId: String?; var path: String?; var summary: String?; var error: String?
-}
-struct MemoryReindexResp: Codable {
-    var ok: Bool?; var docsIndexed: Int?; var chunksIndexed: Int?; var docCount: Int?; var chunkCount: Int?; var error: String?
-}
-struct MemoryImportResp: Codable {
-    var ok: Bool?; var imported: Int?; var skipped: Int?; var total: Int?; var error: String?
-}
+struct MemoryStatusResp: Codable { var backend: String?; var config: MemoryConfig?; var docCount: Int?; var chunkCount: Int?; var counts: MemoryCounts?; var semantic: MemorySemanticStatus?; var localEmbed: LocalEmbedStatus?; var magpie: MemoryMagpieStatus?; var recentDreams: [MemoryDreamRecord]? }
+struct MemoryDreamResp: Codable { var ok: Bool?; var botId: String?; var path: String?; var summary: String?; var error: String? }
+struct MemoryReindexResp: Codable { var ok: Bool?; var docsIndexed: Int?; var chunksIndexed: Int?; var docCount: Int?; var chunkCount: Int?; var error: String? }
+struct MemoryImportResp: Codable { var ok: Bool?; var imported: Int?; var skipped: Int?; var total: Int?; var error: String? }
 enum PermissionModes {
     static let canonical: [String] = ["auto", "ask", "plan"]
     static func normalize(_ raw: String?) -> String { let cur = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased(); switch cur { case "auto", "ask", "plan": return cur; case "edit": return "ask"; default: return "" } }
@@ -271,33 +234,21 @@ struct PermissionCapabilities: Codable, Hashable {
     var modes: [String]?; var interactiveApproval: Bool?; var supportsAllowAlways: Bool?
     var supportsNativeSandbox: Bool? = nil
 }
-struct HarnessInstallInfo: Codable, Hashable {
-    var command: String?; var url: String?
-}
-struct HarnessPeerRef: Codable, Identifiable, Hashable {
-    var id: String; var name: String; var isSelf: Bool?; var online: Bool
-}
+struct HarnessInstallInfo: Codable, Hashable { var command: String?; var url: String? }
+struct HarnessPeerRef: Codable, Identifiable, Hashable { var id: String; var name: String; var isSelf: Bool?; var online: Bool }
 struct HarnessInfo: Codable, Identifiable, Hashable {
     var id: String; var label: String?; var defaultModel: String?; var installed: Bool?; var binaryPath: String?; var authStatus: String?; var authDetail: String?; var requiresLogin: Bool?; var canAutoInstall: Bool?; var category: String?; var summary: String?; var supportsCompact: Bool?; var install: HarnessInstallInfo?; var permissions: PermissionCapabilities?
     var permissionCapabilities: PermissionCapabilities? = nil; var meshReadyPeers: [HarnessPeerRef]? = nil; var meshInstalledPeers: [HarnessPeerRef]? = nil; var title: String { (label ?? "").isEmpty ? id : label! }; var isAvailableInMesh: Bool { installed == true || !(meshInstalledPeers ?? []).isEmpty }; var supportedModes: [String] { PermissionModes.sanitizeList(permissions?.modes ?? permissionCapabilities?.modes) }; var supportsNativeSandbox: Bool { (permissions?.supportsNativeSandbox ?? permissionCapabilities?.supportsNativeSandbox) == true }
 }
-struct PeerHarnessesResponse: Codable {
-    var peerId: String?; var harnesses: [HarnessInfo]?
-}
+struct PeerHarnessesResponse: Codable { var peerId: String?; var harnesses: [HarnessInfo]? }
 struct PeerHarnessInstallResult: Codable, Identifiable {
     var peerId: String; var peerName: String; var isSelf: Bool?; var online: Bool; var state: String; var error: String?; var logs: [String]?
     var id: String { peerId }
 }
 struct BatchHarnessInstallStatus: Codable { var target: String; var results: [PeerHarnessInstallResult] }
-struct SetupTaskStatus: Codable {
-    var target: String; var kind: String; var state: String; var logs: [String]?; var error: String?; var loginUrl: String?; var authStatus: String?; var authDetail: String?
-}
-struct MeshReadyHarnessSummary: Codable, Equatable, Identifiable {
-    var id: String; var label: String; var peers: [HarnessPeerRef]?
-}
-struct OnboardingInfo: Codable {
-    var completed: Bool?; var needsSetup: Bool?; var meshInitialized: Bool?; var localSetupCompleted: Bool?; var needsLocalSetup: Bool?; var installedHarnesses: [String]?; var meshReadyHarnesses: [MeshReadyHarnessSummary]?; var recommendedTier: String?; var deviceName: String?; var priorityTier: String?; var meshId: String?
-}
+struct SetupTaskStatus: Codable { var target: String; var kind: String; var state: String; var logs: [String]?; var error: String?; var loginUrl: String?; var authStatus: String?; var authDetail: String? }
+struct MeshReadyHarnessSummary: Codable, Equatable, Identifiable { var id: String; var label: String; var peers: [HarnessPeerRef]? }
+struct OnboardingInfo: Codable { var completed: Bool?; var needsSetup: Bool?; var meshInitialized: Bool?; var localSetupCompleted: Bool?; var needsLocalSetup: Bool?; var installedHarnesses: [String]?; var meshReadyHarnesses: [MeshReadyHarnessSummary]?; var recommendedTier: String?; var deviceName: String?; var priorityTier: String?; var meshId: String? }
 enum NodePriorityTiers {
     static let ordered: [String] = ["primary", "standard", "on_demand", "client_only"]
     static func normalize(_ raw: String?) -> String { let cur = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased(); switch cur { case "primary", "standard", "on_demand", "client_only": return cur; default: return "standard" } }
@@ -312,18 +263,10 @@ struct MeshStatus: Codable, Equatable, Hashable {
     init(from decoder: Decoder) throws { let c = try decoder.container(keyedBy: CodingKeys.self); enabled = (try? c.decodeIfPresent(Bool.self, forKey: .enabled)) ?? false; peerId = (try? c.decodeIfPresent(String.self, forKey: .peerId)) ?? ""; listenAddrs = (try? c.decodeIfPresent([String].self, forKey: .listenAddrs)) ?? []; relayAddr = try? c.decodeIfPresent(String.self, forKey: .relayAddr); connectedPeers = (try? c.decodeIfPresent([String].self, forKey: .connectedPeers)) ?? []; eventLogCount = (try? c.decodeIfPresent(Int64.self, forKey: .eventLogCount)) ?? 0; error = try? c.decodeIfPresent(String.self, forKey: .error) }
 }
 struct DesktopSharingSettings: Codable, Equatable, Hashable { var allowPeerView: Bool; var allowPeerControl: Bool }
-struct TrashedBotSummary: Codable, Identifiable, Hashable {
-    var id: String; var name: String; var tag: String?; var description: String?; var avatar: String?; var color: String?; var harness: String?; var model: String?; var workspace: String?; var privateSessions: Bool?; var deletedAt: String; var expiresAt: String; var deletedBy: String?; var remainingSec: Int
-}
-struct TrashedBotsResp: Codable {
-    var bots: [TrashedBotSummary]?; var retentionDays: Int?
-}
-struct BackgroundModelConfig: Codable, Equatable {
-    var provider: String?; var harness: String?; var model: String?; var baseUrl: String?; var hasApiKey: Bool?; var apiKeyEnvRef: String?; var configured: Bool?; var effectiveLabel: String?; var legacyDreamModel: String?
-}
-struct BackgroundModelTestResp: Codable {
-    var ok: Bool; var provider: String?; var harness: String?; var model: String?; var reply: String?; var latencyMs: Int?; var error: String?
-}
+struct TrashedBotSummary: Codable, Identifiable, Hashable { var id: String; var name: String; var tag: String?; var description: String?; var avatar: String?; var color: String?; var harness: String?; var model: String?; var workspace: String?; var privateSessions: Bool?; var deletedAt: String; var expiresAt: String; var deletedBy: String?; var remainingSec: Int }
+struct TrashedBotsResp: Codable { var bots: [TrashedBotSummary]?; var retentionDays: Int? }
+struct BackgroundModelConfig: Codable, Equatable { var provider: String?; var harness: String?; var model: String?; var baseUrl: String?; var hasApiKey: Bool?; var apiKeyEnvRef: String?; var configured: Bool?; var effectiveLabel: String?; var legacyDreamModel: String? }
+struct BackgroundModelTestResp: Codable { var ok: Bool; var provider: String?; var harness: String?; var model: String?; var reply: String?; var latencyMs: Int?; var error: String? }
 struct SettingsData: Codable {
     var primaryBotId: String?
     var pinnedBots: [String]? = nil; var pinnedBotsUpdatedAt: String? = nil
@@ -332,37 +275,23 @@ struct SettingsData: Codable {
     var defaultHarness: String?; var defaultPermissionMode: String?; var defaultRunningSendMode: String?; var defaultModel: String?; var defaultModels: [String: String]?; var sharedUserMd: String?; var harnesses: [HarnessInfo]?; var memory: MemoryConfig?; var sessionContext: SessionContextConfig?
     var node: NodeSettingsSnapshot? = nil; var desktop: DesktopSharingSettings? = nil; var intranet: IntranetSettingsSnapshot? = nil; var mesh: MeshStatus? = nil
 }
-struct TailcatStatus: Codable {
-    var state: String?; var link: String?; var error: String?; var hasToken: Bool?; var tokenEnvRef: String?; var apiToken: String?
-}
-struct TailscalePeer: Codable, Identifiable, Hashable {
-    var id: String; var hostname: String; var dnsName: String?; var ip: String?; var os: String?; var address: String; var online: Bool; var isBotHub: Bool
-}
-struct MobileTailscaleStatus: Codable {
-    var state: String; var authUrl: String?; var hostname: String?; var dnsName: String?; var ip: String?; var tailnet: String?; var link: String?; var error: String?; var peers: [TailscalePeer]?
-}
-struct HostTailscaleStatus: Codable {
-    var enabled: Bool?; var state: String?; var authUrl: String?; var hostname: String?; var dnsName: String?; var ip: String?; var tailnet: String?; var link: String?; var controlUrl: String?; var error: String?; var hasToken: Bool?; var tokenEnvRef: String?; var apiToken: String?; var authKeyEnvRef: String?
-}
+struct TailcatStatus: Codable { var state: String?; var link: String?; var error: String?; var hasToken: Bool?; var tokenEnvRef: String?; var apiToken: String? }
+struct TailscalePeer: Codable, Identifiable, Hashable { var id: String; var hostname: String; var dnsName: String?; var ip: String?; var os: String?; var address: String; var online: Bool; var isBotHub: Bool }
+struct MobileTailscaleStatus: Codable { var state: String; var authUrl: String?; var hostname: String?; var dnsName: String?; var ip: String?; var tailnet: String?; var link: String?; var error: String?; var peers: [TailscalePeer]? }
+struct HostTailscaleStatus: Codable { var enabled: Bool?; var state: String?; var authUrl: String?; var hostname: String?; var dnsName: String?; var ip: String?; var tailnet: String?; var link: String?; var controlUrl: String?; var error: String?; var hasToken: Bool?; var tokenEnvRef: String?; var apiToken: String?; var authKeyEnvRef: String? }
 struct NodeHarnessInfo: Codable, Hashable, Identifiable {
     var kind: String; var label: String?; var installed: Bool?; var authStatus: String?; var authDetail: String?; var permissionCapabilities: PermissionCapabilities?
     var id: String { kind }; var title: String { (label ?? "").isEmpty ? kind : label! }
 }
-struct NodeWorkspace: Codable, Hashable, Identifiable {
-    var id: String; var name: String; var path: String; var isGit: Bool?; var defaultBranch: String?; var projectId: String?; var syncEnabled: Bool?; var autoFastForward: String?; var shadowWip: Bool?; var rootCommit: String?; var canonicalOrigin: String?
-}
+struct NodeWorkspace: Codable, Hashable, Identifiable { var id: String; var name: String; var path: String; var isGit: Bool?; var defaultBranch: String?; var projectId: String?; var syncEnabled: Bool?; var autoFastForward: String?; var shadowWip: Bool?; var rootCommit: String?; var canonicalOrigin: String? }
 struct NodeInfo: Codable, Identifiable, Hashable {
     var id: String; var name: String?; var os: String?; var arch: String?; var hostname: String?; var homeDir: String?; var permissions: [String]?; var protocolVersion: Int?; var capabilities: [String]?; var version: String?
     var installKind: String? = nil; var selfUpdateSupported: Bool? = nil; var updateState: String? = nil; var compatStatus: String? = nil; var compatReason: String? = nil; var requiredVersion: String? = nil
     var connected: Bool?; var reconnecting: Bool?; var transport: String?; var lastSeenAt: String?; var harnesses: [NodeHarnessInfo]?; var workspaces: [NodeWorkspace]?; var maxPermissionMode: String?; var activeTaskIds: [String]?
     var priorityTier: String? = nil; var priorityWeight: Int? = nil; var activeTaskCount: Int? = nil; var onBattery: Bool? = nil; var rttMs: Int? = nil; var isOutdated: Bool { (protocolVersion ?? 1) < ClientProtocol.current }
 }
-struct ScreenState: Codable, Hashable {
-    var target: String?; var owner: String?; var ownerClientId: String?; var ownerClientName: String?; var botId: String?; var botName: String?; var taskId: String?; var originHostId: String?; var since: String?
-}
-struct TakeoverRequest: Codable, Identifiable, Hashable {
-    var id: String; var target: String?; var botId: String?; var botName: String?; var taskId: String?; var deviceId: String?; var reason: String?; var app: String?; var createdAt: String?
-}
+struct ScreenState: Codable, Hashable { var target: String?; var owner: String?; var ownerClientId: String?; var ownerClientName: String?; var botId: String?; var botName: String?; var taskId: String?; var originHostId: String?; var since: String? }
+struct TakeoverRequest: Codable, Identifiable, Hashable { var id: String; var target: String?; var botId: String?; var botName: String?; var taskId: String?; var deviceId: String?; var reason: String?; var app: String?; var createdAt: String? }
 struct DesktopTarget: Codable, Identifiable, Hashable {
     var id: String; var canonicalId: String?; var name: String?; var local: Bool?
     var isSelf: Bool? = nil; var selfControl: Bool? = nil
@@ -370,28 +299,16 @@ struct DesktopTarget: Codable, Identifiable, Hashable {
     var allowPeerView: Bool? = nil; var allowPeerControl: Bool? = nil
     var protocolVersion: Int?; var outdated: Bool?; var powerState: String?; var backend: String?; var screen: ScreenState?
 }
-struct DesktopFrame: Codable {
-    var jpegBase64: String; var imageWidth: Double?; var imageHeight: Double?; var logicalX: Double?; var logicalY: Double?; var logicalWidth: Double?; var logicalHeight: Double?
-}
-struct DesktopStatus: Codable {
-    var screenRecording: String?; var accessibility: String?
-}
+struct DesktopFrame: Codable { var jpegBase64: String; var imageWidth: Double?; var imageHeight: Double?; var logicalX: Double?; var logicalY: Double?; var logicalWidth: Double?; var logicalHeight: Double? }
+struct DesktopStatus: Codable { var screenRecording: String?; var accessibility: String? }
 struct DesktopState: Codable {
     var target: String? = nil; var isSelf: Bool? = nil; var allowPeerView: Bool? = nil; var allowPeerControl: Bool? = nil
     var screen: ScreenState?; var takeovers: [TakeoverRequest]?; var status: DesktopStatus?
 }
-struct FallbackHost: Codable, Hashable {
-    var label: String?; var address: String; var token: String?
-}
-struct ServerProfile: Codable, Identifiable, Hashable {
-    var id: String; var label: String; var address: String; var token: String; var standbyAddress: String?; var standbyToken: String?; var fallbackHosts: [FallbackHost]?
-}
-struct RoutineRun: Codable, Identifiable, Hashable {
-    var id: String; var routineId: String?; var routineName: String?; var trigger: String?; var status: String?; var delivery: String?; var harness: String?; var model: String?; var output: String?; var liveText: String?; var error: String?; var durationMs: Double?; var costUsd: Double?; var inputTokens: Int?; var outputTokens: Int?; var startedAt: String?; var finishedAt: String?
-}
-struct RoutineWatchState: Codable, Hashable {
-    var botId: String?; var routineId: String?; var lastHash: String?; var lastExitCode: Int?; var lastCheckedAt: String?; var lastTriggeredAt: String?
-}
+struct FallbackHost: Codable, Hashable { var label: String?; var address: String; var token: String? }
+struct ServerProfile: Codable, Identifiable, Hashable { var id: String; var label: String; var address: String; var token: String; var standbyAddress: String?; var standbyToken: String?; var fallbackHosts: [FallbackHost]? }
+struct RoutineRun: Codable, Identifiable, Hashable { var id: String; var routineId: String?; var routineName: String?; var trigger: String?; var status: String?; var delivery: String?; var harness: String?; var model: String?; var output: String?; var liveText: String?; var error: String?; var durationMs: Double?; var costUsd: Double?; var inputTokens: Int?; var outputTokens: Int?; var startedAt: String?; var finishedAt: String? }
+struct RoutineWatchState: Codable, Hashable { var botId: String?; var routineId: String?; var lastHash: String?; var lastExitCode: Int?; var lastCheckedAt: String?; var lastTriggeredAt: String? }
 struct RoutineItem: Codable, Identifiable, Hashable {
     var id: String; var botId: String?; var botName: String?; var name: String?; var everyMinutes: Int?; var dailyAt: String?; var cron: String?; var runAt: String?; var timezone: String?; var webhookTrigger: Bool?; var webhookPath: String?; var webhookSecretSet: Bool?; var webhookUrl: String?; var watchCommand: String?; var watchTimeoutSec: Int?; var prompt: String?; var harness: String?; var model: String?; var mainDelivery: String?
     var permissionMode: String?; var onError: String?; var enabled: Bool?; var running: Bool?; var nextRunAt: String?; var lastRun: RoutineRun?; var watchState: RoutineWatchState?; var hasActiveError: Bool?; var errorAcked: Bool?; var errorAckedAt: String?
@@ -457,21 +374,16 @@ enum JSONValue: Codable, Hashable {
     var intValue: Int? { switch self { case .number(let n): return n.isFinite ? Int(n) : nil; case .string(let s): return Int(s.trimmingCharacters(in: .whitespacesAndNewlines)); default: return nil } }
     var anyValue: Any { switch self { case .string(let s): return s; case .number(let n): if n.isFinite && n.truncatingRemainder(dividingBy: 1) == 0 { return Int(n) }; return n; case .bool(let b): return b; case .array(let a): return a.map(\.anyValue); case .object(let o): return o.mapValues(\.anyValue); case .null: return NSNull() } }
 }
-struct QuestionOption: Codable, Hashable {
-    var value: String; var label: String?; var description: String?
-}
+struct QuestionOption: Codable, Hashable { var value: String; var label: String?; var description: String? }
 struct QuestionField: Codable, Hashable {
     var key: String; var title: String?; var description: String?; var type: String; var required: Bool?; var placeholder: String?
     var `default`: JSONValue?
     var options: [QuestionOption]?; var custom: Bool?
 }
-struct PendingQuestion: Codable, Identifiable, Hashable {
-    var id: String; var botId: String; var botName: String?; var taskId: String?; var taskAlias: String?; var taskTitle: String?; var rippleId: String?; var deviceId: String?; var title: String?; var fields: [QuestionField]; var createdAt: String?
-}
+struct PendingQuestion: Codable, Identifiable, Hashable { var id: String; var botId: String; var botName: String?; var taskId: String?; var taskAlias: String?; var taskTitle: String?; var rippleId: String?; var deviceId: String?; var title: String?; var fields: [QuestionField]; var createdAt: String? }
 struct QuestionsResp: Decodable { var ok: Bool?; var items: [PendingQuestion]? }
 struct SecretFieldSpec: Codable, Identifiable, Hashable {
-    var name: String; var label: String; var kind: String?; var secret: Bool; var placeholder: String?
-    var required: Bool; var id: String { name }
+    var name: String; var label: String; var kind: String?; var secret: Bool; var placeholder: String?; var required: Bool; var id: String { name }
 }
 struct SecretProviderMatch: Codable, Identifiable, Hashable {
     var provider: String; var itemId: String; var title: String; var username: String?; var vault: String?
@@ -484,9 +396,7 @@ struct PendingSecretRequest: Codable, Identifiable, Hashable {
     var ttlSec: Int?; var timeoutSec: Int?; var expiresAt: String?; var createdAt: String?
 }
 struct SecretsResp: Decodable { var ok: Bool?; var items: [PendingSecretRequest]? }
-struct PermissionOption: Codable, Identifiable, Hashable {
-    var id: String; var kind: String; var label: String; var description: String?
-}
+struct PermissionOption: Codable, Identifiable, Hashable { var id: String; var kind: String; var label: String; var description: String? }
 struct PendingApproval: Codable, Identifiable, Hashable {
     var id: String; var botId: String; var botName: String?; var taskId: String?; var taskAlias: String?; var taskTitle: String?; var rippleId: String?; var deviceId: String?; var toolName: String; var kind: String?; var title: String?; var summary: String?; var rawInput: [String: JSONValue]?; var options: [PermissionOption]?; var mode: String?; var createdAt: String?
     var rawInputPretty: String? { guard let rawInput, !rawInput.isEmpty else { return nil }; let enc = JSONEncoder(); enc.outputFormatting = [.prettyPrinted, .sortedKeys]; guard let data = try? enc.encode(rawInput) else { return nil }; return String(data: data, encoding: .utf8) }
@@ -537,15 +447,9 @@ struct TaskDiffFile: Codable, Hashable, Identifiable {
     var path: String; var status: String?; var additions: Int?; var deletions: Int?; var binary: Bool?
     var id: String { path }
 }
-struct TaskDiffResult: Codable, Hashable {
-    var taskId: String; var branch: String?; var worktreePath: String?; var checkpointRef: String?; var files: [TaskDiffFile]; var patch: String; var truncated: Bool?
-}
-struct TaskRollbackResult: Codable, Hashable {
-    var taskId: String; var rolledBack: Bool; var removedWorktree: Bool?; var branch: String?; var worktreePath: String?
-}
-struct TaskLandResult: Codable, Hashable {
-    var taskId: String; var landed: Bool; var clean: Bool?; var branch: String?; var targetBranch: String?; var commitSha: String?; var appliedFiles: [String]?; var conflicts: [String]?; var removedWorktree: Bool?; var error: String?
-}
+struct TaskDiffResult: Codable, Hashable { var taskId: String; var branch: String?; var worktreePath: String?; var checkpointRef: String?; var files: [TaskDiffFile]; var patch: String; var truncated: Bool? }
+struct TaskRollbackResult: Codable, Hashable { var taskId: String; var rolledBack: Bool; var removedWorktree: Bool?; var branch: String?; var worktreePath: String? }
+struct TaskLandResult: Codable, Hashable { var taskId: String; var landed: Bool; var clean: Bool?; var branch: String?; var targetBranch: String?; var commitSha: String?; var appliedFiles: [String]?; var conflicts: [String]?; var removedWorktree: Bool?; var error: String? }
 struct Ripple: Codable, Identifiable, Hashable {
     var id: String; var botId: String; var title: String?; var goal: String?; var status: String; var workdir: String?; var repoRoot: String?; var targetBranch: String?; var targetWorktreePath: String?; var setupCmd: String?; var coordinatorReadSeq: Int64?; var maxTurns: Int?; var totalTurns: Int?; var totalCostUsd: Double?; var stallTimeoutSec: Int?; var postCount: Int?; var activeCount: Int?; var waitingCount: Int?; var pausedCount: Int?
     var retiredCount: Int?; var latestPost: RipplePost?; var members: [BotTask]?; var createdAt: String?; var updatedAt: String?; var finishedAt: String?
@@ -559,37 +463,25 @@ struct RipplePost: Codable, Identifiable, Hashable {
 struct RipplesResp: Decodable { var ripples: [Ripple]? }
 struct RipplePostsResp: Decodable { var posts: [RipplePost]? }
 struct RippleMembersResp: Decodable { var members: [BotTask]? }
-struct ModelsResp: Decodable {
-    var models: [String]?; var modelNames: [String: String]?
-}
-struct TextResp: Decodable {
-    var text: String?; var appliedMode: String?; var queueItemId: Int64?
-}
+struct ModelsResp: Decodable { var models: [String]?; var modelNames: [String: String]? }
+struct TextResp: Decodable { var text: String?; var appliedMode: String?; var queueItemId: Int64? }
 struct TaskQueueUpdateResp: Decodable { var task: BotTask }
 struct InterruptResp: Decodable { var interrupted: Bool? }
 struct OkResp: Decodable { var ok: Bool?; var output: String?; var error: String? }
-struct ActiveDesktopTarget: Codable, Equatable {
-    var target: String; var name: String?; var temporary: Bool; var expiresAt: String?
-}
-struct DesktopMachineVirtualScreen: Decodable, Identifiable, Hashable {
-    var id: String; var canonicalId: String?; var slot: String?; var name: String?; var powerState: String?; var boundBotIds: [String]?; var screen: ScreenState?
-}
+struct ActiveDesktopTarget: Codable, Equatable { var target: String; var name: String?; var temporary: Bool; var expiresAt: String? }
+struct DesktopMachineVirtualScreen: Decodable, Identifiable, Hashable { var id: String; var canonicalId: String?; var slot: String?; var name: String?; var powerState: String?; var boundBotIds: [String]?; var screen: ScreenState? }
 struct DesktopMachine: Decodable, Identifiable, Hashable {
     var machineId: String; var kind: String?; var hostId: String?; var nodeId: String?; var priority: Int?; var roleState: String?; var name: String?; var os: String?; var arch: String?; var online: Bool?; var powerState: String?; var capabilities: [String]?; var primaryTargetId: String?; var canonicalId: String?
     var selfControl: Bool? = nil
     var boundBotIds: [String]?; var screen: ScreenState?; var virtualScreens: [DesktopMachineVirtualScreen]?
     var id: String { primaryTargetId ?? machineId }; var displayName: String { (name ?? "").isEmpty ? id : name! }
 }
-struct TargetsResp: Decodable {
-    var clusterActiveHostId: String?; var clientSameHost: Bool?; var machines: [DesktopMachine]?; var targets: [DesktopTarget]?; var activeTarget: ActiveDesktopTarget?; var takeovers: [TakeoverRequest]?
-}
-struct ClusterBotBadge: Decodable, Identifiable, Hashable {
-    var id: String; var name: String?; var avatar: String?; var color: String?
-}
+struct TargetsResp: Decodable { var clusterActiveHostId: String?; var clientSameHost: Bool?; var machines: [DesktopMachine]?; var targets: [DesktopTarget]?; var activeTarget: ActiveDesktopTarget?; var takeovers: [TakeoverRequest]? }
+struct ClusterBotBadge: Decodable, Identifiable, Hashable { var id: String; var name: String?; var avatar: String?; var color: String? }
 struct ClusterHostView: Decodable, Identifiable, Hashable {
     var hostId: String; var name: String; var os: String?; var arch: String?
-    var version: String? = nil; var commit: String? = nil; var installKind: String? = nil; var minPeerVersion: String? = nil; var updateState: String? = nil; var selfBundleSupported: Bool? = nil; var compatStatus: String? = nil; var compatReason: String? = nil; var requiredVersion: String? = nil; var priority: Int; var rank: Int; var isSelf: Bool; var roleState: String; var online: Bool
-    var lastSyncAt: String?; var allowPeerView: Bool?; var allowPeerControl: Bool?
+    var version: String? = nil; var commit: String? = nil; var installKind: String? = nil; var minPeerVersion: String? = nil; var updateState: String? = nil; var selfBundleSupported: Bool? = nil; var compatStatus: String? = nil; var compatReason: String? = nil; var requiredVersion: String? = nil
+    var priority: Int; var rank: Int; var isSelf: Bool; var roleState: String; var online: Bool; var lastSyncAt: String?; var allowPeerView: Bool?; var allowPeerControl: Bool?
     var allowPeerIntranet: Bool? = nil; var priorityTier: String? = nil; var priorityWeight: Int? = nil
     var activeBots: [ClusterBotBadge]?
     var id: String { hostId }
@@ -610,28 +502,22 @@ struct SyncConflictDetail: Decodable, Identifiable, Hashable {
 }
 struct SyncConflictsResp: Decodable { var items: [SyncConflictDetail]? }
 struct MeshPeerItem: Decodable, Identifiable, Hashable {
-    var id: String; var name: String; var isSelf: Bool; var isClientDevice: Bool? = nil; var online: Bool
-    var os: String?; var arch: String?
+    var id: String; var name: String; var isSelf: Bool; var isClientDevice: Bool? = nil
+    var online: Bool; var os: String?; var arch: String?
     var version: String? = nil; var commit: String? = nil; var installKind: String? = nil; var minPeerVersion: String? = nil; var updateState: String? = nil; var selfBundleSupported: Bool? = nil; var compatStatus: String? = nil; var compatReason: String? = nil; var requiredVersion: String? = nil; var scheduleMode: String; var scheduleRank: Int; var priorityTier: String? = nil; var priorityWeight: Int? = nil; var onBattery: Bool? = nil; var activeTaskCount: Int? = nil; var rttMs: Int? = nil; var allowPeerView: Bool? = nil; var allowPeerControl: Bool? = nil; var allowPeerIntranet: Bool? = nil; var desktopTarget: String? = nil; var sourceKind: String? = nil; var canRemove: Bool? = nil; var workspaces: [NodeWorkspace]? = nil; var harnesses: [String]? = nil; var embeddingModels: [String]? = nil; var embeddingWarm: Bool? = nil; var permissions: [String]? = nil; var maxPermissionMode: String? = nil; var activeBots: [ClusterBotBadge]? = nil
     var lastSyncAt: String? = nil
 }
-struct MeshDeviceScheduleResp: Decodable {
-    var ok: Bool?; var deviceOrder: [String]; var onDemandDevices: [String]; var updatedAt: String?
-}
+struct MeshDeviceScheduleResp: Decodable { var ok: Bool?; var deviceOrder: [String]; var onDemandDevices: [String]; var updatedAt: String? }
 struct ClusterStatus: Decodable, Equatable {
-    var selfHostId: String; var activeHostId: String; var roleState: String; var version: String? = nil; var minPeerVersion: String? = nil; var minNodeVersion: String? = nil; var minClientVersion: String? = nil
-    var offline: Bool?
-    var hosts: [ClusterHostView]; var nodes: [ClusterNodeView]; var peers: [MeshPeerItem]? = nil; var deviceOrder: [String]? = nil; var onDemandDevices: [String]? = nil; var deviceOrderUpdatedAt: String? = nil; var mobileClients: [ClusterMobileView]
-    var conflicts: [SyncConflictDetail]?; var lastMergeSummary: String?; var lastMergedAt: String?
+    var selfHostId: String; var activeHostId: String; var roleState: String; var version: String? = nil; var minPeerVersion: String? = nil; var minNodeVersion: String? = nil; var minClientVersion: String? = nil; var offline: Bool?; var hosts: [ClusterHostView]; var nodes: [ClusterNodeView]; var peers: [MeshPeerItem]? = nil; var deviceOrder: [String]? = nil; var onDemandDevices: [String]? = nil; var deviceOrderUpdatedAt: String? = nil
+    var mobileClients: [ClusterMobileView]; var conflicts: [SyncConflictDetail]?; var lastMergeSummary: String?; var lastMergedAt: String?
     var mesh: MeshStatus? = nil
 }
 struct ClusterManifestHost: Codable, Identifiable, Hashable {
     var hostId: String; var name: String?; var os: String?; var arch: String?; var priority: Int?; var url: String?; var addresses: [String]?; var pubKey: String?
     var id: String { hostId }
 }
-struct ClusterManifest: Codable, Equatable, Hashable {
-    var clusterId: String?; var epoch: Int64?; var prevHash: String?; var rootPubKey: String?; var updatedAt: String?; var hosts: [ClusterManifestHost]?; var revokedHostIds: [String]?; var signature: String?
-}
+struct ClusterManifest: Codable, Equatable, Hashable { var clusterId: String?; var epoch: Int64?; var prevHash: String?; var rootPubKey: String?; var updatedAt: String?; var hosts: [ClusterManifestHost]?; var revokedHostIds: [String]?; var signature: String? }
 struct BotMergeItem: Codable, Identifiable, Hashable {
     var botId: String; var classification: String; var localName: String?; var remoteName: String?; var localDescription: String?; var remoteDescription: String?; var localScheduleCount: Int?; var remoteScheduleCount: Int?; var remoteUpdatedAt: String?; var suggestedRenameId: String?; var defaultStrategy: String?; var strategyOptions: [String]?; var diffFields: [String]?
     var id: String { botId }
@@ -666,32 +552,18 @@ struct JoinMergePlan: Codable, Equatable, Hashable {
     init(localHostId: String = "", remoteHostId: String? = nil, generatedAt: String? = nil, bots: [BotMergeItem] = [], projects: [ProjectMergeItem] = [], summary: JoinMergeSummary = JoinMergeSummary()) { self.localHostId = localHostId; self.remoteHostId = remoteHostId; self.generatedAt = generatedAt; self.bots = bots; self.projects = projects; self.summary = summary }
     init(from decoder: Decoder) throws { let c = try decoder.container(keyedBy: CodingKeys.self); localHostId = (try? c.decodeIfPresent(String.self, forKey: .localHostId)) ?? ""; remoteHostId = try? c.decodeIfPresent(String.self, forKey: .remoteHostId); generatedAt = try? c.decodeIfPresent(String.self, forKey: .generatedAt); bots = (try? c.decodeIfPresent([BotMergeItem].self, forKey: .bots)) ?? []; projects = (try? c.decodeIfPresent([ProjectMergeItem].self, forKey: .projects)) ?? []; summary = (try? c.decodeIfPresent(JoinMergeSummary.self, forKey: .summary)) ?? JoinMergeSummary() }
 }
-struct JoinResolutionChoice: Codable, Equatable, Hashable {
-    var strategy: String; var newId: String?
-}
-struct ClusterJoinPreviewRequest: Encodable {
-    var peerUrl: String; var peerToken: String?; var peerId: String?; var peerLabel: String?
-}
-struct ClusterJoinRequest: Encodable {
-    var peerUrl: String; var peerToken: String?; var peerId: String?; var peerLabel: String?; var priority: Int?; var botResolutions: [String: JoinResolutionChoice]?; var projectResolutions: [String: JoinResolutionChoice]?
-}
+struct JoinResolutionChoice: Codable, Equatable, Hashable { var strategy: String; var newId: String? }
+struct ClusterJoinPreviewRequest: Encodable { var peerUrl: String; var peerToken: String?; var peerId: String?; var peerLabel: String? }
+struct ClusterJoinRequest: Encodable { var peerUrl: String; var peerToken: String?; var peerId: String?; var peerLabel: String?; var priority: Int?; var botResolutions: [String: JoinResolutionChoice]?; var projectResolutions: [String: JoinResolutionChoice]? }
 struct ClusterJoinPreviewResponse: Decodable {
     var ok: Bool?; var dryRun: Bool?; var remoteHostId: String?
-    var remoteVersion: String? = nil; var remoteMinPeerVersion: String? = nil; var compatStatus: String? = nil; var compatReason: String? = nil; var requiredVersion: String? = nil; var plan: JoinMergePlan
-    var remoteManifest: ClusterManifest?
+    var remoteVersion: String? = nil; var remoteMinPeerVersion: String? = nil; var compatStatus: String? = nil; var compatReason: String? = nil; var requiredVersion: String? = nil
+    var plan: JoinMergePlan; var remoteManifest: ClusterManifest?
 }
-struct ClusterJoinPeerInfo: Decodable {
-    var id: String?; var label: String?; var url: String?; var priority: Int?
-}
-struct ClusterJoinAppliedResult: Decodable {
-    var changed: Bool?; var added: [String]?; var updated: [String]?; var deleted: [String]?; var skippedBots: [String]?
-}
-struct ClusterSyncSummary: Decodable {
-    var direction: String?; var peerUrl: String?; var portableBots: Int?; var configChanged: Bool?; var filesChecked: Int?; var filesSynced: Int?; var messagesSynced: Int?; var sessionsSynced: Int?; var routineRunsSynced: Int?; var conflicts: [String]?; var completedAt: String?
-}
-struct ClusterJoinResponse: Decodable {
-    var ok: Bool?; var peer: ClusterJoinPeerInfo?; var plan: JoinMergePlan?; var applied: ClusterJoinAppliedResult?; var pull: ClusterSyncSummary?; var push: ClusterSyncSummary?; var manifest: ClusterManifest?
-}
+struct ClusterJoinPeerInfo: Decodable { var id: String?; var label: String?; var url: String?; var priority: Int? }
+struct ClusterJoinAppliedResult: Decodable { var changed: Bool?; var added: [String]?; var updated: [String]?; var deleted: [String]?; var skippedBots: [String]? }
+struct ClusterSyncSummary: Decodable { var direction: String?; var peerUrl: String?; var portableBots: Int?; var configChanged: Bool?; var filesChecked: Int?; var filesSynced: Int?; var messagesSynced: Int?; var sessionsSynced: Int?; var routineRunsSynced: Int?; var conflicts: [String]?; var completedAt: String? }
+struct ClusterJoinResponse: Decodable { var ok: Bool?; var peer: ClusterJoinPeerInfo?; var plan: JoinMergePlan?; var applied: ClusterJoinAppliedResult?; var pull: ClusterSyncSummary?; var push: ClusterSyncSummary?; var manifest: ClusterManifest? }
 struct ActiveTargetResp: Decodable { var activeTarget: ActiveDesktopTarget? }
 struct Empty: Decodable {}
 struct SlashCommandItem: Codable, Hashable, Identifiable {
@@ -702,15 +574,9 @@ struct MentionCandidate: Codable, Hashable, Identifiable {
     var kind: String; var value: String; var label: String; var description: String?
     var id: String { "\(kind):\(value)" }
 }
-struct InboundAttachmentResponse: Codable {
-    var media: MessageMedia; var workspacePath: String?; var deduplicated: Bool?
-}
-struct AttachmentHashCheckResponse: Decodable {
-    var hit: Bool; var attachment: InboundAttachmentResponse?
-}
-struct ChunkedUploadSessionResponse: Decodable {
-    var uploadId: String; var chunkSize: Int?; var receivedBytes: Int?
-}
+struct InboundAttachmentResponse: Codable { var media: MessageMedia; var workspacePath: String?; var deduplicated: Bool? }
+struct AttachmentHashCheckResponse: Decodable { var hit: Bool; var attachment: InboundAttachmentResponse? }
+struct ChunkedUploadSessionResponse: Decodable { var uploadId: String; var chunkSize: Int?; var receivedBytes: Int? }
 struct PendingAttachment: Identifiable {
     var id: String; var name: String; var isImage: Bool; var mimeType: String = "application/octet-stream"
     var media: MessageMedia?; var imageData: Data?
@@ -719,15 +585,9 @@ struct PendingAttachment: Identifiable {
 }
 struct CommandsResp: Decodable { var commands: [SlashCommandItem]? }
 struct MentionsResp: Decodable { var items: [MentionCandidate]? }
-struct DesktopPermissionItem: Decodable, Identifiable, Hashable {
-    var id: String; var name: String; var description: String; var status: String; var canPrompt: Bool?; var canOpenSettings: Bool?; var needsRestart: Bool?
-}
-struct DesktopPermissionsResp: Decodable {
-    var target: String?; var platform: String?; var items: [DesktopPermissionItem]?; var needsRestart: Bool?; var translocated: Bool?; var bundlePath: String?
-}
-struct DesktopPermissionRequestResp: Decodable {
-    var ok: Bool?; var prompted: Bool?; var openedSettings: Bool?; var reset: Bool?; var needsRestart: Bool?; var item: DesktopPermissionItem?; var items: [DesktopPermissionItem]?
-}
+struct DesktopPermissionItem: Decodable, Identifiable, Hashable { var id: String; var name: String; var description: String; var status: String; var canPrompt: Bool?; var canOpenSettings: Bool?; var needsRestart: Bool? }
+struct DesktopPermissionsResp: Decodable { var target: String?; var platform: String?; var items: [DesktopPermissionItem]?; var needsRestart: Bool?; var translocated: Bool?; var bundlePath: String? }
+struct DesktopPermissionRequestResp: Decodable { var ok: Bool?; var prompted: Bool?; var openedSettings: Bool?; var reset: Bool?; var needsRestart: Bool?; var item: DesktopPermissionItem?; var items: [DesktopPermissionItem]? }
 private let sharedAnyDecoderLock = NSLock(); private let sharedAnyDecoder = JSONDecoder()
 func decodeAny<T: Decodable>(_ obj: Any, as: T.Type = T.self) -> T? {
     guard JSONSerialization.isValidJSONObject(obj),
@@ -738,12 +598,8 @@ struct WorkspaceFileEntry: Decodable, Identifiable, Hashable {
     var name: String; var path: String; var isDir: Bool; var isSymlink: Bool?; var isShared: Bool?; var size: Int64; var modTime: String; var mimeType: String?
     var id: String { path }
 }
-struct WorkspaceListResult: Decodable {
-    var botId: String; var path: String; var parent: String; var entries: [WorkspaceFileEntry]; var truncated: Bool?
-}
-struct WorkspaceFileContent: Decodable {
-    var botId: String; var path: String; var name: String; var size: Int64; var modTime: String; var mimeType: String; var kind: String; var content: String?; var truncated: Bool?
-}
+struct WorkspaceListResult: Decodable { var botId: String; var path: String; var parent: String; var entries: [WorkspaceFileEntry]; var truncated: Bool? }
+struct WorkspaceFileContent: Decodable { var botId: String; var path: String; var name: String; var size: Int64; var modTime: String; var mimeType: String; var kind: String; var content: String?; var truncated: Bool? }
 struct WorkspaceFileTicketResp: Decodable { var ticket: String; var path: String; var expiresIn: Int }
 enum StageKind: String, Codable, Hashable {
     case new
@@ -768,29 +624,19 @@ struct StageTab: Identifiable, Hashable {
     var id: String; var kind: StageKind; var rawKind: String; var title: String; var subtitle: String?; var botId: String?; var path: String?; var url: String?; var resourceUri: String?; var target: String?; var taskId: String?; var rippleId: String?; var terminalId: String?
     var closable: Bool = true
 }
-struct StageOpenEvent: Decodable, Equatable {
-    var id: String?; var kind: String; var title: String?; var subtitle: String?; var botId: String?; var path: String?; var url: String?; var resourceUri: String?; var target: String?; var taskId: String?; var rippleId: String?; var terminalId: String?; var closable: Bool?; var autoOpen: Bool?; var createdAt: String?
-}
-struct TerminalSession: Codable, Hashable, Identifiable {
-    var id: String; var botId: String; var taskId: String?; var title: String; var target: String; var targetName: String?; var cwd: String; var shell: String; var status: String; var exitCode: Int?; var cols: Int; var rows: Int; var createdAt: String; var lastActivityAt: String
-}
-struct TerminalTarget: Codable, Hashable, Identifiable {
-    var id: String; var name: String; var local: Bool?; var hostId: String?; var os: String?; var arch: String?; var online: Bool; var kind: String?
-}
+struct StageOpenEvent: Decodable, Equatable { var id: String?; var kind: String; var title: String?; var subtitle: String?; var botId: String?; var path: String?; var url: String?; var resourceUri: String?; var target: String?; var taskId: String?; var rippleId: String?; var terminalId: String?; var closable: Bool?; var autoOpen: Bool?; var createdAt: String? }
+struct TerminalSession: Codable, Hashable, Identifiable { var id: String; var botId: String; var taskId: String?; var title: String; var target: String; var targetName: String?; var cwd: String; var shell: String; var status: String; var exitCode: Int?; var cols: Int; var rows: Int; var createdAt: String; var lastActivityAt: String }
+struct TerminalTarget: Codable, Hashable, Identifiable { var id: String; var name: String; var local: Bool?; var hostId: String?; var os: String?; var arch: String?; var online: Bool; var kind: String? }
 struct TerminalTargetsResponse: Decodable { var targets: [TerminalTarget]? }
 struct TerminalSessionEnvelope: Decodable { var terminal: TerminalSession }
 struct TerminalListResponse: Decodable { var terminals: [TerminalSession]? }
-struct HandbackTerminalResponse: Decodable {
-    var terminalId: String; var botId: String; var taskId: String?; var lineCount: Int; var truncated: Bool?; var wokeBot: Bool
-}
+struct HandbackTerminalResponse: Decodable { var terminalId: String; var botId: String; var taskId: String?; var lineCount: Int; var truncated: Bool?; var wokeBot: Bool }
 struct PendingChatInsert: Equatable { var seq: Int; var text: String; var botId: String? = nil }
 struct UpdateConfig: Codable, Equatable {
-    var autoCheck: Bool; var autoFollowPeers: Bool? = nil; var interval: String; var channel: String
-    var proxy: String?
+    var autoCheck: Bool; var autoFollowPeers: Bool? = nil
+    var interval: String; var channel: String; var proxy: String?
 }
-struct UpdateReleaseInfo: Codable, Equatable {
-    var version: String; var tag: String; var name: String?; var url: String; var notes: String?; var publishedAt: String?; var prerelease: Bool?
-}
+struct UpdateReleaseInfo: Codable, Equatable { var version: String; var tag: String; var name: String?; var url: String; var notes: String?; var publishedAt: String?; var prerelease: Bool? }
 struct UpdateDrainStatus: Codable, Equatable {
     var activeTurns: Int; var queuedTurns: Int; var activeTasks: Int; var pendingInputs: Int; var startedAt: String?; var idleSeconds: Int?
     var total: Int { activeTurns + queuedTurns + activeTasks }
@@ -811,9 +657,7 @@ struct CacheProbeJob: Codable, Identifiable, Hashable {
     var id: String { profileKey }; var effectivePhase: String { let p = (phase ?? "").trimmingCharacters(in: .whitespacesAndNewlines); return p.isEmpty ? "smoke" : p }; var isTerminal: Bool { let p = effectivePhase; return p == "done" || p == "error" || p == "cancelled" }
     var displayTarget: String { let prov = (provider ?? "").trimmingCharacters(in: .whitespacesAndNewlines); return prov.isEmpty ? model : "\(prov) / \(model)" }
 }
-struct CacheWindowsResponse: Decodable {
-    var profiles: [CacheWindowProfile]?; var activeProbes: [CacheProbeJob]?
-}
+struct CacheWindowsResponse: Decodable { var profiles: [CacheWindowProfile]?; var activeProbes: [CacheProbeJob]? }
 struct CacheProbeCancelResp: Decodable { var cancelled: Bool? }
 struct CacheProfileDeleteResp: Decodable { var deleted: Bool? }
 struct ProjectRelay: Codable, Hashable {
@@ -851,9 +695,7 @@ struct ProjectNodeMirrorState: Codable, Hashable, Identifiable {
     var nodeId: String; var branches: [ProjectBranchRef]?; var tags: [ProjectBranchRef]?; var wipRefs: [ProjectBranchRef]?; var updatedAt: String?
     var id: String { nodeId }
 }
-struct ProjectUpstreamMirrorState: Codable, Hashable {
-    var url: String?; var defaultBranch: String?; var branches: [ProjectBranchRef]?; var tags: [ProjectBranchRef]?; var updatedAt: String?
-}
+struct ProjectUpstreamMirrorState: Codable, Hashable { var url: String?; var defaultBranch: String?; var branches: [ProjectBranchRef]?; var tags: [ProjectBranchRef]?; var updatedAt: String? }
 struct ProjectNodeStatus: Codable, Hashable, Identifiable {
     var nodeId: String; var fullRef: String; var sha: String; var shortSha: String; var ahead: Int; var behind: Int; var status: String; var committedAt: String?
     var id: String { "\(nodeId)|\(fullRef)" }
@@ -876,104 +718,57 @@ struct ProjectItem: Codable, Hashable, Identifiable {
     func overallStatus(mirrorOverride: ProjectStatus? = nil) -> String { let st = mirrorOverride ?? mirror; if mountList.contains(where: { !($0.lastError ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) { return "error" }; let comps = st?.comparisons ?? []; if comps.contains(where: { $0.diverged }) { return "diverged" }; let nodeStatuses = comps.flatMap { $0.nodes ?? [] }.map(\.status); if nodeStatuses.contains("diverged") { return "diverged" }; if nodeStatuses.contains("ahead") { return "ahead" }; if nodeStatuses.contains("behind") { return "behind" }; if !mountList.isEmpty && mountList.allSatisfy({ !$0.isOnline }) { return "offline" }; if !comps.isEmpty || !(st?.nodes ?? []).isEmpty || !(st?.upstream?.branches ?? []).isEmpty { return "synced" }; return mountList.isEmpty ? "offline" : "synced" }
 }
 struct ProjectsListResponse: Decodable { var projects: [ProjectItem]? }
-struct ProjectInitialMount: Codable, Hashable {
-    var nodeId: String; var workspaceId: String?; var path: String
-}
-struct ProjectCreateRequest: Encodable {
-    var id: String; var name: String?; var description: String?; var defaultBranch: String?; var relay: ProjectRelay?; var upstream: ProjectUpstream?; var sync: ProjectSyncPolicy?; var initialMount: ProjectInitialMount?
-}
-struct ProjectUpdateRequest: Encodable {
-    var name: String?; var description: String?; var defaultBranch: String?; var relay: ProjectRelay?; var upstream: ProjectUpstream?; var sync: ProjectSyncPolicy?
-}
-struct ProjectAttachRequest: Encodable {
-    var nodeId: String; var workspaceId: String?; var path: String; var syncEnabled: Bool?; var autoFastForward: String?; var shadowWip: Bool?
-}
-struct ProjectCheckoutRequest: Encodable {
-    var nodeId: String; var targetDir: String; var workspaceName: String?; var fromRef: String?; var branch: String?; var allowUpstream: Bool?; var registerWorkspace: Bool?
-}
+struct ProjectInitialMount: Codable, Hashable { var nodeId: String; var workspaceId: String?; var path: String }
+struct ProjectCreateRequest: Encodable { var id: String; var name: String?; var description: String?; var defaultBranch: String?; var relay: ProjectRelay?; var upstream: ProjectUpstream?; var sync: ProjectSyncPolicy?; var initialMount: ProjectInitialMount? }
+struct ProjectUpdateRequest: Encodable { var name: String?; var description: String?; var defaultBranch: String?; var relay: ProjectRelay?; var upstream: ProjectUpstream?; var sync: ProjectSyncPolicy? }
+struct ProjectAttachRequest: Encodable { var nodeId: String; var workspaceId: String?; var path: String; var syncEnabled: Bool?; var autoFastForward: String?; var shadowWip: Bool? }
+struct ProjectCheckoutRequest: Encodable { var nodeId: String; var targetDir: String; var workspaceName: String?; var fromRef: String?; var branch: String?; var allowUpstream: Bool?; var registerWorkspace: Bool? }
 struct ProjectSyncRequest: Encodable {
     var nodeIds: [String]?; var direction: String?; var fetchUpstream: Bool?; var autoFastForward: String?
     init(nodeIds: [String]? = nil, direction: String? = "both", fetchUpstream: Bool? = true, autoFastForward: String? = nil) { self.nodeIds = nodeIds; self.direction = direction; self.fetchUpstream = fetchUpstream; self.autoFastForward = autoFastForward }
 }
-struct ProjectUpstreamFetchResult: Codable, Hashable {
-    var projectId: String?; var upstreamUrl: String?; var defaultBranch: String?; var rootCommit: String?; var branchCount: Int?; var tagCount: Int?; var changed: Bool?; var updatedAt: String?
-}
+struct ProjectUpstreamFetchResult: Codable, Hashable { var projectId: String?; var upstreamUrl: String?; var defaultBranch: String?; var rootCommit: String?; var branchCount: Int?; var tagCount: Int?; var changed: Bool?; var updatedAt: String? }
 struct ProjectFastForwardAction: Codable, Hashable { var branch: String; var fromSha: String; var toSha: String; var source: String }
-struct ProjectPushResult: Codable, Hashable {
-    var pushed: Bool?; var deferred: Bool?; var busyOp: String?; var refsDigest: String?; var pushedRefs: [String]?; var wipRef: String?; var wipSkippedSensitive: Int?; var rootCommit: String?
-}
-struct ProjectFetchResult: Codable, Hashable {
-    var fetched: Bool?; var deferred: Bool?; var busyOp: String?; var updatedRefs: [String]?; var fastForwarded: [ProjectFastForwardAction]?; var skippedFf: [String]?
-}
+struct ProjectPushResult: Codable, Hashable { var pushed: Bool?; var deferred: Bool?; var busyOp: String?; var refsDigest: String?; var pushedRefs: [String]?; var wipRef: String?; var wipSkippedSensitive: Int?; var rootCommit: String? }
+struct ProjectFetchResult: Codable, Hashable { var fetched: Bool?; var deferred: Bool?; var busyOp: String?; var updatedRefs: [String]?; var fastForwarded: [ProjectFastForwardAction]?; var skippedFf: [String]? }
 struct ProjectNodeSyncResult: Codable, Hashable, Identifiable {
     var nodeId: String; var ok: Bool; var push: ProjectPushResult?; var fetch: ProjectFetchResult?; var error: String?; var code: String?
     var id: String { nodeId }
 }
-struct ProjectSyncResponse: Codable, Hashable {
-    var projectId: String?; var upstream: ProjectUpstreamFetchResult?; var nodes: [ProjectNodeSyncResult]?
-}
-struct ProjectCheckoutResult: Codable, Hashable {
-    var targetDir: String?; var clonedFrom: String?; var originUrl: String?; var relayUrl: String?; var currentBranch: String?; var headSha: String?; var rootCommit: String?; var workspaceId: String?
-}
+struct ProjectSyncResponse: Codable, Hashable { var projectId: String?; var upstream: ProjectUpstreamFetchResult?; var nodes: [ProjectNodeSyncResult]? }
+struct ProjectCheckoutResult: Codable, Hashable { var targetDir: String?; var clonedFrom: String?; var originUrl: String?; var relayUrl: String?; var currentBranch: String?; var headSha: String?; var rootCommit: String?; var workspaceId: String? }
 struct ProjectLogEntry: Codable, Hashable, Identifiable {
-    var sha: String; var shortSha: String; var author: String; var email: String?
-    var date: String; var subject: String; var id: String { sha }
+    var sha: String; var shortSha: String; var author: String; var email: String?; var date: String; var subject: String; var id: String { sha }
     var displayShortSha: String { if !shortSha.isEmpty { return shortSha }; return String(sha.prefix(7)) }
 }
-struct ProjectLogResponse: Codable, Hashable {
-    var projectId: String?; var ref: String?; var commits: [ProjectLogEntry]?
-}
+struct ProjectLogResponse: Codable, Hashable { var projectId: String?; var ref: String?; var commits: [ProjectLogEntry]? }
 struct ProjectDiffFile: Codable, Hashable, Identifiable {
     var path: String; var status: String?; var additions: Int?; var deletions: Int?
     var id: String { path }
 }
-struct ProjectDiffResult: Codable, Hashable {
-    var projectId: String?; var fromRef: String?; var toRef: String?; var files: [ProjectDiffFile]?; var patch: String?; var truncated: Bool?
-}
+struct ProjectDiffResult: Codable, Hashable { var projectId: String?; var fromRef: String?; var toRef: String?; var files: [ProjectDiffFile]?; var patch: String?; var truncated: Bool? }
 func slugifyProjectID(_ raw: String) -> String { var s = raw.trimmingCharacters(in: .whitespacesAndNewlines); if let lastSlash = s.lastIndex(of: "/"), s.index(after: lastSlash) < s.endIndex { s = String(s[s.index(after: lastSlash)...]) } else if let lastColon = s.lastIndex(of: ":"), s.index(after: lastColon) < s.endIndex { s = String(s[s.index(after: lastColon)...]) }; var lower = s.lowercased(); if lower.hasSuffix(".git") { lower = String(lower.dropLast(4)) }; var out = ""; var prevDash = false; for ch in lower { if (ch >= "a" && ch <= "z") || (ch >= "0" && ch <= "9") { out.append(ch); prevDash = false } else if (ch == "-" || ch == "_") && !out.isEmpty && !prevDash { out.append("-"); prevDash = true } else if !out.isEmpty && !prevDash { out.append("-"); prevDash = true } }; let trimSet = CharacterSet(charactersIn: "-_."); var slug = out.trimmingCharacters(in: trimSet); if slug.count > 64 { slug = String(slug.prefix(64)).trimmingCharacters(in: trimSet) }; return slug }
-struct VaultSecretPayload: Codable, Hashable {
-    var password: String?; var env: [String: String]?; var privateKey: String?; var passphrase: String?; var totpSecret: String?; var customFields: [String: String]?; var note: String?
-}
+struct VaultSecretPayload: Codable, Hashable { var password: String?; var env: [String: String]?; var privateKey: String?; var passphrase: String?; var totpSecret: String?; var customFields: [String: String]?; var note: String? }
 struct VaultItemSummary: Codable, Identifiable, Hashable {
     var id: String; var kind: String; var subkind: String?; var title: String; var subtitle: String?; var url: String?; var hosts: [String]?; var username: String?; var envKeys: [String]?; var sshPublicKey: String?; var sshFingerprint: String?; var sshAlgorithm: String?; var sshHost: String?; var sshPort: Int?; var targetNodeId: String?; var tags: [String]?; var autoApprove: Bool; var allowedBots: [String]?; var hasTotp: Bool; var hasNote: Bool
     var keyId: String?; var pqProtected: Bool?; var originHost: String?; var originPeerId: String?; var lastUsedAt: String?; var lastUsedBy: String?; var usageCount: Int?; var createdAt: String?; var updatedAt: String?
 }
-struct VaultRevealedItem: Codable, Hashable {
-    var item: VaultItemSummary; var secret: VaultSecretPayload; var totpCode: String?; var totpRemainingSec: Int?
-}
-struct VaultAuditEntry: Codable, Identifiable, Hashable {
-    var id: Int64; var itemId: String; var itemTitle: String; var actorKind: String; var actorId: String; var callerCwd: String?; var action: String; var createdAt: String
-}
-struct VaultStatus: Codable, Hashable {
-    var unlocked: Bool; var suite: String; var activeKeyId: String; var keyCount: Int; var kemPublicFingerprint: String; var totalItems: Int; var systemKeyCount: Int; var sshKeyCount: Int; var websiteLoginCount: Int; var externalAgentEnabled: Bool; var externalAgentTokenPath: String?; var sshAgentSockEnabled: Bool; var sshAgentSockPath: String?; var recentAudit: [VaultAuditEntry]?
-}
-struct VaultConfigPatch: Encodable {
-    var externalAgentEnabled: Bool?; var sshAgentSockEnabled: Bool?
-}
+struct VaultRevealedItem: Codable, Hashable { var item: VaultItemSummary; var secret: VaultSecretPayload; var totpCode: String?; var totpRemainingSec: Int? }
+struct VaultAuditEntry: Codable, Identifiable, Hashable { var id: Int64; var itemId: String; var itemTitle: String; var actorKind: String; var actorId: String; var callerCwd: String?; var action: String; var createdAt: String }
+struct VaultStatus: Codable, Hashable { var unlocked: Bool; var suite: String; var activeKeyId: String; var keyCount: Int; var kemPublicFingerprint: String; var totalItems: Int; var systemKeyCount: Int; var sshKeyCount: Int; var websiteLoginCount: Int; var externalAgentEnabled: Bool; var externalAgentTokenPath: String?; var sshAgentSockEnabled: Bool; var sshAgentSockPath: String?; var recentAudit: [VaultAuditEntry]? }
+struct VaultConfigPatch: Encodable { var externalAgentEnabled: Bool?; var sshAgentSockEnabled: Bool? }
 struct VaultInstallAgentResult: Codable, Hashable { var skillPath: String; var tokenPath: String; var mcpCommand: String; var mcpConfigJson: String }
 struct VaultUpsertInput: Encodable {
     var kind: String; var subkind: String?; var title: String; var url: String?; var hosts: [String]?; var username: String?; var password: String?; var env: [String: String]?; var generateSsh: Bool?; var privateKey: String?; var passphrase: String?; var sshHost: String?; var sshPort: Int?; var totpSecret: String?; var customFields: [String: String]?; var note: String?; var targetNodeId: String?; var tags: [String]?; var autoApprove: Bool?
     var allowedBots: [String]?
 }
-struct VaultImportRequest: Encodable {
-    var format: String?; var content: String; var filename: String?; var passphrase: String?; var keyPassphrase: String?; var title: String?; var targetNodeId: String?; var dotEnvMode: String?; var selectedKeys: [String]?; var onConflict: String?; var dryRun: Bool?
-}
-struct VaultImportPreviewItem: Codable, Hashable {
-    var title: String; var kind: String; var subkind: String?; var subtitle: String?; var envKeys: [String]?; var conflict: Bool; var existingId: String?
-}
-struct VaultImportResult: Codable, Hashable {
-    var detectedFormat: String; var dryRun: Bool; var total: Int; var added: Int; var updated: Int; var skipped: Int; var conflicts: Int; var availableKeys: [String]?; var preview: [VaultImportPreviewItem]?
-}
-struct VaultExportRequest: Encodable {
-    var format: String; var mode: String?; var passphrase: String?; var itemIds: [String]?
-}
-struct VaultExportResult: Codable, Hashable {
-    var filename: String; var mimeType: String; var format: String; var mode: String?; var count: Int; var content: String
-}
+struct VaultImportRequest: Encodable { var format: String?; var content: String; var filename: String?; var passphrase: String?; var keyPassphrase: String?; var title: String?; var targetNodeId: String?; var dotEnvMode: String?; var selectedKeys: [String]?; var onConflict: String?; var dryRun: Bool? }
+struct VaultImportPreviewItem: Codable, Hashable { var title: String; var kind: String; var subkind: String?; var subtitle: String?; var envKeys: [String]?; var conflict: Bool; var existingId: String? }
+struct VaultImportResult: Codable, Hashable { var detectedFormat: String; var dryRun: Bool; var total: Int; var added: Int; var updated: Int; var skipped: Int; var conflicts: Int; var availableKeys: [String]?; var preview: [VaultImportPreviewItem]? }
+struct VaultExportRequest: Encodable { var format: String; var mode: String?; var passphrase: String?; var itemIds: [String]? }
+struct VaultExportResult: Codable, Hashable { var filename: String; var mimeType: String; var format: String; var mode: String?; var count: Int; var content: String }
 struct VaultItemsListResponse: Decodable { var items: [VaultItemSummary]? }
-struct VaultItemUpsertResponse: Decodable {
-    var ok: Bool?; var item: VaultItemSummary
-}
+struct VaultItemUpsertResponse: Decodable { var ok: Bool?; var item: VaultItemSummary }
 struct IntranetSettingsSnapshot: Codable, Equatable, Hashable { var allowPeerAccess: Bool }
 struct IntranetServiceItem: Codable, Identifiable, Equatable, Hashable { var id: String; var target: String; var deviceName: String; var isSelf: Bool? = nil; var port: Int; var title: String? = nil; var process: String? = nil; var scheme: String? = nil; var url: String? = nil }
 struct IntranetForwardView: Codable, Identifiable, Equatable, Hashable { var id: String; var name: String? = nil; var target: String; var deviceName: String? = nil; var remotePort: Int; var localPort: Int; var enabled: Bool; var status: String; var code: String? = nil; var error: String? = nil; var localUrl: String? = nil; var activeConns: Int? = nil }

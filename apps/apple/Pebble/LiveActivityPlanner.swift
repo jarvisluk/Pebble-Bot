@@ -8,8 +8,7 @@ enum LiveActivityCloneTracker {
 }
 struct LiveActivityBotSnapshot: Equatable { var botId: String; var botName: String; var botAvatar: String?; var botColor: String?; var phase: String; var statusText: String; var startedAt: Double; var stepCount: Int; var activeTaskCount: Int; var queuedCount: Int; var summary: String?; var recentTools: [String] }
 struct LiveActivitySessionSnapshot: Equatable {
-    var phase: String; var statusText: String; var stepCount: Int; var startedAt: Double; var summary: String?; var activeTaskCount: Int?; var queuedCount: Int?
-    var recentTools: [String]?; var botId: String; var botName: String; var botAvatar: String?; var botColor: String?; var bots: [LiveActivityBotSnapshot]; var totalActiveBots: Int
+    var phase: String; var statusText: String; var stepCount: Int; var startedAt: Double; var summary: String?; var activeTaskCount: Int?; var queuedCount: Int?; var recentTools: [String]?; var botId: String; var botName: String; var botAvatar: String?; var botColor: String?; var bots: [LiveActivityBotSnapshot]; var totalActiveBots: Int
 }
 enum LiveActivityReuseDecision: Equatable { case startNew; case reuseExisting; case noop }
 enum LiveActivityStatePlanner {
@@ -24,7 +23,7 @@ enum LiveActivityStatePlanner {
             var copy = item; if total > 1 { copy.recentTools = [] }; return copy
         }
         let primary = displayed[0]; let anyApproval = sorted.contains { $0.phase == "approval" }; let earliestStarted = sorted.map(\.startedAt).filter { $0 > 0 }.min() ?? now; let totalSteps = sorted.reduce(0) { $0 + $1.stepCount }; let aggPhase = anyApproval ? "approval" : "running"
-        let aggSummary: String?; let aggActiveTasks: Int?; let aggQueued: Int?; let aggRecentTools: [String]?
+    let aggSummary: String?; let aggActiveTasks: Int?; let aggQueued: Int?; let aggRecentTools: [String]?
         if total == 1 { aggSummary = primary.summary; aggActiveTasks = primary.activeTaskCount > 0 ? primary.activeTaskCount : nil; aggQueued = primary.queuedCount > 0 ? primary.queuedCount : nil; aggRecentTools = primary.recentTools.isEmpty ? nil : primary.recentTools } else { aggSummary = anyApproval ? primary.summary : nil; aggActiveTasks = nil; aggQueued = nil; aggRecentTools = nil }; return LiveActivitySessionSnapshot(phase: aggPhase, statusText: primary.statusText, stepCount: totalSteps, startedAt: earliestStarted, summary: aggSummary, activeTaskCount: aggActiveTasks, queuedCount: aggQueued, recentTools: aggRecentTools, botId: primary.botId, botName: primary.botName, botAvatar: primary.botAvatar, botColor: primary.botColor, bots: displayed, totalActiveBots: total)
     }
     static func completedSnapshot(lastBot: LiveActivityBotSnapshot, completedStatusText: String, latestSummary: String?, fallbackSummary: String = "Task completed") -> LiveActivitySessionSnapshot {

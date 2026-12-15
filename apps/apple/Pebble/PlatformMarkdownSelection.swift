@@ -4,9 +4,7 @@ import AppKit
 #elseif canImport(UIKit)
 import UIKit
 #endif
-struct MessageActionCallbacks {
-    var messageId: String; var onReply: (() -> Void)?; var onQuoteSelection: ((String) -> Void)?; var onCopy: (() -> Void)?; var onSelectText: (() -> Void)?
-}
+struct MessageActionCallbacks { var messageId: String; var onReply: (() -> Void)?; var onQuoteSelection: ((String) -> Void)?; var onCopy: (() -> Void)?; var onSelectText: (() -> Void)? }
 private struct MessageActionCallbacksKey: EnvironmentKey { static let defaultValue: MessageActionCallbacks? = nil }
 extension EnvironmentValues {
     var messageActionCallbacks: MessageActionCallbacks? {
@@ -23,8 +21,7 @@ extension MarkdownText {
     static func groupRenderSegments(_ blocks: [Block]) -> [MarkdownRenderSegment] { var out: [MarkdownRenderSegment] = []; var buf: [Block] = []; for b in blocks { if isProseSelectableBlock(b) { buf.append(b) } else { if !buf.isEmpty { out.append(.prose(buf)); buf = [] }; out.append(.widget(b)) } }; if !buf.isEmpty { out.append(.prose(buf)) }; return out }
 }
 struct HubSelectableMarkdownProse<Fallback: View>: View {
-    @Environment(\.palette) private var p; @Environment(\.dynamicTypeSize) private var dynamicTypeSize; @Environment(\.markdownFileLinkHandler) private var markdownFileLinkHandler; @Environment(\.markdownLoopbackLinkHandler) private var markdownLoopbackLinkHandler; @Environment(\.markdownMessageContext) private var markdownMessageContext; @Environment(\.messageActionCallbacks) private var messageActions; var blocks: [MarkdownText.Block]
-    var baseColor: Color?; var useInlineCache: Bool
+    @Environment(\.palette) private var p; @Environment(\.dynamicTypeSize) private var dynamicTypeSize; @Environment(\.markdownFileLinkHandler) private var markdownFileLinkHandler; @Environment(\.markdownLoopbackLinkHandler) private var markdownLoopbackLinkHandler; @Environment(\.markdownMessageContext) private var markdownMessageContext; @Environment(\.messageActionCallbacks) private var messageActions; var blocks: [MarkdownText.Block]; var baseColor: Color?; var useInlineCache: Bool
     @ViewBuilder var fallback: () -> Fallback
     var body: some View {
         #if os(macOS)
@@ -106,7 +103,7 @@ struct HubFreeSelectTextView: View {
     }
 }
 #if os(macOS)
-private let pebbleQuoteLevelAttrKey = NSAttributedString.Key("pebble.quoteLevel")
+private let pebbleQuoteLevelAttrKey = NSAttributedString.Key("pebble.quoteLevel"); internal let pebbleInlineBackgroundColorAttrKey = NSAttributedString.Key("pebble.inlineBackgroundColor")
 private struct MacSelectableRenderKey: Equatable { var id: String; var textLength: Int }
 private func applyTraits(_ traits: NSFontTraitMask, to font: NSFont) -> NSFont { let converted = NSFontManager.shared.convert(font, toHaveTrait: traits); return converted }
 private func convertSwiftAttributedString(_ attr: AttributedString, baseFont: NSFont, baseColor: NSColor, paragraphStyle: NSParagraphStyle, strikethroughOverride: Bool = false) -> NSMutableAttributedString {
@@ -118,7 +115,7 @@ private func convertSwiftAttributedString(_ attr: AttributedString, baseFont: NS
         if let intent = run.inlinePresentationIntent { if intent.contains(.code) { isCode = true; font = AppFont.platformMonospacedFont(.secondary) }; if intent.contains(.stronglyEmphasized) { font = applyTraits(.boldFontMask, to: font) }; if intent.contains(.emphasized) { font = applyTraits(.italicFontMask, to: font) } }
         if let offset = run.baselineOffset, abs(offset) > 0.5, !isCode { font = AppFont.platformFont(.caption, weight: offset >= 3.5 ? .semibold : .regular) }
         var attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: run.foregroundColor.map { NSColor($0) } ?? baseColor, .paragraphStyle: paragraphStyle]
-        if let bg = run.backgroundColor { attrs[.backgroundColor] = NSColor(bg) }
+        if let bg = run.backgroundColor { attrs[pebbleInlineBackgroundColorAttrKey] = NSColor(bg) }
         if let link = run.link { attrs[.link] = link }
         if strikethroughOverride || run.strikethroughStyle != nil { attrs[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
         if run.underlineStyle != nil { attrs[.underlineStyle] = NSUnderlineStyle.single.rawValue }
@@ -127,7 +124,7 @@ private func convertSwiftAttributedString(_ attr: AttributedString, baseFont: NS
     }
     return out
 }
-private func buildMacMarkdownAttributedString(blocks: [MarkdownText.Block], palette: Palette, fg: Color, fgTag: UInt8, dynamicTypeSize: DynamicTypeSize, useCache: Bool) -> NSAttributedString {
+internal func buildMacMarkdownAttributedString(blocks: [MarkdownText.Block], palette: Palette, fg: Color, fgTag: UInt8, dynamicTypeSize: DynamicTypeSize, useCache: Bool) -> NSAttributedString {
     let doc = NSMutableAttributedString(); let mathSize = AppFont.scaledPointSize(.body, for: dynamicTypeSize); let baseNSColor = NSColor(fg); let muteNSColor = NSColor(palette.mute); let text2NSColor = NSColor(palette.text2); let accentNSColor = NSColor(palette.accent)
     for (blockIdx, block) in blocks.enumerated() {
         let isLastBlock = blockIdx == blocks.count - 1
@@ -143,7 +140,8 @@ private func buildMacMarkdownAttributedString(blocks: [MarkdownText.Block], pale
             let bodyFont = AppFont.platformFont(.body)
             for (itemIdx, item) in items.enumerated() {
                 if itemIdx > 0 { doc.append(NSAttributedString(string: "\n")) }
-                let isLastItem = itemIdx == items.count - 1; let indentPx = CGFloat(item.indent) * 16; let markerGap: CGFloat = item.marker.count > 2 ? 26 : 18; let para = NSMutableParagraphStyle(); para.lineSpacing = 4; para.firstLineHeadIndent = indentPx; para.headIndent = indentPx + markerGap; para.tabStops = [NSTextTab(textAlignment: .left, location: indentPx + markerGap)]; para.paragraphSpacing = isLastItem ? (isLastBlock ? 0 : 8) : 5; let markerText: String; let markerColor: NSColor
+                let isLastItem = itemIdx == items.count - 1; let indentPx = CGFloat(item.indent) * 16; let markerGap: CGFloat = item.marker.count > 2 ? 26 : 18; let para = NSMutableParagraphStyle(); para.lineSpacing = 4; para.firstLineHeadIndent = indentPx; para.headIndent = indentPx + markerGap; para.tabStops = [NSTextTab(textAlignment: .left, location: indentPx + markerGap)]; para.paragraphSpacing = isLastItem ? (isLastBlock ? 0 : 8) : 5
+    let markerText: String; let markerColor: NSColor
                 if item.task { markerText = (item.checked ? "☑" : "☐") + "\t"; markerColor = item.checked ? accentNSColor : muteNSColor } else { markerText = item.marker + "\t"; markerColor = muteNSColor }
                 doc.append(NSAttributedString(string: markerText, attributes: [.font: bodyFont, .foregroundColor: markerColor, .paragraphStyle: para]))
                 let itemBaseColor = (item.task && item.checked) ? palette.text2 : fg; let itemNSColor = (item.task && item.checked) ? text2NSColor : baseNSColor; let inlineAttr = MarkdownText.buildInlineAttributed(item.text, palette: palette, baseColor: itemBaseColor, mathBaseSize: mathSize, colorTag: (item.task && item.checked) ? 2 : fgTag, useCache: useCache)
@@ -166,13 +164,14 @@ private func buildMacMarkdownAttributedString(blocks: [MarkdownText.Block], pale
 internal final class HubSelectableNSTextView: NSTextView {
     private static weak var activeSelectionOwner: HubSelectableNSTextView?
     static func makeTextKit1() -> HubSelectableNSTextView { let storage = NSTextStorage(); let lm = NSLayoutManager(); let tc = NSTextContainer(size: NSSize(width: 10_000, height: CGFloat.greatestFiniteMagnitude)); tc.lineFragmentPadding = 0; tc.widthTracksTextView = false; lm.addTextContainer(tc); storage.addLayoutManager(lm); let tv = HubSelectableNSTextView(frame: .zero, textContainer: tc); tv.isEditable = false; tv.isSelectable = true; tv.isRichText = true; tv.drawsBackground = false; tv.isVerticallyResizable = false; tv.isHorizontallyResizable = false; tv.textContainerInset = .zero; tv.linkTextAttributes = [.cursor: NSCursor.pointingHand]; tv.usesAdaptiveColorMappingForDarkAppearance = false; return tv }
-    func measureSize(proposedWidth: CGFloat?) -> CGSize { guard let lm = layoutManager, let tc = textContainer else { return .zero }; if let w = proposedWidth, w.isFinite, w <= 0 { return CGSize(width: 1, height: 1) }; let maxW: CGFloat = (proposedWidth.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }) ?? 10_000; tc.containerSize = NSSize(width: maxW, height: .greatestFiniteMagnitude); lm.ensureLayout(for: tc); let used = lm.usedRect(for: tc); let rawW = ceil(used.width) + 2; let width = proposedWidth.flatMap { $0.isFinite && $0 > 0 ? min($0, rawW) : nil } ?? rawW; return CGSize(width: max(1, width), height: max(1, ceil(used.height))) }
+    func measureSize(proposedWidth: CGFloat?) -> CGSize { guard let lm = layoutManager, let tc = textContainer else { return .zero }; if let w = proposedWidth, w.isFinite, w <= 0 { return CGSize(width: 1, height: 1) }; let maxW: CGFloat = (proposedWidth.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }) ?? 10_000; tc.containerSize = NSSize(width: maxW, height: .greatestFiniteMagnitude); lm.ensureLayout(for: tc); let used = lm.usedRect(for: tc); let rawW = ceil(used.maxX) + 2; let width = proposedWidth.flatMap { $0.isFinite && $0 > 0 ? min($0, rawW) : nil } ?? rawW; return CGSize(width: max(1, width), height: max(1, ceil(used.height))) }
     var quoteBarColor: NSColor = .separatorColor
     var messageActions: MessageActionCallbacks?; var onOpenURL: ((URL) -> Void)?
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override func mouseDown(with event: NSEvent) { if let prev = Self.activeSelectionOwner, prev !== self, prev.selectedRange().length > 0 { prev.setSelectedRange(NSRange(location: 0, length: 0)) }; Self.activeSelectionOwner = self; super.mouseDown(with: event) }
     override func layout() { super.layout(); if let tc = textContainer, bounds.width > 0 { let target = NSSize(width: bounds.width, height: .greatestFiniteMagnitude); if abs(tc.containerSize.width - target.width) > 0.5 { tc.containerSize = target; layoutManager?.ensureLayout(for: tc) } } }
     override func drawBackground(in rect: NSRect) {
+        for segment in inlineBackgroundSegments(in: rect) { segment.color.setFill(); NSBezierPath(roundedRect: segment.rect, xRadius: 4, yRadius: 4).fill() }
         super.drawBackground(in: rect)
         guard let storage = textStorage, let lm = layoutManager, let tc = textContainer, storage.length > 0 else { return }; let fullRange = NSRange(location: 0, length: storage.length)
         quoteBarColor.setFill()
@@ -180,6 +179,34 @@ internal final class HubSelectableNSTextView: NSTextView {
             guard let level = value as? Int, level > 0 else { return }; let glyphRange = lm.glyphRange(forCharacterRange: range, actualCharacterRange: nil); let blockRect = lm.boundingRect(forGlyphRange: glyphRange, in: tc); guard blockRect.height > 1 else { return }; let clamped = max(1, min(level, 4))
             for idx in 0..<clamped { let x = CGFloat(idx) * 11; let barRect = NSRect(x: x, y: blockRect.minY + 1, width: 3, height: max(4, blockRect.height - 2)); NSBezierPath(roundedRect: barRect, xRadius: 1.5, yRadius: 1.5).fill() }
         }
+    }
+    internal func inlineBackgroundSegments(in dirtyRect: NSRect? = nil) -> [(rect: NSRect, color: NSColor)] {
+        guard let storage = textStorage, let lm = layoutManager, let tc = textContainer, storage.length > 0 else { return [] }
+        lm.ensureLayout(for: tc)
+        let fullRange = NSRange(location: 0, length: storage.length); let origin = textContainerOrigin; let maxContainerWidth = tc.containerSize.width; let nsString = storage.string as NSString; let totalGlyphs = lm.numberOfGlyphs
+        let isNewline: (unichar) -> Bool = { code in
+            guard let scalar = UnicodeScalar(code) else { return false }; return CharacterSet.newlines.contains(scalar)
+        }
+        let isWhitespace: (unichar) -> Bool = { code in
+            guard let scalar = UnicodeScalar(code) else { return false }; return CharacterSet.whitespaces.contains(scalar)
+        }
+        var segments: [(rect: NSRect, color: NSColor)] = []
+        storage.enumerateAttribute(pebbleInlineBackgroundColorAttrKey, in: fullRange, options: []) { value, range, _ in
+            guard let color = value as? NSColor else { return }; let glyphRange = lm.glyphRange(forCharacterRange: range, actualCharacterRange: nil); guard glyphRange.length > 0 else { return }
+            lm.enumerateLineFragments(forGlyphRange: glyphRange) { _, usedRect, _, lineGlyphRange, _ in
+                var lineRunGlyphRange = NSIntersectionRange(lineGlyphRange, glyphRange)
+                while lineRunGlyphRange.length > 0 { let firstGlyph = lineRunGlyphRange.location; let props = lm.propertyForGlyph(at: firstGlyph); let charIdx = lm.characterIndexForGlyph(at: firstGlyph); let ch = charIdx < nsString.length ? nsString.character(at: charIdx) : 0; if props.contains(.controlCharacter) || isNewline(ch) { lineRunGlyphRange.location += 1; lineRunGlyphRange.length -= 1 } else { break } }
+                while lineRunGlyphRange.length > 0 { let lastGlyph = NSMaxRange(lineRunGlyphRange) - 1; let props = lm.propertyForGlyph(at: lastGlyph); let charIdx = lm.characterIndexForGlyph(at: lastGlyph); let ch = charIdx < nsString.length ? nsString.character(at: charIdx) : 0; let isNewlineOrControl = props.contains(.controlCharacter) || isNewline(ch); let isWrappedTrailingSpace = NSMaxRange(lineRunGlyphRange) < NSMaxRange(glyphRange) && isWhitespace(ch); if isNewlineOrControl || isWrappedTrailingSpace { lineRunGlyphRange.length -= 1 } else { break } }
+                guard lineRunGlyphRange.length > 0 else { return }; let glyphBounds = lm.boundingRect(forGlyphRange: lineRunGlyphRange, in: tc); let rawMinX = max(glyphBounds.minX, usedRect.minX); let rawMaxX = min(glyphBounds.maxX, usedRect.maxX); guard rawMaxX > rawMinX else { return }; let hPad: CGFloat = 1.5; let minX = max(0, rawMinX - hPad); let maxX = min(maxContainerWidth, rawMaxX + hPad); guard maxX > minX else { return }; let firstCharIdx = lm.characterIndexForGlyph(at: lineRunGlyphRange.location)
+                let paraStyle = firstCharIdx < nsString.length
+                    ? storage.attribute(.paragraphStyle, at: firstCharIdx, effectiveRange: nil) as? NSParagraphStyle
+                    : nil
+                let lastLineGlyph = NSMaxRange(lineRunGlyphRange) - 1; let lastLineCharIdx = lm.characterIndexForGlyph(at: lastLineGlyph); let isParagraphEnd = NSMaxRange(lineGlyphRange) >= totalGlyphs || (lastLineCharIdx < nsString.length && isNewline(nsString.character(at: lastLineCharIdx))); let appliedLineSpacing = isParagraphEnd ? 0 : max(0, paraStyle?.lineSpacing ?? 0); let contentBottom = max(usedRect.minY + 4, usedRect.maxY - appliedLineSpacing); let vInset: CGFloat = (contentBottom - usedRect.minY) > 6 ? 0.5 : 0; let minY = usedRect.minY + vInset; let maxY = contentBottom - vInset; guard maxY > minY else { return }; let bgRect = NSRect(x: minX + origin.x, y: minY + origin.y, width: maxX - minX, height: maxY - minY)
+                if let dirtyRect, !bgRect.intersects(dirtyRect) { return }
+                segments.append((rect: bgRect, color: color))
+            }
+        }
+        return segments
     }
     override func menu(for event: NSEvent) -> NSMenu? { let baseMenu = super.menu(for: event) ?? NSMenu(); guard let actions = messageActions else { return baseMenu }; let selected = currentSelectedSubstring(); var customItems: [NSMenuItem] = []; if !selected.isEmpty, actions.onQuoteSelection != nil { let item = NSMenuItem(title: L.t("msgQuoteSelection"), action: #selector(handleQuoteSelection), keyEquivalent: ""); item.target = self; customItems.append(item) }; if actions.onReply != nil { let item = NSMenuItem(title: L.t("msgReply"), action: #selector(handleReplyAction), keyEquivalent: ""); item.target = self; customItems.append(item) }; if selected.isEmpty, actions.onCopy != nil { let item = NSMenuItem(title: L.t("copy"), action: #selector(handleCopyAllAction), keyEquivalent: ""); item.target = self; customItems.append(item) }; if !customItems.isEmpty { if !baseMenu.items.isEmpty { baseMenu.insertItem(.separator(), at: 0) }; for item in customItems.reversed() { baseMenu.insertItem(item, at: 0) } }; return baseMenu }
     private func currentSelectedSubstring() -> String {

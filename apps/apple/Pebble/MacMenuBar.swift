@@ -11,8 +11,7 @@ private enum MacMenuBarAvatarCache {
     private weak var hub: HubStore?
     private weak var host: DesktopHostManager?
     private weak var router: Router?
-    private var openMainWindow: (() -> Void)?
-    private var statusItem: NSStatusItem?
+    private var openMainWindow: (() -> Void)?; private var statusItem: NSStatusItem?
     private let menu = NSMenu(); private var actions: [Int: () -> Void] = [:]; private var nextTag = 1; private var observing = false; private override init() { super.init(); menu.delegate = self; menu.autoenablesItems = false }
     func configure(hub: HubStore, host: DesktopHostManager, router: Router, openMainWindow: @escaping () -> Void) {
         self.hub = hub; self.host = host; self.router = router; self.openMainWindow = openMainWindow; updateStatusItem(); if !observing { observing = true; startObserving() }

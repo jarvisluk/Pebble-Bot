@@ -63,7 +63,9 @@ func TestHubSecretFileLifecycleAndReceipt(t *testing.T) {
 	foundReceipt := false
 	for _, m := range msgs {
 		tbFailIf(t, strings.Contains(m.Text, "s3cr3t-value-xyz"), "secret leaked into message text: %+v", m)
-		tbIf(m.Card != nil && m.Card.Kind == "secret_receipt" && m.Card.ResolvedActionID == SecretStatusSaved, func() { foundReceipt = true })
+		if m.Card != nil && m.Card.Kind == "secret_receipt" && m.Card.ResolvedActionID == SecretStatusSaved {
+			foundReceipt = true
+		}
 	}
 	tbFailIf(t, !foundReceipt, "expected non-secret receipt card in chat history, got %+v", msgs)
 	removed, err := h.RevokeSecret(context.Background(), res.SecretID)
@@ -115,16 +117,20 @@ func TestHubSecretSubBotWaitingAndInterruptIsolation(t *testing.T) {
 	}()
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
-		if len(h.ListSecrets("ops")) == 2 {
+		if cur, _ := h.GetTask(tk.ID); len(h.ListSecrets("ops")) == 2 && cur != nil && cur.Status == state.TaskStatusWaitingSecret {
 			break
 		}
 		time.Sleep(15 * time.Millisecond)
 	}
-	tbLazyF(t, len(h.ListSecrets("ops")) != 2, "expected 2 pending secrets, got %d", func() []any { return []any{len(h.ListSecrets("ops"))} })
+	if len(h.ListSecrets("ops")) != 2 {
+		t.Fatalf("expected 2 pending secrets, got %d", len(h.ListSecrets("ops")))
+	}
 	if cur, _ := h.GetTask(tk.ID); cur == nil || cur.Status != state.TaskStatusWaitingSecret {
 		t.Fatalf("expected task status waiting_secret, got %+v", cur)
 	}
-	tbGotEq(t, h.cancelMainSessionSecretsByBot("ops"), 1, "expected only main session secret cancelled, got %d")
+	if cancelled := h.cancelMainSessionSecretsByBot("ops"); cancelled != 1 {
+		t.Fatalf("expected only main session secret cancelled, got %d", cancelled)
+	}
 	mainRes := <-mainDone
 	tbFailIf(t, mainRes.Status != SecretStatusCancelled, "expected main secret cancelled, got %+v", mainRes)
 	rem := h.ListSecrets("ops")

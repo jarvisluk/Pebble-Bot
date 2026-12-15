@@ -70,5 +70,12 @@ func terminateProcessGroup(cmd *exec.Cmd, exited <-chan struct{}, grace time.Dur
 		}
 	}
 }
-func binaryCandidateNames(bin string) []string { return []string{bin} }
-func platformExtraBinDirs() []string           { return []string{"/opt/homebrew/bin", "/usr/local/bin"} }
+func isTextFileBusy(err error) bool {
+	return errors.Is(err, syscall.ETXTBSY)
+}
+func binaryCandidateNames(bin string) []string {
+	return []string{bin}
+}
+func platformExtraBinDirs() []string {
+	return []string{"/opt/homebrew/bin", "/usr/local/bin"}
+}

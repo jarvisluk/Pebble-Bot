@@ -21,6 +21,7 @@ func TestSupportsSteerCapabilities(t *testing.T) {
 }
 func TestPiHarnessMidTurnSteer(t *testing.T) {
 	t.Parallel()
+	acquireShellSlot(t)
 	dir := t.TempDir()
 	stdinLog, bin := filepath.Join(dir, "pi-stdin.log"), filepath.Join(dir, "fake-pi")
 	script := `#!/bin/sh
@@ -47,8 +48,10 @@ done
 	h.binary = bin
 	defer h.Close()
 	toolStarted, steerCh, doneCh := make(chan struct{}, 1), make(chan SteerRequest, 1), make(chan struct{})
-	var res *TurnResult
-	var err error
+	var (
+		res *TurnResult
+		err error
+	)
 	go func() {
 		defer close(doneCh)
 		res, err = h.RunTurn(context.Background(), RunOptions{
@@ -63,7 +66,7 @@ done
 	}()
 	select {
 	case <-toolStarted:
-	case <-time.After(5 * time.Second):
+	case <-time.After(15 * time.Second):
 		t.Fatal("timed out waiting for pi tool start")
 	}
 	resCh := make(chan error, 1)
@@ -81,12 +84,12 @@ done
 	}
 	tbFailIf(t, err != nil, "RunTurn failed: %v", err)
 	tbFailIf(t, res == nil || res.Text != "steered ok", "unexpected result: %+v", res)
-	if raw, _ := os.ReadFile(stdinLog); !strings.Contains(string(raw), `"type":"steer"`) || !strings.Contains(string(raw), `"pivot to blue"`) {
-		t.Fatalf("expected steer command in stdin log, got:\n%s", string(raw))
-	}
+	raw, _ := os.ReadFile(stdinLog)
+	tbFailIf(t, !strings.Contains(string(raw), `"type":"steer"`) || !strings.Contains(string(raw), `"pivot to blue"`), "expected steer command in stdin log, got:\n%s", string(raw))
 }
 func TestCodexHarnessMidTurnSteer(t *testing.T) {
 	t.Parallel()
+	acquireShellSlot(t)
 	dir := t.TempDir()
 	stdinLog, bin := filepath.Join(dir, "codex-stdin.log"), filepath.Join(dir, "fake-codex")
 	script := `#!/bin/sh
@@ -117,8 +120,10 @@ done
 	h.binary = bin
 	defer h.Close()
 	toolStarted, steerCh, doneCh := make(chan struct{}, 1), make(chan SteerRequest, 1), make(chan struct{})
-	var res *TurnResult
-	var err error
+	var (
+		res *TurnResult
+		err error
+	)
 	go func() {
 		defer close(doneCh)
 		res, err = h.RunTurn(context.Background(), RunOptions{
@@ -151,12 +156,12 @@ done
 	}
 	tbFailIf(t, err != nil, "RunTurn failed: %v", err)
 	tbFailIf(t, res == nil || res.Text != "codex steered", "unexpected result: %+v", res)
-	if raw, _ := os.ReadFile(stdinLog); !strings.Contains(string(raw), `"method":"turn/steer"`) || !strings.Contains(string(raw), `"expectedTurnId":"turn-1"`) {
-		t.Fatalf("expected turn/steer with expectedTurnId in stdin log, got:\n%s", string(raw))
-	}
+	raw, _ := os.ReadFile(stdinLog)
+	tbFailIf(t, !strings.Contains(string(raw), `"method":"turn/steer"`) || !strings.Contains(string(raw), `"expectedTurnId":"turn-1"`), "expected turn/steer with expectedTurnId in stdin log, got:\n%s", string(raw))
 }
 func TestClaudeHarnessMidTurnSteer(t *testing.T) {
 	t.Parallel()
+	acquireShellSlot(t)
 	dir := t.TempDir()
 	stdinLog, bin := filepath.Join(dir, "claude-stdin.log"), filepath.Join(dir, "fake-claude")
 	script := `#!/bin/sh
@@ -176,8 +181,10 @@ done
 	h.binary = bin
 	defer h.Close()
 	toolStarted, steerCh, doneCh := make(chan struct{}, 1), make(chan SteerRequest, 1), make(chan struct{})
-	var res *TurnResult
-	var err error
+	var (
+		res *TurnResult
+		err error
+	)
 	go func() {
 		defer close(doneCh)
 		res, err = h.RunTurn(context.Background(), RunOptions{
@@ -254,8 +261,10 @@ done
 	h.binary = bin
 	defer h.Close()
 	toolStarted, steerCh, doneCh := make(chan struct{}, 1), make(chan SteerRequest, 1), make(chan struct{})
-	var res *TurnResult
-	var err error
+	var (
+		res *TurnResult
+		err error
+	)
 	go func() {
 		defer close(doneCh)
 		res, err = h.RunTurn(context.Background(), RunOptions{

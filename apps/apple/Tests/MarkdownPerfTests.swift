@@ -2,10 +2,7 @@ import AppKit; import Foundation; import Observation; import SwiftUI
 struct MeshInviteUsedEvent: Codable, Equatable, Sendable { var inviteId: String }
 struct LANJoinRequestView: Identifiable, Codable, Equatable { var id: String }
 struct IntranetDevicePickPrompt {
-    struct Candidate: Identifiable {
-        var id: String; var target: String; var port: Int; var deviceName: String
-        var title: String?
-    }
+    struct Candidate: Identifiable { var id: String; var target: String; var port: Int; var deviceName: String; var title: String? }
     var botId: String; var port: Int; var path: String; var candidates: [Candidate]
 }
 @Observable
@@ -73,21 +70,15 @@ enum MarkdownPerfTests {
         expect(p1.contains("docs") && p1.contains("bold"), "plainPreview strips markdown cleanly")
         let proseAndCode = """
         # Title
-
         First paragraph with **bold** and `code`.
-
         - Item one
         - Item two
         - Item three
-
         > Quoted line
-
         [^1]: Footnote note
-
         ```swift
         let x = 1
         ```
-
         Trailing paragraph.
         """
         let groupedBlocks = MarkdownText.parse(proseAndCode, useCache: false); let segs = MarkdownText.groupRenderSegments(groupedBlocks)
@@ -104,6 +95,38 @@ enum MarkdownPerfTests {
         expect(measured.height > 70, "HubSelectableNSTextView measures multi-line height accurately (\(measured.height))")
         tv.setSelectedRange(NSRange(location: 0, length: multiLine.length))
         expectEqual(tv.selectedRange().length, multiLine.length, "HubSelectableNSTextView selects continuously across paragraphs and list items")
+        let listMd = "1. 请检查 `slate / strategy-daily-health-and-fix` 的运行状态"; let listBlocks = MarkdownText.parse(listMd, useCache: false); let listAttr = buildMacMarkdownAttributedString(blocks: listBlocks, palette: pal, fg: pal.text, fgTag: 1, dynamicTypeSize: .medium, useCache: false); var foundNativeBg = false
+        listAttr.enumerateAttribute(.backgroundColor, in: NSRange(location: 0, length: listAttr.length), options: []) { val, _, _ in if val != nil { foundNativeBg = true } }
+        expect(!foundNativeBg, "buildMacMarkdownAttributedString does not emit native .backgroundColor for inline code")
+        let listTv = HubSelectableNSTextView.makeTextKit1()
+        listTv.textStorage?.setAttributedString(listAttr)
+        let listWidth: CGFloat = 220; let listSize = listTv.measureSize(proposedWidth: listWidth); listTv.frame = NSRect(origin: .zero, size: listSize)
+        listTv.layout()
+        let listSegs = listTv.inlineBackgroundSegments()
+        expect(listSegs.count >= 2, "wrapped inline code in ordered list splits into >= 2 background segments (\(listSegs.count))")
+        if listSegs.count >= 2 { let headIndent: CGFloat = 18; expect(listSegs[0].rect.maxX < listWidth - 2, "first line inline code background does not stretch to container edge (\(listSegs[0].rect.maxX) vs \(listWidth))"); expect(listSegs[1].rect.minX >= headIndent - 2, "wrapped line inline code background respects list headIndent (\(listSegs[1].rect.minX) vs \(headIndent))"); expect(listSegs[1].rect.minY > listSegs[0].rect.maxY + 1, "wrapped inline code lines have vertical breathing gap (\(listSegs[0].rect.maxY) -> \(listSegs[1].rect.minY))") }
+        let bulletMd = "- 时间：`2026-12-14-12:00:00-strategy-health-check` 完成"; let bulletAttr = buildMacMarkdownAttributedString(blocks: MarkdownText.parse(bulletMd, useCache: false), palette: pal, fg: pal.text, fgTag: 1, dynamicTypeSize: .medium, useCache: false); let bulletTv = HubSelectableNSTextView.makeTextKit1()
+        bulletTv.textStorage?.setAttributedString(bulletAttr)
+        let bulletSize = bulletTv.measureSize(proposedWidth: 210); bulletTv.frame = NSRect(origin: .zero, size: bulletSize)
+        bulletTv.layout()
+        let bulletSegs = bulletTv.inlineBackgroundSegments()
+        expect(bulletSegs.count >= 2, "wrapped long token inline code in bullet list splits into >= 2 segments (\(bulletSegs.count))")
+        if bulletSegs.count >= 2 { expect(bulletSegs[1].rect.minX >= 16, "bullet list wrapped line does not intrude into marker indent (\(bulletSegs[1].rect.minX))"); expect(bulletSegs[1].rect.minY > bulletSegs[0].rect.maxY + 1, "bullet list wrapped lines do not overlap vertically") }
+        let quoteMd = "> 检查 `slate / strategy-daily-health-and-fix` 状态"; let quoteAttr = buildMacMarkdownAttributedString(blocks: MarkdownText.parse(quoteMd, useCache: false), palette: pal, fg: pal.text, fgTag: 1, dynamicTypeSize: .medium, useCache: false); let quoteTv = HubSelectableNSTextView.makeTextKit1()
+        quoteTv.textStorage?.setAttributedString(quoteAttr)
+        let quoteSize = quoteTv.measureSize(proposedWidth: 210); quoteTv.frame = NSRect(origin: .zero, size: quoteSize)
+        quoteTv.layout()
+        let quoteSegs = quoteTv.inlineBackgroundSegments()
+        expect(quoteSegs.count >= 2, "wrapped inline code in quote splits into >= 2 segments (\(quoteSegs.count))")
+        if quoteSegs.count >= 2 { let quoteIndent: CGFloat = 15; expect(quoteSegs[1].rect.minX >= quoteIndent - 2, "quote wrapped line respects quote indent (\(quoteSegs[1].rect.minX))"); expect(quoteSegs[1].rect.minY > quoteSegs[0].rect.maxY + 1, "quote wrapped lines do not overlap vertically") }
+        let paraMd = "普通段落中的 `slate / strategy-daily-health-and-fix` 和 `2026-12-14 12:00` 混排折行"; let paraAttr = buildMacMarkdownAttributedString(blocks: MarkdownText.parse(paraMd, useCache: false), palette: pal, fg: pal.text, fgTag: 1, dynamicTypeSize: .medium, useCache: false); let paraTv = HubSelectableNSTextView.makeTextKit1()
+        paraTv.textStorage?.setAttributedString(paraAttr)
+        let paraWidth: CGFloat = 200; let paraSize = paraTv.measureSize(proposedWidth: paraWidth); paraTv.frame = NSRect(origin: .zero, size: paraSize)
+        paraTv.layout()
+        let paraSegs = paraTv.inlineBackgroundSegments()
+        expect(paraSegs.count >= 3, "paragraph with wrapped and second inline code produces >= 3 segments (\(paraSegs.count))")
+        if paraSegs.count >= 2 { expect(paraSegs[0].rect.maxX < paraWidth - 2, "paragraph wrapped first line does not stretch to container edge (\(paraSegs[0].rect.maxX))"); expect(paraSegs[1].rect.minY > paraSegs[0].rect.maxY + 1, "paragraph wrapped lines have vertical breathing gap") }
+        if let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: max(1, Int(ceil(listSize.width))), pixelsHigh: max(1, Int(ceil(listSize.height))), bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0), let ctx = NSGraphicsContext(bitmapImageRep: rep) { NSGraphicsContext.saveGraphicsState(); NSGraphicsContext.current = ctx; listTv.setSelectedRange(NSRange(location: 0, length: min(12, listAttr.length))); listTv.drawBackground(in: NSRect(origin: .zero, size: listSize)); NSGraphicsContext.restoreGraphicsState(); expect(true, "drawBackground executes cleanly with selection and inline code backgrounds") }
         if failed > 0 { fputs("MarkdownPerfTests: \(passed) passed, \(failed) failed\n", stderr); exit(1) }
         print("MarkdownPerfTests: \(passed) passed, 0 failed " + "(10x 21KB inline: \(String(format: "%.1f", inlineElapsedMs))ms, 10k RFC3339: \(String(format: "%.2f", isoElapsedMs))ms)")
     }

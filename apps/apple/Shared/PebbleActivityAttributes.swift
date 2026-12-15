@@ -1,14 +1,11 @@
 import ActivityKit; import AppIntents; import Foundation
 struct PebbleActivityAttributes: ActivityAttributes {
     struct BotItem: Codable, Hashable {
-        var botId: String; var botName: String; var botAvatar: String?; var botColor: String?; var phase: String; var statusText: String; var startedAt: Double
-        var summary: String?; var recentTools: [String]?
+    var botId: String; var botName: String; var botAvatar: String?; var botColor: String?; var phase: String; var statusText: String; var startedAt: Double; var summary: String?; var recentTools: [String]?
         init(botId: String, botName: String, botAvatar: String? = nil, botColor: String? = nil, phase: String, statusText: String, startedAt: Double, summary: String? = nil, recentTools: [String]? = nil) { self.botId = botId; self.botName = botName; self.botAvatar = botAvatar; self.botColor = botColor; self.phase = phase; self.statusText = statusText; self.startedAt = startedAt; self.summary = summary; self.recentTools = recentTools }
     }
     struct ContentState: Codable, Hashable {
-        var phase: String; var statusText: String; var stepCount: Int; var startedAt: Double; var summary: String?; var takeoverReason: String?
-        var activeTaskCount: Int?; var queuedCount: Int?; var recentTools: [String]?; var botId: String?; var botName: String?; var botAvatar: String?
-        var botColor: String?; var bots: [BotItem]?; var totalActiveBots: Int?
+    var phase: String; var statusText: String; var stepCount: Int; var startedAt: Double; var summary: String?; var takeoverReason: String?; var activeTaskCount: Int?; var queuedCount: Int?; var recentTools: [String]?; var botId: String?; var botName: String?; var botAvatar: String?; var botColor: String?; var bots: [BotItem]?; var totalActiveBots: Int?
         init(phase: String, statusText: String, stepCount: Int, startedAt: Double, summary: String? = nil, takeoverReason: String? = nil, activeTaskCount: Int? = nil, queuedCount: Int? = nil, recentTools: [String]? = nil, botId: String? = nil, botName: String? = nil, botAvatar: String? = nil, botColor: String? = nil, bots: [BotItem]? = nil, totalActiveBots: Int? = nil) { self.phase = phase; self.statusText = statusText; self.stepCount = stepCount; self.startedAt = startedAt; self.summary = summary; self.takeoverReason = takeoverReason; self.activeTaskCount = activeTaskCount; self.queuedCount = queuedCount; self.recentTools = recentTools; self.botId = botId; self.botName = botName; self.botAvatar = botAvatar; self.botColor = botColor; self.bots = bots; self.totalActiveBots = totalActiveBots }; var startedDate: Date { Date(timeIntervalSince1970: startedAt) }
     }
     var kind: String; var botId: String?; var botName: String?; var botAvatar: String?; var botColor: String?; var target: String?

@@ -1,8 +1,6 @@
 import SwiftUI
 struct ParsedChatError: Equatable {
-    var source: String?
-    var code: String?
-    var summary: String; var raw: String; var hasDetails: Bool
+    var source: String?; var code: String?; var summary: String; var raw: String; var hasDetails: Bool
 }
 private enum ChatErrorParser {
     static let summaryMax = 180; static let enExecPrefix = try! NSRegularExpression(pattern: #"^execution failed(?:\s*(\([^)\n]{1,120}\)))?\s*:\s*"#, options: [.caseInsensitive])

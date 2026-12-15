@@ -1,7 +1,6 @@
 import Foundation
 struct ChatHistoryHit: Decodable, Hashable, Identifiable {
-    var messageId: String; var sessionId: String?; var botId: String?; var turn: Int?; var role: String; var from: String?; var to: String?; var excerpt: String?
-    var createdAt: String?; var tools: [String]?
+    var messageId: String; var sessionId: String?; var botId: String?; var turn: Int?; var role: String; var from: String?; var to: String?; var excerpt: String?; var createdAt: String?; var tools: [String]?
     var id: String { messageId }
 }
 struct ChatHistorySearchResp: Decodable { var query: String?; var total: Int?; var returned: Int?; var hasMore: Bool?; var hits: [ChatHistoryHit]? }

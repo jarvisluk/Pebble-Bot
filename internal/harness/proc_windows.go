@@ -14,7 +14,11 @@ import (
 	"time"
 )
 
-const winProcessQueryLimitedInfo, winStillActive, winTaskkillTimeout = 0x1000, 259, 3 * time.Second
+const (
+	winProcessQueryLimitedInfo = 0x1000
+	winStillActive             = 259
+	winTaskkillTimeout         = 3 * time.Second
+)
 
 func configureProcessGroup(cmd *exec.Cmd) {
 	if cmd == nil {
@@ -27,7 +31,9 @@ func runTaskkill(pid int, force bool) error {
 		return os.ErrProcessDone
 	}
 	args := []string{"/T"}
-	zzIf(force, func() { args = append(args, "/F") })
+	if force {
+		args = append(args, "/F")
+	}
 	args = append(args, "/PID", strconv.Itoa(pid))
 	ctx, cancel := context.WithTimeout(context.Background(), winTaskkillTimeout)
 	defer cancel()
@@ -104,6 +110,9 @@ func terminateProcessGroup(cmd *exec.Cmd, exited <-chan struct{}, grace time.Dur
 		case <-waitTimer.C:
 		}
 	}
+}
+func isTextFileBusy(error) bool {
+	return false
 }
 func binaryCandidateNames(bin string) []string {
 	if filepath.Ext(bin) != "" {

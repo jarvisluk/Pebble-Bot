@@ -144,10 +144,7 @@ struct HubScrollEdgeCommand: Equatable { var seq: Int; var edge: Edge; var anima
 struct HubScrollPrependAnchor: Equatable { var seq: Int; var prevContentHeight: Double; var prevNormalizedY: Double }
 @available(iOS 18.0, macOS 15.0, *) private final class HubScrollGeoBox { var targetY: Double = 0; var distanceToBottom: Double = 0; var contentHeight: Double = 0; var hasContainer = false; var appliedPrependSeq: Int = 0 }
 @available(iOS 18.0, macOS 15.0, *) private struct HubSmoothScrollToBottomModifier: ViewModifier {
-    var trigger: Int
-    var edgeCommand: HubScrollEdgeCommand?
-    var controller: HubChatScrollController?
-    var prependAnchor: HubScrollPrependAnchor?
+    var trigger: Int; var edgeCommand: HubScrollEdgeCommand?; var controller: HubChatScrollController?; var prependAnchor: HubScrollPrependAnchor?
     var reduceMotion: Bool; @State private var scrollPosition = ScrollPosition(idType: Never.self); @State private var geoBox = HubScrollGeoBox(); private func scrollToEdge(_ edge: Edge, animated: Bool, force: Bool) { if !force, controller?.isUserScrolling == true { return }; if edge == .bottom, geoBox.hasContainer, !ChatSearchLogic.shouldEmitBottomScroll(distanceToBottom: geoBox.distanceToBottom, force: force) { return }; let perform = { if edge == .top { scrollPosition.scrollTo(point: .zero) } else if geoBox.hasContainer { scrollPosition.scrollTo(point: CGPoint(x: 0, y: geoBox.targetY)) } else { scrollPosition.scrollTo(edge: .bottom) } }; if !animated || reduceMotion { perform() } else { withAnimation(.smooth(duration: 0.34)) { perform() } } }; private func applyPrependIfReady(contentHeight: Double) { guard let anchor = prependAnchor, anchor.seq != geoBox.appliedPrependSeq, contentHeight > anchor.prevContentHeight + 1.0 else { return }; geoBox.appliedPrependSeq = anchor.seq; let restoredY = ChatTimelineWindow.preservedPrependTargetY(prevContentHeight: anchor.prevContentHeight, newContentHeight: contentHeight, prevNormalizedY: anchor.prevNormalizedY); var t = Transaction(); t.disablesAnimations = true; withTransaction(t) { scrollPosition.scrollTo(point: CGPoint(x: 0, y: restoredY)) } }
     func body(content: Content) -> some View {
         content
@@ -156,9 +153,7 @@ struct HubScrollPrependAnchor: Equatable { var seq: Int; var prevContentHeight: 
     }
 }
 private struct HubLegacySmoothScrollToBottomModifier: ViewModifier {
-    var trigger: Int
-    var edgeCommand: HubScrollEdgeCommand?
-    var controller: HubChatScrollController?
+    var trigger: Int; var edgeCommand: HubScrollEdgeCommand?; var controller: HubChatScrollController?
     var reduceMotion: Bool; var bottomId: String; var proxy: ScrollViewProxy; private func scrollToEdge(_ edge: Edge, animated: Bool) { let targetId = edge == .top ? "top" : bottomId; let anchor: UnitPoint = edge == .top ? .top : .bottom; if !animated || reduceMotion { proxy.scrollTo(targetId, anchor: anchor) } else { withAnimation(.easeOut(duration: 0.28)) { proxy.scrollTo(targetId, anchor: anchor) } } }
     func body(content: Content) -> some View { content; .onAppear { controller?.onScrollEdge = { edge, animated, _ in scrollToEdge(edge, animated: animated) } }.onDisappear { controller?.onScrollEdge = nil }.onChange(of: trigger) { _, next in guard next > 0 else { return }; scrollToEdge(.bottom, animated: true) }.onChange(of: edgeCommand) { _, next in guard let next else { return }; scrollToEdge(next.edge, animated: next.animated) } }
 }

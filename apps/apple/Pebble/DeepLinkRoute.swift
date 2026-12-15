@@ -7,17 +7,11 @@ enum DeepLinkSettingsTab: String, CaseIterable, Equatable, Hashable, Sendable {
 }
 enum DeepLinkAction: Equatable, Sendable { case connect(link: String, token: String?, botId: String? = nil, ephemeral: Bool = false); case bot(id: String, panel: DeepLinkBotPanel, stageKind: String? = nil, taskId: String? = nil, rippleId: String? = nil, path: String? = nil, scroll: String? = nil); case settings(tab: DeepLinkSettingsTab?, sub: String? = nil); case closeSettings; case createBot; case desktop(target: String, botId: String?); case interrupt(botId: String); case appearance }
 struct PendingDeepLinkConnect: Identifiable, Equatable, Sendable {
-    let link: String; let token: String
-    let botId: String?
-    let ephemeral: Bool; let displayTarget: String
-    let theme: String?
-    let lang: String?
+    let link: String; let token: String; let botId: String?; let ephemeral: Bool; let displayTarget: String; let theme: String?; let lang: String?
     var id: String { "\(displayTarget)|\(botId ?? "")" }; init(link: String, token: String?, botId: String?, theme: String?, lang: String?, ephemeral: Bool = false) { self.link = link; self.token = token ?? ""; self.botId = botId; self.ephemeral = ephemeral; self.displayTarget = DeepLinkRoute.sanitizedConnectDisplayTarget(link); self.theme = theme; self.lang = lang }
 }
 struct PendingDeepLinkInterrupt: Identifiable, Equatable, Sendable {
-    let botId: String
-    let theme: String?
-    let lang: String?
+    let botId: String; let theme: String?; let lang: String?
     var id: String { botId }
 }
 struct DeepLinkBuffer {
@@ -34,8 +28,7 @@ func resolveAPIRequestTarget(base: String, path: String, requireSameOrigin: Bool
 func sanitizeTempFileName(_ raw: String, fallback: String = "file") -> String { func cleanSingleComponent(_ input: String) -> String { let stripped = input; .trimmingCharacters(in: .whitespacesAndNewlines); .unicodeScalars; .filter { !CharacterSet.controlCharacters.contains($0) }.map(String.init).joined().replacingOccurrences(of: "\\", with: "/"); let base = (stripped as NSString).lastPathComponent; .replacingOccurrences(of: "/", with: "").replacingOccurrences(of: "\\", with: "").trimmingCharacters(in: .whitespacesAndNewlines); if base.isEmpty || base == "." || base == ".." { return "" }; return base }; let primary = cleanSingleComponent(raw); if !primary.isEmpty { return primary }; let fb = cleanSingleComponent(fallback); return fb.isEmpty ? "file" : fb }
 struct DeepLinkRoute: Equatable, Sendable {
     static let supportedSchemes: Set<String> = ["pebble", "bothub"]; static let allowedConnectSchemes: Set<String> = ["http", "https", "tailcat", "tailscale"]; let action: DeepLinkAction
-    let theme: String?
-    let lang: String?
+    let theme: String?; let lang: String?
     static func isAllowedConnectLink(_ raw: String, allowBareHost: Bool = false) -> Bool {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines); guard !trimmed.isEmpty, trimmed.unicodeScalars.allSatisfy({ !CharacterSet.controlCharacters.contains($0) }), trimmed.rangeOfCharacter(from: .whitespacesAndNewlines) == nil else { return false }; let base: String; if let hash = trimmed.firstIndex(of: "#") { base = String(trimmed[..<hash]).trimmingCharacters(in: .whitespacesAndNewlines) } else { base = trimmed }; guard !base.isEmpty else { return false }; if let sep = base.range(of: "://") { let scheme = String(base[..<sep.lowerBound]).lowercased(); guard allowedConnectSchemes.contains(scheme) else { return false }; let rest = String(base[sep.upperBound...]); guard !rest.isEmpty else { return false }; guard let comps = URLComponents(string: base), comps.user == nil, comps.password == nil else { return false }; if scheme == "http" || scheme == "https" { guard let host = comps.host, !host.isEmpty else { return false } }; return true }; guard allowBareHost else { return false }
         guard let comps = URLComponents(string: "http://\(base)"), comps.user == nil, comps.password == nil, let host = comps.host, !host.isEmpty else { return false }; if base.contains(":"), !base.hasPrefix("[") { let blockedPrefixes: Set<String> = ["javascript", "data", "file", "mailto", "tel", "sms", "smb", "ssh", "about", "vbscript"]; if blockedPrefixes.contains(host.lowercased()) { return false }; guard let port = comps.port, (1...65535).contains(port) else { return false } }; return true
@@ -58,12 +51,7 @@ func resolveNotificationDeepLink(from userInfo: [AnyHashable: Any]) -> URL? {
     let kind = (userInfo["kind"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""; if kind == "takeover" { let target = ((userInfo["target"] as? String) ?? "local").trimmingCharacters(in: .whitespacesAndNewlines); let resolvedTarget = target.isEmpty ? "local" : target; var comps = URLComponents(); comps.scheme = "pebble"; comps.host = "desktop"; var items = [URLQueryItem(name: "target", value: resolvedTarget)]; if !notifBotId.isEmpty { items.append(URLQueryItem(name: "bot", value: notifBotId)) }; comps.queryItems = items; return comps.url }; if !notifBotId.isEmpty { var comps = URLComponents(); comps.scheme = "pebble"; comps.host = "bot"; comps.path = "/\(notifBotId)"; return comps.url }; return nil
 }
 struct RegressionLaunchConfig: Equatable, Sendable {
-    let url: String; let token: String
-    let theme: String?
-    let lang: String?
-    let initialRoute: DeepLinkRoute?
-    let cmdFile: String?
-    let ackFile: String?
+    let url: String; let token: String; let theme: String?; let lang: String?; let initialRoute: DeepLinkRoute?; let cmdFile: String?; let ackFile: String?
     init(url: String, token: String, theme: String?, lang: String?, initialRoute: DeepLinkRoute?, cmdFile: String? = nil, ackFile: String? = nil) { self.url = url; self.token = token; self.theme = theme; self.lang = lang; self.initialRoute = initialRoute; self.cmdFile = cmdFile; self.ackFile = ackFile }; static func validateLoopbackURL(_ raw: String?) -> String? { guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else { return nil }; guard trimmed.rangeOfCharacter(from: .whitespacesAndNewlines) == nil, let components = URLComponents(string: trimmed), components.scheme?.lowercased() == "http", components.user == nil, components.password == nil, components.query == nil, components.fragment == nil, components.path.isEmpty || components.path == "/", let port = components.port, (1...65535).contains(port), let rawHost = components.host?.lowercased(), !rawHost.isEmpty else { return nil }; switch rawHost { case "127.0.0.1": return "http://127.0.0.1:\(port)"; case "localhost": return "http://localhost:\(port)"; case "::1", "[::1]": return "http://[::1]:\(port)"; default: return nil } }
     static func validateControlFilePath(_ raw: String?) -> String? { guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else { return nil }; guard trimmed.hasPrefix("/"), !trimmed.hasSuffix("/"), !trimmed.contains("\0"), !trimmed.contains("\n"), !trimmed.contains("\r") else { return nil }; let segments = trimmed.split(separator: "/", omittingEmptySubsequences: false); if segments.contains("..") || segments.last == "." || segments.last == ".." { return nil }; let standardized = (trimmed as NSString).standardizingPath; guard standardized.hasPrefix("/"), standardized != "/", !standardized.hasSuffix("/") else { return nil }; return standardized }
     static func from(environment: [String: String]) -> RegressionLaunchConfig? { guard let validURL = validateLoopbackURL(environment["PEBBLE_REGRESSION_URL"]) else { return nil }; let token = (environment["PEBBLE_REGRESSION_TOKEN"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let theme = DeepLinkRoute.normalizeTheme(environment["PEBBLE_REGRESSION_THEME"]); let lang = DeepLinkRoute.normalizeLang(environment["PEBBLE_REGRESSION_LANG"]); let initialRoute = environment["PEBBLE_REGRESSION_ROUTE"].flatMap { DeepLinkRoute.parse($0) }; let cmdFile = validateControlFilePath(environment["PEBBLE_REGRESSION_CMD_FILE"]); let rawAckFile = validateControlFilePath(environment["PEBBLE_REGRESSION_ACK_FILE"]); let ackFile = (rawAckFile != nil && rawAckFile != cmdFile) ? rawAckFile : nil; return RegressionLaunchConfig(url: validURL, token: token, theme: theme, lang: lang, initialRoute: initialRoute, cmdFile: cmdFile, ackFile: ackFile) }; static func fromProcessEnvironment() -> RegressionLaunchConfig? { from(environment: ProcessInfo.processInfo.environment) }

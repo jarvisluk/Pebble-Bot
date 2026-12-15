@@ -19,10 +19,7 @@ final class QueuedRevealController {
 }
 struct QueuedTrayView: View {
     @Environment(HubStore.self) private var hub; @Environment(\.palette) private var p; @Environment(\.hubCompact) private var compact; var items: [QueuedItem]; var queuedCount: Int; var queueHeld: Bool; var running: Bool; var supportsSteer: Bool; var accent: Color; var accentText: Color; var soft: Color? = nil; var inSidebar: Bool = false; var subBotStyle: Bool = false
-    var onResume: (() async throws -> Void)?
-    var onSteerItem: ((Int64) async throws -> Void)?
-    var onEditItem: ((Int64, String) async throws -> Void)?
-    var onDeleteItem: ((Int64) async throws -> Void)?
+    var onResume: (() async throws -> Void)?; var onSteerItem: ((Int64) async throws -> Void)?; var onEditItem: ((Int64, String) async throws -> Void)?; var onDeleteItem: ((Int64) async throws -> Void)?
     @Binding var errText: String; @State private var expanded = false; @State private var editingId: Int64? = nil; @State private var editDraft = ""; @State private var busyId: Int64? = nil; @State private var resuming = false; @State private var reveal = QueuedRevealController(); private let maxCollapsed = 3
     private func sourceLabel(for item: QueuedItem) -> String { switch item.resolvedKind { case "task": return hub.t("queueKindTask"); case "bot": let rawFrom = (item.fromBotId ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let src = (item.source ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let botRef: String; if !rawFrom.isEmpty { botRef = rawFrom } else if src.hasPrefix("bot:") { botRef = String(src.dropFirst(4)) } else if src.hasPrefix("bot_reply:") { botRef = String(src.dropFirst(10)) } else { botRef = "" }; return botRef.isEmpty ? hub.t("queueKindBotGeneric") : hub.t("queueKindBot", ["bot": botRef]); case "routine": return hub.t("queueKindRoutine"); case "ripple": return hub.t("queueKindRipple"); case "system": return hub.t("queueKindSystem"); default: return hub.t("subBotYou") } }
     var body: some View {

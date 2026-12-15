@@ -43,9 +43,7 @@ final class HubStore {
     var modelsGeneration = 0; var nodes: [NodeInfo] = []; var terminalsById: [String: TerminalSession] = [:]; var terminalTargets: [TerminalTarget] = []; var activeIntranetForwards: [IntranetForwardView] = []; var pendingIntranetPick: IntranetDevicePickPrompt? = nil; var projects: [ProjectItem] = []; var projectStatuses: [String: ProjectStatus] = [:]; var projectsLoading = false; var projectsSyncingIds: Set<String> = []; var projectsSyncingAll = false
     var vaultStatus: VaultStatus?
     var vaultItems: [VaultItemSummary] = []; var vaultLoading = false; var vaultRefreshSeq: Int = 0
-    var tailcat: TailcatStatus?
-    var mobileTailscale: MobileTailscaleStatus?
-    var hostTailscale: HostTailscaleStatus?
+    var tailcat: TailcatStatus?; var mobileTailscale: MobileTailscaleStatus?; var hostTailscale: HostTailscaleStatus?
     var tsBinding = false
     var takeovers: [TakeoverRequest] = [] { didSet { attentionRevision &+= 1; if takeovers.count != oldValue.count { syncAppBadge() } } }
     var questions: [PendingQuestion] = [] { didSet { attentionRevision &+= 1; if questions.count != oldValue.count { syncAppBadge() } } }
@@ -62,8 +60,7 @@ final class HubStore {
     var taskUnsequencedToolTick: [String: Int] = [:]; var taskFetchedMaxSeq: [String: Int64] = [:]
     @ObservationIgnored var liveTurns: [String: LiveTurn] = [:]
     var expandedLiveTurnIds: Set<String> = []; var expandedAgentReplyIds: Set<String> = []; var ripples: [String: [Ripple]] = [:]; var ripplePosts: [String: [RipplePost]] = [:]; var rippleEventSeq: [String: Int] = [:]; var rippleFetchedMaxSeq: [String: Int64] = [:]
-    var pendingStageOpen: StageOpenEvent?
-    var pendingChatInsert: PendingChatInsert?
+    var pendingStageOpen: StageOpenEvent?; var pendingChatInsert: PendingChatInsert?
     var toastMessage: String = ""
     @ObservationIgnored var chatDrafts: [String: String] = [:]
     @ObservationIgnored var chatDraftAttachments: [String: [PendingAttachment]] = [:]

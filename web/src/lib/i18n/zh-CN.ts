@@ -1056,6 +1056,7 @@ export const zhCN: Record<string, string> = {
   msgSelectText: '选择文本',
   msgSenderYou: '我',
   msgToolCalls: '调用 {count} 次',
+  msgTps: '{tps} tok/s',
   name: '名称',
   nameRequired: '名称不能为空',
   networkMeshConnectedPeers: '已连节点',

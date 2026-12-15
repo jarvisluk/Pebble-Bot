@@ -1,14 +1,6 @@
 import Foundation
 struct PendingTurnChunkBatch {
-    var turnId: String
-    var sessionId: String?
-    var turnNum: Int?
-    var startedAt: Int64?
-    var chunk: String
-    var segSeq: Int?
-    var interimKind: String?
-    var interimText: String?
-    var rawSegmentsData: Data?
+    var turnId: String; var sessionId: String?; var turnNum: Int?; var startedAt: Int64?; var chunk: String; var segSeq: Int?; var interimKind: String?; var interimText: String?; var rawSegmentsData: Data?
 }
 extension HubStore {
     var totalBadgeCount: Int { computeAppBadgeCount(unread: unread, takeoverCount: takeovers.count, approvalCount: approvals.count, questionCount: questions.count, secretCount: secrets.count) }

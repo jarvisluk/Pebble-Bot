@@ -88,7 +88,9 @@ func TestRunDesktopTaskOverrideGuardAndInterrupt(t *testing.T) {
 		done <- taskOut{res, err}
 	}()
 	<-deskH.started
-	tbGotEq(t, h.ActiveDesktopTaskBot("local"), "ops", "expected ActiveDesktopTaskBot=ops, got %q")
+	if activeBot := h.ActiveDesktopTaskBot("local"); activeBot != "ops" {
+		t.Fatalf("expected ActiveDesktopTaskBot=ops, got %q", activeBot)
+	}
 	if _, err := h.RunDesktopTask(context.Background(), DesktopTaskRequest{BotID: "ops", Target: "local", Goal: "nested call"}); !errors.Is(err, ErrDesktopTaskBusy) {
 		t.Fatalf("expected ErrDesktopTaskBusy, got %v", err)
 	}
@@ -97,7 +99,9 @@ func TestRunDesktopTaskOverrideGuardAndInterrupt(t *testing.T) {
 	if out := <-done; !errors.Is(out.err, context.Canceled) {
 		t.Fatalf("expected context.Canceled after Interrupt, got %v", out.err)
 	}
-	tbGotEq(t, h.ActiveDesktopTaskBot("local"), "", "expected active desktop task cleared after exit, got %q")
+	if activeBot := h.ActiveDesktopTaskBot("local"); activeBot != "" {
+		t.Fatalf("expected active desktop task cleared after exit, got %q", activeBot)
+	}
 	deskH.mu.Lock()
 	deskH.started, deskH.release = nil, nil
 	deskH.mu.Unlock()
@@ -128,7 +132,9 @@ func TestRunDesktopTaskBrowserModeAndIsolation(t *testing.T) {
 	defer h.Close()
 	h.Desktop().SetPhysicalIdleFunc(func() (time.Duration, bool) { return time.Minute, true })
 	closedCh := make(chan string, 4)
-	h.closeBrowserSessionFn = func(sess string) { closedCh <- sess }
+	h.closeBrowserSessionFn = func(sess string) {
+		closedCh <- sess
+	}
 	if _, err := h.RunDesktopTask(context.Background(), DesktopTaskRequest{BotID: "ops", Mode: "invalid", Goal: "check page"}); err == nil || !strings.Contains(err.Error(), "invalid mode") {
 		t.Fatalf("expected invalid mode error, got %v", err)
 	}
@@ -138,7 +144,9 @@ func TestRunDesktopTaskBrowserModeAndIsolation(t *testing.T) {
 		deskDone <- rerr
 	}()
 	<-deskBlocking.started
-	tbGotEq(t, h.ActiveDesktopTaskBot("local"), "ops", "expected visible desktop lock held by ops, got %q")
+	if active := h.ActiveDesktopTaskBot("local"); active != "ops" {
+		t.Fatalf("expected visible desktop lock held by ops, got %q", active)
+	}
 	browserDone, browserErrs := make(chan *harness.TurnResult, 2), make(chan error, 2)
 	var wg sync.WaitGroup
 	for i := 0; i < 2; i++ {
@@ -161,7 +169,9 @@ func TestRunDesktopTaskBrowserModeAndIsolation(t *testing.T) {
 	for res := range browserDone {
 		tbFailIf(t, res.Provider != "opencode" || res.Model != "anthropic/claude-haiku-4-5", "expected browser-mode task to use cheap desktop model, got %+v", res)
 	}
-	tbGotEq(t, h.ActiveDesktopTaskBot("local"), "", "expected screen lock cleared after desktop exit, got %q")
+	if active := h.ActiveDesktopTaskBot("local"); active != "" {
+		t.Fatalf("expected screen lock cleared after desktop exit, got %q", active)
+	}
 	modeAwareH.mu.Lock()
 	calls := append([]harness.RunOptions(nil), modeAwareH.browserCalls...)
 	modeAwareH.mu.Unlock()
@@ -175,7 +185,9 @@ func TestRunDesktopTaskBrowserModeAndIsolation(t *testing.T) {
 		if _, hasProf := c.ExtraEnv["AGENT_BROWSER_PROFILE"]; hasProf {
 			t.Fatalf("expected browser-mode task to skip shared AGENT_BROWSER_PROFILE lock, got %v", c.ExtraEnv)
 		}
-		tbLazyF(t, !strings.Contains(c.Prompt, "[Computer Use Worker · Browser]"), "expected browser worker prompt header, got:\n%s", func() []any { return []any{c.Prompt} })
+		if !strings.Contains(c.Prompt, "[Computer Use Worker · Browser]") {
+			t.Fatalf("expected browser worker prompt header, got:\n%s", c.Prompt)
+		}
 		tbFailIf(t, c.Bot.Workspace == cfg.Bots[0].Workspace, "expected isolated temp workdir, got main bot workspace %q", c.Bot.Workspace)
 		sessions[sess] = true
 	}
@@ -225,7 +237,9 @@ func TestRunDesktopTaskRemoteBrowserSessionIsolation(t *testing.T) {
 	defer h.Close()
 	h.Desktop().SetPhysicalIdleFunc(func() (time.Duration, bool) { return time.Minute, true })
 	var localCloseCount atomic.Int32
-	h.closeBrowserSessionFn = func(string) { localCloseCount.Add(1) }
+	h.closeBrowserSessionFn = func(string) {
+		localCloseCount.Add(1)
+	}
 	cancelNode := startFakeNodePoll(t, h, "remote-mac", "Remote Mac", []string{node.PermDesktop, node.PermExec})
 	defer cancelNode()
 	var wg sync.WaitGroup
@@ -250,16 +264,22 @@ func TestRunDesktopTaskRemoteBrowserSessionIsolation(t *testing.T) {
 	sessions := map[string]bool{}
 	for _, c := range calls {
 		sess := c.ExtraEnv["AGENT_BROWSER_SESSION"]
-		tbLazyF(t, !strings.HasPrefix(sess, "bot-ops-"), "expected per-task AGENT_BROWSER_SESSION for remote browser task, got %q (env=%v)", func() []any { return []any{sess, c.ExtraEnv} })
+		if !strings.HasPrefix(sess, "bot-ops-") {
+			t.Fatalf("expected per-task AGENT_BROWSER_SESSION for remote browser task, got %q (env=%v)", sess, c.ExtraEnv)
+		}
 		if _, hasProf := c.ExtraEnv["AGENT_BROWSER_PROFILE"]; hasProf {
 			t.Fatalf("expected remote browser task to skip shared AGENT_BROWSER_PROFILE, got %v", c.ExtraEnv)
 		}
-		tbLazyF(t, !strings.Contains(c.Prompt, "Target: remote-mac") || !strings.Contains(c.Prompt, "Browser session: "+sess), "expected remote target and browser session in prompt, got:\n%s", func() []any { return []any{c.Prompt} })
+		if !strings.Contains(c.Prompt, "Target: remote-mac") || !strings.Contains(c.Prompt, "Browser session: "+sess) {
+			t.Fatalf("expected remote target and browser session in prompt, got:\n%s", c.Prompt)
+		}
 		sessions[sess] = true
 	}
 	tbFailIf(t, len(sessions) != 2, "expected 2 distinct remote browser sessions, got %v", sessions)
 	time.Sleep(40 * time.Millisecond)
-	tbLazyF(t, localCloseCount.Load() != 0, "expected local closeBrowserSession not invoked for remote browser tasks, got %d calls", func() []any { return []any{localCloseCount.Load()} })
+	if localCloseCount.Load() != 0 {
+		t.Fatalf("expected local closeBrowserSession not invoked for remote browser tasks, got %d calls", localCloseCount.Load())
+	}
 }
 
 type slowExitDesktopHarness struct {
@@ -303,7 +323,9 @@ func TestRunDesktopTaskBindsRealTaskIDAndSafeWorkdirCleanup(t *testing.T) {
 		t.Fatal("timed out waiting for desktop worker to start")
 	}
 	wantTaskID := opts.ExtraEnv["PEBBLE_TASK_ID"]
-	tbLazyF(t, wantTaskID == "", "expected PEBBLE_TASK_ID in worker env, got %v", func() []any { return []any{opts.ExtraEnv} })
+	if wantTaskID == "" {
+		t.Fatalf("expected PEBBLE_TASK_ID in worker env, got %v", opts.ExtraEnv)
+	}
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
 		if st := h.Desktop().ScreenState("local"); st.Owner == desktop.OwnerAI && st.TaskID == wantTaskID {
@@ -375,7 +397,9 @@ func TestRunDesktopTaskWaitHumanYieldBlocksUntilRelease(t *testing.T) {
 		t.Fatal("desktop AI task started while remote human viewer still held OwnerHumanManual lease")
 	case <-time.After(80 * time.Millisecond):
 	}
-	tbGotEq(t, h.ActiveDesktopTaskBot("local"), "", "expected active desktop lock not acquired while yielding to human, got %q")
+	if active := h.ActiveDesktopTaskBot("local"); active != "" {
+		t.Fatalf("expected active desktop lock not acquired while yielding to human, got %q", active)
+	}
 	h.Desktop().ReleaseControl("local", "viewer-1")
 	select {
 	case out := <-done:
@@ -390,7 +414,9 @@ func TestRunDesktopTaskWaitHumanYieldBlocksUntilRelease(t *testing.T) {
 	if _, err := h.RunDesktopTask(cancelCtx, DesktopTaskRequest{BotID: "ops", Target: "local", Mode: DesktopTaskModeDesktop, Goal: "should cancel while human holds screen"}); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("expected context.DeadlineExceeded while human holds lease, got %v", err)
 	}
-	tbGotEq(t, h.ActiveDesktopTaskBot("local"), "", "expected no leaked desktop lock after cancelled wait, got %q")
+	if active := h.ActiveDesktopTaskBot("local"); active != "" {
+		t.Fatalf("expected no leaked desktop lock after cancelled wait, got %q", active)
+	}
 }
 func TestRunDesktopTaskPhysicalUserIdleGate(t *testing.T) {
 	prevMin, prevPoll := desktopPhysicalIdleMinNs.Swap(int64(200*time.Millisecond)), desktopPhysicalIdlePollNs.Swap(int64(15*time.Millisecond))
@@ -403,12 +429,14 @@ func TestRunDesktopTaskPhysicalUserIdleGate(t *testing.T) {
 	tbMust(t, err)
 	deskH, reg := &desktopWorkerFakeHarness{kind: "opencode", started: make(chan struct{})}, harness.NewRegistry()
 	reg.Register(deskH)
-	cfg := &config.HubConfig{ProjectRoot: tmp, SharedDir: filepath.Join(tmp, "workspaces", "_shared"), StateFile: filepath.Join(tmp, "sessions.json"), DesktopHarness: "opencode", DesktopModel: "anthropic/claude-haiku-4-5", Bots: []config.BotConfig{{ID: "ops", Name: "Ops", Workspace: filepath.Join(tmp, "workspaces", "ops"), Harness: "opencode"}}}
+	cfg := &config.HubConfig{ProjectRoot: tmp, SharedDir: filepath.Join(tmp, "workspaces", "_shared"), StateFile: filepath.Join(tmp, "sessions.json"), DesktopHarness: "opencode", DesktopModel: "anthropic/claude-haiku-4-5", Desktop: config.DesktopConfig{Mode: "native"}, Bots: []config.BotConfig{{ID: "ops", Name: "Ops", Workspace: filepath.Join(tmp, "workspaces", "ops"), Harness: "opencode"}}}
 	h := New(cfg, store, nil, reg)
 	defer h.Close()
 	var idleNs atomic.Int64
 	idleNs.Store(int64(20 * time.Millisecond))
-	h.Desktop().SetPhysicalIdleFunc(func() (time.Duration, bool) { return time.Duration(idleNs.Load()), true })
+	h.Desktop().SetPhysicalIdleFunc(func() (time.Duration, bool) {
+		return time.Duration(idleNs.Load()), true
+	})
 	done := make(chan error, 1)
 	go func() {
 		_, rerr := h.RunDesktopTask(context.Background(), DesktopTaskRequest{BotID: "ops", Target: "local", Mode: DesktopTaskModeDesktop, Goal: "open Finder"})
@@ -445,18 +473,24 @@ func TestRunDesktopTaskAsyncNonBlockingAndCleanup(t *testing.T) {
 	defer h.Close()
 	h.Desktop().SetPhysicalIdleFunc(func() (time.Duration, bool) { return time.Minute, true })
 	closedSessions := make(chan string, 2)
-	h.closeBrowserSessionFn = func(sess string) { closedSessions <- sess }
+	h.closeBrowserSessionFn = func(sess string) {
+		closedSessions <- sess
+	}
 	start := time.Now()
 	res, err := h.RunDesktopTaskResult(context.Background(), DesktopTaskRequest{BotID: "ops", Target: "local", Mode: DesktopTaskModeDesktop, Goal: "export quarterly report", Async: true})
 	tbFailIf(t, err != nil, "RunDesktopTaskResult(async=true) failed: %v", err)
-	tbDurLe(t, time.Since(start), 500*time.Millisecond, "async desktop_task blocked for %v")
+	if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
+		t.Fatalf("async desktop_task blocked for %v", elapsed)
+	}
 	tbFailIf(t, !res.Async || res.TaskID == "" || res.Status == "" || res.Target != "local" || res.Mode != DesktopTaskModeDesktop || res.Delivery != state.TaskDeliveryWake || res.Message == "", "unexpected async desktop task result: %+v", res)
 	select {
 	case <-deskH.started:
 	case <-time.After(3 * time.Second):
 		t.Fatal("async desktop worker did not start")
 	}
-	tbGotEq(t, h.ActiveDesktopTaskBot("local"), "ops", "expected active desktop lock held by ops during async task, got %q")
+	if active := h.ActiveDesktopTaskBot("local"); active != "ops" {
+		t.Fatalf("expected active desktop lock held by ops during async task, got %q", active)
+	}
 	if st := h.Desktop().ScreenState("local"); st.Owner != desktop.OwnerAI || st.TaskID != res.TaskID {
 		t.Fatalf("expected OwnerAI with taskID=%q during async task, got %+v", res.TaskID, st)
 	}
@@ -471,7 +505,9 @@ func TestRunDesktopTaskAsyncNonBlockingAndCleanup(t *testing.T) {
 	}
 	close(deskH.release)
 	finished, err := h.WaitTask(context.Background(), res.TaskID)
-	tbLazyF(t, err != nil, "WaitTask(%s) failed: %v", func() []any { return []any{res.TaskID, err} })
+	if err != nil {
+		t.Fatalf("WaitTask(%s) failed: %v", res.TaskID, err)
+	}
 	tbFailIf(t, finished.Status != state.TaskStatusCompleted || finished.Output != "clicked submit", "unexpected finished async task: %+v", finished)
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
@@ -482,7 +518,9 @@ func TestRunDesktopTaskAsyncNonBlockingAndCleanup(t *testing.T) {
 		}
 		time.Sleep(15 * time.Millisecond)
 	}
-	tbGotEq(t, h.ActiveDesktopTaskBot("local"), "", "expected active desktop lock released after async completion, got %q")
+	if active := h.ActiveDesktopTaskBot("local"); active != "" {
+		t.Fatalf("expected active desktop lock released after async completion, got %q", active)
+	}
 	if st := h.Desktop().ScreenState("local"); st.Owner != desktop.OwnerIdle {
 		t.Fatalf("expected OwnerIdle after async completion, got %+v", st)
 	}

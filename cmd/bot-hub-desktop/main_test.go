@@ -3,10 +3,14 @@ package main
 import (
 	"bot-hub/internal/desktophost"
 	"bot-hub/internal/update"
+	webassets "bot-hub/internal/web"
 	"context"
 	"encoding/json"
+	"errors"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 )
@@ -18,17 +22,31 @@ func TestServeSetupStatusRejectsRemoteAndSecurityHeaders(t *testing.T) {
 	defer d.host.Halt()
 	rec := httptest.NewRecorder()
 	d.serveSetup(rec, httptest.NewRequest(http.MethodGet, "/api/desktop", nil))
-	tbLazyF(t, rec.Code != http.StatusOK, "GET /api/desktop failed: %d %s", func() []any { return []any{rec.Code, rec.Body.String()} })
-	tbLazyF(t, rec.Header().Get("X-Content-Type-Options") != "nosniff" || rec.Header().Get("X-Frame-Options") != "DENY", "missing security headers: %v", func() []any { return []any{rec.Header()} })
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/desktop failed: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec.Header().Get("X-Content-Type-Options") != "nosniff" || rec.Header().Get("X-Frame-Options") != "DENY" {
+		t.Fatalf("missing security headers: %v", rec.Header())
+	}
 	var st map[string]any
 	tbMustf(t, json.Unmarshal(rec.Body.Bytes(), &st), "decode /api/desktop: %v")
 	tbFailIf(t, st["dataDir"] != dir, "expected dataDir=%q got %v", dir, st["dataDir"])
 	remRec := httptest.NewRecorder()
 	d.serveSetup(remRec, httptest.NewRequest(http.MethodPost, "/api/desktop/start", strings.NewReader(`{"mode":"remote"}`)))
-	tbLazyF(t, remRec.Code != http.StatusBadRequest, "expected 400 when requesting removed remote mode, got %d %s", func() []any { return []any{remRec.Code, remRec.Body.String()} })
+	if remRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 when requesting removed remote mode, got %d %s", remRec.Code, remRec.Body.String())
+	}
+	if _, err := fs.Stat(webassets.DistFS(), "index.html"); err != nil {
+		if errors.Is(err, fs.ErrNotExist) && os.Getenv("PEBBLE_REQUIRE_WEB_DIST") != "1" {
+			return
+		}
+		t.Fatalf("stat embedded index.html: %v", err)
+	}
 	pageRec := httptest.NewRecorder()
 	d.serveSetup(pageRec, httptest.NewRequest(http.MethodGet, "/desktop-setup", nil))
-	tbLazyF(t, pageRec.Code != http.StatusOK || !strings.Contains(pageRec.Header().Get("Content-Security-Policy"), "default-src 'self'"), "expected setup HTML with CSP, got code=%d csp=%q", func() []any { return []any{pageRec.Code, pageRec.Header().Get("Content-Security-Policy")} })
+	if pageRec.Code != http.StatusOK || !strings.Contains(pageRec.Header().Get("Content-Security-Policy"), "default-src 'self'") {
+		t.Fatalf("expected setup HTML with CSP, got code=%d csp=%q", pageRec.Code, pageRec.Header().Get("Content-Security-Policy"))
+	}
 }
 func TestRequestUpdateRestartExecutesPendingCallback(t *testing.T) {
 	dir := t.TempDir()

@@ -37,10 +37,7 @@ private struct BrandPebbleEyes: Shape {
 }
 struct PebbleActivityAvatar: View {
     @Environment(\.isLuminanceReduced) private var isLuminanceReduced; let kind: String
-    let botId: String?
-    let botAvatar: String?
-    let botColorHex: String; let phase: String; let size: CGFloat; let compact: Bool
-    let badgeRingColor: Color?
+    let botId: String?; let botAvatar: String?; let botColorHex: String; let phase: String; let size: CGFloat; let compact: Bool; let badgeRingColor: Color?
     private var showBadge: Bool { badgeRingColor != nil && !compact }
     var body: some View {
         ZStack {
@@ -82,10 +79,7 @@ struct PebbleActivityAvatar: View {
 }
 struct PebbleActivityAvatarCluster: View {
     struct Entry: Identifiable {
-        let id: String
-        let botId: String?
-        let botAvatar: String?
-        let botColorHex: String
+    let id: String; let botId: String?; let botAvatar: String?; let botColorHex: String
     }
     let entries: [Entry]; let size: CGFloat; let overlap: CGFloat; let maxVisible: Int
     var body: some View {

@@ -27,7 +27,10 @@ func testDesktopPlatformForGOOS() string {
 	}
 }
 func testOtherOSUserAgent() string {
-	return zzPick(runtime.GOOS == "darwin", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36")
+	if runtime.GOOS == "darwin" {
+		return "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36"
+	}
+	return "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36"
 }
 func testSameOSBrowserUserAgent() string {
 	switch runtime.GOOS {
@@ -65,7 +68,7 @@ func TestIsSameMachineInteractiveClientClassification(t *testing.T) {
 	tbFailIf(t, isSameMachineInteractiveClient(meshReq), "mesh tunneled request must not be classified as same-machine direct IP")
 }
 func TestSelfControlGuardAcrossDesktopEndpoints(t *testing.T) {
-	srv, _ := newTestServer(t, `{"http":{"apiToken":"v2-static-tok"},"bots":[{"id":"a","name":"A"}]}`)
+	srv, _ := newTestServer(t, `{"http":{"apiToken":"v2-static-tok"},"desktop":{"mode":"native"},"bots":[{"id":"a","name":"A"}]}`)
 	selfHostID := srv.selfHostID()
 	var inputCalls int
 	srv.v2LocalHooks = &desktopV2LocalHooks{
@@ -89,7 +92,9 @@ func TestSelfControlGuardAcrossDesktopEndpoints(t *testing.T) {
 				req.Header.Add(k, v)
 			}
 		}
-		tbIf(body != "", func() { req.Header.Set("Content-Type", "application/json") })
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
 		resp, err := http.DefaultClient.Do(req)
 		tbFailIf(t, err != nil, "do %s %s: %v", method, path, err)
 		defer resp.Body.Close()
@@ -105,33 +110,47 @@ func TestSelfControlGuardAcrossDesktopEndpoints(t *testing.T) {
 	foundLocalSelf := false
 	for _, item := range rawTargets {
 		m, _ := item.(map[string]any)
-		tbIf(m["id"] == "local" && m["selfControl"] == true, func() { foundLocalSelf = true })
+		if m["id"] == "local" && m["selfControl"] == true {
+			foundLocalSelf = true
+		}
 	}
-	tbLazyF(t, !foundLocalSelf, "expected local target to carry selfControl=true: %+v", func() []any { return []any{targetsResp["targets"]} })
+	if !foundLocalSelf {
+		t.Fatalf("expected local target to carry selfControl=true: %+v", targetsResp["targets"])
+	}
 	resp, inputErr := doJSON(http.MethodPost, "/api/desktop/input", `{"target":"local","kind":"click","x":10,"y":10}`, sameHostHeaders)
 	tbFailIf(t, resp.StatusCode != http.StatusForbidden || inputErr["code"] != ErrCodeSelfControlBlocked, "POST /api/desktop/input same-host = %d %+v, want 403 %s", resp.StatusCode, inputErr, ErrCodeSelfControlBlocked)
 	resp, focusErr := doJSON(http.MethodPost, "/api/desktop/focus", `{"target":"host:`+selfHostID+`","app":"Finder"}`, sameHostHeaders)
 	tbFailIf(t, resp.StatusCode != http.StatusForbidden || focusErr["code"] != ErrCodeSelfControlBlocked, "POST /api/desktop/focus same-host = %d %+v, want 403 %s", resp.StatusCode, focusErr, ErrCodeSelfControlBlocked)
 	resp, claimErr := doJSON(http.MethodPost, "/api/desktop/control/claim", `{"target":"local","clientId":"self-cli","clientName":"MacBook"}`, sameHostHeaders)
 	tbFailIf(t, resp.StatusCode != http.StatusForbidden || claimErr["code"] != ErrCodeSelfControlBlocked, "POST /api/desktop/control/claim same-host = %d %+v, want 403 %s", resp.StatusCode, claimErr, ErrCodeSelfControlBlocked)
-	resp, frameBody := doJSON(http.MethodGet, "/api/desktop/frame?target=local", "", sameHostHeaders)
-	tbFailIf(t, resp.StatusCode == http.StatusForbidden && frameBody["code"] == ErrCodeSelfControlBlocked, "GET /api/desktop/frame same-host should allow direct view-only fetch, got 403 %+v", frameBody)
+	resp, _ = doJSON(http.MethodGet, "/api/desktop/frame?target=local", "", sameHostHeaders)
+	tbFailIf(t, resp.StatusCode == http.StatusForbidden, "GET /api/desktop/frame same-host should allow direct view-only fetch, got 403")
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	ctrlWSURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/api/desktop/v2/control/ws?target=local"
-	cconn, _ := tbVal2(websocket.Dial(ctx, ctrlWSURL, &websocket.DialOptions{HTTPHeader: sameHostHeaders}))(t, "dial v2 control ws: %v")
+	cconn, _, err := websocket.Dial(ctx, ctrlWSURL, &websocket.DialOptions{HTTPHeader: sameHostHeaders})
+	tbFailIf(t, err != nil, "dial v2 control ws: %v", err)
 	defer cconn.CloseNow()
-	_, rawHello := tbVal2(cconn.Read(ctx))(t, "read v2 control hello: %v")
+	_, rawHello, err := cconn.Read(ctx)
+	tbFailIf(t, err != nil, "read v2 control hello: %v", err)
 	var hello V2ControlHelloMsg
-	tbFailIf(t, (json.Unmarshal(rawHello, &hello)) != nil || hello.InputEnabled || !hello.SelfControl, "v2 control hello = %s, want inputEnabled=false selfControl=true", string(rawHello))
+	if err := json.Unmarshal(rawHello, &hello); err != nil || hello.InputEnabled || !hello.SelfControl {
+		t.Fatalf("v2 control hello = %s, want inputEnabled=false selfControl=true", string(rawHello))
+	}
 	tbMustf(t, cconn.Write(ctx, websocket.MessageText, []byte(`{"type":"input","id":7,"event":{"kind":"move","nx":0.5,"ny":0.5}}`)), "write blocked input: %v")
-	_, rawAck := tbVal2(cconn.Read(ctx))(t, "read blocked input ack: %v")
+	_, rawAck, err := cconn.Read(ctx)
+	tbFailIf(t, err != nil, "read blocked input ack: %v", err)
 	var ack V2InputAckMsg
-	tbFailIf(t, (json.Unmarshal(rawAck, &ack)) != nil || ack.OK || ack.Code != ErrCodeSelfControlBlocked, "v2 control input_ack = %s, want ok=false code=%s", string(rawAck), ErrCodeSelfControlBlocked)
+	if err := json.Unmarshal(rawAck, &ack); err != nil || ack.OK || ack.Code != ErrCodeSelfControlBlocked {
+		t.Fatalf("v2 control input_ack = %s, want ok=false code=%s", string(rawAck), ErrCodeSelfControlBlocked)
+	}
 	tbMustf(t, cconn.Write(ctx, websocket.MessageText, []byte(`{"type":"clipboard_set","id":8,"text":"nope"}`)), "write blocked clipboard_set: %v")
-	_, rawClip := tbVal2(cconn.Read(ctx))(t, "read blocked clipboard ack: %v")
+	_, rawClip, err := cconn.Read(ctx)
+	tbFailIf(t, err != nil, "read blocked clipboard ack: %v", err)
 	var clipAck V2ClipboardDataMsg
-	tbFailIf(t, (json.Unmarshal(rawClip, &clipAck)) != nil || clipAck.OK || clipAck.Code != ErrCodeSelfControlBlocked, "v2 control clipboard_data = %s, want ok=false code=%s", string(rawClip), ErrCodeSelfControlBlocked)
+	if err := json.Unmarshal(rawClip, &clipAck); err != nil || clipAck.OK || clipAck.Code != ErrCodeSelfControlBlocked {
+		t.Fatalf("v2 control clipboard_data = %s, want ok=false code=%s", string(rawClip), ErrCodeSelfControlBlocked)
+	}
 	remoteNodeReq := httptest.NewRequest(http.MethodGet, "/api/desktop/targets", nil)
 	remoteNodeReq.RemoteAddr = "198.51.100.20:44321"
 	remoteNodeReq.Header.Set(headerClientHostID, "peer-macbook")
@@ -162,7 +181,9 @@ func TestSelfControlGuardAcrossDesktopEndpoints(t *testing.T) {
 			}
 		}
 	}
-	tbLazyF(t, !foundLocalExplicitFalse, "expected local target to carry explicit selfControl=false for remote host: %+v", func() []any { return []any{otherTargets["targets"]} })
+	if !foundLocalExplicitFalse {
+		t.Fatalf("expected local target to carry explicit selfControl=false for remote host: %+v", otherTargets["targets"])
+	}
 	rawOtherMachines, _ := otherTargets["machines"].([]any)
 	tbFailIf(t, len(rawOtherMachines) == 0, "expected at least 1 machine in /api/desktop/targets")
 	if m0, _ := rawOtherMachines[0].(map[string]any); m0 != nil {

@@ -1,7 +1,6 @@
 import Foundation
 struct SSEEnvelope<T: Decodable>: Decodable {
-    let seq: UInt64?
-    let payload: T
+    let seq: UInt64?; let payload: T
     private enum CodingKeys: String, CodingKey {
         case seq
         case payload
@@ -10,26 +9,20 @@ struct SSEEnvelope<T: Decodable>: Decodable {
 }
 private struct EmptySSEPayload: Decodable {}
 private struct SSEBotIdPayload: Decodable {
-    var botId: String?
-    var id: String?
+    var botId: String?; var id: String?
 }
 private struct SSEProjectEventPayload: Decodable {
-    var projectId: String?
-    var id: String?
-    var action: String?
+    var projectId: String?; var id: String?; var action: String?
 }
 private struct SSENodesPayload: Decodable { var nodes: [NodeInfo]? }; private struct SSEItemsPayload<T: Decodable>: Decodable { var items: [T]? }
 private struct SSESyncMergedPayload: Decodable {
-    var messagesSynced: Int?
-    var botIds: [String]?
+    var messagesSynced: Int?; var botIds: [String]?
 }
 private struct SSEResyncRequiredPayload: Decodable {
-    var epoch: String?
-    var latestSeq: UInt64?
+    var epoch: String?; var latestSeq: UInt64?
 }
 private struct SSERoutineRunPayload: Decodable {
-    var botId: String?
-    var run: RoutineRun?
+    var botId: String?; var run: RoutineRun?
     private enum CodingKeys: String, CodingKey { case botId }
     init(from decoder: Decoder) throws { let c = try decoder.container(keyedBy: CodingKeys.self); botId = try? c.decodeIfPresent(String.self, forKey: .botId); run = try? RoutineRun(from: decoder) }
 }
@@ -39,21 +32,7 @@ private struct SSECacheProbePayload: Decodable {
     init(from decoder: Decoder) throws { let c = try decoder.container(keyedBy: CodingKeys.self); if c.contains(.job), let wrapped = try? c.decode(CacheProbeJob.self, forKey: .job) { job = wrapped } else { job = try? CacheProbeJob(from: decoder) } }
 }
 struct SSEToolUsePayload: Decodable {
-    var botId: String?
-    var tool: String?
-    var seq: Int?
-    var createdAt: Int64?
-    var turnId: String?
-    var sessionId: String?
-    var turn: Int?
-    var startedAt: Int64?
-    var tools: [String]?
-    var toolCount: Int?
-    var segmentSeq: Int?
-    var interimKind: String?
-    var interimText: String?
-    var segments: [LiveTurnSegment]?
-    var plan: LiveTurnPlan?
+    var botId: String?; var tool: String?; var seq: Int?; var createdAt: Int64?; var turnId: String?; var sessionId: String?; var turn: Int?; var startedAt: Int64?; var tools: [String]?; var toolCount: Int?; var segmentSeq: Int?; var interimKind: String?; var interimText: String?; var segments: [LiveTurnSegment]?; var plan: LiveTurnPlan?
     private enum CodingKeys: String, CodingKey {
         case botId, tool, seq, createdAt, turnId, sessionId, turn, startedAt
         case tools, toolCount, segmentSeq, interimKind, interimText, segments, plan
@@ -64,40 +43,21 @@ struct SSEToolUsePayload: Decodable {
     }
 }
 struct SSETurnChunkPayload: Decodable {
-    var botId: String?
-    var chunk: String?
-    var segmentSeq: Int?
-    var interimKind: String?
-    var interimText: String?
-    var turnId: String?
-    var startedAt: Int64?
-    var sessionId: String?
-    var turn: Int?
+    var botId: String?; var chunk: String?; var segmentSeq: Int?; var interimKind: String?; var interimText: String?; var turnId: String?; var startedAt: Int64?; var sessionId: String?; var turn: Int?
     private enum CodingKeys: String, CodingKey { case botId, chunk, segmentSeq, interimKind, interimText, turnId, startedAt, sessionId, turn }
     init(from decoder: Decoder) throws { let c = try decoder.container(keyedBy: CodingKeys.self); botId = try? c.decodeIfPresent(String.self, forKey: .botId); chunk = try? c.decodeIfPresent(String.self, forKey: .chunk); segmentSeq = try? c.decodeIfPresent(Int.self, forKey: .segmentSeq); interimKind = try? c.decodeIfPresent(String.self, forKey: .interimKind); interimText = try? c.decodeIfPresent(String.self, forKey: .interimText); turnId = try? c.decodeIfPresent(String.self, forKey: .turnId); startedAt = decodeFlexibleEpochMs(from: c, forKey: .startedAt); sessionId = try? c.decodeIfPresent(String.self, forKey: .sessionId); turn = try? c.decodeIfPresent(Int.self, forKey: .turn) }
 }
 private struct SSETurnChunkSegmentsOnly: Decodable { var segments: [LiveTurnSegment]? }
 struct SSETurnPlanPayload: Decodable {
-    var botId: String?
-    var turnId: String?
-    var sessionId: String?
-    var turn: Int?
-    var startedAt: Int64?
-    var plan: LiveTurnPlan?
+    var botId: String?; var turnId: String?; var sessionId: String?; var turn: Int?; var startedAt: Int64?; var plan: LiveTurnPlan?
     private enum CodingKeys: String, CodingKey { case botId, turnId, sessionId, turn, startedAt, plan }
     init(from decoder: Decoder) throws { let c = try decoder.container(keyedBy: CodingKeys.self); botId = try? c.decodeIfPresent(String.self, forKey: .botId); turnId = try? c.decodeIfPresent(String.self, forKey: .turnId); sessionId = try? c.decodeIfPresent(String.self, forKey: .sessionId); turn = try? c.decodeIfPresent(Int.self, forKey: .turn); startedAt = decodeFlexibleEpochMs(from: c, forKey: .startedAt); if let p = try? c.decodeIfPresent(LiveTurnPlan.self, forKey: .plan), p.total > 0 { plan = p } else { plan = nil } }
 }
 struct SSETaskChunkPayload: Decodable {
-    var taskId: String?
-    var chunk: String?
+    var taskId: String?; var chunk: String?
 }
 struct SSETaskToolUsePayload: Decodable {
-    var taskId: String?
-    var tool: String?
-    var botId: String?
-    var tools: [String]?
-    var seq: Int64?
-    var createdAt: String?
+    var taskId: String?; var tool: String?; var botId: String?; var tools: [String]?; var seq: Int64?; var createdAt: String?
     private enum CodingKeys: String, CodingKey { case taskId, tool, botId, tools, seq, createdAt }
     init(from decoder: Decoder) throws { let c = try decoder.container(keyedBy: CodingKeys.self); taskId = try? c.decodeIfPresent(String.self, forKey: .taskId); tool = try? c.decodeIfPresent(String.self, forKey: .tool); botId = try? c.decodeIfPresent(String.self, forKey: .botId); tools = try? c.decodeIfPresent([String].self, forKey: .tools); seq = try? c.decodeIfPresent(Int64.self, forKey: .seq); if let s = try? c.decodeIfPresent(String.self, forKey: .createdAt) { let trimmed = s.trimmingCharacters(in: .whitespacesAndNewlines); if trimmed.isEmpty { createdAt = nil } else if let ms = Int64(trimmed), ms > 0 { createdAt = formatISO(Date(timeIntervalSince1970: Double(ms) / 1000.0)) } else { createdAt = trimmed } } else if let ms = decodeFlexibleEpochMs(from: c, forKey: .createdAt), ms > 0 { createdAt = formatISO(Date(timeIntervalSince1970: Double(ms) / 1000.0)) } else { createdAt = nil } }
 }
@@ -142,10 +102,7 @@ enum DecodedSSEEvent {
     case ignored
 }
 struct DecodedSSEFrame {
-    let seq: UInt64?
-    let epoch: String?
-    let latestSeq: UInt64?
-    let event: DecodedSSEEvent
+    let seq: UInt64?; let epoch: String?; let latestSeq: UInt64?; let event: DecodedSSEEvent
 }
 enum SSEEventDecoder {
     private static let segmentsNeedle = Data("\"segments\"".utf8); private static let sharedDecoderLock = NSLock(); private static let sharedDecoder = JSONDecoder()

@@ -20,9 +20,7 @@ private final class AtomicByteCounter: @unchecked Sendable {
 }
 struct DesktopMappedPoint: Sendable { var x: Double; var y: Double; var nx: Double; var ny: Double }; enum DesktopStreamOwner: Hashable, Sendable { case sidebar; case stage }
 struct DesktopStreamCallbacks {
-    var onWSOpened: (@MainActor (Int) -> Void)?; var onFirstFrame: (@MainActor (Int) -> Void)?; var onDecodeFailure: (@MainActor (Int, String) -> Void)?
-    var onServerError: (@MainActor (Int, String, String, Bool) -> Void)?; var onTargetState: (@MainActor (Int, String, String, String) -> Void)?
-    var onStreamDropped: (@MainActor (Int, String, String) -> Void)?; var onPongTimeout: (@MainActor (Int) -> Void)?
+    var onWSOpened: (@MainActor (Int) -> Void)?; var onFirstFrame: (@MainActor (Int) -> Void)?; var onDecodeFailure: (@MainActor (Int, String) -> Void)?; var onServerError: (@MainActor (Int, String, String, Bool) -> Void)?; var onTargetState: (@MainActor (Int, String, String, String) -> Void)?; var onStreamDropped: (@MainActor (Int, String, String) -> Void)?; var onPongTimeout: (@MainActor (Int) -> Void)?
     var onEpochChanged: (@MainActor (Int, UInt16) -> Void)?
 }
 #if os(iOS)
@@ -429,7 +427,7 @@ final class H264StreamController {
                 case let .data(data):
                     bytes.add(data.count)
                     if isV2 {
-                        let packet: DesktopV2Packet
+    let packet: DesktopV2Packet
                         do { packet = try DesktopV2Packet.parse(data) } catch {
                             let detail = "v2 frame protocol error: \(error)"
                             await MainActor.run { [weak self] in
@@ -582,8 +580,7 @@ private final class H264DecoderWorker: @unchecked Sendable {
     private weak var stageLayer: AVSampleBufferDisplayLayer?
     private var failedObserverToken: NSObjectProtocol?
     private weak var observedLayer: AVSampleBufferDisplayLayer?
-    private var currentFirstFrameHandler: (@Sendable () -> Void)?; private var currentNeedKeyframeHandler: (@Sendable () -> Void)?
-    private var currentDecodeFailureHandler: (@Sendable (String) -> Void)?
+    private var currentFirstFrameHandler: (@Sendable () -> Void)?; private var currentNeedKeyframeHandler: (@Sendable () -> Void)?; private var currentDecodeFailureHandler: (@Sendable (String) -> Void)?
     private var activeGeneration = 0
     private var formatDesc: CMVideoFormatDescription?; private var vpsData: Data?; private var spsData: Data?; private var ppsData: Data?
     private var cachedV2Codec: DesktopV2Codec?; private var cachedV2Config: DesktopV2CodecConfig?; private var cachedV2ConfigEpoch: UInt16 = 0
@@ -704,11 +701,11 @@ private final class H264DecoderWorker: @unchecked Sendable {
         }
     }
     private func createH264FormatDesc(paramSets: [Data]) -> OSStatus {
-        var newDesc: CMVideoFormatDescription?
+    var newDesc: CMVideoFormatDescription?
         let status = withParameterSetPointers(paramSets) { ptrs, sizes in CMVideoFormatDescriptionCreateFromH264ParameterSets(allocator: kCFAllocatorDefault, parameterSetCount: paramSets.count, parameterSetPointers: ptrs, parameterSetSizes: sizes, nalUnitHeaderLength: 4, formatDescriptionOut: &newDesc) }; if status == noErr, let newDesc { formatDesc = newDesc }; return status
     }
     private func createHEVCFormatDesc(paramSets: [Data]) -> OSStatus {
-        var newDesc: CMVideoFormatDescription?
+    var newDesc: CMVideoFormatDescription?
         let status = withParameterSetPointers(paramSets) { ptrs, sizes in CMVideoFormatDescriptionCreateFromHEVCParameterSets(allocator: kCFAllocatorDefault, parameterSetCount: paramSets.count, parameterSetPointers: ptrs, parameterSetSizes: sizes, nalUnitHeaderLength: 4, extensions: nil, formatDescriptionOut: &newDesc) }; if status == noErr, let newDesc { formatDesc = newDesc }; return status
     }
     private func withParameterSetPointers(_ datas: [Data], _ body: (UnsafePointer<UnsafePointer<UInt8>>, UnsafePointer<Int>) -> OSStatus) -> OSStatus {
@@ -731,12 +728,12 @@ private final class H264DecoderWorker: @unchecked Sendable {
             },
             refCon: retained
         )
-        var blockBuf: CMBlockBuffer?
+    var blockBuf: CMBlockBuffer?
         let bStatus = CMBlockBufferCreateWithMemoryBlock(allocator: kCFAllocatorDefault, memoryBlock: UnsafeMutableRawPointer(mutating: nsData.bytes), blockLength: totalLen, blockAllocator: nil, customBlockSource: &customSource, offsetToData: 0, dataLength: totalLen, flags: 0, blockBufferOut: &blockBuf); guard bStatus == noErr, let blockBuf else { Unmanaged<NSData>.fromOpaque(retained).release(); onDecodeFailure("CMBlockBufferCreateWithMemoryBlock failed (OSStatus \(bStatus))"); return false }; return enqueueBlockBuffer(blockBuf, totalLen: totalLen, formatDesc: formatDesc, isKey: isKey, onto: layer, onNeedKeyframe: onNeedKeyframe, onDecodeFailure: onDecodeFailure)
     }
     private func enqueueBlockBuffer(_ blockBuf: CMBlockBuffer, totalLen: Int, formatDesc: CMVideoFormatDescription, isKey: Bool, onto layer: AVSampleBufferDisplayLayer, onNeedKeyframe: @escaping @Sendable () -> Void, onDecodeFailure: @escaping @Sendable (String) -> Void) -> Bool {
         ptsCounter += 1; var timing = CMSampleTimingInfo(duration: CMTime(value: 1, timescale: fpsScale), presentationTimeStamp: CMTime(value: ptsCounter, timescale: fpsScale), decodeTimeStamp: .invalid); var sampleSize = totalLen
-        var sampleBuf: CMSampleBuffer?
+    var sampleBuf: CMSampleBuffer?
         let sStatus = CMSampleBufferCreateReady(allocator: kCFAllocatorDefault, dataBuffer: blockBuf, formatDescription: formatDesc, sampleCount: 1, sampleTimingEntryCount: 1, sampleTimingArray: &timing, sampleSizeEntryCount: 1, sampleSizeArray: &sampleSize, sampleBufferOut: &sampleBuf); guard sStatus == noErr, let sampleBuf else { onDecodeFailure("CMSampleBufferCreateReady failed (OSStatus \(sStatus))"); return false }
         if let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuf, createIfNecessary: true) {
             let dict = unsafeBitCast(CFArrayGetValueAtIndex(attachments, 0), to: CFMutableDictionary.self); CFDictionarySetValue(dict, Unmanaged.passUnretained(kCMSampleAttachmentKey_DisplayImmediately).toOpaque(), Unmanaged.passUnretained(kCFBooleanTrue).toOpaque()); if !isKey { CFDictionarySetValue(dict, Unmanaged.passUnretained(kCMSampleAttachmentKey_NotSync).toOpaque(), Unmanaged.passUnretained(kCFBooleanTrue).toOpaque()) }
@@ -825,7 +822,7 @@ final class DesktopStreamHub {
         if canReuse {
             controller.setTrackFPS(win.trackFPS); if activePreset != win.preset { activePreset = win.preset; controller.setPreset(win.preset) }; return
         }
-        let req: URLRequest?
+    let req: URLRequest?
         if win.isV2 { req = hub.makeDesktopV2VideoWSRequest(target: win.target, preset: win.preset, codec: win.codec, viewOnly: win.viewOnly) } else { let reqPreset = win.preset == "auto" ? nil : win.preset; req = hub.makeDesktopWSRequest(target: win.target, preset: reqPreset, codec: win.codec, viewOnly: win.viewOnly) }; guard let req else { stopVideoOnly(clearImage: !preserveDisplayedFrame); return }; activeTarget = win.target; activeCodec = win.codec; activePreset = win.preset; activeIsV2 = win.isV2; activeViewOnly = win.viewOnly; activeBaseURL = hub.baseURL; activeAuthToken = hub.authToken; activeReconnectGen = win.reconnectGen; controller.start(request: req, isV2: win.isV2, attemptId: attemptId, trackFPS: win.trackFPS, preserveDisplayedFrame: preserveDisplayedFrame, callbacks: callbacks)
     }
 }
@@ -882,8 +879,7 @@ struct HubDesktopStageSurface: View {
 }
 #if os(iOS)
 private struct DesktopTouchOverlayView: UIViewRepresentable {
-    let isActive: Bool; let readOnly: Bool; let boxSize: CGSize; let imageSize: CGSize?; let pointerMode: DesktopPointerMode; @Binding var viewport: DesktopViewportState; @Binding var virtualCursor: DesktopVirtualCursorState
-    let mapPoint: (CGPoint, CGSize, Bool) -> DesktopMappedPoint?; let mapNormalizedPoint: (Double, Double) -> DesktopMappedPoint?
+    let isActive: Bool; let readOnly: Bool; let boxSize: CGSize; let imageSize: CGSize?; let pointerMode: DesktopPointerMode; @Binding var viewport: DesktopViewportState; @Binding var virtualCursor: DesktopVirtualCursorState; let mapPoint: (CGPoint, CGSize, Bool) -> DesktopMappedPoint?; let mapNormalizedPoint: (Double, Double) -> DesktopMappedPoint?
     let onInput: ([String: Any]) -> Void; let onBlur: (() -> Void)?; let onReadOnlyTap: (() -> Void)?; let onTapFeedback: ((CGPoint, Bool) -> Void)?
     func makeUIView(context: Context) -> DesktopTouchControlUIView { let view = DesktopTouchControlUIView(); view.backgroundColor = .clear; view.isMultipleTouchEnabled = true; view.isExclusiveTouch = true; sync(view); return view }
     func updateUIView(_ uiView: DesktopTouchControlUIView, context: Context) {
@@ -896,8 +892,7 @@ private struct DesktopTouchOverlayView: UIViewRepresentable {
 @MainActor private final class DesktopTouchControlUIView: UIView {
     private enum ModeState { case idle; case singleDown(startPt: CGPoint, lastPt: CGPoint, startTime: TimeInterval, armDrag: Bool); case viewportPan(lastPt: CGPoint); case directDrag(lastMapped: DesktopMappedPoint?); case trackpadMove(lastPt: CGPoint); case trackpadDrag(lastPt: CGPoint); case twoFingerPending(startMid: CGPoint, startDist: CGFloat, lastMid: CGPoint, lastDist: CGFloat, startTime: TimeInterval); case pinchPan(lastMid: CGPoint, lastDist: CGFloat); case twoFingerScroll(lastMid: CGPoint); case waitingAllUp }; var isActive: Bool = true; var readOnly: Bool = false; var boxSize: CGSize = .zero; var imageSize: CGSize? = nil; var pointerMode: DesktopPointerMode = .directTouch; var viewportState: DesktopViewportState = DesktopViewportState()
     var cursorState: DesktopVirtualCursorState = DesktopVirtualCursorState(); var onViewportChange: ((DesktopViewportState) -> Void)?
-    var onCursorChange: ((DesktopVirtualCursorState) -> Void)?; var mapPoint: ((CGPoint, CGSize, Bool) -> DesktopMappedPoint?)?
-    var mapNormalizedPoint: ((Double, Double) -> DesktopMappedPoint?)?; var onInput: (([String: Any]) -> Void)?; var onBlur: (() -> Void)?
+    var onCursorChange: ((DesktopVirtualCursorState) -> Void)?; var mapPoint: ((CGPoint, CGSize, Bool) -> DesktopMappedPoint?)?; var mapNormalizedPoint: ((Double, Double) -> DesktopMappedPoint?)?; var onInput: (([String: Any]) -> Void)?; var onBlur: (() -> Void)?
     var onReadOnlyTap: (() -> Void)?; var onTapFeedback: ((CGPoint, Bool) -> Void)?; private var activeTouches: [UITouch] = []; private var state: ModeState = .idle
     private var longPressWorkItem: DispatchWorkItem?
     private var doubleTapTracker = DesktopDoubleTapTracker(); private var lastTrackpadTapAt: TimeInterval = -10; private var lastMoveSentAt: TimeInterval = 0; private var pendingWheelDx: CGFloat = 0; private var pendingWheelDy: CGFloat = 0; private var lastWheelSentAt: TimeInterval = 0; private var lastWheelAnchor: CGPoint? = nil

@@ -2,9 +2,7 @@ import SwiftUI
 struct StageDesktopGridView: View {
     @Environment(HubStore.self) private var hub; @Environment(\.palette) private var p; @Environment(\.hubCompact) private var compact; @Environment(\.hubWindowVisible) private var windowVisible; var isActive: Bool; var inWideStage: Bool; var onOpenScreen: (String, String, String?) -> Void; @State private var screens: [GridScreenItem] = []; @State private var splitMode = false; @AppStorage("pebble.grid.hideSelf") private var hideSelfScreens = true; @State private var waking: Set<String> = []; @State private var client = DesktopGridClient(); @ScaledMetric(relativeTo: .caption) private var dotSize: CGFloat = 6; @State private var selectionFeedback = 0
     private struct GridScreenItem: Identifiable, Hashable {
-        var id: String; var canonicalId: String; var name: String; var online: Bool; var selfControl: Bool
-        var powerState: String?
-        var owner: String?
+    var id: String; var canonicalId: String; var name: String; var online: Bool; var selfControl: Bool; var powerState: String?; var owner: String?
     }
     private var hasSelfScreens: Bool { screens.contains(where: \.selfControl) }; private var hasNonSelfScreens: Bool { screens.contains(where: { !$0.selfControl }) }; private var filteringSelf: Bool { hideSelfScreens && hasSelfScreens && hasNonSelfScreens }; private var visibleScreens: [GridScreenItem] { let base = filteringSelf ? screens.filter { !$0.selfControl } : screens; if !compact && splitMode { return Array(base.prefix(2)) }; return base }; private var columns: [GridItem] { if compact { return [GridItem(.flexible(), spacing: 10)] }; return [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)] }
     var body: some View {

@@ -327,12 +327,14 @@ done
 func TestAgyTransientProbeTimeoutAndCancelDoNotPoisonACPCache(t *testing.T) {
 	t.Parallel()
 	acquireShellSlot(t)
-	t.Run("probe ctx cancel does not cache false or fall back to stream-json", func(t *testing.T) {
-		tmp := t.TempDir()
-		ws := filepath.Join(tmp, "ws")
-		tbMust(t, os.MkdirAll(ws, 0o755))
-		streamMarker, fakeAgy := filepath.Join(tmp, "stream-called"), filepath.Join(tmp, "agy-cancel")
-		script := `#!/bin/sh
+	t.Run(
+		"probe ctx cancel does not cache false or fall back to stream-json",
+		func(t *testing.T) {
+			tmp := t.TempDir()
+			ws := filepath.Join(tmp, "ws")
+			tbMust(t, os.MkdirAll(ws, 0o755))
+			streamMarker, fakeAgy := filepath.Join(tmp, "stream-called"), filepath.Join(tmp, "agy-cancel")
+			script := `#!/bin/sh
 if [ "$1" = "acp" ] && [ "$2" = "--help" ]; then
   sleep 5
   echo "Agent Client Protocol"
@@ -341,27 +343,30 @@ fi
 : > "` + streamMarker + `"
 exit 1
 `
-		tbMust(t, os.WriteFile(fakeAgy, []byte(script), 0o755))
-		h := NewAgyHarness()
-		h.binary = fakeAgy
-		defer h.Close()
-		ctx, cancel := context.WithTimeout(context.Background(), 80*time.Millisecond)
-		defer cancel()
-		tbFailNowIf(t, tbDrop1(h.RunTurn(ctx, RunOptions{Bot: config.BotConfig{ID: "dev", Workspace: ws, PermissionMode: config.PermissionModeAsk}, Prompt: "hi"})) == nil, "expected error when ctx cancels during ACP probe")
-		if _, err := os.Stat(streamMarker); !os.IsNotExist(err) {
-			t.Fatal("cancelled ACP probe must never fall back to legacy stream-json")
-		}
-		h.acpProbeMu.Lock()
-		val, cached := h.acpSupported[fakeAgy]
-		h.acpProbeMu.Unlock()
-		tbFailNowIf(t, cached && !val, "cancelled ACP probe poisoned acpSupported cache with false")
-	})
-	t.Run("probe timeout still attempts ACP and caches true on success", func(t *testing.T) {
-		tmp := t.TempDir()
-		ws := filepath.Join(tmp, "ws")
-		tbMust(t, os.MkdirAll(ws, 0o755))
-		fakeAgy := filepath.Join(tmp, "agy-slow-help")
-		script := `#!/bin/sh
+			tbMust(t, os.WriteFile(fakeAgy, []byte(script), 0o755))
+			h := NewAgyHarness()
+			h.binary = fakeAgy
+			defer h.Close()
+			ctx, cancel := context.WithTimeout(context.Background(), 80*time.Millisecond)
+			defer cancel()
+			tbFailNowIf(t, tbDrop1(h.RunTurn(ctx, RunOptions{Bot: config.BotConfig{ID: "dev", Workspace: ws, PermissionMode: config.PermissionModeAsk}, Prompt: "hi"})) == nil, "expected error when ctx cancels during ACP probe")
+			if _, err := os.Stat(streamMarker); !os.IsNotExist(err) {
+				t.Fatal("cancelled ACP probe must never fall back to legacy stream-json")
+			}
+			h.acpProbeMu.Lock()
+			val, cached := h.acpSupported[fakeAgy]
+			h.acpProbeMu.Unlock()
+			tbFailNowIf(t, cached && !val, "cancelled ACP probe poisoned acpSupported cache with false")
+		},
+	)
+	t.Run(
+		"probe timeout still attempts ACP and caches true on success",
+		func(t *testing.T) {
+			tmp := t.TempDir()
+			ws := filepath.Join(tmp, "ws")
+			tbMust(t, os.MkdirAll(ws, 0o755))
+			fakeAgy := filepath.Join(tmp, "agy-slow-help")
+			script := `#!/bin/sh
 if [ "$1" = "acp" ] && [ "$2" = "--help" ]; then
   sleep 2
   echo "Agent Client Protocol"
@@ -383,17 +388,18 @@ while IFS= read -r line; do
   esac
 done
 `
-		tbMust(t, os.WriteFile(fakeAgy, []byte(script), 0o755))
-		h := NewAgyHarness()
-		h.binary, h.probeTimeout = fakeAgy, 80*time.Millisecond
-		defer h.Close()
-		res := tbVal(h.RunTurn(context.Background(), RunOptions{Bot: config.BotConfig{ID: "dev", Workspace: ws, PermissionMode: config.PermissionModeAuto}, Prompt: "hi"}))(t, "expected ACP turn to succeed after probe timeout, got %v")
-		tbFailIf(t, res.Text != "acp survived", "res.Text = %q, want 'acp survived'", res.Text)
-		h.acpProbeMu.Lock()
-		val, cached := h.acpSupported[fakeAgy]
-		h.acpProbeMu.Unlock()
-		tbFailIf(t, !cached || !val, "expected acpSupported[fakeAgy]=true after successful ACP init, got cached=%v val=%v", cached, val)
-	})
+			tbMust(t, os.WriteFile(fakeAgy, []byte(script), 0o755))
+			h := NewAgyHarness()
+			h.binary, h.probeTimeout = fakeAgy, 80*time.Millisecond
+			defer h.Close()
+			res := tbVal(h.RunTurn(context.Background(), RunOptions{Bot: config.BotConfig{ID: "dev", Workspace: ws, PermissionMode: config.PermissionModeAuto}, Prompt: "hi"}))(t, "expected ACP turn to succeed after probe timeout, got %v")
+			tbFailIf(t, res.Text != "acp survived", "res.Text = %q, want 'acp survived'", res.Text)
+			h.acpProbeMu.Lock()
+			val, cached := h.acpSupported[fakeAgy]
+			h.acpProbeMu.Unlock()
+			tbFailIf(t, !cached || !val, "expected acpSupported[fakeAgy]=true after successful ACP init, got cached=%v val=%v", cached, val)
+		},
+	)
 }
 func TestAgyEphemeralAndNoPoolDoNotOverwriteSharedMCPConfig(t *testing.T) {
 	t.Parallel()
@@ -432,7 +438,9 @@ done
 	for _, tc := range []struct {
 		ephemeral, noPool bool
 		tok               string
-	}{{ephemeral: true, tok: "pbl_s_acp_eph"}, {noPool: true, tok: "pbl_s_acp_wrk"}} {
+	}{
+		{ephemeral: true, tok: "pbl_s_acp_eph"}, {noPool: true, tok: "pbl_s_acp_wrk"},
+	} {
 		tbMustf(t, tbDrop1(hACP.RunTurn(context.Background(), RunOptions{Bot: bot, Prompt: "hi", Ephemeral: tc.ephemeral, NoPool: tc.noPool, MCPCommand: []string{"/usr/local/bin/pebble", "mcp"}, MCPEnv: map[string]string{"PEBBLE_API_TOKEN": tc.tok, "PEBBLE_MCP_ROLE": "computer_use"}})), "agy ACP isolated turn failed: %v")
 	}
 	streamLog, fakeStream := filepath.Join(tmp, "stream-env.log"), filepath.Join(tmp, "agy-stream")
@@ -448,7 +456,9 @@ done
 	for _, tc := range []struct {
 		ephemeral, noPool bool
 		tok               string
-	}{{ephemeral: true, tok: "pbl_s_stream_eph"}, {noPool: true, tok: "pbl_s_stream_wrk"}} {
+	}{
+		{ephemeral: true, tok: "pbl_s_stream_eph"}, {noPool: true, tok: "pbl_s_stream_wrk"},
+	} {
 		tbMustf(t, tbDrop1(hStream.RunTurn(context.Background(), RunOptions{Bot: bot, Prompt: "hi", Ephemeral: tc.ephemeral, NoPool: tc.noPool, MCPCommand: []string{"/usr/local/bin/pebble", "mcp"}, MCPEnv: map[string]string{"PEBBLE_API_TOKEN": tc.tok, "PEBBLE_MCP_ROLE": "computer_use"}})), "agy stream isolated turn failed: %v")
 	}
 	afterRaw := tbVal(os.ReadFile(mcpPath))(t)
@@ -464,7 +474,9 @@ func TestAgyStreamPermissionModeMappingAndPoolKeys(t *testing.T) {
 	for _, tc := range []struct {
 		mode, want string
 		wantErr    bool
-	}{{mode: "", want: "--dangerously-skip-permissions"}, {mode: config.PermissionModeAuto, want: "--dangerously-skip-permissions"}, {mode: config.PermissionModePlan, want: "--mode plan"}, {mode: config.PermissionModeAsk, wantErr: true}, {mode: "edit", wantErr: true}} {
+	}{
+		{mode: "", want: "--dangerously-skip-permissions"}, {mode: config.PermissionModeAuto, want: "--dangerously-skip-permissions"}, {mode: config.PermissionModePlan, want: "--mode plan"}, {mode: config.PermissionModeAsk, wantErr: true}, {mode: "edit", wantErr: true},
+	} {
 		args, err := agyStreamModeArgs(tc.mode)
 		if tc.wantErr {
 			if err == nil {
@@ -546,26 +558,90 @@ done
 		setErr := p.setModel(context.Background(), "claude-opus-4-6")
 		return setErr, p.appliedModel
 	}
-	t.Run("set_model unsupported + set_config_option real error must return error", func(t *testing.T) {
-		err, applied := runCase(t, `"error":{"code":-32601,"message":"Method not found"}`, `"error":{"code":-32602,"message":"invalid model option"}`)
-		tbFailIf(t, err == nil || !strings.Contains(err.Error(), "invalid model option"), "expected set_config_option error to propagate, got err=%v", err)
-		tbFailIf(t, applied != "", "appliedModel must remain empty on error, got %q", applied)
-	})
-	t.Run("set_model real error + set_config_option unsupported must return set_model error", func(t *testing.T) {
-		err, applied := runCase(t, `"error":{"code":-32000,"message":"unknown model"}`, `"error":{"code":-32601,"message":"Method not found"}`)
-		tbFailIf(t, err == nil || !strings.Contains(err.Error(), "unknown model"), "expected set_model error to propagate, got err=%v", err)
-		tbFailIf(t, applied != "", "appliedModel must remain empty on error, got %q", applied)
-	})
-	t.Run("both unsupported returns nil without caching appliedModel", func(t *testing.T) {
-		err, applied := runCase(t, `"error":{"code":-32601,"message":"Method not found"}`, `"error":{"code":-32601,"message":"Method not found"}`)
-		tbFailIf(t, err != nil, "expected nil when both methods unsupported, got %v", err)
-		tbFailIf(t, applied != "", "appliedModel must not be cached when model was not applied, got %q", applied)
-	})
-	t.Run("set_model unsupported + set_config_option succeeds caches appliedModel", func(t *testing.T) {
-		err, applied := runCase(t, `"error":{"code":-32601,"message":"Method not found"}`, `"result":{"ok":true}`)
-		tbFailIf(t, err != nil, "expected nil when set_config_option succeeds, got %v", err)
-		tbFailIf(t, applied != "claude-opus-4-6", "appliedModel = %q, want claude-opus-4-6", applied)
-	})
+	t.Run(
+		"set_model unsupported + set_config_option real error must return error",
+		func(t *testing.T) {
+			err, applied := runCase(t, `"error":{"code":-32601,"message":"Method not found"}`, `"error":{"code":-32602,"message":"invalid model option"}`)
+			tbFailIf(t, err == nil || !strings.Contains(err.Error(), "invalid model option"), "expected set_config_option error to propagate, got err=%v", err)
+			tbFailIf(t, applied != "", "appliedModel must remain empty on error, got %q", applied)
+		},
+	)
+	t.Run(
+		"set_model real error + set_config_option unsupported must return set_model error",
+		func(t *testing.T) {
+			err, applied := runCase(t, `"error":{"code":-32000,"message":"unknown model"}`, `"error":{"code":-32601,"message":"Method not found"}`)
+			tbFailIf(t, err == nil || !strings.Contains(err.Error(), "unknown model"), "expected set_model error to propagate, got err=%v", err)
+			tbFailIf(t, applied != "", "appliedModel must remain empty on error, got %q", applied)
+		},
+	)
+	t.Run(
+		"both unsupported returns nil without caching appliedModel",
+		func(t *testing.T) {
+			err, applied := runCase(t, `"error":{"code":-32601,"message":"Method not found"}`, `"error":{"code":-32601,"message":"Method not found"}`)
+			tbFailIf(t, err != nil, "expected nil when both methods unsupported, got %v", err)
+			tbFailIf(t, applied != "", "appliedModel must not be cached when model was not applied, got %q", applied)
+		},
+	)
+	t.Run(
+		"set_model unsupported + set_config_option succeeds caches appliedModel",
+		func(t *testing.T) {
+			err, applied := runCase(t, `"error":{"code":-32601,"message":"Method not found"}`, `"result":{"ok":true}`)
+			tbFailIf(t, err != nil, "expected nil when set_config_option succeeds, got %v", err)
+			tbFailIf(t, applied != "claude-opus-4-6", "appliedModel = %q, want claude-opus-4-6", applied)
+		},
+	)
+}
+func TestResolveACPConfigModel(t *testing.T) {
+	t.Parallel()
+	avail := map[string]bool{"gemini-4-neon-high": true, "gemini-4-neon-medium": true, "gemini-4-neon-low": true, "gemini-4-neon": true, "deepseek-r1": true}
+	if got := resolveACPConfigModel("gemini-4-neon-high", "gemini-4-neon", "medium", avail); got != "gemini-4-neon-medium" {
+		t.Fatalf("composite update = %q, want gemini-4-neon-medium", got)
+	}
+	if got := resolveACPConfigModel("gemini-4-neon-medium", "gemini-4-neon", "", avail); got != "gemini-4-neon-medium" {
+		t.Fatalf("base-only update must not downgrade composite = %q, want gemini-4-neon-medium", got)
+	}
+	if got := resolveACPConfigModel("gemini-4-neon-medium", "", "low", avail); got != "gemini-4-neon-low" {
+		t.Fatalf("thought-only update = %q, want gemini-4-neon-low", got)
+	}
+	if got := resolveACPConfigModel("gemini-4-neon-medium", "deepseek-r1", "", avail); got != "deepseek-r1" {
+		t.Fatalf("plain model switch = %q, want deepseek-r1", got)
+	}
+	c := &acpClient{appliedModel: "gemini-4-neon-medium", appliedThoughtLevel: "high", availableModels: avail}
+	c.applyConfigOptions([]acpConfigOptionEntry{{ID: "model", Category: "model", CurrentValue: "gemini-4-neon"}})
+	tbFailIf(t, c.appliedModel != "gemini-4-neon-medium", "stale appliedThoughtLevel must not override appliedModel = %q, want gemini-4-neon-medium", c.appliedModel)
+}
+func TestAgyACPConfigOptionUpdatePreservesCompositeModel(t *testing.T) {
+	t.Parallel()
+	acquireShellSlot(t)
+	dir := t.TempDir()
+	script := filepath.Join(dir, "fake-agy-composite.sh")
+	body := `#!/bin/sh
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true}}}\n' "$id"
+      ;;
+    *'"method":"session/new"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"agy-comp-1","modes":{"currentModeId":"default","availableModes":[{"id":"default"}]},"models":{"currentModelId":"gemini-4-neon-high","availableModels":[{"modelId":"gemini-4-neon-high"},{"modelId":"gemini-4-neon-medium"},{"modelId":"gemini-4-neon-low"}]},"configOptions":[{"id":"model","category":"model","currentValue":"gemini-4-neon","options":[{"value":"gemini-4-neon"}]},{"id":"thought_level","category":"thought_level","currentValue":"high","options":[{"value":"high"},{"value":"medium"},{"value":"low"}]}]}}\n' "$id"
+      ;;
+    *'"method":"session/set_model"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$id"
+      ;;
+    *'"method":"session/prompt"'*)
+      printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"agy-comp-1","update":{"sessionUpdate":"config_option_update","configOptions":[{"id":"model","category":"model","currentValue":"gemini-4-neon"},{"id":"thought_level","category":"thought_level","currentValue":"medium"}]}}}\n'
+      printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"agy-comp-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"ok"}}}}\n'
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$id"
+      ;;
+  esac
+done
+`
+	tbMust(t, os.WriteFile(script, []byte(body), 0o755))
+	h := NewAgyHarness()
+	h.binary, h.acpSupported = script, map[string]bool{script: true}
+	defer h.Close()
+	res := tbVal(h.RunTurn(context.Background(), RunOptions{Bot: config.BotConfig{ID: "b-comp", Workspace: dir, Model: "gemini-4-neon-medium", PermissionMode: config.PermissionModeAuto}, Prompt: "hello"}))(t, "RunTurn failed: %v")
+	tbFailIf(t, res.Model != "gemini-4-neon-medium", "res.Model = %q, want gemini-4-neon-medium", res.Model)
 }
 func TestAgyExternalAndIsolatedZeroPollutionAndWiring(t *testing.T) {
 	t.Parallel()
@@ -623,8 +699,12 @@ done
 	var promptLines []string
 	var sawNewMCP, sawResumeMCP bool
 	for _, ln := range acpLines {
-		zzSet(strings.HasPrefix(ln, "NEW:") && strings.Contains(ln, "pbl_s_agy_ext_1") && strings.Contains(ln, `"PEBBLE_RIPPLE_ID"`), &sawNewMCP, true)
-		zzSet(strings.HasPrefix(ln, "RESUME:") && strings.Contains(ln, "pbl_s_agy_ext_2"), &sawResumeMCP, true)
+		if strings.HasPrefix(ln, "NEW:") && strings.Contains(ln, "pbl_s_agy_ext_1") && strings.Contains(ln, `"PEBBLE_RIPPLE_ID"`) {
+			sawNewMCP = true
+		}
+		if strings.HasPrefix(ln, "RESUME:") && strings.Contains(ln, "pbl_s_agy_ext_2") {
+			sawResumeMCP = true
+		}
 		if strings.HasPrefix(ln, "PROMPT:") {
 			promptLines = append(promptLines, ln)
 		}
@@ -661,14 +741,16 @@ done
 }
 func TestAgyACPSessionResumeErrorsAndUnsupportedFallback(t *testing.T) {
 	t.Parallel()
-	t.Run("missing session returns fatal failed-to-resume error without session/new", func(t *testing.T) {
-		t.Parallel()
-		acquireShellSlot(t)
-		tmp := t.TempDir()
-		ws := filepath.Join(tmp, "ws")
-		tbMust(t, os.MkdirAll(ws, 0o755))
-		logFile, fakeAgy := filepath.Join(tmp, "acp.log"), filepath.Join(tmp, "agy")
-		script := `#!/bin/sh
+	t.Run(
+		"missing session returns fatal failed-to-resume error without session/new",
+		func(t *testing.T) {
+			t.Parallel()
+			acquireShellSlot(t)
+			tmp := t.TempDir()
+			ws := filepath.Join(tmp, "ws")
+			tbMust(t, os.MkdirAll(ws, 0o755))
+			logFile, fakeAgy := filepath.Join(tmp, "acp.log"), filepath.Join(tmp, "agy")
+			script := `#!/bin/sh
 if [ "$1" = "acp" ] && [ "$2" = "--help" ]; then
   echo "Agent Client Protocol"
   exit 0
@@ -693,22 +775,25 @@ while IFS= read -r line; do
   esac
 done
 `
-		tbMust(t, os.WriteFile(fakeAgy, []byte(script), 0o755))
-		h := &AgyHarness{binary: fakeAgy, acpSupported: map[string]bool{fakeAgy: true}}
-		defer h.Close()
-		_, err := h.RunTurn(context.Background(), RunOptions{Bot: config.BotConfig{ID: "dev", Workspace: ws, PermissionMode: config.PermissionModeAuto}, SessionID: "conv-gone-99", Prompt: "hi"})
-		tbFailIf(t, err == nil || !strings.Contains(err.Error(), `failed to resume session "conv-gone-99"`), "expected explicit failed to resume error, got %v", err)
-		raw, _ := os.ReadFile(logFile)
-		tbFailIf(t, strings.Contains(string(raw), "NEW"), "missing session must not silently fall back to session/new:\n%s", raw)
-	})
-	t.Run("unsupported resume (-32601) falls back to session/new", func(t *testing.T) {
-		t.Parallel()
-		acquireShellSlot(t)
-		tmp := t.TempDir()
-		ws := filepath.Join(tmp, "ws")
-		tbMust(t, os.MkdirAll(ws, 0o755))
-		logFile, fakeAgy := filepath.Join(tmp, "acp.log"), filepath.Join(tmp, "agy")
-		script := `#!/bin/sh
+			tbMust(t, os.WriteFile(fakeAgy, []byte(script), 0o755))
+			h := &AgyHarness{binary: fakeAgy, acpSupported: map[string]bool{fakeAgy: true}}
+			defer h.Close()
+			_, err := h.RunTurn(context.Background(), RunOptions{Bot: config.BotConfig{ID: "dev", Workspace: ws, PermissionMode: config.PermissionModeAuto}, SessionID: "conv-gone-99", Prompt: "hi"})
+			tbFailIf(t, err == nil || !strings.Contains(err.Error(), `failed to resume session "conv-gone-99"`), "expected explicit failed to resume error, got %v", err)
+			raw, _ := os.ReadFile(logFile)
+			tbFailIf(t, strings.Contains(string(raw), "NEW"), "missing session must not silently fall back to session/new:\n%s", raw)
+		},
+	)
+	t.Run(
+		"unsupported resume (-32601) falls back to session/new",
+		func(t *testing.T) {
+			t.Parallel()
+			acquireShellSlot(t)
+			tmp := t.TempDir()
+			ws := filepath.Join(tmp, "ws")
+			tbMust(t, os.MkdirAll(ws, 0o755))
+			logFile, fakeAgy := filepath.Join(tmp, "acp.log"), filepath.Join(tmp, "agy")
+			script := `#!/bin/sh
 if [ "$1" = "acp" ] && [ "$2" = "--help" ]; then
   echo "Agent Client Protocol"
   exit 0
@@ -734,14 +819,15 @@ while IFS= read -r line; do
   esac
 done
 `
-		tbMust(t, os.WriteFile(fakeAgy, []byte(script), 0o755))
-		h := &AgyHarness{binary: fakeAgy, acpSupported: map[string]bool{fakeAgy: true}}
-		defer h.Close()
-		res := tbVal(h.RunTurn(context.Background(), RunOptions{Bot: config.BotConfig{ID: "dev", Workspace: ws, PermissionMode: config.PermissionModeAuto}, SessionID: "old-sess", Prompt: "hi"}))(t, "expected -32601 resume to fall back to session/new, got %v")
-		tbFailIf(t, res.SessionID != "agy-new-1" || res.Text != "fallback ok", "unexpected fallback result: %+v", res)
-		raw, _ := os.ReadFile(logFile)
-		tbFailIf(t, !strings.Contains(string(raw), "RESUME") || !strings.Contains(string(raw), "NEW"), "expected RESUME then NEW, got:\n%s", raw)
-	})
+			tbMust(t, os.WriteFile(fakeAgy, []byte(script), 0o755))
+			h := &AgyHarness{binary: fakeAgy, acpSupported: map[string]bool{fakeAgy: true}}
+			defer h.Close()
+			res := tbVal(h.RunTurn(context.Background(), RunOptions{Bot: config.BotConfig{ID: "dev", Workspace: ws, PermissionMode: config.PermissionModeAuto}, SessionID: "old-sess", Prompt: "hi"}))(t, "expected -32601 resume to fall back to session/new, got %v")
+			tbFailIf(t, res.SessionID != "agy-new-1" || res.Text != "fallback ok", "unexpected fallback result: %+v", res)
+			raw, _ := os.ReadFile(logFile)
+			tbFailIf(t, !strings.Contains(string(raw), "RESUME") || !strings.Contains(string(raw), "NEW"), "expected RESUME then NEW, got:\n%s", raw)
+		},
+	)
 }
 func TestAgySystemPromptAppendAndTextOnlyIsolation(t *testing.T) {
 	t.Parallel()
@@ -800,7 +886,9 @@ done
 	for _, tc := range []struct {
 		name                string
 		probeMode, textOnly bool
-	}{{name: "textonly", textOnly: true}, {name: "probemode", probeMode: true}} {
+	}{
+		{name: "textonly", textOnly: true}, {name: "probemode", probeMode: true},
+	} {
 		dir := filepath.Join(tmp, tc.name)
 		_ = os.MkdirAll(dir, 0o755)
 		if _, err := hACP.RunTurn(context.Background(), RunOptions{Bot: config.BotConfig{ID: "iso-" + tc.name, Workspace: dir, PermissionMode: config.PermissionModePlan}, Prompt: "summarize-" + tc.name, ProbeMode: tc.probeMode, TextOnly: tc.textOnly, PlatformInstructionsPath: platPath, SystemPromptAppend: "MUST_NOT_INJECT", MCPCommand: []string{"/usr/local/bin/pebble", "mcp"}, MCPEnv: map[string]string{"PEBBLE_API_TOKEN": "tok-must-not-leak-" + tc.name}}); err != nil {
@@ -926,14 +1014,16 @@ done
 }
 func TestAgyPoolReuseEnvDigest(t *testing.T) {
 	t.Parallel()
-	t.Run("ACP pool reuses on PEBBLE_HOP change and restarts on token/role/env changes", func(t *testing.T) {
-		t.Parallel()
-		acquireShellSlot(t)
-		tmp := t.TempDir()
-		ws := filepath.Join(tmp, "ws")
-		_ = os.MkdirAll(ws, 0o755)
-		pidLog, fakeACP := filepath.Join(tmp, "acp-env-pids.log"), filepath.Join(tmp, "agy-acp-env")
-		script := `#!/bin/sh
+	t.Run(
+		"ACP pool reuses on PEBBLE_HOP change and restarts on token/role/env changes",
+		func(t *testing.T) {
+			t.Parallel()
+			acquireShellSlot(t)
+			tmp := t.TempDir()
+			ws := filepath.Join(tmp, "ws")
+			_ = os.MkdirAll(ws, 0o755)
+			pidLog, fakeACP := filepath.Join(tmp, "acp-env-pids.log"), filepath.Join(tmp, "agy-acp-env")
+			script := `#!/bin/sh
 if [ "$1" = "acp" ] && [ "$2" = "--help" ]; then
   echo "Agent Client Protocol"
   exit 0
@@ -954,40 +1044,44 @@ while IFS= read -r line; do
   esac
 done
 `
-		tbMust(t, os.WriteFile(fakeACP, []byte(script), 0o755))
-		h := &AgyHarness{binary: fakeACP, acpSupported: map[string]bool{fakeACP: true}}
-		defer h.Close()
-		tbMustf(t, tbDrop1(h.RunTurn(context.Background(), RunOptions{Bot: config.BotConfig{ID: "env-acp", Workspace: ws, PermissionMode: config.PermissionModeAuto, Env: map[string]string{"FOO": "1"}}, SessionID: "env-s1", Prompt: "t1", ExtraEnv: map[string]string{"PEBBLE_HOP": "0", "PEBBLE_API_TOKEN": "tok-1"}, MCPEnv: map[string]string{"PEBBLE_API_TOKEN": "tok-1", "PEBBLE_MCP_ROLE": "default"}})), "t1 failed: %v")
-		tbMustf(t, tbDrop1(h.RunTurn(context.Background(), RunOptions{Bot: config.BotConfig{ID: "env-acp", Workspace: ws, PermissionMode: config.PermissionModeAuto, Env: map[string]string{"FOO": "1"}}, SessionID: "env-s1", Prompt: "t2", ExtraEnv: map[string]string{"PEBBLE_HOP": "2", "PEBBLE_API_TOKEN": "tok-1"}, MCPEnv: map[string]string{"PEBBLE_API_TOKEN": "tok-1", "PEBBLE_MCP_ROLE": "default"}})), "t2 failed: %v")
-		tbMustf(t, tbDrop1(h.RunTurn(context.Background(), RunOptions{Bot: config.BotConfig{ID: "env-acp", Workspace: ws, PermissionMode: config.PermissionModeAuto, Env: map[string]string{"FOO": "1"}}, SessionID: "env-s1", Prompt: "t3", ExtraEnv: map[string]string{"PEBBLE_HOP": "0", "PEBBLE_API_TOKEN": "tok-2"}, MCPEnv: map[string]string{"PEBBLE_API_TOKEN": "tok-2", "PEBBLE_MCP_ROLE": "default"}})), "t3 failed: %v")
-		tbMustf(t, tbDrop1(h.RunTurn(context.Background(), RunOptions{Bot: config.BotConfig{ID: "env-acp", Workspace: ws, PermissionMode: config.PermissionModeAuto, Env: map[string]string{"FOO": "2"}}, SessionID: "env-s1", Prompt: "t4", ExtraEnv: map[string]string{"PEBBLE_HOP": "0", "PEBBLE_API_TOKEN": "tok-2"}, MCPEnv: map[string]string{"PEBBLE_API_TOKEN": "tok-2", "PEBBLE_MCP_ROLE": "default"}})), "t4 failed: %v")
-		raw, _ := os.ReadFile(pidLog)
-		lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
-		tbFailIf(t, len(lines) != 3, "expected 3 ACP spawns (reuse on PEBBLE_HOP, restart on token + Bot.Env), got %d:\n%s", len(lines), raw)
-	})
-	t.Run("stream-json pool restarts on token/env change and reuses on PEBBLE_HOP change", func(t *testing.T) {
-		t.Parallel()
-		acquireShellSlot(t)
-		tmp := t.TempDir()
-		ws := filepath.Join(tmp, "ws")
-		_ = os.MkdirAll(ws, 0o755)
-		pidLog, fakeStream := filepath.Join(tmp, "stream-env-pids.log"), filepath.Join(tmp, "agy-stream-env")
-		script := `#!/bin/sh
+			tbMust(t, os.WriteFile(fakeACP, []byte(script), 0o755))
+			h := &AgyHarness{binary: fakeACP, acpSupported: map[string]bool{fakeACP: true}}
+			defer h.Close()
+			tbMustf(t, tbDrop1(h.RunTurn(context.Background(), RunOptions{Bot: config.BotConfig{ID: "env-acp", Workspace: ws, PermissionMode: config.PermissionModeAuto, Env: map[string]string{"FOO": "1"}}, SessionID: "env-s1", Prompt: "t1", ExtraEnv: map[string]string{"PEBBLE_HOP": "0", "PEBBLE_API_TOKEN": "tok-1"}, MCPEnv: map[string]string{"PEBBLE_API_TOKEN": "tok-1", "PEBBLE_MCP_ROLE": "default"}})), "t1 failed: %v")
+			tbMustf(t, tbDrop1(h.RunTurn(context.Background(), RunOptions{Bot: config.BotConfig{ID: "env-acp", Workspace: ws, PermissionMode: config.PermissionModeAuto, Env: map[string]string{"FOO": "1"}}, SessionID: "env-s1", Prompt: "t2", ExtraEnv: map[string]string{"PEBBLE_HOP": "2", "PEBBLE_API_TOKEN": "tok-1"}, MCPEnv: map[string]string{"PEBBLE_API_TOKEN": "tok-1", "PEBBLE_MCP_ROLE": "default"}})), "t2 failed: %v")
+			tbMustf(t, tbDrop1(h.RunTurn(context.Background(), RunOptions{Bot: config.BotConfig{ID: "env-acp", Workspace: ws, PermissionMode: config.PermissionModeAuto, Env: map[string]string{"FOO": "1"}}, SessionID: "env-s1", Prompt: "t3", ExtraEnv: map[string]string{"PEBBLE_HOP": "0", "PEBBLE_API_TOKEN": "tok-2"}, MCPEnv: map[string]string{"PEBBLE_API_TOKEN": "tok-2", "PEBBLE_MCP_ROLE": "default"}})), "t3 failed: %v")
+			tbMustf(t, tbDrop1(h.RunTurn(context.Background(), RunOptions{Bot: config.BotConfig{ID: "env-acp", Workspace: ws, PermissionMode: config.PermissionModeAuto, Env: map[string]string{"FOO": "2"}}, SessionID: "env-s1", Prompt: "t4", ExtraEnv: map[string]string{"PEBBLE_HOP": "0", "PEBBLE_API_TOKEN": "tok-2"}, MCPEnv: map[string]string{"PEBBLE_API_TOKEN": "tok-2", "PEBBLE_MCP_ROLE": "default"}})), "t4 failed: %v")
+			raw, _ := os.ReadFile(pidLog)
+			lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+			tbFailIf(t, len(lines) != 3, "expected 3 ACP spawns (reuse on PEBBLE_HOP, restart on token + Bot.Env), got %d:\n%s", len(lines), raw)
+		},
+	)
+	t.Run(
+		"stream-json pool restarts on token/env change and reuses on PEBBLE_HOP change",
+		func(t *testing.T) {
+			t.Parallel()
+			acquireShellSlot(t)
+			tmp := t.TempDir()
+			ws := filepath.Join(tmp, "ws")
+			_ = os.MkdirAll(ws, 0o755)
+			pidLog, fakeStream := filepath.Join(tmp, "stream-env-pids.log"), filepath.Join(tmp, "agy-stream-env")
+			script := `#!/bin/sh
 printf 'PID=%d\n' "$$" >> "` + pidLog + `"
 while IFS= read -r line; do
   echo '{"event":"result","result":{"conversation_id":"s-env-1","status":"SUCCESS","response":"ok"}}'
 done
 `
-		tbMust(t, os.WriteFile(fakeStream, []byte(script), 0o755))
-		h := &AgyHarness{binary: fakeStream, acpSupported: map[string]bool{fakeStream: false}}
-		defer h.Close()
-		tbMustf(t, tbDrop1(h.RunTurn(context.Background(), RunOptions{Bot: config.BotConfig{ID: "env-str", Workspace: ws, PermissionMode: config.PermissionModeAuto}, SessionID: "s-env-1", Prompt: "t1", ExtraEnv: map[string]string{"PEBBLE_HOP": "0", "AGENT_BROWSER_SESSION": "b1"}, MCPEnv: map[string]string{"PEBBLE_API_TOKEN": "tok-a"}})), "t1 failed: %v")
-		tbMustf(t, tbDrop1(h.RunTurn(context.Background(), RunOptions{Bot: config.BotConfig{ID: "env-str", Workspace: ws, PermissionMode: config.PermissionModeAuto}, SessionID: "s-env-1", Prompt: "t2", ExtraEnv: map[string]string{"PEBBLE_HOP": "1", "AGENT_BROWSER_SESSION": "b1"}, MCPEnv: map[string]string{"PEBBLE_API_TOKEN": "tok-a"}})), "t2 failed: %v")
-		tbMustf(t, tbDrop1(h.RunTurn(context.Background(), RunOptions{Bot: config.BotConfig{ID: "env-str", Workspace: ws, PermissionMode: config.PermissionModeAuto}, SessionID: "s-env-1", Prompt: "t3", ExtraEnv: map[string]string{"PEBBLE_HOP": "0", "AGENT_BROWSER_SESSION": "b2"}, MCPEnv: map[string]string{"PEBBLE_API_TOKEN": "tok-a"}})), "t3 failed: %v")
-		raw, _ := os.ReadFile(pidLog)
-		lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
-		tbFailIf(t, len(lines) != 2, "expected 2 stream-json spawns (reuse on PEBBLE_HOP, restart on AGENT_BROWSER_SESSION), got %d:\n%s", len(lines), raw)
-	})
+			tbMust(t, os.WriteFile(fakeStream, []byte(script), 0o755))
+			h := &AgyHarness{binary: fakeStream, acpSupported: map[string]bool{fakeStream: false}}
+			defer h.Close()
+			tbMustf(t, tbDrop1(h.RunTurn(context.Background(), RunOptions{Bot: config.BotConfig{ID: "env-str", Workspace: ws, PermissionMode: config.PermissionModeAuto}, SessionID: "s-env-1", Prompt: "t1", ExtraEnv: map[string]string{"PEBBLE_HOP": "0", "AGENT_BROWSER_SESSION": "b1"}, MCPEnv: map[string]string{"PEBBLE_API_TOKEN": "tok-a"}})), "t1 failed: %v")
+			tbMustf(t, tbDrop1(h.RunTurn(context.Background(), RunOptions{Bot: config.BotConfig{ID: "env-str", Workspace: ws, PermissionMode: config.PermissionModeAuto}, SessionID: "s-env-1", Prompt: "t2", ExtraEnv: map[string]string{"PEBBLE_HOP": "1", "AGENT_BROWSER_SESSION": "b1"}, MCPEnv: map[string]string{"PEBBLE_API_TOKEN": "tok-a"}})), "t2 failed: %v")
+			tbMustf(t, tbDrop1(h.RunTurn(context.Background(), RunOptions{Bot: config.BotConfig{ID: "env-str", Workspace: ws, PermissionMode: config.PermissionModeAuto}, SessionID: "s-env-1", Prompt: "t3", ExtraEnv: map[string]string{"PEBBLE_HOP": "0", "AGENT_BROWSER_SESSION": "b2"}, MCPEnv: map[string]string{"PEBBLE_API_TOKEN": "tok-a"}})), "t3 failed: %v")
+			raw, _ := os.ReadFile(pidLog)
+			lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+			tbFailIf(t, len(lines) != 2, "expected 2 stream-json spawns (reuse on PEBBLE_HOP, restart on AGENT_BROWSER_SESSION), got %d:\n%s", len(lines), raw)
+		},
+	)
 }
 func TestAgyACPAutoModeSkipsSandboxedAutoAndRecoversPlanDrift(t *testing.T) {
 	t.Parallel()

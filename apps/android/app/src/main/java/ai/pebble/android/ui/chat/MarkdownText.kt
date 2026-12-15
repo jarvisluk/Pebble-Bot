@@ -1,5 +1,4 @@
 package ai.pebble.android.ui.chat
-
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.animation.AnimatedVisibility
@@ -61,7 +60,6 @@ import ai.pebble.android.ui.theme.PebblePalette
 import ai.pebble.android.ui.theme.copyToClipboard
 import coil3.compose.SubcomposeAsyncImage
 import kotlinx.coroutines.delay
-
 @Composable
 fun MarkdownText(
     text: String,
@@ -92,7 +90,6 @@ fun MarkdownText(
             }
         }
     }
-
     CompositionLocalProvider(LocalUriHandler provides interceptingUriHandler) {
         val content: @Composable () -> Unit = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -119,7 +116,6 @@ fun MarkdownText(
         }
     }
 }
-
 @Composable
 private fun RenderMarkdownBlock(
     block: MarkdownBlock,
@@ -268,7 +264,6 @@ private fun RenderMarkdownBlock(
         }
     }
 }
-
 @Composable
 private fun DetailsBlockView(
     summary: String,
@@ -277,7 +272,6 @@ private fun DetailsBlockView(
 ) {
     val p = LocalPalette.current
     var expanded by remember(summary, initiallyOpen) { mutableStateOf(initiallyOpen) }
-
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -318,7 +312,6 @@ private fun DetailsBlockView(
         }
     }
 }
-
 @Composable
 private fun TableBlockView(
     headers: List<String>,
@@ -330,7 +323,6 @@ private fun TableBlockView(
     val p = LocalPalette.current
     val colCount = maxOf(headers.size, aligns.size, rows.maxOfOrNull { it.size } ?: 0).coerceAtLeast(1)
     val allRows = listOf(headers) + rows
-
     Box(
         modifier = Modifier
             .horizontalScroll(rememberScrollState())
@@ -383,7 +375,6 @@ private fun TableBlockView(
             val minRowPx = 24.dp.roundToPx()
             val divH = 1.dp.roundToPx().coerceAtLeast(1)
             val rowCount = allRows.size
-
             val colWidths = IntArray(colCount) { minCellPx }
             var idx = 0
             for (r in 0 until rowCount) {
@@ -393,7 +384,6 @@ private fun TableBlockView(
                 }
                 if (r < rowCount - 1) idx++
             }
-
             val rowHeights = IntArray(rowCount) { minRowPx }
             idx = 0
             for (r in 0 until rowCount) {
@@ -403,7 +393,6 @@ private fun TableBlockView(
                 }
                 if (r < rowCount - 1) idx++
             }
-
             val totalW = colWidths.sum()
             val cellPlaceables = Array(rowCount) { arrayOfNulls<androidx.compose.ui.layout.Placeable>(colCount) }
             val dividerPlaceables = mutableListOf<androidx.compose.ui.layout.Placeable>()
@@ -418,10 +407,8 @@ private fun TableBlockView(
                     dividerPlaceables.add(measurables[idx++].measure(Constraints.fixed(totalW, divH)))
                 }
             }
-
             val finalDividers = dividerPlaceables
             val totalH = rowHeights.sum() + divH * (rowCount - 1).coerceAtLeast(0)
-
             layout(totalW, totalH) {
                 var y = 0
                 for (r in 0 until rowCount) {
@@ -440,13 +427,11 @@ private fun TableBlockView(
         }
     }
 }
-
 @Composable
 private fun MarkdownImageView(alt: String, url: String) {
     val p = LocalPalette.current
     val uriHandler = LocalUriHandler.current
     val label = if (alt.isEmpty()) L.t("mdImageFallback") else L.t("mdImageFallbackAlt", mapOf("alt" to alt))
-
     if (isSafeUrl(url)) {
         SubcomposeAsyncImage(
             model = url,
@@ -497,19 +482,15 @@ private fun MarkdownImageView(alt: String, url: String) {
         )
     }
 }
-
 val LocalRunCodeBlock = compositionLocalOf<((String) -> Unit)?> { null }
-
 private val RUNNABLE_SHELL_LANGS = setOf(
     "bash", "sh", "zsh", "shell", "console", "fish", "powershell", "pwsh", "cmd",
 )
 private val shellLangSplitRegex = Regex("\\s+")
-
 internal fun isRunnableShellLang(lang: String): Boolean {
     val token = lang.trim().split(shellLangSplitRegex).firstOrNull().orEmpty().lowercase()
     return token in RUNNABLE_SHELL_LANGS
 }
-
 @Composable
 fun CodeCard(
     lang: String,
@@ -520,14 +501,12 @@ fun CodeCard(
     val context = LocalContext.current
     val onRun = LocalRunCodeBlock.current
     var copied by remember { mutableStateOf(false) }
-
     LaunchedEffect(copied) {
         if (copied) {
             delay(1500)
             copied = false
         }
     }
-
     Column(
         modifier = modifier
             .fillMaxWidth()

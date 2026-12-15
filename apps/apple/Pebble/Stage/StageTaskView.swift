@@ -70,10 +70,7 @@ struct StageTaskView: View {
     }
     private var worktreeRefreshKey: String { let base = task?.baseRef ?? ""; let cp = task?.checkpointRef ?? ""; let wt = task?.worktreePath ?? ""; return "\(base)|\(cp)|\(wt)" }
     private struct StepEntry: Identifiable {
-        let id: String
-        let toolName: String?
-        let text: String
-        let createdAt: String?
+    let id: String; let toolName: String?; let text: String; let createdAt: String?
     }
     private enum StreamItem: Identifiable {
         case user(id: String, text: String, media: [MessageMedia], createdAt: String?, delegated: Bool, steered: Bool, botReadAt: String); case assistant(id: String, text: String, media: [MessageMedia], createdAt: String?); case steps(id: String, tools: [String], entries: [StepEntry], createdAt: String?); case error(id: String, text: String, createdAt: String?)
@@ -790,8 +787,7 @@ struct StageTaskView: View {
 }
 private struct SubBotLiveStatusView: View {
     @Environment(HubStore.self) private var hub; @Environment(\.palette) private var p; var taskId: String; var avatarSeed: String
-    var parentColorHex: String?
-    var scrollCtl: HubChatScrollController
+    var parentColorHex: String?; var scrollCtl: HubChatScrollController
     var body: some View {
         let ch = hub.taskLiveChannel(taskId); let liveTool = ch.activeTool; let liveStream = ch.streamText
         VStack(alignment: .leading, spacing: 8) {

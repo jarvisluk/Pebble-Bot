@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -29,7 +30,8 @@ func TestAttachmentPipelineDedupChunkedRestartGCAndInspect(t *testing.T) {
 	reg := harness.NewRegistry()
 	reg.Register(&fakeCmdHarness{
 		onRun: func(_ context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
-			gotAtts, gotROPaths = append([]harness.Attachment(nil), opts.Attachments...), append([]string(nil), opts.ReadOnlyPaths...)
+			gotAtts = append([]harness.Attachment(nil), opts.Attachments...)
+			gotROPaths = append([]string(nil), opts.ReadOnlyPaths...)
 			return &harness.TurnResult{BotID: opts.Bot.ID, Text: "ok"}, nil
 		},
 	})
@@ -103,9 +105,12 @@ func TestMeshRemoteTaskMaterializesAttachmentsOverBlobSync(t *testing.T) {
 	wsA, wsB := filepath.Join(dirA, "ws"), filepath.Join(dirB, "ws")
 	_ = os.MkdirAll(wsA, 0o755)
 	_ = os.MkdirAll(wsB, 0o755)
-	var remoteReceived []harness.Attachment
-	var remoteContent []byte
-	var remoteRO []string
+	var (
+		remoteMu       sync.Mutex
+		remoteReceived []harness.Attachment
+		remoteContent  []byte
+		remoteRO       []string
+	)
 	regA := harness.NewRegistry()
 	regA.Register(&fakeCmdHarness{
 		onRun: func(_ context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
@@ -115,14 +120,23 @@ func TestMeshRemoteTaskMaterializesAttachmentsOverBlobSync(t *testing.T) {
 	regB := harness.NewRegistry()
 	regB.Register(&fakeCmdHarness{
 		onRun: func(_ context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
-			remoteReceived, remoteRO = append([]harness.Attachment(nil), opts.Attachments...), append([]string(nil), opts.ReadOnlyPaths...)
-			tbIf(len(opts.Attachments) > 0 && opts.Attachments[0].Path != "", func() { remoteContent, _ = os.ReadFile(opts.Attachments[0].Path) })
+			var content []byte
+			if len(opts.Attachments) > 0 && opts.Attachments[0].Path != "" {
+				content, _ = os.ReadFile(opts.Attachments[0].Path)
+			}
+			remoteMu.Lock()
+			remoteReceived = append([]harness.Attachment(nil), opts.Attachments...)
+			remoteRO = append([]string(nil), opts.ReadOnlyPaths...)
+			remoteContent = content
+			remoteMu.Unlock()
 			return &harness.TurnResult{BotID: opts.Bot.ID, Text: "remote-ok"}, nil
 		},
 	})
-	storeA := tbVal(state.NewStore(filepath.Join(dirA, "state", "hub.db")))(t)
+	storeA, err := state.NewStore(filepath.Join(dirA, "state", "hub.db"))
+	tbMust(t, err)
 	defer storeA.Close()
-	storeB := tbVal(state.NewStore(filepath.Join(dirB, "state", "hub.db")))(t)
+	storeB, err := state.NewStore(filepath.Join(dirB, "state", "hub.db"))
+	tbMust(t, err)
 	defer storeB.Close()
 	enabled := true
 	cfgA, cfgB := &config.HubConfig{ProjectRoot: dirA, StateFile: filepath.Join(dirA, "state", "hub.db"), Mesh: &config.MeshConfig{Enabled: &enabled, ListenAddr: "127.0.0.1:0"}, Bots: []config.BotConfig{{ID: "alpha", Name: "Alpha", Harness: "fake", Workspace: wsA}}}, &config.HubConfig{ProjectRoot: dirB, StateFile: filepath.Join(dirB, "state", "hub.db"), Mesh: &config.MeshConfig{Enabled: &enabled, ListenAddr: "127.0.0.1:0"}, Node: &config.NodeConfig{Workspaces: []config.NodeWorkspaceConfig{{ID: "ws-b", Name: "ws-b", Path: wsB}}}, Bots: []config.BotConfig{{ID: "alpha", Name: "Alpha", Harness: "fake", Workspace: wsB}}}
@@ -144,6 +158,11 @@ func TestMeshRemoteTaskMaterializesAttachmentsOverBlobSync(t *testing.T) {
 	defer cancel()
 	res := tbVal(remoteExec.RunTurn(ctx, execplane.TurnRequest{TaskID: "tsk_remote_att_1", DispatchSeq: 1, Bot: config.BotConfig{ID: "alpha", Harness: "fake", Workspace: wsB}, Prompt: "read attached brief", Attachments: withBlobs, Workdir: wsB}))(t, "remoteExec.RunTurn: %v")
 	tbFailIf(t, res.Text != "remote-ok", "remote result text = %q, want remote-ok", res.Text)
-	tbFailIf(t, len(remoteReceived) != 1 || !bytes.Equal(remoteContent, payload), "remote did not receive materialized bytes: atts=%+v content=%q", remoteReceived, string(remoteContent))
-	tbLazyF(t, len(remoteRO) != 1 || !strings.HasPrefix(remoteReceived[0].Path, remoteRO[0]), "expected remote attachment materialized under ReadOnlyPaths: path=%q ro=%+v", func() []any { return []any{remoteReceived[0].Path, remoteRO} })
+	remoteMu.Lock()
+	gotAtts, gotContent, gotRO := append([]harness.Attachment(nil), remoteReceived...), append([]byte(nil), remoteContent...), append([]string(nil), remoteRO...)
+	remoteMu.Unlock()
+	tbFailIf(t, len(gotAtts) != 1 || !bytes.Equal(gotContent, payload), "remote did not receive materialized bytes: atts=%+v content=%q", gotAtts, string(gotContent))
+	if len(gotRO) != 1 || !strings.HasPrefix(gotAtts[0].Path, gotRO[0]) {
+		t.Fatalf("expected remote attachment materialized under ReadOnlyPaths: path=%q ro=%+v", gotAtts[0].Path, gotRO)
+	}
 }

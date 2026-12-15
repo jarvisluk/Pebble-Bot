@@ -235,7 +235,7 @@ enum AuthMediaImageCache {
     }()
     static func image(forKey key: String) -> PlatformImage? { cache.object(forKey: key as NSString) }
     static func insert(_ image: PlatformImage, forKey key: String) {
-        let cost: Int
+    let cost: Int
         #if canImport(UIKit)
         let scale = Int(max(1, image.scale))
         cost = max(1, Int(image.size.width) * scale * Int(image.size.height) * scale * 4)
@@ -393,7 +393,7 @@ func isSemVerNewer(_ candidate: String, than current: String) -> Bool {
         if s.hasPrefix("v") || s.hasPrefix("V") { s.removeFirst() }
         if s.isEmpty { return nil }
         if let plus = s.firstIndex(of: "+") { s = String(s[..<plus]) }
-        let core: String; let pre: [String]
+    let core: String; let pre: [String]
         if let dash = s.firstIndex(of: "-") {
             core = String(s[..<dash]); let p = String(s[s.index(after: dash)...])
             if p.isEmpty { return nil }
@@ -759,9 +759,7 @@ extension ToolbarContent {
     }
 }
 struct HubToolbarImageMenu<MenuContent: View>: View {
-    let title: String
-    let image: PlatformImage?
-    let fallbackSystemImage: String; let helpText: String
+    let title: String; let image: PlatformImage?; let fallbackSystemImage: String; let helpText: String
     @ViewBuilder var content: () -> MenuContent
     var body: some View {
         #if os(macOS)
@@ -1021,8 +1019,7 @@ var platformSupportsDisplayFullscreen: Bool {
 @MainActor @Observable
 final class PlatformWindowFullscreenController {
     private(set) var isSystemFullscreen: Bool = false
-    fileprivate var onApply: ((Bool) -> Void)?
-    fileprivate var readWindowFullscreen: (() -> Bool)?
+    fileprivate var onApply: ((Bool) -> Void)?; fileprivate var readWindowFullscreen: (() -> Bool)?
     var currentWindowFullscreen: Bool { readWindowFullscreen?() ?? isSystemFullscreen }; func setSystemFullscreen(_ active: Bool) { onApply?(active) }
     fileprivate func syncFromWindow(_ active: Bool) {
         if isSystemFullscreen != active { isSystemFullscreen = active }
@@ -1036,8 +1033,7 @@ private final class MacWindowFullscreenObserverView: NSView {
     var onSystemChange: ((Bool) -> Void)?
     private weak var observedWindow: NSWindow?
     private var tokens: [NSObjectProtocol] = []; private var isTransitioning = false; private var isEnteringFullScreen = false
-    private var desiredFullScreen: Bool?
-    private var transitionFallbackWork: DispatchWorkItem?
+    private var desiredFullScreen: Bool?; private var transitionFallbackWork: DispatchWorkItem?
     deinit {
         transitionFallbackWork?.cancel()
         removeObservers()
@@ -1210,7 +1206,7 @@ final class PlatformAppearance {
     func applyNativeAppearance(themePref: String) {
         installAppObserverIfNeeded()
         guard let app = NSApp else { return }
-        let desired: NSAppearance?
+    let desired: NSAppearance?
         switch normalizeThemePref(themePref) {
         case "light": desired = NSAppearance(named: .aqua)
         case "dark": desired = NSAppearance(named: .darkAqua)
@@ -1235,7 +1231,7 @@ final class PlatformAppearance {
     #elseif os(iOS)
     private init() { systemDark = Self.readSystemDark() }
     func applyNativeAppearance(themePref: String, window: UIWindow? = nil) {
-        let style: UIUserInterfaceStyle
+    let style: UIUserInterfaceStyle
         switch normalizeThemePref(themePref) {
         case "light": style = .light
         case "dark": style = .dark
@@ -1452,7 +1448,7 @@ final class PlatformDesktopIdentityStore: @unchecked Sendable {
     #if os(macOS)
     let isThisMac = hub.isLocalDesktopTarget(target) && (hub.effectiveClientSameHost ?? (hub.managedMode ? !hub.managedIsRemote : DesktopTargetResolver.isLoopbackURL(hub.baseURL)))
     if isThisMac {
-        let pane: String
+    let pane: String
         switch permission {
         case "accessibility": pane = "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
         default: pane = "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
@@ -1539,9 +1535,7 @@ struct HubComposerTextView: View {
 private struct HubMacComposerText: NSViewRepresentable {
     @Binding var text: String
     @Binding var pendingCursorOffset: Int?
-    var font: NSFont; var color: NSColor; var focusTrigger: Int; var minHeight: CGFloat; var maxHeight: CGFloat; var canSubmit: () -> Bool; var onSubmit: (Bool) -> Void
-    var onPasteAttachments: (([URL], [HubPasteboardImageInput], Int?) -> Void)?
-    var onMarkedTextChange: (Bool) -> Void; var onHeightChange: (CGFloat) -> Void
+    var font: NSFont; var color: NSColor; var focusTrigger: Int; var minHeight: CGFloat; var maxHeight: CGFloat; var canSubmit: () -> Bool; var onSubmit: (Bool) -> Void; var onPasteAttachments: (([URL], [HubPasteboardImageInput], Int?) -> Void)?; var onMarkedTextChange: (Bool) -> Void; var onHeightChange: (CGFloat) -> Void
     final class Coordinator { var lastFocusTrigger: Int = 0 }
     func makeCoordinator() -> Coordinator { Coordinator() }; func makeNSView(context: Context) -> HubComposerTextContainer { HubComposerTextContainer() }
     func updateNSView(_ container: HubComposerTextContainer, context: Context) {
@@ -1581,9 +1575,7 @@ private struct HubMacComposerText: NSViewRepresentable {
 }
 final class HubComposerTextContainer: NSView, NSTextViewDelegate {
     let scrollView = NSScrollView(); let textView = HubNSComposerTextView(frame: .zero)
-    var onHeightChange: ((CGFloat) -> Void)?
-    var onTextChange: ((String) -> Void)?
-    var onMarkedTextChange: ((Bool) -> Void)?
+    var onHeightChange: ((CGFloat) -> Void)?; var onTextChange: ((String) -> Void)?; var onMarkedTextChange: ((Bool) -> Void)?
     var minHeight: CGFloat = composerControlHeight; var maxHeight: CGFloat = hubComposerMaxInputHeight; private var lastHeight: CGFloat = 0; private var lastMeasuredWidth: CGFloat = 0; private var lastMeasuredLen: Int = -1; private var lastMeasuredText: String = ""; private var lastMeasuredFont: NSFont? = nil; private var lastReportedMarkedText: Bool = false
     init() {
         super.init(frame: .zero)
@@ -1653,8 +1645,7 @@ final class HubComposerTextContainer: NSView, NSTextViewDelegate {
 }
 final class HubNSComposerTextView: NSTextView {
     var canSubmit: () -> Bool = { false }; var onSubmit: (Bool) -> Void = { _ in }
-    var onPasteAttachments: (([URL], [HubPasteboardImageInput], Int?) -> Void)?
-    var onCompositionChange: (() -> Void)?
+    var onPasteAttachments: (([URL], [HubPasteboardImageInput], Int?) -> Void)?; var onCompositionChange: (() -> Void)?
     override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
         super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
         onCompositionChange?()
@@ -1699,9 +1690,7 @@ final class HubNSComposerTextView: NSTextView {
 private struct HubIOSComposerText: UIViewRepresentable {
     @Binding var text: String
     @Binding var pendingCursorOffset: Int?
-    var font: UIFont; var color: UIColor; var focusTrigger: Int; var minHeight: CGFloat; var maxHeight: CGFloat; var canSubmit: () -> Bool; var onSubmit: (Bool) -> Void
-    var onPasteAttachments: (([URL], [HubPasteboardImageInput], Int?) -> Void)?
-    var onHeightChange: (CGFloat) -> Void
+    var font: UIFont; var color: UIColor; var focusTrigger: Int; var minHeight: CGFloat; var maxHeight: CGFloat; var canSubmit: () -> Bool; var onSubmit: (Bool) -> Void; var onPasteAttachments: (([URL], [HubPasteboardImageInput], Int?) -> Void)?; var onHeightChange: (CGFloat) -> Void
     final class Coordinator { var lastFocusTrigger: Int = 0 }
     func makeCoordinator() -> Coordinator { Coordinator() }; func makeUIView(context: Context) -> HubUIComposerContainer { HubUIComposerContainer() }
     func updateUIView(_ container: HubUIComposerContainer, context: Context) {
@@ -1738,8 +1727,7 @@ private struct HubIOSComposerText: UIViewRepresentable {
 }
 final class HubUIComposerContainer: UIView, UITextViewDelegate {
     let textView = HubUIComposerTextView(frame: .zero)
-    var onHeightChange: ((CGFloat) -> Void)?
-    var onTextChange: ((String) -> Void)?
+    var onHeightChange: ((CGFloat) -> Void)?; var onTextChange: ((String) -> Void)?
     var minHeight: CGFloat = composerControlHeight; var maxHeight: CGFloat = hubComposerMaxInputHeight; private var lastHeight: CGFloat = 0; private var lastMeasuredWidth: CGFloat = 0; private var lastMeasuredLen: Int = -1; private var lastMeasuredText: String = ""; private var lastMeasuredFont: UIFont? = nil
     init() {
         super.init(frame: .zero)
@@ -1907,7 +1895,7 @@ struct DesktopBackspaceTextField: UIViewRepresentable {
         }
     }
     final class Coordinator: NSObject, UITextFieldDelegate {
-        var parent: DesktopBackspaceTextField
+    var parent: DesktopBackspaceTextField
         init(_ parent: DesktopBackspaceTextField) { self.parent = parent }
         @objc func textChanged(_ sender: UITextField) {
             let next = sender.text ?? ""

@@ -1,8 +1,7 @@
 import Observation; import SwiftUI; @MainActor @Observable
 final class DesktopStageCoordinator {
     var fsm = DesktopSessionFSM()
-    var fallbackImage: PlatformImage?
-    var fallbackMeta: H264StreamMeta?
+    var fallbackImage: PlatformImage?; var fallbackMeta: H264StreamMeta?
     var frameFps: Int = 0; var frameBitrateKbps: Int = 0; var lastTargetState: String = ""; var wakingTarget: Bool = false
     @ObservationIgnored private var connectTimerTask: Task<Void, Never>?
     @ObservationIgnored private var firstFrameWatchdogTask: Task<Void, Never>?

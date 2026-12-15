@@ -37,17 +37,14 @@ extension HubStore {
         throw lastErr
     }
     private struct MeshJoinRespEnvelope: Codable {
-        var ok: Bool?
-        var bootstrap: MeshJoinBootstrap
+    var ok: Bool?; var bootstrap: MeshJoinBootstrap
     }
     private func attemptJoinCandidate(cand: String, bodyObj: [String: Any], timeoutNs: UInt64?) async throws -> (MeshJoinRespEnvelope, String) { let runAttempt: @Sendable () async throws -> (MeshJoinRespEnvelope, String) = { let tun = try await Tunnel.start(link: cand, token: ""); let joinAPI = APIClient(base: tun.url, token: ""); let resp: MeshJoinRespEnvelope = try await joinAPI.call("/api/mesh/join", method: "POST", body: bodyObj); return (resp, cand) }; guard let timeoutNs else { return try await runAttempt() }; return try await withThrowingTaskGroup(of: (MeshJoinRespEnvelope, String).self) { group in group.addTask { try await runAttempt() }; group.addTask { try await Task.sleep(nanoseconds: timeoutNs); throw HubError(message: "join candidate timed out") }; defer { group.cancelAll() }; guard let first = try await group.next() else { throw HubError(message: "join candidate failed") }; return first } }
     func requestMobileLANJoin(peer: LANDiscoveredPeer) async throws -> (pending: LANJoinPending, nonce: String, tunnelUrl: String) { let tun = try await Tunnel.start(link: peer.meshLink, token: ""); let joinAPI = APIClient(base: tun.url, token: ""); let nonce = randomHexNonce(16); let bodyObj: [String: Any] = ["name": mobileClientDeviceName(), "os": "ios", "role": "client_only", "priorityTier": "client_only", "nonce": nonce]; var pending: LANJoinPending = try await joinAPI.call("/api/mesh/join-requests", method: "POST", body: bodyObj); pending.targetLink = peer.meshLink; return (pending, nonce, tun.url) }
     func pollMobileLANJoin(pending: LANJoinPending, nonce: String, tunnelUrl: String, label: String = "") async throws -> String {
         let joinAPI = APIClient(base: tunnelUrl, token: "")
         struct PollResp: Codable {
-            var id: String; var status: String
-            var sasCode: String?
-            var bootstrap: MeshJoinBootstrap?
+    var id: String; var status: String; var sasCode: String?; var bootstrap: MeshJoinBootstrap?
         }
         let encodedNonce = nonce.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? nonce; let resp: PollResp = try await joinAPI.call("/api/mesh/join-requests/\(pending.id)?nonce=\(encodedNonce)")
         if resp.status == "approved", let bs = resp.bootstrap {

@@ -36,7 +36,9 @@ type testFakeStreamCtrl struct {
 func (c *testFakeStreamCtrl) SetBitrate(kbps int) { c.bitrate.Store(int32(kbps)) }
 func (c *testFakeStreamCtrl) ForceKeyframe() {
 	c.keyframes.Add(1)
-	tbIf(c.onKey != nil, func() { c.onKey() })
+	if c.onKey != nil {
+		c.onKey()
+	}
 }
 func makeTestH264IDRChunk(tag byte, padBytes int) desktop.H264Chunk {
 	sps, pps, idr := []byte{0x67, 0x64, 0x00, 0x28, 0xAC}, []byte{0x68, 0xCE, 0x38, 0x80}, make([]byte, 4+padBytes)
@@ -100,10 +102,14 @@ func readUntilConfigAndIDR(t *testing.T, ctx context.Context, conn *websocket.Co
 		case V2MsgCodecConfig:
 			parsed, err := DecodeV2CodecConfig(payload)
 			tbFailIf(t, err != nil, "DecodeV2CodecConfig: %v", err)
-			cfgHdr, cfg, gotCfg = h, parsed, true
+			cfgHdr = h
+			cfg = parsed
+			gotCfg = true
 		case V2MsgVideoFrame:
 			tbMustf(t, tbDrop1(ParseV2AVCCPayload(payload)), "ParseV2AVCCPayload: %v")
-			tbIf(h.Flags&V2FlagKey != 0, func() { idrHdr, gotIDR = h, true })
+			if h.Flags&V2FlagKey != 0 {
+				idrHdr, gotIDR = h, true
+			}
 		}
 	}
 	return ready, cfgHdr, cfg, idrHdr
@@ -113,12 +119,16 @@ func TestDesktopV2StaticScreenLateJoinAndReconnectUnder100ms(t *testing.T) {
 	srv, _ := newTestServer(t, `{"http":{"apiToken":"v2-static-tok"},"bots":[{"id":"a","name":"A"}]}`)
 	var starts atomic.Int32
 	deltaTrigger, ctrl := make(chan byte, 4), &testFakeStreamCtrl{}
-	fakeHub := desktop.NewStreamHub(func(ctx context.Context, preset, codec string, onMeta func(desktop.H264Meta) error, onReady func(desktop.StreamControl), onChunk func(desktop.H264Chunk) error) error {
+	fakeHub := desktop.NewStreamHub(func(
+		ctx context.Context, preset, codec string, onMeta func(desktop.H264Meta) error, onReady func(desktop.StreamControl), onChunk func(desktop.H264Chunk) error,
+	) error {
 		starts.Add(1)
 		if err := onMeta(desktop.H264Meta{Width: 1920, Height: 1080, LogicalX: 0, LogicalY: 0, LogicalWidth: 1920, LogicalHeight: 1080, FPS: 30, BitrateKbps: 3000, Preset: preset, Codec: codec, Backend: "fake/sck"}); err != nil {
 			return err
 		}
-		tbIf(onReady != nil, func() { onReady(ctrl) })
+		if onReady != nil {
+			onReady(ctrl)
+		}
 		if err := onChunk(makeTestH264IDRChunk(0xA1, 32)); err != nil {
 			return err
 		}
@@ -144,14 +154,18 @@ func TestDesktopV2StaticScreenLateJoinAndReconnectUnder100ms(t *testing.T) {
 	tbFailIf(t, err != nil, "dial viewer 1: %v", err)
 	defer c1.CloseNow()
 	ready1, cfgHdr1, cfg1, idrHdr1 := readUntilConfigAndIDR(t, ctx, c1)
-	tbLazyF(t, ready1.StreamEpoch != 1 || cfgHdr1.StreamEpoch != 1 || idrHdr1.StreamEpoch != 1, "unexpected viewer 1 epochs: ready=%d cfg=%d idr=%d", func() []any { return []any{ready1.StreamEpoch, cfgHdr1.StreamEpoch, idrHdr1.StreamEpoch} })
+	if ready1.StreamEpoch != 1 || cfgHdr1.StreamEpoch != 1 || idrHdr1.StreamEpoch != 1 {
+		t.Fatalf("unexpected viewer 1 epochs: ready=%d cfg=%d idr=%d", ready1.StreamEpoch, cfgHdr1.StreamEpoch, idrHdr1.StreamEpoch)
+	}
 	tbFailIf(t, cfgHdr1.Seq != 1 || idrHdr1.Seq != 2 || len(cfg1.ParamSets) != 2 || cfg1.CodecStr == "" || len(cfg1.Description) == 0, "unexpected viewer 1 config/idr: cfgHdr=%+v cfg=%+v idrHdr=%+v", cfgHdr1, cfg1, idrHdr1)
 	t2 := time.Now()
 	c2, _, err := websocket.Dial(ctx, wsURL, dialOpts)
 	tbFailIf(t, err != nil, "dial viewer 2: %v", err)
 	defer c2.CloseNow()
 	_, cfgHdr2, cfg2, idrHdr2 := readUntilConfigAndIDR(t, ctx, c2)
-	tbDurLt(t, time.Since(t2), 100*time.Millisecond, "late-join viewer 2 took %v, want <100ms")
+	if dur := time.Since(t2); dur >= 100*time.Millisecond {
+		t.Fatalf("late-join viewer 2 took %v, want <100ms", dur)
+	}
 	tbFailIf(t, idrHdr2.Flags&V2FlagIdleHeartbeat == 0 || len(cfg2.ParamSets) != 2 || cfgHdr2.Width != 1920 || cfgHdr2.Height != 1080, "unexpected viewer 2 cached replay: cfgHdr=%+v idrHdr=%+v", cfgHdr2, idrHdr2)
 	_ = c1.Close(websocket.StatusNormalClosure, "reconnect")
 	t3 := time.Now()
@@ -159,22 +173,30 @@ func TestDesktopV2StaticScreenLateJoinAndReconnectUnder100ms(t *testing.T) {
 	tbFailIf(t, err != nil, "dial viewer 3: %v", err)
 	defer c3.CloseNow()
 	_, cfgHdr3, _, idrHdr3 := readUntilConfigAndIDR(t, ctx, c3)
-	tbDurLt(t, time.Since(t3), 100*time.Millisecond, "reconnect viewer 3 took %v, want <100ms")
+	if dur := time.Since(t3); dur >= 100*time.Millisecond {
+		t.Fatalf("reconnect viewer 3 took %v, want <100ms", dur)
+	}
 	tbFailIf(t, cfgHdr3.Seq >= idrHdr3.Seq, "viewer 3 seq not monotonic: cfg=%d idr=%d", cfgHdr3.Seq, idrHdr3.Seq)
-	tbGotEq(t, starts.Load(), 1, "encoder starts = %d, want 1 (shared across all 3 viewers)")
+	if got := starts.Load(); got != 1 {
+		t.Fatalf("encoder starts = %d, want 1 (shared across all 3 viewers)", got)
+	}
 	deltaTrigger <- 0x55
 	for name, conn := range map[string]*websocket.Conn{"viewer2": c2, "viewer3": c3} {
 		typ, data, rerr := conn.Read(ctx)
 		tbFailIf(t, rerr != nil || typ != websocket.MessageBinary, "%s failed to read live delta: typ=%v err=%v", name, typ, rerr)
 		h, _, derr := DecodeV2Frame(data)
 		tbFailIf(t, derr != nil, "%s decode delta: %v", name, derr)
-		tbLazyF(t, h.MsgType != V2MsgVideoFrame || h.Flags&V2FlagKey != 0 || h.Seq <= idrHdr2.Seq, "%s unexpected delta header: %+v (idrSeq=%d)", func() []any { return []any{name, h, idrHdr2.Seq} })
+		if h.MsgType != V2MsgVideoFrame || h.Flags&V2FlagKey != 0 || h.Seq <= idrHdr2.Seq {
+			t.Fatalf("%s unexpected delta header: %+v (idrSeq=%d)", name, h, idrHdr2.Seq)
+		}
 	}
 	tbMustf(t, c2.Write(ctx, websocket.MessageText, []byte(`{"type":"ping","ts":1733180000123}`)), "write ping: %v")
 	typ, data, err := c2.Read(ctx)
 	tbFailIf(t, err != nil || typ != websocket.MessageText, "read pong: typ=%v err=%v", typ, err)
 	var pong V2PongMsg
-	tbFailIf(t, (json.Unmarshal(data, &pong)) != nil || pong.Type != "pong" || pong.TS != 1733180000123, "unexpected pong: %s", string(data))
+	if err := json.Unmarshal(data, &pong); err != nil || pong.Type != "pong" || pong.TS != 1733180000123 {
+		t.Fatalf("unexpected pong: %s", string(data))
+	}
 	tbMustf(t, c2.Write(ctx, websocket.MessageText, []byte(`{"type":"pause"}`)), "write pause: %v")
 	time.Sleep(30 * time.Millisecond)
 	tbMustf(t, c2.Write(ctx, websocket.MessageText, []byte(`{"type":"resume"}`)), "write resume: %v")
@@ -195,17 +217,23 @@ func TestDesktopV2StaticScreenLateJoinAndReconnectUnder100ms(t *testing.T) {
 			}
 		}
 	}
-	tbLazyF(t, gotQoS.Type != "video_qos" || gotQoS.BitrateKbps <= 0 || gotQoS.BitrateKbps >= readyResume.BitrateKbps, "expected stepped-down video_qos (<%d kbps), got %+v", func() []any { return []any{readyResume.BitrateKbps, gotQoS} })
+	if gotQoS.Type != "video_qos" || gotQoS.BitrateKbps <= 0 || gotQoS.BitrateKbps >= readyResume.BitrateKbps {
+		t.Fatalf("expected stepped-down video_qos (<%d kbps), got %+v", readyResume.BitrateKbps, gotQoS)
+	}
 }
 func TestDesktopV2SlowViewerIsolationAndDropToIDRMonotonicity(t *testing.T) {
 	t.Parallel()
 	srv, _ := newTestServer(t, `{"http":{"apiToken":"v2-slow-tok"},"bots":[{"id":"a","name":"A"}]}`)
 	frameSendCh, ctrl := make(chan desktop.H264Chunk, 64), &testFakeStreamCtrl{}
-	fakeHub := desktop.NewStreamHub(func(ctx context.Context, preset, codec string, onMeta func(desktop.H264Meta) error, onReady func(desktop.StreamControl), onChunk func(desktop.H264Chunk) error) error {
+	fakeHub := desktop.NewStreamHub(func(
+		ctx context.Context, preset, codec string, onMeta func(desktop.H264Meta) error, onReady func(desktop.StreamControl), onChunk func(desktop.H264Chunk) error,
+	) error {
 		if err := onMeta(desktop.H264Meta{Width: 1920, Height: 1080, LogicalWidth: 1920, LogicalHeight: 1080, FPS: 30, BitrateKbps: 3000, Preset: preset, Codec: codec, Backend: "fake/sck"}); err != nil {
 			return err
 		}
-		tbIf(onReady != nil, func() { onReady(ctrl) })
+		if onReady != nil {
+			onReady(ctrl)
+		}
 		if err := onChunk(makeTestH264IDRChunk(0x01, 256)); err != nil {
 			return err
 		}
@@ -235,9 +263,11 @@ func TestDesktopV2SlowViewerIsolationAndDropToIDRMonotonicity(t *testing.T) {
 	slowConn.SetReadLimit(4 << 20)
 	_, _, _, fastIDR1 := readUntilConfigAndIDR(t, ctx, fastConn)
 	_, _, _, slowIDR1 := readUntilConfigAndIDR(t, ctx, slowConn)
-	var fastMu sync.Mutex
-	var fastHeaders []V2FrameHeader
-	var fastErr error
+	var (
+		fastMu      sync.Mutex
+		fastHeaders []V2FrameHeader
+		fastErr     error
+	)
 	fastDone := make(chan struct{})
 	go func() {
 		defer close(fastDone)
@@ -330,54 +360,65 @@ func TestDesktopV2SlowViewerIsolationAndDropToIDRMonotonicity(t *testing.T) {
 }
 func TestDesktopV2CaptureInterruptedEvictionAndErrorMapping(t *testing.T) {
 	t.Parallel()
-	t.Run("capture_interrupted_evicts_and_rebuilds", func(t *testing.T) {
-		t.Parallel()
-		srv, _ := newTestServer(t, `{"http":{"apiToken":"v2-int-tok"},"bots":[{"id":"a","name":"A"}]}`)
-		var starts atomic.Int32
-		injectErrCh := make(chan error, 1)
-		fakeHub := desktop.NewStreamHub(func(ctx context.Context, preset, codec string, onMeta func(desktop.H264Meta) error, onReady func(desktop.StreamControl), onChunk func(desktop.H264Chunk) error) error {
-			n := starts.Add(1)
-			_ = onMeta(desktop.H264Meta{Width: 1280, Height: 720, LogicalWidth: 1280, LogicalHeight: 720, FPS: 30, BitrateKbps: 3000, Preset: preset, Codec: codec, Backend: "fake/sck"})
-			_ = onChunk(makeTestH264IDRChunk(byte(n), 32))
-			if n == 1 {
-				select {
-				case err := <-injectErrCh:
-					return err
-				case <-ctx.Done():
-					return ctx.Err()
+	t.Run(
+		"capture_interrupted_evicts_and_rebuilds",
+		func(t *testing.T) {
+			t.Parallel()
+			srv, _ := newTestServer(t, `{"http":{"apiToken":"v2-int-tok"},"bots":[{"id":"a","name":"A"}]}`)
+			var starts atomic.Int32
+			injectErrCh := make(chan error, 1)
+			fakeHub := desktop.NewStreamHub(func(
+				ctx context.Context, preset, codec string, onMeta func(desktop.H264Meta) error, onReady func(desktop.StreamControl), onChunk func(desktop.H264Chunk) error,
+			) error {
+				n := starts.Add(1)
+				_ = onMeta(desktop.H264Meta{Width: 1280, Height: 720, LogicalWidth: 1280, LogicalHeight: 720, FPS: 30, BitrateKbps: 3000, Preset: preset, Codec: codec, Backend: "fake/sck"})
+				_ = onChunk(makeTestH264IDRChunk(byte(n), 32))
+				if n == 1 {
+					select {
+					case err := <-injectErrCh:
+						return err
+					case <-ctx.Done():
+						return ctx.Err()
+					}
 				}
+				<-ctx.Done()
+				return ctx.Err()
+			})
+			defer fakeHub.Close()
+			srv.v2LocalHooks = &desktopV2LocalHooks{streamHub: fakeHub}
+			ts := httptest.NewServer(srv.srv.Handler)
+			defer ts.Close()
+			wsURL, dialOpts := "ws"+strings.TrimPrefix(ts.URL, "http")+"/api/desktop/v2/video/ws?target=local&codec=h264&preset=medium", &websocket.DialOptions{HTTPHeader: http.Header{"Authorization": []string{"Bearer v2-int-tok"}}}
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			c1, _ := tbVal2(websocket.Dial(ctx, wsURL, dialOpts))(t, "dial sub 1: %v")
+			defer c1.CloseNow()
+			readUntilConfigAndIDR(t, ctx, c1)
+			tErr := time.Now()
+			injectErrCh <- desktop.ErrCaptureInterrupted
+			typ, data, rerr := c1.Read(ctx)
+			tbFailIf(t, rerr != nil || typ != websocket.MessageText, "expected error text message on capture_interrupted, got typ=%v err=%v", typ, rerr)
+			var errMsg V2ErrorMsg
+			tbMustf(t, json.Unmarshal(data, &errMsg), "unmarshal error msg: %v")
+			tbFailIf(t, errMsg.Type != "error" || errMsg.Code != ErrCodeCaptureInterrupted || !errMsg.Retryable, "unexpected error msg: %+v", errMsg)
+			if dur := time.Since(tErr); dur >= 500*time.Millisecond {
+				t.Fatalf("eviction notification took %v, expected prompt eviction", dur)
 			}
-			<-ctx.Done()
-			return ctx.Err()
-		})
-		defer fakeHub.Close()
-		srv.v2LocalHooks = &desktopV2LocalHooks{streamHub: fakeHub}
-		ts := httptest.NewServer(srv.srv.Handler)
-		defer ts.Close()
-		wsURL, dialOpts := "ws"+strings.TrimPrefix(ts.URL, "http")+"/api/desktop/v2/video/ws?target=local&codec=h264&preset=medium", &websocket.DialOptions{HTTPHeader: http.Header{"Authorization": []string{"Bearer v2-int-tok"}}}
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		c1, _ := tbVal2(websocket.Dial(ctx, wsURL, dialOpts))(t, "dial sub 1: %v")
-		defer c1.CloseNow()
-		readUntilConfigAndIDR(t, ctx, c1)
-		tErr := time.Now()
-		injectErrCh <- desktop.ErrCaptureInterrupted
-		typ, data, rerr := c1.Read(ctx)
-		tbFailIf(t, rerr != nil || typ != websocket.MessageText, "expected error text message on capture_interrupted, got typ=%v err=%v", typ, rerr)
-		var errMsg V2ErrorMsg
-		tbMustf(t, json.Unmarshal(data, &errMsg), "unmarshal error msg: %v")
-		tbFailIf(t, errMsg.Type != "error" || errMsg.Code != ErrCodeCaptureInterrupted || !errMsg.Retryable, "unexpected error msg: %+v", errMsg)
-		tbDurLt(t, time.Since(tErr), 500*time.Millisecond, "eviction notification took %v, expected prompt eviction")
-		evictDeadline := time.Now().Add(time.Second)
-		for time.Now().Before(evictDeadline) && fakeHub.ActiveStreamCount() != 0 {
-			time.Sleep(5 * time.Millisecond)
-		}
-		tbGotEq(t, fakeHub.ActiveStreamCount(), 0, "StreamHub.ActiveStreamCount() = %d after eviction, want 0")
-		c2, _ := tbVal2(websocket.Dial(ctx, wsURL, dialOpts))(t, "dial sub 2: %v")
-		defer c2.CloseNow()
-		readUntilConfigAndIDR(t, ctx, c2)
-		tbGotEq(t, starts.Load(), 2, "encoder starts = %d, want 2 after clean rebuild")
-	})
+			evictDeadline := time.Now().Add(time.Second)
+			for time.Now().Before(evictDeadline) && fakeHub.ActiveStreamCount() != 0 {
+				time.Sleep(5 * time.Millisecond)
+			}
+			if got := fakeHub.ActiveStreamCount(); got != 0 {
+				t.Fatalf("StreamHub.ActiveStreamCount() = %d after eviction, want 0", got)
+			}
+			c2, _ := tbVal2(websocket.Dial(ctx, wsURL, dialOpts))(t, "dial sub 2: %v")
+			defer c2.CloseNow()
+			readUntilConfigAndIDR(t, ctx, c2)
+			if got := starts.Load(); got != 2 {
+				t.Fatalf("encoder starts = %d, want 2 after clean rebuild", got)
+			}
+		},
+	)
 	t.Run("capture_stalled_and_screen_recording_denied", func(t *testing.T) {
 		t.Parallel()
 		for _, tc := range []struct {
@@ -406,75 +447,90 @@ func TestDesktopV2CaptureInterruptedEvictionAndErrorMapping(t *testing.T) {
 			},
 		} {
 			tc := tc
-			t.Run(tc.name, func(t *testing.T) {
-				t.Parallel()
-				srv, _ := newTestServer(t, `{"http":{"apiToken":"v2-err-tok"},"bots":[{"id":"a","name":"A"}]}`)
-				h := tc.makeHub()
-				defer h.Close()
-				srv.v2LocalHooks = &desktopV2LocalHooks{streamHub: h}
-				ts := httptest.NewServer(srv.srv.Handler)
-				defer ts.Close()
-				ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-				defer cancel()
-				conn, _ := tbVal2(websocket.Dial(ctx, "ws"+strings.TrimPrefix(ts.URL, "http")+"/api/desktop/v2/video/ws?target=local&codec=h264", &websocket.DialOptions{HTTPHeader: http.Header{"Authorization": []string{"Bearer v2-err-tok"}}}))(t, "dial: %v")
-				defer conn.CloseNow()
-				typ, data, rerr := conn.Read(ctx)
-				tbFailIf(t, rerr != nil || typ != websocket.MessageText, "read error msg: typ=%v err=%v", typ, rerr)
-				var msg V2ErrorMsg
-				tbMustf(t, json.Unmarshal(data, &msg), "unmarshal: %v")
-				tbFailIf(t, msg.Code != tc.wantCode || msg.Retryable != tc.retryable, "got %+v, want code=%q retryable=%v", msg, tc.wantCode, tc.retryable)
+			t.Run(
+				tc.name,
+				func(t *testing.T) {
+					t.Parallel()
+					srv, _ := newTestServer(t, `{"http":{"apiToken":"v2-err-tok"},"bots":[{"id":"a","name":"A"}]}`)
+					h := tc.makeHub()
+					defer h.Close()
+					srv.v2LocalHooks = &desktopV2LocalHooks{streamHub: h}
+					ts := httptest.NewServer(srv.srv.Handler)
+					defer ts.Close()
+					ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+					defer cancel()
+					conn, _ := tbVal2(websocket.Dial(ctx, "ws"+strings.TrimPrefix(ts.URL, "http")+"/api/desktop/v2/video/ws?target=local&codec=h264", &websocket.DialOptions{HTTPHeader: http.Header{"Authorization": []string{"Bearer v2-err-tok"}}}))(t, "dial: %v")
+					defer conn.CloseNow()
+					typ, data, rerr := conn.Read(ctx)
+					tbFailIf(t, rerr != nil || typ != websocket.MessageText, "read error msg: typ=%v err=%v", typ, rerr)
+					var msg V2ErrorMsg
+					tbMustf(t, json.Unmarshal(data, &msg), "unmarshal: %v")
+					tbFailIf(t, msg.Code != tc.wantCode || msg.Retryable != tc.retryable, "got %+v, want code=%q retryable=%v", msg, tc.wantCode, tc.retryable)
+				},
+			)
+		}
+	})
+	t.Run(
+		"too_many_viewers_and_unsupported_slot",
+		func(t *testing.T) {
+			t.Parallel()
+			srv, _ := newTestServer(t, `{"http":{"apiToken":"v2-cap-tok"},"bots":[{"id":"a","name":"A"}]}`)
+			srv.v2MaxViewers = 2
+			fakeHub := desktop.NewStreamHub(func(
+				ctx context.Context, preset, codec string, onMeta func(desktop.H264Meta) error, _ func(desktop.StreamControl), onChunk func(desktop.H264Chunk) error,
+			) error {
+				_ = onMeta(desktop.H264Meta{Width: 1280, Height: 720, LogicalWidth: 1280, LogicalHeight: 720, FPS: 30, Preset: preset, Codec: codec})
+				_ = onChunk(makeTestH264IDRChunk(0x01, 16))
+				<-ctx.Done()
+				return ctx.Err()
 			})
-		}
-	})
-	t.Run("too_many_viewers_and_unsupported_slot", func(t *testing.T) {
-		t.Parallel()
-		srv, _ := newTestServer(t, `{"http":{"apiToken":"v2-cap-tok"},"bots":[{"id":"a","name":"A"}]}`)
-		srv.v2MaxViewers = 2
-		fakeHub := desktop.NewStreamHub(func(ctx context.Context, preset, codec string, onMeta func(desktop.H264Meta) error, _ func(desktop.StreamControl), onChunk func(desktop.H264Chunk) error) error {
-			_ = onMeta(desktop.H264Meta{Width: 1280, Height: 720, LogicalWidth: 1280, LogicalHeight: 720, FPS: 30, Preset: preset, Codec: codec})
-			_ = onChunk(makeTestH264IDRChunk(0x01, 16))
-			<-ctx.Done()
-			return ctx.Err()
-		})
-		defer fakeHub.Close()
-		srv.v2LocalHooks = &desktopV2LocalHooks{streamHub: fakeHub}
-		ts := httptest.NewServer(srv.srv.Handler)
-		defer ts.Close()
-		dialOpts := &websocket.DialOptions{HTTPHeader: http.Header{"Authorization": []string{"Bearer v2-cap-tok"}}}
-		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
-		defer cancel()
-		c1, _ := tbVal2(websocket.Dial(ctx, "ws"+strings.TrimPrefix(ts.URL, "http")+"/api/desktop/v2/video/ws?target=local&codec=h264", dialOpts))(t, "dial 1: %v")
-		defer c1.CloseNow()
-		readUntilConfigAndIDR(t, ctx, c1)
-		c2, _ := tbVal2(websocket.Dial(ctx, "ws"+strings.TrimPrefix(ts.URL, "http")+"/api/desktop/v2/video/ws?target=local&codec=h264", dialOpts))(t, "dial 2: %v")
-		defer c2.CloseNow()
-		readUntilConfigAndIDR(t, ctx, c2)
-		c3, _ := tbVal2(websocket.Dial(ctx, "ws"+strings.TrimPrefix(ts.URL, "http")+"/api/desktop/v2/video/ws?target=local&codec=h264", dialOpts))(t, "dial 3: %v")
-		defer c3.CloseNow()
-		_, data, rerr := c3.Read(ctx)
-		tbFailIf(t, rerr != nil, "read too_many_viewers: %v", rerr)
-		var errMsg V2ErrorMsg
-		tbFailIf(t, (json.Unmarshal(data, &errMsg)) != nil || errMsg.Code != ErrCodeTooManyViewers, "expected too_many_viewers, got %s", string(data))
-		for _, ep := range []string{"/api/desktop/v2/video/ws?target=virtual:bad!slot", "/api/desktop/v2/control/ws?target=virtual:bad!slot"} {
-			cs, _, derr := websocket.Dial(ctx, "ws"+strings.TrimPrefix(ts.URL, "http")+ep, dialOpts)
-			tbFailIf(t, derr != nil, "dial %s: %v", ep, derr)
-			_, raw, rerr := cs.Read(ctx)
-			_ = cs.CloseNow()
-			tbFailIf(t, rerr != nil, "read %s error: %v", ep, rerr)
-			var em V2ErrorMsg
-			tbFailIf(t, json.Unmarshal(raw, &em) != nil || em.Code != ErrCodeUnsupportedSlot, "%s expected unsupported_slot, got %s", ep, string(raw))
-		}
-	})
+			defer fakeHub.Close()
+			srv.v2LocalHooks = &desktopV2LocalHooks{streamHub: fakeHub}
+			ts := httptest.NewServer(srv.srv.Handler)
+			defer ts.Close()
+			dialOpts := &websocket.DialOptions{HTTPHeader: http.Header{"Authorization": []string{"Bearer v2-cap-tok"}}}
+			ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+			defer cancel()
+			c1, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(ts.URL, "http")+"/api/desktop/v2/video/ws?target=local&codec=h264", dialOpts)
+			tbFailIf(t, err != nil, "dial 1: %v", err)
+			defer c1.CloseNow()
+			readUntilConfigAndIDR(t, ctx, c1)
+			c2, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(ts.URL, "http")+"/api/desktop/v2/video/ws?target=local&codec=h264", dialOpts)
+			tbFailIf(t, err != nil, "dial 2: %v", err)
+			defer c2.CloseNow()
+			readUntilConfigAndIDR(t, ctx, c2)
+			c3, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(ts.URL, "http")+"/api/desktop/v2/video/ws?target=local&codec=h264", dialOpts)
+			tbFailIf(t, err != nil, "dial 3: %v", err)
+			defer c3.CloseNow()
+			_, data, rerr := c3.Read(ctx)
+			tbFailIf(t, rerr != nil, "read too_many_viewers: %v", rerr)
+			var errMsg V2ErrorMsg
+			if err := json.Unmarshal(data, &errMsg); err != nil || errMsg.Code != ErrCodeTooManyViewers {
+				t.Fatalf("expected too_many_viewers, got %s", string(data))
+			}
+			for _, ep := range []string{"/api/desktop/v2/video/ws?target=virtual:bad!slot", "/api/desktop/v2/control/ws?target=virtual:bad!slot"} {
+				cs, _, derr := websocket.Dial(ctx, "ws"+strings.TrimPrefix(ts.URL, "http")+ep, dialOpts)
+				tbFailIf(t, derr != nil, "dial %s: %v", ep, derr)
+				_, raw, rerr := cs.Read(ctx)
+				_ = cs.CloseNow()
+				tbFailIf(t, rerr != nil, "read %s error: %v", ep, rerr)
+				var em V2ErrorMsg
+				tbFailIf(t, json.Unmarshal(raw, &em) != nil || em.Code != ErrCodeUnsupportedSlot, "%s expected unsupported_slot, got %s", ep, string(raw))
+			}
+		},
+	)
 }
 func TestDesktopV2ControlInputFloodCoalescingAcksAndRelease(t *testing.T) {
 	t.Parallel()
-	srv, _ := newTestServer(t, `{"http":{"apiToken":"v2-ctrl-tok"},"bots":[{"id":"a","name":"A"}]}`)
-	var inMu sync.Mutex
-	var recorded []desktop.UnifiedInput
-	var blockGate chan struct{}
-	var injectMode atomic.Int32
-	var clipMu sync.Mutex
-	var clipText = "initial-clip"
+	srv, _ := newTestServer(t, `{"http":{"apiToken":"v2-ctrl-tok"},"desktop":{"mode":"native"},"bots":[{"id":"a","name":"A"}]}`)
+	var (
+		inMu       sync.Mutex
+		recorded   []desktop.UnifiedInput
+		blockGate  chan struct{}
+		injectMode atomic.Int32
+		clipMu     sync.Mutex
+		clipText   = "initial-clip"
+	)
 	srv.v2LocalHooks = &desktopV2LocalHooks{
 		displayMetrics: func(context.Context, string) desktop.DisplayMetrics {
 			return desktop.DisplayMetrics{LogicalX: -100, LogicalY: 50, LogicalWidth: 1000, LogicalHeight: 500, PixelWidth: 2000, PixelHeight: 1000}
@@ -510,7 +566,7 @@ func TestDesktopV2ControlInputFloodCoalescingAcksAndRelease(t *testing.T) {
 			defer clipMu.Unlock()
 			return clipText, nil
 		},
-		clipboardSet: func(_ context.Context, _, text string) error {
+		clipboardSet: func(_ context.Context, _ string, text string) error {
 			clipMu.Lock()
 			clipText = text
 			clipMu.Unlock()
@@ -528,7 +584,9 @@ func TestDesktopV2ControlInputFloodCoalescingAcksAndRelease(t *testing.T) {
 	defer conn.CloseNow()
 	_, rawHello, err := conn.Read(ctx)
 	tbFailIf(t, err != nil, "read hello: %v", err)
-	tbDurLt(t, time.Since(tHello), 200*time.Millisecond, "hello took %v, want immediate delivery without waiting for video")
+	if dur := time.Since(tHello); dur >= 200*time.Millisecond {
+		t.Fatalf("hello took %v, want immediate delivery without waiting for video", dur)
+	}
 	var hello V2ControlHelloMsg
 	tbMustf(t, json.Unmarshal(rawHello, &hello), "unmarshal hello: %v")
 	tbFailIf(t, hello.Type != "hello" || hello.Target != "local" || !strings.HasPrefix(hello.CanonicalTarget, "host:") || hello.TargetState != "live" || !hello.InputEnabled || hello.DisplayMetrics.LogicalX != -100 || hello.DisplayMetrics.LogicalWidth != 1000 || hello.Permissions.Accessibility != "granted" || hello.Screen.Owner != desktop.OwnerIdle, "unexpected hello: %+v", hello)
@@ -548,7 +606,9 @@ func TestDesktopV2ControlInputFloodCoalescingAcksAndRelease(t *testing.T) {
 		tbMustf(t, conn.Write(ctx, websocket.MessageText, []byte(raw)), "write discrete: %v")
 	}
 	tbMustf(t, conn.Write(ctx, websocket.MessageText, []byte(`{"type":"ping","ts":998877}`)), "write ping during flood: %v")
-	tbDurLt(t, time.Since(tFlood), 1500*time.Millisecond, "500-move flood blocked WS writer/reader: %v")
+	if dur := time.Since(tFlood); dur >= 1500*time.Millisecond {
+		t.Fatalf("500-move flood blocked WS writer/reader: %v", dur)
+	}
 	_, rawPong, err := conn.Read(ctx)
 	tbFailIf(t, err != nil, "read pong while worker blocked: %v", err)
 	var pong V2PongMsg
@@ -561,7 +621,9 @@ func TestDesktopV2ControlInputFloodCoalescingAcksAndRelease(t *testing.T) {
 	for len(acks) < 3 {
 		_, data := tbVal2(conn.Read(ctx))(t, "read discrete acks: %v")
 		var ack V2InputAckMsg
-		tbIf(json.Unmarshal(data, &ack) == nil && ack.Type == "input_ack", func() { acks[ack.ID] = ack })
+		if json.Unmarshal(data, &ack) == nil && ack.Type == "input_ack" {
+			acks[ack.ID] = ack
+		}
 	}
 	for _, id := range []uint64{101, 102, 103} {
 		tbFailIf(t, !acks[id].OK, "expected ok=true ack for id=%d, got %+v", id, acks[id])
@@ -572,7 +634,9 @@ func TestDesktopV2ControlInputFloodCoalescingAcksAndRelease(t *testing.T) {
 	moveCount := 0
 	var clickEv *desktop.UnifiedInput
 	for i := range snap {
-		tbIf(snap[i].Kind == "move", func() { moveCount++ })
+		if snap[i].Kind == "move" {
+			moveCount++
+		}
 		if snap[i].Kind == "click" {
 			evCopy := snap[i]
 			clickEv = &evCopy
@@ -581,12 +645,17 @@ func TestDesktopV2ControlInputFloodCoalescingAcksAndRelease(t *testing.T) {
 	tbFailIf(t, moveCount > 10, "moves did not coalesce: executed %d moves for 501 sent", moveCount)
 	tbFailIf(t, clickEv == nil || clickEv.X == nil || clickEv.Y == nil || *clickEv.X != 150 || *clickEv.Y != 250, "click nx/ny resolution failed: got %+v", clickEv)
 	tbMustf(t, conn.Write(ctx, websocket.MessageText, []byte(`{"type":"blur"}`)), "write blur: %v")
-	deadline, sawUpLeft, sawKeyupMeta := time.Now().Add(2*time.Second), false, false
+	deadline := time.Now().Add(2 * time.Second)
+	sawUpLeft, sawKeyupMeta := false, false
 	for time.Now().Before(deadline) {
 		inMu.Lock()
 		for _, ev := range recorded {
-			tbIf(ev.Kind == "up" && ev.Button == "left", func() { sawUpLeft = true })
-			tbIf(ev.Kind == "keyup" && ev.Key == "Meta", func() { sawKeyupMeta = true })
+			if ev.Kind == "up" && ev.Button == "left" {
+				sawUpLeft = true
+			}
+			if ev.Kind == "keyup" && ev.Key == "Meta" {
+				sawKeyupMeta = true
+			}
 		}
 		inMu.Unlock()
 		if sawUpLeft && sawKeyupMeta {
@@ -620,7 +689,9 @@ func TestDesktopV2ControlInputFloodCoalescingAcksAndRelease(t *testing.T) {
 	for time.Now().Before(ovDeadline) && !sawOverloaded {
 		_, data := tbVal2(conn.Read(ctx))(t, "read overload ack: %v")
 		var a V2InputAckMsg
-		tbIf(json.Unmarshal(data, &a) == nil && a.Type == "input_ack" && a.Code == ErrCodeInputOverloaded, func() { sawOverloaded = true })
+		if json.Unmarshal(data, &a) == nil && a.Type == "input_ack" && a.Code == ErrCodeInputOverloaded {
+			sawOverloaded = true
+		}
 	}
 	inMu.Lock()
 	blockGate = nil
@@ -666,7 +737,9 @@ func TestDesktopV2ControlInputFloodCoalescingAcksAndRelease(t *testing.T) {
 	for time.Now().Before(relDeadline) {
 		inMu.Lock()
 		for _, ev := range recorded {
-			tbIf(ev.Kind == "keyup" && ev.Key == "Shift", func() { sawKeyupShift = true })
+			if ev.Kind == "keyup" && ev.Key == "Shift" {
+				sawKeyupShift = true
+			}
 		}
 		inMu.Unlock()
 		if sawKeyupShift {
@@ -680,7 +753,9 @@ func TestDesktopV2SecurityRollbackPeerAndNodeInvariants(t *testing.T) {
 	t.Run("token_rotation_scoped_403_and_streamInputDisabled", func(t *testing.T) {
 		t.Parallel()
 		srv, h := newTestServer(t, `{"http":{"apiToken":"sec-tok-1"},"bots":[{"id":"a","name":"A"}]}`)
-		fakeHub := desktop.NewStreamHub(func(ctx context.Context, preset, codec string, onMeta func(desktop.H264Meta) error, _ func(desktop.StreamControl), onChunk func(desktop.H264Chunk) error) error {
+		fakeHub := desktop.NewStreamHub(func(
+			ctx context.Context, preset, codec string, onMeta func(desktop.H264Meta) error, _ func(desktop.StreamControl), onChunk func(desktop.H264Chunk) error,
+		) error {
 			_ = onMeta(desktop.H264Meta{Width: 1280, Height: 720, LogicalWidth: 1280, LogicalHeight: 720, FPS: 30, Preset: preset, Codec: codec})
 			_ = onChunk(makeTestH264IDRChunk(0x01, 16))
 			<-ctx.Done()
@@ -702,7 +777,9 @@ func TestDesktopV2SecurityRollbackPeerAndNodeInvariants(t *testing.T) {
 			req.Header.Set("Authorization", "Bearer sec-tok-1")
 			rec := httptest.NewRecorder()
 			srv.srv.Handler.ServeHTTP(rec, req)
-			tbLazyF(t, rec.Code != http.StatusOK, "GET %s = %d: %s", func() []any { return []any{path, rec.Code, rec.Body.String()} })
+			if rec.Code != http.StatusOK {
+				t.Fatalf("GET %s = %d: %s", path, rec.Code, rec.Body.String())
+			}
 			var info protocol.ServerInfo
 			if path == "/api/meta" {
 				tbMust(t, json.Unmarshal(rec.Body.Bytes(), &info))
@@ -713,8 +790,12 @@ func TestDesktopV2SecurityRollbackPeerAndNodeInvariants(t *testing.T) {
 				tbMust(t, json.Unmarshal(rec.Body.Bytes(), &wrap))
 				info = wrap.Server
 			}
-			tbLazyF(t, info.HostID == "" || info.HostID != h.HostID(), "%s ServerInfo.HostID = %q, want %q", func() []any { return []any{path, info.HostID, h.HostID()} })
-			tbLazyF(t, !protocol.HasCapability(info.Capabilities, protocol.CapDesktopV2) || !protocol.HasCapability(info.Capabilities, protocol.CapDesktopV2RemoteVideo), "%s missing v2 capabilities: %v", func() []any { return []any{path, info.Capabilities} })
+			if info.HostID == "" || info.HostID != h.HostID() {
+				t.Fatalf("%s ServerInfo.HostID = %q, want %q", path, info.HostID, h.HostID())
+			}
+			if !protocol.HasCapability(info.Capabilities, protocol.CapDesktopV2) || !protocol.HasCapability(info.Capabilities, protocol.CapDesktopV2RemoteVideo) {
+				t.Fatalf("%s missing v2 capabilities: %v", path, info.Capabilities)
+			}
 		}
 		scopedTok := h.IssueScopedToken(hub.ScopedTokenClaims{BotID: "a"})
 		defer h.RevokeScopedToken(scopedTok)
@@ -744,9 +825,11 @@ func TestDesktopV2SecurityRollbackPeerAndNodeInvariants(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		tbMustf(t, srv.localDesk().SetStreamInput(ctx, false), "SetStreamInput(false): %v")
-		cCtrl, _ := tbVal2(websocket.Dial(ctx, "ws"+strings.TrimPrefix(ts.URL, "http")+"/api/desktop/v2/control/ws?target=local", dialOpts))(t, "dial control ws: %v")
+		cCtrl, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(ts.URL, "http")+"/api/desktop/v2/control/ws?target=local", dialOpts)
+		tbFailIf(t, err != nil, "dial control ws: %v", err)
 		defer cCtrl.CloseNow()
-		_, rawHello := tbVal2(cCtrl.Read(ctx))(t, "read control hello: %v")
+		_, rawHello, err := cCtrl.Read(ctx)
+		tbFailIf(t, err != nil, "read control hello: %v", err)
 		var hello V2ControlHelloMsg
 		tbFailIf(t, json.Unmarshal(rawHello, &hello) != nil || hello.InputEnabled, "expected inputEnabled=false in hello when streamInputDisabled, got %s", string(rawHello))
 		_ = cCtrl.Write(ctx, websocket.MessageText, []byte(`{"type":"input","id":9,"event":{"kind":"click","nx":0.5,"ny":0.5}}`))
@@ -767,29 +850,36 @@ func TestDesktopV2SecurityRollbackPeerAndNodeInvariants(t *testing.T) {
 			}
 		}
 	})
-	t.Run("rollback_PEBBLE_DESKTOP_V2_0", func(t *testing.T) {
-		t.Setenv("PEBBLE_DESKTOP_V2", "0")
-		srv, _ := newTestServer(t, `{"http":{"apiToken":"rb-tok"},"bots":[{"id":"a","name":"A"}]}`)
-		req := httptest.NewRequest(http.MethodGet, "/api/meta", nil)
-		req.Host = "127.0.0.1:3789"
-		req.Header.Set("Authorization", "Bearer rb-tok")
-		rec := httptest.NewRecorder()
-		srv.srv.Handler.ServeHTTP(rec, req)
-		tbFailIf(t, rec.Code != http.StatusOK, "GET /api/meta = %d", rec.Code)
-		var info protocol.ServerInfo
-		tbMust(t, json.Unmarshal(rec.Body.Bytes(), &info))
-		for _, capName := range []string{protocol.CapDesktopV2, protocol.CapDesktopV2HEVC, protocol.CapDesktopV2RemoteVideo} {
-			tbLazyF(t, protocol.HasCapability(info.Capabilities, capName), "PEBBLE_DESKTOP_V2=0 must not advertise %s; got %v", func() []any { return []any{capName, info.Capabilities} })
-		}
-		for _, ep := range []string{"/api/desktop/v2/video/ws", "/api/desktop/v2/control/ws", "/api/peer/desktop/v2/video/ws", "/api/peer/desktop/v2/control/ws"} {
-			r := httptest.NewRequest(http.MethodGet, ep, nil)
-			r.Host = "127.0.0.1:3789"
-			r.Header.Set("Authorization", "Bearer rb-tok")
-			rr := httptest.NewRecorder()
-			srv.srv.Handler.ServeHTTP(rr, r)
-			tbLazyF(t, rr.Code != http.StatusNotImplemented || !strings.Contains(rr.Body.String(), protocol.ErrCodeCapabilityUnsupported), "GET %s with PEBBLE_DESKTOP_V2=0 = %d %s, want 501 capability_unsupported", func() []any { return []any{ep, rr.Code, rr.Body.String()} })
-		}
-	})
+	t.Run(
+		"rollback_PEBBLE_DESKTOP_V2_0",
+		func(t *testing.T) {
+			t.Setenv("PEBBLE_DESKTOP_V2", "0")
+			srv, _ := newTestServer(t, `{"http":{"apiToken":"rb-tok"},"bots":[{"id":"a","name":"A"}]}`)
+			req := httptest.NewRequest(http.MethodGet, "/api/meta", nil)
+			req.Host = "127.0.0.1:3789"
+			req.Header.Set("Authorization", "Bearer rb-tok")
+			rec := httptest.NewRecorder()
+			srv.srv.Handler.ServeHTTP(rec, req)
+			tbFailIf(t, rec.Code != http.StatusOK, "GET /api/meta = %d", rec.Code)
+			var info protocol.ServerInfo
+			tbMust(t, json.Unmarshal(rec.Body.Bytes(), &info))
+			for _, capName := range []string{protocol.CapDesktopV2, protocol.CapDesktopV2HEVC, protocol.CapDesktopV2RemoteVideo} {
+				if protocol.HasCapability(info.Capabilities, capName) {
+					t.Fatalf("PEBBLE_DESKTOP_V2=0 must not advertise %s; got %v", capName, info.Capabilities)
+				}
+			}
+			for _, ep := range []string{"/api/desktop/v2/video/ws", "/api/desktop/v2/control/ws", "/api/peer/desktop/v2/video/ws", "/api/peer/desktop/v2/control/ws"} {
+				r := httptest.NewRequest(http.MethodGet, ep, nil)
+				r.Host = "127.0.0.1:3789"
+				r.Header.Set("Authorization", "Bearer rb-tok")
+				rr := httptest.NewRecorder()
+				srv.srv.Handler.ServeHTTP(rr, r)
+				if rr.Code != http.StatusNotImplemented || !strings.Contains(rr.Body.String(), protocol.ErrCodeCapabilityUnsupported) {
+					t.Fatalf("GET %s with PEBBLE_DESKTOP_V2=0 = %d %s, want 501 capability_unsupported", ep, rr.Code, rr.Body.String())
+				}
+			}
+		},
+	)
 	t.Run("peer_v2_splice_view_only_ceiling_and_legacy_still_fallback", func(t *testing.T) {
 		t.Parallel()
 		peerSrv, _ := newTestServer(
@@ -800,7 +890,9 @@ func TestDesktopV2SecurityRollbackPeerAndNodeInvariants(t *testing.T) {
 			"bots": [{"id": "p", "name": "P"}]
 		}`,
 		)
-		peerHub := desktop.NewStreamHub(func(ctx context.Context, preset, codec string, onMeta func(desktop.H264Meta) error, _ func(desktop.StreamControl), onChunk func(desktop.H264Chunk) error) error {
+		peerHub := desktop.NewStreamHub(func(
+			ctx context.Context, preset, codec string, onMeta func(desktop.H264Meta) error, _ func(desktop.StreamControl), onChunk func(desktop.H264Chunk) error,
+		) error {
 			_ = onMeta(desktop.H264Meta{Width: 1440, Height: 900, LogicalWidth: 1440, LogicalHeight: 900, FPS: 30, Preset: preset, Codec: codec, Backend: "peer/sck"})
 			_ = onChunk(makeTestH264IDRChunk(0x42, 32))
 			<-ctx.Done()
@@ -846,20 +938,25 @@ func TestDesktopV2SecurityRollbackPeerAndNodeInvariants(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		dialOpts := &websocket.DialOptions{HTTPHeader: http.Header{"Authorization": []string{"Bearer active-secret"}}}
-		pVid, _ := tbVal2(websocket.Dial(ctx, "ws"+strings.TrimPrefix(activeTS.URL, "http")+"/api/desktop/v2/video/ws?target=host:standby-v2&codec=h264", dialOpts))(t, "dial peer v2 video ws: %v")
+		pVid, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(activeTS.URL, "http")+"/api/desktop/v2/video/ws?target=host:standby-v2&codec=h264", dialOpts)
+		tbFailIf(t, err != nil, "dial peer v2 video ws: %v", err)
 		defer pVid.CloseNow()
 		_, cfgHdr, _, idrHdr := readUntilConfigAndIDR(t, ctx, pVid)
 		tbFailIf(t, cfgHdr.Width != 1440 || cfgHdr.Height != 900 || idrHdr.Flags&V2FlagKey == 0, "unexpected spliced peer video frame: cfg=%+v idr=%+v", cfgHdr, idrHdr)
-		pCtrl, _ := tbVal2(websocket.Dial(ctx, "ws"+strings.TrimPrefix(activeTS.URL, "http")+"/api/desktop/v2/control/ws?target=host:standby-v2", dialOpts))(t, "dial peer v2 control ws: %v")
+		pCtrl, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(activeTS.URL, "http")+"/api/desktop/v2/control/ws?target=host:standby-v2", dialOpts)
+		tbFailIf(t, err != nil, "dial peer v2 control ws: %v", err)
 		defer pCtrl.CloseNow()
-		_, rawHello := tbVal2(pCtrl.Read(ctx))(t, "read peer hello: %v")
+		_, rawHello, err := pCtrl.Read(ctx)
+		tbFailIf(t, err != nil, "read peer hello: %v", err)
 		var peerHello V2ControlHelloMsg
 		tbFailIf(t, json.Unmarshal(rawHello, &peerHello) != nil || peerHello.InputEnabled, "expected inputEnabled=false on view-only peer hello, got %s", string(rawHello))
 		_ = pCtrl.Write(ctx, websocket.MessageText, []byte(`{"type":"input","id":55,"event":{"kind":"click","nx":0.5,"ny":0.5}}`))
-		_, rawAck := tbVal2(pCtrl.Read(ctx))(t, "read peer control ack: %v")
+		_, rawAck, err := pCtrl.Read(ctx)
+		tbFailIf(t, err != nil, "read peer control ack: %v", err)
 		var peerAck V2InputAckMsg
 		tbFailIf(t, json.Unmarshal(rawAck, &peerAck) != nil || peerAck.ID != 55 || peerAck.OK || peerAck.Code != ErrCodePeerControlDisabled, "expected peer_control_disabled ack, got %s", string(rawAck))
-		lVid, _ := tbVal2(websocket.Dial(ctx, "ws"+strings.TrimPrefix(activeTS.URL, "http")+"/api/desktop/v2/video/ws?target=host:standby-legacy", dialOpts))(t, "dial legacy peer video ws: %v")
+		lVid, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(activeTS.URL, "http")+"/api/desktop/v2/video/ws?target=host:standby-legacy", dialOpts)
+		tbFailIf(t, err != nil, "dial legacy peer video ws: %v", err)
 		defer lVid.CloseNow()
 		var gotLegacyStill bool
 		for !gotLegacyStill {
@@ -928,7 +1025,9 @@ func TestDesktopV2SecurityRollbackPeerAndNodeInvariants(t *testing.T) {
 			typ, data := tbVal2(jVid.Read(ctx))(t, "read local jpeg stream: %v")
 			if typ == websocket.MessageText {
 				var vr V2VideoReadyMsg
-				tbIf(json.Unmarshal(data, &vr) == nil && vr.Type == "video_ready" && vr.Codec == "jpeg", func() { gotLocalReady = true })
+				if json.Unmarshal(data, &vr) == nil && vr.Type == "video_ready" && vr.Codec == "jpeg" {
+					gotLocalReady = true
+				}
 				continue
 			}
 			h, payload := tbVal2(DecodeV2Frame(data))(t, "decode local StillJPEG: %v")
@@ -949,17 +1048,20 @@ func TestDesktopV2SecurityRollbackPeerAndNodeInvariants(t *testing.T) {
 			req.Header.Set("Authorization", "Bearer nv-tok")
 			rec := httptest.NewRecorder()
 			noViewPeer.srv.Handler.ServeHTTP(rec, req)
-			tbLazyF(t, rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), ErrCodePeerViewDisabled), "GET %s with allowPeerView=false = %d %s, want 403 peer_view_disabled", func() []any { return []any{ep, rec.Code, rec.Body.String()} })
+			if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), ErrCodePeerViewDisabled) {
+				t.Fatalf("GET %s with allowPeerView=false = %d %s, want 403 peer_view_disabled", ep, rec.Code, rec.Body.String())
+			}
 		}
 	})
 }
 func TestDesktopControlLeaseEnforcedInHTTPAndV2ControlWS(t *testing.T) {
 	t.Parallel()
 	srv, _ := newTestServer(t, `{"http":{"apiToken":"lease-tok"},"bots":[{"id":"a","name":"A"}]}`)
-	_, _ = srv.localDesk().Status(context.Background())
 	srv.desktopCoord().SetControlLeaseTTL(120 * time.Millisecond)
-	var inMu sync.Mutex
-	var recorded []desktop.UnifiedInput
+	var (
+		inMu     sync.Mutex
+		recorded []desktop.UnifiedInput
+	)
 	srv.v2LocalHooks = &desktopV2LocalHooks{
 		displayMetrics: func(context.Context, string) desktop.DisplayMetrics {
 			return desktop.DisplayMetrics{LogicalWidth: 1280, LogicalHeight: 720, PixelWidth: 1280, PixelHeight: 720}
@@ -973,7 +1075,9 @@ func TestDesktopControlLeaseEnforcedInHTTPAndV2ControlWS(t *testing.T) {
 			inMu.Unlock()
 			return nil
 		},
-		clipboardSet: func(context.Context, string, string) error { return nil },
+		clipboardSet: func(context.Context, string, string) error {
+			return nil
+		},
 	}
 	mux := srv.srv.Handler
 	doJSON := func(method, path, body, headerClientID string) *httptest.ResponseRecorder {
@@ -981,7 +1085,9 @@ func TestDesktopControlLeaseEnforcedInHTTPAndV2ControlWS(t *testing.T) {
 		r.Host = "127.0.0.1:3789"
 		r.Header.Set("Origin", "http://127.0.0.1:3789")
 		r.Header.Set("Authorization", "Bearer lease-tok")
-		tbIf(headerClientID != "", func() { r.Header.Set("X-Pebble-Client-Id", headerClientID) })
+		if headerClientID != "" {
+			r.Header.Set("X-Pebble-Client-Id", headerClientID)
+		}
 		rr := httptest.NewRecorder()
 		mux.ServeHTTP(rr, r)
 		return rr
@@ -992,7 +1098,9 @@ func TestDesktopControlLeaseEnforcedInHTTPAndV2ControlWS(t *testing.T) {
 	}
 	aliasTarget := "host:" + srv.selfHostID()
 	stateRec := doJSON(http.MethodGet, "/api/desktop/state?target="+aliasTarget, "", "")
-	tbLazyF(t, stateRec.Code != http.StatusOK, "GET /api/desktop/state?target=%s = %d: %s", func() []any { return []any{aliasTarget, stateRec.Code, stateRec.Body.String()} })
+	if stateRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/desktop/state?target=%s = %d: %s", aliasTarget, stateRec.Code, stateRec.Body.String())
+	}
 	var stateResp struct {
 		Target string              `json:"target"`
 		Screen desktop.ScreenState `json:"screen"`
@@ -1001,7 +1109,9 @@ func TestDesktopControlLeaseEnforcedInHTTPAndV2ControlWS(t *testing.T) {
 	tbFailIf(t, stateResp.Screen.Owner != desktop.OwnerHumanManual || stateResp.Screen.OwnerClientID != "client-a", "GET /api/desktop/state?target=%s screen = %+v, want owner=%s client-a", aliasTarget, stateResp.Screen, desktop.OwnerHumanManual)
 	for name, tc := range map[string]struct {
 		body, header string
-	}{"header_other": {body: `{"target":"local","kind":"key","key":"a"}`, header: "client-b"}, "payload_other": {body: `{"target":"local","clientId":"client-b","kind":"key","key":"a"}`, header: ""}, "unidentified": {body: `{"target":"local","kind":"key","key":"a"}`, header: ""}} {
+	}{
+		"header_other": {body: `{"target":"local","kind":"key","key":"a"}`, header: "client-b"}, "payload_other": {body: `{"target":"local","clientId":"client-b","kind":"key","key":"a"}`, header: ""}, "unidentified": {body: `{"target":"local","kind":"key","key":"a"}`, header: ""},
+	} {
 		if rec := doJSON(http.MethodPost, "/api/desktop/input", tc.body, tc.header); rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), `"code":"control_held"`) || !strings.Contains(rec.Body.String(), `"ownerClientId":"client-a"`) {
 			t.Fatalf("%s: POST /api/desktop/input = %d %s, want 409 control_held", name, rec.Code, rec.Body.String())
 		}
@@ -1026,7 +1136,9 @@ func TestDesktopControlLeaseEnforcedInHTTPAndV2ControlWS(t *testing.T) {
 	dialCtrl := func(headerClientID, query string) *websocket.Conn {
 		t.Helper()
 		hdr := http.Header{"Authorization": []string{"Bearer lease-tok"}}
-		tbIf(headerClientID != "", func() { hdr.Set("X-Pebble-Client-Id", headerClientID) })
+		if headerClientID != "" {
+			hdr.Set("X-Pebble-Client-Id", headerClientID)
+		}
 		u := "ws" + strings.TrimPrefix(ts.URL, "http") + "/api/desktop/v2/control/ws?target=local" + query
 		c, _, err := websocket.Dial(ctx, u, &websocket.DialOptions{HTTPHeader: hdr})
 		tbFailIf(t, err != nil, "dial control ws (%s): %v", u, err)
@@ -1114,8 +1226,12 @@ func TestDesktopTaskHTTPAsyncRoute(t *testing.T) {
 	req.Host = "127.0.0.1:3789"
 	rec := httptest.NewRecorder()
 	s.srv.Handler.ServeHTTP(rec, req)
-	tbLazyF(t, rec.Code != http.StatusAccepted, "POST /api/desktop/task async=true = %d: %s", func() []any { return []any{rec.Code, rec.Body.String()} })
-	tbDurLe(t, time.Since(start), 500*time.Millisecond, "async HTTP desktop_task blocked for %v")
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("POST /api/desktop/task async=true = %d: %s", rec.Code, rec.Body.String())
+	}
+	if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
+		t.Fatalf("async HTTP desktop_task blocked for %v", elapsed)
+	}
 	var resp struct {
 		OK       bool   `json:"ok"`
 		Async    bool   `json:"async"`
@@ -1132,7 +1248,9 @@ func TestDesktopTaskHTTPAsyncRoute(t *testing.T) {
 	badReq.Host = "127.0.0.1:3789"
 	badRec := httptest.NewRecorder()
 	s.srv.Handler.ServeHTTP(badRec, badReq)
-	tbLazyF(t, badRec.Code != http.StatusBadRequest, "expected 400 for invalid delivery, got %d: %s", func() []any { return []any{badRec.Code, badRec.Body.String()} })
+	if badRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid delivery, got %d: %s", badRec.Code, badRec.Body.String())
+	}
 	select {
 	case <-ah.started:
 	case <-time.After(3 * time.Second):
@@ -1147,11 +1265,15 @@ func TestDesktopV2CellularTransportAndPriorityPong(t *testing.T) {
 	t.Parallel()
 	srv, _ := newTestServer(t, `{"http":{"apiToken":"v2-cell-tok"},"bots":[{"id":"a","name":"A"}]}`)
 	ctrl := &testFakeStreamCtrl{}
-	fakeHub := desktop.NewStreamHub(func(ctx context.Context, preset, codec string, onMeta func(desktop.H264Meta) error, onReady func(desktop.StreamControl), onChunk func(desktop.H264Chunk) error) error {
+	fakeHub := desktop.NewStreamHub(func(
+		ctx context.Context, preset, codec string, onMeta func(desktop.H264Meta) error, onReady func(desktop.StreamControl), onChunk func(desktop.H264Chunk) error,
+	) error {
 		if err := onMeta(desktop.H264Meta{Width: 1080, Height: 608, LogicalX: 0, LogicalY: 0, LogicalWidth: 1920, LogicalHeight: 1080, FPS: 15, BitrateKbps: 1200, Preset: preset, Codec: codec, Backend: "fake/nvenc"}); err != nil {
 			return err
 		}
-		tbIf(onReady != nil, func() { onReady(ctrl) })
+		if onReady != nil {
+			onReady(ctrl)
+		}
 		if err := onChunk(makeTestH264IDRChunk(0xC1, 64)); err != nil {
 			return err
 		}
@@ -1180,7 +1302,9 @@ func TestDesktopV2CellularTransportAndPriorityPong(t *testing.T) {
 	conn, _ := tbVal2(websocket.Dial(ctx, wsURL, dialOpts))(t, "dial cellular video ws: %v")
 	defer conn.CloseNow()
 	ready, _, _, _ := readUntilConfigAndIDR(t, ctx, conn)
-	tbLazyF(t, ready.TransportClass != string(desktop.TransportCellular), "TransportClass = %q, want %q", func() []any { return []any{ready.TransportClass, desktop.TransportCellular} })
+	if ready.TransportClass != string(desktop.TransportCellular) {
+		t.Fatalf("TransportClass = %q, want %q", ready.TransportClass, desktop.TransportCellular)
+	}
 	tbFailIf(t, ready.Preset != "medium", "cellular initial preset = %q, want medium", ready.Preset)
 	tbFailIf(t, ready.BitrateKbps != 2800, "cellular initial bitrate = %d, want 2800", ready.BitrateKbps)
 	tPing := time.Now()
@@ -1190,18 +1314,24 @@ func TestDesktopV2CellularTransportAndPriorityPong(t *testing.T) {
 		typ, data := tbVal2(conn.Read(ctx))(t, "read while awaiting pong: %v")
 		if typ == websocket.MessageText {
 			var pong V2PongMsg
-			tbIf(json.Unmarshal(data, &pong) == nil && pong.Type == "pong" && pong.TS == 12345678, func() { gotPong = true })
+			if json.Unmarshal(data, &pong) == nil && pong.Type == "pong" && pong.TS == 12345678 {
+				gotPong = true
+			}
 		}
 	}
-	tbDurLe(t, time.Since(tPing), 500*time.Millisecond, "priority pong latency = %v, want <500ms")
+	if dur := time.Since(tPing); dur > 500*time.Millisecond {
+		t.Fatalf("priority pong latency = %v, want <500ms", dur)
+	}
 }
 func TestDesktopV2ControlRealtimeClipboardWatchAndEchoSuppression(t *testing.T) {
 	origPoll := v2ClipboardWatchIntervalPoll
 	v2ClipboardWatchIntervalPoll = 25 * time.Millisecond
 	t.Cleanup(func() { v2ClipboardWatchIntervalPoll = origPoll })
 	srv, _ := newTestServer(t, `{"http":{"apiToken":"v2-clip-watch-tok"},"bots":[{"id":"a","name":"A"}]}`)
-	var clipMu sync.Mutex
-	var clipText = "seed-initial"
+	var (
+		clipMu   sync.Mutex
+		clipText = "seed-initial"
+	)
 	srv.v2LocalHooks = &desktopV2LocalHooks{
 		displayMetrics: func(context.Context, string) desktop.DisplayMetrics {
 			return desktop.DisplayMetrics{LogicalWidth: 1280, LogicalHeight: 720, PixelWidth: 1280, PixelHeight: 720}
@@ -1214,7 +1344,7 @@ func TestDesktopV2ControlRealtimeClipboardWatchAndEchoSuppression(t *testing.T) 
 			defer clipMu.Unlock()
 			return clipText, nil
 		},
-		clipboardSet: func(_ context.Context, _, text string) error {
+		clipboardSet: func(_ context.Context, _ string, text string) error {
 			clipMu.Lock()
 			clipText = text
 			clipMu.Unlock()
@@ -1238,7 +1368,9 @@ func TestDesktopV2ControlRealtimeClipboardWatchAndEchoSuppression(t *testing.T) 
 				return
 			}
 			var cm V2ClipboardDataMsg
-			tbIf(json.Unmarshal(raw, &cm) == nil && cm.Type == "clipboard_data", func() { msgCh <- cm })
+			if json.Unmarshal(raw, &cm) == nil && cm.Type == "clipboard_data" {
+				msgCh <- cm
+			}
 		}
 	}()
 	tbMustf(t, conn.Write(ctx, websocket.MessageText, []byte(`{"type":"clipboard_set","id":1,"text":"from-client"}`)), "write clipboard_set: %v")

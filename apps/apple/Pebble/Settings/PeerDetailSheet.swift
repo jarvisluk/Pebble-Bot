@@ -1,11 +1,7 @@
 import SwiftUI
 struct PeerDetailSheet: View {
     @Environment(HubStore.self) private var hub; @Environment(\.palette) private var p; let peer: MeshPeerItem; let autoIndex: Int; let autoTotal: Int; let selfVersion: String; let selfCanUpdate: Bool
-    let minPeerVersion: String?
-    let minNodeVersion: String?
-    let busy: Bool; let onClose: () -> Void; let onMoveAutoPeer: (String, Int) -> Void; let onChangeScheduleMode: (String, String) -> Void; let onOpenDesktopTarget: (String) -> Void
-    let onManageHarnesses: ((String) -> Void)?
-    let onPullUpdate: (MeshPeerItem) -> Void; let onRemovePeer: (MeshPeerItem) -> Void
+    let minPeerVersion: String?; let minNodeVersion: String?; let busy: Bool; let onClose: () -> Void; let onMoveAutoPeer: (String, Int) -> Void; let onChangeScheduleMode: (String, String) -> Void; let onOpenDesktopTarget: (String) -> Void; let onManageHarnesses: ((String) -> Void)?; let onPullUpdate: (MeshPeerItem) -> Void; let onRemovePeer: (MeshPeerItem) -> Void
     private var compatText: String {
         if peer.compatStatus == "incompatible" {
             let min = peer.requiredVersion ?? ((peer.sourceKind == "node" ? minNodeVersion : minPeerVersion) ?? ""); return peer.compatReason == "local_version_too_old"

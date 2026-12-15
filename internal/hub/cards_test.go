@@ -46,7 +46,9 @@ func newCardTestHub(t *testing.T, models []string) (*Hub, *cardTestFakeHarness) 
 	origDetect, origAuth := detectHarnessFunc, detectHarnessAuthFunc
 	detectHarnessFunc = func(kind string) (bool, string) { return true, "/usr/bin/" + kind }
 	detectHarnessAuthFunc = func(ctx context.Context, kind string) (string, string) { return "ready", "" }
-	t.Cleanup(func() { detectHarnessFunc, detectHarnessAuthFunc = origDetect, origAuth })
+	t.Cleanup(func() {
+		detectHarnessFunc, detectHarnessAuthFunc = origDetect, origAuth
+	})
 	tmp := t.TempDir()
 	store, fh, reg := tbVal(state.NewStore(filepath.Join(tmp, "sessions.json")))(t), &cardTestFakeHarness{kind: "agy", models: models}, harness.NewRegistry()
 	reg.Register(fh)
@@ -78,7 +80,10 @@ func TestChatCardCreateValidationAndDesktopUnblock(t *testing.T) {
 	tbFailNowIf(t, tbDrop1(h.CreateChatCard("slate", ChatCardCreateRequest{Title: "Bad kind", Kind: "unknown"})) == nil, "expected error on invalid kind")
 	subID, sub := h.Subscribe()
 	defer h.Unsubscribe(subID)
-	msg, err := h.CreateChatCard("slate", ChatCardCreateRequest{Kind: "config", Badge: "Browser Submodel", Title: "Select desktop worker model", Description: "Choose a lighter model for browser automation.", Fields: []state.ChatCardField{{Label: "Main Model", Value: "agy / gemini-pro", Mono: true}}, Options: []state.ChatCardOption{{ID: "opt-pro", Label: "gemini-pro", Payload: map[string]any{"harness": "agy", "model": "gemini-pro"}}, {ID: "opt-flash", Label: "gemini-flash", Description: "Fast & low-cost", Badge: "Recommended", Payload: map[string]any{"harness": "agy", "model": "gemini-flash"}}}, Actions: []state.ChatCardAction{{ID: "cancel", Label: "Dismiss", Style: "secondary", Kind: "dismiss"}, {ID: "confirm", Label: "Confirm & Enable", Style: "primary", Kind: "set_desktop_worker"}}, ContinuePrompt: "Now retry checking the status page."})
+	msg, err := h.CreateChatCard("slate", ChatCardCreateRequest{
+		Kind: "config", Badge: "Browser Submodel", Title: "Select desktop worker model", Description: "Choose a lighter model for browser automation.", Fields: []state.ChatCardField{{Label: "Main Model", Value: "agy / gemini-pro", Mono: true}}, Options: []state.ChatCardOption{{ID: "opt-pro", Label: "gemini-pro", Payload: map[string]any{"harness": "agy", "model": "gemini-pro"}}, {ID: "opt-flash", Label: "gemini-flash", Description: "Fast & low-cost", Badge: "Recommended", Payload: map[string]any{"harness": "agy", "model": "gemini-flash"}}},
+		Actions: []state.ChatCardAction{{ID: "cancel", Label: "Dismiss", Style: "secondary", Kind: "dismiss"}, {ID: "confirm", Label: "Confirm & Enable", Style: "primary", Kind: "set_desktop_worker"}}, ContinuePrompt: "Now retry checking the status page.",
+	})
 	tbFailIf(t, err != nil, "CreateChatCard failed: %v", err)
 	tbFailIf(t, msg.Role != "card" || msg.Card == nil, "expected role=card with Card payload, got %+v", msg)
 	tbFailIf(t, msg.ID != msg.Card.ID, "expected msg.ID == msg.Card.ID, got %q != %q", msg.ID, msg.Card.ID)
@@ -87,7 +92,9 @@ func TestChatCardCreateValidationAndDesktopUnblock(t *testing.T) {
 	tbFailIf(t, err != nil, "RespondChatCard failed: %v", err)
 	tbFailIf(t, res.Message.Card.Status != state.ChatCardStatusConfirmed, "expected confirmed status, got %q", res.Message.Card.Status)
 	tbFailIf(t, res.Message.Card.SelectedOption != "opt-flash", "expected selectedOption opt-flash, got %q", res.Message.Card.SelectedOption)
-	tbLazyF(t, !strings.Contains(res.ResultSummary, "gemini-flash"), "expected ResultSummary to mention gemini-flash, got %q", func() []any { return []any{res.ResultSummary} })
+	if !strings.Contains(res.ResultSummary, "gemini-flash") {
+		t.Fatalf("expected ResultSummary to mention gemini-flash, got %q", res.ResultSummary)
+	}
 	tbFailNowIf(t, !res.WokeBot, "expected WokeBot=true")
 	dh, dm := h.DesktopWorkerSnapshot()
 	tbFailIf(t, dh != "agy" || dm != "gemini-flash", "expected desktop worker agy/gemini-flash, got %q/%q", dh, dm)
@@ -110,7 +117,9 @@ func TestChatCardCreateValidationAndDesktopUnblock(t *testing.T) {
 		fh.mu.Lock()
 		nCalls := len(fh.calls)
 		var lastPrompt string
-		tbIf(nCalls > 0, func() { lastPrompt = fh.calls[nCalls-1].Prompt })
+		if nCalls > 0 {
+			lastPrompt = fh.calls[nCalls-1].Prompt
+		}
 		fh.mu.Unlock()
 		if nCalls > 0 && strings.Contains(lastPrompt, "Now retry checking the status page.") {
 			break
@@ -155,10 +164,14 @@ func TestChatCardDismissAndFailedRetryAndModels(t *testing.T) {
 	tbMust(t, err)
 	tbFailNowIf(t, tbDrop1(h.RespondChatCard(context.Background(), failRetryMsg.Card.ID, ChatCardRespondRequest{ActionID: "apply", SelectedOption: "bad"})) == nil, "expected error for invalid model option")
 	persistedFail, found, err := h.store.GetMessageByUID(failRetryMsg.ID)
-	tbLazyF(t, err != nil || !found || persistedFail.Card.Status != state.ChatCardStatusFailed || persistedFail.Card.ErrorText == "", "expected failed persisted card with errorText, got found=%v card=%+v err=%v", func() []any { return []any{found, persistedFail.Card, err} })
-	retryRes := tbVal(h.RespondChatCard(context.Background(), failRetryMsg.Card.ID, ChatCardRespondRequest{ActionID: "apply", SelectedOption: "good"}))(t, "expected retry to succeed, got %v")
+	if err != nil || !found || persistedFail.Card.Status != state.ChatCardStatusFailed || persistedFail.Card.ErrorText == "" {
+		t.Fatalf("expected failed persisted card with errorText, got found=%v card=%+v err=%v", found, persistedFail.Card, err)
+	}
+	retryRes, err := h.RespondChatCard(context.Background(), failRetryMsg.Card.ID, ChatCardRespondRequest{ActionID: "apply", SelectedOption: "good"})
+	tbFailIf(t, err != nil, "expected retry to succeed, got %v", err)
 	tbFailIf(t, retryRes.Message.Card.Status != state.ChatCardStatusConfirmed || retryRes.Message.Card.ErrorText != "", "expected confirmed after retry without errorText, got %+v", retryRes.Message.Card)
-	botModelCard := tbVal(h.CreateChatCard("slate", ChatCardCreateRequest{Kind: "config", Title: "Switch Slate model", Actions: []state.ChatCardAction{{ID: "apply", Label: "Switch", Style: "primary", Kind: "update_bot_model", Payload: map[string]any{"harness": "agy", "model": "gemini-flash"}}}, WakeOnResolve: boolPtr(false)}))(t)
+	botModelCard, err := h.CreateChatCard("slate", ChatCardCreateRequest{Kind: "config", Title: "Switch Slate model", Actions: []state.ChatCardAction{{ID: "apply", Label: "Switch", Style: "primary", Kind: "update_bot_model", Payload: map[string]any{"harness": "agy", "model": "gemini-flash"}}}, WakeOnResolve: boolPtr(false)})
+	tbMust(t, err)
 	bmRes := tbVal(h.RespondChatCard(context.Background(), botModelCard.Card.ID, ChatCardRespondRequest{ActionID: "apply"}))(t, "update_bot_model failed: %v")
 	tbFailIf(t, bmRes.Message.Card.Status != state.ChatCardStatusConfirmed, "expected confirmed, got %+v", bmRes.Message.Card)
 	if bCfg, ok := h.GetBot("slate"); !ok || bCfg.Model != "gemini-flash" {

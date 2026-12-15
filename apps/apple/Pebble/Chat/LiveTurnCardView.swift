@@ -1,12 +1,10 @@
 import SwiftUI
 struct DepartingInterimSnapshot: Equatable, Identifiable {
-    var id: String; var kind: String; var text: String
-    var plan: LiveTurnPlan?
+    var id: String; var kind: String; var text: String; var plan: LiveTurnPlan?
     var shimmer: String; var sessionId: String? = nil; var turn: Int? = nil; var startedAt: Int64? = nil
 }
 private struct DisplayedInterimState: Equatable {
-    var seq: Int; var kind: String; var text: String
-    var plan: LiveTurnPlan?
+    var seq: Int; var kind: String; var text: String; var plan: LiveTurnPlan?
 }
 private struct DustParticleSpec { var nx: CGFloat; var ny: CGFloat; var vx: CGFloat; var vy: CGFloat; var curlFreq: CGFloat; var curlAmp: CGFloat; var curlPhase: CGFloat; var size: CGFloat; var delay: Double; var life: Double; var alpha0: Double; var isTextMote: Bool }
 private struct SplitMix64 {
@@ -111,9 +109,7 @@ private struct InterimBubbleContentView: View {
 }
 private struct ElapsedTimerLabel: View {
     @Environment(\.palette) private var p; @Environment(\.hubWindowVisible) private var windowVisible
-    var startedDate: Date?
-    var turnId: String
-    var startedAt: Int64?
+    var startedDate: Date?; var turnId: String; var startedAt: Int64?
     @State private var tick = Date()
     private var text: String {
         guard let started = startedDate else { return "" }; let elapsed = max(0, tick.timeIntervalSince(started) * 1000); return elapsed >= 1000 ? formatDurationMs(elapsed) : ""

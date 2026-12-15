@@ -1056,6 +1056,7 @@ export const en: Record<string, string> = {
   msgSelectText: 'Select Text',
   msgSenderYou: 'You',
   msgToolCalls: '{count} calls',
+  msgTps: '{tps} tok/s',
   name: 'Name',
   nameRequired: 'Name is required',
   networkMeshConnectedPeers: 'Connected Peers',

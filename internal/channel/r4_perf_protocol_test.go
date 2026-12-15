@@ -6,9 +6,12 @@ import (
 	"bot-hub/internal/hub"
 	"bot-hub/internal/protocol"
 	"bot-hub/internal/state"
+	"bot-hub/internal/web"
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -57,14 +60,18 @@ func TestGETBotsCacheInvalidationViaHTTP(t *testing.T) {
 		req := httptest.NewRequest(method, target, strings.NewReader(body))
 		req.Host = "127.0.0.1:3789"
 		req.Header.Set("Authorization", "Bearer "+tok)
-		tbIf(body != "", func() { req.Header.Set("Content-Type", "application/json") })
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
 		rec := httptest.NewRecorder()
 		s.srv.Handler.ServeHTTP(rec, req)
 		return rec
 	}
 	getBots := func() map[string]hub.BotStatus {
 		rec := doReq(http.MethodGet, "/api/bots", "")
-		tbLazyF(t, rec.Code != http.StatusOK, "GET /api/bots = %d body=%s", func() []any { return []any{rec.Code, rec.Body.String()} })
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET /api/bots = %d body=%s", rec.Code, rec.Body.String())
+		}
 		var resp struct {
 			Bots []hub.BotStatus `json:"bots"`
 		}
@@ -120,7 +127,9 @@ type cancelAfterNWritesRecorder struct {
 }
 
 func (r *cancelAfterNWritesRecorder) Header() http.Header {
-	tbIf(r.header == nil, func() { r.header = make(http.Header) })
+	if r.header == nil {
+		r.header = make(http.Header)
+	}
 	return r.header
 }
 func (r *cancelAfterNWritesRecorder) WriteHeader(code int) { r.status = code }
@@ -128,7 +137,9 @@ func (r *cancelAfterNWritesRecorder) Flush()               {}
 func (r *cancelAfterNWritesRecorder) Write(p []byte) (int, error) {
 	n := r.writes.Add(1)
 	r.buf.Write(p)
-	tbIf(r.cancelAfter > 0 && n >= r.cancelAfter && r.cancel != nil, func() { r.cancel() })
+	if r.cancelAfter > 0 && n >= r.cancelAfter && r.cancel != nil {
+		r.cancel()
+	}
 	return len(p), nil
 }
 func TestSSEReplayPreEncodedAndDisconnectAbort(t *testing.T) {
@@ -184,15 +195,21 @@ func TestProtocolVersionEnforcementAllEndpoints(t *testing.T) {
 		req := httptest.NewRequest(method, target, strings.NewReader(body))
 		req.Host = "127.0.0.1:3789"
 		req.Header.Set("Authorization", "Bearer "+tok)
-		tbIf(protoHeader != "", func() { req.Header.Set(protocol.HeaderProtocol, protoHeader) })
-		tbIf(body != "", func() { req.Header.Set("Content-Type", "application/json") })
+		if protoHeader != "" {
+			req.Header.Set(protocol.HeaderProtocol, protoHeader)
+		}
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
 		rec := httptest.NewRecorder()
 		s.srv.Handler.ServeHTTP(rec, req)
 		return rec
 	}
 	assertUpgradeRequired := func(label string, rec *httptest.ResponseRecorder) {
 		t.Helper()
-		tbLazyF(t, rec.Code != http.StatusUpgradeRequired, "%s: status = %d, want 426; body=%s", func() []any { return []any{label, rec.Code, rec.Body.String()} })
+		if rec.Code != http.StatusUpgradeRequired {
+			t.Fatalf("%s: status = %d, want 426; body=%s", label, rec.Code, rec.Body.String())
+		}
 		if got := rec.Header().Get(protocol.HeaderProtocol); got != "2" {
 			t.Fatalf("%s: %s = %q, want 2", label, protocol.HeaderProtocol, got)
 		}
@@ -243,7 +260,9 @@ func TestProtocolVersionEnforcementAllEndpoints(t *testing.T) {
 		rec := httptest.NewRecorder()
 		s.srv.Handler.ServeHTTP(rec, req)
 		cancel()
-		tbLazyF(t, rec.Code == http.StatusUpgradeRequired || strings.Contains(rec.Body.String(), protocol.ErrCodeProtocolUpgradeRequired), "POST /api/nodes/poll body=%s unexpectedly rejected: %d %s", func() []any { return []any{body, rec.Code, rec.Body.String()} })
+		if rec.Code == http.StatusUpgradeRequired || strings.Contains(rec.Body.String(), protocol.ErrCodeProtocolUpgradeRequired) {
+			t.Fatalf("POST /api/nodes/poll body=%s unexpectedly rejected: %d %s", body, rec.Code, rec.Body.String())
+		}
 	}
 }
 func TestDynamicCapDesktopWSHEVCInMetaAndBots(t *testing.T) {
@@ -256,7 +275,9 @@ func TestDynamicCapDesktopWSHEVCInMetaAndBots(t *testing.T) {
 		req.Header.Set("Authorization", "Bearer "+tok)
 		rec := httptest.NewRecorder()
 		s.srv.Handler.ServeHTTP(rec, req)
-		tbLazyF(t, rec.Code != http.StatusOK, "GET /api/meta = %d body=%s", func() []any { return []any{rec.Code, rec.Body.String()} })
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET /api/meta = %d body=%s", rec.Code, rec.Body.String())
+		}
 		var info protocol.ServerInfo
 		tbMust(t, json.Unmarshal(rec.Body.Bytes(), &info))
 		return info
@@ -267,8 +288,12 @@ func TestDynamicCapDesktopWSHEVCInMetaAndBots(t *testing.T) {
 	fVal := false
 	s.hevcSupportedOverride = &fVal
 	noHEVC := fetchMeta()
-	tbLazyF(t, protocol.HasCapability(noHEVC.Capabilities, protocol.CapDesktopWSHEVC), "expected %s omitted when HEVC disabled: %v", func() []any { return []any{protocol.CapDesktopWSHEVC, noHEVC.Capabilities} })
-	tbLazyF(t, !protocol.HasCapability(noHEVC.Capabilities, protocol.CapDesktopWSH264), "expected %s retained when HEVC disabled: %v", func() []any { return []any{protocol.CapDesktopWSH264, noHEVC.Capabilities} })
+	if protocol.HasCapability(noHEVC.Capabilities, protocol.CapDesktopWSHEVC) {
+		t.Fatalf("expected %s omitted when HEVC disabled: %v", protocol.CapDesktopWSHEVC, noHEVC.Capabilities)
+	}
+	if !protocol.HasCapability(noHEVC.Capabilities, protocol.CapDesktopWSH264) {
+		t.Fatalf("expected %s retained when HEVC disabled: %v", protocol.CapDesktopWSH264, noHEVC.Capabilities)
+	}
 	tVal := true
 	s.hevcSupportedOverride = &tVal
 	if withHEVC := fetchMeta(); !protocol.HasCapability(withHEVC.Capabilities, protocol.CapDesktopWSHEVC) {
@@ -283,12 +308,24 @@ func TestDynamicCapDesktopWSHEVCInMetaAndBots(t *testing.T) {
 		Server protocol.ServerInfo `json:"server"`
 	}
 	tbMust(t, json.Unmarshal(botsRec.Body.Bytes(), &botsResp))
-	tbLazyF(t, !protocol.HasCapability(botsResp.Server.Capabilities, protocol.CapDesktopWSHEVC), "expected %s in /api/bots server info when HEVC enabled", func() []any { return []any{protocol.CapDesktopWSHEVC} })
+	if !protocol.HasCapability(botsResp.Server.Capabilities, protocol.CapDesktopWSHEVC) {
+		t.Fatalf("expected %s in /api/bots server info when HEVC enabled", protocol.CapDesktopWSHEVC)
+	}
 }
 func TestPublicFaviconUnauthenticatedOnLoginPage(t *testing.T) {
 	const tok = "r4-favicon-tok"
 	s, _ := newR4TestServer(t, tok)
 	t.Setenv("PEBBLE_WEB_DIST_DIR", "")
+	if _, err := fs.Stat(web.DistFS(), "favicon.svg"); err != nil {
+		tbFailIf(t, !errors.Is(err, fs.ErrNotExist) || os.Getenv("PEBBLE_REQUIRE_WEB_DIST") == "1", "stat embedded favicon.svg: %v", err)
+		seedDir := t.TempDir()
+		for name, body := range map[string]string{"favicon.svg": "<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>", "apple-touch-icon.png": "PNG", "favicon.png": "PNG"} {
+			if werr := os.WriteFile(filepath.Join(seedDir, name), []byte(body), 0o644); werr != nil {
+				t.Fatal(werr)
+			}
+		}
+		t.Setenv("PEBBLE_WEB_DIST_DIR", seedDir)
+	}
 	doUnauth := func(method, reqPath string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(method, reqPath, nil)
 		req.Host = "127.0.0.1:3789"
@@ -297,9 +334,15 @@ func TestPublicFaviconUnauthenticatedOnLoginPage(t *testing.T) {
 		return rec
 	}
 	svgRec := doUnauth(http.MethodGet, "/favicon.svg")
-	tbLazyF(t, svgRec.Code != http.StatusOK, "unauth GET /favicon.svg status = %d, want 200; body=%s", func() []any { return []any{svgRec.Code, svgRec.Body.String()} })
-	tbLazyF(t, !strings.Contains(svgRec.Body.String(), "<svg"), "expected SVG body for /favicon.svg, got %q", func() []any { return []any{svgRec.Body.String()} })
-	tbGotEq(t, svgRec.Header().Get("X-Content-Type-Options"), "nosniff", "expected nosniff header on /favicon.svg, got %q")
+	if svgRec.Code != http.StatusOK {
+		t.Fatalf("unauth GET /favicon.svg status = %d, want 200; body=%s", svgRec.Code, svgRec.Body.String())
+	}
+	if !strings.Contains(svgRec.Body.String(), "<svg") {
+		t.Fatalf("expected SVG body for /favicon.svg, got %q", svgRec.Body.String())
+	}
+	if got := svgRec.Header().Get("X-Content-Type-Options"); got != "nosniff" {
+		t.Fatalf("expected nosniff header on /favicon.svg, got %q", got)
+	}
 	for _, p := range []string{"/apple-touch-icon.png", "/favicon.png"} {
 		rec := doUnauth(http.MethodGet, p)
 		tbFailIf(t, rec.Code != http.StatusOK, "unauth GET %s status = %d, want 200", p, rec.Code)

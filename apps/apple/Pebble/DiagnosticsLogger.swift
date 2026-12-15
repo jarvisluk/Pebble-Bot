@@ -1,7 +1,6 @@
 import Foundation
 struct DiagLogEntry: Codable, Identifiable, Hashable, Sendable {
-    var seq: UInt64; var ts: Int64; var level: String; var source: String; var sourceId: String?; var sourceName: String?; var category: String; var message: String
-    var fields: [String: String]?
+    var seq: UInt64; var ts: Int64; var level: String; var source: String; var sourceId: String?; var sourceName: String?; var category: String; var message: String; var fields: [String: String]?
     var id: String { "\(seq)-\(ts)-\(category)-\(message.prefix(24))" }
 }
 struct DiagLogSourceSummary: Codable, Identifiable, Hashable, Sendable {
