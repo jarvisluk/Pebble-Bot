@@ -20,7 +20,7 @@ import (
 )
 
 func TestHubMeshStartupShutdownAndPersistence(t *testing.T) {
-	t.Parallel()
+	// Not t.Parallel(): exercises default UDP port persistence across restart and must not race with parallel hub.New tests.
 	tmp := t.TempDir()
 	stateFile := filepath.Join(tmp, "state", "sessions.json")
 	tbMust(t, os.MkdirAll(filepath.Dir(stateFile), 0o755))

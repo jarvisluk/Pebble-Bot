@@ -135,7 +135,15 @@ func (s *SQLiteStepStore) withImmediateTx(ctx context.Context, fn func(conn *sql
 	if err != nil {
 		return err
 	}
-	defer conn.Close()
+	committed := false
+	defer func() {
+		if !committed {
+			// Always clean up any transaction left open (including when ctx cancels mid-BEGIN or mid-COMMIT)
+			// before returning the single pooled connection.
+			_, _ = conn.ExecContext(context.Background(), "ROLLBACK")
+		}
+		_ = conn.Close()
+	}()
 	var beginErr error
 	for attempt := 0; attempt < 25; attempt++ {
 		if _, beginErr = conn.ExecContext(ctx, "BEGIN IMMEDIATE"); beginErr == nil {
@@ -154,13 +162,12 @@ func (s *SQLiteStepStore) withImmediateTx(ctx context.Context, fn func(conn *sql
 		return beginErr
 	}
 	if err := fn(conn); err != nil {
-		_, _ = conn.ExecContext(context.Background(), "ROLLBACK")
 		return err
 	}
 	if _, err := conn.ExecContext(ctx, "COMMIT"); err != nil {
-		_, _ = conn.ExecContext(context.Background(), "ROLLBACK")
 		return err
 	}
+	committed = true
 	return nil
 }
 func queryLeaseConn(ctx context.Context, conn *sql.Conn, taskID string) (Lease, bool, error) {
