@@ -94,6 +94,7 @@ struct ModelCardRowChrome<Content: View>: View {
 }
 
 struct ModelOptionRowView: View, Equatable {
+    let identityKey: String
     let title: String
     let subtitle: String?
     let isSelected: Bool
@@ -105,16 +106,21 @@ struct ModelOptionRowView: View, Equatable {
     let muteColor: Color
     let cardFill: Color
     let separatorColor: Color
+    let isDark: Bool
     let accessibilitySize: Bool
+    let actionSignature: String
     let onTap: () -> Void
     static func == (lhs: ModelOptionRowView, rhs: ModelOptionRowView) -> Bool {
+        lhs.identityKey == rhs.identityKey &&
         lhs.title == rhs.title &&
         lhs.subtitle == rhs.subtitle &&
         lhs.isSelected == rhs.isSelected &&
         lhs.insideDisclosure == rhs.insideDisclosure &&
         lhs.showTopSeparator == rhs.showTopSeparator &&
         lhs.corners == rhs.corners &&
-        lhs.accessibilitySize == rhs.accessibilitySize
+        lhs.isDark == rhs.isDark &&
+        lhs.accessibilitySize == rhs.accessibilitySize &&
+        lhs.actionSignature == rhs.actionSignature
     }
     var body: some View {
         ModelCardRowChrome(corners: corners, showTopSeparator: showTopSeparator, separatorLeading: insideDisclosure ? 36 : 16, cardFill: cardFill, separatorColor: separatorColor) {
@@ -251,6 +257,42 @@ struct ModelPickerSheet<HeaderOptions: View>: View {
         .sensoryFeedback(.selection, trigger: selectionFeedback)
     }
 
+    private enum FlatItem: Identifiable {
+        case errorBanner(String)
+        case optionsSection
+        case followParent(isSelected: Bool)
+        case primaryHeader(harness: HarnessInfo, count: Int, isLoading: Bool)
+        case secondarySpacer
+        case secondaryHeader(harness: HarnessInfo, count: Int, isLoading: Bool, isExpanded: Bool, isSelectedHarness: Bool, isFirst: Bool, corners: ModelCardRowCorners)
+        case defaultOption(harnessId: String, displaySubtitle: String, insideDisclosure: Bool, showTopSeparator: Bool, corners: ModelCardRowCorners)
+        case savedCustomModel(harnessId: String, model: String, title: String, subtitle: String?, isSelected: Bool, insideDisclosure: Bool, showTopSeparator: Bool, corners: ModelCardRowCorners)
+        case loadingRow(harnessId: String, insideDisclosure: Bool, showTopSeparator: Bool, corners: ModelCardRowCorners)
+        case noMatchRow(harnessId: String, insideDisclosure: Bool, showTopSeparator: Bool, corners: ModelCardRowCorners)
+        case emptyCatalogRow(harnessId: String, insideDisclosure: Bool, showTopSeparator: Bool, corners: ModelCardRowCorners)
+        case emptyNoModels(showTopSeparator: Bool, corners: ModelCardRowCorners)
+        case modelOption(harnessId: String, row: ModelCatalogRow, isSelected: Bool, insideDisclosure: Bool, showTopSeparator: Bool, corners: ModelCardRowCorners)
+        case customQueryRow(harnessId: String, insideDisclosure: Bool, showTopSeparator: Bool, corners: ModelCardRowCorners)
+
+        var id: String {
+            switch self {
+            case .errorBanner: return "err"
+            case .optionsSection: return "options"
+            case .followParent: return "follow_parent"
+            case .primaryHeader(let h, _, _): return "pri_hdr:\(h.id)"
+            case .secondarySpacer: return "sec_spacer"
+            case .secondaryHeader(let h, _, _, _, _, _, _): return "sec_hdr:\(h.id)"
+            case .defaultOption(let hId, _, _, _, _): return "def:\(hId)"
+            case .savedCustomModel(let hId, let model, _, _, _, _, _, _): return "saved:\(hId):\(model)"
+            case .loadingRow(let hId, _, _, _): return "loading:\(hId)"
+            case .noMatchRow(let hId, _, _, _): return "nomatch:\(hId)"
+            case .emptyCatalogRow(let hId, _, _, _): return "empty:\(hId)"
+            case .emptyNoModels: return "empty_none"
+            case .modelOption(let hId, let row, _, _, _, _): return "row:\(hId):\(row.id)"
+            case .customQueryRow(let hId, _, _, _): return "custom:\(hId)"
+            }
+        }
+    }
+
     private var listBody: some View {
         let list = orderedHarnesses
         let thinkingMatch = activeThinkingMatch
@@ -259,88 +301,17 @@ struct ModelPickerSheet<HeaderOptions: View>: View {
         let hasCustomHeader = HeaderOptions.self != EmptyView.self
         let inAnyCatalog = !draftModel.isEmpty && list.contains { hub.cachedModelCatalogIndex(for: $0.id).match(draftModel) != nil }
         let matchesAnyExactCatalog = !lowerQuery.isEmpty && list.contains { hub.cachedModelCatalogIndex(for: $0.id).matchesExact(lowerQuery) }
+        let items = buildFlatItems(
+            list: list,
+            hasOptionsSection: thinkingMatch != nil || hasCustomHeader,
+            combinedErr: combinedErr,
+            inAnyCatalog: inAnyCatalog,
+            matchesAnyExactCatalog: matchesAnyExactCatalog
+        )
         return ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
-                if !combinedErr.isEmpty {
-                    ModelCardRowChrome(corners: .single, showTopSeparator: false, separatorLeading: 16, cardFill: p.formCard, separatorColor: separatorColor) {
-                        StatusText(text: combinedErr, error: true).padding(.horizontal, 16).padding(.vertical, platformIsTouch ? 8 : 11)
-                    }.padding(.bottom, 16)
-                }
-                if thinkingMatch != nil || hasCustomHeader {
-                    Text(hub.t("chatSettingsOptions")).font(AppFont.sectionHeader).foregroundStyle(p.mute).padding(.horizontal, 32).padding(.bottom, 7)
-                    ModelCardRowChrome(corners: .single, showTopSeparator: false, separatorLeading: 16, cardFill: p.formCard, separatorColor: separatorColor) {
-                        VStack(alignment: .leading, spacing: 0) {
-                            if let match = thinkingMatch {
-                                HubMenuPicker(
-                                    title: hub.t("thinkingLevel"),
-                                    selection: Binding(
-                                        get: { match.variant.modelId },
-                                        set: { next in
-                                            draftModel = next
-                                            onDraftChange?(draftHarness, next)
-                                        }
-                                    ),
-                                    options: match.group.variants.map { ($0.modelId, thinkingLevelLabel($0.level)) }
-                                )
-                                .frame(maxWidth: .infinity, minHeight: platformIsTouch ? 40 : 0, alignment: .leading)
-                                .padding(.horizontal, 16).padding(.vertical, platformIsTouch ? 4 : 11)
-                            }
-                            if hasCustomHeader {
-                                if thinkingMatch != nil {
-                                    Rectangle().fill(separatorColor).frame(height: 0.5).padding(.leading, 16)
-                                }
-                                headerOptions()
-                            }
-                        }
-                    }.padding(.bottom, 22)
-                }
-                if allowFollowParent && !followParentLabel.isEmpty && matchesFollowParentRow {
-                    let isSelected = draftHarness.isEmpty && draftModel.isEmpty
-                    ModelCardRowChrome(corners: .single, showTopSeparator: false, separatorLeading: 16, cardFill: p.formCard, separatorColor: separatorColor) {
-                        Button {
-                            selectDraft(harnessId: "", model: "")
-                        } label: {
-                            HStack(spacing: 8) {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(followParentLabel)
-                                        .font(AppFont.font(.body, weight: isSelected ? .semibold : .regular))
-                                        .foregroundStyle(p.text)
-                                        .lineLimit(1)
-                                    if !followParentSub.isEmpty {
-                                        Text(followParentSub)
-                                            .font(AppFont.font(.caption))
-                                            .foregroundStyle(p.mute)
-                                            .lineLimit(1)
-                                    }
-                                }
-                                Spacer(minLength: 8)
-                                if isSelected {
-                                    Image(systemName: "checkmark")
-                                        .font(AppFont.font(.secondary, weight: .semibold))
-                                        .foregroundStyle(accent)
-                                        .accessibilityHidden(true)
-                                }
-                            }
-                            .frame(maxWidth: .infinity, minHeight: platformIsTouch ? platformMinHitTarget : 0, alignment: .leading)
-                            .padding(.horizontal, 16)
-                            .padding(.vertical, platformIsTouch ? 4 : 9)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityAddTraits(isSelected ? .isSelected : [])
-                    }.padding(.bottom, 16)
-                }
-                if let primary = list.first {
-                    primaryHarnessRows(primary, preferredLevel: preferredLevel, singleHarness: list.count == 1, inAnyCatalog: inAnyCatalog, matchesAnyExactCatalog: matchesAnyExactCatalog)
-                } else {
-                    emptyHarnessRows
-                }
-                if list.count > 1 {
-                    Color.clear.frame(height: 22)
-                    let secondaryList = Array(list.dropFirst())
-                    ForEach(Array(secondaryList.enumerated()), id: \.element.id) { secIdx, harness in
-                        secondaryHarnessRows(harness, isFirstSecondary: secIdx == 0, isLastSecondary: secIdx == secondaryList.count - 1, preferredLevel: preferredLevel)
-                    }
+                ForEach(items) { item in
+                    flatItemView(item, thinkingMatch: thinkingMatch, hasCustomHeader: hasCustomHeader, preferredLevel: preferredLevel)
                 }
             }
             .padding(.top, 8)
@@ -352,13 +323,89 @@ struct ModelPickerSheet<HeaderOptions: View>: View {
         .font(AppFont.font(.body))
     }
 
-    private var matchesFollowParentRow: Bool {
-        let q = trimmedQuery
-        if q.isEmpty { return true }
-        return followParentLabel.localizedCaseInsensitiveContains(q) || followParentSub.localizedCaseInsensitiveContains(q)
+    private func buildFlatItems(
+        list: [HarnessInfo],
+        hasOptionsSection: Bool,
+        combinedErr: String,
+        inAnyCatalog: Bool,
+        matchesAnyExactCatalog: Bool
+    ) -> [FlatItem] {
+        var items: [FlatItem] = []
+        items.reserveCapacity(32)
+        if !combinedErr.isEmpty {
+            items.append(.errorBanner(combinedErr))
+        }
+        if hasOptionsSection {
+            items.append(.optionsSection)
+        }
+        if allowFollowParent && !followParentLabel.isEmpty && matchesFollowParentRow {
+            items.append(.followParent(isSelected: draftHarness.isEmpty && draftModel.isEmpty))
+        }
+        if let primary = list.first {
+            let index = hub.cachedModelCatalogIndex(for: primary.id)
+            items.append(.primaryHeader(harness: primary, count: index.rows.count, isLoading: loadingHarnesses.contains(primary.id)))
+            appendHarnessModelItems(
+                into: &items,
+                for: primary,
+                index: index,
+                preFilteredRows: nil,
+                isPrimary: true,
+                insideDisclosure: false,
+                hasNextOuterRow: false,
+                singleHarness: list.count == 1,
+                inAnyCatalog: inAnyCatalog,
+                matchesAnyExactCatalog: matchesAnyExactCatalog
+            )
+        } else {
+            appendEmptyHarnessItems(into: &items)
+        }
+        if list.count > 1 {
+            items.append(.secondarySpacer)
+            let secondaryList = Array(list.dropFirst())
+            for (secIdx, harness) in secondaryList.enumerated() {
+                let isFirstSecondary = secIdx == 0
+                let isLastSecondary = secIdx == secondaryList.count - 1
+                let index = hub.cachedModelCatalogIndex(for: harness.id)
+                let filtered = filteredCatalogRows(from: index.rows)
+                let isLoading = loadingHarnesses.contains(harness.id)
+                let autoExpandForSearch = !trimmedQuery.isEmpty && !filtered.isEmpty
+                let isExpanded = expandedHarnesses.contains(harness.id) || autoExpandForSearch
+                let isSelectedHarness = unifiedHarnessMode ? (draftHarness == harness.id) : (!draftModel.isEmpty && draftHarness == harness.id)
+                let headerCorners: ModelCardRowCorners = {
+                    if isFirstSecondary && isLastSecondary && !isExpanded { return .single }
+                    if isFirstSecondary { return .top }
+                    if isLastSecondary && !isExpanded { return .bottom }
+                    return .middle
+                }()
+                items.append(.secondaryHeader(
+                    harness: harness,
+                    count: index.rows.count,
+                    isLoading: isLoading,
+                    isExpanded: isExpanded,
+                    isSelectedHarness: isSelectedHarness,
+                    isFirst: isFirstSecondary,
+                    corners: headerCorners
+                ))
+                if isExpanded {
+                    appendHarnessModelItems(
+                        into: &items,
+                        for: harness,
+                        index: index,
+                        preFilteredRows: filtered,
+                        isPrimary: false,
+                        insideDisclosure: true,
+                        hasNextOuterRow: !isLastSecondary,
+                        singleHarness: false,
+                        inAnyCatalog: true,
+                        matchesAnyExactCatalog: true
+                    )
+                }
+            }
+        }
+        return items
     }
 
-    @ViewBuilder private var emptyHarnessRows: some View {
+    private func appendEmptyHarnessItems(into items: inout [FlatItem]) {
         let showDefault = allowDefault && matchesDefaultRow(resolvedDefault: defaultModelRaw, displayName: "")
         let showSaved = !draftModel.isEmpty && (trimmedQuery.isEmpty || draftModel.localizedCaseInsensitiveContains(trimmedQuery))
         let showCustom = !trimmedQuery.isEmpty && trimmedQuery != draftModel
@@ -366,99 +413,41 @@ struct ModelPickerSheet<HeaderOptions: View>: View {
         let total = (showDefault ? 1 : 0) + (showSaved ? 1 : 0) + (showCustom ? 1 : 0) + (showEmpty ? 1 : 0)
         let savedIdx = showDefault ? 1 : 0
         let tailIdx = savedIdx + (showSaved ? 1 : 0)
-        if showDefault { defaultOptionRow(harnessId: draftHarness, displaySubtitle: "", insideDisclosure: false, showTopSeparator: false, corners: ModelCardRowCorners.forIndex(0, count: total)) }
+        if showDefault {
+            items.append(.defaultOption(harnessId: draftHarness, displaySubtitle: "", insideDisclosure: false, showTopSeparator: false, corners: ModelCardRowCorners.forIndex(0, count: total)))
+        }
         if showSaved {
             let routePrefix = splitModelRoutePrefix(draftModel).prefix
-            ModelOptionRowView(title: formatModelDisplayName(draftModel), subtitle: routePrefix.isEmpty ? nil : routePrefix, isSelected: true, insideDisclosure: false, showTopSeparator: showDefault, corners: ModelCardRowCorners.forIndex(savedIdx, count: total), accent: accent, textColor: p.text, muteColor: p.mute, cardFill: p.formCard, separatorColor: separatorColor, accessibilitySize: dynamicTypeSize.isAccessibilitySize) { selectDraft(harnessId: draftHarness, model: draftModel) }.equatable()
+            items.append(.savedCustomModel(
+                harnessId: draftHarness,
+                model: draftModel,
+                title: formatModelDisplayName(draftModel),
+                subtitle: routePrefix.isEmpty ? nil : routePrefix,
+                isSelected: true,
+                insideDisclosure: false,
+                showTopSeparator: showDefault,
+                corners: ModelCardRowCorners.forIndex(savedIdx, count: total)
+            ))
         }
-        if showCustom { customQueryRow(harnessId: draftHarness, insideDisclosure: false, showTopSeparator: tailIdx > 0, corners: ModelCardRowCorners.forIndex(tailIdx, count: total)) }
-        else if showEmpty {
-            ModelCardRowChrome(corners: ModelCardRowCorners.forIndex(tailIdx, count: total), showTopSeparator: tailIdx > 0, separatorLeading: 16, cardFill: p.formCard, separatorColor: separatorColor) {
-                Text(hub.t("noModels")).font(AppFont.font(.secondary)).foregroundStyle(p.mute).padding(.horizontal, 16).padding(.vertical, platformIsTouch ? 8 : 11)
-            }
-        }
-    }
-
-    @ViewBuilder private func primaryHarnessRows(_ harness: HarnessInfo, preferredLevel: String?, singleHarness: Bool, inAnyCatalog: Bool, matchesAnyExactCatalog: Bool) -> some View {
-        let index = hub.cachedModelCatalogIndex(for: harness.id)
-        let isLoading = loadingHarnesses.contains(harness.id)
-        HStack(spacing: 6) {
-            HarnessIconView(id: harness.id, size: 16)
-            Text(harness.title)
-            if !index.rows.isEmpty { Text("\(index.rows.count)").font(AppFont.font(.caption)) }
-            Spacer(minLength: 6)
-            if isLoading { ProgressView().controlSize(platformInlineProgressControlSize) } else {
-                Button {
-                    Task { await loadModels(for: harness.id, force: true) }
-                } label: { Image(systemName: "arrow.clockwise").font(AppFont.font(.caption, weight: .medium)).foregroundStyle(p.mute).hubTouchTarget() }
-                .buttonStyle(.plain)
-                .accessibilityLabel(hub.t("refresh")).help(hub.t("refresh"))
-            }
-        }
-        .font(AppFont.sectionHeader).foregroundStyle(p.mute)
-        .padding(.horizontal, 32).padding(.bottom, 7)
-        harnessModelRows(for: harness, index: index, isPrimary: true, insideDisclosure: false, hasNextOuterRow: false, preferredLevel: preferredLevel, singleHarness: singleHarness, inAnyCatalog: inAnyCatalog, matchesAnyExactCatalog: matchesAnyExactCatalog)
-    }
-
-    @ViewBuilder private func secondaryHarnessRows(_ harness: HarnessInfo, isFirstSecondary: Bool, isLastSecondary: Bool, preferredLevel: String?) -> some View {
-        let index = hub.cachedModelCatalogIndex(for: harness.id)
-        let filtered = filteredCatalogRows(from: index.rows)
-        let isLoading = loadingHarnesses.contains(harness.id)
-        let autoExpandForSearch = !trimmedQuery.isEmpty && !filtered.isEmpty
-        let isExpanded = expandedHarnesses.contains(harness.id) || autoExpandForSearch
-        let isSelectedHarness = unifiedHarnessMode ? (draftHarness == harness.id) : (!draftModel.isEmpty && draftHarness == harness.id)
-        let headerCorners: ModelCardRowCorners = {
-            if isFirstSecondary && isLastSecondary && !isExpanded { return .single }
-            if isFirstSecondary { return .top }
-            if isLastSecondary && !isExpanded { return .bottom }
-            return .middle
-        }()
-        ModelCardRowChrome(corners: headerCorners, showTopSeparator: !isFirstSecondary, separatorLeading: 16, cardFill: p.formCard, separatorColor: separatorColor) {
-            Button {
-                let next = !isExpanded
-                if next {
-                    expandedHarnesses.insert(harness.id)
-                    if (hub.models[harness.id] ?? []).isEmpty {
-                        Task { await loadModels(for: harness.id, force: false) }
-                    }
-                } else {
-                    expandedHarnesses.remove(harness.id)
-                }
-            } label: {
-                HStack(spacing: 8) {
-                    Image(systemName: "chevron.right")
-                        .font(AppFont.font(.caption, weight: .semibold))
-                        .foregroundStyle(p.mute)
-                        .rotationEffect(.degrees(isExpanded ? 90 : 0))
-                        .frame(width: 12)
-                        .accessibilityHidden(true)
-                    HarnessIconView(id: harness.id, size: 18)
-                    Text(harness.title)
-                        .font(AppFont.font(.body, weight: isSelectedHarness ? .semibold : .regular))
-                        .foregroundStyle(p.text)
-                        .lineLimit(1)
-                    if isSelectedHarness {
-                        let dot = min(harnessDotSize, 10)
-                        Circle().fill(accent).frame(width: dot, height: dot).accessibilityHidden(true)
-                    }
-                    if !index.rows.isEmpty { Text("\(index.rows.count)").font(AppFont.font(.caption)).foregroundStyle(p.mute) }
-                    Spacer(minLength: 6)
-                    if isLoading { ProgressView().controlSize(platformInlineProgressControlSize) }
-                }
-                .frame(maxWidth: .infinity, minHeight: platformIsTouch ? platformMinHitTarget : 0, alignment: .leading)
-                .padding(.horizontal, 16)
-                .padding(.vertical, platformIsTouch ? 4 : 10)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityAddTraits(.isButton)
-        }
-        if isExpanded {
-            harnessModelRows(for: harness, index: index, preFilteredRows: filtered, isPrimary: false, insideDisclosure: true, hasNextOuterRow: !isLastSecondary, preferredLevel: preferredLevel, singleHarness: false, inAnyCatalog: true, matchesAnyExactCatalog: true)
+        if showCustom {
+            items.append(.customQueryRow(harnessId: draftHarness, insideDisclosure: false, showTopSeparator: tailIdx > 0, corners: ModelCardRowCorners.forIndex(tailIdx, count: total)))
+        } else if showEmpty {
+            items.append(.emptyNoModels(showTopSeparator: tailIdx > 0, corners: ModelCardRowCorners.forIndex(tailIdx, count: total)))
         }
     }
 
-    @ViewBuilder private func harnessModelRows(for harness: HarnessInfo, index: ModelCatalogIndex, preFilteredRows: [ModelCatalogRow]? = nil, isPrimary: Bool, insideDisclosure: Bool, hasNextOuterRow: Bool, preferredLevel: String?, singleHarness: Bool, inAnyCatalog: Bool, matchesAnyExactCatalog: Bool) -> some View {
+    private func appendHarnessModelItems(
+        into items: inout [FlatItem],
+        for harness: HarnessInfo,
+        index: ModelCatalogIndex,
+        preFilteredRows: [ModelCatalogRow]?,
+        isPrimary: Bool,
+        insideDisclosure: Bool,
+        hasNextOuterRow: Bool,
+        singleHarness: Bool,
+        inAnyCatalog: Bool,
+        matchesAnyExactCatalog: Bool
+    ) {
         let rows = index.rows
         let names = hub.modelNames[harness.id]
         let filtered = preFilteredRows ?? filteredCatalogRows(from: rows)
@@ -504,60 +493,258 @@ struct ModelPickerSheet<HeaderOptions: View>: View {
         }
         let selectedGroupId = (singleHarness || draftHarness == harness.id) ? index.selectedGroupId(for: draftModel) : nil
         if showDefaultRow {
-            defaultOptionRow(harnessId: harness.id, displaySubtitle: resolvedDefaultDisplay, insideDisclosure: insideDisclosure, showTopSeparator: insideDisclosure, corners: rowCorners(0))
+            items.append(.defaultOption(harnessId: harness.id, displaySubtitle: resolvedDefaultDisplay, insideDisclosure: insideDisclosure, showTopSeparator: insideDisclosure, corners: rowCorners(0)))
         }
         if let customModel = savedCustomModel {
             let routePrefix = splitModelRoutePrefix(customModel).prefix
             let isSel = unifiedHarnessMode ? (draftHarness == harness.id && draftModel == customModel) : (draftModel == customModel)
-            ModelOptionRowView(title: formatModelDisplayName(customModel, displayNames: names), subtitle: routePrefix.isEmpty ? nil : routePrefix, isSelected: isSel, insideDisclosure: insideDisclosure, showTopSeparator: insideDisclosure || showDefaultRow, corners: rowCorners(savedOffset), accent: accent, textColor: p.text, muteColor: p.mute, cardFill: p.formCard, separatorColor: separatorColor, accessibilitySize: dynamicTypeSize.isAccessibilitySize) { selectDraft(harnessId: harness.id, model: customModel) }.equatable()
+            items.append(.savedCustomModel(
+                harnessId: harness.id,
+                model: customModel,
+                title: formatModelDisplayName(customModel, displayNames: names),
+                subtitle: routePrefix.isEmpty ? nil : routePrefix,
+                isSelected: isSel,
+                insideDisclosure: insideDisclosure,
+                showTopSeparator: insideDisclosure || showDefaultRow,
+                corners: rowCorners(savedOffset)
+            ))
         }
         if hasLoadingRow {
-            ModelCardRowChrome(corners: rowCorners(mainOffset), showTopSeparator: insideDisclosure || mainOffset > 0, separatorLeading: insideDisclosure ? 36 : 16, cardFill: p.formCard, separatorColor: separatorColor) {
+            items.append(.loadingRow(harnessId: harness.id, insideDisclosure: insideDisclosure, showTopSeparator: insideDisclosure || mainOffset > 0, corners: rowCorners(mainOffset)))
+        } else if hasNoMatchRow {
+            items.append(.noMatchRow(harnessId: harness.id, insideDisclosure: insideDisclosure, showTopSeparator: insideDisclosure || mainOffset > 0, corners: rowCorners(mainOffset)))
+        } else if hasEmptyCatalogRow {
+            items.append(.emptyCatalogRow(harnessId: harness.id, insideDisclosure: insideDisclosure, showTopSeparator: insideDisclosure || mainOffset > 0, corners: rowCorners(mainOffset)))
+        } else {
+            items.reserveCapacity(items.count + filtered.count)
+            for (idx, row) in filtered.enumerated() {
+                items.append(.modelOption(
+                    harnessId: harness.id,
+                    row: row,
+                    isSelected: selectedGroupId == row.id,
+                    insideDisclosure: insideDisclosure,
+                    showTopSeparator: insideDisclosure || mainOffset > 0 || idx > 0,
+                    corners: rowCorners(mainOffset + idx)
+                ))
+            }
+        }
+        if showCustomQueryRow {
+            items.append(.customQueryRow(harnessId: harness.id, insideDisclosure: insideDisclosure, showTopSeparator: insideDisclosure || customOffset > 0, corners: rowCorners(customOffset)))
+        }
+    }
+
+    @ViewBuilder
+    private func flatItemView(
+        _ item: FlatItem,
+        thinkingMatch: (group: GroupedModel, variant: ModelVariant)?,
+        hasCustomHeader: Bool,
+        preferredLevel: String?
+    ) -> some View {
+        switch item {
+        case .errorBanner(let combinedErr):
+            ModelCardRowChrome(corners: .single, showTopSeparator: false, separatorLeading: 16, cardFill: p.formCard, separatorColor: separatorColor) {
+                StatusText(text: combinedErr, error: true).padding(.horizontal, 16).padding(.vertical, platformIsTouch ? 8 : 11)
+            }.padding(.bottom, 16)
+        case .optionsSection:
+            VStack(alignment: .leading, spacing: 0) {
+                Text(hub.t("chatSettingsOptions")).font(AppFont.sectionHeader).foregroundStyle(p.mute).padding(.horizontal, 32).padding(.bottom, 7)
+                ModelCardRowChrome(corners: .single, showTopSeparator: false, separatorLeading: 16, cardFill: p.formCard, separatorColor: separatorColor) {
+                    VStack(alignment: .leading, spacing: 0) {
+                        if let match = thinkingMatch {
+                            HubMenuPicker(
+                                title: hub.t("thinkingLevel"),
+                                selection: Binding(
+                                    get: { match.variant.modelId },
+                                    set: { next in
+                                        draftModel = next
+                                        onDraftChange?(draftHarness, next)
+                                    }
+                                ),
+                                options: match.group.variants.map { ($0.modelId, thinkingLevelLabel($0.level)) }
+                            )
+                            .frame(maxWidth: .infinity, minHeight: platformIsTouch ? 40 : 0, alignment: .leading)
+                            .padding(.horizontal, 16).padding(.vertical, platformIsTouch ? 4 : 11)
+                        }
+                        if hasCustomHeader {
+                            if thinkingMatch != nil {
+                                Rectangle().fill(separatorColor).frame(height: 0.5).padding(.leading, 16)
+                            }
+                            headerOptions()
+                        }
+                    }
+                }.padding(.bottom, 22)
+            }
+        case .followParent(let isSelected):
+            ModelCardRowChrome(corners: .single, showTopSeparator: false, separatorLeading: 16, cardFill: p.formCard, separatorColor: separatorColor) {
+                Button {
+                    selectDraft(harnessId: "", model: "")
+                } label: {
+                    HStack(spacing: 8) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(followParentLabel)
+                                .font(AppFont.font(.body, weight: isSelected ? .semibold : .regular))
+                                .foregroundStyle(p.text)
+                                .lineLimit(1)
+                            if !followParentSub.isEmpty {
+                                Text(followParentSub)
+                                    .font(AppFont.font(.caption))
+                                    .foregroundStyle(p.mute)
+                                    .lineLimit(1)
+                            }
+                        }
+                        Spacer(minLength: 8)
+                        if isSelected {
+                            Image(systemName: "checkmark")
+                                .font(AppFont.font(.secondary, weight: .semibold))
+                                .foregroundStyle(accent)
+                                .accessibilityHidden(true)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, minHeight: platformIsTouch ? platformMinHitTarget : 0, alignment: .leading)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, platformIsTouch ? 4 : 9)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(isSelected ? .isSelected : [])
+            }.padding(.bottom, 16)
+        case .primaryHeader(let harness, let count, let isLoading):
+            HStack(spacing: 6) {
+                HarnessIconView(id: harness.id, size: 16)
+                Text(harness.title)
+                if count > 0 { Text("\(count)").font(AppFont.font(.caption)) }
+                Spacer(minLength: 6)
+                if isLoading { ProgressView().controlSize(platformInlineProgressControlSize) } else {
+                    Button {
+                        Task { await loadModels(for: harness.id, force: true) }
+                    } label: { Image(systemName: "arrow.clockwise").font(AppFont.font(.caption, weight: .medium)).foregroundStyle(p.mute).hubTouchTarget() }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(hub.t("refresh")).help(hub.t("refresh"))
+                }
+            }
+            .font(AppFont.sectionHeader).foregroundStyle(p.mute)
+            .padding(.horizontal, 32).padding(.bottom, 7)
+        case .secondarySpacer:
+            Color.clear.frame(height: 22)
+        case .secondaryHeader(let harness, let count, let isLoading, let isExpanded, let isSelectedHarness, let isFirst, let corners):
+            ModelCardRowChrome(corners: corners, showTopSeparator: !isFirst, separatorLeading: 16, cardFill: p.formCard, separatorColor: separatorColor) {
+                Button {
+                    let next = !isExpanded
+                    if next {
+                        expandedHarnesses.insert(harness.id)
+                        if (hub.models[harness.id] ?? []).isEmpty {
+                            Task { await loadModels(for: harness.id, force: false) }
+                        }
+                    } else {
+                        expandedHarnesses.remove(harness.id)
+                    }
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "chevron.right")
+                            .font(AppFont.font(.caption, weight: .semibold))
+                            .foregroundStyle(p.mute)
+                            .rotationEffect(.degrees(isExpanded ? 90 : 0))
+                            .frame(width: 12)
+                            .accessibilityHidden(true)
+                        HarnessIconView(id: harness.id, size: 18)
+                        Text(harness.title)
+                            .font(AppFont.font(.body, weight: isSelectedHarness ? .semibold : .regular))
+                            .foregroundStyle(p.text)
+                            .lineLimit(1)
+                        if isSelectedHarness {
+                            let dot = min(harnessDotSize, 10)
+                            Circle().fill(accent).frame(width: dot, height: dot).accessibilityHidden(true)
+                        }
+                        if count > 0 { Text("\(count)").font(AppFont.font(.caption)).foregroundStyle(p.mute) }
+                        Spacer(minLength: 6)
+                        if isLoading { ProgressView().controlSize(platformInlineProgressControlSize) }
+                    }
+                    .frame(maxWidth: .infinity, minHeight: platformIsTouch ? platformMinHitTarget : 0, alignment: .leading)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, platformIsTouch ? 4 : 10)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(.isButton)
+            }
+        case .defaultOption(let harnessId, let displaySubtitle, let insideDisclosure, let showTopSeparator, let corners):
+            defaultOptionRow(harnessId: harnessId, displaySubtitle: displaySubtitle, insideDisclosure: insideDisclosure, showTopSeparator: showTopSeparator, corners: corners)
+        case .savedCustomModel(let harnessId, let model, let title, let subtitle, let isSelected, let insideDisclosure, let showTopSeparator, let corners):
+            ModelOptionRowView(
+                identityKey: "saved:\(harnessId):\(model)",
+                title: title,
+                subtitle: subtitle,
+                isSelected: isSelected,
+                insideDisclosure: insideDisclosure,
+                showTopSeparator: showTopSeparator,
+                corners: corners,
+                accent: accent,
+                textColor: p.text,
+                muteColor: p.mute,
+                cardFill: p.formCard,
+                separatorColor: separatorColor,
+                isDark: p.dark,
+                accessibilitySize: dynamicTypeSize.isAccessibilitySize,
+                actionSignature: "\(harnessId)|\(model)"
+            ) {
+                selectDraft(harnessId: harnessId, model: model)
+            }.equatable()
+        case .loadingRow(_, let insideDisclosure, let showTopSeparator, let corners):
+            ModelCardRowChrome(corners: corners, showTopSeparator: showTopSeparator, separatorLeading: insideDisclosure ? 36 : 16, cardFill: p.formCard, separatorColor: separatorColor) {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(platformInlineProgressControlSize)
                     Text(hub.t("loading")).font(AppFont.font(.secondary)).foregroundStyle(p.mute)
                 }.frame(maxWidth: .infinity, minHeight: platformIsTouch ? platformMinHitTarget : 0, alignment: .leading).padding(.leading, insideDisclosure ? 36 : 16).padding(.trailing, 16).padding(.vertical, platformIsTouch ? 4 : 9)
             }
-        } else if hasNoMatchRow {
-            ModelCardRowChrome(corners: rowCorners(mainOffset), showTopSeparator: insideDisclosure || mainOffset > 0, separatorLeading: insideDisclosure ? 36 : 16, cardFill: p.formCard, separatorColor: separatorColor) {
+        case .noMatchRow(_, let insideDisclosure, let showTopSeparator, let corners):
+            ModelCardRowChrome(corners: corners, showTopSeparator: showTopSeparator, separatorLeading: insideDisclosure ? 36 : 16, cardFill: p.formCard, separatorColor: separatorColor) {
                 Text(hub.t("noMatchingModels")).font(AppFont.font(.secondary)).foregroundStyle(p.mute).frame(maxWidth: .infinity, minHeight: platformIsTouch ? platformMinHitTarget : 0, alignment: .leading).padding(.leading, insideDisclosure ? 36 : 16).padding(.trailing, 16).padding(.vertical, platformIsTouch ? 4 : 9)
             }
-        } else if hasEmptyCatalogRow {
-            ModelCardRowChrome(corners: rowCorners(mainOffset), showTopSeparator: insideDisclosure || mainOffset > 0, separatorLeading: insideDisclosure ? 36 : 16, cardFill: p.formCard, separatorColor: separatorColor) {
+        case .emptyCatalogRow(let harnessId, let insideDisclosure, let showTopSeparator, let corners):
+            ModelCardRowChrome(corners: corners, showTopSeparator: showTopSeparator, separatorLeading: insideDisclosure ? 36 : 16, cardFill: p.formCard, separatorColor: separatorColor) {
                 HStack(spacing: 8) {
                     Text(hub.t("noModels")).font(AppFont.font(.secondary)).foregroundStyle(p.mute)
                     Spacer(minLength: 8)
                     Button {
-                        Task { await loadModels(for: harness.id, force: true) }
+                        Task { await loadModels(for: harnessId, force: true) }
                     } label: { Label(hub.t("refresh"), systemImage: "arrow.clockwise").font(AppFont.font(.caption, weight: .medium)).foregroundStyle(p.text2).frame(minHeight: platformMinHitTarget).contentShape(Rectangle()) }
                     .buttonStyle(.plain)
                 }.padding(.leading, insideDisclosure ? 36 : 16).padding(.trailing, 16).padding(.vertical, platformIsTouch ? 4 : 9)
             }
-        } else {
-            ForEach(Array(filtered.enumerated()), id: \.element.id) { idx, row in
-                let isSelected = (selectedGroupId == row.id)
-                ModelOptionRowView(
-                    title: row.displayName,
-                    subtitle: row.routePrefix.isEmpty ? nil : row.routePrefix,
-                    isSelected: isSelected,
-                    insideDisclosure: insideDisclosure,
-                    showTopSeparator: insideDisclosure || mainOffset > 0 || idx > 0,
-                    corners: rowCorners(mainOffset + idx),
-                    accent: accent,
-                    textColor: p.text,
-                    muteColor: p.mute,
-                    cardFill: p.formCard,
-                    separatorColor: separatorColor,
-                    accessibilitySize: dynamicTypeSize.isAccessibilitySize
-                ) {
-                    let chosen = pickModelVariant(row.group, preferredLevel: preferredLevel, query: trimmedQuery)
-                    selectDraft(harnessId: harness.id, model: chosen)
-                }.equatable()
+        case .emptyNoModels(let showTopSeparator, let corners):
+            ModelCardRowChrome(corners: corners, showTopSeparator: showTopSeparator, separatorLeading: 16, cardFill: p.formCard, separatorColor: separatorColor) {
+                Text(hub.t("noModels")).font(AppFont.font(.secondary)).foregroundStyle(p.mute).padding(.horizontal, 16).padding(.vertical, platformIsTouch ? 8 : 11)
             }
+        case .modelOption(let harnessId, let row, let isSelected, let insideDisclosure, let showTopSeparator, let corners):
+            ModelOptionRowView(
+                identityKey: "row:\(harnessId):\(row.id)",
+                title: row.displayName,
+                subtitle: row.routePrefix.isEmpty ? nil : row.routePrefix,
+                isSelected: isSelected,
+                insideDisclosure: insideDisclosure,
+                showTopSeparator: showTopSeparator,
+                corners: corners,
+                accent: accent,
+                textColor: p.text,
+                muteColor: p.mute,
+                cardFill: p.formCard,
+                separatorColor: separatorColor,
+                isDark: p.dark,
+                accessibilitySize: dynamicTypeSize.isAccessibilitySize,
+                actionSignature: "\(harnessId)|\(row.id)|\(preferredLevel ?? "")|\(trimmedQuery)"
+            ) {
+                let chosen = pickModelVariant(row.group, preferredLevel: preferredLevel, query: trimmedQuery)
+                selectDraft(harnessId: harnessId, model: chosen)
+            }.equatable()
+        case .customQueryRow(let harnessId, let insideDisclosure, let showTopSeparator, let corners):
+            customQueryRow(harnessId: harnessId, insideDisclosure: insideDisclosure, showTopSeparator: showTopSeparator, corners: corners)
         }
-        if showCustomQueryRow {
-            customQueryRow(harnessId: harness.id, insideDisclosure: insideDisclosure, showTopSeparator: insideDisclosure || customOffset > 0, corners: rowCorners(customOffset))
-        }
+    }
+
+    private var matchesFollowParentRow: Bool {
+        let q = trimmedQuery
+        if q.isEmpty { return true }
+        return followParentLabel.localizedCaseInsensitiveContains(q) || followParentSub.localizedCaseInsensitiveContains(q)
     }
 
     private func defaultOptionRow(harnessId: String, displaySubtitle: String, insideDisclosure: Bool, showTopSeparator: Bool, corners: ModelCardRowCorners) -> some View {
