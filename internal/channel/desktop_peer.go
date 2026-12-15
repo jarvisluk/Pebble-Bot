@@ -648,7 +648,7 @@ func splicePeerV2VideoWebSockets(ctx context.Context, clientConn, peerConn *webs
 	streamStartAt := time.Now()
 	var qNotify = make(chan struct{}, 1)
 	var readerWG sync.WaitGroup
-	const maxPeerSpliceDeltas = 18
+	const maxPeerSpliceDeltas = 12
 	notifyWriter := func() {
 		select {
 		case qNotify <- struct{}{}:
@@ -771,6 +771,8 @@ func splicePeerV2VideoWebSockets(ctx context.Context, clientConn, peerConn *webs
 		}
 	}()
 	go func() {
+		var slowWrites int
+		var lastSlowBackpressure time.Time
 		for {
 			for {
 				f, ok, done, perr := popNext()
@@ -781,12 +783,42 @@ func splicePeerV2VideoWebSockets(ctx context.Context, clientConn, peerConn *webs
 					}
 					break
 				}
+				wStart := time.Now()
 				wctx, wcancel := context.WithTimeout(sctx, writeTimeout)
 				werr := clientConn.Write(wctx, f.typ, f.data)
 				wcancel()
 				if werr != nil {
 					resCh <- pumpResult{err: werr, fromPeer: false}
 					return
+				}
+				if f.typ == websocket.MessageBinary {
+					wDur := time.Since(wStart)
+					now := time.Now()
+					if wDur >= 800*time.Millisecond {
+						slowWrites = 0
+						if lastSlowBackpressure.IsZero() || now.Sub(lastSlowBackpressure) >= 800*time.Millisecond {
+							lastSlowBackpressure = now
+							rttMs := float64(wDur.Milliseconds())
+							go func() {
+								if raw, merr := json.Marshal(V2VideoClientMsg{Type: "qos_feedback", RTTMs: rttMs, DecodedFPS: 15, DroppedFrames: 8, QueueDepth: 6}); merr == nil {
+									_ = writeToPeer(websocket.MessageText, raw)
+								}
+							}()
+						}
+					} else if wDur >= 150*time.Millisecond {
+						slowWrites++
+						if slowWrites >= 3 && (lastSlowBackpressure.IsZero() || now.Sub(lastSlowBackpressure) >= 1500*time.Millisecond) {
+							slowWrites = 0
+							lastSlowBackpressure = now
+							go func() {
+								if raw, merr := json.Marshal(V2VideoClientMsg{Type: "qos_feedback", DecodedFPS: 30, DroppedFrames: 3, QueueDepth: 4}); merr == nil {
+									_ = writeToPeer(websocket.MessageText, raw)
+								}
+							}()
+						}
+					} else if wDur <= 60*time.Millisecond {
+						slowWrites = 0
+					}
 				}
 			}
 			select {

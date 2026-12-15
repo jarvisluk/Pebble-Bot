@@ -27,7 +27,7 @@ const (
 	meshVideoStreamMaxJSON         = 64 << 10
 	meshVideoStreamMaxBinary       = 16 << 20
 	meshVideoStreamHandshakeWindow = 5 * time.Second
-	meshVideoStreamMaxDeltas       = 18
+	meshVideoStreamMaxDeltas       = 12
 )
 
 type meshStreamDeadliner interface {
@@ -687,6 +687,8 @@ func (s *HTTPServer) tryServePeerDesktopV2VideoOverStream(parentCtx context.Cont
 	}()
 
 	go func() {
+		var slowWrites int
+		var lastSlowBackpressure time.Time
 		for {
 			for {
 				f, ok, done, perr := popNext()
@@ -697,12 +699,38 @@ func (s *HTTPServer) tryServePeerDesktopV2VideoOverStream(parentCtx context.Cont
 					}
 					break
 				}
+				wStart := time.Now()
 				wctx, wcancel := context.WithTimeout(sctx, writeTimeout)
 				werr := conn.Write(wctx, f.typ, f.data)
 				wcancel()
 				if werr != nil {
 					resCh <- pumpResult{err: werr}
 					return
+				}
+				if f.typ == websocket.MessageBinary {
+					wDur := time.Since(wStart)
+					now := time.Now()
+					if wDur >= 800*time.Millisecond {
+						slowWrites = 0
+						if lastSlowBackpressure.IsZero() || now.Sub(lastSlowBackpressure) >= 800*time.Millisecond {
+							lastSlowBackpressure = now
+							rttMs := float64(wDur.Milliseconds())
+							go func() {
+								_ = mw.writeJSON(V2VideoClientMsg{Type: "qos_feedback", RTTMs: rttMs, DecodedFPS: 15, DroppedFrames: 8, QueueDepth: 6})
+							}()
+						}
+					} else if wDur >= 150*time.Millisecond {
+						slowWrites++
+						if slowWrites >= 3 && (lastSlowBackpressure.IsZero() || now.Sub(lastSlowBackpressure) >= 1500*time.Millisecond) {
+							slowWrites = 0
+							lastSlowBackpressure = now
+							go func() {
+								_ = mw.writeJSON(V2VideoClientMsg{Type: "qos_feedback", DecodedFPS: 30, DroppedFrames: 3, QueueDepth: 4})
+							}()
+						}
+					} else if wDur <= 60*time.Millisecond {
+						slowWrites = 0
+					}
 				}
 			}
 			select {
