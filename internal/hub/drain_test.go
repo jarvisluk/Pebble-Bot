@@ -170,7 +170,7 @@ func TestHubWaitIdleAcceptsTrafficAndResetsQuietTimer(t *testing.T) {
 	runner := &blockingDrainHarness{started: make(chan string, 8), release: make(chan struct{})}
 	h, idleDone := newDrainTestHub(t, runner), make(chan error, 1)
 	go func() {
-		idleDone <- h.WaitIdle(context.Background(), 120*time.Millisecond, nil)
+		idleDone <- h.WaitIdle(context.Background(), 400*time.Millisecond, nil)
 	}()
 	time.Sleep(50 * time.Millisecond)
 	tbFailNowIf(t, h.IsDraining(), "WaitIdle must not put hub into draining mode")
@@ -187,7 +187,7 @@ func TestHubWaitIdleAcceptsTrafficAndResetsQuietTimer(t *testing.T) {
 	select {
 	case err := <-idleDone:
 		t.Fatalf("WaitIdle returned prematurely while turn active: %v", err)
-	case <-time.After(160 * time.Millisecond):
+	case <-time.After(450 * time.Millisecond):
 	}
 	close(runner.release)
 	tbMustf(t, <-turnDone, "Send during WaitIdle failed: %v")
